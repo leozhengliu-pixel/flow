@@ -322,6 +322,7 @@ var jsonPayloadArgs = map[string]int{
 	"store.recordKeyJSONBytes":                                  0,
 	"store.recordJSONBytes":                                     0,
 	"store.SQLiteStore.EnqueueWebhookDelivery":                  1,
+	"store.SQLiteStore.RecordApplicationWebhook":                1,
 	"store.SQLiteStore.publishMutation":                         2,
 	"store.encodeOwnedMetadataValue":                            2,
 	"store.encodeOwnedMetadataRecord":                           2,

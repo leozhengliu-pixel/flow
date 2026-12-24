@@ -2,6 +2,12 @@
   "source": "store/application_access.go",
   "unmigrated": 0,
   "consumers": {
+    "ClosedApplicationTeams": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "First-install consent reads the installed team headers and access settings with the application indexes or their bounded fallback. The caller holds the ID output through encoding. Legacy mode keeps the teams and teamSettings field read. TestOAuthConsentLargeTeamSettings checks the response.",
+      "accessors": ["BeginInstalledMetadataRead", "WorkspaceMetadataFields"]
+    },
     "sources": {
       "owner": "P21",
       "status": "reviewed",

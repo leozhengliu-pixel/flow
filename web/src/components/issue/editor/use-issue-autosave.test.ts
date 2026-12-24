@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { useIssueAutosave } from './use-issue-autosave'
 
 afterEach(() => vi.useRealTimers())
@@ -33,4 +34,27 @@ describe('issue autosave state machine', () => {
     expect(save).toHaveBeenLastCalledWith({ title: 'First', description: 'Newer body' })
     expect(result.current.state).toBe('saved')
   })
+})
+
+it('saves a title before the debounce expires and forgets the editor on unmount', async () => {
+  vi.useFakeTimers()
+  const save = vi.fn().mockResolvedValue(undefined)
+  const { result, unmount } = renderHook(() => useIssueAutosave(save))
+  act(() => result.current.schedule({ title: 'just typed' }))
+  await act(() => flushBeforeSessionEnd())
+  expect(save).toHaveBeenCalledExactlyOnceWith({ title: 'just typed' })
+  unmount()
+  await flushBeforeSessionEnd()
+  expect(save).toHaveBeenCalledOnce()
+})
+
+it('drops the pending title when a peer ends the session, including on unmount', async () => {
+  vi.useFakeTimers()
+  const save = vi.fn().mockResolvedValue(undefined)
+  const { result, unmount } = renderHook(() => useIssueAutosave(save))
+  act(() => result.current.schedule({ title: 'last' }))
+  clearSessionCaches()
+  unmount()
+  await vi.advanceTimersByTimeAsync(600)
+  expect(save).not.toHaveBeenCalled()
 })

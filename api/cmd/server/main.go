@@ -504,6 +504,9 @@ func newHandler(s *server) http.Handler {
 		s.realtime.ordered, s.realtime.node = true, realtimeNodeTag(s.coordinator.InstanceID())
 		s.realtime.mu.Unlock()
 	}
+	if s.authDisabled {
+		s.store.SetSignInOff()
+	}
 	s.store.SetRealtimeSink(s.publishRealtime)
 	s.store.SetWebhookSink(s.dispatchDomainEvent)
 	s.store.SetAgentReplyListener(s.notifyAgentReply)
@@ -2328,7 +2331,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		if err := domain.ValidateTeamParent(data, team.ID, input.ParentTeamID); err != nil {
 			return fmt.Errorf("%w: %s", errInvalid, err)
 		}
-		if input.ParentTeamID != "" && !s.authDisabled && !canManageTeamHierarchy(data, input.ParentTeamID, data.Viewer.ID) {
+		if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && input.ParentTeamID != "" && apiKeyTeamRestrictionSelected(key) && !slices.Contains(key.TeamIDs, input.ParentTeamID) {
 			return store.ErrAuthForbidden
 		}
 		if len(data.TeamMembers) == 0 && len(persistedTeamMembers) > 0 {
@@ -2401,24 +2404,33 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
+	// A sub-team needs an owner of its parent team. The creator joins the
+	// parent teams with it, so each of them decides about it, as for joining a
+	// team. Both are checked on the stored memberships, in the write.
+	creator := store.TeamMembershipChangeRequest{TeamID: team.ID, UserID: authUser(r).ID, Member: true, Role: "owner", Origin: defaultTeamMemberOrigin(r), RetryConcurrentWrites: true, Creator: true}
+	ctx := r.Context()
+	if !s.authDisabled {
+		checkTeamMembershipGains(r, &creator)
+		ctx = store.WithTeamCreator(ctx, creator)
+	}
 	var err error
 	if s.store.BoundedMetadataEnabled() {
-		err = s.createTeamRecords(r.Context(), workspaceKey, team.ID, input.ParentTeamID, input.CopyFromTeamID, input, create)
+		err = s.createTeamRecords(ctx, workspaceKey, team.ID, input.ParentTeamID, input.CopyFromTeamID, input, create)
 	} else {
-		err = s.store.MutateWorkspace(r.Context(), workspaceKey, "team.created", team.ID, input, create)
+		err = s.store.MutateWorkspace(ctx, workspaceKey, "team.created", team.ID, input, create)
 	}
 	if err == nil {
 		// Without auth the development viewer is the creator; the in-memory row added above
 		// is not the persisted team_memberships row that issue visibility reads.
-		creatorID := authUser(r).ID
+		creator.WorkspaceID = workspaceID
 		if s.authDisabled {
-			creatorID = developmentCreatorID
+			creator.UserID = developmentCreatorID
 		}
 		// The team is committed: a lost write race of the creator's
 		// membership is rerun, never answered as a conflict (409 says
 		// nothing was written, and a client retry would find the key taken).
 		var created store.TeamMembershipChangeResult
-		created, err = s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: workspaceID, TeamID: team.ID, UserID: creatorID, Member: true, Role: "owner", Origin: defaultTeamMemberOrigin(r), RetryConcurrentWrites: true})
+		created, err = s.store.ChangeTeamMembership(r.Context(), creator)
 		if err == nil {
 			s.recordCreatedTeamMemberAudit(r.Context(), workspaceKey, requestTeamMemberActor(r, ""), teamMemberReasonTeamCreated, created.Changes)
 		} else if errors.Is(err, store.ErrConcurrentWrite) {
@@ -5593,7 +5605,12 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	var comment domain.Comment
 	// The event names the created comment beside the input (comment_events.go).
 	payload := &commentCreatedPayload{CommentCreateInput: &input}
-	err := s.store.MutateIssueCommentCreation(r.Context(), workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
+	// Internal callers can add a comment after committing an issue change.
+	ctx := r.Context()
+	if r.Pattern == "POST /api/issue-records/{id}/comments" || r.Pattern == "POST /api/issues/{id}/comments" {
+		ctx = store.WithRetryableEpochRead(ctx)
+	}
+	err := s.store.MutateIssueCommentCreation(ctx, workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
@@ -5809,6 +5826,15 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	parent := input.Type == "parent_of" || input.Type == "sub_issue_of"
+	var editors issueEditors
+	if parent {
+		var err error
+		if editors, err = s.issueEditors(r); err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+	}
 	var relation domain.IssueRelation
 	ctx := store.WithIssueRecordMutations(r.Context(), id)
 	if s.store.BoundedMetadataEnabled() {
@@ -5829,8 +5855,18 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 		if id == input.RelatedIssueID {
 			return errInvalid
 		}
-		if input.Type == "parent_of" && issueParentCreatesCycle(data, target.ID, issue.ID) || input.Type == "sub_issue_of" && issueParentCreatesCycle(data, issue.ID, target.ID) {
-			return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
+		if parent {
+			child, parentID := issue, target.ID
+			if input.Type == "parent_of" {
+				child, parentID = target, issue.ID
+			}
+			// The parent belongs to the sub-issue, whichever issue the route names.
+			if !editors.allow(s, *child, data.Issues, "editor") {
+				return issueParentForbidden
+			}
+			if issueParentCreatesCycle(data, child.ID, parentID) {
+				return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
+			}
 		}
 		relation = domain.IssueRelation{ID: idgen.New("relation_"), Type: input.Type, IssueID: id, RelatedIssueID: input.RelatedIssueID}
 		issue.Relations = append(issue.Relations, relation)
@@ -5850,12 +5886,14 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 	id, relationID := r.PathValue("id"), r.PathValue("relationId")
 	input := map[string]string{"relationId": relationID}
-	err := s.store.MutateWorkspace(store.WithIssueRecordMutations(r.Context(), id), workspaceKey(r), "issue.relation_removed", id, input, func(data *domain.Bootstrap) error {
+	// Only the stored relation tells whether it is the one to the parent.
+	var editors issueEditors
+	mutate := func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
 		}
-		if !toolAccess(r.Context()).issue(s, *issue, "editor") {
+		if !toolAccess(r.Context()).issue(s, *issue, "editor") || !editors.familyEdit(s)(*data, *issue) {
 			return store.ErrAuthForbidden
 		}
 		before := len(issue.Relations)
@@ -5875,15 +5913,27 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 			if !toolAccess(r.Context()).issue(s, *target, "viewer") {
 				return store.ErrAuthForbidden
 			}
+			if !editors.allow(s, *target, data.Issues, "viewer") {
+				return errNotFound
+			}
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
-			if removed.Type == "parent_of" {
-				setParent(data, target, "")
-			} else if removed.Type == "sub_issue_of" {
-				setParent(data, issue, "")
+			if removed.Type == "parent_of" || removed.Type == "sub_issue_of" {
+				child := issue
+				if removed.Type == "parent_of" {
+					child = target
+				}
+				if !editors.allow(s, *child, data.Issues, "editor") {
+					return issueParentForbidden
+				}
+				setParent(data, child, "")
 			}
 		}
 		appendRelationActivities(data, removed, "issue.relation_removed")
 		return nil
+	}
+	err := s.writeIssueFamily(r, func(ctx context.Context, current issueEditors) error {
+		editors = current
+		return s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, id), workspaceKey(r), "issue.relation_removed", id, input, mutate)
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
@@ -6591,8 +6641,8 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		if *input.DelegateID != "" && issue.Delegate == nil {
 			return nil, fmt.Errorf("%w: unknown delegate", errInvalid)
 		}
-		if issue.Delegate != nil && !issue.Delegate.CanDelegateToTeam(issue.Team) {
-			return nil, fmt.Errorf("%w: application cannot access or accept delegation in this team", errInvalid)
+		if issue.Delegate != nil && !issue.Delegate.CanDelegateToTeam(issue.Team, data.Teams, data.TeamSettings) {
+			return nil, fmt.Errorf("%w: %s", errInvalid, store.DelegationRefusal)
 		}
 		if previousDelegate != *input.DelegateID {
 			issue.AgentSessionID = ""
@@ -7764,6 +7814,16 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusForbidden, "You don't have permission to perform this action")
+		return
+	}
+	var refusal teamMembershipRefusal
+	if errors.As(err, &refusal) {
+		writeError(w, http.StatusForbidden, refusal.Error())
+		return
+	}
+	var refused issueEditRefusal
+	if errors.As(err, &refused) {
+		writeError(w, http.StatusForbidden, refused.Error())
 		return
 	}
 	if writeStoreConflict(w, err) {

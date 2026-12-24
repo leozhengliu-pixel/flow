@@ -1,13 +1,13 @@
 import { fetchSyncBatch, fetchSyncChanges, fetchSyncManifest, fetchSyncRecords, getDocument } from '@/lib/api'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, withReadCancellation } from '@/lib/api-client'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { RecordLoader, recordKey } from '@/lib/record-loader'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
-import { modelChanges, modelRecordKind, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
+import { modelChanges, modelRecordKind, queryWindowStreamSurface, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
 import { queryCoreSupported, initiativeCatalogSupported, queryWindowManifestMatches, queryWindowCoreSupported } from '@/lib/query-window-surfaces'
-import { queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
+import { projectWindowChanges, queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
 import { releaseQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
-import type { BootstrapData, FlowDocument, RecordKey, SyncChanges, SyncManifest, SyncPageRequest, SyncRecord, SyncRecordBatch, SyncRecordPage, WorkspaceSyncState } from '@/types/flow'
+import type { BootstrapData, FlowDocument, RecordKey, SyncChanges, SyncManifest, SyncPageRequest, SyncRecord, SyncRecordBatch, SyncRecordPage, SyncTransaction, WorkspaceSyncState } from '@/types/flow'
 
 export type SyncSurface = 'issue-detail' | 'document-detail' | 'document-directory' | 'people-directory' | 'trash-directory' | 'projects-page' | 'initiatives-page'
 
@@ -64,7 +64,32 @@ export function migratedSyncSignal(type: string, surface?: SyncSurface) {
 const arrayFields = 'users teams customers states labels issues cycles issueTemplates projectTemplates documentTemplates documents documentContentDrafts customerRequests customerStatuses customerTiers releases releasePipelines releaseNotes releaseHistory customEmojis asks loops slaRules issueSlas slaEvents drafts favorites favoriteFolders subscriptions auditLog trash importJobs exportJobs migrationJobs projects projectRelations projectStatuses initiatives initiativeRelations savedViews notifications notificationDeliveries pushSubscriptions triageResponsibilities triageRoutingRules triageAssignments workflowDefinitions workflowRuns emailIntakeAddresses emailIntakeMessages teamResourceSections teamPinnedResources agentActivities aiConversations aiPromptProgress issueSuggestions labelGroups apiKeys oauthApplications oauthAuthorizations webhooks integrationConnections identityProviders integrationDeliveries gitAutomationStates targetBranches reviews agentSessions agentSkills members teamMembers invitations'.split(' ')
 const objectFields = 'cycleSettings teamSettings projectUpdates initiativeUpdates comments activities notificationPreferences userSettings workspaceSettings'.split(' ')
 
+// The window holds more than the wire summary. Compare every incoming field
+// plus optional fields that a project edit can clear by omission.
+const optionalProjectFields = ['previousSlugIds', 'icon', 'creator', 'lead', 'startDate', 'targetDate', 'archivedAt']
+
+function issueOnlyChange(tx: SyncTransaction, client: SyncClient) {
+  let issue = false
+  for (const kind of [...tx.invalidations, ...tx.removals.map(row => row.key.kind)]) {
+    if (modelRecordKind(kind) !== 'issue') return false
+    issue = true
+  }
+  for (const row of tx.upserts) {
+    const kind = modelRecordKind(row.key.kind)
+    if (kind === 'issue') { issue = true; continue }
+    if (kind !== 'project' || row.completeness !== 'summary' || !row.value) return false
+    const held = client.get(row.key)?.value
+    if (!held || !row.value.name || !row.value.updatedAt) return false
+    for (const field of [...Object.keys(row.value), ...optionalProjectFields]) {
+      if (JSON.stringify(held[field]) !== JSON.stringify(row.value[field])) return false
+    }
+  }
+  return issue
+}
+
 export class SyncClient {
+  projectWindowRevision = 0
+  projectIssueRevision = 0
   readonly manifest: SyncManifest
   surface?: SyncSurface
   legacyRequired = false
@@ -103,7 +128,7 @@ export class SyncClient {
     this.transport = transport ?? {
       batch: (keys, signal) => fetchSyncBatch(workspaceKey, keys, 'detail', signal),
       page: (query, signal) => fetchSyncRecords(workspaceKey, query, signal),
-      changes: (after, signal) => fetchSyncChanges(workspaceKey, after, signal),
+      changes: (after, signal) => fetchSyncChanges(workspaceKey, after, signal, queryWindowStreamSurface(this.surface)),
     }
     this.loader = new RecordLoader({ authzEpoch: manifest.authzEpoch, fetch: this.transport.batch, onEpochChange: () => this.requestReset() })
   }
@@ -112,7 +137,7 @@ export class SyncClient {
   get head() { return this.cursor }
   get needsCatchUp() { return compareSyncVersions(this.cursor, this.targetHead) < 0 }
   get disposed() { return this.closed }
-  requestSignal(signal?: AbortSignal) { return signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal }
+  requestSignal(signal?: AbortSignal) { return signal ? withReadCancellation(signal, this.controller.signal) : this.controller.signal }
   get(key: RecordKey) { return this.records.get(recordKey({ ...key, kind: modelRecordKind(key.kind) })) }
   getDetail(key: RecordKey) { return this.get(key)?.loadedDetail?.value }
   releaseSummaries(keys: RecordKey[]) {
@@ -161,12 +186,12 @@ export class SyncClient {
     return this.records.get(token)
   }
 
-  async readWindow(query: SyncPageRequest) {
+  async readWindow(query: SyncPageRequest, signal?: AbortSignal) {
     this.assertActive()
     query = { ...query, kind: modelRecordKind(query.kind) }
     const pending = this.windows.begin(query)
     try {
-      const page = await this.transport.page(query, this.controller.signal)
+      const page = await this.transport.page(query, this.requestSignal(signal))
       this.checkEpoch(page.authzEpoch)
       if (this.windows.get(query) !== pending) throw new DOMException('Window superseded', 'AbortError')
       // Validate the continuation before installing any rows from an incompatible revision.
@@ -206,9 +231,9 @@ export class SyncClient {
     return record.value as unknown as FlowDocument
   }
 
-  catchUp(refreshOpenDocument?: () => void | Promise<void>): Promise<void> {
+  catchUp(refreshOpenDocument?: () => void | Promise<void>, signal?: AbortSignal): Promise<void> {
     if (this.catchingUp) return this.catchingUp
-    this.catchingUp = this.drainChanges(refreshOpenDocument).catch(error => this.failRequest(error)).finally(() => { this.catchingUp = undefined })
+    this.catchingUp = this.drainChanges(this.requestSignal(signal), refreshOpenDocument).catch(error => this.failRequest(error)).finally(() => { this.catchingUp = undefined })
     return this.catchingUp
   }
 
@@ -235,6 +260,8 @@ export class SyncClient {
     this.checkEpoch(page.authzEpoch)
     if (page.resyncRequired) { this.requestReset(); throw new SyncResetRequired('Sync baseline expired') }
     if (compareSyncVersions(page.next, this.cursor) < 0 || compareSyncVersions(page.next, page.head) > 0 || page.hasMore && page.next === this.cursor) throw new Error('Invalid sync cursor')
+    if (this.hasQueryWindows && this.surface === 'projects-page') page = projectWindowChanges(page)
+    const transactions = page.transactions
     if (this.hasQueryWindows) {
       if (queryWindowNeedsCore(page) && !this.pendingCore) { this.requestReset(); throw new SyncResetRequired('Core refresh required') }
       page = queryWindowChanges(page)
@@ -260,15 +287,23 @@ export class SyncClient {
       this.coreRevision = this.revision + 1
       this.collections = { ...this.collections, ...next.collections }
     }
+    // Both catch-up and live frames arrive here, before install merges the
+    // summaries. A separate settings invalidation already refreshed the core.
+    if (this.surface === 'projects-page') for (const tx of transactions) {
+      if (compareSyncVersions(tx.seq, this.cursor) <= 0) continue
+      if (!tx.upserts.length && !tx.removals.length && tx.invalidations.every(kind => kind === 'settings')) continue
+      if (issueOnlyChange(tx, this)) this.projectIssueRevision = this.revision + 1
+      else this.projectWindowRevision = this.revision + 1
+    }
     this.install(rows, invalidations, page.next)
     if (compareSyncVersions(page.head, this.targetHead) > 0) this.targetHead = page.head
   }
 
-  private async drainChanges(refreshOpenDocument?: () => void | Promise<void>) {
+  private async drainChanges(signal: AbortSignal, refreshOpenDocument?: () => void | Promise<void>) {
     this.assertActive()
     for (let pages = 0; ; pages++) {
       if (pages >= 100) throw new SyncResetRequired('Sync catch-up exceeds page budget')
-      const page = await this.transport.changes(this.cursor, this.controller.signal)
+      const page = await this.transport.changes(this.cursor, signal)
       this.checkEpoch(page.authzEpoch)
       // Resource windows need a fresh baseline on any head advance. The open
       // document can wait for its authorized replacement within the same epoch.
@@ -277,7 +312,7 @@ export class SyncClient {
         return refreshOpenDocument()
       }
       if (this.hasQueryWindows && queryWindowNeedsCore(page)) {
-        const manifest = await fetchSyncManifest(this.manifest.core.workspace.urlKey, this.controller.signal, undefined, this.surface as 'projects-page' | 'initiatives-page')
+        const manifest = await fetchSyncManifest(this.manifest.core.workspace.urlKey, signal, undefined, this.surface as 'projects-page' | 'initiatives-page')
         this.checkEpoch(manifest.authzEpoch)
         if (!queryWindowManifestMatches(this.manifest, manifest) || !queryWindowCoreSupported(manifest) || !retainQueryWindowCore(this, manifest.core)) this.requireLegacy('Core refresh unavailable')
         if (compareSyncVersions(page.next, this.cursor) < 0) continue
@@ -459,7 +494,7 @@ export async function fetchSurfaceBootstrap(workspaceKey: string, surface: SyncS
   try {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     // H0 stays fixed while pages load; catch-up starts at H0, never a later observed head.
-    await client.catchUp()
+    await client.catchUp(undefined, signal)
     return client.adapt()
   } catch (error) {
     client.dispose()

@@ -51,10 +51,12 @@ type SQLiteStore struct {
 	// documentCanonicalRefused (tests only) refuses BeginDocumentRead's
 	// canonical hydration, as an oversized or over-budget workspace row does.
 	documentCanonicalRefused atomic.Bool
-	metadataResidency        *metadataResidency
-	projectUpdateSources     projectUpdateSourceShares // project_update_source_share.go
-	logicalTestViews         []*metadataResidency
-	viewer                   domain.User
+	// signInOff: see SetSignInOff.
+	signInOff            atomic.Bool
+	metadataResidency    *metadataResidency
+	projectUpdateSources projectUpdateSourceShares // project_update_source_share.go
+	logicalTestViews     []*metadataResidency
+	viewer               domain.User
 	// The sinks are read after every committed write; atomics keep that
 	// read from queueing behind a writer holding mu.
 	realtimeSink atomic.Pointer[func(string, domain.RealtimeEvent)]
@@ -1873,10 +1875,11 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		refreshDisplayReferences(&next)
 		refreshIssueReferences(&next)
+		var takeViewer bool
 		originalViewerRole := next.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
 			next.Viewer = actor
-			role, teams, err := s.mutationActorAccess(ctx, next.Workspace.ID, actor.ID)
+			role, teams, err := s.viewerActorAccess(ctx, next.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			// Account-wide writes can visit workspaces the actor has left.
 			// Personal key creation requires an active workspace role.
 			if err != nil && (eventType == "api_key.created" || !errors.Is(err, ErrAuthForbidden)) {
@@ -1902,6 +1905,8 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 		}
 		next.FormerMembers = s.formerMemberLookup(ctx, s.db, &next)
+		readers := s.newIssueReadersLookup(ctx, s.db, workspaceKey, stored)
+		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, s.db, workspaceKey)
 		var progressInputs projectProgressInputs
 		progressChecks := copyWrite.base.progressChecks
@@ -1927,7 +1932,10 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		aggregateID, err := s.documentSubscriberCallback(ctx, s.db, mutate)(&next)
 		next.CollaborationUpdates = nil
-		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
+		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.IssueReaders = originalViewerRole, nil, nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		traceMark(ctx, "mutate")
 		if err != nil {
 			return err
@@ -1938,6 +1946,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			restoreMetadataRecordFields(ctx, &current, stored, fields)
 			restoreMetadataRecordFields(ctx, &next, stored, fields)
 		}
+		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
 		previousValues := json.RawMessage(nil)
 		if webhookEnabled {
 			previousValues = aggregatePreviousValues(current, next, aggregateID)
@@ -1970,6 +1979,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				return err
 			}
 		} else {
+			if err := s.recheckViewer(ctx, labelTx, workspaceKey, stored.Viewer, &next.Viewer, false); err != nil {
+				return err
+			}
 			changes, err := writeLabelAutomations(ctx, labelTx, workspaceKey, labelAutomations, &next, stored)
 			if err != nil {
 				return err
@@ -2236,8 +2248,19 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 			return err
 		}
 	}
+	moving := false
+	if event != nil {
+		_, moving = teamParentChange(event.Type, event.Payload)
+		if moving && before != nil {
+			// The callback has already applied the patch, including any null
+			// or unchanged parent field. Only an actual move copies members.
+			id := event.AggregateID
+			moving = before.TeamSettings[id].ParentTeamID != data.TeamSettings[id].ParentTeamID
+		}
+	}
 	var options *sql.TxOptions
-	if base != nil && len(base.progressProjects) > 0 {
+	if moving || base != nil && len(base.progressProjects) > 0 {
+		// Parent changes read the current subtree after locking its members.
 		// Progress rebuilt in the transaction counts issue rows other servers
 		// commit while it runs (see recordWriteTxOptions).
 		options = s.recordTxOptions()
@@ -2247,6 +2270,25 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
+	if moving {
+		members := map[string]bool{}
+		if tx.dialect != "sqlite" {
+			accounts, err := lockTeamMoveAccounts(ctx, tx, *data, event.AggregateID, "")
+			if err != nil {
+				return err
+			}
+			members, err = lockTeamMoveMemberships(ctx, tx, *data, event.AggregateID, "", accounts)
+			if err != nil {
+				return err
+			}
+		}
+		tx.teamMoveMembers = members
+	}
+	if before != nil {
+		if err := s.recheckViewer(ctx, tx, workspaceKey, before.Viewer, &data.Viewer, false); err != nil {
+			return err
+		}
+	}
 	if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
 		return err
 	}
@@ -2319,14 +2361,6 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	if err := writeImportInputs(ctx, tx, workspaceKey, inputData); err != nil {
 		return err
 	}
-	if event != nil && event.Type == "team.settings_updated" {
-		var change map[string]json.RawMessage
-		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			if err := syncTeamAncestorMembers(ctx, tx, data, event.AggregateID); err != nil {
-				return err
-			}
-		}
-	}
 	if event != nil && event.Type == "pulse.summary_scheduled" {
 		if len(notifications) == 0 && len(deliveries) == 0 {
 			*event = domain.DomainEvent{}
@@ -2393,6 +2427,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	} else if before == nil {
 		if err := writeWorkspaceMetadata(ctx, tx, workspaceKey, data.Workspace.ID, raw); err != nil {
+			return err
+		}
+	}
+	if tx.teamMoveMembers != nil {
+		if _, err := syncTeamAncestorMembers(ctx, tx, *target, event.AggregateID, tx.teamMoveMembers); err != nil {
 			return err
 		}
 	}
@@ -2688,7 +2727,7 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 	if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: idgen.New("evt_"), Type: "workspace.updated", AggregateID: workspace.ID, Payload: payload, CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspace.ID}); err != nil {
 		return domain.Bootstrap{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
 		return domain.Bootstrap{}, err
 	}
 	if renaming {

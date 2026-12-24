@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,22 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 			return user, membership, err
 		}
 	}
+	// Join the profile to its membership only in the request's own SQL
+	// snapshot. Keep the potentially long team list separate.
+	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && issueRecordSQLSnapshot(ctx) &&
+		held.database == s.db && held.workspace == workspace && held.metadata.Workspace.ID == workspaceID &&
+		userID != "" && !strings.HasPrefix(userID, "app_") {
+		user, role, _, err := s.readResourcePrincipal(ctx, workspaceID, userID, false)
+		if err == nil {
+			membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
+			return user, membership, err
+		}
+		if !errors.Is(err, ErrAuthForbidden) {
+			return domain.User{}, issueQueryMembership{}, err
+		}
+		// An absent user and a missing membership have different errors.
+	}
+
 	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
 	if err != nil {
 		return domain.User{}, issueQueryMembership{}, err
@@ -61,10 +78,11 @@ func (s *SQLiteStore) readIssueViewerEpoch(ctx context.Context, workspaceID, use
 	var generation string
 	var active int
 	var epoch int64
-	err := s.db.QueryRowContext(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.generation,
+	query, args := streamWorkspaceQuery(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.generation,
 		COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "w.workspace_id")+`),0)
 		FROM workspace_states w CROSS JOIN record_journal_mode m JOIN auth_users u ON u.id=?
-		WHERE w.workspace_id=? AND m.id=1 AND m.enabled=1`, userID, workspaceID).
+		WHERE w.workspace_id=? AND m.id=1 AND m.enabled=1`, userID, workspaceID)
+	err := s.db.QueryRowContext(ctx, query, args...).
 		Scan(&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &generation, &epoch)
 	user.Email, user.Active, user.EmailVerified, user.Deleted = email.String, active == 1, verified.Valid, deleted.Valid
 	return user, generation, epoch, err

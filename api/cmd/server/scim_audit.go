@@ -115,22 +115,37 @@ func scimChangedAttributes(before, after map[string]any) []string {
 	return changed
 }
 
+// Keep the released member as the subject of the audit event.
+func (s *server) auditSCIMReleasedRoles(r *http.Request, key, ws string, item store.SCIMUser) {
+	if len(item.ParentChanges) > 0 {
+		s.recordTeamMemberAudit(r.Context(), key, s.scimTeamMemberActor(r, "", ""), "", item.ParentChanges, nil)
+	}
+	if changes := item.ReleasedRoles; changes != nil {
+		for _, entry := range s.scimRoleChangeAudits(r.Context(), ws, changes.RolesBefore, changes.RolesAfter, nil) {
+			s.recordSCIMAudit(r, key, []scimAuditEntry{entry})
+		}
+	}
+}
+
 // scimRoleChangeAudits compares membership roles before and after a write
 // and returns one role_changed entry per member whose role changed.
 func (s *server) scimRoleChangeAudits(ctx context.Context, workspaceID string, before, after map[string]store.SCIMMemberState, extra map[string]any) []scimAuditEntry {
 	ids := make([]string, 0, len(after))
 	for userID := range after {
-		ids = append(ids, userID)
+		if previous, ok := before[userID]; ok && previous.Role != after[userID].Role {
+			ids = append(ids, userID)
+		}
 	}
 	slices.Sort(ids)
 	entries := []scimAuditEntry{}
+	users, err := s.store.SCIMUsersByID(ctx, workspaceID, ids)
+	if err != nil {
+		log.Printf("SCIM audit subjects workspace=%s: %v", workspaceID, err)
+	}
 	for _, userID := range ids {
-		previous, ok := before[userID]
-		if !ok || previous.Role == after[userID].Role {
-			continue
-		}
+		previous := before[userID]
 		metadata := map[string]any{"userId": userID, "roleBefore": previous.Role, "roleAfter": after[userID].Role}
-		if item, err := s.store.SCIMUser(ctx, workspaceID, userID); err == nil {
+		if item, ok := users[userID]; ok {
 			metadata = scimUserAuditSubject(item)
 			metadata["roleBefore"], metadata["roleAfter"] = previous.Role, after[userID].Role
 		}
@@ -163,6 +178,9 @@ func scimGroupAuditSubject(group store.SCIMGroup) map[string]any {
 }
 
 func scimCappedList(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
 	if len(values) > scimAuditListCap {
 		return values[:scimAuditListCap]
 	}
@@ -171,45 +189,14 @@ func scimCappedList(values []string) []string {
 
 // scimGroupMemberAudit is a members_changed entry for a group's net member
 // change (user ids, at most scimAuditListCap of each listed).
-func scimGroupMemberAudit(group store.SCIMGroup, before []store.SCIMGroupMember) (scimAuditEntry, bool) {
-	previous, next := map[string]bool{}, map[string]bool{}
-	for _, member := range before {
-		previous[member.UserID] = true
-	}
-	added, removed := []string{}, []string{}
-	for _, member := range group.Members {
-		next[member.UserID] = true
-		if !previous[member.UserID] {
-			added = append(added, member.UserID)
-		}
-	}
-	for _, member := range before {
-		if !next[member.UserID] {
-			removed = append(removed, member.UserID)
-		}
-	}
-	if len(added) == 0 && len(removed) == 0 {
-		return scimAuditEntry{}, false
-	}
+func scimGroupMemberAudit(changes store.SCIMGroupChanges) scimAuditEntry {
+	group := changes.After
+	added, removed := changes.Added, changes.Removed
 	metadata := scimGroupAuditSubject(group)
 	metadata["added"], metadata["addedCount"] = scimCappedList(added), len(added)
 	metadata["removed"], metadata["removedCount"] = scimCappedList(removed), len(removed)
-	metadata["memberCount"] = len(group.Members)
-	return scimAuditEntry{action: "members_changed", resourceType: scimAuditGroupResource, resourceID: group.ID, metadata: metadata}, true
-}
-
-func scimGroupMemberIDs(members ...[]store.SCIMGroupMember) []string {
-	seen := map[string]bool{}
-	ids := []string{}
-	for _, list := range members {
-		for _, member := range list {
-			if !seen[member.UserID] {
-				seen[member.UserID] = true
-				ids = append(ids, member.UserID)
-			}
-		}
-	}
-	return ids
+	metadata["memberCount"] = changes.MembersBefore + len(added) - len(removed)
+	return scimAuditEntry{action: "members_changed", resourceType: scimAuditGroupResource, resourceID: group.ID, metadata: metadata}
 }
 
 // scimDeprovisionAction is the workspace's deprovisioning setting.
@@ -235,11 +222,9 @@ func (s *server) removeSCIMMember(r *http.Request, workspaceKey, workspaceID, us
 	if err != nil {
 		return false, err
 	}
-	if err := s.store.DetachSCIMUserTeams(r.Context(), workspaceID, userID); err != nil {
-		return true, err
-	}
+	err = s.store.DetachSCIMUserTeams(r.Context(), workspaceID, userID)
 	s.recordTeamMemberAudit(r.Context(), workspaceKey, s.scimTeamMemberActor(r, "", ""), teamMemberReasonWorkspaceMemberRemoved, changes, nil)
-	return true, nil
+	return true, err
 }
 
 // resyncSCIMUserTeams re-adds a restored member to the teams linked to their
@@ -249,16 +234,7 @@ func (s *server) resyncSCIMUserTeams(r *http.Request, workspaceKey, workspaceID,
 	if err != nil {
 		return err
 	}
-	for _, groupID := range groups {
-		group, err := s.store.SCIMGroup(r.Context(), workspaceID, groupID)
-		if err != nil {
-			continue
-		}
-		if err := s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.syncSCIMGroupTeams(r, workspaceKey, workspaceID, groups)
 }
 
 // applySCIMProfileSettings maps SCIM profile attributes onto the member's

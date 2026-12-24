@@ -109,7 +109,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		if s.authDisabled {
 			viewer := s.store.DefaultViewer()
 			ctx := context.WithValue(s.withAuditRequest(r, viewer, nil), authUserContextKey{}, viewer)
-			ctx = store.ContextWithActor(ctx, viewer)
+			ctx = store.ContextWithServerViewer(ctx, viewer)
 			ctx = store.ContextWithRealtimeClient(ctx, r.Header.Get("X-Client-ID"))
 			r = r.WithContext(ctx)
 			if !s.authorizeWorkspaceRequest(w, r, viewer) {
@@ -800,6 +800,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
+	if r.URL.Path == "/api/realtime/events" && r.URL.Query().Has("workspaceId") {
+		if !s.matchStreamWorkspace(w, r, key, r.URL.Query().Get("workspaceId")) {
+			return false
+		}
+	}
 	editorSave := false
 	if s.canUseDocumentPointSave(r) && r.Method == http.MethodPatch {
 		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
@@ -966,8 +971,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if selfService && joining && !workspaceAdminRole(role) {
 		teamID := s.store.ResolveTeamID(key, teamIDFromWorkspacePath(r.URL.Path))
 		settings := data.TeamSettings[teamID]
-		if role == "guest" || strings.EqualFold(settings.Access, "private") || strings.EqualFold(settings.Access, "restricted") || strings.EqualFold(settings.MembershipRestriction, "members") || strings.EqualFold(settings.MembershipRestriction, "owners") {
-			writeError(w, http.StatusForbidden, "This team requires an invitation")
+		if teamNeedsInvitation(settings, role) {
+			writeError(w, http.StatusForbidden, teamInvitationRequired.Error())
 			return false
 		}
 	}
@@ -2649,31 +2654,9 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.EqualFold(input.Role, "owner") && !s.authDisabled {
-		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
-		if writeAuthCheckFailure(w, err) {
-			return
-		}
-		if err != nil || status != "active" || !workspaceAdminRole(role) {
-			writeError(w, http.StatusForbidden, "Only workspace owners and admins can invite owners")
-			return
-		}
-	}
-	if input.Role == "guest" && !data.WorkspaceSettings.GuestsAllowed {
-		writeError(w, http.StatusForbidden, "Guest accounts are disabled for this workspace")
-		return
-	}
 	input.TeamIDs = uniqueStrings(input.TeamIDs)
-	if !s.authDisabled {
-		team, denied, err := s.inviteTeamDenied(r, data, input.TeamIDs)
-		if err != nil {
-			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
-			return
-		}
-		if denied {
-			writeError(w, http.StatusForbidden, fmt.Sprintf("You can't add people to %s", team.Name))
-			return
-		}
+	if !s.checkInvitation(w, r, data, input.Role, input.TeamIDs) {
+		return
 	}
 	if s.authDisabled {
 		var created []domain.Invitation
@@ -2709,12 +2692,8 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 	result := make([]domain.Invitation, 0, len(input.Emails))
 	for _, email := range input.Emails {
 		email = strings.ToLower(strings.TrimSpace(email))
-		if len(data.WorkspaceSettings.AllowedDomains) > 0 {
-			parts := strings.Split(email, "@")
-			if len(parts) != 2 || !slices.Contains(data.WorkspaceSettings.AllowedDomains, parts[1]) {
-				writeError(w, http.StatusForbidden, "Email domain is not approved for this workspace")
-				return
-			}
+		if !checkInvitationDomain(w, data, email) {
+			return
 		}
 		item, err := s.store.Invite(r.Context(), data.Workspace.ID, authUser(r).ID, email, input.Role, input.TeamIDs)
 		if err != nil {
@@ -2735,42 +2714,131 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, result)
 }
 
+func (s *server) checkInvitation(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, role string, teamIDs []string) bool {
+	if workspaceAdminRole(role) && !s.authDisabled {
+		if key := documentRecordCredential(r); key != nil && key.Actor != "app" && !apiKeyHasScope(*key, "admin") {
+			writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
+			return false
+		}
+		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
+		if writeAuthCheckFailure(w, err) {
+			return false
+		}
+		if err != nil || status != "active" || !workspaceAdminRole(role) {
+			writeError(w, http.StatusForbidden, "Only workspace owners and admins can invite owners and admins")
+			return false
+		}
+	}
+	if role == "guest" && !data.WorkspaceSettings.GuestsAllowed {
+		writeError(w, http.StatusForbidden, "Guest accounts are disabled for this workspace")
+		return false
+	}
+	if !s.authDisabled {
+		denied, unknown, err := s.inviteTeamDenied(r, data, teamIDs, role)
+		if err != nil {
+			respondMutation(w, store.PreWriteDatabaseError(err), http.StatusCreated, nil)
+			return false
+		}
+		if denied != nil {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("You can't add people to %s", denied.Name))
+			return false
+		}
+		if unknown {
+			writeError(w, http.StatusBadRequest, "invalid team")
+			return false
+		}
+	}
+	return true
+}
+
+func checkInvitationDomain(w http.ResponseWriter, data domain.Bootstrap, email string) bool {
+	if len(data.WorkspaceSettings.AllowedDomains) > 0 {
+		parts := strings.Split(email, "@")
+		if len(parts) != 2 || !slices.Contains(data.WorkspaceSettings.AllowedDomains, parts[1]) {
+			writeError(w, http.StatusForbidden, "Email domain is not approved for this workspace")
+			return false
+		}
+	}
+	return true
+}
+
 // inviteTeamDenied reports the first team an invitation names that the inviter may not add people to. Invitations
 // of any role can name teams (the invitee joins them when they accept), under the rule for adding a member to a
 // team directly: workspace admins may use any team, private ones included; anyone else needs the team's member
-// management permission, which also requires being on a private team. A team that does not exist is left to the
-// store, which refuses it as an invalid team.
-func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamIDs []string) (domain.Team, bool, error) {
+// management permission, which also requires being on a private team. Everyone but a guest also joins the parent
+// teams, so these need it too; the answer names the team of the invitation. A team that does not exist is left to
+// the store, which refuses it as an invalid team. unknown reports a refused team that the inviter or their key is
+// not shown: it has to be answered like one that does not exist.
+func (s *server) inviteTeamDenied(r *http.Request, data domain.Bootstrap, teamIDs []string, invitedRole string) (denied *domain.Team, unknown bool, err error) {
 	if len(teamIDs) == 0 {
-		return domain.Team{}, false, nil
+		return nil, false, nil
 	}
 	actorID := authUser(r).ID
 	role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, actorID)
 	if err != nil {
-		return domain.Team{}, false, err
+		return nil, false, err
 	}
 	if status != "active" {
-		return domain.Team{}, false, store.ErrAuthForbidden
+		return nil, false, store.ErrAuthForbidden
 	}
-	if workspaceAdminRole(role) {
-		return domain.Team{}, false, nil
+	key := documentRecordCredential(r)
+	limited := key != nil && apiKeyTeamRestrictionSelected(*key)
+	if workspaceAdminRole(role) && !limited {
+		return nil, false, nil
 	}
+	allowed := map[string]bool{}
+	refused := func(teamID string) (bool, error) {
+		seen := map[string]bool{}
+		for id := teamID; id != "" && !seen[id]; id = data.TeamSettings[id].ParentTeamID {
+			seen[id] = true
+			if invitedRole == "guest" && id != teamID {
+				break
+			}
+			if allowed[id] {
+				continue
+			}
+			if limited && !slices.Contains(key.TeamIDs, id) {
+				return true, nil
+			}
+			if !workspaceAdminRole(role) {
+				settings := data.TeamSettings[id]
+				teamRole, err := s.store.TeamRole(r.Context(), data.Workspace.ID, id, actorID)
+				if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+					return false, err
+				}
+				private := slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id && team.Private })
+				if private && id == teamID && teamRole == "" || !teamOperationAllowed(settings, settings.MemberPermission, teamRole, role) {
+					return true, nil
+				}
+			}
+			allowed[id] = true
+		}
+		return false, nil
+	}
+	var access *store.AccessContext
 	for _, teamID := range teamIDs {
 		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
 		if index < 0 {
 			continue
 		}
-		team := data.Teams[index]
-		settings := data.TeamSettings[teamID]
-		teamRole, err := s.store.TeamRole(r.Context(), data.Workspace.ID, teamID, actorID)
-		if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
-			return domain.Team{}, false, err
+		if no, err := refused(teamID); err != nil {
+			return nil, false, err
+		} else if !no {
+			continue
 		}
-		if team.Private && teamRole == "" || !teamOperationAllowed(settings, settings.MemberPermission, teamRole, role) {
-			return team, true, nil
+		if access == nil {
+			resolved, err := s.store.ResolveAccess(r.Context(), data.Workspace.URLKey, actorID, key)
+			if err != nil {
+				return nil, false, err
+			}
+			access = &resolved
 		}
+		if access.TeamRowAllowed(teamID) {
+			return &data.Teams[index], false, nil
+		}
+		unknown = true
 	}
-	return domain.Team{}, false, nil
+	return nil, unknown, nil
 }
 
 func (s *server) invitationPreview(w http.ResponseWriter, r *http.Request) {
@@ -2834,21 +2902,45 @@ func (s *server) resendInvitation(w http.ResponseWriter, r *http.Request) {
 	if s.authDisabled {
 		invitationID := r.PathValue("invitationId")
 		var resent domain.Invitation
+		guestDisabled := errors.New("Guest accounts are disabled for this workspace")
 		err := s.store.MutateWorkspace(r.Context(), r.PathValue("workspaceKey"), "workspace_invitation.resent", invitationID, nil, func(workspace *domain.Bootstrap) error {
 			index := slices.IndexFunc(workspace.Invitations, func(item domain.Invitation) bool { return item.ID == invitationID && item.Status == "pending" })
 			if index < 0 {
 				return errNotFound
 			}
 			now := time.Now().UTC()
+			if workspace.Invitations[index].Role == "guest" && !workspace.WorkspaceSettings.GuestsAllowed {
+				return guestDisabled
+			}
 			workspace.Invitations[index].Token, workspace.Invitations[index].CreatedAt, workspace.Invitations[index].ExpiresAt = randomURLToken(24), now, now.Add(7*24*time.Hour)
 			resent = workspace.Invitations[index]
 			return nil
 		})
+		if errors.Is(err, guestDisabled) {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
 		respondMutation(w, err, http.StatusOK, resent)
 		return
 	}
-	invitation, err := s.store.ResendInvitation(r.Context(), data.Workspace.ID, r.PathValue("invitationId"))
-	if err == nil && s.mailer != nil {
+	pending, err := s.store.PendingInvitation(r.Context(), data.Workspace.ID, r.PathValue("invitationId"))
+	if err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
+	if !s.checkInvitation(w, r, data, pending.Role, pending.TeamIDs) || !checkInvitationDomain(w, data, pending.Email) {
+		return
+	}
+	invitation, err := s.store.ReissueInvitation(r.Context(), pending, authUser(r).ID)
+	if errors.Is(err, store.ErrAuthForbidden) {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
+	if err != nil {
+		writeErrorFor(w, r, http.StatusBadRequest, err)
+		return
+	}
+	if s.mailer != nil {
 		// The resent email comes from whoever resent it, so replies reach someone who is acting on it now.
 		err = s.mailer.sendInvitation(invitation.Email, data.Workspace.Name, authUser(r), invitation.Token)
 	}
@@ -2922,6 +3014,7 @@ func (s *server) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	accepted, err := s.store.AcceptInvitationWithChanges(r.Context(), input.Token, authUser(r).ID)
 	membership := accepted.Membership
 	if err == nil {
+		r = r.WithContext(context.WithoutCancel(r.Context()))
 		actor := requestTeamMemberActor(r, "")
 		actor.source = teamMemberSourceInvitation
 		s.recordTeamMemberAudit(r.Context(), membership.Workspace.URLKey, actor, teamMemberReasonInvitationAccepted, accepted.Changes, map[string]any{"invitationId": accepted.InvitationID, "inviterId": accepted.InviterID})

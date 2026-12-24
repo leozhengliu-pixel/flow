@@ -90,14 +90,16 @@ func TestPersonalChatMessageWaitsForItsAccessCheck(t *testing.T) {
 	queue := func(t *testing.T) (domain.ChatJob, string) {
 		t.Helper()
 		notice := p.queueNotice(t, user, "single", domain.Notification{Type: "projectReminder", Category: "reminders", SourceType: "project", SourceID: project, ProjectID: project, Title: "Open project"})
+		at := time.Now().UTC()
 		if err := repo.MutateNotificationDelivery(t.Context(), p.workspace, "delivery_"+notice.ID, func(item *domain.NotificationDelivery) error {
-			item.Channel, item.Status = "chat", "delivering"
+			item.Channel, item.Status, item.UpdatedAt = "chat", "delivering", at
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(chatPersonalJob{DeliveryID: "delivery_" + notice.ID, NotificationID: notice.ID, UserID: user.ID, OpenID: f.identity.OpenID})
-		job := domain.ChatJob{ID: idgen.New("notice-job-"), WorkspaceKey: p.workspace, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: idgen.New("notice-dedup-"), Payload: payload}
+		id := store.PersonalChatJobID("delivery_"+notice.ID, at)
+		job := domain.ChatJob{ID: id, WorkspaceKey: p.workspace, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: payload}
 		if added, err := repo.EnqueueChatJob(t.Context(), job); err != nil || !added {
 			t.Fatal(added, err)
 		}
@@ -438,7 +440,6 @@ func TestEveryNotificationSourceHasADeliveryRule(t *testing.T) {
 		// Taken over from one of the above.
 		"sourceType":        "an activity or a comment of the issue it names",
 		"thread.sourceType": "an agent's answer: an issue, a document or a project",
-		"resourceType":      "the question whether that answer may be told",
 		"values[13]":        "a stored notification",
 		"row.SourceType":    "a stored notification, or the coding session it is about",
 		"":                  "set after the notification was made",

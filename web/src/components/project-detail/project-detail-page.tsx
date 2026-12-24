@@ -1,3 +1,5 @@
+import { MyIssuesListError } from '@/components/my-issues/my-issues-list'
+import { LoadingContainer } from '@/components/ui/loading-caret'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIsSplitView } from '@/components/split-view'
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -794,6 +796,8 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             />
           )}
           {tab === "requests" && props.issueData && (
+            requestIssues.error ? <MyIssuesListError message={requestIssues.error} onRetry={requestIssues.retry}/> :
+            requestIssues.loading ? <LoadingContainer loading label="Loading issues"/> :
             <ProjectCustomerRequestsPage data={props.issueData} project={displayedProject} issues={customerIssues} />
           )}
           {/* Comment and update threads show their agent sessions inline (one task directory for the page); a session
@@ -886,6 +890,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             users={users}
             loading={insightIssues.loading}
             error={Boolean(insightIssues.error)}
+            onRetry={insightIssues.retry}
           />
         )}
       </div>

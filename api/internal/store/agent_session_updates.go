@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,9 +33,10 @@ func (s *SQLiteStore) UpdateAgentTaskSession(ctx context.Context, workspace, id 
 	return s.updateAgentTaskSession(ctx, workspace, id, nil, mutate)
 }
 
-func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id string, lease *string, mutate func(*domain.AgentTask) error) (domain.AgentTask, error) {
+func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id string, claim *domain.AgentTask, mutate func(*domain.AgentTask) error) (domain.AgentTask, error) {
 	for attempt := 0; attempt < 5; attempt++ {
-		task, err := s.AgentTask(ctx, workspace, id)
+		stored, err := s.storedAgentTask(ctx, workspace, id)
+		task := stored.AgentTask
 		if err != nil {
 			return task, err
 		}
@@ -43,18 +45,36 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 			// change (and publish no update that would refresh it into view).
 			return task, ErrAgentTaskArchived
 		}
+		if claim != nil && (stored.Status != "pending" || stored.lease != claim.DeliveryLease || !stored.deliveryVersion(claim.Version)) {
+			return task, ErrIssueVersion
+		}
 		if err := mutate(&task); err != nil {
 			return task, err
 		}
-		raw, err := json.Marshal(task)
+		// An edit before delivery updates the activity time but leaves the prompt due.
+		if claim == nil && task.Status == "pending" && (stored.lease != "" || stored.DeliveredAt != nil || stored.FailedSends > 0) {
+			if !slices.Equal(task.Plan, stored.Plan) || len(task.ExternalURLs) > 0 && !slices.Equal(task.ExternalURLs, stored.ExternalURLs) {
+				stored.Acknowledged = true
+			}
+		}
+		stored.AgentTask = task
+		if claim != nil || stored.Acknowledged {
+			stored.FailedSends = 0
+		}
+		raw, err := json.Marshal(stored)
 		if err != nil {
 			return task, err
 		}
-		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at=''`
-		args := []any{raw, agentTaskStaleAt(task), workspace, id, task.Version}
-		if lease != nil {
-			query += " AND lease_until=?"
-			args = append(args, *lease)
+		query := `UPDATE application_agent_tasks SET data=?,stale_at=?`
+		args := []any{raw, agentTaskStaleAt(task)}
+		if claim != nil || stored.Acknowledged && stored.lease == "" {
+			query += ",lease_until='',next_attempt=?"
+			args = append(args, formatStoredTime(time.Now().Add(24*time.Hour+time.Minute)))
+		}
+		query += " WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND lease_until=? AND " + s.agentTaskDataMatch()
+		args = append(args, workspace, id, task.Version, stored.lease, stored.raw)
+		if claim != nil {
+			query += " AND status='pending'"
 		}
 		result, err := s.db.ExecContext(ctx, query, args...)
 		if err != nil {
@@ -65,8 +85,6 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		} else if count == 1 {
 			s.publishAgentTaskUpdate(workspace, task)
 			return task, nil
-		} else if lease != nil {
-			return task, ErrIssueVersion
 		}
 	}
 	return domain.AgentTask{}, ErrIssueVersion
@@ -88,17 +106,11 @@ func (s *SQLiteStore) publishAgentTaskUpdate(workspace string, task domain.Agent
 // MarkAgentTaskDelivered records when the latest event reached the agent;
 // the agent then has domain.AgentAcknowledgementWindow to respond.
 func (s *SQLiteStore) MarkAgentTaskDelivered(ctx context.Context, claim domain.AgentTask, at time.Time) error {
-	_, err := s.updateAgentTaskSession(ctx, claim.WorkspaceKey, claim.ID, &claim.DeliveryLease, func(task *domain.AgentTask) error {
-		if task.Version != claim.Version {
-			return ErrNoMutation
-		}
+	_, err := s.updateAgentTaskSession(ctx, claim.WorkspaceKey, claim.ID, &claim, func(task *domain.AgentTask) error {
 		at := at.UTC()
 		task.DeliveredAt = &at
 		return nil
 	})
-	if err == ErrNoMutation {
-		return nil
-	}
 	return err
 }
 

@@ -411,6 +411,10 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		response["session"] = task
 		prompt, err := s.renderAgentRunTaskContext(r, task)
 		if err != nil {
+			if status, detail := protocolStoreFailure(w, err); status != 0 {
+				writeError(w, status, detail)
+				return
+			}
 			writeError(w, http.StatusConflict, "the run's application or requester no longer has access to the session")
 			return
 		}
@@ -487,7 +491,7 @@ func (s *server) builtinRunRequest(r *http.Request, task domain.AgentTask) (*htt
 	ctx := r.Context()
 	app, err := s.store.ApplicationByUser(ctx, task.AppUserID)
 	if err != nil || !app.Active || !app.Builtin || !slices.Contains(app.AccessTeamIDs(), task.TeamID) {
-		return nil, domain.Bootstrap{}, domain.User{}, domain.APIKey{}, store.ErrAuthForbidden
+		return nil, domain.Bootstrap{}, domain.User{}, domain.APIKey{}, refusedAccess(store.ErrAuthForbidden, err)
 	}
 	appUser := app.User()
 	key := domain.APIKey{CreatorID: appUser.ID, SubjectUserID: appUser.ID, Actor: "app", Scopes: app.Scopes, TeamRestriction: "selected", TeamIDs: app.AccessTeamIDs(), OAuthClientID: app.ClientID}
@@ -645,27 +649,42 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 	key := ""
 	if input.ActivityID != "" {
 		key = "activity:" + input.ActivityID
-		if cached, found, err := s.store.AgentRunKey(r.Context(), run.ID, key); err == nil && found {
+		cached, found, err := s.store.AgentRunKey(r.Context(), run.ID, key)
+		if err != nil {
+			writeReceiverFailure(w, err, "the activity could not be read")
+			return
+		}
+		if found {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			_, _ = w.Write(cached)
 			return
 		}
 	}
 	task, err := s.store.AgentTask(r.Context(), run.WorkspaceKey, run.SessionID)
+	if accessReadFailed(err) {
+		writeReceiverFailure(w, err, "the session could not be read")
+		return
+	}
 	if err != nil {
-		if !writeReceiverConflict(w, err) {
-			writeError(w, http.StatusConflict, "This run's session takes no activities (chat sessions move to activities later)")
-		}
+		writeError(w, http.StatusConflict, "This run's session takes no activities (chat sessions move to activities later)")
 		return
 	}
 	app, err := s.store.ApplicationByUser(r.Context(), task.AppUserID)
+	if accessReadFailed(err) {
+		writeReceiverFailure(w, err, "application access could not be read")
+		return
+	}
 	if err != nil || !app.Active || !slices.Contains(app.AccessTeamIDs(), task.TeamID) {
 		writeError(w, http.StatusForbidden, "The application no longer has access to this session")
 		return
 	}
 	if input.Type == "response" {
 		// What the run says it changed comes from its tool calls (agent_run_outcomes.go).
-		input.Body = s.agentRunCheckedResponse(r, run, task, input.Body)
+		input.Body, err = s.agentRunCheckedResponse(r, run, task, input.Body)
+		if err != nil {
+			writeReceiverFailure(w, err, "the response could not be checked")
+			return
+		}
 	}
 	activity := domain.AgentActivity{ActorID: task.AppUserID, Type: input.Type, Body: input.Body, Signal: input.Signal, SignalMetadata: input.SignalMetadata, Ephemeral: input.Ephemeral, ToolCall: input.ToolCall}
 	if input.Content != nil && input.Type == "action" {
@@ -676,6 +695,10 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 		updated, err := s.store.AppendAgentActivity(r.Context(), task.WorkspaceKey, task.ID, task.Version, activity)
 		if errors.Is(err, store.ErrIssueVersion) && attempt < 3 {
 			current, readErr := s.store.AgentTask(r.Context(), task.WorkspaceKey, task.ID)
+			if accessReadFailed(readErr) {
+				writeReceiverFailure(w, readErr, "the session could not be read")
+				return
+			}
 			if readErr == nil && current.Version != task.Version {
 				task = current
 				continue

@@ -733,7 +733,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         // The reference app: with no issue open, details sit beside the list — the view's
         // card stack on saved views, the shared summary card elsewhere (same
         // component as My issues); custom detailsPanel pages keep their own.
-        aside={detailsOpen && editorMode !== 'create' && !previewIssue && !split && !insightsOpen && !detailsPanel && !savedView && !summaryLoading ? <MyIssuesSummaryCard summary={summary} onItemSelect={summaryFilter}/> : savedView && detailsOpen && !previewIssue && !split && !insightsOpen ? <SavedViewDetailsPanel
+        aside={detailsOpen && editorMode !== 'create' && !previewIssue && !split && !insightsOpen && !detailsPanel && !savedView && !summaryLoading ? <MyIssuesSummaryCard summary={summary} onItemSelect={summaryFilter}/> : savedView && detailsOpen && !previewIssue && !split && !insightsOpen ? <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
           inline
           belowFilterBar={Boolean((bandActive && extraFilters.length > 0) || viewEditor)}
           favorite={savedViewFavorite}
@@ -786,6 +786,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         groups={listGroups}
         loading={scopedDisplayResult.loading}
         error={scopedDisplayResult.error}
+        onClearError={scopedDisplayResult.retry}
         windowed={windowedList}
         onHideGroup={groupId => changeDisplay({ ...display, hiddenGroupIds: [...new Set([...display.hiddenGroupIds, groupId])] })}
         selectedIds={selection.selectedIds}
@@ -829,7 +830,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               onClose={() => setPreviewIssueId(undefined)}
             />
           ) : savedView ? (
-            <SavedViewDetailsPanel
+            <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}
@@ -869,7 +870,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               onSummaryItemSelect={summaryFilter}
             />}
             {detailsPanel && detailsOpen && !previewIssue && !insightsOpen && detailsPanel}
-            {savedView && detailsOpen && !previewIssue && <SavedViewDetailsPanel
+            {savedView && detailsOpen && !previewIssue && <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}

@@ -317,23 +317,24 @@ func (s *realtimeSubscriber) close() {
 	s.retained, s.base, s.pending, s.held = 0, 0, nil, nil
 }
 
-func (h *realtimeHub) subscribeTransport(workspace, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, since, true, acquire)
+	return h.subscribeLockedMode(workspace, workspaceID, since, true, acquire)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps
 // middleware, so the deadline covers a blocked socket flush as well.
 type realtimeBudgetWriter struct {
 	http.ResponseWriter
-	budget     *realtimeBudget
-	telemetry  *telemetry.Recorder
-	frames     []realtimeEventKey
-	frameBytes int64
-	share      int64 // held for the opening and not spent yet
-	wrote      bool  // an event was started, so the status is sent
+	budget      *realtimeBudget
+	telemetry   *telemetry.Recorder
+	frames      []realtimeEventKey
+	frameBytes  int64
+	share       int64 // held for the opening and not spent yet
+	wrote       bool  // an event was started, so the status is sent
+	startStream func() bool
 }
 
 // acquire pays from the share first. Openings that hold the whole budget
@@ -488,14 +489,32 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 		writeRealtimeRetry(w, err)
 		return cursor, false
 	}
-	for range (maxReplayPages*maxChangesLimit + 63) / 64 {
+	// The event sequencer numbers each workspace consecutively. Replay
+	// requires every number through this fixed head, even for hidden events.
+	const pageSize = 64
+	const pages = (maxReplayChanges + pageSize - 1) / pageSize
+	if window.ResyncRequired || window.Head-since > maxReplayChanges {
+		return window.Head, s.writeReplayResync(w, window.Head, false)
+	}
+	for range pages {
 		next, more, ok := s.replayBudgetedPage(w, r, window, cursor)
 		cursor = next
 		if !ok || !more {
 			return cursor, ok
 		}
 	}
-	return cursor, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+	return window.Head, s.writeReplayResync(w, window.Head, false)
+}
+
+func (s *server) writeReplayResync(w http.ResponseWriter, head int64, journal bool) bool {
+	// Replay can reach a newer head than the greeting. Send the same
+	// position used for the handoff to live delivery.
+	position := map[string]any{"cursor": strconv.FormatInt(head, 10)}
+	if journal {
+		position["schema"] = 2
+	}
+	payload, _ := json.Marshal(position)
+	return writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", Payload: payload, CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
 }
 
 func (s *server) replayBudgetedRecord(w http.ResponseWriter, r *http.Request, workspaceID string, cursor int64) (int64, bool, bool) {
@@ -535,7 +554,7 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 		return cursor, false, false
 	}
 	if page.ResyncRequired {
-		return max(cursor, page.Head), false, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+		return page.Head, false, s.writeReplayResync(w, page.Head, false)
 	}
 	for _, record := range page.Records {
 		cursor = record.Seq

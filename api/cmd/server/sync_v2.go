@@ -526,6 +526,32 @@ func (s *server) collectSyncChanges(r *http.Request, access store.EventAccess, j
 		result.ResyncRequired = true
 		return result, nil
 	}
+	// The stream cursor stays at the start of this replay until the last
+	// page. Check the first journal snapshot before projecting any changes.
+	// Each number represents one workspace transaction, visible or hidden.
+	if stream, ok := ctx.Value(syncV2StreamKey{}).(*syncV2Stream); ok && after == strconv.FormatInt(stream.cursor, 10) {
+		head, err := strconv.ParseInt(page.Head, 10, 64)
+		if err != nil {
+			return result, err
+		}
+		if head-stream.cursor > maxReplayChanges {
+			result.Next, result.ResyncRequired = page.Head, true
+			return result, nil
+		}
+	}
+	// Query windows read history and the inbox separately. Filter before
+	// computing the cache key, record limits and any fallback invalidations.
+	switch r.URL.Query().Get("surface") {
+	case "projects-page", "initiatives-page":
+		page.Transactions = slices.Clone(page.Transactions)
+		for i := range page.Transactions {
+			change := &page.Transactions[i]
+			change.Records = slices.DeleteFunc(slices.Clone(change.Records), func(record store.RecordDelta) bool {
+				return localStoreIgnoresIssueKind(record.Key.Kind)
+			})
+			change.Invalidations = slices.DeleteFunc(slices.Clone(change.Invalidations), localStoreIgnoresIssueKind)
+		}
+	}
 	project := func(ctx context.Context) (syncV2ChangesResponse, error) {
 		return s.projectSyncPage(r.WithContext(ctx), access, page, result, encoding)
 	}
@@ -648,6 +674,11 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			return invalidateCommittedChange(change), nil
 		}
 		if record.Key.Kind != "issues" {
+			if record.Deleted || syncMetadataEvent(record.Key.Kind) == "" {
+				// Sync cannot deliver this record, so the client refetches the
+				// whole change. Do not read its issues first.
+				return invalidateCommittedChange(change), nil
+			}
 			continue
 		}
 		if record.Deleted {
@@ -656,6 +687,7 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			ids = append(ids, record.Key.ID)
 		}
 	}
+	var issueSource *store.RealtimeIssueSource
 	entities := map[string]json.RawMessage{}
 	if len(ids) > 0 {
 		payload, err := encoding.marshal(map[string]any{"issueIds": ids})
@@ -673,6 +705,7 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 		if err != nil {
 			return tx, err
 		}
+		issueSource = source.issues
 		frame, err := ProjectEvent(r.Context(), source, access)
 		if errors.Is(err, store.ErrEventSourceBudget) {
 			return invalidateCommittedChange(change), nil
@@ -720,8 +753,8 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 	}
 	for _, record := range change.Records {
 		if record.Key.Kind != "issues" {
-			if record.Deleted {
-				return invalidateCommittedChange(change), nil
+			if record.Key.Kind == "projects" && issueSource != nil && issueSource.ProjectHidden(access, record.Key.ID) {
+				continue
 			}
 			upsert, visible, err := s.projectCommittedMetadata(r, access, change, record, encoding.marshal)
 			if errors.Is(err, store.ErrEventSourceBudget) || errors.Is(err, errEventSourceUnsupported) {
@@ -753,14 +786,10 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			return tx, err
 		}
 		if s.store.RecordJournalReady() {
-			var deleted bool
-			version, deleted, err = s.store.RecordVersion(r.Context(), workspaceKey(r), record.Key)
-			if err != nil {
-				return tx, err
-			}
-			if deleted {
+			if issueSource == nil {
 				return invalidateCommittedChange(change), nil
 			}
+			version = issueSource.RecordVersion(record.Key.ID)
 		}
 		if version != record.Version {
 			return invalidateCommittedChange(change), nil
@@ -770,16 +799,23 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 	return tx, nil
 }
 
-func (s *server) projectCommittedMetadata(r *http.Request, access store.EventAccess, change store.CommittedChange, record store.RecordDelta, encode func(any) ([]byte, error)) (syncV2Upsert, bool, error) {
-	kind := ""
-	switch record.Key.Kind {
+// syncMetadataEvent names the event prefix of a record kind that sync delivers
+// as a summary besides issues, and "" for every other kind.
+func syncMetadataEvent(kind string) string {
+	switch kind {
 	case "projects":
-		kind = "project"
+		return "project"
 	case "initiatives":
-		kind = "initiative"
+		return "initiative"
 	case "documents":
-		kind = "document"
-	default:
+		return "document"
+	}
+	return ""
+}
+
+func (s *server) projectCommittedMetadata(r *http.Request, access store.EventAccess, change store.CommittedChange, record store.RecordDelta, encode func(any) ([]byte, error)) (syncV2Upsert, bool, error) {
+	kind := syncMetadataEvent(record.Key.Kind)
+	if kind == "" {
 		return syncV2Upsert{}, false, errEventSourceUnsupported
 	}
 	seq, err := strconv.ParseInt(change.Seq, 10, 64)

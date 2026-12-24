@@ -132,7 +132,7 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 									if task.ResourceType != "project" {
 										projects = nil
 									}
-									body, _ := service.agentSessionEventBody(r.Context(), domain.ApplicationInstallation{}, task, data, agentSessionTarget{}, at)
+									body, _, _ := service.agentSessionEventBody(r.Context(), domain.ApplicationInstallation{}, task, data, agentSessionTarget{}, at)
 									refs := findAgentMessageReferences(data, task.Prompt)
 									output = []any{
 										data.Workspace, data.Viewer, data.ViewerRole, documents, projects,

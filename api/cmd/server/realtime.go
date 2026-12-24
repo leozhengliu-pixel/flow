@@ -39,6 +39,7 @@ type realtimeHub struct {
 	// history keeps a short per-workspace replay window for reconnecting SSE
 	// clients. It is intentionally bounded: clients that fall outside the
 	// window receive workspace.resync_required and fetch a fresh snapshot.
+	workspaceIDs   map[string]string
 	history        map[string][]domain.RealtimeEvent
 	historyBytes   map[string]int
 	historyTotal   int
@@ -116,7 +117,7 @@ type realtimeSeqOrder struct {
 const realtimeReorderWait = 200 * time.Millisecond
 
 func newRealtimeHub() *realtimeHub {
-	return &realtimeHub{budget: newRealtimeBudget(), subscribers: map[string]map[uint64]*realtimeSubscriber{}, history: map[string][]domain.RealtimeEvent{}, presence: map[string]map[string]domain.Presence{}, sockets: map[string]map[uint64]*realtimeSocketClient{}}
+	return &realtimeHub{budget: newRealtimeBudget(), workspaceIDs: map[string]string{}, subscribers: map[string]map[uint64]*realtimeSubscriber{}, history: map[string][]domain.RealtimeEvent{}, presence: map[string]map[string]domain.Presence{}, sockets: map[string]map[uint64]*realtimeSocketClient{}}
 }
 
 // realtimeSubscriberQueueBytes bounds what one stream may have waiting: a
@@ -127,7 +128,7 @@ func newRealtimeHub() *realtimeHub {
 const realtimeSubscriberQueueBytes = 1 << 20
 
 func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, "", false, h.budget.acquire)
+	subscriber, stop := h.subscribeLockedMode(workspace, "", "", false, h.budget.acquire)
 	return subscriber.channel, stop
 }
 
@@ -137,18 +138,20 @@ func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, 
 // event. A missing cursor means the replay window has rolled over, so callers
 // can safely fall back to a full bootstrap.
 func (h *realtimeHub) subscribeSince(workspace, sinceID string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, sinceID, false, h.budget.acquire)
+	subscriber, stop := h.subscribeLockedMode(workspace, "", sinceID, false, h.budget.acquire)
 	return subscriber.channel, stop
 }
 
-func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID string, managed bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	previous := h.workspaceIDs[workspace]
+	replaced := workspaceID != "" && previous != "" && previous != workspaceID
 	h.nextID++
 	id := h.nextID
 	history := h.history[workspace]
 	index := -1
-	if sinceID != "" {
+	if sinceID != "" && !replaced {
 		// A numeric cursor is a change-log seq (RealtimeEvent.Seq); anything
 		// else is the event id older clients remember.
 		seq, _ := strconv.ParseInt(sinceID, 10, 64)
@@ -172,6 +175,12 @@ func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed boo
 		channel := make(chan domain.RealtimeEvent)
 		close(channel)
 		return &realtimeSubscriber{channel: channel, closed: true}, func() {}
+	}
+	if replaced {
+		h.clearReplayLocked(workspace)
+	}
+	if workspaceID != "" {
+		h.workspaceIDs[workspace] = workspaceID
 	}
 	channel := make(chan domain.RealtimeEvent, capacity)
 	subscriber := &realtimeSubscriber{channel: channel, budget: h.budget, base: base, managed: managed}
@@ -199,6 +208,9 @@ func (h *realtimeHub) subscribeLockedMode(workspace, sinceID string, managed boo
 			delete(subscribers, id)
 			if len(subscribers) == 0 {
 				delete(h.subscribers, workspace)
+				if h.order[workspace] == nil && len(h.history[workspace]) == 0 {
+					delete(h.workspaceIDs, workspace)
+				}
 			}
 		}
 		subscriber.close()
@@ -364,6 +376,14 @@ func (h *realtimeHub) resetPeerReplay(workspace string, cursor int64) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.clearReplayLocked(workspace)
+	if h.order == nil {
+		h.order = map[string]*realtimeSeqOrder{}
+	}
+	h.order[workspace] = &realtimeSeqOrder{last: cursor, pending: map[int64]domain.RealtimeEvent{}, peerReplay: true}
+}
+
+func (h *realtimeHub) clearReplayLocked(workspace string) {
 	if order := h.order[workspace]; order != nil {
 		if order.timer != nil {
 			order.timer.Stop()
@@ -371,10 +391,8 @@ func (h *realtimeHub) resetPeerReplay(workspace string, cursor int64) {
 		}
 		h.budget.release(order.pendingBytes)
 	}
-	if h.order == nil {
-		h.order = map[string]*realtimeSeqOrder{}
-	}
-	h.order[workspace] = &realtimeSeqOrder{last: cursor, pending: map[int64]domain.RealtimeEvent{}, peerReplay: true}
+	delete(h.order, workspace)
+	delete(h.workspaceIDs, workspace)
 	h.historyTotal -= h.historyBytes[workspace]
 	delete(h.history, workspace)
 	delete(h.historyBytes, workspace)
@@ -480,6 +498,9 @@ func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent
 		h.historyTotal -= h.historyBytes[oldest]
 		delete(h.history, oldest)
 		delete(h.historyBytes, oldest)
+		if h.order[oldest] == nil && len(h.subscribers[oldest]) == 0 {
+			delete(h.workspaceIDs, oldest)
+		}
 	}
 	for _, subscriber := range h.subscribers[workspace] {
 		// A stream behind by more than its byte budget (or by a full queue) skips the backlog and resyncs.
@@ -638,17 +659,33 @@ func (h *realtimeHub) presenceCleanupDue(workspace string, interval time.Duratio
 	return true
 }
 
+func (s *server) matchStreamWorkspace(w http.ResponseWriter, r *http.Request, key, expected string) bool {
+	id, err := s.store.WorkspaceIDForKey(r.Context(), key)
+	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "Workspace is temporarily unavailable")
+		return false
+	}
+	if id == "" || id != expected {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return false
+	}
+	return true
+}
+
 func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusNotImplemented, "Streaming is unavailable")
 		return
 	}
-	ctx, cancel := bindLifetime(r.Context(), s.backgroundWork().serving)
+	serving := s.backgroundWork().serving
+	ctx, cancel := bindLifetime(r.Context(), serving)
 	defer cancel()
 	r = r.WithContext(ctx)
 	const openingShare = 4 << 20
 	if err := s.realtime.budget.wait(r.Context(), openingShare); err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		return
 	}
@@ -656,21 +693,38 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	defer boundedWriter.releaseShare()
 	defer boundedWriter.releaseFrames()
 	w = boundedWriter
+	// The request can still accept a response when the server stops serving.
+	// Check the lifetime directly because cancellation propagates asynchronously.
+	stopped := func() bool {
+		if serving.Err() == nil {
+			return false
+		}
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+		return true
+	}
 	workspace := workspaceKey(r)
 	metadata, _, err := s.pagedRealtimeMetadata(r)
+	if stopped() {
+		return
+	}
 	if err != nil {
 		if !writeStoreReadUnavailable(w, err) {
 			issueRecordsError(w, err)
 		}
 		return
 	}
+	if workspace == "" {
+		workspace = metadata.Workspace.URLKey
+		r = r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace))
+	}
 	presence, err := s.snapshotPresence(r.Context(), workspace)
 	if err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
 		return
 	}
-	r, releaseCredential := s.trackStreamCredential(r, metadata.Workspace, cancel)
-	defer releaseCredential()
+	r = r.WithContext(store.WithStreamWorkspace(r.Context(), workspace, metadata.Workspace.ID))
 	since := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	if since == "" {
 		since = strings.TrimSpace(r.URL.Query().Get("since"))
@@ -692,50 +746,77 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	negotiated := s.negotiatedSummaryRequest(r)
 	var head int64
 	if negotiated {
-		journalHead, err := s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
-		if err != nil {
-			if !writeStoreReadUnavailable(w, err) {
-				writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
-			}
-			return
+		var journalHead string
+		journalHead, err = s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
+		if err == nil {
+			head, err = strconv.ParseInt(journalHead, 10, 64)
 		}
-		head, err = strconv.ParseInt(journalHead, 10, 64)
-		if err != nil {
+	} else {
+		head, err = s.store.WorkspaceChangeHeadByID(r.Context(), metadata.Workspace.ID)
+	}
+	if stopped() {
+		return
+	}
+	if err != nil {
+		if !writeStoreReadUnavailable(w, err) {
+			setRetryAfter(w, busyDeadlineRetryAfter)
 			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
-			return
 		}
+		return
+	}
+	if negotiated {
 		cursor := head
 		if durable {
 			cursor = replaySeq
 		}
 		r = s.attachSyncStream(r, metadata.Workspace.ID, cursor)
-		w.Header().Set("X-Flow-Sync", "summary")
-	} else {
-		head, err = s.store.WorkspaceChangeHead(r.Context(), workspace)
-		if writeStoreReadUnavailable(w, err) {
-			return
-		}
 	}
-	subscriber, unsubscribe := s.realtime.subscribeTransport(workspace, since, durable, boundedWriter.acquire)
+	if r.URL.Query().Has("workspaceId") && r.URL.Query().Get("workspaceId") != metadata.Workspace.ID {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if !s.matchStreamWorkspace(w, r, workspace, metadata.Workspace.ID) {
+		return
+	}
+	r, releaseCredential := s.trackStreamCredential(r, metadata.Workspace, cancel)
+	defer releaseCredential()
+	subscriber, unsubscribe := s.realtime.subscribeTransport(workspace, metadata.Workspace.ID, since, durable, boundedWriter.acquire)
 	if negotiated {
 		subscriber.setSyncV2QueueLimit()
 	}
 	channel := subscriber.channel
 	defer unsubscribe()
+	// Check the credential at the first write, including failures while
+	// preparing the opening. Ending the credential also cancels presence reads.
+	refused := sync.OnceValue(func() bool {
+		if err := s.streamCredentialError(r.Context()); err != nil {
+			writeStreamCredentialError(w, err)
+			return true
+		}
+		return stopped()
+	})
 	presence, err = s.pagedPresence(r, presence)
 	if err != nil {
-		if !writeStoreReadUnavailable(w, err) {
+		if !refused() && !writeStoreReadUnavailable(w, err) {
 			issueRecordsError(w, err)
 		}
 		return
 	}
-	if err = s.streamCredentialError(r.Context()); err != nil {
-		writeStreamCredentialError(w, err)
-		return
+	// Commit stream headers only after the opening frame is ready to write.
+	boundedWriter.startStream = func() bool {
+		if refused() {
+			return false
+		}
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "keep-alive")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
+		if negotiated {
+			w.Header().Set("X-Flow-Sync", "summary")
+		}
+		return true
 	}
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
 	// cursor is the workspace's change-log head when the stream opened. A
 	// client advances its own cursor only from event.seq of events it applied.
 	initialPayload := map[string]any{"presence": presence, "cursor": head}
@@ -745,7 +826,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	initial, _ := json.Marshal(initialPayload)
 	if !writeSSE(w, domain.RealtimeEvent{ID: idgen.New("connected_"), Type: "connected", Payload: initial, CreatedAt: time.Now().UTC()}, "") {
-		if !boundedWriter.wrote {
+		if !boundedWriter.wrote && !refused() {
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		}
@@ -757,25 +838,38 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	presence, initial = nil, nil
 	boundedWriter.releaseShare()
 	if negotiated && since != "" && !durable {
+		// The opening flush may have blocked before this cursor refusal.
+		if id, err := s.store.WorkspaceIDForKey(r.Context(), workspace); err != nil || id != metadata.Workspace.ID {
+			return
+		}
 		writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node)
 		flushRealtime(w)
 		return
 	}
 	if durable {
 		cursor, ok := s.replayChanges(w, r, metadata.Workspace.ID, replaySeq, flusher)
-		if !ok {
+		// After a restore, let every tab reconnect from its refreshed
+		// snapshot before delivering changes with lower sequence numbers.
+		if !ok || cursor < replaySeq {
 			return
 		}
 		replaySeq = cursor
 	}
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
+	var heartbeat <-chan time.Time
+	c, _ := r.Context().Value(streamCredentialKey{}).(*streamCredential)
+	if c != nil {
+		heartbeat = c.heartbeat
+	} else {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		heartbeat = ticker.C
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case event, open := <-channel:
-			if !open {
+			if !open || r.Context().Err() != nil || s.authDisabled && s.store.MustWorkspaceID(workspace) != metadata.Workspace.ID {
 				return
 			}
 			// Take what else is waiting: a presence roster superseded by a later one in the batch is skipped
@@ -796,8 +890,15 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 			if !s.writeRealtimeBatch(w, r, subscriber, batch, durable, replaySeq) {
 				return
 			}
-		case <-ticker.C:
-			if writeRealtimeRetry(w, s.realtimeDatabaseError()) {
+		case tick := <-heartbeat:
+			if r.Context().Err() != nil || s.authDisabled && s.store.MustWorkspaceID(workspace) != metadata.Workspace.ID {
+				return
+			}
+			if tick.IsZero() {
+				requestRealtimeRetry(w)
+				return
+			}
+			if c == nil && writeRealtimeRetry(w, s.realtimeDatabaseError()) {
 				return
 			}
 			// One cleanup per workspace per interval on this server, not one per open stream (each read the
@@ -1041,12 +1142,18 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 		}
 		prefix = "id: " + id + "\ndata: "
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	bounded, _ := w.(*realtimeBudgetWriter)
 	if bounded != nil {
+		if bounded.startStream != nil {
+			if !bounded.startStream() {
+				return false
+			}
+			bounded.startStream = nil
+		}
 		bounded.wrote = true
 	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if _, err := w.Write([]byte(prefix)); err != nil {
 		return false
 	}

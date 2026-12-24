@@ -661,7 +661,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		transferred = true
 		aggregate, callbackErr := s.documentSubscriberCallback(ctx, tx, mutate)(&attempt.data)
-		attempt.data.FormerMembers, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil
+		attempt.data.FormerMembers, attempt.data.IssueReaders, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil, nil
 		if !deleting {
 			if err := attempt.lookups.check(); err != nil {
 				return err
@@ -746,6 +746,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
+		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+			return err
+		}
 		var deleted []string
 		if deleting {
 			deleted, err = deletion.persistDeleted(ctx, tx, workspace, loaded)
@@ -763,9 +766,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if err := point.current(ctx); err != nil {
 				return err
 			}
-		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
-			return err
 		}
 		var changed []string
 		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
@@ -1181,7 +1181,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		transferred = true
 		aggregate, callbackErr := s.documentSubscriberCallback(ctx, s.db, mutate)(&attempt.data)
-		attempt.data.FormerMembers, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil
+		attempt.data.FormerMembers, attempt.data.IssueReaders, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
 		}

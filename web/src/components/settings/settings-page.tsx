@@ -21,6 +21,7 @@ import { WorkspaceInitials } from '@/components/workspace/workspace-initials';
 import { workspaceAvatarColor } from '@/lib/avatar-color';
 import { settingsSidebarTeams, settingsTeamGuideOffsets, settingsTeamIndent } from './settings-sidebar-teams';
 import { treeGuideLevels } from '@/lib/team-hierarchy';
+import { teamJoinRefused } from '@/lib/team-access';
 import { TreeCurve } from '@/components/property/property-menu';
 import { UploadPolicyDialog } from './upload-policy-dialog';
 import { ApplicationPolicySettings, DataPrivacyDialog } from './application-policy-settings';
@@ -551,7 +552,8 @@ export function SettingsPage(props: SettingsPageProps) {
   const canJoinTeam = props.data.viewerRole !== "guest" && (props.data.teams ?? []).some(team => !team.retiredAt && !team.private
     && !(props.data.teamMembers ?? []).some(member => member.teamId === team.id && member.userId === props.data.viewer.id)
     && props.data.teamSettings?.[team.id]?.access !== "private"
-    && (!props.data.teamSettings?.[team.id]?.membershipRestriction || props.data.teamSettings?.[team.id]?.membershipRestriction === "open"));
+    && (!props.data.teamSettings?.[team.id]?.membershipRestriction || props.data.teamSettings?.[team.id]?.membershipRestriction === "open")
+    && !teamJoinRefused(props.data, team));
   const joinOrCreateNavigator = useContext(UNSAFE_NavigationContext)?.navigator;
   // Like the reference drawer, a team's entry is current only on its overview; its sub-pages leave the entry plain.
   const teamNavActive = (teamKey: string) => props.page === "team" && (props.teamSection ?? "overview") === "overview" && props.teamKey?.toLowerCase() === teamKey.toLowerCase();
@@ -2129,6 +2131,7 @@ export function MembersPage({
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
+                          disabled={!isWorkspaceAdmin(data) && ["admin", "owner"].includes(invitation.role)}
                           onSelect={() =>
                             void change(
                               () =>
@@ -2194,7 +2197,7 @@ export function MembersPage({
               <Select
                 label="Invitation role"
                 value={title(role)}
-                options={["Member", "Admin", "Guest"]}
+                options={isWorkspaceAdmin(data) ? ["Member", "Admin", "Guest"] : ["Member", "Guest"]}
                 onChange={(value) =>
                   setRole(value.toLowerCase() as "admin" | "member" | "guest")
                 }

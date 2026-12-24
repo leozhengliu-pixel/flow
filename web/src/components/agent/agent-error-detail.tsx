@@ -38,6 +38,7 @@ export const AGENT_APP_NOTICES: ReadonlySet<string> = new Set([
   AGENT_REPLIES_UNAVAILABLE,
   AGENT_FOLLOW_UP_NOT_SENT,
   AGENT_RETRY_NOT_SENT,
+  'The application did not accept this task after four attempts. Check its endpoint and select Retry.',
 ])
 
 /** Classifies raw error text: "Flow Agent provider returned status 429: …", "Flow Agent provider stopped responding"… */

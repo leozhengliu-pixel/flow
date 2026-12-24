@@ -150,7 +150,7 @@ export const CHAT_ERROR_MESSAGES: Record<string, string> = {
   chat_admin_authorization_required: "The app isn't approved or published in your organization yet, or its credentials are wrong. Ask your chat platform admin to approve the app version in the admin console.",
   chat_identity_in_use: "This chat account is already linked to another Flow account.",
   chat_setup_incomplete: "Application setup is incomplete. Disconnect and configure it again.",
-  chat_delivery_unconfirmed: "Message delivery is unconfirmed. Check whether the message arrived.",
+  chat_delivery_unconfirmed: "Message delivery is unconfirmed. Check whether the message arrived before retrying.",
   chat_delivery_failed: "Messages could not be delivered. Check the bot's permissions, group access and application credentials.",
   chat_processing_failed: "A member's chat request failed inside Flow and was not retried. The server log has the details.",
   chat_identity_expired: "Your linked chat account has expired. Reconnect it in Settings > Connected accounts.",

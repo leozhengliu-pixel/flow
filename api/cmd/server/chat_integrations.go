@@ -39,9 +39,13 @@ type chatPlatformError struct {
 	Retryable     bool
 	SendTimedOut  bool
 	WindowExpired bool
+	Incomplete    bool
 }
 
 func (e *chatPlatformError) Error() string {
+	if e.Incomplete {
+		return "Chat thread is incomplete. Some waiting comments expired."
+	}
 	if e.WindowExpired {
 		return "Chat delivery is unconfirmed. Another attempt would exceed the 55-minute retry window."
 	}
@@ -135,15 +139,23 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 	// A timeout acquiring a connection precedes the send. A transport
 	// without trace hooks leaves receipt unknown.
 	var connecting atomic.Bool
-	if unsafePost {
+	if message {
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 			GetConn: func(string) { connecting.Store(true) },
 			GotConn: func(httptrace.GotConnInfo) { connecting.Store(false) },
 		}))
 	}
 	requestFailure := func(status int, err error) error {
-		timedOut := message && errors.Is(err, context.DeadlineExceeded)
-		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost || connecting.Load()}
+		timedOut := message && !connecting.Load() && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
+		return &chatPlatformError{Status: status, SendTimedOut: timedOut, Retryable: !timedOut || !unsafePost}
+	}
+	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); message && progress != nil && progress.beforeSend != nil {
+		if err := progress.beforeSend(ctx); err != nil {
+			return 0, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 	response, err := chatHTTPClient().Do(req)
 	if err != nil {
@@ -158,15 +170,15 @@ func chatRequestStatus(ctx context.Context, endpoint, method, token string, body
 		Code  int             `json:"code"`
 		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil {
-		return response.StatusCode, &chatPlatformError{Status: response.StatusCode, Retryable: response.StatusCode >= 500}
+	if json.Unmarshal(raw, &envelope) != nil && response.StatusCode >= 200 && response.StatusCode < 300 {
+		return response.StatusCode, &chatPlatformError{Status: response.StatusCode}
 	}
 	hasError := len(envelope.Error) > 0 && string(envelope.Error) != `""` && string(envelope.Error) != "null"
 	if response.StatusCode < 200 || response.StatusCode >= 300 || envelope.Code != 0 || hasError {
 		retryAfter, _ := strconv.Atoi(response.Header.Get("Retry-After"))
 		if retryAfter == 0 {
 			if retryAt, e := http.ParseTime(response.Header.Get("Retry-After")); e == nil {
-				retryAfter = int(time.Until(retryAt).Seconds())
+				retryAfter = int((time.Until(retryAt) + time.Second - 1) / time.Second)
 			}
 		}
 		// The platform is still processing the earlier send with this UUID.
@@ -259,11 +271,12 @@ func (s *server) chatPlatformRequest(ctx context.Context, record domain.ChatInte
 	if err != nil {
 		return err
 	}
+	var scope string
 	if (method == http.MethodPost || method == http.MethodPatch) && strings.Contains(path, "/im/v1/messages") {
-		scope := store.ChatRecordID("rate", record.Provider, record.AppID, record.TenantKey)
+		scope = store.ChatRecordID("rate", record.Provider, record.AppID, record.TenantKey)
 		at, err := s.store.ReserveChatRequest(ctx, scope, 250*time.Millisecond, time.Now())
 		if err != nil {
-			return &chatPlatformError{Retryable: true, RetryAfter: time.Second}
+			return &chatPlatformError{Retryable: true, RetryAfter: max(time.Second, time.Until(at))}
 		}
 		if wait := time.Until(at); wait > 0 {
 			timer := time.NewTimer(wait)
@@ -297,7 +310,12 @@ func (s *server) chatPlatformRequest(ctx context.Context, record domain.ChatInte
 			if e != nil {
 				return e
 			}
-			return chatRequest(ctx, chatBaseURL(record.Provider)+path, method, token, body, result)
+			err = chatRequest(ctx, chatBaseURL(record.Provider)+path, method, token, body, result)
+		}
+	}
+	if scope != "" && errors.As(err, &platformErr) && platformErr.Retryable && platformErr.RetryAfter > 0 {
+		if saveErr := s.store.DeferChatRequests(ctx, scope, time.Now().Add(platformErr.RetryAfter)); saveErr != nil {
+			return errors.Join(err, saveErr)
 		}
 	}
 	return err

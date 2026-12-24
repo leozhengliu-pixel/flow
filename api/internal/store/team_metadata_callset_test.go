@@ -190,10 +190,10 @@ func TestScaleTeamMetadataCallset(t *testing.T) {
 		"internal/store/team_create_write.go:CreateTeamRecords":               1,
 		"internal/store/metadata_mutation.go:metadataOnlyMutation":            3,
 		"internal/store/hot_cache.go:hotCacheTouch":                           4,
-		"internal/store/sqlite.go:persistWorkspaceTx":                         1,
 		// Select the inputs for existing legacy or COLD writes.
 		"internal/store/default_cold.go:coldLegacyMutationFields":            1,
 		"internal/store/team_settings_patch.go:teamSettingsPatchFromContext": 1,
+		"internal/store/team_hierarchy.go:teamParentChange":                  1,
 	}
 	cold := map[string]string{
 		"cmd/server/main.go:updateTeam":                                     "server/main.go:updateTeam",

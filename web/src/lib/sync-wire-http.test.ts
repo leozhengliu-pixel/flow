@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchSyncBatch, fetchSyncChanges, fetchSyncManifest, fetchSyncRecords } from '@/lib/api'
+import { singleReadAttempt } from '@/lib/api-client'
+import { fetchResourceSurfaceBootstrap } from '@/lib/resource-window-adapters'
+import { makeBootstrap } from '@/test/fixtures'
 import { modelRecordBatch, SyncWireVersionError } from '@/lib/sync-wire'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -35,6 +38,13 @@ describe('HTTP contracts', () => {
     expect(fetch).toHaveBeenCalledTimes(4)
   })
 
+  it('requests the same project projection during catch-up', async () => {
+    const fetch = vi.fn(async (_url: string) => new Response(JSON.stringify({ transactions: [] })))
+    vi.stubGlobal('fetch', fetch)
+    await fetchSyncChanges('workspace', '10', undefined, 'projects-page')
+    expect(new URL(fetch.mock.calls[0][0], 'http://localhost').searchParams.get('surface')).toBe('projects-page')
+  })
+
   it('adapts canonical data projections, omissions, missing keys and Go key casing without treating missing as deleted', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ authzEpoch: 'epoch', items: [
       { key: { Kind: 'documents', ID: 'doc' }, version: '9007199254740993', data: { id: 'doc', content: 'Body' } },
@@ -47,4 +57,22 @@ describe('HTTP contracts', () => {
       { key: { kind: 'document', id: 'large' }, version: '2', completeness: 'omitted' },
     ])
   })
+})
+
+it.each(['records', 'changes'])('uses one request per bootstrap attempt for sync %s', async stage => {
+  vi.useFakeTimers()
+  try {
+    const core = makeBootstrap()
+    const busy = vi.fn(() => Response.json({ error: 'busy' }, { status: 503, headers: { 'Retry-After': '1' } }))
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.startsWith('/api/sync/manifest')) return Response.json({ schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, core, authzEpoch: 'epoch', head: '1', capabilities: ['sync-v2', 'resource-windows'], collections: {} })
+      if (url.startsWith('/api/sync/' + stage)) return busy()
+      return Response.json({ items: [], next: '', hasMore: false, revision: '1', authzEpoch: 'epoch' })
+    })
+    const signal = new AbortController().signal
+    const attempt = singleReadAttempt(signal, () => fetchResourceSurfaceBootstrap('workspace', 'people-directory', vi.fn(), signal)).catch(error => error)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await attempt).toMatchObject({ status: 503, retryAfterMs: 1000 })
+    expect(busy).toHaveBeenCalledTimes(1)
+  } finally { vi.useRealTimers() }
 })

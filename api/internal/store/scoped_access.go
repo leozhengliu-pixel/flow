@@ -409,7 +409,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		baseStamp, takeViewer, err := s.viewerStamp(ctx, tx, workspace)
 		if err != nil {
 			return err
 		}
@@ -624,6 +624,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
 			}
+			restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
 			writeScope, appendOrders, err := s.prepareMetadataAppends(ctx, tx, workspace, before, next, scope)
 			if err != nil {
 				return err
@@ -909,6 +910,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 		}
 		traceMark(ctx, "policy")
+		if err := candidate.setStamp(baseStamp); err != nil {
+			return err
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -918,13 +922,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		if !ready {
 			return ErrBoundedMetadataCoverage
 		}
-		sourceStamp := copyStamp{workspaceID: finalStamp.workspaceID, revision: -1}
-		if exactSource {
-			sourceStamp = finalStamp
-		}
-		if err := candidate.setStamp(sourceStamp); err != nil {
-			return err
-		}
+		candidate.stampCommitted(finalStamp, exactSource, logicalSource.lacksCommit(baseStamp))
 		if policyWrite {
 			// The writeMu serializes policy cost changes in this store. The
 			// precommit check guarantees installation fits after commit too.

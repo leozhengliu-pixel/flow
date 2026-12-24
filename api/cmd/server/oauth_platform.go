@@ -154,7 +154,9 @@ type consentInstallation struct {
 
 // GET /api/oauth/installation?workspace=&client_id= returns the active
 // actor=app installation of the client in the workspace (null when it is not
-// installed). Workspace admins only, like installing.
+// installed). Workspace admins only, like installing. A first install also
+// chooses teams: closedTeamIds are those of GET /api/oauth/installation-teams
+// that "all public teams" leaves out.
 func (s *server) oauthConsentInstallation(w http.ResponseWriter, r *http.Request) {
 	access, ok := s.oauthWorkspaceForRequest(w, r, r.URL.Query().Get("workspace"), s.oauthRequestUser(r))
 	if !ok {
@@ -166,7 +168,13 @@ func (s *server) oauthConsentInstallation(w http.ResponseWriter, r *http.Request
 	}
 	installation, found := s.activeApplicationInstallation(r.Context(), access.Workspace.URLKey, r.URL.Query().Get("client_id"))
 	if !found {
-		writeJSON(w, http.StatusOK, map[string]any{"installation": nil})
+		closed, release, err := s.store.ClosedApplicationTeams(r.Context(), access.Workspace.URLKey)
+		defer release()
+		if err != nil {
+			respondMutation(w, err, http.StatusOK, nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"installation": nil, "closedTeamIds": closed})
 		return
 	}
 	result := consentInstallation{InstalledBy: installation.InstalledBy, CreatedAt: installation.CreatedAt, Scopes: slices.Clone(installation.Scopes), Realtime: !installation.WithoutRealtime}

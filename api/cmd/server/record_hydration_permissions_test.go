@@ -126,7 +126,7 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/api/realtime/events?workspace="+workspace, nil)
 			request = request.WithContext(context.WithValue(request.Context(), authUserContextKey{}, memberUser))
 			event := domain.RealtimeEvent{ID: "p15-queued", Type: "project.updated", AggregateID: "p15-secret", Payload: json.RawMessage(`{"hiddenReference":"p15-hidden-reference","actor":"p15-hidden-actor","count":999}`)}
-			subscriber, stop := f.service.realtime.subscribeTransport(workspace, "", false, f.service.realtime.budget.acquire)
+			subscriber, stop := f.service.realtime.subscribeTransport(workspace, "", "", false, f.service.realtime.budget.acquire)
 			defer stop()
 			f.service.realtime.publish(workspace, event)
 			queued := <-subscriber.channel
@@ -148,7 +148,7 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 			stop()
 			f.service.realtime.publish(workspace, domain.RealtimeEvent{ID: "p15-replay-cursor"})
 			f.service.realtime.publish(workspace, event)
-			replay, stopReplay := f.service.realtime.subscribeTransport(workspace, "p15-replay-cursor", false, f.service.realtime.budget.acquire)
+			replay, stopReplay := f.service.realtime.subscribeTransport(workspace, "", "p15-replay-cursor", false, f.service.realtime.budget.acquire)
 			defer stopReplay()
 			replayed := <-replay.channel
 			got = httptest.NewRecorder()

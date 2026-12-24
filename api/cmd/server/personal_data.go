@@ -583,6 +583,9 @@ func (s *server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	// its actor in the directory, which must not bring the name back.
 	ctx := store.ContextWithActor(context.WithoutCancel(r.Context()), domain.DeletedUserIdentity(user.ID))
 	if err := s.eraseAccount(ctx, user.ID); err != nil {
+		if errors.Is(err, store.ErrLastAdmin) && s.refuseSoleAdmin(w, ctx, user.ID, "") {
+			return
+		}
 		slog.WarnContext(ctx, "account deletion failed", "cause", requestErrorCode(err))
 		respondMutationWithFallback(w, err, http.StatusNoContent, nil, internalErrorMessage)
 		return

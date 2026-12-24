@@ -3,7 +3,7 @@ import type { IssueQueryInput } from '@/lib/api'
 
 export const ISSUE_QUERY_INVALIDATED = 'flow-issue-query-invalidated'
 /** `eventId` names the realtime event behind it: the stream announces a forced event on arrival and again when it applies it. */
-export type IssueQueryInvalidation = { workspaceKey: string; issueId?: string; issue?: Issue; force?: boolean; labelIds?: string[]; eventId?: string }
+export type IssueQueryInvalidation = { workspaceKey: string; issueId?: string; issue?: Issue; force?: boolean; reconnect?: boolean; labelIds?: string[]; eventId?: string }
 
 export function queryUsesLabels(query: IssueQueryInput): boolean {
   const visit = (node?: Record<string, unknown>): boolean => {

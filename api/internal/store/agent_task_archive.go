@@ -72,10 +72,11 @@ func (s *SQLiteStore) ArchiveAgentTask(ctx context.Context, workspace, id, actor
 		}
 		return AgentTaskArchive{Task: task, PreviousStatus: task.Status}, nil
 	}
-	task, err := scanAgentTask(tx.QueryRowContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id).Scan)
+	stored, err := scanStoredAgentTask(tx.QueryRowContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id).Scan)
 	if err != nil {
 		return AgentTaskArchive{}, err
 	}
+	task := stored.AgentTask
 	outcome := AgentTaskArchive{Archived: true, PreviousStatus: task.Status}
 	task.UpdatedAt = now
 	var stop *domain.AgentActivity
@@ -92,7 +93,7 @@ func (s *SQLiteStore) ArchiveAgentTask(ctx context.Context, workspace, id, actor
 	if err != nil {
 		return AgentTaskArchive{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE application_agent_tasks SET status=?,data=?,lease_until='',stale_at=? WHERE workspace_key=? AND id=?`, task.Status, raw, agentTaskStaleAt(task), workspace, id); err != nil {
+	if err := agentTaskWriteResult(tx.ExecContext(ctx, `UPDATE application_agent_tasks SET status=?,data=?,lease_until='',stale_at=? WHERE workspace_key=? AND id=? AND `+s.agentTaskDataMatch(), task.Status, raw, agentTaskStaleAt(task), workspace, id, stored.raw)); err != nil {
 		return AgentTaskArchive{}, err
 	}
 	if stop != nil {

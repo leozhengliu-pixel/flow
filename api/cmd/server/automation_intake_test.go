@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -137,6 +138,49 @@ func TestScheduledWorkflowRunsOnceAcrossReplicas(t *testing.T) {
 	}
 }
 
+// Nobody starts a scheduled run, so nobody follows the issue it creates. The
+// person who starts the same workflow by hand still does.
+func TestScheduledWorkflowIssueHasNoSubscriber(t *testing.T) {
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+	s := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newTestHandler(t, s)
+	workspace := repository.Bootstrap()
+	created := requestJSON[domain.WorkflowDefinition](t, handler, http.MethodPost, "/api/workflows", map[string]any{"name": "Weekly check", "trigger": "schedule", "schedule": "0 9 * * *", "actions": []map[string]any{{"type": "createIssue", "config": map[string]string{"teamId": workspace.Teams[0].ID, "title": "Weekly check"}}}, "maxAttempts": 3}, http.StatusCreated)
+	key := repository.WorkspaceKeys()[0]
+	past := time.Now().UTC().Add(-time.Minute)
+	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.workflow_due", created.ID, nil, func(data *domain.Bootstrap) error {
+		data.WorkflowDefinitions[0].NextRunAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scheduled, err := s.runWorkflow(t.Context(), key, created.ID, "schedule", "", "", true)
+	if err != nil || scheduled.Status != "succeeded" {
+		t.Fatalf("scheduled run = %#v, %v", scheduled, err)
+	}
+	manual := requestJSON[domain.WorkflowRun](t, handler, http.MethodPost, "/api/workflows/"+created.ID+"/run", nil, http.StatusAccepted)
+	data := repository.Bootstrap()
+	for _, run := range []struct {
+		name, issue string
+		subscribers []string
+	}{
+		{"scheduled", scheduled.Output["issueId"], []string{}},
+		{"manual", manual.Output["issueId"], []string{workspace.Viewer.ID}},
+	} {
+		issue, err := issueByID(&data, run.issue)
+		if err != nil {
+			t.Fatalf("%s run: %v", run.name, err)
+		}
+		if !slices.Equal(issue.SubscriberIDs, run.subscribers) {
+			t.Errorf("%s run: subscribers = %q, want %q", run.name, issue.SubscriberIDs, run.subscribers)
+		}
+	}
+}
+
 func TestEmailIntakeVerificationRotationAndIdempotency(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
 	if err != nil {
@@ -145,6 +189,13 @@ func TestEmailIntakeVerificationRotationAndIdempotency(t *testing.T) {
 	defer repository.Close()
 	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
 	teamID := repository.Bootstrap().Teams[0].ID
+	data := repository.Bootstrap()
+	for _, state := range statesForTeam(&data, teamID) {
+		if state.Type == "backlog" {
+			requestJSON[domain.TeamSettings](t, handler, http.MethodPatch, "/api/teams/"+teamID+"/settings", map[string]any{"triageEnabled": true, "defaultStateId": state.ID, "triageAction": "notify", "triageActionUserIds": []string{data.Viewer.ID}}, http.StatusOK)
+			break
+		}
+	}
 	type createResponse struct {
 		Address      domain.EmailIntakeAddress `json:"address"`
 		InboundToken string                    `json:"inboundToken"`
@@ -157,6 +208,20 @@ func TestEmailIntakeVerificationRotationAndIdempotency(t *testing.T) {
 	second := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/email-intake/"+created.InboundToken+"/receive", input, http.StatusOK)
 	if first.ID != second.ID {
 		t.Fatalf("duplicate email created two issues: %s %s", first.ID, second.ID)
+	}
+	count := 0
+	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), data.Workspace.URLKey, "test.read", teamID, nil, func(next *domain.Bootstrap) error {
+		for _, notice := range next.Notifications {
+			if notice.IssueID == first.ID && notice.RecipientID == data.Viewer.ID && notice.Category == "triage" {
+				count++
+			}
+		}
+		return store.ErrNoMutation
+	}); err != nil && err != store.ErrNoMutation {
+		t.Fatal(err)
+	}
+	if first.State.Type != "backlog" || count != 1 {
+		t.Errorf("mail in %s produced %d notices for the responsible viewer, want one", first.State.Type, count)
 	}
 	requestJSON[any](t, handler, http.MethodPost, "/api/email-intake/"+created.InboundToken+"/receive", map[string]any{"messageId": "mail-2", "from": "customer@example.test", "subject": "Unsafe attachment", "attachments": []string{"javascript:alert(1)"}}, http.StatusBadRequest)
 	type rotateResponse struct {

@@ -1,11 +1,15 @@
 package main
 
 import (
-	"flow/api/internal/domain"
-	"flow/api/internal/store"
+	"errors"
 	"fmt"
 	"net/http"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
+
+var errSelectedIssuesMissing = errors.New("one or more selected issues were not found")
 
 func (s *server) agentIssueContext(r *http.Request, ids []string) (domain.Bootstrap, error) {
 	data, q, err := s.pagedRealtimeMetadata(r)
@@ -29,7 +33,7 @@ func (s *server) agentIssueContext(r *http.Request, ids []string) (domain.Bootst
 		return data, err
 	}
 	if len(page.Items) != len(ids) {
-		return data, fmt.Errorf("one or more selected issues were not found")
+		return data, errSelectedIssuesMissing
 	}
 	data.Issues, err = s.projectIssueRecordReferences(r, data, q, page.Items)
 	return data, err

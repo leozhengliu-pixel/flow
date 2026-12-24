@@ -220,6 +220,9 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	read, readErr := s.documentDetailRead(r, false, false)
 	if readErr != nil {
+		if s.writePolicyMoved(w, r, &readErr) {
+			return
+		}
 		if errors.Is(readErr, store.ErrAuthForbidden) {
 			writeError(w, http.StatusNotFound, "document not found")
 		} else if !writeStoreReadUnavailable(w, readErr) {
@@ -259,7 +262,9 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.withDocumentVersions(r, *document)
 	if err := s.validateDocumentDetailDelivery(r, read); err != nil {
-		writeSyncError(w, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			writeSyncError(w, err)
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -312,14 +317,19 @@ func (s *server) withDocumentVersions(r *http.Request, document domain.Document)
 }
 
 func (s *server) documentWithVersions(ctx context.Context, workspace string, document domain.Document) domain.Document {
-	if !slices.ContainsFunc(document.Revisions, func(item domain.DocumentRevision) bool { return len(item.Offloaded) > 0 }) {
-		return document
-	}
-	document.Revisions = slices.Clone(document.Revisions)
-	if err := s.store.LoadDocumentRevisionBodies(ctx, workspace, document.Revisions); err != nil {
+	loaded, err := s.readDocumentWithVersions(ctx, workspace, document)
+	if err != nil {
 		log.Printf("load document versions document=%s: %v", document.ID, err)
 	}
-	return document
+	return loaded
+}
+
+func (s *server) readDocumentWithVersions(ctx context.Context, workspace string, document domain.Document) (domain.Document, error) {
+	if !slices.ContainsFunc(document.Revisions, func(item domain.DocumentRevision) bool { return len(item.Offloaded) > 0 }) {
+		return document, nil
+	}
+	document.Revisions = slices.Clone(document.Revisions)
+	return document, s.store.LoadDocumentRevisionBodies(ctx, workspace, document.Revisions)
 }
 
 func trashedDocument(data *domain.Bootstrap, id string) (domain.Document, domain.TrashEntry, bool) {

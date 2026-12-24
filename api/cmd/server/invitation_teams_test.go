@@ -66,15 +66,36 @@ func TestInvitationTeamsApplyToEveryRoleAndRespectTheInviter(t *testing.T) {
 		authRequest[any](t, inviterClient, http.MethodPost, base+"/invitations", map[string]any{"emails": []string{fmt.Sprintf("from-member-%d@example.com", sent)}, "role": "member", "teamIds": teams}, "", status)
 	}
 	invite(http.StatusCreated, open.ID)
-	invite(http.StatusForbidden, private.ID)
-	invite(http.StatusForbidden, open.ID, private.ID)
-	// A team that is not in the workspace is not a team.
+	// A team that is not in the workspace is not a team, and one the inviter is
+	// not shown answers the same.
 	invite(http.StatusBadRequest, "team_missing")
+	invite(http.StatusBadRequest, private.ID)
+	invite(http.StatusBadRequest, open.ID, private.ID)
 	// Nothing was left behind by the refused invitations.
 	bootstrap := authRequest[domain.Bootstrap](t, admin, http.MethodGet, server.URL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
 	for _, pending := range bootstrap.Invitations {
 		if pending.InviterID == inviter.ID && slices.Contains(pending.TeamIDs, private.ID) {
 			t.Fatalf("a refused invitation was stored: %+v", pending)
 		}
+	}
+}
+
+func TestInvitationAdministrativeRoles(t *testing.T) {
+	host := newSingleAuthServer(t)
+	admin := peerAdmin(t, host.URL)
+	member, user := verifiedAuthClient(t, host.URL, "Inviter", "inviter@example.com")
+	url := host.URL + "/api/workspaces/test-workspace/invitations"
+	send := func(client *http.Client, status int, role string, emails ...string) []domain.Invitation {
+		return authRequest[[]domain.Invitation](t, client, http.MethodPost, url, map[string]any{"emails": emails, "role": role}, "", status)
+	}
+	invite := send(admin, http.StatusCreated, "member", user.Email)[0]
+	authRequest[domain.WorkspaceMembership](t, member, http.MethodPost, host.URL+"/api/invitations/accept", map[string]string{"token": invite.Token}, "", http.StatusOK)
+	authRequest[domain.WorkspaceSettings](t, admin, http.MethodPatch, host.URL+"/api/workspace/preferences", map[string]any{"invitePermission": "members"}, "", http.StatusOK)
+	for _, role := range []string{"admin", "owner"} {
+		authRequest[any](t, member, http.MethodPost, url, map[string]any{"emails": []string{"a@example.com", "b@example.com"}, "role": role}, "", http.StatusForbidden)
+		pending := send(admin, http.StatusCreated, role, role+"@example.com")[0]
+		resend := url + "/" + pending.ID + "/resend"
+		authRequest[any](t, member, http.MethodPost, resend, nil, "", http.StatusForbidden)
+		authRequest[domain.Invitation](t, admin, http.MethodPost, resend, nil, "", http.StatusOK)
 	}
 }

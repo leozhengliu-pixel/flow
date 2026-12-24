@@ -132,6 +132,13 @@ func resourceWindowReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 		}
 		data.Trash = []domain.TrashEntry{{ID: prefix + "trash", ResourceType: "document", ResourceID: doc.ID, Title: doc.Title, Payload: payload,
 			DeletedBy: actor, DeletedAt: at, ExpiresAt: at.AddDate(0, 0, 30), Links: &domain.TrashLinks{}}}
+		issue, err := json.Marshal(map[string]any{"issue": domain.Issue{ID: prefix + "issue", Description: body,
+			Permissions: []domain.IssuePermission{{SubjectType: "user", SubjectID: actor.ID, Role: "viewer"}}}})
+		if err != nil {
+			return err
+		}
+		data.Trash = append(data.Trash, domain.TrashEntry{ID: prefix + "shared", ResourceType: "issue", ResourceID: prefix + "issue",
+			Payload: issue, DeletedBy: actor, DeletedAt: at, ExpiresAt: at.AddDate(0, 0, 30)})
 		data.DocumentTemplates = []domain.DocumentTemplate{{ID: prefix + "template", Name: "Keep template", Content: "Complete template content"}}
 		data.Settings[prefix+"native"] = map[string]any{"integer": int64(9007199254740993), "time": at, "empty": []string{}, "nil": []string(nil)}
 		// Stable encoded timestamp widths matter to canonical byte admission,
@@ -181,8 +188,15 @@ func assertResourceWindowSeed(t *testing.T, read *ResourceWindowRead, prefix, ki
 		t.Fatal("portfolio header or redaction changed", kind)
 	}
 	if kind == "trash" {
-		if len(data.Trash) != 1 || data.Trash[0].ID != prefix+"trash" || data.Trash[0].Links != nil || strings.Contains(string(data.Trash[0].Payload), "Excluded") {
+		if len(data.Trash) != 2 || data.Trash[0].ID != prefix+"trash" || data.Trash[0].Links != nil || strings.Contains(string(data.Trash[0].Payload), "Excluded") {
 			t.Fatal("trash identity or redaction changed")
+		}
+		shared := data.Trash[1]
+		var header resourceWindowTrashHeader
+		if shared.ID != prefix+"shared" || strings.Contains(string(shared.Payload), "Excluded") ||
+			json.Unmarshal(shared.Payload, &header) != nil || header.Issue == nil || len(header.Issue.Permissions) != 1 ||
+			header.Issue.Permissions[0].SubjectID != shared.DeletedBy.ID || header.Issue.Permissions[0].Role != "viewer" {
+			t.Fatal("trash access needs the stored share without the issue body")
 		}
 	} else if len(data.Trash) != 0 {
 		t.Fatal("portfolio window included trash", kind)
@@ -286,7 +300,7 @@ func TestWindowNativeSourceAndPayload(t *testing.T) {
 				t.Fatal("malformed trash payload outcome changed", test.payload, err)
 			}
 		} else {
-			if err != nil || len(read.Data.Trash) != 1 || read.Revision != revision {
+			if err != nil || len(read.Data.Trash) != 2 || read.Revision != revision {
 				t.Fatal("trash window missing", test.payload, err)
 			}
 			var header struct {

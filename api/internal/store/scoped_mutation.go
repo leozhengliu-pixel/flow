@@ -34,7 +34,8 @@ import (
 // or order what they append produce the same result.
 type MutationScope struct {
 	// IssueIDs are issue records to load by id. Unknown ids are ignored.
-	IssueIDs []string
+	IssueIDs       []string
+	IssueAncestors bool
 	// IssueIdentifiers are issue records to load by identifier (TEAM-123).
 	IssueIdentifiers []string
 	// ProjectIssues loads the issue records assigned to these projects.
@@ -77,6 +78,9 @@ type MutationScope struct {
 	// Resources own comments, activities and notifications the callback may
 	// read or change, in addition to the loaded issues.
 	Resources []string
+	// ExcludeGuestRecipients filters guests alongside former members
+	// when selecting recipients for integration notices.
+	ExcludeGuestRecipients bool
 	// Resolve extends the scope from the locked metadata snapshot, for scopes
 	// that depend on current state (for example a release's issues).
 	Resolve func(domain.Bootstrap) MutationScope
@@ -114,6 +118,8 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	}
 	scope.IssueDataContains = append(slices.Clone(scope.IssueDataContains), extra.IssueDataContains...)
 	scope.Resources = append(slices.Clone(scope.Resources), extra.Resources...)
+	scope.IssueAncestors = scope.IssueAncestors || extra.IssueAncestors
+	scope.ExcludeGuestRecipients = scope.ExcludeGuestRecipients || extra.ExcludeGuestRecipients
 	scope.StatusAutomation = scope.StatusAutomation || extra.StatusAutomation
 	scope.CreateIssues = scope.CreateIssues || extra.CreateIssues
 	scope.AllIssues = scope.AllIssues || extra.AllIssues
@@ -226,11 +232,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		// pools can hold a single connection.
 		actor, hasActor := actorFromContext(ctx)
 		actor = mutationInputActor(actor)
+		var takeViewer bool
 		actorRole := ""
 		var actorTeams []string
 		if hasActor {
 			var err error
-			actorRole, actorTeams, err = s.mutationActorAccess(ctx, current.Workspace.ID, actor.ID)
+			actorRole, actorTeams, err = s.viewerActorAccess(ctx, current.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			if err != nil && !errors.Is(err, ErrAuthForbidden) {
 				return err
 			}
@@ -356,6 +363,8 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		traceMark(ctx, "load")
 		next.FormerMembers = s.formerMemberLookup(ctx, tx, &next)
+		readers := s.newIssueReadersLookup(ctx, tx, workspaceKey, stored)
+		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
 		aggregateID, err := s.documentSubscriberCallback(ctx, tx, mutate)(&next)
 		next.CollaborationUpdates = nil
@@ -375,11 +384,18 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			next.IntegrationDeliveries = stored.IntegrationDeliveries
 			next.Trash = stored.Trash
 		}
-		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
+		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.IssueReaders = originalViewerRole, nil, nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		current.Members, current.TeamMembers = storedMembers, storedTeamMembers
 		next.Members, next.TeamMembers = storedMembers, storedTeamMembers
 		traceMark(ctx, "mutate")
 		if err != nil {
+			return err
+		}
+		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
+		if err := s.recheckViewer(ctx, tx, workspaceKey, stored.Viewer, &next.Viewer, false); err != nil {
 			return err
 		}
 		if narrowPortfolio {
@@ -558,6 +574,16 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 			}
 		}
 		return nil
+	}
+	if scope.IssueAncestors {
+		if err := chunks(scope.IssueIDs, func(ids []string) error {
+			prefix, args := issueAncestorsCTE(workspace, ids)
+			return collect(&direct, prefix+"SELECT DISTINCT id FROM issue_ancestors WHERE id<>target_id", args...)
+		}); err != nil {
+			return nil, nil, err
+		}
+		slices.Sort(direct)
+		direct = slices.Compact(direct)
 	}
 	if err := chunks(scope.IssueIdentifiers, func(values []string) error {
 		clause, args := bindList("identifier", values)

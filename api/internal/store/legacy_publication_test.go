@@ -259,7 +259,7 @@ func TestLegacyResidentPublication(t *testing.T) {
 				wantDefault = f.workspace
 			}
 			if charged != expectedCost || otherCost != costs[f.other] || totalCost != total ||
-				stamp != final || f.view.lastWorkspaceKey != wantDefault {
+				stamp != wantStamp || installed.committedStamp() != final || f.view.lastWorkspaceKey != wantDefault {
 				t.Fatal("publication changed policy accounting, final commit stamp, or default namespace")
 			}
 			defaultRead, found, err := f.view.BeginInstalledMetadataRead(t.Context(), "")

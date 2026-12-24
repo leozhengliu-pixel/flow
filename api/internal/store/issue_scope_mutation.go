@@ -173,7 +173,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			}
 			// Parent changes validate cycles and detach from the previous
 			// parent. Load only those ancestor chains, never workspace issues.
-			if input.Type == "parent_of" || input.Type == "sub_issue_of" {
+			if eventType == "issue.relation_removed" || input.Type == "parent_of" || input.Type == "sub_issue_of" {
 				for depth := 0; ; depth++ {
 					parents := []string{}
 					for _, issue := range loaded {
@@ -416,11 +416,16 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if creation == nil {
 			data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
 		}
+		readers := s.newIssueReadersLookup(ctx, tx, workspace, current)
+		data.IssueReaders = readers.readers
 		data.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		commentCount := len(data.Comments[ids[0]])
 		aggregate, err := mutate(&data)
 		data.CollaborationUpdates = nil
-		data.FormerMembers = nil
+		data.FormerMembers, data.IssueReaders = nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		traceMark(ctx, "mutate")
 		data.Members, data.TeamMembers = storedMembers, storedTeamMembers
 		if len(fields) > 0 {
@@ -434,6 +439,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		}
 		if creation != nil && (len(data.Issues) != 1 || data.Issues[0].ID != ids[0]) {
 			return ErrBoundedMetadataCoverage
+		}
+		if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
+			return err
 		}
 		remaining := map[string]bool{}
 		for _, issue := range data.Issues {

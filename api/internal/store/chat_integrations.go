@@ -576,7 +576,7 @@ func (s *SQLiteStore) EnqueueChatJobAfterCooldown(ctx context.Context, item doma
 
 func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string, limit int, now time.Time) ([]domain.ChatJob, error) {
 	limit = max(1, min(limit, 100))
-	if _, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='failed',last_error='Attempt limit reached after expired worker lease',lease_until=0,run_at=? WHERE workspace_key=? AND kind=? AND kind<>'dm_reply' AND status='processing' AND attempts>=8 AND lease_until<=?`, now.UnixMilli(), workspace, kind, now.UnixMilli()); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='failed',last_error=CASE WHEN kind='personal' AND last_error LIKE '%is unconfirmed.%' THEN last_error ELSE 'Attempt limit reached after expired worker lease' END,lease_until=0,run_at=? WHERE workspace_key=? AND kind=? AND kind<>'dm_reply' AND status='processing' AND attempts>=8 AND lease_until<=?`, now.UnixMilli(), workspace, kind, now.UnixMilli()); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,connection_id,dedup_key,payload,status,attempts,run_at,lease_until,last_error FROM chat_jobs WHERE workspace_key=? AND kind=? AND (attempts<8 OR kind='dm_reply') AND run_at<=? AND (status='pending' OR (status='processing' AND lease_until<=?)) ORDER BY run_at,id LIMIT ?`, workspace, kind, now.UnixMilli(), now.UnixMilli(), limit)
@@ -721,6 +721,12 @@ func (s *SQLiteStore) ChatMessageRetryDeadline(ctx context.Context, jobID, uuid 
 	return time.UnixMilli(until), nil
 }
 
+// DeferChatRequests shares the platform's retry time across workers and new notices.
+func (s *SQLiteStore) DeferChatRequests(ctx context.Context, scope string, until time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_request_limits SET next_at=? WHERE scope_key=? AND next_at<?`, until.UnixMilli(), scope, until.UnixMilli())
+	return err
+}
+
 // ReserveChatRequest serializes an application's outbound message requests
 // across replicas. The conservative application-wide limit also protects the
 // platform's lower per-group quota without storing group membership data.
@@ -743,7 +749,7 @@ func (s *SQLiteStore) ReserveChatRequest(ctx context.Context, scope string, inte
 		}
 		next := max(now.UnixMilli(), previous)
 		if next > now.Add(15*time.Second).UnixMilli() {
-			return time.Time{}, errors.New("Chat message rate queue is full")
+			return time.UnixMilli(next), errors.New("Chat message rate queue is full")
 		}
 		result, err = s.db.ExecContext(ctx, `UPDATE chat_request_limits SET next_at=? WHERE scope_key=? AND next_at=?`, next+interval.Milliseconds(), scope, previous)
 		if err != nil {

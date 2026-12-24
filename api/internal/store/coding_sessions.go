@@ -292,7 +292,7 @@ func (s *SQLiteStore) insertCodingSession(ctx context.Context, session domain.Co
 	case ended != nil && (status != ended.Status || version != ended.Version):
 		return true, nil // another writer moved it since endedCodingAnchor
 	case ended != nil:
-		if err := reopenCodingAnchor(ctx, tx, &linked, session); errors.Is(err, ErrCodingVersionConflict) {
+		if err := s.reopenCodingAnchor(ctx, tx, &linked, session, existingRaw); errors.Is(err, ErrCodingVersionConflict) {
 			return true, nil
 		} else if err != nil {
 			return false, err
@@ -301,10 +301,11 @@ func (s *SQLiteStore) insertCodingSession(ctx context.Context, session domain.Co
 		return true, nil // it ended after endedCodingAnchor read it open
 	case linked.CodingSessionID != session.ID:
 		linked.CodingSessionID = session.ID
-		if existingRaw, err = json.Marshal(linked); err != nil {
+		linkedRaw, err := json.Marshal(linked)
+		if err != nil {
 			return false, err
 		}
-		linkedRows, err := tx.ExecContext(ctx, `UPDATE application_agent_tasks SET data=?,next_attempt=? WHERE id=? AND workspace_key=? AND archived_at=''`, existingRaw, agentSessionNeverDue, anchor.ID, anchor.WorkspaceKey)
+		linkedRows, err := tx.ExecContext(ctx, `UPDATE application_agent_tasks SET data=?,next_attempt=? WHERE id=? AND workspace_key=? AND version=? AND archived_at='' AND `+s.agentTaskDataMatch(), linkedRaw, agentSessionNeverDue, anchor.ID, anchor.WorkspaceKey, version, existingRaw)
 		if err != nil {
 			return false, err
 		}
@@ -329,7 +330,7 @@ func (s *SQLiteStore) insertCodingSession(ctx context.Context, session domain.Co
 // reopenCodingAnchor moves an ended anchor back to pending for session in
 // the session's transaction (version CAS), recording who reopened it, from
 // which state and for which session. Its requester, thread and team stay.
-func reopenCodingAnchor(ctx context.Context, tx *sqlTx, task *domain.AgentTask, session domain.CodingSession) error {
+func (s *SQLiteStore) reopenCodingAnchor(ctx context.Context, tx *sqlTx, task *domain.AgentTask, session domain.CodingSession, previous []byte) error {
 	from, expected := task.Status, task.Version
 	now := time.Now().UTC()
 	task.Status, task.PendingTool, task.CodingSessionID = "pending", nil, session.ID
@@ -348,8 +349,8 @@ func reopenCodingAnchor(ctx context.Context, tx *sqlTx, task *domain.AgentTask, 
 	if err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE application_agent_tasks SET status=?,version=?,data=?,next_attempt=?,lease_until='',stale_at=? WHERE workspace_key=? AND id=? AND version=? AND status=? AND archived_at=''`,
-		task.Status, task.Version, taskRaw, agentSessionNeverDue, agentTaskStaleAt(*task), session.WorkspaceKey, task.ID, expected, from)
+	result, err := tx.ExecContext(ctx, `UPDATE application_agent_tasks SET status=?,version=?,data=?,next_attempt=?,lease_until='',stale_at=? WHERE workspace_key=? AND id=? AND version=? AND status=? AND archived_at='' AND `+s.agentTaskDataMatch(),
+		task.Status, task.Version, taskRaw, agentSessionNeverDue, agentTaskStaleAt(*task), session.WorkspaceKey, task.ID, expected, from, previous)
 	if err != nil {
 		return err
 	}
@@ -364,7 +365,8 @@ func reopenCodingAnchor(ctx context.Context, tx *sqlTx, task *domain.AgentTask, 
 
 // CodingSession reads one session.
 func (s *SQLiteStore) CodingSession(ctx context.Context, workspaceKey, id string) (domain.CodingSession, error) {
-	session, err := scanCodingSession(s.db.QueryRowContext(ctx, `SELECT `+codingSessionColumns+` FROM coding_sessions WHERE workspace_key=? AND id=?`, workspaceKey, id).Scan)
+	query, args := streamWorkspaceQuery(ctx, `SELECT `+codingSessionColumns+` FROM coding_sessions WHERE workspace_key=? AND id=?`, workspaceKey, id)
+	session, err := scanCodingSession(s.db.QueryRowContext(ctx, query, args...).Scan)
 	return codingSessionWorkspace(session, workspaceKey), err
 }
 

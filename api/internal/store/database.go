@@ -156,6 +156,9 @@ type sqlTx struct {
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
 	issueCounts *pendingIssueCounts
+	// A full workspace move locks members before records and adds ancestor
+	// memberships after the records, when it can advance the access epoch.
+	teamMoveMembers map[string]bool
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata map[metadataRecordKey]bool
@@ -188,6 +191,7 @@ type sqlTx struct {
 	journalRepair          bool
 	journalBudget          *recordJournalBudgetState
 	journalFinal           bool
+	retiredWorkspaceKey    string
 	journalCounts          map[string]bool
 	labelDeletionWorkspace string
 	labelCascadeWorkspace  string
@@ -195,7 +199,7 @@ type sqlTx struct {
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
-	commitStarted          bool
+	commitStarted          bool // COMMIT was sent and a rollback has not been confirmed.
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
 	metadataSQLStageOwners map[string]*metadataSQLWriteStage
@@ -311,7 +315,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 	}
 	for workspace, capture := range tx.metadataCommitStamps {
-		if capture.base != nil && tx.cacheRevisions[cacheRevisionKey{workspace, cacheKindMetadata}] {
+		if tx.cacheRevisions[cacheRevisionKey{workspace, cacheKindMetadata}] {
 			capture.ownAdvance = 1
 		}
 	}
@@ -372,8 +376,8 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		tx.releaseCheckpointConn()
 	}
 	if err != nil {
+		tx.commitStarted = !commitRolledBack(err)
 		if write != nil {
-			// It may have committed all the same.
 			write.fail()
 		}
 		return err

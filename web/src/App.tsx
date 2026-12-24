@@ -18,7 +18,8 @@ import {
 } from "react";
 import { AgentCursorGlyph, AgentHistoryGlyph } from "@/components/ui/agent-glyph";
 import { AppConnectionError, AppStartup } from '@/components/layout/app-startup';
-import { createBootstrapRequest, settleBootstrapRequest, startupRetryDelay, takeStartup, type BootstrapRequest } from '@/lib/startup';
+import { createBootstrapRequest, readStartupIdentity, releaseEarlyStartup, settleBootstrapRequest, startupRetryDelay, takeStartup, type BootstrapRequest } from '@/lib/startup';
+import { acceptAuthSession, logoutEpoch, markSignedOut, readAuthSession } from '@/lib/api-startup';
 import { setRuntimePreferences, setWorkspaceRuntimePreferences } from '@/lib/runtime-preferences';
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page';
 import {
@@ -70,7 +71,6 @@ import {
   unshareSavedView,
   deleteWorkspace,
   fetchAccountBootstrap,
-  fetchAuthSession,
   fetchBootstrap,
   fetchIssueHistory,
   fetchIssueRecord,
@@ -331,7 +331,7 @@ import {
 import { findDocumentBySlugSuffix } from "@/lib/document-slug";
 import { findBySlugRef, findLoopByRef } from "@/lib/resource-slug";
 import { rememberTeamHomeTab, teamHomeTab, teamHomeTabOf, teamHomeTabPath } from "@/lib/team-home-tab";
-import { issueDeleteDescription } from "@/lib/issue-delete-confirmation";
+import { issueDeleteConfirmation, issueDeleteDescription } from "@/lib/issue-delete-confirmation";
 import { OPEN_COMMAND_MENU_EVENT } from "@/components/command/command-context";
 import type { CommandPage } from "@/components/command/context-commands";
 import { navigationPageLabels } from "@/components/command/navigation-commands";
@@ -378,7 +378,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -389,7 +389,7 @@ import { useExitPresence } from '@/components/ui/motion';
 import { PeopleProvider } from '@/components/property/people-provider'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMatches, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
-import { clearLocalStores, clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
+import { clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
 import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
@@ -397,12 +397,13 @@ import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
-import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
+import { waitForRead } from '@/lib/wait-for-visibility'
+import { retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
+import { cancelPendingReads, isConnectivityError, realtimeClientId } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
-import type { RealtimeEvent } from '@/types/flow'
 import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { inaccessible as inaccessibleResource, removeDocument, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
@@ -440,12 +441,6 @@ function authReturnPath(value?: string | null) {
 
 // Realtime metadata reloads: one at a time per workspace, spread across tabs (realtime-bootstrap-coalescer).
 const realtimeMetadataBootstrap = createRealtimeCoalescer(fetchBootstrap)
-// Recipient inbox events are additive and may be rolled out after this adapter.
-const recipientInbox = inboxUnread as typeof inboxUnread & {
-  configure?: (options?: { workspaceKey: string; viewerId: string; capabilities: readonly string[]; authzEpoch?: string }) => void;
-  receive?: (workspaceKey: string, viewerId: string, event: RealtimeEvent) => boolean;
-};
-
 const ReleaseEditorDialog = lazy(() => import('@/components/releases/release-editor-dialog').then(module => ({default:module.ReleaseEditorDialog})))
 const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane').then(module => ({default:module.IssueLoadingPreview})))
 
@@ -496,8 +491,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return () => { cancelAnimationFrame(committed); cancelAnimationFrame(painted); clearTimeout(fallback); };
   }, []);
   const [account, setAccount] = useState<AccountBootstrap | null>(localStartup?.account ?? null),
-    [bootstrapError, setError] = useState<boolean | { projectRequestKey: string }>(false);
-  const error = bootstrapError === true;
+    [bootstrapError, setError] = useState<boolean | { projectRequestKey: string } | "unavailable">(false);
+  const error = bootstrapError === true || bootstrapError === "unavailable";
   const [{ data: baseData, deletedLabels }, setData] = useReducer(workspaceDataReducer, localStartup?.data ?? null, data => ({ data, deletedLabels: new Map() }));
   const [session, setSession] = useState<AuthSession | null>(localStartup?.session ?? null);
   const [pendingEdits, setPendingEdits] = useState<LocalOutboxView>();
@@ -618,11 +613,28 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     });
   }));
   useLayoutEffect(() => localStoreShadow.listen(), [localStoreShadow]);
-  useEffect(() => onLocalStoreSessionEnd(() => {
-    void clearLocalStores('session-ended');
-    if (!sessionViewerRef.current) return;
+  const startupRequest = useRef<ReturnType<typeof takeStartup> | undefined>(undefined);
+  const cancelWorkspaceRead = useRef<(() => void) | undefined>(undefined);
+  const resetWorkspaceReads = useCallback(() => {
+    cancelPendingReads();
+    cancelWorkspaceRead.current?.();
+    bootstrapRequest.current?.controller.abort();
+    bootstrapRequest.current?.release();
+    bootstrapRequest.current = null;
+    bootstrapFailures.current = { key: '', count: 0 };
+    refusedBootstrap.current = undefined;
+    retryWorkspace.current = undefined;
+    setSnapshotConfirmationRetry(undefined);
+    setError(false);
+  }, []);
+  const endSession = useCallback((previousViewerId?: string) => {
+    resetWorkspaceReads();
+    if (!sessionViewerRef.current) {
+      if (startupRequest.current) markSignedOut();
+      return;
+    }
     sessionViewerRef.current = undefined;
-    clearNavigationCache();
+    clearNavigationCache(previousViewerId);
     localStoreShadow.stop();
     bootstrapRequest.current?.controller.abort();
     localCheckpointRef.current = undefined;
@@ -631,20 +643,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData(null);
     setAccount(null);
     setSession(null);
-  }), [localStoreShadow]);
+  }, [localStoreShadow, resetWorkspaceReads]);
+  useEffect(() => onLocalStoreSessionEnd(endSession, () => sessionViewerRef.current), [endSession]);
   useEffect(() => () => localStoreShadow.stop(), [localStoreShadow]);
   useEffect(() => localStoreShadow.scope(session?.user.id, data?.workspace.urlKey), [localStoreShadow, session?.user.id, data?.workspace.urlKey]);
-  const inboxWorkspaceKey = data?.workspace.urlKey;
-  const inboxViewerId = data?.viewer.id;
-  const inboxCapabilities = data?.sync?.capabilities;
-  const inboxEpoch = data?.sync?.authzEpoch;
-  const inboxPaged = Boolean(data?.issueCollectionPaged);
-  const inboxCapabilityKey = JSON.stringify(inboxCapabilities ?? []);
-  useEffect(() => {
-    recipientInbox.configure?.(inboxWorkspaceKey && inboxViewerId ? { workspaceKey: inboxWorkspaceKey, viewerId: inboxViewerId, capabilities: JSON.parse(inboxCapabilityKey), authzEpoch: inboxEpoch } : undefined);
-    if (inboxWorkspaceKey && inboxPaged) inboxUnread.schedule(inboxWorkspaceKey, 0);
-  }, [inboxWorkspaceKey, inboxViewerId, inboxCapabilityKey, inboxEpoch, inboxPaged]);
-  useEffect(() => () => recipientInbox.configure?.(), []);
   // Repeated sync resets of one surface back off, then switch it to compatibility reads (see sync-reset-backoff).
   const syncResets = useRef<SyncResetHistory>(noSyncResets);
   const recordSyncReset = useCallback((viewerId: string, workspaceKey: string, surface?: SyncSurface) => {
@@ -678,25 +680,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   if (data) setViewerCanInvite(canInviteMembers(data));
   // The project page shows its initiatives read-only when the viewer cannot edit them.
   if (data) setViewerCanEditInitiatives(canEditInitiatives(data));
-  const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
-    if(next.viewer.id!==sessionViewerRef.current) return;
-    // Retry after a failed same-epoch refresh: the kept rows are replaced, never merged into the new baseline.
-    const previous = localCheckpointRef.current;
-    const replacesInvalidated = Boolean(previous?.invalidated && previous.workspaceKey === next.workspace.urlKey && previous.viewerId === next.viewer.id);
-    const checkpoint = localStoreLoadedWorkspace(next)?.checkpoint;
-    const restored = localStoreCursor(checkpoint);
-    localCheckpointRef.current = restored;
-    localStoreShadow.confirm(next);
-    // Fresh data wins over a cached snapshot: none of the snapshot's issue rows survive the merge.
-    const replacesSnapshot = unconfirmedRef.current?.viewerId === next.viewer.id && unconfirmedRef.current.workspaceKey === next.workspace.urlKey;
-    setData(current=>{
-      const base = replacesSnapshot && current?.workspace.urlKey === next.workspace.urlKey ? withoutSnapshotIssues(current) : current;
-      const merged=replacesInvalidated || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(before,current,next));
-      if (!merged.sync && !restored) writeNavigationCacheWhenIdle(next.viewer.id, next.workspace.urlKey, merged);
-      return merged;
-    });
-    if (replacesSnapshot) confirmSnapshot(next.workspace.urlKey);
-  },[confirmSnapshot, localStoreShadow]);
   // Metadata edits (projects, releases, documents, customers, drafts, ...)
   // never rewrite issue records. Refresh the metadata projection and keep the
   // loaded issues instead of downloading every issue again; only issues a
@@ -838,6 +821,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // A streamed bootstrap can be cut short (a queued request, a transient
   // disconnect). Retry before replacing the cache-backed page with an error.
   const bootstrapFailures = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+  const refusedBootstrap = useRef<{ key: string; location: string } | undefined>(undefined);
+  const retryWorkspace = useRef<(() => void) | undefined>(undefined);
   const [bootstrapRetry, setBootstrapRetry] = useState(0);
   const initialIssueRef = useRef<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [authReady, setAuthReady] = useState(Boolean(localStartup));
@@ -1046,6 +1031,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
   }, []);
   const handleAuthenticated = useCallback((authenticated: AuthSession, returnTo?: string) => {
+    resetWorkspaceReads();
     const viewerId = authenticated.user.id;
     const previousViewerId = sessionViewerRef.current;
     if (previousViewerId && previousViewerId !== viewerId) clearNavigationCache(previousViewerId);
@@ -1059,7 +1045,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setError(false);
     navigateTo(authReturnPath(returnTo), { replace: true });
     refreshAfterConfirmedWrite(loadAccount);
-  }, [loadAccount, navigateTo]);
+  }, [loadAccount, navigateTo, resetWorkspaceReads]);
   const refreshAccountAfterWrite = (viewerId: string) => refreshAfterConfirmedWrite(async () => {
     const next = await fetchAccountBootstrap();
     if (sessionViewerRef.current !== viewerId || next.viewer.id !== viewerId) return;
@@ -1072,19 +1058,26 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return { ...current, workspaces: [...workspaces, membership], lastWorkspaceKey: membership.workspace.urlKey };
     });
   };
-  const load = async () => {
-    const key = data?.workspace.urlKey || requestedWorkspaceKey;
-    if (!key) return;
-    setError(false);
-    try {
-      const before = projectUpdatesSnapshot(dataRef.current);
-      acceptBootstrap(await fetchRouteBootstrap(key), before);
-    } catch {
-      setError(true);
-    }
+  const logout = useRef<Promise<void> | undefined>(undefined);
+  const signOut = () => {
+    if (logout.current) return logout.current;
+    const pending = logout.current = logoutAccount(endSession);
+    pending.then(() => {
+      logout.current = undefined;
+      navigateTo('/login', { replace: true });
+    }, () => { logout.current = undefined; });
+    return pending;
   };
-  const startupRequest = useRef<ReturnType<typeof takeStartup> | undefined>(undefined);
+  const retryBootstrap = () => {
+    if (retryWorkspace.current) return retryWorkspace.current();
+    setError(false);
+    setBootstrapRetry(value => value + 1);
+  };
   useEffect(() => {
+    if (prepared?.current && startedFromStore.current) {
+      releaseEarlyStartup();
+      acceptAuthSession(prepared.current.session);
+    }
     if (prepared) prepared.current = undefined;
     if (startedFromStore.current && dataRef.current) {
       rememberChatPlatform(dataRef.current);
@@ -1095,7 +1088,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     if (!startupRequest.current) {
       startupRequest.current = takeStartup(
-        { fetchSession: fetchAuthSession, fetchAccount: fetchAccountBootstrap, fetchBootstrap: fetchRouteBootstrap },
+        { fetchSession: readAuthSession, fetchAccount: fetchAccountBootstrap, fetchBootstrap: fetchRouteBootstrap },
         { requestedWorkspaceKey: requestedWorkspaceKey ?? "", isRoot: route.kind === "root", routeKey: location.pathname + location.search, projection: bootstrapProjection, skipSpeculative: localIssueRoute || undefined },
       );
       const speculative = startupRequest.current.speculative;
@@ -1106,14 +1099,29 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const startup = startupRequest.current;
     let stopped = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryWait: AbortController | undefined;
     let attempts = 0;
-    const settle = (ready: Promise<{ session: AuthSession; account: AccountBootstrap }>): void => void ready
+    const retry = () => {
+      if (stopped) return;
+      retryWait?.abort();
+      retryWait = undefined;
+      startupRetryRef.current = undefined;
+      startup.speculative?.controller.abort();
+      startup.speculative?.release();
+      settle(readStartupIdentity({ fetchSession: readAuthSession, fetchAccount: fetchAccountBootstrap }).then(([session, account]) => ({ session, account })), logoutEpoch);
+    };
+    const settle = (ready: Promise<{ session: AuthSession; account: AccountBootstrap }>, epoch: number): void => void ready
       .then(async ({ session: authenticated, account: nextAccount }) => {
+        if (stopped) return;
+        if (epoch !== logoutEpoch) return retry();
+        if (!authenticated?.user?.id) throw new ApiError('Session ended', 401);
         await clearUnlistedLocalStores(authenticated.user.id, nextAccount.workspaces.map(item => item.workspace));
         const resumed = localIssueRoute && !bootstrapProjection && !syncSurface && requestedWorkspaceKey && authenticated.user.id === nextAccount.viewer.id
           ? await authorizedPreload(nextAccount, requestedWorkspaceKey) : undefined;
         if (stopped) return;
+        if (epoch !== logoutEpoch) return retry();
+        acceptAuthSession(authenticated);
+        sessionViewerRef.current = authenticated.user.id;
         setStartupUnreachable(false);
         setSession(authenticated);
         setAccount(nextAccount);
@@ -1130,13 +1138,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         finish();
       })
       .catch((error: unknown) => {
-        if (isConnectivityError(error)) {
+        if (stopped) return;
+        if (epoch !== logoutEpoch && error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') return retry();
+        if (transientReadFailure(error)) {
           // A failed connection leaves the session unknown. Show the connection error and retry startup.
-          if (stopped) return;
           setStartupUnreachable(true);
-          const retry = () => { clearTimeout(retryTimer); retryTimer = undefined; settle(Promise.all([fetchAuthSession(), fetchAccountBootstrap()]).then(([session, account]) => ({ session, account }))); };
-          startupRetryRef.current = retry;
-          retryTimer = setTimeout(retry, startupRetryDelay(attempts++));
+          const deadline = Date.now() + retryAfter(error);
+          retryWait = new AbortController();
+          startupRetryRef.current = () => {
+            if (document.visibilityState !== 'hidden' && Date.now() >= deadline) retry();
+          };
+          void waitForRead(retryWait.signal, startupRetryDelay(attempts++), retryAfter(error)).then(retry, () => undefined);
           return;
         }
         setStartupUnreachable(false);
@@ -1146,11 +1158,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         finish();
       });
     const finish = () => {
+      startupRequest.current = undefined;
       startupRetryRef.current = undefined;
       setAuthReady(true);
     };
-    settle(startup.ready);
-    return () => { stopped = true; clearTimeout(retryTimer); };
+    settle(startup.ready, startup.epoch);
+    return () => { stopped = true; retryWait?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- startup runs once on mount; later navigation goes through the bootstrap effect
   }, []);
   const themeSyncRef = useRef<string>("");
@@ -1330,8 +1343,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setError(true);
       return;
     }
+    // Dropping a refused snapshot changes loadedWorkspaceKey and runs this effect again.
+    const refused = refusedBootstrap.current;
+    refusedBootstrap.current = undefined;
     const baseRequestKey = bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection);
     const requestKey = localIssueRoute ? `${baseRequestKey}:local-store` : syncBootstrapRequestKey(baseRequestKey, useSyncSurface);
+    if (refused?.key === requestKey && refused.location === locationKey.current && !loadedWorkspaceKey) return;
     // An in-workspace detail uses its authorized record and history loaders.
     // Keep the retained directory and issue-list checkpoint for the Back path.
     const checkpoint = localCheckpointRef.current;
@@ -1340,11 +1357,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const refreshIssueId = refreshIdentifier ? openIssueDetailId.current : undefined;
     // Navigating between issues can keep the same projection but needs a new record read.
     const inFlightKey = refreshIdentifier ? `${requestKey}:${refreshIdentifier}` : requestKey;
+    const reuse = () => {
+      bootstrapFailures.current = { key: '', count: 0 };
+      setError(false);
+    };
     if (bootstrapProjection === 'issue-detail' && checkpoint?.viewerId === account.viewer.id &&
         checkpoint.workspaceKey === requestedWorkspaceKey && dataRef.current?.workspace.id === requestedWorkspace.id &&
-        loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return;
+        loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return reuse();
     // Reuse keeps the loaded request key so Back can keep the same directory.
-    if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return;
+    if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return reuse();
     const navigation = bootstrapNavigationDecision({
       current: dataRef.current,
       requestedWorkspaceKey,
@@ -1353,14 +1374,30 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       loadedRequestKey: loadedBootstrapRequestKey.current,
       inFlightKey: bootstrapRequest.current?.key,
     });
-    if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return;
+    if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return reuse();
     const resetWait = syncResetWait(syncResets.current, syncResetKey(account.viewer.id, requestedWorkspaceKey, syncSurface), Date.now());
     if (resetWait) {
       const backoff = setTimeout(() => setBootstrapRetry(value => value + 1), resetWait);
       return () => clearTimeout(backoff);
     }
     let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryWait: AbortController | undefined;
+    const count = bootstrapFailures.current.key === inFlightKey ? bootstrapFailures.current.count : 0;
+    const retry = () => {
+      if (cancelled || !retryWait) return;
+      // Hold a due retry until logout answers. A failed logout keeps the same subscription.
+      if (logout.current) { void logout.current.catch(retry); return; }
+      retryWait.abort();
+      retryWait = undefined;
+      setSnapshotConfirmationRetry(undefined);
+      setBootstrapRetry(value => value + 1);
+    };
+    const manualRetry = () => {
+      setError(false);
+      retry();
+    };
+    // A click during a background request joins the active read.
+    if (count > 2) retryWorkspace.current = manualRetry;
     const replacesLoadedRows = projectListProjection && loadedWorkspaceKey === requestedWorkspaceKey;
     if (loadedWorkspaceKey !== requestedWorkspaceKey || loadedBootstrapRequestKey.current && loadedBootstrapRequestKey.current !== requestKey) {
       // The local-store journal must confirm access before any retained issues enter the UI.
@@ -1376,7 +1413,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (loadedWorkspaceKey !== requestedWorkspaceKey) {
         setData(current => hydrateWorkspaceNavigation({ current, cached: cachedNavigation, requestedWorkspaceKey, viewerId: account.viewer.id, preview: initialIssueRef.current }));
       }
-      setError(false);
+      if (count <= 2) setError(false);
       if (cachedNavigation && loadedWorkspaceKey !== requestedWorkspaceKey) {
         // The cached snapshot is unverified. The inbox must show the server's
         // rows even when the bootstrap stream never finishes.
@@ -1392,6 +1429,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const load = async (signal: AbortSignal) => {
       const next = await fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal);
+      if (signal.aborted) {
+        syncClientFor(next)?.dispose();
+        signal.throwIfAborted();
+      }
       if (!refreshIdentifier || next.workspace.id !== requestedWorkspace.id || next.viewer.id !== account.viewer.id) return next;
       // A detail bootstrap only includes directory data. Recheck the open issue
       // before replacing the view so its picker stays mounted through the refresh.
@@ -1414,13 +1455,26 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const request = bootstrapRequest.current;
     const clear = () => { request.release(); if (bootstrapRequest.current === request) bootstrapRequest.current = null; };
-    void request.promise.then(clear, clear);
-    settleBootstrapRequest(request, load)
+    const settled = settleBootstrapRequest(request, load);
+    void settled.then(clear, clear);
+    settled
       .then(next => {
         if (cancelled) return;
-        if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current) { syncClientFor(next)?.dispose(); return; }
-        if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) return;
+        if (request.controller.signal.aborted || next.viewer.id !== sessionViewerRef.current) {
+          syncClientFor(next)?.dispose();
+          request.controller.signal.throwIfAborted();
+          retryWorkspace.current = undefined;
+          return;
+        }
+        if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) {
+          syncClientFor(next)?.dispose();
+          retryWorkspace.current = undefined;
+          setBootstrapRetry(value => value + 1);
+          return;
+        }
+        retryWorkspace.current = undefined;
         bootstrapFailures.current = { key: '', count: 0 };
+        setError(false);
         rememberWorkspace(account.viewer.id, requestedWorkspaceKey);
         loadedBootstrapRequestKey.current=requestKey;
         const checkpoint = localStoreLoadedWorkspace(next)?.checkpoint;
@@ -1454,7 +1508,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (replacesSnapshot) confirmSnapshot(requestedWorkspaceKey);
       })
       .catch((error) => {
-        if (cancelled || refreshIdentifier && openIssueIdentifier.current !== refreshIdentifier) return;
+        if (cancelled) return;
+        retryWorkspace.current = undefined;
+        if (refreshIdentifier && openIssueIdentifier.current !== refreshIdentifier) {
+          setBootstrapRetry(value => value + 1);
+          return;
+        }
         const dropInvalidatedBaseline = () => {
           if (!invalidatedBaseline || localCheckpointRef.current !== invalidatedBaseline) return;
           localCheckpointRef.current = undefined;
@@ -1468,52 +1527,49 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           setData(current => current?.workspace.urlKey === requestedWorkspaceKey && current.viewer.id === account.viewer.id ? null : current);
           return true;
         };
-        // A definite refusal is not transient; only retry a cancelled/partial
-        // stream. Exhausting the retries surfaces the usual error state.
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !isConnectivityError(error) && !(error.status === 429 && showsUnconfirmed(account.viewer.id, requestedWorkspaceKey))) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !transientReadFailure(error)) {
+          if (loadedWorkspaceKey === requestedWorkspaceKey && (invalidatedBaseline || showsUnconfirmed(account.viewer.id, requestedWorkspaceKey) || [401, 403, 404].includes(error.status))) refusedBootstrap.current = { key: requestKey, location: locationKey.current };
           // A cached view the server refused is dropped with every cache of the workspace, never kept on screen.
           dropInvalidatedBaseline();
           if (showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             dropUnconfirmed();
           }
-          if ([401, 403].includes(error.status)) {
+          if ([401, 403, 404].includes(error.status)) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             const rejected = syncClientFor(dataRef.current);
             if (rejected?.manifest.core.workspace.urlKey === requestedWorkspaceKey && rejected.manifest.viewerId === account.viewer.id) rejected.requestReset();
             setData(current => current?.workspace.urlKey === requestedWorkspaceKey && current.viewer.id === account.viewer.id ? null : current);
+            bootstrapFailures.current = { key: '', count: 0 };
+            setError(true); return;
           }
-          setError(true); return;
+          setError('unavailable'); return;
         }
-        const count = bootstrapFailures.current.key === requestKey ? bootstrapFailures.current.count : 0;
-        if (showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) {
-          // Unreachable, busy or failing server: only a refusal drops a cached view. It stays on screen with its
-          // writes held, and the load is tried again with backoff until the server answers.
-          bootstrapFailures.current = { key: requestKey, count: count + 1 };
-          // Held writes stay bounded (each fails as retryable after its own wait); the person can also ask for
-          // the next attempt now instead of waiting out the backoff.
-          const retry = () => {
-            if (retryTimer) clearTimeout(retryTimer);
-            retryTimer = undefined;
-            setSnapshotConfirmationRetry(undefined);
-            setBootstrapRetry(value => value + 1);
-          };
-          retryTimer = setTimeout(retry, count < 2 ? 400 : startupRetryDelay(count - 2));
-          setSnapshotConfirmationRetry(retry);
-          return;
+        const cached = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
+        const transient = transientReadFailure(error) || request.controller.signal.aborted;
+        // A manual retry uses this route's request and keeps the quick attempts already spent.
+        bootstrapFailures.current = { key: inFlightKey, count: count + 1 };
+        if (cached || transient || count < 2) {
+          retryWait = new AbortController();
+          void waitToRetry(retryWait.signal, count, error, 400).then(retry, () => undefined);
+          if (cached) setSnapshotConfirmationRetry(retry);
+          if (count < 2 || cached && !invalidatedBaseline && (!syncSurface || replacesLoadedRows)) return;
+          retryWorkspace.current = manualRetry;
+          // Retain a matching workspace when the existing view can still render it.
+          const current = dataRef.current;
+          if (current?.workspace.id === requestedWorkspace.id && current.viewer.id === account.viewer.id &&
+              !invalidatedBaseline && !replacesLoadedRows && current.sync?.surface === syncSurface) return;
         }
-        if (count < 2) {
-          bootstrapFailures.current = { key: requestKey, count: count + 1 };
-          retryTimer = setTimeout(() => setBootstrapRetry(value => value + 1), 400);
-          return;
-        }
-        bootstrapFailures.current = { key: '', count: 0 };
-        // A failing server is no refusal. The invalidated baseline passed a same-epoch manifest check, so its
-        // rows stay loaded behind the usual error state and Retry replaces them. Only a refusal above drops them.
-        setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : true);
+        setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : 'unavailable');
       });
-    return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
-  }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
+    const cancel = () => {
+      cancelled = true;
+      retryWorkspace.current = undefined;
+      if (retryWait) { retryWait.abort(); setSnapshotConfirmationRetry(undefined); }
+    };
+    cancelWorkspaceRead.current = cancel;
+    return () => { cancel(); cancelWorkspaceRead.current = undefined; };
+  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -1822,9 +1878,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [initialIssue, setInitialIssue] = useState<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [detailAccessPending,setDetailAccessPending]=useState('');
   useEffect(()=>{initialIssueRef.current=null;setInitialIssue(null);setDetailAccessPending('');},[session?.user.id]);
-  useEffect(() => {
-    if (authReady && !session?.user.id) clearNavigationCache();
-  }, [authReady, session?.user.id]);
   const [issueHistoryState, setIssueHistoryState] = useState<{key:string;loading:boolean;error:boolean}>({key:'',loading:false,error:false});
   const [verifiedHistory, setVerifiedHistory] = useState<{ location: typeof location; key: string }>();
   const issueContextKey = useRef('');
@@ -2203,7 +2256,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return next === state ? current : { ...current, teamPinnedResources: next.resources, teamResourceSections: next.sections };
   }))), []);
   const localCheckpoint = localCheckpointRef.current;
-  const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
+  const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceId === data?.workspace.id && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
   const localRealtimeScope = !snapshotUnconfirmed && renderedStartup ? localSliceScope(data) : undefined;
   // Resource-window manifests carry the domain-event head for legacy wakeups.
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;
@@ -2228,6 +2281,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     syncV2: journalRealtime,
     syncCursor: journalRealtime ? syncClient?.manifest.head : undefined,
     baselineCursor: resourceWindowCursor ?? localBaselineCursor,
+    localBaseline: localCheckpoint?.baseline,
+    committedCursor: () => localStoreShadow.eventCursor(localCheckpoint?.baseline),
     resourceWindow: resourceWindowCursor !== undefined,
     localWorkspaceId: localRealtimeScope?.workspaceId,
     onStoreOwner: localStoreShadow.owner,
@@ -2241,7 +2296,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (!workspace) return;
       const viewerId=data.viewer.id;
       const cacheGeneration = navigationCacheGeneration();
-      if (recipientInbox.receive?.(workspace, viewerId, event)) return;
+      if (inboxUnread.receive(workspace, viewerId, event)) return;
       if (event.type === 'workspace_preferences.updated' || event.type === 'user_settings.updated' && event.aggregateId === viewerId || /^(workspace_member|team_member|membership)\./.test(event.type)) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED));
       }
@@ -2255,12 +2310,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (event.type.startsWith('comment.actions_') || event.payload?.commentActionsChanged) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
         if (event.type.startsWith('comment.actions_')) return;
-      }
-      if (data.issueCollectionPaged && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
-        // Paged inbox rows and the sidebar badge read /api/notifications, not the bootstrap.
-        if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspace);
-        else inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
-        window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }));
       }
       if (isPulseRealtimeEvent(event.type)) {
         // The Pulse feed and sidebar badge read the feed API, not the bootstrap.
@@ -2309,6 +2358,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const resync = event.type === 'resync' || event.type === 'workspace.resync_required';
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
+        // The paged inbox and badge already received this delivery above.
+        if (event.type === 'notification.created') return;
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
           if (event.type === 'sync.resource_baseline') {
             // The server compares the confirmed snapshot's epoch and head.
@@ -2390,6 +2441,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
+        if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
+          window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }));
+        }
         setData((current) => {
           if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
           const result = applyRealtimePatch(current, event);
@@ -2509,7 +2563,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (realtime.connected && localBaselineCursor === undefined) localStoreShadow.schedule(data?.viewer.id, data?.workspace.urlKey);
   }, [data?.viewer.id, data?.workspace.urlKey, localBaselineCursor, localStoreShadow, realtime.connected]);
   useDesktopNotifications(data);
+  const connectedSync = useRef<typeof syncClient>(undefined);
   useEffect(() => {
+    const disconnected = syncClient && connectedSync.current === syncClient && !realtime.connected;
+    connectedSync.current = realtime.connected ? syncClient : undefined;
+    // EventSource hides refusals. Check access immediately on a dropped
+    // window stream, even when the next connection cannot open.
+    if (disconnected && (syncClient.surface === 'projects-page' || syncClient.surface === 'initiatives-page')) {
+      void syncClient.catchUp().catch(() => { /* Access errors reset the client. Reconnect retries transport errors. */ });
+    }
     if (!syncClient || !realtime.connected) return;
     let active = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -4764,13 +4826,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setSelected(new Set());
   };
   const batchDelete = async () => {
-    if (
-      !(await confirmAction(`Delete ${selected.size} selected issues?`, {
-        description: issueDeleteDescription(),
-        confirmLabel: "Delete",
-      }))
-    )
-      return;
+    const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues: data?.issues.filter(issue => selected.has(issue.id)) ?? [], description: issueDeleteDescription() }, translateTitle, data);
+    if (!(await confirmAction(title, { description, confirmLabel: "Delete" }))) return;
     await run(
       () => Promise.all([...selected].map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
       "Could not delete selected issues",
@@ -5768,6 +5825,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   );
   const workspaceSidebar = (snapshot: BootstrapData, page: ReturnType<typeof pageForRoute>, refreshing = false) => account && (
     <Sidebar
+      localIssues={realtime.localIssues}
       onReload={refreshing ? undefined : teamId => refreshMembershipBehindWrite(snapshot.workspace.urlKey, teamId)}
       account={account}
       data={snapshot}
@@ -5780,14 +5838,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       onOpenSettings={(page = 'workspace') => navigateTo(settingsPath(snapshot.workspace.urlKey, snapshot.viewerRole === 'admin' ? page : 'preferences'))}
       onSwitchWorkspace={switchWorkspace}
       onCreateWorkspace={() => navigateTo(workspaceOnboardingPath())}
-      onLogout={async () => {
-        await logoutAccount();
-        setSession(null);
-        setAccount(null);
-        setData(null);
-        clearNavigationCache();
-        navigateTo('/login', { replace: true });
-      }}
+      onLogout={signOut}
     />
   );
   const workspaceIssuePage = (snapshot: BootstrapData, onOpenIssue?: IssueExplorerPageProps['onOpenIssue']) => {
@@ -5880,6 +5931,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       <Suspense fallback={<AppStartup />}>
         <InviteLinkAccept
           session={session}
+          onSignedOut={endSession}
           onJoined={(workspaceKey, membership) => {
             if (membership && session) applyWorkspaceMembership(session.user.id, membership);
             else if (!account?.workspaces.some(item => item.workspace.urlKey === workspaceKey)) {
@@ -5949,14 +6001,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               workspace ? `/${encodeURIComponent(workspace.urlKey)}` : "/",
             );
           }}
-          onLogout={async () => {
-            await logoutAccount();
-            setSession(null);
-            setAccount(null);
-            setData(null);
-            clearNavigationCache();
-            navigateTo("/login", { replace: true });
-          }}
+          onLogout={signOut}
         />
       </Suspense>
     );
@@ -6000,10 +6045,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
   }
   if (projectRequestKey && typeof bootstrapError === 'object' && bootstrapError.projectRequestKey === projectRequestKey) {
-    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={() => {
-      setError(false);
-      setBootstrapRetry(value => value + 1);
-    }} />);
+    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={retryBootstrap} />);
   }
   // A route that needs another snapshot of the loaded workspace keeps its frame
   // and navigation mounted while that snapshot loads; only another workspace or
@@ -6029,7 +6071,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return withWorkspaceFrame(data, <>{workspaceSidebar(data, 'reviews', true)}{reviewsLoading}</>);
     }
   }
-  if (data?.sync && data.sync.surface !== syncSurface) return error ? withStore(<ErrorState retry={load} />) : loadingInPlace ?? withStore(<AppStartup />);
+  if (data?.sync && data.sync.surface !== syncSurface) return error ? withStore(<ErrorState retry={retryBootstrap} />) : loadingInPlace ?? withStore(<AppStartup />);
   if (!data && !error && issuesRoute.current && issueRefresh?.locationKey === location.key && 'workspaceSlug' in route &&
       issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&
       account?.workspaces.some(({ workspace }) => workspace.id === issueRefresh.view.workspace.id)) {
@@ -6041,27 +6083,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     </>);
   }
   if (!data && !error && route.kind !== "issue" && (!previewIssue || previewIssue.isSummary)) return withStore(<AppStartup />);
-  if (!data && error && route.kind === 'document' && account.workspaces.some(({ workspace }) => workspace.urlKey === requestedWorkspaceKey)) {
-    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={load} />);
+  if (!data && bootstrapError === 'unavailable' && account.workspaces.some(({ workspace }) => workspace.urlKey === requestedWorkspaceKey)) {
+    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={retryBootstrap} />);
   }
   if (!data)
     return withStore(
       <WorkspaceBootShell>
-        {previewIssue && !previewIssue.isSummary ? <Suspense fallback={<LoadingContainer loading label="Loading issue"/>}><IssueLoadingPreview issue={previewIssue} onBack={()=>navigateTo(workspaceIssuesPath(detailWorkspaceKey,'all'))}/></Suspense> : error ? (
+        {!error && previewIssue && !previewIssue.isSummary ? <Suspense fallback={<LoadingContainer loading label="Loading issue"/>}><IssueLoadingPreview issue={previewIssue} onBack={()=>navigateTo(workspaceIssuesPath(detailWorkspaceKey,'all'))}/></Suspense> : error ? (
           requestedWorkspaceKey ? (
             <OrganizationNotFound
               orgKey={requestedWorkspaceKey}
-              onLogout={async () => {
-                await logoutAccount();
-                setSession(null);
-                setAccount(null);
-                setData(null);
-                clearNavigationCache();
-                navigateTo("/login", { replace: true });
-              }}
+              onLogout={signOut}
             />
           ) : (
-            <ErrorState retry={load} />
+            <ErrorState retry={retryBootstrap} />
           )
         ) : <LoadingContainer loading label="Loading issue"/>}
       </WorkspaceBootShell>
@@ -6154,14 +6189,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           onEditAPIKey={(key) =>
             navigateTo(apiKeyEditPath(data.workspace.urlKey, key.id))
           }
-          onLogout={async () => {
-            await logoutAccount();
-            setSession(null);
-            setAccount(null);
-            setData(null);
-            clearNavigationCache();
-            navigateTo("/login", { replace: true });
-          }}
+          onLogout={signOut}
           onNavigateAgent={() => navigateTo(agentPath(data.workspace.urlKey))}
           onOpenAgentHistory={() =>
             navigateTo(`${agentPath(data.workspace.urlKey)}?history=1`)
@@ -6287,7 +6315,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const loadInboxIssueContext = async (issueId: string) => {
     const workspace = data.workspace.urlKey, viewerId = data.viewer.id;
     const context = await fetchIssueRecordContext(issueId);
-    setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? {
+    setData(current => current?.workspace.id === data.workspace.id && current.workspace.urlKey === workspace && current.viewer.id === viewerId ? {
       ...current,
       issues: mergeIssueRecords(current.issues, [context.issue, ...context.relatedIssues]),
       comments: { ...current.comments, [context.issue.id]: context.comments },
@@ -6549,7 +6577,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       {workspaceSidebar(data, page)}
       {error ? (
         <main className="main-panel">
-          <ErrorState retry={load} />
+          <ErrorState retry={retryBootstrap} />
         </main>
       ) : workspaceMain(routeScopeValid && workspaceIssuePage(data, openIssue),
         <TeamPagesLayout
@@ -7004,14 +7032,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         {!workspaceValid && (
           <OrganizationNotFound
             orgKey={requestedWorkspaceKey || data.workspace.urlKey}
-            onLogout={async () => {
-              await logoutAccount();
-              setSession(null);
-              setAccount(null);
-              setData(null);
-              clearNavigationCache();
-              navigateTo("/login", { replace: true });
-            }}
+            onLogout={signOut}
           />
         )}
         {workspaceValid && !teamValid && (
@@ -7876,7 +7897,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   projectPath(data.workspace.urlKey, project)
                 }
                 onOpenSidebar={() => setMobileSidebarOpen(true)}
-                onRetry={load}
+                onRetry={retryBootstrap}
                 onOpenProject={openProject}
                 onOpenProjectIssues={openProjectIssues}
                 onCreateProject={addProject}
@@ -8021,7 +8042,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   projectPath(data.workspace.urlKey, project)
                 }
                 onOpenSidebar={() => setMobileSidebarOpen(true)}
-                onRetry={load}
+                onRetry={retryBootstrap}
                 onOpenProject={openProject}
                 onOpenProjectIssues={openProjectIssues}
                 onCreateProject={addProject}

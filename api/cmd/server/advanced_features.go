@@ -3439,6 +3439,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	if s.restoreBoundedTrashDocument(w, r, id) {
 		return
 	}
+	editors, accessErr := s.issueEditors(r)
 	var restored any
 	err := s.store.MutateWorkspace(trashRestoreScope(r.Context(), id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
@@ -3446,7 +3447,8 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		entry := data.Trash[index]
-		if !workspaceAdminRole(data.ViewerRole) && entry.DeletedBy.ID != data.Viewer.ID || apiKeyTrashOutsideScope(r, *data, entry) {
+		hidden := store.TrashHidden(*data)
+		if hidden(entry) || apiKeyTrashOutsideScope(r, *data, entry) {
 			return store.ErrAuthForbidden
 		}
 		switch entry.ResourceType {
@@ -3531,7 +3533,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			restoreCustomerLinks(data, value.ID, entry.Links)
 			restored = value
 		case "issue":
-			issue, err := restoreTrashedIssue(data, entry)
+			if accessErr != nil {
+				return accessErr
+			}
+			issue, err := s.restoreTrashedIssue(data, entry, editors)
 			if err != nil {
 				return err
 			}
@@ -3539,10 +3544,12 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			// before their children (the trash lists newer entries first).
 			cascaded := []string{}
 			for _, child := range slices.Clone(data.Trash) {
-				if child.ResourceType != "issue" || child.Links == nil || child.Links.DeletedWithIssueID != issue.ID {
+				if child.ResourceType != "issue" || child.Links == nil || child.Links.DeletedWithIssueID != issue.ID || hidden(child) || apiKeyTrashOutsideScope(r, *data, child) {
 					continue
 				}
-				if _, err := restoreTrashedIssue(data, child); err != nil {
+				if _, err := s.restoreTrashedIssue(data, child, editors); errors.Is(err, store.ErrAuthForbidden) {
+					continue
+				} else if err != nil {
 					return err
 				}
 				cascaded = append(cascaded, child.ID)
@@ -3551,6 +3558,22 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if index := issueIndexByID(data, issue.ID); index >= 0 {
 				issue = data.Issues[index]
 			}
+			// Return only visible links, without changing the links saved for other readers.
+			hiddenIssue := func(id string) bool {
+				if id == "" || id == issue.ID {
+					return false
+				}
+				target, err := issueByID(data, id)
+				return err != nil || !editors.allow(s, *target, data.Issues, "viewer")
+			}
+			if issue.ParentID != nil && hiddenIssue(*issue.ParentID) {
+				issue.ParentID = nil
+			}
+			issue.SubIssueIDs = slices.DeleteFunc(slices.Clone(issue.SubIssueIDs), hiddenIssue)
+			issue.SuggestedRelatedIDs = slices.DeleteFunc(slices.Clone(issue.SuggestedRelatedIDs), hiddenIssue)
+			issue.Relations = slices.DeleteFunc(slices.Clone(issue.Relations), func(link domain.IssueRelation) bool {
+				return hiddenIssue(link.IssueID) || hiddenIssue(link.RelatedIssueID)
+			})
 			restored = issue
 		case "project":
 			var value deletedProjectPayload
@@ -3650,7 +3673,7 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		entry := data.Trash[index]
-		if !workspaceAdminRole(data.ViewerRole) && entry.DeletedBy.ID != data.Viewer.ID || apiKeyTrashOutsideScope(r, *data, entry) {
+		if store.TrashHidden(*data)(entry) || apiKeyTrashOutsideScope(r, *data, entry) {
 			return store.ErrAuthForbidden
 		}
 		if entry.ResourceType == "document" {

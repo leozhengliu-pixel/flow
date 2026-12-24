@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -66,6 +66,23 @@ describe('LoopOutputContractPanel', () => {
     expect(items[1]).toHaveTextContent('NeverComment')
     // A fresh contract is not read again.
     expect(api.analyzeLoopOutputs).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['viewer', 'workspace', 'revision'])('keeps the current outputs when the previous %s’s answer arrives last', async change => {
+    let finish!: () => void
+    api.analyzeLoopOutputs.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...loop, outputContract: { ...modelContract, outputs: [] } })
+    }))
+    const { data, view, onLoopChange } = renderPanel(loop)
+    await waitFor(() => expect(api.analyzeLoopOutputs).toHaveBeenCalledTimes(1))
+    const nextData = change === 'viewer' ? { ...data, viewer: { ...viewer, id: 'other' } }
+      : change === 'workspace' ? { ...data, workspace: { ...data.workspace, id: 'other' } } : data
+    const nextLoop = change === 'revision' ? { ...loop, updatedAt: '2026-10-29T00:00:00Z' } : loop
+    view.rerender(<I18nProvider><LoopOutputContractPanel data={nextData} loop={nextLoop} unsaved={false} onLoopChange={onLoopChange} readDelayMs={0}/></I18nProvider>)
+    await waitFor(() => expect(onLoopChange).toHaveBeenCalledWith(expect.objectContaining({ outputContract: modelContract })))
+    await act(async () => finish())
+    expect(onLoopChange).toHaveBeenCalledTimes(1)
+    expect(api.analyzeLoopOutputs).toHaveBeenCalledTimes(2)
   })
 
   it('waits for unsaved instructions and re-reads a stale contract', async () => {

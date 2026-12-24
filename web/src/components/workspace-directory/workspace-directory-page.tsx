@@ -3,6 +3,7 @@ import { refreshResourcePreferences } from '@/lib/resource-preferences';
 import { avatarColor } from '@/lib/avatar-color';
 import { avatarInitials } from '@/lib/avatar-initials';
 import { teamHierarchy } from '@/lib/team-hierarchy';
+import { teamJoinRefused } from '@/lib/team-access';
 import { personMatchesQuery, personSearchText, personUsername } from '@/lib/people';
 import { memberProfileHandle, memberProfilePath } from '@/lib/app-routes';
 import { compareDirectoryTeams, indexTeamPeople, matchesTeamDate, matchesTeamFilters, teamDateChoices, teamDirectoryRows, teamTimestamp, type TeamFilterField, type TeamOrdering } from './team-directory-model';
@@ -63,7 +64,7 @@ import {
 } from "./directory-menus";
 import { InviteMembersDialog } from "./invite-members-dialog";
 import { canInviteMembers } from "@/lib/invite-navigation";
-import { roleAllowed } from "@/lib/settings-access";
+import { isWorkspaceAdmin, roleAllowed } from "@/lib/settings-access";
 import { memberColumnIds, useMemberDirectoryPreferences, type MemberColumn, type MemberOrdering } from "./use-member-directory-preferences";
 import { isActiveSubscription } from "@/lib/subscription-records";
 
@@ -186,6 +187,7 @@ export function WorkspaceDirectoryPage({
         />
       )}
       {kind === "members" && <InviteMembersDialog
+        canInviteAdmin={isWorkspaceAdmin(data)}
         open={inviteOpen}
         workspace={data.workspace}
         teams={data.teams}
@@ -615,6 +617,7 @@ function TeamsDirectory({
   };
   const { filters, setFilters, preferences, setPreferences } = useTeamDirectoryControls(data.workspace.id, data.viewer.id);
   const hierarchy = useMemo(() => teamHierarchy(data.teams, data.teamSettings), [data.teams, data.teamSettings]);
+  const joinRefused = useMemo(() => new Set(data.teams.filter(team => teamJoinRefused(data, team)).map(team => team.id)), [data]);
   const collapsedTeams = useMemo(() => new Set(preferences.collapsed), [preferences.collapsed]);
   const toggleCollapsed = (teamId: string) => setPreferences(current => ({ ...current, collapsed: current.collapsed.includes(teamId) ? current.collapsed.filter(id => id !== teamId) : [...current.collapsed, teamId] }));
   const { descending, ordering } = preferences;
@@ -885,7 +888,7 @@ function TeamsDirectory({
                 </div>
                 <span className="workspace-team-description" title={description || undefined}>{description}</span>
                 {columns.has("membership") && (
-                  viewerMembership?<span className="workspace-team-joined" data-i18n-ignore><FilledCheckIcon/><span>{locale === 'zh-CN' ? '已加入' : 'Joined'}</span></span>:<button className="workspace-team-joined" onClick={event=>{event.stopPropagation();void joinTeam(team.id)}}>{t('Join')}</button>
+                  viewerMembership?<span className="workspace-team-joined" data-i18n-ignore><FilledCheckIcon/><span>{locale === 'zh-CN' ? '已加入' : 'Joined'}</span></span>:<button className="workspace-team-joined" disabled={joinRefused.has(team.id)} title={joinRefused.has(team.id) ? t('This team requires an invitation') : undefined} onClick={event=>{event.stopPropagation();void joinTeam(team.id)}}>{t('Join')}</button>
                 )}
                 {columns.has("owners") && (
                   <span className="workspace-team-owner">

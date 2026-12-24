@@ -30,6 +30,8 @@ func (r *PointAuthorization) ScaleWindowCursor() (ScaleWindowCursor, bool) {
 	return ScaleWindowCursor{access, r.Validate}, true
 }
 
+func (c ScaleWindowCursor) WorkspaceID() string { return c.access.WorkspaceID }
+
 func (c ScaleWindowCursor) Epoch() string { return c.access.AuthzEpoch }
 
 func (c ScaleWindowCursor) Validate(ctx context.Context) error { return c.validate(ctx) }

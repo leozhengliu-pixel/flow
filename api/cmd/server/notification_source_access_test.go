@@ -246,16 +246,17 @@ func TestAgentReplyNotifiesOnlyCurrentReaders(t *testing.T) {
 	}
 }
 
-// People who join a thread while its readers are judged do not keep an agent's
-// answer from the readers already judged.
-func TestAgentReplyReachesReadersOfAGrowingThread(t *testing.T) {
+// growingReplyThread stores only the root. The other comments join during the reply.
+func growingReplyThread(t *testing.T, kind string) (*noticePeers, domain.AgentTask, []domain.Comment) {
+	t.Helper()
 	p := newNoticePeers(t)
 	repo := p.peers.stores[0]
 	issue := p.issue(t, noticeMarker+" issue", "public", p.data.Viewer)
-	joining := []domain.User{}
+	root := idgen.New("reply_root_")
+	thread := []domain.Comment{{ID: root, Version: 1, Body: "Root", User: p.data.Viewer, CreatedAt: time.Now().UTC()}}
 	for i := range agentReplyRounds {
 		_, person := resourceAccessScaleJoin(t, p.scalePlatformFixture, fmt.Sprintf("Joining %d", i), idgen.New("reply-joining")+"@example.com", "member")
-		joining = append(joining, person)
+		thread = append(thread, domain.Comment{ID: idgen.New("reply_joined_"), Version: 1, Body: "Hello", ParentID: &root, User: person, CreatedAt: time.Now().UTC()})
 	}
 	app, err := repo.InstallApplication(store.ContextWithActor(t.Context(), p.data.Viewer), p.workspace, domain.ApplicationInstallation{
 		ClientID: idgen.New("reply-app-"), Name: "Reply agent", Active: true, InstalledBy: p.data.Viewer.ID, TeamIDs: []string{issue.Team.ID}, Scopes: []string{"read", "write"},
@@ -263,38 +264,93 @@ func TestAgentReplyReachesReadersOfAGrowingThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := idgen.New("reply_root_")
-	comment := func(id string, parent *string, person domain.User) {
+	task := domain.AgentTask{ID: idgen.New("mention_"), WorkspaceKey: p.workspace, AppUserID: app.UserID, CreatorID: p.data.Viewer.ID, ResourceType: kind, CommentID: root}
+	if kind == "project" {
+		task.ResourceID = idgen.New("reply_project_")
 		p.seed(t, func(data *domain.Bootstrap) {
-			data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: id, Version: 1, Body: "Hello", ParentID: parent, User: person, CreatedAt: time.Now().UTC()})
+			data.Projects = append(data.Projects, domain.Project{ID: task.ResourceID, SlugID: task.ResourceID, Name: "Open project", TeamIDs: []string{issue.Team.ID}, Comments: []domain.Comment{thread[0]}})
+		})
+	} else {
+		task.IssueID = issue.ID
+		p.seed(t, func(data *domain.Bootstrap) {
+			data.Comments[issue.ID] = append(data.Comments[issue.ID], thread[0])
 		})
 	}
-	comment(root, nil, p.data.Viewer)
-	task := domain.AgentTask{ID: idgen.New("mention_"), WorkspaceKey: p.workspace, AppUserID: app.UserID, CreatorID: p.data.Viewer.ID, ResourceType: "issue", IssueID: issue.ID, CommentID: root}
 	if err := repo.CreateMentionTask(t.Context(), task); err != nil {
 		t.Fatal(err)
 	}
-	// One more person comments whenever a person's access is read.
-	judged := 0
+	return p, task, thread
+}
+
+func replyAccessStamp(query string) bool {
+	return strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode") && strings.Contains(query, "workspace_authz_epochs")
+}
+
+// The last write tells everyone already judged, even as another person joins.
+func TestAgentReplyReachesReadersOfAGrowingThread(t *testing.T) {
+	p, task, thread := growingReplyThread(t, "project")
+	joined := 0
+	firstRead := true
 	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-		if strings.Contains(query, "SELECT i.id FROM issue_records i") {
-			judged++
-			if judged <= len(joining) {
-				comment(idgen.New("reply_joined_"), &root, joining[judged-1])
+		// Only the write reads the thread's content records. A retry of
+		// the same access check must not start another round.
+		if strings.Contains(query, "FROM workspace_content_records") {
+			firstRead = true
+		}
+		if !firstRead || !replyAccessStamp(query) {
+			return
+		}
+		firstRead = false
+		if joined == agentReplyRounds {
+			t.Error("unexpected access check after the last write")
+			return
+		}
+		joined++
+		// A project comment moves the revision. Add it before the stamp is read.
+		p.seed(t, func(data *domain.Bootstrap) {
+			project, err := fullProjectByID(data, task.ResourceID)
+			if err != nil {
+				t.Fatal(err)
 			}
+			project.Comments = append(project.Comments, thread[joined])
+		})
+	})
+	p.peers.servers[0].notifyAgentReply(ctx, task, domain.AgentActivity{ID: idgen.New("reply_"), ActorID: task.AppUserID, Type: "response", Body: "An answer"})
+	if joined != agentReplyRounds {
+		t.Fatalf("%d people joined, want %d", joined, agentReplyRounds)
+	}
+	for i, comment := range thread[:joined] {
+		if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, comment.User.ID); len(items) != 1 || items[0].OccurrenceCount != 1 || items[0].ProjectID != task.ResourceID {
+			t.Errorf("judged reader %d: want one project reply, got %+v", i, items)
+		}
+	}
+	if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, thread[joined].User.ID); len(items) != 0 {
+		t.Errorf("a person whose access was not read was told: %+v", items)
+	}
+}
+
+// An issue's write decides access for everyone who joined before it started.
+func TestAgentReplyIncludesIssueReadersWhoJoinBeforeTheWrite(t *testing.T) {
+	p, task, thread := growingReplyThread(t, "issue")
+	joined := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if replyAccessStamp(query) {
+			t.Error("issue access was judged before the write")
+		}
+		if !joined && strings.Contains(query, "FROM application_agent_activities") {
+			joined = true
+			p.seed(t, func(data *domain.Bootstrap) {
+				data.Comments[task.IssueID] = append(data.Comments[task.IssueID], thread[1:]...)
+			})
 		}
 	})
-	p.peers.servers[0].notifyAgentReply(ctx, task, domain.AgentActivity{ID: idgen.New("reply_"), ActorID: app.UserID, Type: "response", Body: "An answer"})
-	if judged != agentReplyRounds {
-		t.Fatalf("access was read for %d people, want %d", judged, agentReplyRounds)
+	p.peers.servers[0].notifyAgentReply(ctx, task, domain.AgentActivity{ID: idgen.New("reply_"), ActorID: task.AppUserID, Type: "response", Body: "An answer"})
+	if !joined {
+		t.Fatal("nobody joined during the reply")
 	}
-	last := len(joining) - 1
-	for i, person := range append([]domain.User{p.data.Viewer}, joining[:last]...) {
-		if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, person.ID); len(items) != 1 {
-			t.Errorf("judged reader %d has %d notifications", i, len(items))
+	for i, comment := range thread {
+		if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, comment.User.ID); len(items) != 1 || items[0].OccurrenceCount != 1 || items[0].IssueID != task.IssueID {
+			t.Errorf("reader %d: want one issue reply, got %+v", i, items)
 		}
-	}
-	if items := agentThreadNotifications(t, p.peers.servers[0], p.workspace, joining[last].ID); len(items) != 0 {
-		t.Errorf("a person whose access was not read was told: %+v", items)
 	}
 }

@@ -64,7 +64,7 @@ func TestBoundedIssueLifecycleTransaction(t *testing.T) {
 			func(data domain.Bootstrap, target domain.Issue) bool {
 				return data.ViewerRole == "owner" && target.ID == issue.ID
 			},
-			func(data *domain.Bootstrap) error {
+			func(data *domain.Bootstrap, _ []string) error {
 				callbacks++
 				data.Trash = []domain.TrashEntry{{ID: "delete-transaction-trash", ResourceType: "issue", ResourceID: issue.ID, DeletedAt: issue.CreatedAt}}
 				data.Issues = nil

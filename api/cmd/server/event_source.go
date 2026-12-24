@@ -27,8 +27,9 @@ var errLiveEventSourceStale = fmt.Errorf("live realtime source revision changed:
 
 type eventSourceBuildKey struct{}
 type eventSourceBuildInput struct {
-	epoch    string
-	expected *store.EventSourceVersion
+	liveIssue bool
+	epoch     string
+	expected  *store.EventSourceVersion
 }
 
 // EventSource owns the viewer-independent records read for an event. A source
@@ -148,7 +149,9 @@ func (s *server) BuildEventSource(ctx context.Context, workspace string, event d
 		return nil, err
 	}
 	input, _ := ctx.Value(eventSourceBuildKey{}).(eventSourceBuildInput)
-	if input.expected != nil && version != *input.expected {
+	advanced := input.expected != nil && version != *input.expected
+	if advanced && (!input.liveIssue || version.WorkspaceID != input.expected.WorkspaceID ||
+		version.Metadata != input.expected.Metadata || version.Issues < input.expected.Issues) {
 		// SQL may advance while a builder waits for a slot. A newer source
 		// cannot populate this key, so restart delivery before projecting it.
 		if input.epoch != "" && s.store.RealtimeEpochsReady() {
@@ -326,7 +329,18 @@ func (s *server) BuildEventSource(ctx context.Context, workspace string, event d
 			return nil, err
 		}
 	}
-	current, err := s.store.RealtimeSourceVersion(ctx, workspace)
+	var current store.EventSourceVersion
+	if advanced {
+		// Bind the rebuilt records and the original principal to one live
+		// authority before publishing anything to the delivery cache.
+		var liveEpoch string
+		current, liveEpoch, err = s.store.RealtimeSourceVersionAndEpoch(ctx, workspace)
+		if err == nil && (current != version || liveEpoch == "" || liveEpoch != input.epoch) {
+			return nil, errLiveEventSourceStale
+		}
+	} else {
+		current, err = s.store.RealtimeSourceVersion(ctx, workspace)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -660,11 +674,18 @@ type eventSourceCache struct {
 }
 
 type eventSourceFlight struct {
-	ready chan struct{}
-	stale bool
+	ready    chan struct{}
+	stale    bool
+	advanced *EventSource
 }
 
 func (cache *eventSourceCache) load(ctx context.Context, key string, build func() (*EventSource, error)) (*EventSource, error) {
+	return cache.loadVersion(ctx, key, false, build)
+}
+
+// Live issue readers may accept a newer complete source. They share the
+// original flight with strict readers, never a mismatched cache entry.
+func (cache *eventSourceCache) loadVersion(ctx context.Context, key string, liveIssue bool, build func() (*EventSource, error)) (*EventSource, error) {
 	for {
 		cache.mu.Lock()
 		if err := ctx.Err(); err != nil {
@@ -683,7 +704,7 @@ func (cache *eventSourceCache) load(ctx context.Context, key string, build func(
 			flight = &eventSourceFlight{ready: make(chan struct{})}
 			cache.building[key] = flight
 			cache.mu.Unlock()
-			return cache.loadMiss(key, flight, build)
+			return cache.loadMiss(key, flight, liveIssue, build)
 		}
 		var ready chan struct{}
 		if flight != nil {
@@ -697,8 +718,16 @@ func (cache *eventSourceCache) load(ctx context.Context, key string, build func(
 		cache.mu.Unlock()
 		select {
 		case <-ready:
-			if flight != nil && flight.stale && ctx.Err() == nil {
-				return nil, errLiveEventSourceStale
+			if flight != nil && ctx.Err() == nil {
+				if flight.stale {
+					return nil, errLiveEventSourceStale
+				}
+				if flight.advanced != nil {
+					if !liveIssue {
+						return nil, errLiveEventSourceStale
+					}
+					return flight.advanced, nil
+				}
 			}
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -706,16 +735,15 @@ func (cache *eventSourceCache) load(ctx context.Context, key string, build func(
 	}
 }
 
-func (cache *eventSourceCache) loadMiss(key string, flight *eventSourceFlight, build func() (*EventSource, error)) (_ *EventSource, err error) {
+func (cache *eventSourceCache) loadMiss(requested string, flight *eventSourceFlight, liveIssue bool, build func() (*EventSource, error)) (_ *EventSource, err error) {
 	// Builders may wait on SQL. The cache lock protects publication and
 	// waiter state, so a slow build does not block existing entries.
 	defer func() {
 		cache.mu.Lock()
-		// Only live authority invalidates the key for the entire flight.
-		// A legacy snapshot or request failure applies to the builder alone.
+		// Only live authority invalidates the key for every waiter.
 		flight.stale = err == errLiveEventSourceStale
 		close(flight.ready)
-		delete(cache.building, key)
+		delete(cache.building, requested)
 		if cache.spaceReady != nil {
 			close(cache.spaceReady)
 			cache.spaceReady = nil
@@ -731,6 +759,23 @@ func (cache *eventSourceCache) loadMiss(key string, flight *eventSourceFlight, b
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	key := requested
+	if liveIssue {
+		key = source.cacheID
+	}
+	// A build for the actual version can race a builder that caught
+	// up to it. Publish one immutable value and charge it only once.
+	existing := cache.entries[key]
+	if existing != nil {
+		source = existing
+	}
+	if key != requested {
+		// Only waiters on the original flight read this after ready closes.
+		flight.advanced = source
+	}
+	if existing != nil {
+		return source, nil
+	}
 	if cache.entries == nil {
 		cache.entries = map[string]*EventSource{}
 	}
@@ -797,6 +842,9 @@ func (s *server) sharedEventFrameOnce(r *http.Request, event domain.RealtimeEven
 	if err != nil {
 		return EventFrame{}, true, err
 	}
+	if c, ok := r.Context().Value(streamCredentialKey{}).(*streamCredential); ok && c.workspaceID != authority.version.WorkspaceID {
+		return EventFrame{}, true, errStreamAccessRefused
+	}
 	policy, err := s.sharedEventPolicy(r.Context(), workspaceKey(r), authority.version)
 	if err != nil {
 		if errors.Is(err, store.ErrEventSourceBudget) && !s.negotiatedSummaryRequest(r) {
@@ -814,7 +862,18 @@ func (s *server) sharedEventFrameOnce(r *http.Request, event domain.RealtimeEven
 		authority.epoch = access.AuthzEpoch
 	}
 	var frame EventFrame
-	source, err := s.eventSourceForAuthority(r.Context(), workspaceKey(r), event, authority)
+	// Only live issue deliveries can use a newer issue revision.
+	// Summary, journal and replay readers require the requested revision.
+	replay, _ := r.Context().Value(eventDeliverySuppressKey{}).(bool)
+	liveIssue := !replay && !s.negotiatedSummaryRequest(r) && authority.epoch != "" && s.store.BoundedMetadataEnabled() &&
+		r.URL.Path == "/api/realtime/events" && event.ID != "" && event.AggregateID != "" && (event.Type == "issue.updated" || event.Type == "comment.created")
+	source, err := s.deliverySource(r.Context(), workspaceKey(r), event, authority, liveIssue)
+	if err == nil && liveIssue && source.version != authority.version {
+		if source.policy.Bytes() < policy.Bytes() {
+			return EventFrame{}, true, errLiveEventSourceStale
+		}
+		access, err = access.ForSource(source.policy, source.authzEpoch)
+	}
 	if err == nil {
 		frame, err = ProjectEvent(r.Context(), source, access)
 	}
@@ -942,16 +1001,20 @@ func (s *server) writeSharedEventFrame(w http.ResponseWriter, r *http.Request, e
 }
 
 func (s *server) eventSourceForAuthority(ctx context.Context, workspace string, event domain.RealtimeEvent, authority eventAuthority) (*EventSource, error) {
+	return s.deliverySource(ctx, workspace, event, authority, false)
+}
+
+func (s *server) deliverySource(ctx context.Context, workspace string, event domain.RealtimeEvent, authority eventAuthority, liveIssue bool) (*EventSource, error) {
 	if !s.store.RealtimeEpochsReady() {
 		authority.epoch = ""
 	}
 	identity := &EventSource{event: event, version: authority.version, authzEpoch: authority.epoch}
 	build := func() (*EventSource, error) {
-		input := eventSourceBuildInput{epoch: authority.epoch, expected: &authority.version}
+		input := eventSourceBuildInput{epoch: authority.epoch, expected: &authority.version, liveIssue: liveIssue}
 		return s.BuildEventSource(context.WithValue(ctx, eventSourceBuildKey{}, input), workspace, event)
 	}
 	if s.realtime != nil {
-		return s.realtime.rules.sources.load(ctx, identity.cacheKey(), build)
+		return s.realtime.rules.sources.loadVersion(ctx, identity.cacheKey(), liveIssue, build)
 	}
 	return build()
 }

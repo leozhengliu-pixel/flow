@@ -20,10 +20,11 @@ import { GridLoader } from '@/components/ui/grid-loader'
 
 type Props = {
   session: AuthSession | null;
+  onSignedOut?: () => void;
   onJoined: (workspaceKey: string, membership?: WorkspaceMembership) => void | Promise<void>;
 };
 
-export function InviteLinkAccept({ session, onJoined }: Props) {
+export function InviteLinkAccept({ session, onJoined, onSignedOut }: Props) {
   const { token = "" } = useParams();
   const navigate = useNavigate();
   const [preview, setPreview] = useState<InviteLinkPreview | null>(null);
@@ -153,9 +154,10 @@ export function InviteLinkAccept({ session, onJoined }: Props) {
               <button
                 className="auth-text-button"
                 onClick={() =>
-                  void logoutAccount().then(() =>
-                    navigate(`/join/${token}`, { replace: true }),
-                  )
+                  void logoutAccount().then(() => {
+                    onSignedOut?.();
+                    navigate(`/join/${token}`, { replace: true });
+                  })
                 }
               >
                 Sign out

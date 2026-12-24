@@ -226,27 +226,36 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
 
   // Issue summaries for notifications whose issue the app has not loaded.
   const [fetchedIssues, setFetchedIssues] = useState<{ scope: string; items: Map<string, Issue> }>(() => ({ scope: scopeKey, items: new Map() }))
-  const requested = useRef(new Set<string>())
+  // Only returned issues count across reloads. An omitted id waits until the next generation.
+  const requested = useRef(new Map<string, number | 'answered'>())
   const loadedIds = useMemo(() => new Set(loadedIssues.map(issue => issue.id)), [loadedIssues])
   useEffect(() => {
     if (!enabled) return
     const targetScope = scopeKey
     const run = generation.current
-    const missing = [...new Set(activePage.items.map(item => item.issueId).filter((id): id is string => Boolean(id) && !loadedIds.has(id!) && !requested.current.has(id!)))]
+    const missing = [...new Set(activePage.items.map(item => item.issueId))].filter((id): id is string => {
+      if (!id || loadedIds.has(id)) return false
+      const request = requested.current.get(id)
+      return request !== 'answered' && request !== run
+    })
     if (!missing.length) return
-    missing.forEach(id => requested.current.add(id))
+    missing.forEach(id => requested.current.set(id, run))
     for (let start = 0; start < missing.length; start += ISSUE_BATCH) {
       const ids = missing.slice(start, start + ISSUE_BATCH)
       void listIssueRecords({ filter: { field: 'id', operator: 'in', values: ids }, archived: 'all', limit: ids.length }, undefined, workspaceKey)
         .then(result => {
           if (run !== generation.current || scopeRef.current !== targetScope) return
+          for (const issue of result.items ?? []) requested.current.set(issue.id, 'answered')
           setFetchedIssues(current => {
             const next = current.scope === targetScope ? new Map(current.items) : new Map<string, Issue>()
             for (const issue of result.items ?? []) next.set(issue.id, issue)
             return { scope: targetScope, items: next }
           })
         })
-        .catch(() => { if (scopeRef.current === targetScope) ids.forEach(id => requested.current.delete(id)) })
+        .catch(() => {
+          if (run !== generation.current || scopeRef.current !== targetScope) return
+          ids.forEach(id => requested.current.delete(id))
+        })
     }
   }, [activePage.items, enabled, loadedIds, scopeKey, scopeRef, workspaceKey])
   const issues = useMemo(() => {

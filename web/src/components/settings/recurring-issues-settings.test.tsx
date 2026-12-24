@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { ApiError } from '@/lib/api-client'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -85,6 +87,55 @@ describe('recurring issues settings', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Stop recurring' }))
     expect(api.updateIssue).toHaveBeenCalledWith('served', { recurrence: '' })
     await waitFor(() => expect(screen.queryByText('Rotate keys')).not.toBeInTheDocument())
+  })
+
+  it('offers a new schedule read in place of an empty state on failure', async () => {
+    api.listRecurringIssues.mockRejectedValueOnce(new ApiError('failed', 403)).mockResolvedValue({ issues: [] })
+    renderPage(bootstrap({ issues: [] }))
+    const error = await screen.findByRole('alert')
+    expect(screen.queryByText('No recurring issues')).toBeNull()
+    fireEvent.click(within(error).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('No recurring issues')).toBeVisible()
+    expect(api.listRecurringIssues).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports the third schedule failure, recovers and clears a refused schedule', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    try {
+      const data = bootstrap({ issues: [] })
+      api.listRecurringIssues.mockRejectedValue(new ApiError('busy', 503))
+      renderPage(data)
+      await advance(2250)
+      expect(screen.getByRole('alert')).toHaveTextContent('busy')
+      api.listRecurringIssues.mockResolvedValue({ issues: [makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })] })
+      await advance(30_000)
+      expect(screen.getByText('Weekly sync')).toBeVisible()
+      expect(screen.queryByRole('alert')).toBeNull()
+      api.listRecurringIssues.mockRejectedValueOnce(new ApiError('busy', 503)).mockRejectedValue(new ApiError('refused', 404))
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } }))
+      await advance(150)
+      await advance(60_000)
+      expect(screen.queryByText('Weekly sync')).toBeNull()
+      expect(api.listRecurringIssues).toHaveBeenCalledTimes(6)
+    } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+  })
+
+  it('retries a busy recurring issue refresh', async () => {
+    const data = bootstrap({ issues: [] })
+    const issue = makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })
+    api.listRecurringIssues.mockResolvedValueOnce({ issues: [issue] }).mockRejectedValueOnce(new ApiError('busy', 503)).mockResolvedValue({ issues: [] })
+    renderPage(data)
+    await screen.findByText('Weekly sync')
+    vi.useFakeTimers()
+    try {
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+      expect(screen.getByText('Weekly sync')).toBeVisible()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(screen.getByText('No recurring issues')).toBeVisible()
+    } finally { vi.useRealTimers() }
   })
 
   it('refetches when realtime issue changes reach this team\'s recurring issues', async () => {

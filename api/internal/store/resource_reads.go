@@ -76,16 +76,7 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 			entry.Links = nil
 			// The directory needs the saved resource's identity and parent, never
 			// its body. Decode only those fields, even for a very large payload.
-			var header struct {
-				ID              string   `json:"id"`
-				SlugID          string   `json:"slugId"`
-				PreviousSlugIDs []string `json:"previousSlugIds,omitempty"`
-				Title           string   `json:"title"`
-				Icon            string   `json:"icon,omitempty"`
-				Color           string   `json:"color,omitempty"`
-				TeamIDs         []string `json:"teamIds"`
-				ProjectIDs      []string `json:"projectIds"`
-			}
+			var header resourceWindowTrashHeader
 			if json.Unmarshal(entry.Payload, &header) != nil {
 				s.mu.RUnlock()
 				return domain.Bootstrap{}, "", ErrResourceAccessChanged
@@ -193,6 +184,9 @@ func (s *SQLiteStore) readCanonicalRecordHeaders(ctx context.Context, tx *sqlTx,
 			reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: RecordKey{Kind: collection, ID: item.id}, size: item.size}
 			iter := jsoniter.Parse(jsoniter.ConfigCompatibleWithStandardLibrary, reader, 4096)
 			raw, err := projectLegacyRecordHeader(iter, reader, keep)
+			if collection == "trash" && keep("permissions") && err == ErrMetadataPageBudget {
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -304,18 +298,24 @@ func (s *SQLiteStore) resourceWindowCoreRecords(ctx context.Context, tx *sqlTx, 
 
 func projectLegacyRecordHeader(iter *jsoniter.Iterator, reader *canonicalMetadataReader, keep func(string) bool) (json.RawMessage, error) {
 	used := 0
-	var project func(bool) map[string]json.RawMessage
-	project = func(payload bool) map[string]json.RawMessage {
+	var project func(string) map[string]json.RawMessage
+	project = func(parent string) map[string]json.RawMessage {
 		result := map[string]json.RawMessage{}
 		for iter.Error == nil {
+			if reader != nil {
+				reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
+			}
 			field := iter.ReadObject()
+			if reader != nil {
+				reader.boundedCapture = false
+			}
 			if field == "" {
 				break
 			}
-			if field == "payload" && !payload {
-				raw, _ := json.Marshal(project(true))
+			if parent == "" && field == "payload" || parent == "payload" && field == "issue" && keep("permissions") {
+				raw, _ := json.Marshal(project(field))
 				result[field] = raw
-			} else if keep(field) {
+			} else if keep(field) && (parent != "issue" || field == "permissions") {
 				if reader != nil {
 					reader.boundedCapture, reader.captureLeft = true, metadataSummaryMaxBytes-used
 				}
@@ -334,7 +334,7 @@ func projectLegacyRecordHeader(iter *jsoniter.Iterator, reader *canonicalMetadat
 		}
 		return result
 	}
-	result := project(false)
+	result := project("")
 	if iter.Error != nil || used > metadataSummaryMaxBytes || reader != nil && reader.captureExceeded {
 		return nil, ErrMetadataPageBudget
 	}

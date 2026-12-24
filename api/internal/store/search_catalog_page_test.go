@@ -16,16 +16,11 @@ import (
 // updatedAt and archivedAt from each matched summary parsed every hit's JSON
 // several times per 64-row page (seconds per search on PostgreSQL).
 func TestMetadataSearchCatalogPagesReadNoSummaryJSON(t *testing.T) {
-	repo := openSearchOrderRepo(t)
-	defer repo.Close()
+	fixture := journalScaleDatabase(t)
+	repo := fixture.SQLiteStore
 	ctx := context.Background()
-	data := repo.Bootstrap()
+	data := fixture.data
 	workspace := data.Workspace.URLKey
-	t.Cleanup(func() {
-		for _, table := range []string{"workspace_metadata_records", "metadata_catalog", "metadata_search_documents"} {
-			_, _ = repo.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND field='projects' AND record_key LIKE 'catpage-%'`, workspace)
-		}
-	})
 	type project struct{ id, updated string }
 	var want []project
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -116,19 +111,14 @@ func searchCatalogPageSelection(statement string) (string, bool) {
 // match again for each catalog row of the field, as the inner side of a
 // nested loop: 0.7-2.9 s per 64-row page for a term matching 2,300 projects.
 func TestMetadataSearchCatalogPageRunsOncePerPage(t *testing.T) {
-	repo := openSearchOrderRepo(t)
-	defer repo.Close()
+	fixture := journalScaleDatabase(t)
+	repo := fixture.SQLiteStore
 	if repo.dialect != "postgres" {
 		t.Skip("PostgreSQL plan shape")
 	}
 	ctx := context.Background()
-	data := repo.Bootstrap()
+	data := fixture.data
 	workspace := data.Workspace.URLKey
-	t.Cleanup(func() {
-		for _, table := range []string{"workspace_metadata_records", "metadata_catalog", "metadata_search_documents"} {
-			_, _ = repo.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_key=? AND field='projects' AND record_key LIKE 'catonce-%'`, workspace)
-		}
-	})
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := range 200 {
 		id := fmt.Sprintf("catonce-%03d", i)
