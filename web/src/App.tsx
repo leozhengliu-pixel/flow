@@ -18,7 +18,8 @@ import {
 } from "react";
 import { AgentCursorGlyph, AgentHistoryGlyph } from "@/components/ui/agent-glyph";
 import { AppConnectionError, AppStartup } from '@/components/layout/app-startup';
-import { createBootstrapRequest, settleBootstrapRequest, startupRetryDelay, takeStartup, type BootstrapRequest } from '@/lib/startup';
+import { createBootstrapRequest, releaseEarlyStartup, settleBootstrapRequest, startupRetryDelay, takeStartup, type BootstrapRequest } from '@/lib/startup';
+import { acceptAuthSession, logoutEpoch, markSignedOut, readAuthSession } from '@/lib/api-startup';
 import { setRuntimePreferences, setWorkspaceRuntimePreferences } from '@/lib/runtime-preferences';
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page';
 import {
@@ -70,7 +71,6 @@ import {
   unshareSavedView,
   deleteWorkspace,
   fetchAccountBootstrap,
-  fetchAuthSession,
   fetchBootstrap,
   fetchIssueHistory,
   fetchIssueRecord,
@@ -611,8 +611,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     });
   }));
   useLayoutEffect(() => localStoreShadow.listen(), [localStoreShadow]);
+  const startupRequest = useRef<ReturnType<typeof takeStartup> | undefined>(undefined);
   const endSession = useCallback((previousViewerId?: string) => {
-    if (!sessionViewerRef.current) return;
+    if (!sessionViewerRef.current) {
+      if (startupRequest.current) markSignedOut();
+      return;
+    }
     sessionViewerRef.current = undefined;
     clearNavigationCache(previousViewerId);
     localStoreShadow.stop();
@@ -1065,8 +1069,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setError(true);
     }
   };
-  const startupRequest = useRef<ReturnType<typeof takeStartup> | undefined>(undefined);
   useEffect(() => {
+    if (prepared?.current && startedFromStore.current) {
+      releaseEarlyStartup();
+      acceptAuthSession(prepared.current.session);
+    }
     if (prepared) prepared.current = undefined;
     if (startedFromStore.current && dataRef.current) {
       rememberChatPlatform(dataRef.current);
@@ -1077,7 +1084,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     if (!startupRequest.current) {
       startupRequest.current = takeStartup(
-        { fetchSession: fetchAuthSession, fetchAccount: fetchAccountBootstrap, fetchBootstrap: fetchRouteBootstrap },
+        { fetchSession: readAuthSession, fetchAccount: fetchAccountBootstrap, fetchBootstrap: fetchRouteBootstrap },
         { requestedWorkspaceKey: requestedWorkspaceKey ?? "", isRoot: route.kind === "root", routeKey: location.pathname + location.search, projection: bootstrapProjection, skipSpeculative: localIssueRoute || undefined },
       );
       const speculative = startupRequest.current.speculative;
@@ -1090,12 +1097,25 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     let stopped = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
-    const settle = (ready: Promise<{ session: AuthSession; account: AccountBootstrap }>): void => void ready
+    const retry = () => {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      startup.speculative?.controller.abort();
+      startup.speculative?.release();
+      settle(Promise.all([readAuthSession(), fetchAccountBootstrap()]).then(([session, account]) => ({ session, account })), logoutEpoch);
+    };
+    const settle = (ready: Promise<{ session: AuthSession; account: AccountBootstrap }>, epoch: number): void => void ready
       .then(async ({ session: authenticated, account: nextAccount }) => {
+        if (stopped) return;
+        if (epoch !== logoutEpoch) return retry();
+        if (!authenticated?.user?.id) throw new ApiError('Session ended', 401);
         await clearUnlistedLocalStores(authenticated.user.id, nextAccount.workspaces.map(item => item.workspace));
         const resumed = localIssueRoute && !bootstrapProjection && !syncSurface && requestedWorkspaceKey && authenticated.user.id === nextAccount.viewer.id
           ? await authorizedPreload(nextAccount, requestedWorkspaceKey) : undefined;
         if (stopped) return;
+        if (epoch !== logoutEpoch) return retry();
+        acceptAuthSession(authenticated);
+        sessionViewerRef.current = authenticated.user.id;
         setStartupUnreachable(false);
         setSession(authenticated);
         setAccount(nextAccount);
@@ -1112,11 +1132,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         finish();
       })
       .catch((error: unknown) => {
+        if (stopped) return;
         if (isConnectivityError(error)) {
           // A failed connection leaves the session unknown. Show the connection error and retry startup.
-          if (stopped) return;
           setStartupUnreachable(true);
-          const retry = () => { clearTimeout(retryTimer); retryTimer = undefined; settle(Promise.all([fetchAuthSession(), fetchAccountBootstrap()]).then(([session, account]) => ({ session, account }))); };
           startupRetryRef.current = retry;
           retryTimer = setTimeout(retry, startupRetryDelay(attempts++));
           return;
@@ -1128,10 +1147,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         finish();
       });
     const finish = () => {
+      startupRequest.current = undefined;
       startupRetryRef.current = undefined;
       setAuthReady(true);
     };
-    settle(startup.ready);
+    settle(startup.ready, startup.epoch);
     return () => { stopped = true; clearTimeout(retryTimer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- startup runs once on mount; later navigation goes through the bootstrap effect
   }, []);

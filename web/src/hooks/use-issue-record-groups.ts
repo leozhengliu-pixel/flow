@@ -1,3 +1,4 @@
+import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useEffect, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInput } from '@/lib/api'
@@ -43,8 +44,10 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
     const requests: IssueRecordGroupsInput[] = JSON.parse(queryKey)
     // Report each refusal immediately, even when another request already failed.
     void Promise.all(requests.map(async query => {
-      try { return (await listIssueRecordGroups(query, abort.signal, workspaceKey)).groups }
-      catch (error) { if (!abort.signal.aborted) windowRefresh?.onError(error) }
+      try {
+        if (query.groupBy === 'milestone' && document.visibilityState === 'hidden') await waitForVisibility(abort.signal)
+        return (await listIssueRecordGroups(query, abort.signal, workspaceKey)).groups
+      } catch (error) { if (!abort.signal.aborted) windowRefresh?.onError(error) }
     })).then(groups => {
       if (!abort.signal.aborted && groups.every(group => group !== undefined)) setResult({ scope, refresh, groups })
     })

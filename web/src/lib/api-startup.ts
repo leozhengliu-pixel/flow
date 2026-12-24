@@ -8,20 +8,22 @@ export function fetchAccountBootstrap(init?: RequestInit): Promise<AccountBootst
 }
 
 export let signedOut = false
-let logoutEpoch = 0
+export let logoutEpoch = 0
 
 export function markSignedOut() {
   logoutEpoch++
   signedOut = true
 }
 
+export function acceptAuthSession(session: AuthSession) {
+  signedOut = false
+  announceSessionChange(session.user.id)
+}
+
 export async function confirmAuthSession(pending: Promise<AuthSession>) {
   const epoch = logoutEpoch
   const session = await pending
-  if (session?.user?.id && epoch === logoutEpoch) {
-    signedOut = false
-    announceSessionChange(session.user.id)
-  }
+  if (session?.user?.id && epoch === logoutEpoch) acceptAuthSession(session)
   return session
 }
 

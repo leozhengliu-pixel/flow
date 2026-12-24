@@ -466,3 +466,54 @@ it('drops previous workspace rows and customers before the next directory answer
   expect(ids()).toEqual([])
   expect(customers()).not.toContain('Former customer')
 })
+
+async function openFallback() {
+  const { data, client } = scope()
+  api.readQueryWindow.mockRejectedValueOnce(new ApiError('Window unavailable', 501))
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  expect(projectWindowsFellBack(client)).toBe(true)
+  vi.useFakeTimers()
+  let n = 0
+  const send = (deletedId?: string) => act(async () => {
+    const seq = String(++n)
+    const removals = deletedId ? [{ key: { kind: 'project', id: deletedId }, version: seq }] : []
+    expect(client.applyFrame({ schema: 2, authzEpoch: 'epoch-1', transaction: {
+      seq, txId: seq, upserts: [], removals, invalidations: deletedId ? [] : ['issues'],
+    } })).toBe(true)
+  })
+  return { send, client }
+}
+
+it('refreshes fallback counts on the first issue deadline and then at most once in 30 seconds', async () => {
+  const { send } = await openFallback()
+  const result = (issueCount: number) => ({ items: [{ ...project, issueCount }], total: 1, hasMore: false })
+  api.listProjectRecords.mockResolvedValueOnce(result(4)).mockResolvedValueOnce(result(5))
+  await send()
+  await advance(1500)
+  await send()
+  await advance(499)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(captured.data!.groups[0].projects[0].issueCount).toBe(4)
+  await send()
+  await advance(29999)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+  await advance(1)
+  expect(captured.data!.groups[0].projects[0].issueCount).toBe(5)
+})
+
+it('keeps known deletions out of fallback rows through a failed refresh and a stale page', async () => {
+  const { send, client } = await openFallback()
+  api.listProjectRecords.mockRejectedValueOnce(new ApiError('Invalid request', 400))
+  await send('p-0')
+  expect(ids()).not.toContain('p-0')
+  expect(ids()).toHaveLength(99)
+  await send('p-1')
+  expect(ids()).toHaveLength(98)
+  await advance(2000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+  expect(ids()).toHaveLength(98)
+  act(() => client.install([{ key: { kind: 'project', id: 'p-2' }, version: '3', completeness: 'deleted' }]))
+  expect(ids()).not.toContain('p-2')
+})
