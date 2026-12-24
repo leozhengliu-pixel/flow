@@ -29,6 +29,7 @@ export const agentStepsZhCN: Record<string, string> = {
   "Couldn't load the agent's replies right now. Try again in a moment.": "暂时无法加载 Agent 的回复，请稍后重试。",
   // A person's follow-up (or retry request) in an agent session that did not reach the server, and the action that sends it again.
   "Couldn't send your follow-up.": "无法发送你的后续消息。",
+  "The application did not accept this task after four attempts. Check its endpoint and select Retry.": "尝试四次后，应用仍未接受此任务。请检查应用的接收地址，然后选择“重试”。",
   "Couldn't ask the agent to try again.": "无法让 Agent 重试。",
   "Resend": "重新发送",
   // Chat tool labels: running and done.
