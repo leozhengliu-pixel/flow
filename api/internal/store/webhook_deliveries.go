@@ -171,7 +171,7 @@ func (s *SQLiteStore) EnqueueWebhookDelivery(ctx context.Context, delivery domai
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 		delivery.ID, delivery.WorkspaceKey, delivery.WebhookID, delivery.SecretRef, delivery.Kind, delivery.EventID, truncateText(delivery.EventType, 64), truncateText(delivery.Action, 64), delivery.URL,
-		delivery.Status, 0, delivery.MaxAttempts, millis(next), int64(0), 0, "", "", int64(0), []byte("[]"), delivery.RedeliveryOf,
+		delivery.Status, 0, delivery.MaxAttempts, millis(next), delivery.LeaseUntil, 0, "", "", int64(0), []byte("[]"), delivery.RedeliveryOf,
 		millis(delivery.CreatedAt), millis(now), int64(0), []byte(delivery.Payload), publicTeamIDs)
 	if err != nil {
 		return false, err

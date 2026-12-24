@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"slices"
 	"sort"
@@ -297,10 +298,15 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 			SecretRef: webhookSecretRef(*target.webhook), Kind: domain.WebhookDeliveryKindEvent, EventID: eventID, EventType: "AgentSessionEvent",
 			Action: agentSessionAction(task), URL: target.url, Payload: body, PublicTeamIDs: []string{task.TeamID}, MaxAttempts: 1, CreatedAt: now, NextAttemptAt: &now,
 		}
-		if _, err := s.store.EnqueueWebhookDelivery(ctx, delivery); err != nil {
+		// Claim on insert so the task owner observes this attempt's outcome.
+		delivery.Status, delivery.LeaseUntil = domain.WebhookDeliveryDelivering, now.Add(webhookDeliveryLease).UnixMilli()
+		if inserted, err := s.store.EnqueueWebhookDelivery(ctx, delivery); err != nil || !inserted {
 			return ""
 		}
-		completed, _ := s.runWebhookDelivery(ctx, delivery.ID, now)
+		completed, err := s.attemptWebhookDelivery(ctx, delivery, now)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("Application delivery %s: %v", delivery.ID, err)
+		}
 		return completed.SendResult
 	}
 	if !integrationEndpointSafe(ctx, target.url, s.authDisabled, outboundTrustedPrivate) {
