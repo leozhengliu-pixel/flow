@@ -511,8 +511,7 @@ func (s *SQLiteStore) prepareColdFullWrite(ctx context.Context, tx *sqlTx, works
 	return nil
 }
 
-// Preparation completed before commit and the shared write lock excludes
-// competing metadata installs. This transfers ownership without fallible work.
+// Preparation completed before commit. An editor save can publish without writeMu.
 func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metadataWrite, current copyRevision, currentOK bool) {
 	state := s.coldWrite
 	prepared := state.prepared
@@ -534,7 +533,7 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 		exact = write.exact && write.base.workspaceID == stamp.workspaceID && write.next == stamp.revision
 		write.mu.Unlock()
 	}
-	prepared.source.stampCommitted(stamp, exact, !exact)
+	prepared.source.stampCommitted(stamp, exact, !exact || prepared.capture.behind)
 	if write != nil {
 		prepared.source.rememberProjectProgressChecks(write.progressChecks)
 	}
@@ -543,6 +542,14 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 	r := parent.metadataResidency
 	r.mu.Lock()
 	previous := r.logical[workspace]
+	if metadataStampPrecedes(stamp, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(stamp, previous.committedStamp()) {
+		markDroppedCommit(previous)
+		r.mu.Unlock()
+		parent.mu.Unlock()
+		prepared.source.Release()
+		state.prepared = nil
+		return
+	}
 	parent.workspaces[workspace] = prepared.policy
 	parent.lastWorkspaceKey = workspace
 	parent.forgetCopyRevisionLocked(workspace)

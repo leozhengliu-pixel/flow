@@ -365,7 +365,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		} else if prepare != nil {
 			// The original still installs in-memory callback changes when no
 			// tracked rows changed. Admit that exact image before publication.
-			tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+			tx, err := s.db.BeginTx(ctx, nil)
 			if err != nil {
 				return err
 			}
