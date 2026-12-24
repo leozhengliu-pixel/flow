@@ -66,10 +66,11 @@ func TestInvitationTeamsApplyToEveryRoleAndRespectTheInviter(t *testing.T) {
 		authRequest[any](t, inviterClient, http.MethodPost, base+"/invitations", map[string]any{"emails": []string{fmt.Sprintf("from-member-%d@example.com", sent)}, "role": "member", "teamIds": teams}, "", status)
 	}
 	invite(http.StatusCreated, open.ID)
-	invite(http.StatusForbidden, private.ID)
-	invite(http.StatusForbidden, open.ID, private.ID)
-	// A team that is not in the workspace is not a team.
+	// A team that is not in the workspace is not a team, and one the inviter is
+	// not shown answers the same.
 	invite(http.StatusBadRequest, "team_missing")
+	invite(http.StatusBadRequest, private.ID)
+	invite(http.StatusBadRequest, open.ID, private.ID)
 	// Nothing was left behind by the refused invitations.
 	bootstrap := authRequest[domain.Bootstrap](t, admin, http.MethodGet, server.URL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
 	for _, pending := range bootstrap.Invitations {

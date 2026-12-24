@@ -10,20 +10,20 @@ interface RealtimeCacheRecord {
   updatedAt: string
 }
 
-export function loadRealtimeCursor(workspaceKey: string, viewerId?: string, schema = APPLIED_CURSOR_SCHEMA): string | undefined {
-  return readAppliedCheckpoint(workspaceKey, viewerId, schema)?.cursor
+export function loadRealtimeCursor(workspaceKey: string, viewerId?: string, schema = APPLIED_CURSOR_SCHEMA, workspaceId?: string): string | undefined {
+  return readAppliedCheckpoint(workspaceKey, viewerId, schema, workspaceId)?.cursor
 }
 
 const appliedPrefix = 'flow:realtime:applied:'
 
-function appliedKey(workspaceKey: string, viewerId: string, schema: number) {
-  return `${appliedPrefix}${schema}:${encodeURIComponent(viewerId)}:${encodeURIComponent(workspaceKey)}`
+function appliedKey(workspaceKey: string, viewerId: string, schema: number, workspaceId?: string) {
+  return `${appliedPrefix}${schema}:${encodeURIComponent(viewerId)}:${encodeURIComponent(workspaceKey)}${workspaceId ? `:${encodeURIComponent(workspaceId)}` : ''}`
 }
 
-function readAppliedCheckpoint(workspaceKey: string, viewerId?: string, schema = APPLIED_CURSOR_SCHEMA): RealtimeCacheRecord | undefined {
+function readAppliedCheckpoint(workspaceKey: string, viewerId?: string, schema = APPLIED_CURSOR_SCHEMA, workspaceId?: string): RealtimeCacheRecord | undefined {
   if (!workspaceKey || !viewerId || typeof localStorage === 'undefined') return undefined
   try {
-    const raw = localStorage.getItem(appliedKey(workspaceKey, viewerId, schema))
+    const raw = localStorage.getItem(appliedKey(workspaceKey, viewerId, schema, workspaceId))
     if (!raw || raw.length > 4096) return undefined
     const record = JSON.parse(raw) as RealtimeCacheRecord
     return record.workspaceKey === workspaceKey && record.viewerId === viewerId && record.schema === schema && typeof record.cursor === 'string' ? record : undefined
@@ -45,9 +45,9 @@ function clearAppliedCheckpoints(viewerId?: string, workspaceKey?: string) {
 registerSessionCacheClearer(clearAppliedCheckpoints)
 
 
-export async function saveRealtimeCursor(workspaceKey: string, cursor: string, viewerId?: string, schema = APPLIED_CURSOR_SCHEMA): Promise<void> {
+export async function saveRealtimeCursor(workspaceKey: string, cursor: string, viewerId?: string, schema = APPLIED_CURSOR_SCHEMA, workspaceId?: string): Promise<void> {
   if (!workspaceKey || !cursor || !viewerId || typeof localStorage === 'undefined') return
   try {
-    localStorage.setItem(appliedKey(workspaceKey, viewerId, schema), JSON.stringify({ workspaceKey, viewerId, schema, cursor, updatedAt: new Date().toISOString() }))
+    localStorage.setItem(appliedKey(workspaceKey, viewerId, schema, workspaceId), JSON.stringify({ workspaceKey, viewerId, schema, cursor, updatedAt: new Date().toISOString() }))
   } catch { /* Quota/private-mode failures must not interrupt delivery. */ }
 }

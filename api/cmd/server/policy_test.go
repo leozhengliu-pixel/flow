@@ -28,10 +28,11 @@ type policyFixturePrincipal struct {
 
 type policyDifferentialFixture struct {
 	scalePlatformFixture
-	probe      *store.SQLiteStore
-	principals []policyFixturePrincipal
-	public     string
-	testingT   *testing.T
+	probe            *store.SQLiteStore
+	principals       []policyFixturePrincipal
+	principalClients map[string]*http.Client
+	public           string
+	testingT         *testing.T
 }
 
 func setupPolicyDifferential(t *testing.T, repo *store.SQLiteStore) policyDifferentialFixture {
@@ -56,6 +57,7 @@ func setupPolicyDifferential(t *testing.T, repo *store.SQLiteStore) policyDiffer
 		t.Fatal(err)
 	}
 	principals := []policyFixturePrincipal{{"admin-private-outsider", f.data.Viewer}}
+	principalClients := map[string]*http.Client{f.data.Viewer.ID: f.admin}
 	var privateAdmin *http.Client
 	for _, spec := range []struct {
 		name, role string
@@ -67,6 +69,7 @@ func setupPolicyDifferential(t *testing.T, repo *store.SQLiteStore) policyDiffer
 		{"sub-team-inheritance", "member", []string{private}},
 	} {
 		client, user := resourceAccessScaleJoin(t, f, spec.name, idgen.New("m2-user-")+"@example.test", spec.role, spec.teams...)
+		principalClients[user.ID] = client
 		if spec.name == "admin" {
 			privateAdmin = client
 		}
@@ -86,7 +89,7 @@ func setupPolicyDifferential(t *testing.T, repo *store.SQLiteStore) policyDiffer
 			t.Error("unrelated canonical settings bytes changed")
 		}
 	})
-	return policyDifferentialFixture{scalePlatformFixture: f, probe: probe, principals: principals, public: public, testingT: t}
+	return policyDifferentialFixture{scalePlatformFixture: f, probe: probe, principals: principals, principalClients: principalClients, public: public, testingT: t}
 }
 
 func unrelatedPolicyRowsHash(t *testing.T, ctx context.Context, repo *store.SQLiteStore, workspace string) [32]byte {

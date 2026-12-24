@@ -51,7 +51,7 @@ func (s *SQLiteStore) createCacheRevisionSchema(ctx context.Context) error {
 // queueCacheRevision advances the workspace's revision of kind when the
 // transaction commits.
 func (tx *sqlTx) queueCacheRevision(workspace, kind string) {
-	if workspace == "" {
+	if workspace == "" || workspace == tx.retiredWorkspaceKey {
 		return
 	}
 	if kind == cacheKindIssues && workspace == tx.labelCascadeWorkspace {

@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import type { BootstrapData } from '@/types/flow'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
 
 const transport = vi.hoisted(() => ({
@@ -28,6 +29,17 @@ describe('realtime negotiation', () => {
     const url = new URL(options.url(options.cursor()), 'http://localhost')
     expect(url.searchParams.get('sync')).toBe('2')
     expect(url.searchParams.get('since')).toBe('9007199254740993')
+    view.unmount()
+  })
+
+  it.each(['projects-page', 'initiatives-page'])('keeps the %s stream separate from open issue history', surface => {
+    const snapshot = { workspace: { id: 'workspace-id' }, sync: { surface } } as BootstrapData
+    const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', viewerId: 'viewer', route: '/workspace/projects', snapshot, syncV2: true, syncCursor: '10', onRemoteSync: async () => {} }))
+    const options = transport.connect.mock.calls[0][0]
+    const { searchParams } = new URL(options.url(), 'http://localhost')
+    expect(searchParams.get('surface')).toBe(surface)
+    expect(searchParams.get('workspaceId')).toBe('workspace-id')
+    expect(options.schema).not.toBe(SYNC_V2_STREAM_SCHEMA)
     view.unmount()
   })
 

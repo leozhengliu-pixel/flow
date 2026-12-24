@@ -365,7 +365,8 @@ func (s *SQLiteStore) reopenCodingAnchor(ctx context.Context, tx *sqlTx, task *d
 
 // CodingSession reads one session.
 func (s *SQLiteStore) CodingSession(ctx context.Context, workspaceKey, id string) (domain.CodingSession, error) {
-	session, err := scanCodingSession(s.db.QueryRowContext(ctx, `SELECT `+codingSessionColumns+` FROM coding_sessions WHERE workspace_key=? AND id=?`, workspaceKey, id).Scan)
+	query, args := streamWorkspaceQuery(ctx, `SELECT `+codingSessionColumns+` FROM coding_sessions WHERE workspace_key=? AND id=?`, workspaceKey, id)
+	session, err := scanCodingSession(s.db.QueryRowContext(ctx, query, args...).Scan)
 	return codingSessionWorkspace(session, workspaceKey), err
 }
 

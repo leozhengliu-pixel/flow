@@ -155,8 +155,8 @@ func scanStoredAgentTask(scan func(...any) error) (storedAgentTask, error) {
 }
 
 func (s *SQLiteStore) AgentTask(ctx context.Context, workspace, id string) (domain.AgentTask, error) {
-	task, err := s.storedAgentTask(ctx, workspace, id)
-	return task.AgentTask, err
+	query, args := streamWorkspaceQuery(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id)
+	return scanAgentTask(s.db.QueryRowContext(ctx, query, args...).Scan)
 }
 
 // A SQLite BLOB column can also contain text. Compare the bytes in either case.

@@ -553,7 +553,7 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	}
 	traceMark(ctx, "load")
 	aggregate, callbackErr := mutate(&data)
-	data.FormerMembers, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil
+	data.FormerMembers, data.IssueReaders, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil, nil
 	if err := lookups.check(); err != nil {
 		return err
 	}
