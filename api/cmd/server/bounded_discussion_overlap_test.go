@@ -110,12 +110,11 @@ func TestIssueCommentCreationHTTPReversedCommits(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	gate := &commentCommitGate{Context: ctx, ready: make(chan struct{}), resume: make(chan struct{})}
-	order := "id"
-	if config.Driver == "postgres" {
-		order = `id COLLATE "C"`
-	}
 	observed := store.WithSQLStatementObserver(gate, func(q string) {
-		if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY "+order+" LIMIT 65") {
+		if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY id LIMIT 65") {
+			if config.Driver == "postgres" && strings.Contains(q, "FOR UPDATE") && !strings.HasSuffix(q, `ORDER BY id COLLATE "C" FOR UPDATE OF workspace_content_records`) {
+				t.Errorf("unexpected notification lock %s", q)
+			}
 			gate.probes.Add(1)
 		}
 	})

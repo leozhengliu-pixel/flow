@@ -274,7 +274,8 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				lock = "" // The one pass has locked the family.
 			}
 			for _, id := range parentIDs {
-				rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND parent_id=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, workspace, id)
+				query, args := issueChildrenQuery(tx, workspace, id, "data", lock)
+				rows, err := tx.QueryContext(ctx, query, args...)
 				if err != nil {
 					return err
 				}

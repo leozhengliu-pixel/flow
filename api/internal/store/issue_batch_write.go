@@ -951,6 +951,17 @@ func appendIssueBatchNeighbors(ctx context.Context, tx *sqlTx, workspace string,
 	return result, nil
 }
 
+func issueChildrenQuery(tx *sqlTx, workspace, parent, columns, lock string) (string, []any) {
+	const where = "workspace_key=? AND parent_id=?"
+	const page = " ORDER BY id LIMIT 1001"
+	args := []any{workspace, parent}
+	if tx.dialect == "postgres" && lock != "" {
+		from, bindings := postgresPageLock("issue_records", where, "id", page, args)
+		return "SELECT " + columns + from, bindings
+	}
+	return "SELECT " + columns + " FROM issue_records WHERE " + where + page + lock, args
+}
+
 // loadIssueBatchRows returns only the explicitly selected and family rows
 // locked by this transaction. Children retain their stored representation.
 // order lists the scoped issues first, then the others by ID.
@@ -1058,7 +1069,8 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 		}
 		slices.Sort(parentIDs)
 		for _, id := range slices.Compact(parentIDs) {
-			found, err := selectIDs(`SELECT id FROM issue_records WHERE workspace_key=? AND parent_id=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, workspace, id)
+			query, args := issueChildrenQuery(tx, workspace, id, "id", lock)
+			found, err := selectIDs(query, args...)
 			if err != nil {
 				return nil, nil, nil, err
 			}

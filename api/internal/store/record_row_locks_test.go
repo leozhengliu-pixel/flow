@@ -327,3 +327,52 @@ func TestBatchRowLockOrder(t *testing.T) {
 		t.Errorf("row lock orders %q, want %q", orders, want)
 	}
 }
+
+func TestLimitedRowLockOrder(t *testing.T) {
+	f, parent, child, _ := issueFamilyFixture(t)
+	ws := f.data.Workspace.URLKey
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	rows := f.newIssueMutationRows(tx, ws)
+	defer rows.Close()
+	var statements []string
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) { statements = append(statements, q) })
+	ids, err := issueDeleteChildren(ctx, tx, ws, []string{parent.ID}, 1001, true)
+	if err != nil || !slices.Contains(ids, child.ID) {
+		t.Fatalf("child probe %v: %v", ids, err)
+	}
+	familyCtx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "parent_id=?") && strings.Contains(q, " LIMIT 1001") {
+			statements = append(statements, q)
+		}
+	})
+	_, _, order, err := f.loadIssueBatchRows(familyCtx, tx, ws, rows, []string{parent.ID}, domain.IssueUpdateInput{}, true, nil)
+	if err != nil || !slices.Contains(order, child.ID) {
+		t.Fatalf("child lock %v: %v", order, err)
+	}
+	if err := selectCommentHistory(ctx, tx, ws, parent.ID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockNativeDeliveries(ctx, rows, []domain.Notification{{ID: "missing-parent"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := selectCommentHistory(ctx, tx, ws, parent.ID, map[string]bool{}, rows.owner); err != nil {
+		t.Fatal(err)
+	}
+	if len(statements) != 5 {
+		t.Fatalf("expected five probes, got %q", statements)
+	}
+	if f.dialect == "postgres" {
+		for i, want := range []string{
+			"ORDER BY parent_id,id LIMIT ? FOR UPDATE NOWAIT",
+			`ORDER BY id LIMIT 1001) ORDER BY id COLLATE "C" FOR UPDATE OF issue_records`,
+			"ORDER BY id LIMIT 65",
+			`LIMIT 5) ORDER BY resource_id COLLATE "C",id COLLATE "C" FOR UPDATE OF workspace_content_records`,
+			`ORDER BY id LIMIT 65) ORDER BY id COLLATE "C" FOR UPDATE OF workspace_content_records`,
+		} {
+			if !strings.HasSuffix(statements[i], want) || strings.Contains(strings.SplitN(statements[i], " LIMIT ", 2)[0], "COLLATE") {
+				t.Errorf("unexpected statement %s", statements[i])
+			}
+		}
+	}
+}

@@ -141,7 +141,7 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 		previous := map[string]domain.Issue{}
 		if parent.ParentID != nil && *parent.ParentID != "" {
 			for _, column := range []string{"id", "parent_id"} {
-				rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+column+`=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, workspace, *parent.ParentID)
+				rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+column+`=? ORDER BY id LIMIT 1001`+lock, workspace, *parent.ParentID)
 				if err != nil {
 					return err
 				}

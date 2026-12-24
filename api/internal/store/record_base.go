@@ -276,6 +276,14 @@ func rowLockOrder(dialect, columns string) string {
 	return columns
 }
 
+// postgresPageLock selects at most one page of unique keys before sorting
+// for a waiting lock. Repeat the predicate to recheck rows after a wait.
+// The inner scan stays unlocked and can use the index collation.
+func postgresPageLock(table, where, keys, page string, args []any) (string, []any) {
+	from := " FROM " + table + " WHERE " + where
+	return from + " AND (" + keys + ") IN (SELECT " + keys + from + page + ") ORDER BY " + rowLockOrder("postgres", keys) + " FOR UPDATE OF " + table, append(args, args...)
+}
+
 func lockRows(ctx context.Context, tx *sqlTx, query string, args ...any) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {

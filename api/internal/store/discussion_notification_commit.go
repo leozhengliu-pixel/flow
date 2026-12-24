@@ -49,11 +49,18 @@ func selectCommentHistory(ctx context.Context, tx *sqlTx, workspace, issue strin
 	if known != nil {
 		projection = "CASE WHEN " + owner.byteLength("id") + "<=764 THEN id ELSE NULL END"
 	}
-	query := "SELECT " + projection + " FROM " + table + " WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY " + rowLockOrder(tx.dialect, "id") + " LIMIT " + strconv.Itoa(commentHistoryLimit+1)
-	if known != nil && tx.dialect != "sqlite" {
-		query += " FOR UPDATE"
+	const where = "workspace_key=? AND kind='notification' AND resource_id=?"
+	page := " ORDER BY id LIMIT " + strconv.Itoa(commentHistoryLimit+1)
+	args := []any{workspace, issue}
+	from := " FROM " + table + " WHERE " + where + page
+	if known != nil {
+		if tx.dialect == "postgres" {
+			from, args = postgresPageLock(table, where, "id", page, args)
+		} else {
+			from += fenceLock(tx, true)
+		}
 	}
-	rows, err := tx.QueryContext(ctx, query, workspace, issue)
+	rows, err := tx.QueryContext(ctx, "SELECT "+projection+from, args...)
 	if err != nil {
 		return err
 	}
@@ -138,14 +145,17 @@ func lockNativeDeliveries(ctx context.Context, rows *issueMutationRows, items []
 	if rows.tx.dialect == "mysql" {
 		return mysqlCommentDeliveryLocks(ctx, rows, slices.Compact(ids), limit)
 	}
-	where, values := bindList("parent_id", ids)
-	query := "SELECT CASE WHEN " + rows.owner.byteLength("id") + "<=764 THEN id ELSE NULL END" +
-		" FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND " + where +
-		" ORDER BY " + rowLockOrder(rows.tx.dialect, "resource_id,id") + " LIMIT " + strconv.Itoa(limit)
-	if rows.tx.dialect != "sqlite" {
-		query += " FOR UPDATE"
+	parents, values := bindList("parent_id", ids)
+	where := "workspace_key=? AND kind='delivery' AND " + parents
+	args := append([]any{rows.workspace}, values...)
+	page := " LIMIT " + strconv.Itoa(limit)
+	from := " FROM workspace_content_records WHERE " + where + " ORDER BY resource_id,id" + page
+	if rows.tx.dialect == "postgres" {
+		// Any full page means overflow. Discovery needs no ordering.
+		from, args = postgresPageLock("workspace_content_records", where, "resource_id,id", page, args)
 	}
-	return readCommentDeliveryKeys(ctx, rows.tx, query, append([]any{rows.workspace}, values...), limit)
+	query := "SELECT CASE WHEN " + rows.owner.byteLength("id") + "<=764 THEN id ELSE NULL END" + from
+	return readCommentDeliveryKeys(ctx, rows.tx, query, args, limit)
 }
 
 func readCommentDeliveryKeys(ctx context.Context, tx *sqlTx, query string, args []any, limit int) (map[string]bool, error) {

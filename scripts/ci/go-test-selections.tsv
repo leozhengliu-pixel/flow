@@ -2228,6 +2228,7 @@ dialect	./internal/store	TestLegacyWebhookIdentityPinsAndFailures
 dialect	./internal/store	TestLegacyWebhookPredicateDifferential
 dialect	./internal/store	TestLegacyWebhookRetainedGeneration
 dialect	./internal/store	TestLegacyWebhookWarmAndReloaded
+dialect	./internal/store	TestLimitedRowLockOrder
 dialect	./internal/store	TestLiteralLogicalLifecycleBaseline
 dialect	./internal/store	TestLiveProjectAccessBinding
 dialect	./internal/store	TestLiveProjectAccessMember

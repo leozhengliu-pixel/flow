@@ -140,7 +140,10 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 					comparisons.Add(1)
 					lockOrder = append(lockOrder, args[1].(string))
 				}
-				if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY "+rowLockOrder(view.dialect, "id")+" LIMIT 65") {
+				if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY id LIMIT 65") {
+					if view.dialect == "postgres" && strings.Contains(q, "FOR UPDATE") && !strings.HasSuffix(q, `ORDER BY id COLLATE "C" FOR UPDATE OF workspace_content_records`) {
+						t.Errorf("unexpected notification lock %s", q)
+					}
 					probes.Add(1)
 				}
 			})
