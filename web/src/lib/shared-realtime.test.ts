@@ -639,6 +639,34 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it('keeps refreshing the local issue badge when the retained storage hint disappears', async () => {
+      const snapshot = makeBootstrap({ issueCollectionPaged: false, inboxUnreadCount: 1 })
+      const badge = vi.fn(() => Response.json({ notifications: [], unreadCount: 7 }))
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? badge() : Response.json([]))
+      const view = renderHook((retained: boolean) => useWorkspaceRealtime({
+        workspaceKey: snapshot.workspace.urlKey, viewerId: snapshot.viewer.id, route: '/', snapshot,
+        localWorkspaceId: retained ? snapshot.workspace.id : undefined, localBaseline: 'one',
+        baselineCursor: '100', onRemoteSync: async () => {},
+      }), { initialProps: true })
+      try {
+        await act(async () => { await settle() })
+        expect(badge).toHaveBeenCalledTimes(1)
+        view.rerender(false)
+        await act(async () => { await settle() })
+        expect(badge).toHaveBeenCalledTimes(1)
+        badge.mockImplementation(() => Response.json({ notifications: [], unreadCount: 8 }))
+        await act(async () => {
+          FakeStream.live()[0].emit('notice', { type: 'notification.created' })
+          await settle(500)
+        })
+        expect(inboxUnread.state.count).toBe(8)
+        expect(view.result.current.localIssues).toBe(true)
+        expect(badge).toHaveBeenCalledTimes(2)
+      } finally {
+        view.unmount()
+      }
+    })
+
     it('completes local recovery once when the unread count returns 503', async () => {
       const refresh = vi.fn(async () => {})
       let committed = '100'

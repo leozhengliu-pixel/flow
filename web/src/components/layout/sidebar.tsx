@@ -144,7 +144,7 @@ import {
 
 import "./sidebar.css";
 import { pulseSidebarPath, usePulseUnread } from "@/components/pulse/pulse-unread";
-import { inboxUnread as inboxUnreadStore, useInboxUnread } from "@/lib/inbox-unread";
+import { inboxUnread as inboxUnreadStore, useInboxUnread, usesServerInboxCount } from "@/lib/inbox-unread";
 import { pulseAudio, usePulseAudio } from "@/lib/pulse-audio";
 import { usePhoneLayout } from '@/hooks/use-phone-layout';
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
@@ -296,8 +296,7 @@ export function Sidebar({
     return () => window.removeEventListener("keydown", openShortcuts);
   }, []);
   const now = useCurrentTime();
-  // Paged and local issue lists have no complete notification list.
-  const serverUnread = useInboxUnread(workspaceSlug, Boolean(data.issueCollectionPaged || localIssues));
+  const serverUnread = useInboxUnread(workspaceSlug, usesServerInboxCount(data, localIssues));
   const inboxUnread = serverUnread ?? data.inboxUnreadCount ?? data.notifications.filter(
     (item) =>
       item.recipientId === data.viewer.id &&
