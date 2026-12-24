@@ -1715,6 +1715,7 @@ dialect	./internal/store	TestDocumentSaveProjectIndexSnapshotStart
 dialect	./internal/store	TestDocumentSaveRechecksCollaborationLookupsBeforeCommit
 dialect	./internal/store	TestDocumentSaveRechecksMembershipBeforeCommit
 dialect	./internal/store	TestDocumentSaveRejectsRevokedSessionBeforeCommit
+dialect	./internal/store	TestDocumentSaveSessionExpiresDuringFlush
 dialect	./internal/store	TestDocumentSaveSeveralProjectsAfterSave
 dialect	./internal/store	TestDocumentSaveStaleInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
@@ -3465,6 +3466,7 @@ dialect	./internal/store	TestStringEncodingBudgetBoundary
 dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
 dialect	./internal/store	TestStringEncodingLarge
+dialect	./internal/store	TestSummaryFallbackSessionExpiresDuringFlush
 dialect	./internal/store	TestSummaryFallbackSessionOrder
 dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestSyncRequestSnapshot
