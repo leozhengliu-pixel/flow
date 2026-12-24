@@ -54,15 +54,16 @@ func (s *server) applicationAccessRead(ctx context.Context, userID, projection s
 
 // unreadAccess is the refusal for its callers after a failed read, which says
 // nothing about access.
-type unreadAccess struct{ refusal error }
+type unreadAccess struct{ refusal, cause error }
 
+func (e unreadAccess) Unwrap() error        { return e.cause }
 func (e unreadAccess) Error() string        { return e.refusal.Error() }
 func (e unreadAccess) Is(target error) bool { return target == e.refusal }
 
 // refusedAccess is the refusal for an error of an access read.
 func refusedAccess(refusal, err error) error {
 	if accessReadFailed(err) {
-		return unreadAccess{refusal}
+		return unreadAccess{refusal, err}
 	}
 	return refusal
 }
