@@ -164,14 +164,38 @@ func (s *SQLiteStore) ReadSyncMetadataSource(ctx context.Context, access EventAc
 	}
 	var data domain.Bootstrap
 	if key.Kind == "projects" {
-		var item domain.Project
+		var item struct {
+			domain.Project
+			Marker string `json:"_flowProjectSplit"`
+		}
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, err
 		}
 		if item.ID != key.ID || len(item.DependencyIDs) > eventSourceMaxReferences {
 			return nil, ErrEventSourceBudget
 		}
-		data.Projects = []domain.Project{item}
+		// Only visible compact parents need directory identities. Read the
+		// original header since the history projection normalizes JSON.
+		if strings.HasPrefix(item.Marker, "v2:") && access.policy.projectAllowed(item.Project) && (len(item.TeamIDs) != 0 || access.ViewerRole() != "guest") {
+			tx, ok := heldWorkspaceReader(ctx, s, workspace)
+			if !ok {
+				return nil, ErrPeerSnapshotRequired
+			}
+			phase, err := projectCatalogPhase(ctx, tx, workspace)
+			if err != nil {
+				return nil, err
+			}
+			err = owner.withProjectSplitHeader(ctx, tx, workspace, key.ID, phase, func(_ legacySessionJSONPart, index *projectSplitCompactIndex) error {
+				return index.display.restore(ctx, owner, tx, workspace, &item.Project)
+			})
+			if errors.Is(err, ErrMetadataWorkBudget) {
+				return nil, ErrEventSourceBudget
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		data.Projects = []domain.Project{item.Project}
 	} else {
 		var item domain.Initiative
 		if err := json.Unmarshal(raw, &item); err != nil {

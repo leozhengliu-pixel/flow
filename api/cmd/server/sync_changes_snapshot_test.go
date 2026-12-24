@@ -29,19 +29,16 @@ type syncChangesPair struct {
 func newSyncChangesPair(t *testing.T) syncChangesPair {
 	t.Helper()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	open := func() *store.SQLiteStore {
-		t.Helper()
-		repo, err := store.OpenDatabaseContext(t.Context(), config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = repo.Close() })
-		return repo
-	}
-	f := resourceAccessScaleFixture(t, open())
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	workspace := f.data.Workspace.URLKey
 	private := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+workspace+"/teams",
 		map[string]any{"name": "Sync restricted", "key": "SYN", "private": true}, "", http.StatusCreated)
+	return syncChangesPeer(t, f, config, private.ID)
+}
+
+func syncChangesPeer(t *testing.T, f scalePlatformFixture, config store.DatabaseConfig, private string) syncChangesPair {
+	t.Helper()
+	workspace := f.data.Workspace.URLKey
 	redis := miniredis.RunT(t)
 	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: workspace, ConnectTimeout: time.Second,
 		Cache: coordination.SharedCacheConfig{SyncPage: true, OpTimeout: time.Second}})
@@ -49,10 +46,10 @@ func newSyncChangesPair(t *testing.T) syncChangesPair {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = coordinator.Close() })
-	peer := &server{store: open(), coordinator: coordinator, uploadPath: t.TempDir(), realtime: newRealtimeHub()}
+	peer := &server{store: openScaleServerTestStore(t, config), coordinator: coordinator, uploadPath: t.TempDir(), realtime: newRealtimeHub()}
 	peer.coordinationStarted.Store(true)
 	cleanupTestServer(t, peer)
-	return syncChangesPair{f, config, peer, private.ID}
+	return syncChangesPair{f, config, peer, private}
 }
 
 func (p syncChangesPair) head(t *testing.T) string {
@@ -381,5 +378,49 @@ func TestSyncChangesSnapshotCheckpoint(t *testing.T) {
 	}
 	if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, base.ID); err != nil || head.Receipt != "" {
 		t.Fatalf("checkpoint pending=%v err=%v", head.Receipt != "", err)
+	}
+}
+
+func TestSyncChangesCompactProjectPeople(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	ws := f.data.Workspace
+	const id = "sync-people"
+	ctx := t.Context()
+	err := writer.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(ctx, f.data.Viewer)), ws.URLKey, "test.sync_people", id, nil, func(data *domain.Bootstrap) error {
+		for _, user := range data.Users {
+			if user.ID == f.data.Viewer.ID {
+				data.Projects = append(data.Projects, domain.Project{ID: id, Name: "People", TeamIDs: []string{f.data.Teams[0].ID}, MemberIDs: []string{user.ID}, Lead: &user, Creator: &user})
+				return nil
+			}
+		}
+		return errors.New("missing directory entry")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compactFrameProjects(t, writer, ws.URLKey, ws.ID)
+	p := syncChangesPeer(t, f, config, "")
+	start := p.head(t)
+	authRequest[domain.Project](t, f.admin, http.MethodPatch, f.host.URL+"/api/projects/"+id, map[string]string{"summary": "Updated"}, ws.URLKey, http.StatusOK)
+	_, epoch, err := writer.RealtimeSourceVersionAndEpoch(ctx, ws.URLKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _, _, proof, err := p.peer.store.ReadLiveProjectEvent(ctx, ws.URLKey, ws.ID, epoch, id)
+	if err != nil || !strings.Contains(proof, "@users=") || want.Lead == nil || want.Creator == nil {
+		t.Fatalf("expected a compact project with directory references: %v", err)
+	}
+	// The first page on this peer and its private cache must project the row.
+	page := decodeRecorder[syncV2ChangesResponse](t, p.read(t, f.admin, "", "after="+start, 1, nil), http.StatusOK)
+	if page.ResyncRequired || page.Next != p.head(t) || len(page.Transactions) != 1 || len(page.Transactions[0].Upserts) != 1 {
+		t.Fatal("expected one project upsert through the new head")
+	}
+	var got domain.Project
+	if err := json.Unmarshal(page.Transactions[0].Upserts[0].Data, &got); err != nil || got.ID != id ||
+		got.Lead == nil || got.Lead.ID != want.Lead.ID || got.Lead.DisplayName != want.Lead.DisplayName ||
+		got.Creator == nil || got.Creator.ID != want.Creator.ID || got.Creator.DisplayName != want.Creator.DisplayName {
+		t.Fatalf("project summary did not carry both people: %v", err)
 	}
 }

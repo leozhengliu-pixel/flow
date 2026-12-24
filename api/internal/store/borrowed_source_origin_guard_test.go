@@ -391,7 +391,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"event_access.go": "6cfb11ebd92a8ded329a00dc515641197480785abeb493c73711833672348d0c",
 		// The event-only marker uses transaction evidence without borrowing a read source.
 		"record_journal.go":        "b27eebc3499f9b11b9d4d8f3a4c7ea1617a44b1297272a12abcee6548216443f",
-		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
+		"sync_changes_snapshot.go": "413309dc9b2fcc5c476e011e5f9064358dc12580222e770648327525cb63f16c",
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.
 		"search_metadata_cache.go": "6c4c17f334ecd7b78fab28dfa52b42c5aaf7fb24d6567c9f2579ec2d3ee72447",
