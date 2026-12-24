@@ -245,3 +245,62 @@ func TestNotificationReadPhysicalOrder(t *testing.T) {
 		t.Fatalf("single record locked %v, error %v", locked, err)
 	}
 }
+
+func TestNotificationReadKeepsReplacementUnread(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	peer, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+	for _, action := range []string{"single", "markRead", "markAllRead"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			n := domain.Notification{ID: action, RecipientID: user, IssueID: "issue", Actor: f.data.Viewer, CreatedAt: now, UpdatedAt: now, OccurrenceCount: 1}
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := writeContentRecord(ctx, tx, workspace, "notification", n.IssueID, n); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			changed := false
+			observed := WithSQLStatementObserver(ctx, func(q string) {
+				if changed || !strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
+					return
+				}
+				changed = true
+				_, err := peer.UpdateNotificationRecord(ctx, workspace, user, n.ID, "notification.updated", nil, func(current *domain.Notification) {
+					current.OccurrenceCount++
+					current.UpdatedAt = now.Add(time.Second)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			if action == "single" {
+				_, err = f.UpdateNotificationRecord(observed, workspace, user, n.ID, "notification.updated", nil, func(current *domain.Notification) { current.ReadAt = &now })
+			} else {
+				input := domain.NotificationBatchInput{Action: action}
+				if action == "markRead" {
+					input.IDs = []string{n.ID}
+				}
+				_, err = f.BatchNotificationRecords(observed, workspace, user, input, nil)
+			}
+			if err != nil || !changed {
+				t.Fatalf("replacement committed=%t, read error=%v", changed, err)
+			}
+			got, err := f.NotificationRecord(ctx, workspace, user, n.ID)
+			if err != nil || got.ReadAt != nil || got.OccurrenceCount != 2 {
+				t.Fatalf("replacement count=%d read=%v error=%v", got.OccurrenceCount, got.ReadAt, err)
+			}
+		})
+	}
+}

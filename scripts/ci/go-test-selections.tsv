@@ -1743,6 +1743,7 @@ dialect	./internal/store	TestNotificationReadDefaultSwitch
 dialect	./internal/store	TestNotificationReadDueOutcomes
 dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
 dialect	./internal/store	TestNotificationReadDueOwnershipErrorsAndBounds
+dialect	./internal/store	TestNotificationReadKeepsReplacementUnread
 dialect	./internal/store	TestNotificationReadPhysicalOrder
 dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
