@@ -1505,7 +1505,9 @@ dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
+dialect	./internal/store	TestIssueInboxPayloadChangedAfterHeader
 dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
+dialect	./internal/store	TestIssueInboxUsesLockedRows
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMutationRows
@@ -1735,6 +1737,7 @@ dialect	./internal/store	TestNormalizerDenseDependenciesRejectBeforeDecode
 dialect	./internal/store	TestNormalizerDependencyMissingAndCanceled
 dialect	./internal/store	TestNormalizerLargeDependencyUsesParentCredit
 dialect	./internal/store	TestNormalizerTypedDependencyNativeOffset
+dialect	./internal/store	TestNotificationReadBatchKeepsFirstRead
 dialect	./internal/store	TestNotificationReadDefaultSwitch
 dialect	./internal/store	TestNotificationReadDueOutcomes
 dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
