@@ -44,7 +44,7 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 			// change (and publish no update that would refresh it into view).
 			return task, ErrAgentTaskArchived
 		}
-		if claim != nil && (stored.lease != claim.DeliveryLease || !stored.deliveryVersion(claim.Version)) {
+		if claim != nil && (stored.Status != "pending" || stored.lease != claim.DeliveryLease || !stored.deliveryVersion(claim.Version)) {
 			return task, ErrIssueVersion
 		}
 		if err := mutate(&task); err != nil {
@@ -75,6 +75,9 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		}
 		query += " WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND lease_until=? AND " + s.agentTaskDataMatch()
 		args = append(args, workspace, id, task.Version, stored.lease, stored.raw)
+		if claim != nil {
+			query += " AND status='pending'"
+		}
 		result, err := s.db.ExecContext(ctx, query, args...)
 		if err != nil {
 			return task, err

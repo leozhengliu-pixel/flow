@@ -590,7 +590,7 @@ func (s *SQLiteStore) recordFailedApplicationSend(ctx context.Context, task doma
 // DeferApplicationDelivery releases the lease without counting a send.
 func (s *SQLiteStore) DeferApplicationDelivery(ctx context.Context, task domain.AgentTask, delay time.Duration) error {
 	for range 5 {
-		err := agentTaskWriteResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=? AND lease_until=? AND archived_at=''`, formatStoredTime(time.Now().Add(delay)), task.ID, task.Version, task.DeliveryLease))
+		err := agentTaskWriteResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=? AND lease_until=? AND archived_at='' AND status IN ('pending','active')`, formatStoredTime(time.Now().Add(delay)), task.ID, task.Version, task.DeliveryLease))
 		if err != ErrIssueVersion {
 			return err
 		}
@@ -598,7 +598,7 @@ func (s *SQLiteStore) DeferApplicationDelivery(ctx context.Context, task domain.
 		if err != nil {
 			return err
 		}
-		if task.DeliveryLease == "" || current.lease != task.DeliveryLease || current.Version == task.Version || !current.deliveryVersion(task.Version) {
+		if current.Status != "pending" && current.Status != "active" || task.DeliveryLease == "" || current.lease != task.DeliveryLease || current.Version == task.Version || !current.deliveryVersion(task.Version) {
 			return ErrIssueVersion
 		}
 		task.Version = current.Version
