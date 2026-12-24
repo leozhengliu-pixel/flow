@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -134,6 +135,49 @@ func TestScheduledWorkflowRunsOnceAcrossReplicas(t *testing.T) {
 	runs = requestJSON[[]domain.WorkflowRun](t, handler, http.MethodGet, "/api/workflow-runs?workflowId="+created.ID, nil, http.StatusOK)
 	if len(runs) != 2 || runs[0].ID != manual.ID || runs[1].ID != first.ID || manual.Attempt != 2 {
 		t.Fatalf("runs = %#v, want manual then scheduled history", runs)
+	}
+}
+
+// Nobody starts a scheduled run, so nobody follows the issue it creates. The
+// person who starts the same workflow by hand still does.
+func TestScheduledWorkflowIssueHasNoSubscriber(t *testing.T) {
+	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+	s := &server{store: repository, uploadPath: t.TempDir(), authDisabled: true}
+	handler := newTestHandler(t, s)
+	workspace := repository.Bootstrap()
+	created := requestJSON[domain.WorkflowDefinition](t, handler, http.MethodPost, "/api/workflows", map[string]any{"name": "Weekly check", "trigger": "schedule", "schedule": "0 9 * * *", "actions": []map[string]any{{"type": "createIssue", "config": map[string]string{"teamId": workspace.Teams[0].ID, "title": "Weekly check"}}}, "maxAttempts": 3}, http.StatusCreated)
+	key := repository.WorkspaceKeys()[0]
+	past := time.Now().UTC().Add(-time.Minute)
+	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.workflow_due", created.ID, nil, func(data *domain.Bootstrap) error {
+		data.WorkflowDefinitions[0].NextRunAt = &past
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scheduled, err := s.runWorkflow(t.Context(), key, created.ID, "schedule", "", "", true)
+	if err != nil || scheduled.Status != "succeeded" {
+		t.Fatalf("scheduled run = %#v, %v", scheduled, err)
+	}
+	manual := requestJSON[domain.WorkflowRun](t, handler, http.MethodPost, "/api/workflows/"+created.ID+"/run", nil, http.StatusAccepted)
+	data := repository.Bootstrap()
+	for _, run := range []struct {
+		name, issue string
+		subscribers []string
+	}{
+		{"scheduled", scheduled.Output["issueId"], []string{}},
+		{"manual", manual.Output["issueId"], []string{workspace.Viewer.ID}},
+	} {
+		issue, err := issueByID(&data, run.issue)
+		if err != nil {
+			t.Fatalf("%s run: %v", run.name, err)
+		}
+		if !slices.Equal(issue.SubscriberIDs, run.subscribers) {
+			t.Errorf("%s run: subscribers = %q, want %q", run.name, issue.SubscriberIDs, run.subscribers)
+		}
 	}
 }
 

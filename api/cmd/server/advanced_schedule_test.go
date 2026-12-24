@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -757,13 +758,27 @@ func checkSLASubscriberFanout(t *testing.T, f notificationsFixture, rows []discu
 		t.Fatalf("SLA breach activity for issue %q missing from %v", sla.IssueID, activities)
 	}
 	want := map[string]bool{}
+	denied := 0
 	for _, principal := range f.principals {
-		if principal.user.ID != actor {
-			want[principal.user.ID] = true
+		id := principal.user.ID
+		if id == actor {
+			continue
+		}
+		status := authRequestStatus(t, f.principalClients[id], http.MethodGet, f.host.URL+"/api/issue-records/"+sla.IssueID, nil, f.data.Workspace.URLKey)
+		switch status {
+		case http.StatusOK:
+			want[id] = true
+		case http.StatusNotFound:
+			denied++
+		default:
+			t.Fatalf("GET issue as %s returned %d", principal.name, status)
 		}
 	}
+	if len(want) == 0 || denied == 0 {
+		t.Fatal("SLA fanout needs subscribers with and without issue access besides the actor")
+	}
 	for _, row := range rows {
-		if row.Kind != "notification" || row.Resource != sla.IssueID {
+		if row.Kind != "notification" {
 			continue
 		}
 		var notice domain.Notification
@@ -771,7 +786,8 @@ func checkSLASubscriberFanout(t *testing.T, f notificationsFixture, rows []discu
 			t.Fatal(err)
 		}
 		if notice.ActivityID == activityID {
-			if !want[notice.RecipientID] || notice.Category != "subscriptions" || notice.OccurrenceCount != 1 {
+			if row.Resource != sla.IssueID || row.Owner != notice.RecipientID || !want[notice.RecipientID] ||
+				notice.Category != "subscriptions" || notice.OccurrenceCount != 1 {
 				t.Fatal("unexpected or duplicate SLA breach notification", notice.RecipientID)
 			}
 			delete(want, notice.RecipientID)

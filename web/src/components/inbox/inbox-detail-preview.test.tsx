@@ -2,7 +2,8 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
-import { makeIssue } from '@/test/fixtures'
+import { I18nProvider } from '@/i18n/i18n'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { InboxDetailPreview } from './inbox-detail-preview'
 import type { InboxNotificationRowData } from './notification-row'
 
@@ -24,4 +25,22 @@ it('uses the notification issue path when no copy callback is supplied', async (
   await user.click(screen.getByRole('button', { name: 'Copy issue URL' }))
   expect(copy).toHaveBeenCalledWith(`${window.location.origin}${notification.href}`)
   copy.mockRestore()
+})
+
+it('leaves out sub-issues that the viewer cannot edit', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const user = userEvent.setup()
+  const issue = makeIssue()
+  const own = makeIssue({ id: 'own', title: 'Own issue' })
+  const other = makeIssue({ id: 'other', title: 'Other issue', team: { ...issue.team, id: 'other-team' }, creator: { ...issue.creator!, id: 'somebody' } })
+  const data = makeBootstrap({ issues: [issue, own, other], viewerRole: 'member' })
+  data.teamMembers = [{ teamId: issue.team.id, userId: data.viewer.id } as (typeof data.teamMembers)[number]]
+  const notification: InboxNotificationRowData = { id: 'notification', actor: 'Teammate', kind: 'comment', identifier: issue.identifier, title: issue.title, body: '', timeLabel: '', timestamp: '', read: true, href: '/workspace/issue/ENG-1/test' }
+  render(<I18nProvider><InboxDetailPreview notification={notification} issue={issue} issues={data.issues} data={data} onBack={vi.fn()} onOpenIssue={vi.fn()} onFavoriteChange={vi.fn()} onReadChange={vi.fn()} onSnooze={vi.fn()} onDelete={vi.fn()} onUpdateIssue={vi.fn()} onDeleteIssue={vi.fn()} onCreateRelation={vi.fn()}><div>Issue</div></InboxDetailPreview></I18nProvider>)
+  await user.click(screen.getByRole('button', { name: 'Issue options' }))
+  await user.hover(screen.getByRole('option', { name: 'Mark as' }))
+  await user.click(await screen.findByRole('option', { name: /^Parent of/ }))
+  expect(await screen.findByText('Own issue')).toBeInTheDocument()
+  expect(screen.queryByText('Other issue')).not.toBeInTheDocument()
+  vi.unstubAllGlobals()
 })

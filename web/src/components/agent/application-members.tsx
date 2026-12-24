@@ -9,6 +9,7 @@ import { useI18n } from '@/i18n/i18n'
 import './application-agents.css'
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
 import { ApplicationTeamAccess } from './application-team-access'
+import { closedTeamIds, withClosedTeams } from '@/lib/oauth-consent'
 
 export function ApplicationMembers({data,onReload}:{data:BootstrapData;onReload:()=>Promise<void>}) {
   const {t}=useI18n()
@@ -34,7 +35,7 @@ export function ApplicationMembers({data,onReload}:{data:BootstrapData;onReload:
     <form onSubmit={event=>{event.preventDefault();void save()}}>
       {!editing&&<label>{t('Application type')}<select value={builtin?'builtin':'external'} onChange={event=>setBuiltin(event.target.value==='builtin')}><option value="builtin">Flow</option><option value="external">{t('OAuth application')}</option></select></label>}
       {!builtin&&<><label>{t('OAuth client ID')}<input required disabled={Boolean(editing)} value={clientId} onChange={event=>setClientId(event.target.value)}/></label><label>{t('Webhook URL')}<input type="url" placeholder="https://" value={webhook} onChange={event=>setWebhook(event.target.value)}/></label><fieldset><legend>{t('Permissions')}</legend>{['read','write','app:mentionable','app:assignable'].map(scope=><label key={scope}><input type="checkbox" checked={scopes.includes(scope)} disabled={scope==='read'} onChange={event=>setScopes(current=>event.target.checked?[...current,scope]:current.filter(value=>value!==scope))}/>{t(({read:'Read workspace data',write:'Modify workspace data','app:mentionable':'Allow mentions','app:assignable':'Allow issue delegation'} as Record<string,string>)[scope])}</label>)}</fieldset></>}
-      <ApplicationTeamAccess key={editing?.id??'new'} teams={data.teams} value={{allPublicTeams,teamIds}} onChange={value=>{setAllPublicTeams(value.allPublicTeams);setTeamIds(value.teamIds)}}/>
+      <ApplicationTeamAccess key={editing?.id??'new'} teams={withClosedTeams(data.teams, closedTeamIds(data.teams, data.teamSettings))} value={{allPublicTeams,teamIds}} onChange={value=>{setAllPublicTeams(value.allPublicTeams);setTeamIds(value.teamIds)}}/>
       {error&&<p role="alert">{error}</p>}{secret&&!builtin&&<label>{t('Webhook signing secret')}<input readOnly value={secret}/></label>}
       <footer>{editing?.active&&<button type="button" disabled={busy} onClick={()=>void save(false)}>{t('Suspend application')}</button>}<button type="submit" disabled={busy||!allPublicTeams&&!teamIds.length||!builtin&&!clientId.trim()}>{t(busy?'Saving…':'Save')}</button></footer>
     </form>

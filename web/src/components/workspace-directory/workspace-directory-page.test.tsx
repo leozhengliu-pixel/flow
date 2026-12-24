@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
+import { toast } from '@/lib/toast'
 import type { BootstrapData, User } from '@/types/flow'
 import { WorkspaceDirectoryPage } from './workspace-directory-page'
 import { memberDirectoryStorageKey } from './use-member-directory-preferences'
@@ -211,6 +212,42 @@ describe('workspace teams directory', () => {
     expect(joined.lastElementChild).toHaveTextContent('Joined')
     // The search field draws the filled search glyph, not a stroked one.
     expect(screen.getByRole('searchbox', { name: 'Find teams' }).previousElementSibling?.getAttribute('stroke')).toBeNull()
+  })
+
+  it('offers joining only where neither the team nor a parent team requires an invitation', () => {
+    const base = teamsData()
+    renderTeams({
+      ...base, viewerRole: 'member', teamMembers: [],
+      teams: [...base.teams, { ...base.teams[1], id: 'team-3', key: 'OPS', name: 'Operations' }],
+      teamSettings: {
+        'team-1': { teamId: 'team-1', membershipRestriction: 'owners' },
+        'team-2': { teamId: 'team-2', membershipRestriction: 'open' },
+        'team-3': { teamId: 'team-3', membershipRestriction: 'open', parentTeamId: 'team-1' },
+      },
+    } as unknown as BootstrapData)
+    const join = (name: string) => within(screen.getByText(name, { selector: 'strong' }).closest('.workspace-team-row') as HTMLElement).getByRole('button', { name: 'Join' })
+    expect(join('Design')).toBeEnabled()
+    expect(join('Engineering')).toBeDisabled()
+    expect(join('Operations')).toBeDisabled()
+    expect(join('Operations')).toHaveAttribute('title', 'This team requires an invitation')
+  })
+
+  it('leaves the answer to the server where a parent team is not shown', () => {
+    const base = teamsData()
+    renderTeams({
+      ...base, viewerRole: 'member', teamMembers: [],
+      teamSettings: { 'team-2': { teamId: 'team-2', membershipRestriction: 'open', parentTeamId: 'team-hidden' } },
+    } as unknown as BootstrapData)
+    expect(within(screen.getByText('Design', { selector: 'strong' }).closest('.workspace-team-row') as HTMLElement).getByRole('button', { name: 'Join' })).toBeEnabled()
+  })
+
+  it('shows the server’s answer when joining is refused', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: 'This team requires an invitation' }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
+    const error = vi.spyOn(toast, 'error')
+    renderTeams({ ...teamsData(), viewerRole: 'member' } as BootstrapData)
+    await userEvent.click(screen.getByRole('button', { name: 'Join' }))
+    await waitFor(() => expect(error).toHaveBeenCalledWith('This team requires an invitation'))
+    vi.restoreAllMocks()
   })
 
   it('hides the default Name sort arrow until hover; the first click chooses A–Z, the next flips it', async () => {

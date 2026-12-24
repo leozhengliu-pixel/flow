@@ -50,6 +50,7 @@ func (s *server) authorizeTeamSettingsPatch(w http.ResponseWriter, r *http.Reque
 		return false
 	}
 	access := store.TeamSettingsPatchAuthorization{WorkspaceID: read.Access.WorkspaceID, OwnersOnly: ownersOnly, Key: documentRecordCredential(r)}
+	access.AllowMember = teamMembershipGainRule(access.Key)
 	if key := access.Key; key != nil && key.SecretHash != "" {
 		access.CheckCredential = func(ctx context.Context) error {
 			return s.requestAPIKeyCredentialValid(ctx, r)

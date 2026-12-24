@@ -315,7 +315,7 @@ func (r *workflowRunAttempt) runCallback(ctx context.Context, w *workflowRunWrit
 	if _, err := w.callback(data); err != nil {
 		return err
 	}
-	data.FormerMembers, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil
+	data.FormerMembers, data.IssueReaders, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil, nil
 	if err := r.lookups.check(); err != nil {
 		return err
 	}
