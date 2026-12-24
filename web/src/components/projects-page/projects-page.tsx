@@ -315,6 +315,7 @@ export function ProjectsPage({
     let nextIssue = 0
     let moreRequested = false
     let appending = false
+    let retired = false
     let finished = 0
     let retry = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -345,7 +346,7 @@ export function ProjectsPage({
       }
     }
     async function load(more: boolean) {
-      if (client?.disposed || more && !cursor) return
+      if (activeDirectory.current !== directoryKey || client?.disposed || more && !cursor) return
       if (current || retry && more || hidden()) {
         if (more) moreRequested = true
         return
@@ -354,6 +355,7 @@ export function ProjectsPage({
       const issueRefresh = background && !pending && Boolean(issueDue)
       started = true
       const controller = current = new AbortController()
+      const isCurrent = () => !controller.signal.aborted && activeDirectory.current === directoryKey
       appending = more
       if (more) {
         moreRequested = false
@@ -375,9 +377,10 @@ export function ProjectsPage({
           try {
             do {
               if (hidden()) await waitForVisibility(controller.signal)
+              if (!isCurrent()) return
               if (!read.active()) break
               const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey)
-              if (controller.signal.aborted) return
+              if (!isCurrent()) return
               // All active teams can be readable while this page still includes
               // projects of an archived team. Keep the viewer's team changes in force.
               const items = removedTeams.size ? page.items.filter(item => !item.teamIds?.length || !item.teamIds.every(id => removedTeams.has(id))) : page.items
@@ -392,14 +395,23 @@ export function ProjectsPage({
           } catch (error) {
             if (read.active()) throw error
           }
-          if (controller.signal.aborted) return
+          if (!isCurrent()) return
           if (!read.active()) {
-            // Keep the loading state and rebuild the requested prefix with fresh cursors.
+            // Restart once immediately. Further retirements use the normal
+            // refresh timer and rebuild the requested depth with fresh cursors.
+            if (retired) {
+              depth = requestedDepth
+              cursor = undefined
+              pending = true
+              return
+            }
+            retired = true
             append = false
             pending = false
             continue
           }
-          // Commit the whole page in the same turn as the generation check.
+          retired = false
+          // Commit the whole page in the same turn as the scope and generation checks.
           flushSync(() => {
             setPagedProjects(previous => {
               const rows = new Map((append ? previous : []).map(item => [item.id, item]))
@@ -414,6 +426,8 @@ export function ProjectsPage({
             pages.forEach((page, index) => mergeDirectoryCustomers(page, !append && index === 0))
             setDirectoryHasMore(Boolean(after))
           })
+          // The directory may already have contained a later edit.
+          if (read.replacedSummary(directoryRows.current)) pending = true
           if (!more) retry = 0
           loaded = true
           cursor = after
@@ -422,7 +436,8 @@ export function ProjectsPage({
           break
         }
       } catch (error) {
-        if (controller.signal.aborted) return
+        if (!isCurrent()) return
+        retired = false
         if (error instanceof ApiError && [401, 403].includes(error.status)) {
           clear()
           setDirectoryDenied(true)
@@ -439,11 +454,13 @@ export function ProjectsPage({
           }
         }
       } finally {
-        if (controller === current && !controller.signal.aborted) {
+        if (controller === current && isCurrent()) {
           current = undefined
           if (background || pending) finished = Date.now()
-          setDirectoryLoading(false)
-          setDirectoryLoadingMore(false)
+          if (!retired) {
+            setDirectoryLoading(false)
+            setDirectoryLoadingMore(false)
+          }
           schedule()
         }
       }
@@ -535,7 +552,7 @@ export function ProjectsPage({
       clearTimeout(timer)
       current?.abort()
     }
-  }, [directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [activeDirectory, directoryWorkspaceId, directoryWorkspaceKey, directoryViewerId, customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
