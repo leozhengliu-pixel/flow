@@ -195,3 +195,173 @@ func TestExportRecoveryRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestExportRecoveryStalePeer(t *testing.T) {
+	for _, coordinated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("coordinated=%t", coordinated), func(t *testing.T) {
+			config := platformDatabaseFixtureScaleDatabaseConfig(t)
+			f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+			key, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
+			old := time.Now().UTC().Add(-time.Hour)
+			reserved := domain.ExportJob{ID: idgen.New("export_"), CreatedAt: old}
+			seedQueuedExports(t, f, owner, reserved)
+			peer := openScaleServerTestStore(t, config)
+			if coordinated {
+				peer.SetWorkspaceCoordinator(&deliveryOutcomesCoordinator{})
+			}
+			s := &server{store: peer}
+			cleanupTestServer(t, s)
+			reserved.RecoveryAt = old.Format(time.RFC3339Nano)
+			missing := domain.ExportJob{ID: idgen.New("export_"), CreatedAt: old}
+			seedQueuedExports(t, f, owner, missing, reserved)
+			ctx := store.WithColdWork(t.Context(), "delivery-scheduler")
+			jobs, _, err := peer.DueExports(ctx, []string{key}, old.Add(time.Minute), nil)
+			if err != nil || len(jobs) != 2 {
+				t.Fatalf("due=%v err=%v", jobs, err)
+			}
+			for _, job := range jobs {
+				s.runExport(ctx, job, true)
+			}
+			for id, want := range map[string]string{missing.ID: "completed", reserved.ID: "failed"} {
+				if got := storedExport(t, f, id); got.Status != want {
+					t.Errorf("peer stored %s, want %s", got.Status, want)
+				}
+			}
+		})
+	}
+}
+
+func TestExportRecoveryRetryAge(t *testing.T) {
+	repo := scaleServerStore(t)
+	f := resourceAccessScaleFixture(t, repo)
+	key, id := f.data.Workspace.URLKey, idgen.New("export_")
+	old := time.Now().UTC().Add(-time.Hour)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.exports", "", nil, func(data *domain.Bootstrap) error {
+		data.ExportJobs = []domain.ExportJob{{ID: id, Status: "failed", Format: "json", UserID: f.data.Viewer.ID, CreatedAt: old, CompletedAt: &old}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: repo, authDisabled: true}
+	<-s.backgroundWork().stop()
+	r := httptest.NewRequest(http.MethodPost, "/api/exports/"+id+"/retry", nil).WithContext(workspaceFixtureContext(t.Context()))
+	r.Header.Set("X-Workspace-Key", key)
+	r.SetPathValue("id", id)
+	w := httptest.NewRecorder()
+	s.retryExport(w, r)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("retry returned %d", w.Code)
+	}
+	scheduler := exportScheduler(t, repo, key)
+	now := time.Now().UTC()
+	for i, want := range []string{"queued", "completed"} {
+		at := now.Add(time.Duration(i*3) * time.Minute)
+		if err := scheduler.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), at); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedExport(t, f, id); got.Status != want || !got.CreatedAt.Equal(old) {
+			t.Errorf("tick %d: got %s created %s, want %s created %s", i, got.Status, got.CreatedAt, want, old)
+		}
+	}
+}
+
+func exportReadPlan(t *testing.T, f *scaleDatabase, q string, args []any) string {
+	t.Helper()
+	driver := f.config.Driver
+	if driver == "postgresql" {
+		driver = "postgres"
+	}
+	db := scaleDB{f.sqlDB(t), driver}
+	prefix := map[string]string{"sqlite": "EXPLAIN QUERY PLAN ", "mysql": "EXPLAIN FORMAT=TREE ", "postgres": "EXPLAIN (COSTS OFF) "}[driver]
+	rows, err := db.QueryContext(t.Context(), prefix+db.rebind(q), args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var detail string
+		var a, b, c int
+		if driver == "sqlite" {
+			err = rows.Scan(&a, &b, &c, &detail)
+		} else {
+			err = rows.Scan(&detail)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(detail, "\n") {
+			if strings.Contains(line, "Filter:") || strings.Contains(line, "Index Cond:") {
+				continue
+			}
+			if line = strings.TrimSpace(line); line != "" {
+				plan = append(plan, line[:min(125, len(line))])
+			}
+		}
+	}
+	if rows.Err() != nil || len(plan) == 0 {
+		t.Fatalf("export plan: %v", rows.Err())
+	}
+	return strings.Join(plan, " | ")
+}
+
+func TestExportRecoveryRecentPage(t *testing.T) {
+	f := newScaleDatabase(t)
+	now := time.Now().UTC()
+	var history []domain.ExportJob
+	for i := range 201 {
+		job := domain.ExportJob{ID: idgen.New("export_"), UserID: f.users[0].ID, CreatedAt: now.Add(-time.Hour), Status: "completed", Format: "json"}
+		if i == 200 {
+			job.Status = "queued"
+		}
+		history = append([]domain.ExportJob{job}, history...)
+	}
+	save := func() {
+		if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.exports", "", nil, func(data *domain.Bootstrap) error {
+			data.ExportJobs = history
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	var plans []string
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		plans = append(plans, exportReadPlan(t, f, q, args))
+	})
+	if _, _, err := f.repo.DueExports(ctx, nil, now, nil); err != nil || len(plans) != 0 {
+		t.Errorf("empty batch: %d queries, err=%v", len(plans), err)
+	}
+	plans = nil
+	jobs, cursor, err := f.repo.DueExports(ctx, []string{f.key}, now, nil)
+	if err != nil || len(jobs) != 1 || jobs[0].ID != history[0].ID {
+		t.Errorf("first page: %v err=%v", jobs, err)
+	}
+	// While the cursor is in the older records, another job becomes due at the head.
+	history[0].Status = "completed"
+	history[160].Status = "queued"
+	next := history[0]
+	next.ID, next.Status = idgen.New("export_"), "queued"
+	history = append([]domain.ExportJob{next}, history...)
+	save()
+	seen := map[string]bool{}
+	for i := range 3 {
+		plans = nil
+		jobs, cursor, err = f.repo.DueExports(ctx, []string{f.key}, now, cursor)
+		if err != nil || len(plans) > 2 {
+			t.Fatalf("pass %d: queries=%d err=%v", i, len(plans), err)
+		}
+		for _, job := range jobs {
+			seen[job.ID] = true
+		}
+		if i == 0 {
+			t.Logf("%s export plans: %s", f.config.Driver, strings.Join(plans, " / "))
+			if !seen[next.ID] {
+				t.Error("new job missed while cursor was active")
+			}
+		}
+	}
+	if !seen[history[161].ID] {
+		t.Error("older job missed")
+	}
+}

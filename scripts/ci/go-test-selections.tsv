@@ -367,7 +367,10 @@ dialect	./cmd/server	TestExportCompletionSourceHold
 dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestExportRecoveryAfterRestart
 dialect	./cmd/server	TestExportRecoveryConcurrentCompletion
+dialect	./cmd/server	TestExportRecoveryRecentPage
 dialect	./cmd/server	TestExportRecoveryRemoval
+dialect	./cmd/server	TestExportRecoveryRetryAge
+dialect	./cmd/server	TestExportRecoveryStalePeer
 dialect	./cmd/server	TestExportRecoveryWriteFailures
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
