@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After a refresh, live updates resume from the current workspace position even when the page remembers a later one. Open issue history and the inbox badge also refresh on pages that store issues locally.
+- When a reconnecting page has missed more changes than the live stream can replay, the server now asks it to refresh right away.
 - Deleting an issue keeps sub-issues you can’t edit, along with everything below them. The confirmation excludes only sub-issues known to be read-only and explains when they will stay. Undo puts detached sub-issues back unless they have a new parent. Recently deleted checks current access when listing, restoring or permanently deleting an item. Document rules stay the same.
 
 - Removing a relation between two issues now needs read access to both, as adding one does. For someone who cannot see the other issue the relation is not shown, and removing it answers 404.

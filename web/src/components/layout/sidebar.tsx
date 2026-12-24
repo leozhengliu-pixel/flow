@@ -185,6 +185,7 @@ export type PageId =
 const SidebarRouteContext = createContext<string | undefined>(undefined);
 
 export function Sidebar({
+  localIssues,
   account,
   data,
   page,
@@ -200,6 +201,7 @@ export function Sidebar({
   onReload,
 }: {
   account: AccountBootstrap;
+  localIssues?: boolean;
   data: BootstrapData;
   page: PageId | "not-found";
   sourcePath?: string;
@@ -294,9 +296,9 @@ export function Sidebar({
     return () => window.removeEventListener("keydown", openShortcuts);
   }, []);
   const now = useCurrentTime();
-  // Paged workspaces hold no notification list: the badge is the server's unread count.
-  const pagedInboxUnread = useInboxUnread(workspaceSlug, Boolean(data.issueCollectionPaged));
-  const inboxUnread = data.inboxUnreadCount ?? pagedInboxUnread ?? data.notifications.filter(
+  // Paged and local issue lists have no complete notification list.
+  const serverUnread = useInboxUnread(workspaceSlug, Boolean(data.issueCollectionPaged || localIssues));
+  const inboxUnread = serverUnread ?? data.inboxUnreadCount ?? data.notifications.filter(
     (item) =>
       item.recipientId === data.viewer.id &&
       !item.readAt &&

@@ -12,6 +12,7 @@ import { localStoreOwnerName } from './local-store-notice'
 import { connectSharedRealtime as connectPrevious } from '@/test/previous-realtime/shared-realtime'
 import { SyncClient } from './sync-client'
 import { fetchBootstrap } from './api'
+import { inboxUnread } from './inbox-unread'
 import {
   connectSharedRealtime,
   realtimeChannelName,
@@ -124,7 +125,7 @@ describe('shared realtime stream', () => {
   })
   afterEach(() => { vi.useRealTimers() })
 
-  function openTab({ workspace = 'acme', workspaceId, user = 'user-1', useLocks = true, stored, localCursor, schema = APPLIED_CURSOR_SCHEMA }: { schema?: number; workspace?: string; workspaceId?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string } = {}): Tab {
+  function openTab({ workspace = 'acme', workspaceId, user = 'user-1', useLocks = true, stored, localCursor, committedCursor, schema = APPLIED_CURSOR_SCHEMA }: { schema?: number; workspace?: string; workspaceId?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string; committedCursor?: () => string } = {}): Tab {
     const messages: RealtimeMessage[] = []
     const status: boolean[] = []
     const roles: string[] = []
@@ -146,7 +147,7 @@ describe('shared realtime stream', () => {
       userId: user,
       schema,
       url: cursor => `/api/realtime/events?workspace=${workspace}${schema === APPLIED_CURSOR_SCHEMA ? '' : '&sync=2'}${cursor ? `&since=${cursor}` : ''}`,
-      cursor: () => stored ?? cursors[workspace],
+      cursor: () => committedCursor?.() ?? stored ?? cursors[workspace],
       onMessage: (message, acknowledge) => { messages.push(message); acknowledge() },
       onStatus: connected => status.push(connected),
       onRole: role => roles.push(role),
@@ -540,6 +541,429 @@ describe('shared realtime stream', () => {
         window.removeEventListener(ISSUE_QUERY_INVALIDATED, read)
         view.unmount()
       }
+    })
+
+    it('discards a project reset with the old window and acknowledges changes on its replacement', async () => {
+      const core = makeBootstrap()
+      const windowClient = () => {
+        const client = new SyncClient({
+          schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
+          authzEpoch: 'epoch', head: '100', capabilities: ['sync-v2', 'query-windows-v1'], collections: {},
+        }, 'workspace')
+        client.surface = 'projects-page'
+        return client
+      }
+      const previous = windowClient()
+      const replacement = windowClient()
+      const apply = vi.fn(async () => {})
+      const view = renderHook((client: SyncClient) => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/workspace/projects', snapshot: client.adapt(),
+        syncV2: true, syncCursor: client.head, onRemoteSync: apply,
+      }), { initialProps: previous })
+      try {
+        const first = FakeStream.live()[0]
+        first.emit('connected_1', { type: 'connected', payload: { schema: 2, cursor: '100' } })
+        first.emit('resync_1', { type: 'workspace.resync_required' })
+        expect(previous.disposed).toBe(true)
+        view.rerender(replacement)
+        await act(async () => {
+          await settle()
+          expect(first.closed).toBe(true)
+          const next = FakeStream.live()[0]
+          next.emit('101', { type: 'sync.delta', seq: '101', payload: { authzEpoch: 'epoch' } })
+          await settle(200)
+          next.fail()
+          await settle(1000)
+        })
+        expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'sync.delta' }))
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', '101'])
+      } finally {
+        view.unmount()
+        replacement.dispose()
+      }
+    })
+
+    it('refreshes the open history and unread count when the issue journal covers a reset', async () => {
+      const history = vi.fn()
+      let applied = '100'
+      const options = {
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/', issueId: 'issue-1',
+        baselineCursor: '100', committedCursor: () => applied, onRemoteSync: async () => {},
+      }
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1'
+        ? Response.json({ notifications: [], unreadCount: 4 }) : Response.json([]))
+      window.addEventListener('flow-issue-history-changed', history)
+      const view = renderHook(() => useWorkspaceRealtime(options))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          await settle(200)
+          applied = '10400'
+          stream.fail()
+          await settle(1000)
+        })
+        expect(FakeStream.all.map(since)).toEqual(['100', '10200'])
+        expect(history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: 'issue-1' }))
+        expect(inboxUnread.state.count).toBe(4)
+      } finally {
+        view.unmount()
+        window.removeEventListener('flow-issue-history-changed', history)
+      }
+    })
+
+    it('keeps the local unread count current after a reset, new notice, read and archive', async () => {
+      let count = 4
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1'
+        ? Response.json({ notifications: [], unreadCount: count }) : Response.json([]))
+      const view = renderHook(() => useWorkspaceRealtime({
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
+        baselineCursor: '100', committedCursor: () => '100', onRemoteSync: async () => {},
+      }))
+      try {
+        const stream = FakeStream.live()[0]
+        stream.open()
+        stream.emit('connected_1', { type: 'connected', payload: { cursor: 100 } })
+        for (const [type, total] of [['workspace.resync_required', 4], ['notification.created', 5], ['notification.read', 4], ['notification.archived', 3]] as const) {
+          count = total
+          await act(async () => {
+            stream.emit(type, { type, actorId: 'u' })
+            await settle(700)
+          })
+          expect(inboxUnread.state).toEqual({ workspaceKey: 'workspace', count: total })
+        }
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it('completes local recovery once when the unread count returns 503', async () => {
+      const refresh = vi.fn(async () => {})
+      let committed = '100'
+      const badge = vi.fn(() => Response.json({ unreadCount: 6 })).mockImplementationOnce(() => Response.json({}, { status: 503 }))
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? badge() : Response.json([]))
+      const view = renderHook(() => useWorkspaceRealtime({
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
+        baselineCursor: '100', committedCursor: () => committed, onRemoteSync: refresh,
+      }))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          committed = '10200'
+          await settle(5000)
+          stream.fail()
+          await settle(1000)
+        })
+        expect(refresh).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'workspace.resync_required' }))
+        expect(badge).toHaveBeenCalledTimes(1)
+        expect(inboxUnread.state.count).toBe(0)
+        expect(FakeStream.all.map(since)).toEqual(['100', '10200'])
+        await act(async () => { await settle(5000) })
+        expect(badge).toHaveBeenCalledTimes(2)
+        expect(inboxUnread.state.count).toBe(6)
+        expect(refresh).toHaveBeenCalledTimes(1)
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it.each(['100', '10500'])('applies a late unread count only for the same local baseline (%s)', async nextBaseline => {
+      const refresh = vi.fn(async () => {})
+      let finish!: (response: Response) => void
+      const pending = new Promise<Response>(resolve => { finish = resolve })
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? pending : Response.json([]))
+      const view = renderHook((baselineCursor: string) => useWorkspaceRealtime({
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
+        baselineCursor, committedCursor: () => '10200', onRemoteSync: refresh,
+      }), { initialProps: '100' })
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          await settle(200)
+        })
+        const callsWhilePending = refresh.mock.calls.length
+        view.rerender(nextBaseline)
+        await act(async () => {
+          finish(Response.json({ notifications: [], unreadCount: 4 }))
+          await settle()
+        })
+        if (nextBaseline === '100') expect(inboxUnread.state.count).toBe(4)
+        else expect(inboxUnread.state.count).toBe(0)
+        expect(callsWhilePending).toBe(1)
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it.each([false, true])('resumes from live issue commits after a reset (promotion=%s)', async promote => {
+      let applied = '100'
+      const tab = () => openTab({ stored: '100', localCursor: '25000', committedCursor: () => applied })
+      const leader = tab()
+      const follower = promote ? tab() : undefined
+      const stream = FakeStream.live()[0]
+      stream.open()
+      stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+      stream.emit('resync_1', { type: 'workspace.resync_required' })
+      applied = '10200'
+      stream.emit('10201', { type: 'issue.updated', seq: 10201 })
+      await settle()
+      applied = '21200'
+      stream.emit('21201', { type: 'issue.updated', seq: 21201 })
+      await settle()
+      if (promote) leader.dispose()
+      else stream.fail()
+      await settle(1000)
+      const resumed = since(FakeStream.live()[0])
+      follower?.dispose()
+      leader.dispose()
+      expect(resumed).toBe('21200')
+    })
+
+    it.each([false, true])('does not use a pre-restore journal to confirm a lower reset (promotion=%s)', async promote => {
+      let applied = '5000'
+      const tab = openTab({ stored: applied, localCursor: applied, committedCursor: () => applied })
+      let followerCommit = '100'
+      const follower = promote ? openTab({ stored: followerCommit, localCursor: applied, committedCursor: () => followerCommit }) : undefined
+      followerCommit = applied
+      const stream = FakeStream.live()[0]
+      stream.open()
+      stream.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+      stream.emit('resync_1', { type: 'workspace.resync_required' })
+      await settle()
+      if (promote) tab.dispose()
+      else stream.fail()
+      await settle(1000)
+      applied = followerCommit = '10'
+      FakeStream.live()[0].fail()
+      await settle(2000)
+      follower?.dispose()
+      tab.dispose()
+      expect(FakeStream.all.map(since)).toEqual(['5000', '5000', '10'])
+    })
+
+    it.each([
+      { first: 'leader', closes: true },
+      { first: 'follower', closes: true },
+      { first: 'follower', closes: false },
+    ] as const)('delivers each edit after restore, $first recovers first and server closes=$closes', async ({ first, closes }) => {
+      const applied = { leader: '5000', follower: '5000' }
+      const tab = (role: keyof typeof applied) => openTab({ stored: '5000', localCursor: '5000', committedCursor: () => applied[role] })
+      const leader = tab('leader')
+      const follower = tab('follower')
+      try {
+        const old = FakeStream.live()[0]
+        old.open()
+        old.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+        old.emit('resync_1', { type: 'workspace.resync_required' })
+        await settle()
+        applied[first] = '10'
+        if (closes) {
+          old.fail()
+          await settle(1000)
+          if (first === 'follower') {
+            const retry = FakeStream.live()[0]
+            expect(since(retry)).toBe('5000')
+            retry.open()
+            retry.emit('connected_2', { type: 'connected', payload: { cursor: 10 } })
+            retry.emit('resync_2', { type: 'workspace.resync_required' })
+            retry.fail()
+            applied.leader = '10'
+            await settle(2000)
+          }
+          const reopened = FakeStream.live()[0]
+          expect(since(reopened)).toBe('10')
+          reopened.open()
+          reopened.emit('connected_3', { type: 'connected', payload: { cursor: 10 } })
+          await settle()
+        }
+        const next = FakeStream.live()[0]
+        applied.leader = applied.follower = '10'
+        for (const seq of [11, 12, 13]) {
+          next.emit(String(seq), { type: 'issue.updated', seq })
+          await settle()
+          applied.leader = applied.follower = String(seq)
+        }
+        for (const current of [leader, follower]) {
+          expect(current.messages.map(message => JSON.parse(message.data).seq).filter(Boolean)).toEqual([11, 12, 13])
+        }
+        leader.dispose()
+        await settle()
+        expect(since(FakeStream.live()[0])).toBe('13')
+      } finally {
+        follower.dispose()
+        leader.dispose()
+      }
+    })
+
+    it.each([
+      { head: 10500, applied: '10300', expected: '10300' },
+      { head: 10500, applied: '10600', expected: '10500' },
+      { head: 50, applied: '50', expected: '50' },
+    ])('reconnects during a second reset to $head with this tab at $applied', async ({ head, applied, expected }) => {
+      let committed = '100'
+      const tab = openTab({ stored: committed, localCursor: '10600', committedCursor: () => committed })
+      try {
+        for (const cursor of [10200, head]) {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_' + cursor, { type: 'connected', payload: { cursor } })
+          stream.emit('resync_' + cursor, { type: 'workspace.resync_required' })
+          if (cursor === head) committed = applied
+          stream.fail()
+          await settle(2000)
+        }
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', expected])
+      } finally {
+        tab.dispose()
+      }
+    })
+
+    it('never treats cached presence on join as the reset position', async () => {
+      const leader = openTab({ stored: '100', localCursor: '100' })
+      const stream = FakeStream.live()[0]
+      stream.open()
+      stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+      await settle(SHARED_REPLAY_WINDOW_MS + 1)
+      const follower = openTab({ stored: '25000', localCursor: '25000' })
+      await settle()
+      stream.emit('resync_1', { type: 'workspace.resync_required' })
+      await settle()
+      leader.dispose()
+      await settle()
+      const resumed = since(FakeStream.live()[0])
+      follower.dispose()
+      expect(resumed).toBe('25000')
+    })
+
+    it('uses the opening head after a gap partway through replay', async () => {
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', baselineCursor: '100',
+        onRemoteSync: async event => event.type === 'workspace.resync_required' ? '160' : undefined,
+      }))
+      await act(async () => {
+        const stream = FakeStream.live()[0]
+        stream.open()
+        stream.emit('connected_1', { type: 'connected', payload: { cursor: 150 } })
+        stream.emit('101', { type: 'issue.updated', seq: 101 })
+        await settle(200)
+        stream.emit('resync_1', { type: 'workspace.resync_required' })
+        await settle(200)
+        stream.fail()
+        await settle(1000)
+      })
+      view.unmount()
+      expect(FakeStream.all.map(since)).toEqual(['100', '150'])
+    })
+
+    it('waits for this tab to apply the local journal before retrying from the greeting', async () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1)
+      let applied = '100'
+      const tab = openTab({ stored: applied, localCursor: '10500', committedCursor: () => applied })
+      try {
+        for (const checkpoint of ['10199', '10500']) {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          applied = checkpoint
+          stream.fail()
+          await settle(1000)
+        }
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', '10200'])
+        FakeStream.live()[0].fail()
+        await settle(1000)
+        expect(FakeStream.live()).toHaveLength(0)
+        await settle(1000)
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', '10200', '10200'])
+      } finally {
+        tab.dispose()
+        random.mockRestore()
+      }
+    })
+
+    it('returns to committed issue positions once the reset reconnect answers', async () => {
+      let committed = '100'
+      const tab = openTab({ stored: committed, localCursor: '10500', committedCursor: () => committed })
+      try {
+        const first = FakeStream.live()[0]
+        first.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+        first.emit('resync_1', { type: 'workspace.resync_required' })
+        committed = '10201'
+        first.fail()
+        await settle(1000)
+        const next = FakeStream.live()[0]
+        next.emit('connected_2', { type: 'connected', payload: { cursor: 10202 } })
+        next.emit('10202', { type: 'issue.updated', seq: 10202 })
+        next.fail()
+        await settle(1000)
+        expect(FakeStream.all.map(since)).toEqual(['100', '10200', '10201'])
+      } finally {
+        tab.dispose()
+      }
+    })
+
+    it('keeps local recovery pending when a burst folds into another reset', async () => {
+      let applied = '100'
+      const tab = openTab({ stored: applied, localCursor: '10500', committedCursor: () => applied })
+      try {
+        const stream = FakeStream.live()[0]
+        stream.open()
+        stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+        stream.emit('resync_1', { type: 'workspace.resync_required' })
+        for (let seq = 10201; seq <= 10456; seq++) stream.emit(String(seq), { type: 'issue.updated', seq })
+        stream.fail()
+        await settle(1000)
+        expect(FakeStream.all.map(since)).toEqual(['100', '100'])
+        applied = '10200'
+        FakeStream.live()[0].fail()
+        await settle(1000)
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', '10200'])
+      } finally {
+        tab.dispose()
+      }
+    })
+
+    it.each(['100', '10500'])('promotes a local follower using its own progress at %s', async applied => {
+      let committed = '100'
+      const leader = openTab({ stored: '100', localCursor: '10500' })
+      const follower = openTab({ stored: '100', localCursor: '10500', committedCursor: () => committed })
+      const stream = FakeStream.live()[0]
+      stream.open()
+      stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+      stream.emit('resync_1', { type: 'workspace.resync_required' })
+      await settle()
+      committed = applied
+      leader.dispose()
+      await settle()
+      const promoted = since(FakeStream.live()[0])
+      follower.dispose()
+      expect(promoted).toBe(applied === '100' ? '100' : '10200')
+    })
+
+    it('queues live updates after a restored head while its snapshot is loading', async () => {
+      const apply = vi.fn(async (event: { type: string }) => event.type === 'workspace.resync_required' ? '10' : undefined)
+      const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', route: '/', baselineCursor: '5000', onRemoteSync: apply }))
+      await act(async () => {
+        const stream = FakeStream.live()[0]
+        stream.open()
+        stream.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+        stream.emit('resync_1', { type: 'workspace.resync_required' })
+        stream.emit('11', { type: 'issue.updated', seq: 11 })
+        await settle(250)
+        stream.fail()
+        await settle(1000)
+      })
+      view.unmount()
+      expect(apply.mock.calls.map(([event]) => event.type)).toEqual(['workspace.resync_required', 'issue.updated'])
+      expect(FakeStream.all.map(since)).toEqual(['5000', '11'])
     })
 
     it('keeps the last delivered position on a mid-stream resync', async () => {

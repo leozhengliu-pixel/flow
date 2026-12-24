@@ -813,7 +813,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if durable {
 		cursor, ok := s.replayChanges(w, r, metadata.Workspace.ID, replaySeq, flusher)
-		if !ok {
+		// After a restore, let every tab reconnect from its refreshed
+		// snapshot before delivering changes with lower sequence numbers.
+		if !ok || cursor < replaySeq {
 			return
 		}
 		replaySeq = cursor

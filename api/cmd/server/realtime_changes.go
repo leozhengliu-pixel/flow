@@ -118,7 +118,10 @@ func (s *server) realtimeChanges(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-const maxReplayPages = 20
+const (
+	maxReplayPages   = 20
+	maxReplayChanges = maxReplayPages * maxChangesLimit
+)
 
 // replayChanges writes the persisted changes after since to an SSE stream,
 // filtered like live events. It returns the cursor it reached; a cursor that

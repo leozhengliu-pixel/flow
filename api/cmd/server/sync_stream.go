@@ -79,7 +79,7 @@ func syncTransactionFrame(ctx context.Context, budget *realtimeBudget, tx syncV2
 	return EventFrame{encoded: raw, id: tx.Seq, kind: "sync.delta", visible: true, durableCursor: true, release: encoding.close}, nil
 }
 
-func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, journal committedChangeReader, cursor int64) (int64, bool, bool) {
+func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, journal committedChangeReader, cursor int64, last bool) (int64, bool, bool) {
 	release, err := acquireRealtimeWork(r.Context(), s.realtime.budget, 1<<20)
 	if err != nil {
 		return cursor, false, false
@@ -100,8 +100,18 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		writeRealtimeRetry(w, err)
 		return cursor, false, false
 	}
-	if page.ResyncRequired {
-		return cursor, false, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+	// A reset starts a new stream position, even if the journal was
+	// restored to an earlier head. Only ordinary pages must advance.
+	if page.ResyncRequired || last && page.HasMore {
+		head, err := strconv.ParseInt(page.Head, 10, 64)
+		if err != nil || head < 0 {
+			return cursor, false, false
+		}
+		return head, false, s.writeReplayResync(w)
+	}
+	next, err := strconv.ParseInt(page.Next, 10, 64)
+	if err != nil || next < cursor || page.HasMore && next == cursor {
+		return cursor, false, false
 	}
 	for _, tx := range page.Transactions {
 		frame, err := syncTransactionFrame(r.Context(), s.realtime.budget, tx, page.AuthzEpoch)
@@ -119,22 +129,18 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 			return cursor, false, false
 		}
 	}
-	next, err := strconv.ParseInt(page.Next, 10, 64)
-	if err != nil || next < cursor || page.HasMore && next == cursor {
-		return cursor, false, false
-	}
 	return next, page.HasMore, true
 }
 
 func (s *server) replaySyncJournal(w http.ResponseWriter, r *http.Request, journal committedChangeReader, cursor int64) (int64, bool) {
-	for range maxReplayPages {
-		next, more, ok := s.writeSyncJournalPage(w, r, journal, cursor)
+	for i := range maxReplayPages {
+		next, more, ok := s.writeSyncJournalPage(w, r, journal, cursor, i == maxReplayPages-1)
 		cursor = next
 		if !ok || !more {
 			return cursor, ok
 		}
 	}
-	return cursor, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+	return cursor, false // The last page always finishes or resets.
 }
 
 func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state *syncV2Stream, batch []domain.RealtimeEvent) bool {
@@ -151,7 +157,7 @@ func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state 
 	}
 	if hasChanges {
 		next, ok := s.replaySyncJournal(w, r, journal, state.cursor)
-		if !ok || next < state.cursor {
+		if !ok {
 			return false
 		}
 		state.cursor = next
