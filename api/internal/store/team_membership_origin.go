@@ -145,7 +145,10 @@ func (s *SQLiteStore) removeTeamMembership(ctx context.Context, request TeamMemb
 	if err != nil || len(result.Changes) == 0 {
 		return result, err
 	}
-	_, workspaceKey, _ := s.workspaceByID(request.WorkspaceID)
+	workspaceKey, err := s.memberWorkspaceKey(ctx, request.WorkspaceID)
+	if err != nil {
+		return result, err
+	}
 	return result, s.cleanupTeamMemberData(ctx, workspaceKey, request.TeamID, request.UserID)
 }
 
@@ -167,7 +170,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		}
 		origin = domain.TeamMemberOriginOrDefault(request.Origin)
 	}
-	data, workspaceKey, ok := s.workspaceByID(workspaceID)
+	data, _, ok := s.workspaceByID(workspaceID)
 	if !ok || !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }) {
 		return result, ErrAuthForbidden
 	}
@@ -186,6 +189,19 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	workspaceRole, err := lockTeamMembers(ctx, tx, request, chain)
 	if err != nil {
 		return result, err
+	}
+	var workspaceKey string
+	if request.Member {
+		lock := ""
+		if !request.DryRun {
+			lock = s.documentBodyReadLock()
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?"+lock, workspaceID).Scan(&workspaceKey); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return result, ErrAuthForbidden
+			}
+			return result, err
+		}
 	}
 	var currentRole, currentOrigin string
 	var currentErr error

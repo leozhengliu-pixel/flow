@@ -3681,6 +3681,7 @@ dialect	./internal/store	TestTeamCreateRefreshOutsideLocks
 dialect	./internal/store	TestTeamJoinParentReadCount
 dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
 dialect	./internal/store	TestTeamJoinUsesCurrentParents
+dialect	./internal/store	TestTeamMembershipAfterPeerRename
 dialect	./internal/store	TestTeamMembershipChecksSettingsBeforeInsert
 dialect	./internal/store	TestTeamMoveAfterRecordLocks
 dialect	./internal/store	TestTeamMoveLocksLateMember
