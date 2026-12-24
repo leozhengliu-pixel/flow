@@ -92,10 +92,18 @@ it('signals directory edits and scope changes before queued metadata reads', () 
     const emit = (type: string, aggregateId?: string, payload?: unknown) => onMessage({ data: JSON.stringify({ id: String(received.length), type, aggregateId, payload }) }, vi.fn())
     emit('issue.updated', 'issue')
     for (const type of ['project.created', 'project.updated', 'project.update_created', 'project.update_updated', 'project.update_deleted']) emit(type, 'project')
+    emit('project.deleted', 'project')
     emit('project.deleted')
+    emit('project.update_created')
+    emit('project.created')
     emit('project.updated')
     emit('project.updated', 'project', { scopeChanged: true })
     emit('team_member.removed', 'member')
-    expect(received).toEqual([...Array(5).fill({ workspaceKey, force: false }), ...Array(4).fill({ workspaceKey, force: true })])
+    emit('workspace.resync_required')
+    expect(received).toEqual([
+      ...Array(5).fill({ workspaceKey, force: false, immediate: false }),
+      ...Array(4).fill({ workspaceKey, force: false, immediate: true }),
+      ...Array(4).fill({ workspaceKey, force: true, immediate: true }),
+    ])
   } finally { window.removeEventListener('flow:project-directory', collect); view.unmount() }
 })

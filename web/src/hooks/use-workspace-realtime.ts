@@ -148,10 +148,12 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         return
       }
       const project = /^(project|project_update|project_relation)\./.test(event.type)
-      const force = forcedInvalidation.test(event.type) || event.type === 'project.deleted' ||
-        project && (!event.aggregateId || (event.payload as { scopeChanged?: boolean })?.scopeChanged === true)
+      // A bare project.updated is the server's signal that a move changed visibility.
+      const force = forcedInvalidation.test(event.type) || event.type === 'project.updated' && !event.aggregateId ||
+        project && (event.payload as { scopeChanged?: boolean })?.scopeChanged === true
       if (!syncV2 && (project || force || event.type === 'trash.restored')) {
-        window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey, force } }))
+        const immediate = force || event.type === 'project.deleted' || project && !event.aggregateId
+        window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey, force, immediate } }))
       }
       const checkResourceBaseline = resourceWindow && message.followerBaseline
       if (['label.deleted', 'issue_label.deleted', 'label_group.deleted'].includes(event.type)) {

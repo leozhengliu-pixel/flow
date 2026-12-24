@@ -282,8 +282,8 @@ describe('ProjectsPage integration', () => {
   })
 })
 
-function announce(data: BootstrapData, force = false) {
-  window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force } }))
+function announce(data: BootstrapData, force = false, immediate = force) {
+  window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force, immediate } }))
 }
 
 it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {
@@ -342,4 +342,24 @@ it('drops the directory on a refused background refresh', async () => {
   api.listProjectRecords.mockRejectedValueOnce(new ApiError('Denied', 401))
   act(() => announce(data))
   await waitFor(() => expect(ids()).toEqual([]))
+})
+
+it('refreshes the entire loaded prefix during cooldown and keeps it until the last page arrives', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  await act(async () => { await captured.data!.onLoadMore!(); await captured.data!.onLoadMore!() })
+  expect(ids()).toHaveLength(300)
+  await act(async () => announce(data))
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+  const before = ids()
+  let finish!: (page: ProjectQueryPage) => void
+  const read = api.listProjectRecords.getMockImplementation()!
+  api.listProjectRecords.mockImplementationOnce(read).mockImplementationOnce(read)
+    .mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  await act(async () => announce(data, false, true))
+  expect(api.listProjectRecords.mock.calls.slice(6).map(([query]) => query.cursor)).toEqual([undefined, '100', '200'])
+  expect(ids()).toEqual(before)
+  await act(async () => finish({ items: [{ ...project, position: 200 }], total: 201, hasMore: false }))
+  expect(ids()).toEqual([...before.slice(0, 200), project.id])
 })

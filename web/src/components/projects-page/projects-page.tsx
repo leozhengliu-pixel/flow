@@ -335,14 +335,15 @@ export function ProjectsPage({
         }
       }
     }
-    const refresh = (force: boolean) => {
+    const refresh = (force: boolean, immediate = false) => {
       if (force) clear()
+      if (immediate) next = 0
       pending = true
       schedule()
     }
     const onEdit = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceKey: string; force: boolean }>).detail
-      if (detail.workspaceKey === workspaceKey) refresh(detail.force)
+      const detail = (event as CustomEvent<{ workspaceKey: string; force: boolean; immediate: boolean }>).detail
+      if (detail.workspaceKey === workspaceKey) refresh(detail.force, detail.immediate)
     }
     const client = projectWindow.client
     let revision = client?.projectWindowRevision
