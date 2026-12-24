@@ -784,7 +784,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			return store.ErrAuthForbidden
 		}
 		// Keep only the authorized checkpoint base across a rollback.
-		current = domain.Document{CollaborationID: document.CollaborationID, Version: document.Version, ContentVersion: document.ContentVersion}
+		current = domain.Document{ID: document.ID, CollaborationID: document.CollaborationID, Version: document.Version, ContentVersion: document.ContentVersion}
 		workspace = data.Workspace.URLKey
 		staleCheckpointBase := document.ContentVersion >= firstCheckpointContentVersion &&
 			input.ExpectedContentVersion != nil && *input.ExpectedContentVersion != document.ContentVersion &&
