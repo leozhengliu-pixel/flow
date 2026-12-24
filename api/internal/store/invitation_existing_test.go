@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestInvitationFinalCheck(t *testing.T) {
@@ -556,5 +557,72 @@ func TestInvitationExistingTeamParents(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInvitationPolicyAfterPeerRename(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+	old := idgen.New("before-")
+	data, err := f.CreateWorkspace(ctx, "Invitations", old, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := data.Workspace.ID
+	const team = "invited-team"
+	createScopedTeam(t, f.SQLiteStore, old, team)
+	joining, _, err := f.Register(t.Context(), "Joining", ws+"-joining@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := f.Invite(ctx, ws, f.data.Viewer.ID, joining.Email, "owner", []string{team})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	next := data.Workspace
+	next.URLKey = idgen.New("after-")
+	if _, err := f.UpdateWorkspace(ctx, old, next); err != nil {
+		t.Fatal(err)
+	}
+	defer f.DeleteWorkspace(ctx, next.URLKey)
+	if err := f.MutateWorkspace(ctx, next.URLKey, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.SCIMEnabled = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateSCIMToken(ctx, ws, "directory"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: joining.Email, Role: "member", RoleExplicit: true, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	suspended := parentFixtureMember(t, scaleFixture{f.SQLiteStore, data}, "suspended")
+	if err := f.SuspendMember(ctx, ws, suspended); err != nil {
+		t.Fatal(err)
+	}
+	another, err := f.Invite(ctx, ws, f.data.Viewer.ID, ws+"-suspended@example.test", "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.AcceptInvitationWithChanges(t.Context(), another.Token, suspended); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("directory suspension: %v", err)
+	}
+	accepted, err := peer.AcceptInvitationWithChanges(t.Context(), invite.Token, joining.ID)
+	if err != nil || accepted.Membership.Workspace.URLKey != next.URLKey || accepted.Membership.Role != "Member" {
+		t.Fatalf("key %q, role %q: %v", accepted.Membership.Workspace.URLKey, accepted.Membership.Role, err)
+	}
+	if member, ok := originOf(t, peer, ws, team, joining.ID); !ok || member.Role != "member" || member.Origin != domain.TeamMemberOriginInvitation {
+		t.Errorf("invited membership: %+v", member)
+	}
+	source, ok := peer.memberDirectorySource(t.Context(), next.URLKey)
+	if !ok || !slices.ContainsFunc(source.Users, func(u domain.User) bool { return u.ID == joining.ID }) {
+		t.Error("missing member in renamed workspace directory")
 	}
 }

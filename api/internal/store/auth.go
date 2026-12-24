@@ -1812,7 +1812,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	if err != nil || !strings.EqualFold(user.Email, email) {
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
-	// Read immutable workspace metadata before opening the SQL transaction.
+	// Plan the team locks before opening the SQL transaction.
 	// Mutations take the store lock before acquiring a database connection, so
 	// doing this in the reverse order can deadlock with background schedulers.
 	// The workspace (or the teams the invitation names) may have been created
@@ -1831,7 +1831,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		}
 	}
 	changes := []domain.TeamMemberChange{}
-	var role string
+	var role, workspaceKey string
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		changes = changes[:0]
 		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
@@ -1879,11 +1879,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		if older(last.String) {
 			return ErrAuthExpired
 		}
-		directoryManaged := metadata.WorkspaceSettings.SCIMEnabled && managed != 0
 		if state == "suspended" {
-			if directoryManaged {
-				return ErrAuthExpired
-			}
 			if err := tx.QueryRowContext(ctx, "SELECT MAX(created_at) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='workspace_member.suspended'", workspaceID, eventAggregateKey(userID)).Scan(&last); err != nil {
 				return err
 			}
@@ -1903,11 +1899,8 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		if fallback {
 			role = "member"
 		}
-		if !joining {
-			if fallback && state == "active" {
-				role = current
-			}
-			role = invitationRole(current, state, role, directoryManaged)
+		if fallback && state == "active" {
+			role = current
 		}
 		var policy domain.Bootstrap
 		var asking issueQueryMembership
@@ -1918,25 +1911,42 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			if !checkTeams {
 				actor = ""
 			}
-			policy, asking, err = s.invitationTeamPolicy(ctx, tx, metadata.Workspace, actor, userID, senderRole, planned, restore)
+			policy, asking, err = s.invitationTeamPolicy(ctx, tx, domain.Workspace{ID: workspaceID}, actor, userID, senderRole, planned, restore)
 			if err != nil {
 				return err
 			}
 		}
-		if joining && metadata.WorkspaceSettings.SCIMEnabled {
+		// Lock team memberships before the workspace and its settings.
+		// With no planned teams the workspace row is still to be locked.
+		workspaceKey = policy.Workspace.URLKey
+		if workspaceKey == "" {
+			if err := tx.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?"+s.documentBodyReadLock(), workspaceID).Scan(&workspaceKey); err != nil {
+				return err
+			}
+		}
+		var enabled sql.NullBool
+		err = tx.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='workspaceSettings' AND record_key='scimEnabled'"+s.documentBodyReadLock(), workspaceKey).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspaceSettings.scimEnabled")+" FROM workspace_states WHERE workspace_id=?", workspaceID).Scan(&enabled)
+		}
+		if err != nil {
+			return err
+		}
+		if !joining {
+			directoryManaged := enabled.Bool && managed != 0
+			if directoryManaged && state == "suspended" {
+				return ErrAuthExpired
+			}
+			role = invitationRole(current, state, role, directoryManaged)
+			restore = restore && domain.InheritsParentTeams(role)
+		}
+		if joining && enabled.Bool {
 			var direct string
 			err := tx.QueryRowContext(ctx, "SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=? AND m.user_id=? AND "+scimManagedMemberSQL, workspaceID, userID).Scan(&direct)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			if err == nil {
-				// Group role edits take the workspace lock even before the
-				// person joins. Team policy already holds it when needed.
-				if !checkTeams && tx.dialect != "sqlite" {
-					if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_id=? FOR SHARE", workspaceID); err != nil {
-						return err
-					}
-				}
 				role, err = scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
 				if err != nil {
 					return err
@@ -2029,7 +2039,12 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
 	}
 	// After the commit: the directory write takes the workspace lock.
-	s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), metadata.Workspace.URLKey, userID)
+	if metadata.Workspace.URLKey != workspaceKey {
+		metadata.Workspace.URLKey = workspaceKey
+		s.syncMemberDirectoryByID(context.WithoutCancel(ctx), workspaceID, userID)
+	} else {
+		s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), workspaceKey, userID)
+	}
 	return InvitationAcceptance{Membership: domain.WorkspaceMembership{Workspace: metadata.Workspace, Role: titleRole(role), JoinedAt: now, IssueCount: len(metadata.Issues)}, InvitationID: id, InviterID: inviterID, Changes: changes}, nil
 }
 

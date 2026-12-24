@@ -1972,6 +1972,7 @@ dialect	./internal/store	TestInvitationExistingTeamParents
 dialect	./internal/store	TestInvitationFinalCheck
 dialect	./internal/store	TestInvitationGuestNeedsTeam
 dialect	./internal/store	TestInvitationIssuerRole
+dialect	./internal/store	TestInvitationPolicyAfterPeerRename
 dialect	./internal/store	TestInvitationReturnRules
 dialect	./internal/store	TestInvitationRevocationOrder
 dialect	./internal/store	TestInvitationSenderAtAcceptance
