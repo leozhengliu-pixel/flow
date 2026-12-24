@@ -378,6 +378,14 @@ func TestIssueCreateInlineProjectLockOrder(t *testing.T) {
 	if _, err = f.db.ExecContext(ctx, "UPDATE workspace_states SET data=? WHERE workspace_key=?", raw, ws); err != nil {
 		t.Fatal(err)
 	}
+	// The fixture changed the root outside the installed view. Start the
+	// lock count with the inline revision an ordinary creator would see.
+	if err := p.store.checkResidentMutationCopy(ctx, ws); !errors.Is(err, errMutationCopyStale) {
+		t.Fatalf("expected stale copy after changing the root: %v", err)
+	}
+	if err := p.store.refreshCoordinatedSource(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
 	var got []string
 	ctx = WithSQLStatementObserver(ctx, func(q string) {
 		switch {
@@ -390,9 +398,13 @@ func TestIssueCreateInlineProjectLockOrder(t *testing.T) {
 		}
 	})
 	stop := errors.New("callback reached")
-	_, err = p.create(ctx, func(*domain.Bootstrap) error { return stop })
-	if !errors.Is(err, stop) || !slices.Equal(got, []string{"account", "session", "root"}) {
-		t.Fatalf("locks=%v err=%v", got, err)
+	calls := 0
+	_, err = p.create(ctx, func(*domain.Bootstrap) error {
+		calls++
+		return stop
+	})
+	if !errors.Is(err, stop) || calls != 1 || !slices.Equal(got, []string{"account", "session", "root"}) {
+		t.Fatalf("locks=%v callbacks=%d err=%v", got, calls, err)
 	}
 }
 
