@@ -117,7 +117,7 @@ type realtimeSeqOrder struct {
 const realtimeReorderWait = 200 * time.Millisecond
 
 func newRealtimeHub() *realtimeHub {
-	return &realtimeHub{budget: newRealtimeBudget(), subscribers: map[string]map[uint64]*realtimeSubscriber{}, history: map[string][]domain.RealtimeEvent{}, presence: map[string]map[string]domain.Presence{}, sockets: map[string]map[uint64]*realtimeSocketClient{}}
+	return &realtimeHub{budget: newRealtimeBudget(), workspaceIDs: map[string]string{}, subscribers: map[string]map[uint64]*realtimeSubscriber{}, history: map[string][]domain.RealtimeEvent{}, presence: map[string]map[string]domain.Presence{}, sockets: map[string]map[uint64]*realtimeSocketClient{}}
 }
 
 // realtimeSubscriberQueueBytes bounds what one stream may have waiting: a
@@ -145,20 +145,13 @@ func (h *realtimeHub) subscribeSince(workspace, sinceID string) (<-chan domain.R
 func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID string, managed bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if workspaceID != "" {
-		if h.workspaceIDs == nil {
-			h.workspaceIDs = map[string]string{}
-		}
-		if previous := h.workspaceIDs[workspace]; previous != "" && previous != workspaceID {
-			h.clearReplayLocked(workspace)
-		}
-		h.workspaceIDs[workspace] = workspaceID
-	}
+	previous := h.workspaceIDs[workspace]
+	replaced := workspaceID != "" && previous != "" && previous != workspaceID
 	h.nextID++
 	id := h.nextID
 	history := h.history[workspace]
 	index := -1
-	if sinceID != "" {
+	if sinceID != "" && !replaced {
 		// A numeric cursor is a change-log seq (RealtimeEvent.Seq); anything
 		// else is the event id older clients remember.
 		seq, _ := strconv.ParseInt(sinceID, 10, 64)
@@ -182,6 +175,12 @@ func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID string
 		channel := make(chan domain.RealtimeEvent)
 		close(channel)
 		return &realtimeSubscriber{channel: channel, closed: true}, func() {}
+	}
+	if replaced {
+		h.clearReplayLocked(workspace)
+	}
+	if workspaceID != "" {
+		h.workspaceIDs[workspace] = workspaceID
 	}
 	channel := make(chan domain.RealtimeEvent, capacity)
 	subscriber := &realtimeSubscriber{channel: channel, budget: h.budget, base: base, managed: managed}
@@ -820,7 +819,8 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		replaySeq = cursor
 	}
 	var heartbeat <-chan time.Time
-	if c, ok := r.Context().Value(streamCredentialKey{}).(*streamCredential); ok {
+	c, _ := r.Context().Value(streamCredentialKey{}).(*streamCredential)
+	if c != nil {
 		heartbeat = c.heartbeat
 	} else {
 		ticker := time.NewTicker(15 * time.Second)
@@ -853,11 +853,15 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 			if !s.writeRealtimeBatch(w, r, subscriber, batch, durable, replaySeq) {
 				return
 			}
-		case <-heartbeat:
+		case tick := <-heartbeat:
 			if r.Context().Err() != nil || s.authDisabled && s.store.MustWorkspaceID(workspace) != metadata.Workspace.ID {
 				return
 			}
-			if writeRealtimeRetry(w, s.realtimeDatabaseError()) {
+			if tick.IsZero() {
+				requestRealtimeRetry(w)
+				return
+			}
+			if c == nil && writeRealtimeRetry(w, s.realtimeDatabaseError()) {
 				return
 			}
 			// One cleanup per workspace per interval on this server, not one per open stream (each read the
@@ -871,9 +875,6 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 				} else {
 					s.realtime.cleanupPresence(workspace)
 				}
-			}
-			if !s.streamWritable(w, r) {
-				return
 			}
 			// A named event (not a comment): browsers expose it to the page,
 			// which reconnects a stream that stops sending it (a proxy can keep

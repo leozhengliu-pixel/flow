@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -804,12 +805,14 @@ func (s *SQLiteStore) applyWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move
 	return moved + credentials, err
 }
 
-// Catalog deletion queues a final revision. Remove it after the flush,
-// while the transaction still owns the old key.
+// Only the destination retains revisions. Exclude the old key from both
+// the pending queue and any additions during journal flush.
 func commitWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move *workspaceKeyMove) error {
 	if move == nil {
 		return tx.Commit()
 	}
+	tx.retiredWorkspaceKey = move.OldKey
+	maps.DeleteFunc(tx.cacheRevisions, func(key cacheRevisionKey, _ bool) bool { return key.workspace == move.OldKey })
 	return tx.commitChecked(nil, func() error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM workspace_cache_revisions WHERE workspace_key=?`, move.OldKey)
 		return err

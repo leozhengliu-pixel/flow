@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"flow/api/internal/idgen"
@@ -40,12 +41,35 @@ func TestWorkspaceRenameCleanupKeepsCurrentRevisions(t *testing.T) {
 		if rev != 0 {
 			t.Errorf("previous key revision after commit = %d, want 0", rev)
 		}
+		var rows int
+		if err := second.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_cache_revisions WHERE workspace_key=?`, a).Scan(&rows); err != nil || rows != 0 {
+			t.Errorf("previous key has %d revision rows, err=%v", rows, err)
+		}
 		// Run maintenance before the return, including any remaining rows.
 		if _, err := second.adoptWorkspaceKey(ctx, original.ID, a, nil); err != nil {
 			t.Fatal(err)
 		}
+		// Inspect the return move before flushing and exercise a revision
+		// arriving late, as in the final journal pass.
+		var checked atomic.Bool
+		second.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+			if !tx.cacheRevisions[cacheRevisionKey{a, cacheKindMetadata}] {
+				return
+			}
+			checked.Store(true)
+			tx.queueCacheRevision(b, cacheKindIssues)
+			for key := range tx.cacheRevisions {
+				if key.workspace == b {
+					t.Errorf("queued %s revision for the previous key", key.kind)
+				}
+			}
+		}})
+		defer second.db.commitHooks.Store(nil)
 		if _, err := second.UpdateWorkspace(ctx, b, original); err != nil {
 			t.Fatal(err)
+		}
+		if !checked.Load() {
+			t.Error("return move did not queue the destination metadata revision")
 		}
 		current, err := second.WorkspacePeerState(ctx, a)
 		if err != nil || current.WorkspaceID != original.ID || current.MetadataRevision <= rev {

@@ -17,7 +17,7 @@ import (
 
 // An open event stream stays tied to the session or key it was opened with.
 //
-// Nothing is written to a stream on an answer about its credential that is
+// No data event is written on an answer about its credential that is
 // older than streamCredentialAge, counted from the start of the read. Only a
 // read that takes longer than that is good for the frames that waited for it,
 // so with a slow database an answer is at most streamCredentialReadTimeout old.
@@ -27,8 +27,8 @@ import (
 // announced by another one, is read at once; the sweep ends the idle streams
 // of a change that nobody announced.
 //
-// A read that fails gives no answer: nothing is sent and nobody loses access.
-// The next frame or sweep asks again.
+// Keepalives carry no data. They use the sweep's answer even when a change
+// has requested a newer read for events. A failed sweep asks for a reconnect.
 
 const (
 	streamCredentialAge         = time.Second
@@ -50,7 +50,7 @@ type streamCredential struct {
 	workspaceID string
 	session     store.StreamSession
 	end         context.CancelFunc
-	heartbeat   chan time.Time
+	heartbeat   chan time.Time // zero requests a reconnect
 
 	// Guarded by streamCredentials.mu.
 	ended     error
@@ -226,11 +226,18 @@ func (s *server) readStreamCredentials(ctx context.Context, read *streamCredenti
 	streams.mu.Lock()
 	read.failed = map[*streamCredential]error{}
 	for i, credential := range read.streams {
+		tick := read.began
 		switch answer := answers[i]; {
 		case answer.failed != nil:
 			read.failed[credential] = answer.failed
 			if read.sweep {
 				credential.checkedAt = time.Time{}
+				// A retry takes precedence over a pending keepalive.
+				tick = time.Time{}
+				select {
+				case <-credential.heartbeat:
+				default:
+				}
 			}
 		case answer.refused != nil:
 			credential.ended = answer.refused
@@ -238,10 +245,9 @@ func (s *server) readStreamCredentials(ctx context.Context, read *streamCredenti
 		case read.number > credential.staleThrough:
 			credential.checkedAt, credential.epoch, credential.expiresAt = read.began, answer.epoch, answer.expiresAt
 		}
-		// A pending tick wakes the handler, which checks freshness at delivery.
 		if read.sweep && credential.ended == nil {
 			select {
-			case credential.heartbeat <- read.began:
+			case credential.heartbeat <- tick:
 			default:
 			}
 		}

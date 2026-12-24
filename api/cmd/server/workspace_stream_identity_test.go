@@ -113,13 +113,13 @@ func TestWorkspaceStreamReconnect(t *testing.T) {
 }
 
 func TestWorkspaceStreamHeartbeat(t *testing.T) {
-	for _, mode := range []string{"healthy", "failed sweep", "late tick"} {
+	for _, mode := range []string{"healthy", "slow sweep", "failed sweep", "late tick"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newStreamCredentialFixture(t)
 			streams := &f.peers.servers[0].realtime.credentials
 			streams.sweepEvery = 500 * time.Millisecond
 			var failing, opened atomic.Bool
-			var extra, sweeps atomic.Int64
+			var extra, sweeps, reads atomic.Int64
 			count := func(string) {
 				if opened.Load() {
 					extra.Add(1)
@@ -127,9 +127,15 @@ func TestWorkspaceStreamHeartbeat(t *testing.T) {
 			}
 			first := make(chan *streamCredentialRead, 1)
 			streams.readContext = func(ctx context.Context) context.Context {
+				if opened.Load() {
+					reads.Add(1)
+				}
 				streams.mu.Lock()
 				read := streams.read
 				sweep := read.sweep
+				if sweep && mode == "slow sweep" {
+					read.began = time.Now().Add(-streamCredentialAge - time.Millisecond)
+				}
 				streams.mu.Unlock()
 				if sweep && sweeps.Add(1) == 1 {
 					first <- read
@@ -183,18 +189,71 @@ func TestWorkspaceStreamHeartbeat(t *testing.T) {
 				return closed || strings.Contains(text, "event: keepalive") || sweeps.Load() > 1
 			})
 			text, _, closed := stream.state()
-			alive := strings.Contains(text, "event: keepalive")
-			if sweeps.Load() != 1 {
-				t.Error("no answer within one sweep")
+			beats, retries := strings.Count(text, "event: keepalive"), strings.Count(text, "retry: ")
+			if sweeps.Load() != 1 || reads.Load() != 1 || extra.Load() != 0 {
+				t.Errorf("sweeps=%d reads=%d additional SQL=%d", sweeps.Load(), reads.Load(), extra.Load())
 			}
-			if mode == "healthy" {
-				if closed || !alive || extra.Load() != 0 {
-					t.Errorf("heartbeat=%t closed=%t additional SQL=%d", alive, closed, extra.Load())
+			if mode != "failed sweep" {
+				if closed || beats != 1 || retries != 0 {
+					t.Errorf("heartbeats=%d retries=%d closed=%t", beats, retries, closed)
 				}
-			} else if !closed || alive || !strings.Contains(text, "retry: ") {
+			} else if !closed || beats != 0 || retries != 1 {
 				t.Error("expected a retry and end of stream without a heartbeat")
 			}
 		})
+	}
+}
+
+// Mark every read stale for data delivery. Each successful sweep must
+// still wake the idle transport while the following read is in progress.
+func TestWorkspaceStreamHeartbeatDuringMemberChanges(t *testing.T) {
+	f := newStreamCredentialFixture(t)
+	server := f.peers.servers[0]
+	streams := &server.realtime.credentials
+	streams.sweepEvery = 100 * time.Millisecond
+	var changing atomic.Bool
+	resume := make(chan struct{})
+	streams.readContext = func(ctx context.Context) context.Context {
+		if changing.Load() {
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		}
+		return ctx
+	}
+	stream := f.open(t, f.admin, f.host.URL, "", "")
+	defer close(resume)
+	changing.Store(true)
+	change := func() {
+		server.queueStreamCredentialCheck(f.workspace, domain.RealtimeEvent{Type: "workspace_member.updated"})
+	}
+	change()
+	for i := 1; i <= 3; i++ {
+		streamWait(t, "the sweep to join a membership check", func() bool {
+			streams.mu.Lock()
+			defer streams.mu.Unlock()
+			return streams.read != nil && streams.read.sweep
+		})
+		change()
+		select {
+		case resume <- struct{}{}:
+		case <-time.After(streamCredentialReadTimeout):
+			t.Fatal("no membership check to resume")
+		}
+		streamWait(t, "a keepalive during membership checks", func() bool {
+			text, _, _ := stream.state()
+			return strings.Count(text, "event: keepalive") == i
+		})
+	}
+}
+
+func TestRealtimeRejectedSubscriptionKeepsNoWorkspaceID(t *testing.T) {
+	hub := newRealtimeHub()
+	sub, stop := hub.subscribeTransport("key", "id", "", false, func(int64) bool { return false })
+	defer stop()
+	if !sub.closed || len(hub.workspaceIDs) != 0 {
+		t.Fatal("rejected subscription retained a workspace identity")
 	}
 }
 
