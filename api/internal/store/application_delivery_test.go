@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -380,7 +381,27 @@ func TestApplicationDeliveryDuePlan(t *testing.T) {
 	}
 	old := "SELECT " + agentTaskColumns + " FROM application_agent_tasks WHERE status IN ('pending','active') AND archived_at='' AND next_attempt<=? AND lease_until<=? ORDER BY id LIMIT 16"
 	now := formatStoredTime(time.Now())
-	for _, q := range []struct{ name, query string }{{"main", old}, {"branch", current}} {
+	queries := []struct{ name, query string }{{"main", old}, {"branch", current}}
+	t.Run("backlog", func(t *testing.T) {
+		measureApplicationDue(t, repo, queries, now, 5)
+	})
+	t.Run("sparse", func(t *testing.T) {
+		// One pending task per hundred IDs, with the oldest due time last by ID.
+		if _, err := repo.db.ExecContext(ctx, "UPDATE application_agent_tasks SET lease_until='',status='pending',next_attempt=CASE WHEN id LIKE '%99' THEN next_attempt ELSE ? END", agentSessionNeverDue); err != nil {
+			t.Fatal(err)
+		}
+		var total, ready int
+		if err := repo.db.QueryRowContext(ctx, "SELECT COUNT(*),SUM(CASE WHEN next_attempt<=? THEN 1 ELSE 0 END) FROM application_agent_tasks", now).Scan(&total, &ready); err != nil || total != 10000 || ready != 100 {
+			t.Fatalf("total %d, due %d (%v)", total, ready, err)
+		}
+		measureApplicationDue(t, repo, queries, now, 100)
+	})
+}
+
+func measureApplicationDue(t *testing.T, repo *SQLiteStore, queries []struct{ name, query string }, now string, rounds int) {
+	ctx := t.Context()
+	for _, q := range queries {
+		t.Logf("%s %s", q.name, q.query)
 		if repo.dialect != "sqlite" {
 			rows, err := repo.db.QueryContext(ctx, "EXPLAIN ANALYZE "+q.query, now, now)
 			if err != nil {
@@ -398,9 +419,16 @@ func TestApplicationDeliveryDuePlan(t *testing.T) {
 			}
 			rows.Close()
 		}
-		before := repo.db.Stats()
-		start := time.Now()
-		for range 5 {
+	}
+	type sample struct{ elapsed, wait []time.Duration }
+	var results [2]sample
+	for i := range rounds {
+		for j := range queries {
+			index := (i + j) % 2
+			q := queries[index]
+			pool := repo.db.queryPool(ctx, q.query)
+			before := pool.Stats().WaitDuration
+			start := time.Now()
 			rows, err := repo.db.QueryContext(ctx, q.query, now, now)
 			if err != nil {
 				t.Fatal(err)
@@ -416,8 +444,16 @@ func TestApplicationDeliveryDuePlan(t *testing.T) {
 				t.Fatalf("rows %d (%v)", count, err)
 			}
 			rows.Close()
+			r := &results[index]
+			r.elapsed = append(r.elapsed, time.Since(start))
+			r.wait = append(r.wait, pool.Stats().WaitDuration-before)
 		}
-		t.Logf("%s due SELECT including scan, mean of five %s, pool wait %s", q.name, time.Since(start)/5, (repo.db.Stats().WaitDuration-before.WaitDuration)/5)
+	}
+	for i, r := range results {
+		slices.Sort(r.elapsed)
+		slices.Sort(r.wait)
+		p50, p95 := (rounds*50-1)/100, (rounds*95-1)/100
+		t.Logf("%s %d SELECTs including scan p50=%s p95=%s pool wait p50=%s p95=%s", queries[i].name, rounds, r.elapsed[p50], r.elapsed[p95], r.wait[p50], r.wait[p95])
 	}
 }
 
