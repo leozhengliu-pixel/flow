@@ -12,7 +12,6 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
 // Document notification types (the reference app's names). They are inbox

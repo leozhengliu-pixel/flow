@@ -64,7 +64,9 @@ func documentRole(s *server, data domain.Bootstrap, document domain.Document) st
 		data.ViewerRole, data.ViewerTeamIDs = "member", append(slices.Clip(data.ViewerTeamIDs), teams...)
 	}
 	// Reading leaves an archived team out of the rows: its link stays closed.
-	data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool { return team.ArchivedAt != nil })
+	if archived := func(team domain.Team) bool { return team.ArchivedAt != nil }; slices.ContainsFunc(data.Teams, archived) {
+		data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), archived)
+	}
 	return documentGrantedRole(data, document)
 }
 

@@ -44,12 +44,19 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 func DocumentReading(data domain.Bootstrap, document domain.Document) (bool, []string) {
 	userID, role := data.Viewer.ID, data.ViewerRole
 	data.Teams, data.TeamSettings = authorizationTeamPolicy(data, documentPolicyTeamIDs(document))
-	// The memberships read for a write (ViewerTeamIDs) can be newer than the rows.
-	for _, id := range data.ViewerTeamIDs {
-		if !slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool { return member.TeamID == id && member.UserID == userID }) {
-			data.TeamMembers = append(slices.Clip(data.TeamMembers), domain.TeamMember{TeamID: id, UserID: userID, Role: "member"})
+	members := make([]domain.TeamMember, 0, len(data.ViewerTeamIDs))
+	for _, member := range data.TeamMembers {
+		if member.UserID == userID {
+			members = append(members, member)
 		}
 	}
+	// The memberships read for a write (ViewerTeamIDs) can be newer than the rows.
+	for _, id := range data.ViewerTeamIDs {
+		if !slices.ContainsFunc(members, func(member domain.TeamMember) bool { return member.TeamID == id }) {
+			members = append(members, domain.TeamMember{TeamID: id, UserID: userID, Role: "member"})
+		}
+	}
+	data.TeamMembers = members
 	allowed := visibleTeamSet(&data, userID, role)
 	scope := viewerTeamScope(data, allowed, userID, role)
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
