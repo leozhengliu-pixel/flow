@@ -323,8 +323,9 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 		capture.saveCatchUp = s
 		capture.keyUseWorkspaceID = base.workspaceID
 	}
-	return tx.commit(func() error {
-		defer s.dropMetadataCache(ctx, use.workspace)
+	committed := false
+	err = tx.commit(func() error {
+		committed = true
 		if s.metadataResidency != nil {
 			// The logical generation holds the credentials for bounded stores.
 			var final copyStamp
@@ -333,18 +334,26 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 			}
 			return s.publishBoundedAPIKeyUse(ctx, use, written, base, final)
 		}
+		return nil
+	})
+	if !committed {
+		return err
+	}
+	// The transaction has finished numbering its events. Cache invalidation
+	// has its own deadline even when the usage pass has expired.
+	drop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	s.dropMetadataCache(drop, use.workspace)
+	if s.metadataResidency == nil {
 		if err := s.lockWorkspaceWritesContext(ctx); err != nil {
 			return err
 		}
 		defer s.unlockWorkspaceWrites()
-		data, ok := s.workspaces[use.workspace]
-		if !ok {
-			return nil
+		if data, ok := s.workspaces[use.workspace]; ok {
+			s.setWorkspaceLocked(use.workspace, apiKeyUseMirror(data, use))
 		}
-		data = apiKeyUseMirror(data, use)
-		s.setWorkspaceLocked(use.workspace, data)
-		return nil
-	})
+	}
+	return err
 }
 
 // apiKeyUseMirror stamps the use on the copy's key and grant, as the rows'

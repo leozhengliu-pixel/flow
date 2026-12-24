@@ -75,6 +75,12 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || final.revision != base.revision+1) {
 		return nil
 	}
+	// Event numbering follows this callback. A busy writer leaves the
+	// installation to the shared incremental refresh.
+	if !s.writeMu.TryLock() {
+		return nil
+	}
+	defer s.writeMu.Unlock()
 	s.mu.RLock()
 	_, installed := s.workspaces[use.workspace]
 	s.mu.RUnlock()
@@ -82,10 +88,6 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		return nil
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
-	if err := s.writeMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.writeMu.Unlock()
 	source, err := s.retainMetadataLogicalSource(ctx, use.workspace)
 	if err != nil {
 		return err

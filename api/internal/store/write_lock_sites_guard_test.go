@@ -101,7 +101,7 @@ var auditedWriteLockSites = map[string]int{
 	"workspace_rename.go adoptWorkspaceRows LockContext":                       1,
 	"write_admission.go HoldWriteLockForTesting Lock":                          1,
 	"write_admission.go RunBackgroundWriteForTesting LockContext":              1,
-	"write_chain.go publishBoundedAPIKeyUse LockContext":                       1,
+	"write_chain.go publishBoundedAPIKeyUse TryLock":                           1,
 }
 
 // writeLockInstallSites are the reload installs that may jump the queue.
