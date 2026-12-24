@@ -120,3 +120,81 @@ func TestColdFullInstallKeepsNewerCopy(t *testing.T) {
 	}
 	coldIncrementalAssertExact(t, f, view, ws, "newer copy")
 }
+
+func checkPolicyReloads(t *testing.T, f scaleFixture, view *SQLiteStore, ws string, want int64) {
+	t.Helper()
+	reloads := func() int64 { return residentReloadIncrementals.Load() + residentReloadFulls.Load() }
+	before := reloads()
+	for range 2 {
+		if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceUnpublished(ws) {
+			t.Fatalf("refresh left the policy marked: %v", err)
+		}
+	}
+	if got := reloads() - before; got != want {
+		t.Fatalf("policy reloads = %d, want %d", got, want)
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "policy refresh")
+}
+
+func TestPolicySourceKeepsPartialInstallMarked(t *testing.T) {
+	for _, mode := range []string{"same commit", "behind", "single writer"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			ctx := t.Context()
+			r := view.metadataResidency
+			base := r.logical[ws]
+			policy, cost := view.workspaces[ws], r.policy[ws]
+			fork := func() *metadataLogicalSource {
+				t.Helper()
+				next, err := base.Transform(ctx, func(_ string, n metadataLogicalNode) (metadataAggregateNode, bool, error) {
+					return metadataAggregateStoredNode{n}, false, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return next
+			}
+			candidate := fork()
+			tx := beginFenceTx(t, view)
+			defer tx.Rollback()
+			tx.queueCacheRevision(ws, cacheKindMetadata)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			commit, err := readMetadataStamp(ctx, f.db, ws)
+			if err != nil || !metadataStampPrecedes(base.Stamp(), commit) {
+				t.Fatal("expected a later policy commit", err)
+			}
+			candidate.stampCommitted(commit, true, false)
+			if mode != "single writer" {
+				writerPeerChange(t, f, ws, 1)
+				// An intervening install can carry the same shard sum, or
+				// have already been marked behind at an earlier revision.
+				other := fork()
+				if mode == "same commit" {
+					other.stampCommitted(commit, false, false)
+				} else {
+					other.stampCommitted(base.Stamp(), false, true)
+				}
+				view.installLogicalCandidate(ws, other, base, nil)
+			}
+			if err := view.installResidentPolicySource(ws, policy, commit, 0, cost, true, candidate); err != nil {
+				candidate.Release()
+				t.Fatal(err)
+			}
+			if mode == "single writer" {
+				if view.WorkspaceUnpublished(ws) {
+					t.Fatal("an ordinary write left a mark")
+				}
+				checkPolicyReloads(t, f, view, ws, 0)
+				return
+			}
+			got, head, _ := view.residentStamp(ws)
+			current := r.logical[ws]
+			if !view.WorkspaceUnpublished(ws) || !current.behind.Load() || current.Stamp().revision >= 0 || current.committedStamp() != commit || got.revision >= 0 || head != 0 {
+				t.Fatalf("policy %v head %d source %v committed %v behind %v", got, head, current.Stamp(), current.committedStamp(), current.behind.Load())
+			}
+			checkPolicyReloads(t, f, view, ws, 1)
+		})
+	}
+}

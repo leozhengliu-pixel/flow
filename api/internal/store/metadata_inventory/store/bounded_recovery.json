@@ -11,7 +11,7 @@
       "temperatureReason": "Installed source freshness supports HOT requests and tickers.",
       "callers": ["store/bounded_recovery.go:reloadResidentWorkspaceLogical", "store/coordinated_refresh.go:recoverDiscussionSource", "store/sqlite.go:ReloadWorkspace"]
     },
-    "installResidentPolicySource": {
+    "swapResidentPolicy": {
       "owner": "P21",
       "status": "reviewed",
       "reason": "Installs a preflighted resident policy and optional immutable logical source together under the store and residency locks after commit; committed writers also publish default workspace selection atomically. logical source/coverage normalize lifecycle tests cover exact/unknown stamps, late failure, key recreation, cancellation and retained generations.",

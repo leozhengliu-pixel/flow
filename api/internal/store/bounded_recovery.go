@@ -1407,7 +1407,7 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 			return errResidentReloadRace
 		}
 	}
-	if err := s.installResidentPolicy(workspace, data, stamp, head, cost, source); err != nil {
+	if err := s.swapResidentPolicy(workspace, data, stamp, head, cost, false, true, source); err != nil {
 		return err
 	}
 	if older {
@@ -1461,6 +1461,12 @@ func (s *SQLiteStore) installResidentPolicy(workspace string, data domain.Bootst
 }
 
 func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last bool, sources ...*metadataLogicalSource) error {
+	return s.swapResidentPolicy(workspace, data, stamp, head, cost, last, false, sources...)
+}
+
+// Only a verified SQL snapshot can clear a prior install's uncertainty.
+// A writer supplies its private candidate and a commit for ordering.
+func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last, snapshot bool, sources ...*metadataLogicalSource) error {
 	if len(sources) > 1 {
 		return ErrMetadataRecordQuery
 	}
@@ -1501,6 +1507,11 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	// Use the commit for ordering. The policy can only certify the
 	// revision covered by the source from which it was projected.
 	policyStamp := stamp
+	if !snapshot && len(sources) == 1 && current != nil && current.Stamp().workspaceID == stamp.workspaceID &&
+		(current.behind.Load() || stamp.revision >= 0 && current.committedStamp() == stamp && current.Stamp() != stamp) {
+		sources[0].stampCommitted(stamp, false, true)
+		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
+	}
 	if head == stagedPolicyHead && current != nil {
 		current.behind.Store(true)
 		residency.markUnpublishedLocked(workspace, unpublishedWrite{})

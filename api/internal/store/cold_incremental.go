@@ -1128,7 +1128,7 @@ func (p *preparedColdPublication) close() {
 // install is called under the workspace writer's lock after the caller has
 // established that this publication can replace the installed source.
 func (p *preparedColdPublication) install(s *SQLiteStore, workspace string) error {
-	if err := s.installResidentPolicy(workspace, p.policy, p.state.stamp, p.head, p.cost, p.source); err != nil {
+	if err := s.swapResidentPolicy(workspace, p.policy, p.state.stamp, p.head, p.cost, false, true, p.source); err != nil {
 		return err
 	}
 	rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, p.source, p.state)
