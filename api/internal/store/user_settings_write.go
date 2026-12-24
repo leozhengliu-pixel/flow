@@ -77,6 +77,10 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
+		} else if pending, ok := s.pendingPolicyInstalls.Load(workspace); ok {
+			// The refresh handles a failed probe. Only a successful install
+			// changes the source this transaction is about to retain.
+			pending.(func())()
 		}
 		source, err := s.retainMetadataLogicalSource(ctx, workspace)
 		if err != nil {

@@ -506,10 +506,15 @@ func TestUnpublishedPolicyWriteStream(t *testing.T) {
 				writes++
 			}
 			write()
+			overlap := false
 			if mode == "during writes" {
 				hook := func() {
 					if writes < 6 {
 						write()
+						overlap = true
+						if err := view.checkResidentMutationCopy(t.Context(), ws); err != nil {
+							t.Fatalf("settings write did not include the prepared recovery: %v", err)
+						}
 					}
 				}
 				prior := residentReloadBeforeInstall.Swap(&hook)
@@ -530,11 +535,70 @@ func TestUnpublishedPolicyWriteStream(t *testing.T) {
 			if err := view.checkResidentMutationCopy(t.Context(), ws); err != nil || view.WorkspaceUnpublished(ws) {
 				t.Fatal("uncertified after policy writes", err)
 			}
+			if refreshes != 1 || overlap != (mode == "during writes") {
+				t.Fatalf("refreshes=%d overlap=%t", refreshes, overlap)
+			}
 			if trace.FullAttempts != 0 || residentReloadFulls.Load() != fulls || residentReloadIncrementals.Load()-deltas != 1 {
 				t.Fatal("expected one incremental installation and no full build")
 			}
 			counts()
 			coldIncrementalAssertExact(t, f, view, ws, "policy stream")
+		})
+	}
+}
+
+// A settings writer can use the prepared recovery only while its SQL stamp
+// is current. The refresh still owns the work and the result of the probe.
+func TestUnpublishedPolicyInstallRechecks(t *testing.T) {
+	for _, mode := range []string{"new revision", "canceled"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			writerPeerChange(t, f, ws, 1)
+			lost := issueCreateSession{store: view, workspace: ws, workspaceID: f.data.Workspace.ID}
+			if err := lost.commitFailure(t.Context(), true, errors.New("missed installation")); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(WithPeerInstall(t.Context()))
+			defer cancel()
+			var trace WorkspaceReloadTrace
+			hit := false
+			hook := func() {
+				if hit {
+					return
+				}
+				hit = true
+				if mode == "canceled" {
+					cancel()
+					return
+				}
+				writerPeerChange(t, f, ws, 2)
+				stop := errors.New("stop after checking the base")
+				err := view.MutateUserSettings(t.Context(), ws, f.data.Viewer.ID, map[string]string{"language": "fr"}, func(*domain.Bootstrap) error {
+					if !view.WorkspaceUnpublished(ws) || trace.RaceRevision != 1 {
+						t.Error("expected the settings writer to reject the superseded recovery")
+					}
+					return stop
+				})
+				if !errors.Is(err, stop) {
+					t.Fatal(err)
+				}
+			}
+			prior := residentReloadBeforeInstall.Swap(&hook)
+			defer residentReloadBeforeInstall.Store(prior)
+			err := view.RefreshUnpublishedWorkspace(WithWorkspaceReloadTrace(ctx, &trace), ws)
+			if _, pending := view.pendingPolicyInstalls.Load(ws); pending || !hit {
+				t.Fatalf("prepared=%t pending=%t", hit, pending)
+			}
+			if mode == "canceled" {
+				if !errors.Is(err, context.Canceled) || !view.WorkspaceUnpublished(ws) {
+					t.Fatalf("expected a canceled refresh and a retained mark: %v", err)
+				}
+				return
+			}
+			if err != nil || view.WorkspaceUnpublished(ws) || trace.DeltaRaces != 1 || trace.FullAttempts != 0 {
+				t.Fatalf("refresh after change: %+v, %v", trace, err)
+			}
+			coldIncrementalAssertExact(t, f, view, ws, "after changed revision")
 		})
 	}
 }
