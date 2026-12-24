@@ -480,6 +480,23 @@ it.each(['saved', 'team', 'milestone'])('skips gains outside a %s project list',
   expect(ids()).toEqual(items.map(item => item.id))
 })
 
+it('keeps an archived team out of subsequent directory pages until access returns', async () => {
+  const kept = { ...project, id: 'kept', teamIds: [] }
+  const data = makeBootstrap({ viewerRole: 'admin', projects: [kept, project], issueCollectionPaged: true })
+  // The directory can return all projects for admins who read every active team.
+  api.listProjectRecords.mockResolvedValue({ items: data.projects, total: 2, hasMore: false })
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(2))
+  vi.useFakeTimers()
+  mounted.rerender(page({ ...data, teams: [], projects: [kept] }))
+  await advance(2000)
+  expect(ids()).toEqual(['kept'])
+  mounted.rerender(page(data))
+  await advance(2000)
+  expect(ids()).toContain(project.id)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+})
+
 it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {
   const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
   const mounted = render(page(data))

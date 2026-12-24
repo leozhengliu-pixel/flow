@@ -48,6 +48,14 @@ import { projectSummaryText } from '@/lib/resource-bodies'
 const EMPTY_PROJECTS: Project[] = []
 const DIRECTORY_PAGE_SIZE = 100
 
+type DirectoryCustomers = { summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }
+
+function visibleDirectoryCustomers({ summaries, customers }: DirectoryCustomers, visible: Set<string>): DirectoryCustomers {
+  const kept = Object.fromEntries(Object.entries(summaries).filter(([id]) => visible.has(id)))
+  const ids = new Set(Object.values(kept).flatMap(summary => summary.customers.map(customer => customer.id)))
+  return { summaries: kept, customers: customers.filter(customer => ids.has(customer.id)) }
+}
+
 /** The row's one-line summary falls back to the description as plain text (descriptions are stored as HTML). */
 function descriptionPreview(description: string | undefined) {
   if (!description) return ''
@@ -257,7 +265,7 @@ export function ProjectsPage({
   const reconcileDirectory = useRef<((teams: Team[], projects: Project[], matches: (project: Project) => boolean) => void) | undefined>(undefined)
   const loadMoreDirectory = useRef<(() => Promise<void>) | undefined>(undefined)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
-  const [directoryCustomers, setDirectoryCustomers] = useState<{ summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }>({ summaries: {}, customers: [] })
+  const [directoryCustomers, setDirectoryCustomers] = useState<DirectoryCustomers>({ summaries: {}, customers: [] })
   const mergeDirectoryCustomers = useCallback((page: ProjectQueryPage, reset: boolean) => setDirectoryCustomers(current => {
     const base = reset ? { summaries: {}, customers: [] as Customer[] } : current
     const customers = [...base.customers]
@@ -284,10 +292,12 @@ export function ProjectsPage({
       // of the loaded list until the directory supplies counts and cursors.
       const visible = new Set(projects.map(project => project.id))
       setPagedProjects(pagedProjects.filter(project => visible.has(project.id)))
+      setDirectoryCustomers(visibleDirectoryCustomers(directoryCustomers, visible))
     } else setPagedProjects(seedProjects)
   }
   useEffect(() => {
     if (projectWindow.enabled || directoryDenied || !workspaceKey || seedProjects.length > DIRECTORY_PAGE_SIZE) return
+    const removedTeams = new Set<string>()
     let current: AbortController | undefined
     let cursor: string | undefined
     let depth = Math.max(1, Math.ceil(directoryRows.current.length / DIRECTORY_PAGE_SIZE))
@@ -355,7 +365,15 @@ export function ProjectsPage({
           if (hidden()) await waitForVisibility(controller.signal)
           const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey)
           if (controller.signal.aborted) return
-          pages.push(page)
+          // All active teams can be readable while this page still includes
+          // projects of an archived team. Keep the viewer's team changes in force.
+          const items = removedTeams.size ? page.items.filter(item => !item.teamIds?.length || !item.teamIds.every(id => removedTeams.has(id))) : page.items
+          if (items.length === page.items.length) pages.push(page)
+          else {
+            const visible = new Set(items.map(item => item.id))
+            const { summaries, customers } = visibleDirectoryCustomers({ summaries: page.customerSummaries ?? {}, customers: page.customers ?? [] }, visible)
+            pages.push({ ...page, items, customerSummaries: summaries, customers })
+          }
           after = page.hasMore ? page.nextCursor : undefined
         } while (!more && after && pages.length < depth)
         if (!more) retry = 0
@@ -418,6 +436,8 @@ export function ProjectsPage({
         const added = new Set(teams.map(team => team.id))
         const lost = new Set<string>()
         for (const team of before.teams) if (!added.delete(team.id)) lost.add(team.id)
+        for (const id of lost) removedTeams.add(id)
+        for (const id of added) removedTeams.delete(id)
         const affected = (project: Project, changed: Set<string>) => !project.archivedAt &&
           (!scopeTeamId || project.teamIds?.includes(scopeTeamId)) && project.teamIds?.some(id => changed.has(id))
         const rows = directoryRows.current
@@ -435,11 +455,7 @@ export function ProjectsPage({
           setDirectoryLoadingMore(false)
           const visible = new Set(projects.map(project => project.id))
           setPagedProjects(items => items.filter(item => !affected(item, lost) || visible.has(item.id)))
-          setDirectoryCustomers(({ summaries, customers }) => {
-            const kept = Object.fromEntries(Object.entries(summaries).filter(([id]) => visible.has(id)))
-            const ids = new Set(Object.values(kept).flatMap(summary => summary.customers.map(customer => customer.id)))
-            return { summaries: kept, customers: customers.filter(customer => ids.has(customer.id)) }
-          })
+          setDirectoryCustomers(current => visibleDirectoryCustomers(current, visible))
         }
         if (!pending && started) finished = Date.now()
         refresh(false)
