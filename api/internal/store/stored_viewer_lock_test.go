@@ -96,6 +96,14 @@ func TestStoredViewerCurrentRead(t *testing.T) {
 	if written.ID != f.data.Viewer.ID {
 		t.Error("viewer changed after the editor became a guest")
 	}
+	// A peer has already filled the slot that the writer read as vacant.
+	written = editor
+	if err := f.recheckViewer(ctx, tx, key, domain.User{}, &written, false); err != nil {
+		t.Fatal(err)
+	}
+	if written.ID != f.data.Viewer.ID || written.DisplayName != f.data.Viewer.DisplayName {
+		t.Error("expected the current viewer from the workspace row")
+	}
 }
 
 func TestStoredViewerLastOwner(t *testing.T) {

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 
 	"flow/api/internal/domain"
 )
@@ -84,16 +86,24 @@ func (s *SQLiteStore) recheckViewer(ctx context.Context, tx *sqlTx, workspace st
 			rootLock, memberLock = " FOR UPDATE NOWAIT", " FOR SHARE NOWAIT"
 		}
 	}
-	var current string
+	var raw []byte
 	var take bool
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+s.jsonText("data", "viewer.id")+`, '')`+s.viewerRootColumnWithLock(ctx, memberLock)+` FROM workspace_states WHERE workspace_key=?`+rootLock, actor.ID, workspace).Scan(&current, &take)
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+s.jsonText("data", "viewer")+`, '{}')`+s.viewerRootColumnWithLock(ctx, memberLock)+` FROM workspace_states WHERE workspace_key=?`+rootLock, actor.ID, workspace).Scan(&raw, &take)
 	if err != nil {
 		if DatabaseErrorCode(err) == "mysql_3572" {
 			return ErrConcurrentWrite
 		}
 		return err
 	}
-	restoreStoredViewer(ctx, take && current == stored.ID, stored, written)
+	var current domain.User
+	if err := json.Unmarshal(raw, &current); err != nil {
+		return err
+	}
+	if current.ID != stored.ID {
+		*written = current
+		return nil
+	}
+	restoreStoredViewer(ctx, take, stored, written)
 	return nil
 }
 
@@ -111,7 +121,7 @@ func restoreStoredViewer(ctx context.Context, take bool, stored domain.User, wri
 // caller owns the returned source.
 func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, tx *sqlTx, workspace string, take bool, work *ResourceRead, before, target *metadataLogicalSource) (*metadataLogicalSource, error) {
 	index, _, _ := metadataLogicalField("viewer")
-	keep := false
+	var replacement metadataAggregateNode
 	if _, ok := actorFromContext(ctx); ok && before.fields[index] != target.fields[index] {
 		if err := work.reserve(ctx, before.fields[index].cost+target.fields[index].cost); err != nil {
 			return nil, err
@@ -129,14 +139,18 @@ func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, tx *sqlTx, work
 		if err := s.recheckViewer(ctx, tx, workspace, viewers[0], &viewers[1], false); err != nil {
 			return nil, err
 		}
-		keep = id != viewers[1].ID
+		if viewers[1].ID != viewers[0].ID && viewers[1].ID != id {
+			replacement = metadataAggregateNativeNode{value: reflect.ValueOf(viewers[1])}
+		} else if id != viewers[1].ID {
+			replacement = metadataAggregateStoredNode{before.fields[index]}
+		}
 	}
-	if !keep {
+	if replacement == nil {
 		return target, target.Retain()
 	}
 	return target.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
 		if name == "viewer" {
-			return metadataAggregateStoredNode{before.fields[index]}, true, nil
+			return replacement, true, nil
 		}
 		return metadataAggregateStoredNode{node}, false, nil
 	})
