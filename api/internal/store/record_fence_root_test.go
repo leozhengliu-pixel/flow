@@ -54,6 +54,10 @@ func checkRootVersions(t *testing.T, dialect string) {
 		[]byte("{\"integrationDeliveries\":[\"\xff\"]}"), "{\"teams\":\"\xff\"}",
 		`{"users":[],"states":[1],"labels":{},"workspaceSettings":{},"teamSettings":[],"projectStatuses":[]}`,
 	}
+	if dialect == "mysql" {
+		// Valid text with an unrelated key too large for binary JSON.
+		values = append(values, `{"`+strings.Repeat("k", 65536)+`":0,"teams":[1]}`)
+	}
 	type row struct {
 		key, field string
 		version    int
