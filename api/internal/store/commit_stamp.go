@@ -87,7 +87,7 @@ func (tx *sqlTx) checkCommittedMetadata(workspace string, capture *metadataCommi
 	}
 	live, err := readMetadataStamp(ctx, tx.database, workspace)
 	capture.behind = err != nil || live != capture.value
-	if err == nil {
+	if err == nil && live.workspaceID == capture.value.workspaceID {
 		capture.value = live
 	}
 }
