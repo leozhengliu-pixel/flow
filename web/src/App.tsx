@@ -2203,7 +2203,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return next === state ? current : { ...current, teamPinnedResources: next.resources, teamResourceSections: next.sections };
   }))), []);
   const localCheckpoint = localCheckpointRef.current;
-  const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
+  const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceId === data?.workspace.id && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
   const localRealtimeScope = !snapshotUnconfirmed && renderedStartup ? localSliceScope(data) : undefined;
   // Resource-window manifests carry the domain-event head for legacy wakeups.
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;

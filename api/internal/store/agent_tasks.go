@@ -132,7 +132,8 @@ func scanAgentTask(scan func(...any) error) (domain.AgentTask, error) {
 }
 
 func (s *SQLiteStore) AgentTask(ctx context.Context, workspace, id string) (domain.AgentTask, error) {
-	return scanAgentTask(s.db.QueryRowContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id).Scan)
+	query, args := streamWorkspaceQuery(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id)
+	return scanAgentTask(s.db.QueryRowContext(ctx, query, args...).Scan)
 }
 
 // ListAgentTasks lists a resource's sessions (or, with appUserID and no

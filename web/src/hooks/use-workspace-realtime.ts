@@ -23,7 +23,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -54,6 +54,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   // cursor must not tear down an active stream or release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const baselineRef = useLatestRef(baselineCursor)
+  const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
   const cursorSchema = syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
 
@@ -78,7 +79,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       latestCursor = cursor
       window.clearTimeout(cursorTimer)
       cursorTimer = window.setTimeout(() => {
-        if (!disposed && latestCursor) void saveRealtimeCursor(workspaceKey, latestCursor, viewerId, cursorSchema)
+        if (!disposed && latestCursor) void saveRealtimeCursor(workspaceKey, latestCursor, viewerId, cursorSchema, workspaceId)
       }, 300)
     }
     // Consecutive self-contained entity patches (a bulk edit, an agent run) are applied in one task, so React
@@ -184,6 +185,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
     }
     const disconnect = connectSharedRealtime({
       workspaceKey,
+      workspaceId,
       userId: viewerId,
       schema: cursorSchema,
       localStore: scope && {
@@ -205,6 +207,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       url: cursor => {
         const params = new URLSearchParams({ workspace: workspaceKey, issues: 'paged' })
         if (syncV2) params.set('sync', '2')
+        if (workspaceId) params.set('workspaceId', workspaceId)
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
@@ -222,7 +225,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

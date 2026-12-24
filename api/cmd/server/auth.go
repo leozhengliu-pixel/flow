@@ -794,6 +794,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
+	if r.URL.Path == "/api/realtime/events" && r.URL.Query().Has("workspaceId") {
+		if !s.matchStreamWorkspace(w, r, key, r.URL.Query().Get("workspaceId")) {
+			return false
+		}
+	}
 	editorSave := false
 	if s.canUseDocumentPointSave(r) && r.Method == http.MethodPatch {
 		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {

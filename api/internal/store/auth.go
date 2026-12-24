@@ -1006,8 +1006,8 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
 	var role, status string
-	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
-		`SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}, &role, &status)
+	query, args := streamWorkspaceQuery(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID)
+	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole, query, args, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrAuthForbidden
 	}

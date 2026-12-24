@@ -61,10 +61,11 @@ func (s *SQLiteStore) readIssueViewerEpoch(ctx context.Context, workspaceID, use
 	var generation string
 	var active int
 	var epoch int64
-	err := s.db.QueryRowContext(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.generation,
+	query, args := streamWorkspaceQuery(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.generation,
 		COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "w.workspace_id")+`),0)
 		FROM workspace_states w CROSS JOIN record_journal_mode m JOIN auth_users u ON u.id=?
-		WHERE w.workspace_id=? AND m.id=1 AND m.enabled=1`, userID, workspaceID).
+		WHERE w.workspace_id=? AND m.id=1 AND m.enabled=1`, userID, workspaceID)
+	err := s.db.QueryRowContext(ctx, query, args...).
 		Scan(&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &generation, &epoch)
 	user.Email, user.Active, user.EmailVerified, user.Deleted = email.String, active == 1, verified.Valid, deleted.Valid
 	return user, generation, epoch, err
