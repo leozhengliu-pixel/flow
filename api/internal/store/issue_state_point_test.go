@@ -16,6 +16,7 @@ func statePointFixture(t *testing.T, child bool) (scaleFixture, *SQLiteStore, do
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 	scope := IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{StateID: new("p21-completed")}}
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace.URLKey, "state.boundaries", "", nil, func(data *domain.Bootstrap) error {
+		scope.RelatedIDs = nil // A retried write calls this again.
 		if data.TeamSettings == nil {
 			data.TeamSettings = make(map[string]domain.TeamSettings)
 		}
