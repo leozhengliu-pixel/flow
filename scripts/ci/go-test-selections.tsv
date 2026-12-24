@@ -603,6 +603,7 @@ dialect	./cmd/server	TestPublicCommentsHTTPDifferential
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
+dialect	./cmd/server	TestPulseSummaryPeerCommit
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
@@ -1060,6 +1061,7 @@ dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
+dialect	./cmd/server	TestSettingsPatchKeyCase
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
