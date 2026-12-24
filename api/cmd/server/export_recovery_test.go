@@ -22,7 +22,7 @@ func seedQueuedExports(t *testing.T, f scalePlatformFixture, owner string, jobs 
 		jobs[i].UserID, jobs[i].Format, jobs[i].Status = owner, "json", "queued"
 	}
 	ctx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "exportJobs")
-	if err := f.resources.repo.MutateWorkspace(ctx, f.data.Workspace.URLKey, "test.exports", "", nil, func(data *domain.Bootstrap) error {
+	if err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "test.exports", "", nil, func(data *domain.Bootstrap) error {
 		data.ExportJobs = jobs
 		return nil
 	}); err != nil {
@@ -32,7 +32,7 @@ func seedQueuedExports(t *testing.T, f scalePlatformFixture, owner string, jobs 
 
 func storedExport(t *testing.T, f scalePlatformFixture, id string) domain.ExportJob {
 	t.Helper()
-	job, found, err := f.resources.repo.ExportJobRecord(t.Context(), f.data.Workspace.URLKey, "", id, true)
+	job, found, err := f.repository.ExportJobRecord(t.Context(), f.data.Workspace.URLKey, "", id, true)
 	if err != nil || !found {
 		t.Fatalf("read export %s: found=%t err=%v", id, found, err)
 	}
@@ -40,8 +40,8 @@ func storedExport(t *testing.T, f scalePlatformFixture, id string) domain.Export
 }
 
 func TestExportRecoveryWriteFailures(t *testing.T) {
-	for _, exhaust := range []bool{false, true} {
-		t.Run(fmt.Sprintf("exhaust=%t", exhaust), func(t *testing.T) {
+	for _, failures := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("failures=%d", failures), func(t *testing.T) {
 			repo := scaleServerStore(t)
 			f := resourceAccessScaleFixture(t, repo)
 			key, id := f.data.Workspace.URLKey, idgen.New("export_")
@@ -50,7 +50,7 @@ func TestExportRecoveryWriteFailures(t *testing.T) {
 			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
 				writes++
 				// Completion, reserve the last attempt, completion, record failure.
-				if writes == 1 || exhaust && writes == 3 {
+				if writes == 1 || failures >= 2 && writes == 3 || failures == 3 && writes == 4 {
 					return errors.New("injected write failure")
 				}
 				return apply()
@@ -58,17 +58,30 @@ func TestExportRecoveryWriteFailures(t *testing.T) {
 			defer repo.SetWorkspaceCoordinator(nil)
 			f.service.completeExport(key, id)
 			job := storedExport(t, f, id)
-			if !exhaust {
+			if failures == 1 {
 				if writes != 3 || job.Status != "completed" || job.Filename == "" || job.Error != "" {
 					t.Fatalf("writes=%d status=%s filename=%q error=%q", writes, job.Status, job.Filename, job.Error)
 				}
 				return
 			}
+			repo.SetWorkspaceCoordinator(nil)
+			if failures == 3 {
+				if job.Status != "queued" {
+					t.Fatalf("before recovery: %s", job.Status)
+				}
+				// The last completion and the write of its failure both failed.
+				// A fresh worker may only finish recording the failure.
+				s := exportScheduler(t, repo, key)
+				if err := s.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), time.Now().UTC().Add(3*time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				job = storedExport(t, f, id)
+				reloadDeliveryWorkspace(t, repo, key)
+			}
 			if writes != 4 || job.Status != "failed" || job.CompletedAt == nil || job.Error == "" || strings.Contains(job.Error, "injected") {
 				t.Fatalf("writes=%d status=%s error=%q", writes, job.Status, job.Error)
 			}
-			repo.SetWorkspaceCoordinator(nil)
-			// Hold the detached work until we have checked the retry response.
+			// A stopped server leaves the retry queued for a new worker.
 			s := &server{store: repo, authDisabled: true}
 			<-s.backgroundWork().stop()
 			r := httptest.NewRequest(http.MethodPost, "/api/exports/"+id+"/retry", nil).WithContext(workspaceFixtureContext(t.Context()))
@@ -87,6 +100,17 @@ func TestExportRecoveryWriteFailures(t *testing.T) {
 	}
 }
 
+func exportScheduler(t *testing.T, repo *store.SQLiteStore, key string) *server {
+	t.Helper()
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view, authDisabled: true}
+	cleanupTestServer(t, s)
+	return s
+}
+
 func TestExportRecoveryAfterRestart(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
@@ -100,12 +124,7 @@ func TestExportRecoveryAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	peer := openScaleServerTestStore(t, config)
-	view, err := peer.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.data.Workspace.URLKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &server{store: view, authDisabled: true}
-	cleanupTestServer(t, s)
+	s := exportScheduler(t, peer, f.data.Workspace.URLKey)
 	for i, want := range []int{8, 9} {
 		if err := s.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), now.Add(time.Duration(i)*time.Minute)); err != nil {
 			t.Fatal(err)
@@ -163,6 +182,10 @@ func TestExportRecoveryRemoval(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else if err := repo.ErasePersonFromWorkspace(t.Context(), key, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			s := exportScheduler(t, repo, key)
+			if err := s.processDueDeliveries(store.WithColdWork(t.Context(), "delivery-scheduler"), time.Now().UTC()); err != nil {
 				t.Fatal(err)
 			}
 			f.service.completeExport(key, id)
