@@ -3611,6 +3611,7 @@ dialect	./internal/store	TestTypedSyncRequestVisitor
 dialect	./internal/store	TestTypedWindowDecodeAdmission
 dialect	./internal/store	TestUnpublishedFirstLoad
 dialect	./internal/store	TestUnpublishedMarksShareOneReload
+dialect	./internal/store	TestUnpublishedPolicyWriteStream
 dialect	./internal/store	TestUnpublishedRename
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
