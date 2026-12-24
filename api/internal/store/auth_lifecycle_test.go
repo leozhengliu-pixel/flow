@@ -272,7 +272,7 @@ func TestWorkspaceInvitationAndMemberAdministrationLifecycle(t *testing.T) {
 	if err != nil || len(invitations) != 1 || invitations[0].Status != "pending" {
 		t.Fatalf("invitations=%#v err=%v", invitations, err)
 	}
-	resent, err := repository.ResendInvitation(ctx, workspaceID, invitation.ID)
+	resent, err := repository.ResendInvitation(ctx, workspaceID, invitation.ID, adminID)
 	if err != nil || resent.ID == invitation.ID || resent.Token == invitation.Token {
 		t.Fatalf("resent=%#v err=%v", resent, err)
 	}

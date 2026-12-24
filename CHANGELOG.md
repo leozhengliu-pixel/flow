@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Only active workspace owners and admins can send or resend invitations for either role.
 - Live updates and local issue sync keep their place when a workspace changes its address.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.

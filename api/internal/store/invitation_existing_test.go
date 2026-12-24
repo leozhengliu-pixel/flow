@@ -191,3 +191,14 @@ func TestInvitationSuspensionDate(t *testing.T) {
 		t.Fatalf("status %s, %v", status, err)
 	}
 }
+
+func TestInvitationIssuerRole(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	member := originTestMember(t, f.SQLiteStore, f.data, "Inviter "+ws)
+	for _, role := range []string{"owner", "admin"} {
+		if _, err := f.Invite(ctx, ws, member.ID, "new@example.test", role, nil); !errors.Is(err, ErrAuthForbidden) {
+			t.Errorf("member inviting %s: %v", role, err)
+		}
+	}
+}

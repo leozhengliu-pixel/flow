@@ -615,10 +615,9 @@ func (s *SQLiteStore) inviteSCIMLinkedAccount(ctx context.Context, workspaceID, 
 	if !validWorkspaceRole(role) {
 		role = "member"
 	}
-	// The inviter is the workspace's longest-standing owner; the invited
-	// account itself when the workspace has none.
+	// The inviter is the longest-standing active owner or, failing that, an admin.
 	inviter := userID
-	if err := s.db.QueryRowContext(ctx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND role='owner' AND status='active' ORDER BY joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := s.db.QueryRowContext(ctx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND role IN ('owner','admin') AND status='active' ORDER BY CASE WHEN role='owner' THEN 0 ELSE 1 END,joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	token, err := randomToken()
@@ -626,7 +625,7 @@ func (s *SQLiteStore) inviteSCIMLinkedAccount(ctx context.Context, workspaceID, 
 		return nil, err
 	}
 	item := domain.Invitation{ID: idgen.New("invite_"), WorkspaceID: workspaceID, Email: input.Email, Role: role, TeamIDs: []string{}, Status: "pending", InviterID: inviter, ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now, Token: token}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO workspace_invitations(id,workspace_id,email,role,team_ids,token_hash,inviter_id,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, item.ID, workspaceID, item.Email, item.Role, []byte("[]"), tokenHash(token), inviter, item.Status, formatStoredTime(item.ExpiresAt), stamp); err != nil {
+	if err := s.insertInvitation(ctx, item, ""); err != nil {
 		return nil, err
 	}
 	return &item, nil

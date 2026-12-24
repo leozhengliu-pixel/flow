@@ -46,10 +46,11 @@ export interface InviteMembersDialogProps {
   onClose: () => void;
   /** Runs after the invitations were created (e.g. to reload the member list). */
   onInvited?: (invitations: Invitation[]) => void | Promise<void>;
+  canInviteAdmin: boolean;
   defaultRole?: InviteRole;
 }
 
-export function InviteMembersDialog({ workspace, teams, teamSettings, open, onClose, onInvited, defaultRole = "member" }: InviteMembersDialogProps) {
+export function InviteMembersDialog({ workspace, teams, teamSettings, open, onClose, onInvited, canInviteAdmin, defaultRole = "member" }: InviteMembersDialogProps) {
   const { t } = useI18n();
   const emailId = useId();
   const roleId = useId();
@@ -57,7 +58,8 @@ export function InviteMembersDialog({ workspace, teams, teamSettings, open, onCl
   const [error, setError] = useState("");
   /** "Select a team for guest access" shows under the team picker, the email and send errors under Email. */
   const [teamError, setTeamError] = useState("");
-  const [role, setRole] = useState<InviteRole>(defaultRole);
+  const [selectedRole, setRole] = useState<InviteRole>(defaultRole);
+  const role = selectedRole === "admin" && !canInviteAdmin ? "member" : selectedRole;
   const activeTeams = useMemo(() => teams.filter((team) => !team.retiredAt), [teams]);
   const [teamIds, setTeamIds] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
@@ -145,7 +147,7 @@ export function InviteMembersDialog({ workspace, teams, teamSettings, open, onCl
         </div>
         <div className="invite-members-dialog__field is-role">
           <label id={roleId}>{t("Role")}</label>
-          <InviteRoleSelect labelledBy={roleId} value={role} onChange={(next) => { setRole(next); setTeamError(""); }} />
+          <InviteRoleSelect canInviteAdmin={canInviteAdmin} labelledBy={roleId} value={role} onChange={(next) => { setRole(next); setTeamError(""); }} />
         </div>
         <div className="invite-members-dialog__field is-team">
           <label>
@@ -228,7 +230,7 @@ function InviteTeamSelect({ teams, teamSettings, value, onChange }: {
   );
 }
 
-function InviteRoleSelect({ labelledBy, value, onChange }: { labelledBy: string; value: InviteRole; onChange: (role: InviteRole) => void }) {
+function InviteRoleSelect({ canInviteAdmin, labelledBy, value, onChange }: { canInviteAdmin: boolean; labelledBy: string; value: InviteRole; onChange: (role: InviteRole) => void }) {
   const { t } = useI18n();
   return (
     <Select.Root value={value} onValueChange={(next) => onChange(next as InviteRole)}>
@@ -241,7 +243,7 @@ function InviteRoleSelect({ labelledBy, value, onChange }: { labelledBy: string;
       <Select.Portal>
         <Select.Content data-flow-motion="floating" className="invite-members-role-menu" position="item-aligned">
           <Select.Viewport>
-            {INVITE_ROLE_OPTIONS.map((option) => (
+            {INVITE_ROLE_OPTIONS.filter((option) => option.value !== "admin" || canInviteAdmin).map((option) => (
               <Select.Item key={option.value} value={option.value} className="invite-members-role-option">
                 <Select.ItemText>
                   <span className="invite-members-role__name">{t(option.label)}</span>

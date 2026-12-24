@@ -2645,13 +2645,13 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.EqualFold(input.Role, "owner") && !s.authDisabled {
+	if workspaceAdminRole(input.Role) && !s.authDisabled {
 		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
 		if writeAuthCheckFailure(w, err) {
 			return
 		}
 		if err != nil || status != "active" || !workspaceAdminRole(role) {
-			writeError(w, http.StatusForbidden, "Only workspace owners and admins can invite owners")
+			writeError(w, http.StatusForbidden, "Only workspace owners and admins can invite owners and admins")
 			return
 		}
 	}
@@ -2888,7 +2888,7 @@ func (s *server) resendInvitation(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, resent)
 		return
 	}
-	invitation, err := s.store.ResendInvitation(r.Context(), data.Workspace.ID, r.PathValue("invitationId"))
+	invitation, err := s.store.ResendInvitation(r.Context(), data.Workspace.ID, r.PathValue("invitationId"), authUser(r).ID)
 	if err == nil && s.mailer != nil {
 		// The resent email comes from whoever resent it, so replies reach someone who is acting on it now.
 		err = s.mailer.sendInvitation(invitation.Email, data.Workspace.Name, authUser(r), invitation.Token)

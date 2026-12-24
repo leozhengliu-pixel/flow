@@ -1611,6 +1611,10 @@ func (s *SQLiteStore) TeamMembership(ctx context.Context, workspaceID, teamID, u
 }
 
 func (s *SQLiteStore) Invite(ctx context.Context, workspaceID, inviterID, email, role string, teamIDs []string) (domain.Invitation, error) {
+	return s.issueInvitation(ctx, workspaceID, inviterID, email, role, teamIDs, "")
+}
+
+func (s *SQLiteStore) issueInvitation(ctx context.Context, workspaceID, inviterID, email, role string, teamIDs []string, replaceID string) (domain.Invitation, error) {
 	email = normalizeEmail(email)
 	if !validWorkspaceRole(role) || !strings.Contains(email, "@") || role == "guest" && len(teamIDs) == 0 {
 		return domain.Invitation{}, fmt.Errorf("invalid invitation")
@@ -1630,9 +1634,41 @@ func (s *SQLiteStore) Invite(ctx context.Context, workspaceID, inviterID, email,
 	}
 	now := time.Now().UTC()
 	item := domain.Invitation{ID: idgen.New("invite_"), WorkspaceID: workspaceID, Email: email, Role: role, TeamIDs: teamIDs, Status: "pending", InviterID: inviterID, ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now, Token: token}
-	teamRaw, _ := json.Marshal(teamIDs)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO workspace_invitations(id,workspace_id,email,role,team_ids,token_hash,inviter_id,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, item.ID, workspaceID, email, role, teamRaw, tokenHash(token), inviterID, item.Status, formatStoredTime(item.ExpiresAt), formatStoredTime(now))
-	return item, err
+	return item, s.insertInvitation(ctx, item, replaceID)
+}
+
+func (s *SQLiteStore) insertInvitation(ctx context.Context, item domain.Invitation, replaceID string) error {
+	teamRaw, _ := json.Marshal(item.TeamIDs)
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if tx.dialect == "sqlite" {
+			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+				return err
+			}
+		}
+		if isWorkspaceAdminRole(item.Role) {
+			var role string
+			err := tx.QueryRowContext(ctx, "SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=? AND status='active'"+s.documentBodyReadLock(), item.WorkspaceID, item.InviterID).Scan(&role)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if !isWorkspaceAdminRole(role) {
+				return ErrAuthForbidden
+			}
+		}
+		if replaceID != "" {
+			result, err := tx.ExecContext(ctx, "UPDATE workspace_invitations SET status='revoked' WHERE id=? AND workspace_id=? AND status='pending'", replaceID, item.WorkspaceID)
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return err
+			} else if n != 1 {
+				return ErrAuthForbidden
+			}
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO workspace_invitations(id,workspace_id,email,role,team_ids,token_hash,inviter_id,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", item.ID, item.WorkspaceID, item.Email, item.Role, teamRaw, tokenHash(item.Token), item.InviterID, item.Status, formatStoredTime(item.ExpiresAt), formatStoredTime(item.CreatedAt))
+		return err
+	})
 }
 
 func (s *SQLiteStore) AcceptInvitation(ctx context.Context, token, userID string) (domain.WorkspaceMembership, error) {
@@ -2006,18 +2042,15 @@ func (s *SQLiteStore) RevokeInvitation(ctx context.Context, workspaceID, invitat
 	return nil
 }
 
-func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitationID string) (domain.Invitation, error) {
-	var email, role, inviterID, teamRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT email,role,inviter_id,team_ids FROM workspace_invitations WHERE id=? AND workspace_id=? AND status='pending'`, invitationID, workspaceID).Scan(&email, &role, &inviterID, &teamRaw)
+func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitationID, actorID string) (domain.Invitation, error) {
+	var email, role, teamRaw string
+	err := s.db.QueryRowContext(ctx, "SELECT email,role,team_ids FROM workspace_invitations WHERE id=? AND workspace_id=? AND status='pending'", invitationID, workspaceID).Scan(&email, &role, &teamRaw)
 	if err != nil {
 		return domain.Invitation{}, ErrAuthForbidden
 	}
 	var teamIDs []string
 	_ = json.Unmarshal([]byte(teamRaw), &teamIDs)
-	if _, err := s.db.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE id=?`, invitationID); err != nil {
-		return domain.Invitation{}, err
-	}
-	return s.Invite(ctx, workspaceID, inviterID, email, role, teamIDs)
+	return s.issueInvitation(ctx, workspaceID, actorID, email, role, teamIDs, invitationID)
 }
 
 // SetTeamMembership adds (origin manual), updates or removes a team
