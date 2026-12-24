@@ -13,14 +13,20 @@ func descendantTeamIDs(data *domain.Bootstrap, root string) []string {
 
 // Parent changes can copy the memberships of a whole subtree. Take the
 // account locks before checking the session and the editor's membership.
-// Use the database directory even when this server's copy is behind.
-func lockTeamMoveAccounts(ctx context.Context, tx *sqlTx, workspace string) error {
+// Use the same subtree as the insert. A callback without a team hint can
+// choose any subtree, so in that case cover every team in the workspace.
+func lockTeamMoveAccounts(ctx context.Context, tx *sqlTx, data domain.Bootstrap, teamID string) error {
 	if tx.dialect == "sqlite" {
 		return nil
 	}
+	clause, args := "workspace_id=?", []any{data.Workspace.ID}
+	if teamID != "" {
+		filter, ids := bindList("team_id", append([]string{teamID}, descendantTeamIDs(&data, teamID)...))
+		clause += " AND " + filter
+		args = append(args, ids...)
+	}
 	return lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id IN
- (SELECT user_id FROM team_memberships WHERE workspace_id=(SELECT workspace_id FROM workspace_states WHERE workspace_key=?))
- ORDER BY id FOR SHARE`, workspace)
+ (SELECT user_id FROM team_memberships WHERE `+clause+`) ORDER BY id FOR SHARE`, args...)
 }
 
 func teamParentChange(event string, payload any) bool {

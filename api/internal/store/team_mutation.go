@@ -144,8 +144,12 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				return PreWriteDatabaseError(err)
 			}
 			defer tx.Rollback()
-			if settingsInput.ParentTeamID != nil {
-				if err := lockTeamMoveAccounts(ctx, tx, workspaceKey); err != nil {
+			if settingsInput.ParentTeamID != nil && tx.dialect != "sqlite" {
+				data, ok := s.storedWorkspace(workspaceKey)
+				if !ok {
+					return ErrAuthForbidden
+				}
+				if err := lockTeamMoveAccounts(ctx, tx, data, mutationAggregateID(ctx)); err != nil {
 					return err
 				}
 			}
@@ -230,7 +234,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				return err
 			}
 			defer tx.Rollback()
-			if err := lockTeamMoveAccounts(ctx, tx, workspaceKey); err != nil {
+			if err := lockTeamMoveAccounts(ctx, tx, next, snap.hintID); err != nil {
 				return err
 			}
 		}

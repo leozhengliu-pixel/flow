@@ -2257,7 +2257,7 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 	}
 	defer tx.Rollback()
 	if event != nil && teamParentChange(event.Type, event.Payload) {
-		if err := lockTeamMoveAccounts(ctx, tx, workspaceKey); err != nil {
+		if err := lockTeamMoveAccounts(ctx, tx, *data, event.AggregateID); err != nil {
 			return err
 		}
 	}

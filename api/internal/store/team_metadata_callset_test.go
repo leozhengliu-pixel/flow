@@ -194,6 +194,7 @@ func TestScaleTeamMetadataCallset(t *testing.T) {
 		// Select the inputs for existing legacy or COLD writes.
 		"internal/store/default_cold.go:coldLegacyMutationFields":            1,
 		"internal/store/team_settings_patch.go:teamSettingsPatchFromContext": 1,
+		"internal/store/team_hierarchy.go:teamParentChange":                  1,
 	}
 	cold := map[string]string{
 		"cmd/server/main.go:updateTeam":                                     "server/main.go:updateTeam",

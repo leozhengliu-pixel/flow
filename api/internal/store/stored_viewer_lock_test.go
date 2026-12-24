@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,10 +115,14 @@ func TestStoredViewerJoinOrder(t *testing.T) {
 	for name, open := range loopAppendStoreOpeners(t) {
 		t.Run(name, func(t *testing.T) {
 			f := seedJournalScaleDatabase(t, open())
-			var account, team bool
+			createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, "moving-team")
+			var account, team, joined bool
 			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
 				if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR SHARE") {
 					account = true
+				}
+				if strings.HasPrefix(q, "INSERT INTO team_memberships") {
+					joined = true
 				}
 				if strings.Contains(q, "FROM team_memberships") && strings.Contains(q, "FOR UPDATE") {
 					team = true
@@ -126,18 +131,18 @@ func TestStoredViewerJoinOrder(t *testing.T) {
 					}
 				}
 			})
-			if err := f.SetTeamMembership(ctx, f.data.Workspace.ID, f.data.Teams[0].ID, f.data.Viewer.ID, "owner", true); err != nil {
+			if err := f.SetTeamMembership(ctx, f.data.Workspace.ID, "moving-team", f.data.Viewer.ID, "owner", true); err != nil {
 				t.Fatal(err)
 			}
-			if f.dialect != "sqlite" && (!team || !account) {
+			if !joined || f.dialect != "sqlite" && (!team || !account) {
 				t.Error("missing membership locks")
 			}
 			createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, "new-parent")
 			account = false
 			inserted := false
-			move := WithSQLStatementObserver(t.Context(), func(q string) {
+			move := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 				if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR SHARE") {
-					account = true
+					account = slices.Contains(args, any("moving-team")) && !slices.Contains(args, any(f.data.Teams[0].ID))
 				}
 				if strings.HasPrefix(q, "INSERT INTO team_memberships") {
 					inserted = true
@@ -146,7 +151,7 @@ func TestStoredViewerJoinOrder(t *testing.T) {
 					}
 				}
 			})
-			child := f.data.Teams[0].ID
+			child := "moving-team"
 			err := f.MutateWorkspace(WithColdWork(move, "team fixture"), f.data.Workspace.URLKey, "team.settings_updated", child, map[string]string{"parentTeamId": "new-parent"}, func(data *domain.Bootstrap) error {
 				settings := data.TeamSettings[child]
 				settings.ParentTeamID = "new-parent"
