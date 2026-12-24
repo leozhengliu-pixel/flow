@@ -55,7 +55,7 @@ func IsDatabaseError(err error) bool {
 var ErrDatabaseWriteBusy = errors.New("database write is busy")
 
 // ErrDatabaseUnavailable marks a connection failure or deadline in a
-// pre-write read. Only callers that know the write has not started wrap it.
+// pre-write read. Only callers that know that nothing was committed wrap it.
 var ErrDatabaseUnavailable = errors.New("database temporarily unavailable")
 
 // PreWriteDatabaseError marks retryable SQL read errors before a write starts.
