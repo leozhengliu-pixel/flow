@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Guests can accept a higher role. Invitations respect directory suspensions and expire when a member is removed.
 - When you accept an invitation, you join the workspace and only the teams the sender can still add you to.
 - Only active workspace owners and admins can send or resend invitations for either role.
 - Live updates and local issue sync keep their place when a workspace changes its address.

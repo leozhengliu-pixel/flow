@@ -270,3 +270,45 @@ func TestInvitationCurrentTeams(t *testing.T) {
 		}
 	}
 }
+
+func TestInvitationReturnRules(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	invite := func(user domain.User, role string) domain.Invitation {
+		t.Helper()
+		invitation, err := f.Invite(ctx, ws, f.data.Viewer.ID, user.Email, role, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return invitation
+	}
+	for _, role := range []string{"owner", "admin"} {
+		user := originTestMember(t, f.SQLiteStore, f.data, ws+" guest "+role)
+		if err := f.UpdateMemberRole(ctx, ws, user.ID, "guest"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := f.AcceptInvitation(ctx, invite(user, role).Token, user.ID); err != nil || got.Role != titleRole(role) {
+			t.Errorf("guest invited as %s got %q: %v", role, got.Role, err)
+		}
+	}
+	user := originTestMember(t, f.SQLiteStore, f.data, ws+" removed")
+	old := invite(user, "member")
+	if err := f.RemoveMember(ctx, ws, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, old.Token, user.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("older invitation: %v", err)
+	}
+	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: user.Email, Email: user.Email, Active: false}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("directory suspension: %v", err)
+	}
+	if _, status, err := f.WorkspaceRole(ctx, ws, user.ID); err != nil || status != "suspended" {
+		t.Errorf("status %q: %v", status, err)
+	}
+}

@@ -1677,14 +1677,14 @@ func (s *SQLiteStore) AcceptInvitation(ctx context.Context, token, userID string
 }
 
 // A returning member may regain a higher role. Active members keep their
-// role, with the guest-to-member change as the sole exception.
+// role unless they are guests accepting a higher role.
 func invitationRole(current, status, invited string, managed bool) string {
 	if managed {
 		return current
 	}
 	if status == "active" {
-		if current == "guest" && invited == "member" {
-			return "member"
+		if current == "guest" && validWorkspaceRole(invited) {
+			return invited
 		}
 		return current
 	}
@@ -1763,6 +1763,35 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		if err != nil && !joining {
 			return err
 		}
+		// Keep the last departure date even after a later rejoin. An older
+		// invitation cannot grant teams on a subsequent membership either.
+		var last sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT MAX(left_at) FROM workspace_departures WHERE workspace_id=? AND user_id=?", workspaceID, userID).Scan(&last); err != nil {
+			return err
+		}
+		older := func(date string) bool {
+			created, e1 := time.Parse(time.RFC3339Nano, createdRaw)
+			at, e2 := time.Parse(time.RFC3339Nano, date)
+			return e1 == nil && e2 == nil && created.Before(at)
+		}
+		if older(last.String) {
+			return ErrAuthExpired
+		}
+		if state == "suspended" {
+			var directory int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM auth_identities WHERE issuer=? AND user_id=? AND provider IN ('scim',?)", workspaceID, userID, scimDeletedProvider).Scan(&directory); err != nil {
+				return err
+			}
+			if directory != 0 {
+				return ErrAuthExpired
+			}
+			if err := tx.QueryRowContext(ctx, "SELECT MAX(created_at) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='workspace_member.suspended'", workspaceID, eventAggregateKey(userID)).Scan(&last); err != nil {
+				return err
+			}
+			if older(last.String) {
+				return ErrAuthExpired
+			}
+		}
 		role = invited
 		if !joining {
 			role = invitationRole(current, state, invited, metadata.WorkspaceSettings.SCIMEnabled && managed != 0)
@@ -1786,19 +1815,6 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return ErrConcurrentWrite
 			}
 		} else {
-			if state == "suspended" {
-				// Older memberships can lack a dated suspension event.
-				var last sql.NullString
-				if err := tx.QueryRowContext(ctx, `SELECT MAX(created_at) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='workspace_member.suspended'`, workspaceID, eventAggregateKey(userID)).Scan(&last); err != nil {
-					return err
-				}
-				created, createdErr := time.Parse(time.RFC3339Nano, createdRaw)
-				suspended, suspendedErr := time.Parse(time.RFC3339Nano, last.String)
-				if createdErr == nil && suspendedErr == nil && created.Before(suspended) {
-					return ErrAuthExpired
-				}
-			}
-
 			// This path only activates or promotes. A demotion would also
 			// require the workspace and viewer checks in prepareMemberRoleTx.
 			if state != "active" || role != current {

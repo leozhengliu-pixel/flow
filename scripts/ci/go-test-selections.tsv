@@ -1584,6 +1584,7 @@ dialect	./internal/store	TestInvitationDuringTeamMove
 dialect	./internal/store	TestInvitationExistingRoles
 dialect	./internal/store	TestInvitationFinalCheck
 dialect	./internal/store	TestInvitationIssuerRole
+dialect	./internal/store	TestInvitationReturnRules
 dialect	./internal/store	TestInvitationSuspensionDate
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile
 dialect	./internal/store	TestIssueAttachmentWriterOutcomes
