@@ -37,3 +37,18 @@ func (s *SQLiteStore) LoseSaveCommitAnswerForTesting(workspace string, cause err
 	}})
 	return func() { s.db.commitHooks.Store(prior) }
 }
+
+// SetObservedCommitAnswerForTesting exposes the commit reply hook for
+// request tests that mark their writes with WithSQLStatementObserver.
+func (s *SQLiteStore) SetObservedCommitAnswerForTesting(answer func() error) func() {
+	if !testing.Testing() {
+		return func() {}
+	}
+	prior := s.db.commitHooks.Swap(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+		if !tx.readOnly && tx.context().Value(sqlStatementObserverKey{}) != nil {
+			return answer()
+		}
+		return nil
+	}})
+	return func() { s.db.commitHooks.Store(prior) }
+}

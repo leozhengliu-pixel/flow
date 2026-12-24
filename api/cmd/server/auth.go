@@ -2798,6 +2798,10 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item, err := s.store.Invite(r.Context(), data.Workspace.ID, authUser(r).ID, email, input.Role, input.TeamIDs)
+		if errors.Is(err, store.ErrAuthForbidden) {
+			respondMutation(w, err, http.StatusCreated, nil)
+			return
+		}
 		if err != nil {
 			writeErrorFor(w, r, http.StatusBadRequest, err)
 			return

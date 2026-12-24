@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,7 +22,7 @@ func isInternalError(err error) bool {
 	if err == nil {
 		return false
 	}
-	return store.IsDatabaseError(err) || objectstore.IsStorageError(err) || looksLikeInternalErrorText(err.Error())
+	return errors.Is(err, store.ErrCommitOutcomeUnknown) || store.IsDatabaseError(err) || objectstore.IsStorageError(err) || looksLikeInternalErrorText(err.Error())
 }
 
 // internalErrorTextPattern matches the fixed phrases MySQL, Postgres, SQLite,
