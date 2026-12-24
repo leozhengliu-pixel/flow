@@ -258,6 +258,7 @@ dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
+dialect	./cmd/server	TestDocumentDirectoryKeepsChildTeamLinks
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
 dialect	./cmd/server	TestDocumentEditAsksForPresentTeam
 dialect	./cmd/server	TestDocumentEventSourceDifferential

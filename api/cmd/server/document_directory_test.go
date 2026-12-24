@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +180,45 @@ func TestScaleDocumentDirectoryUnknownDevelopmentWorkspace(t *testing.T) {
 		}
 		if f.probe.MetadataWorkUsedForTesting() != 0 || f.probe.WorkspaceMetadataDecodes() != 0 {
 			t.Fatal("unknown development workspace retained work or decoded metadata")
+		}
+	}
+}
+
+func TestDocumentDirectoryKeepsChildTeamLinks(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := setupPolicyDifferential(t, repo)
+		id, child := idgen.New("child-document-"), ""
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.document.child", id, nil, func(data *domain.Bootstrap) error {
+			for _, team := range data.Teams {
+				if strings.HasPrefix(team.ID, "m2-child-") {
+					child = team.ID
+				}
+			}
+			data.Documents = []domain.Document{{ID: id, Title: "Child team", Creator: data.Viewer, InheritedTeamIDs: []string{child, f.public}}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		user := f.principals[4].user // member of the private parent
+		key := &domain.APIKey{ID: idgen.New("child-key-"), Actor: "app", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{child}}
+		service := &server{store: f.probe}
+		r, release := beginRequestResourceReads(f.request(user, key, nil))
+		r.Method, r.URL.Path = http.MethodGet, "/api/documents/"+id
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		service.getDocument(w, r)
+		release()
+		var detail domain.Document
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &detail) != nil || detail.ID != id || !slices.Equal(detail.InheritedTeamIDs, key.TeamIDs) {
+			t.Fatalf("expected detail with the selected child team, status %d", w.Code)
+		}
+		r = f.literalRequest(user, key, nil)
+		r.Method, r.URL.Path = http.MethodGet, "/api/documents"
+		w = httptest.NewRecorder()
+		service.listDocuments(w, r)
+		var rows []domain.Document
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].ID != detail.ID || !slices.Equal(rows[0].InheritedTeamIDs, detail.InheritedTeamIDs) {
+			t.Fatalf("list differs from detail, status %d, rows %d", w.Code, len(rows))
 		}
 	}
 }
