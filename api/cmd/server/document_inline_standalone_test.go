@@ -18,6 +18,11 @@ func TestDocumentInlineStandaloneSave(t *testing.T) {
 	ws := f.data.Workspace.URLKey
 	d := newDocumentSaves(t, f.admin, f.host, ws, f.data.Teams[0].ID)
 	sign, token := d.session(f.admin)
+	key := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{f.data.Teams[0].ID}))
+	old := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, 200).SlugID
+	if w := d.save(t.Context(), sign, `{"title":"Renamed"}`); w.Code != 200 || old == "" {
+		t.Fatal("rename", w.Code)
+	}
 	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.inline_documents", "", nil, func(data *domain.Bootstrap) error {
 		for range 2 {
 			data.Documents = append(data.Documents, domain.Document{ID: "repeated", Title: "Extra", Creator: data.Viewer})
@@ -57,6 +62,17 @@ func TestDocumentInlineStandaloneSave(t *testing.T) {
 			t.Fatalf("session checked %v, handoff %v", checked, err)
 		}
 	})
+	for caller, auth := range map[string]func(*http.Request){"session": sign, "key": key} {
+		target := d
+		target.path = "/api/documents/" + old
+		if w := target.save(t.Context(), auth, `{"title":"Edited by `+caller+`"}`); w.Code != 200 {
+			t.Errorf("%s previous slug: %d %s", caller, w.Code, w.Body)
+		}
+		target.path = "/api/documents/missing"
+		if w := target.save(t.Context(), auth, `{"title":"Missing"}`); w.Code != 404 {
+			t.Errorf("%s missing: %d %s", caller, w.Code, w.Body)
+		}
+	}
 	if w := d.save(t.Context(), sign, `{"title":"Updated inline"}`); w.Code != http.StatusOK {
 		t.Fatalf("inline save: %d %s", w.Code, w.Body)
 	}

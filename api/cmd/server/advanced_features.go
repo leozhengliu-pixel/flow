@@ -741,7 +741,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if checkpoint == nil && !foldingBody && !canEditDocument(realtimeDocumentRole(s, *data, *document)) {
 			return store.ErrAuthForbidden
 		}
-		if request.EditorSave && apiKeyDocumentOutsideScope(r, *data, *document) {
+		if (request.EditorSave || installedDocumentTextSave(r)) && apiKeyDocumentOutsideScope(r, *data, *document) {
 			return store.ErrAuthForbidden
 		}
 		workspace = data.Workspace.URLKey

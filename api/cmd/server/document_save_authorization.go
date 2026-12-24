@@ -58,6 +58,14 @@ func (s *server) recheckedDocumentSave(r *http.Request, input documentInput) boo
 		documentSaveShape(input) && documentTextSave(input)
 }
 
+// The ordinary writer resolves previous slugs and checks edit and key
+// permissions on its own input. Links and other changes still need the
+// current-reference check before the limiter.
+func installedDocumentTextSave(r *http.Request) bool {
+	body := requestDocumentBody(r)
+	return r.Method == http.MethodPatch && body != nil && body.installedSave && documentSaveShape(body.input) && documentTextSave(body.input)
+}
+
 // documentTextSave reports a save of nothing but the title or the text.
 func documentTextSave(input documentInput) bool {
 	return (input.Title != nil || input.Content != nil || input.ContentState != nil || input.ContentData != nil) &&

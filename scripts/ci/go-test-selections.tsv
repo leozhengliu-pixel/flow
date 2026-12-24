@@ -284,6 +284,7 @@ dialect	./cmd/server	TestDocumentDetailSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentEditAnswerGolden
 dialect	./cmd/server	TestDocumentEditByPreviousSlug
 dialect	./cmd/server	TestDocumentEditOutsideItsTeam
+dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
 dialect	./cmd/server	TestDocumentInlineStandaloneSave
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint

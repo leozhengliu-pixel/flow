@@ -81,11 +81,26 @@ func TestDocumentAdmissionExpiredSession(t *testing.T) {
 }
 
 func TestDocumentEditAnswerGolden(t *testing.T) {
+	checkDocumentEditAnswers(t, "")
+}
+
+func TestDocumentInlineEditAnswers(t *testing.T) {
+	for _, field := range []string{"documents", "projects"} {
+		t.Run(field, func(t *testing.T) { checkDocumentEditAnswers(t, field) })
+	}
+}
+
+func checkDocumentEditAnswers(t *testing.T, inline string) {
 	f := newInitiativeLinkFixture(t)
 	d := newDocumentSaves(t, f.admin, f.host, f.key, f.private)
 	member, _ := f.join(t, "Outside", "member", f.public)
 	session, _ := d.session(member)
 	key := signedByKey(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public}))
+	if inline != "" {
+		db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+		defer db.Close()
+		inlineCollections(t, f, db, "repeated", inline)
+	}
 	s := f.peers.servers[0]
 	previous := s.apiRateLimits()
 	defer func() { s.apiRateLimiter = previous }()

@@ -182,6 +182,9 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 		err = endErr
 	}
 	if err == nil && installed && workspaceID != "" && pinned == workspaceID {
+		if body := requestDocumentBody(r); body != nil && admitted.rule == routeWriteModes["PATCH /api/documents/{id}"] {
+			body.installedSave = true
+		}
 		if !s.authorizeInstalledWrite(w, r) {
 			return false
 		}

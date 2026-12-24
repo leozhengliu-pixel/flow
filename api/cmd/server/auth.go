@@ -1067,9 +1067,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if admittedWrite != nil {
 		return s.grantWrite(w, r, admittedWrite, data)
 	}
-	if editorSave {
-		// The write checks the document grant, live credential and checkpoint
-		// fence. A preflight would load an unrelated snapshot on stale replicas.
+	if editorSave || installedDocumentTextSave(r) {
+		// The writer checks the edit grant and key scope, including earlier
+		// slugs. Installed saves have also passed the workspace wait above.
 		return true
 	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
