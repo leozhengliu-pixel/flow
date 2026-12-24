@@ -858,8 +858,11 @@ func (s *server) eraseMember(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.refuseSCIMManagedMember(w, r, workspaceID, userID) {
-		return
+	if !erased {
+		started, err := s.store.WorkspaceErasureStarted(r.Context(), workspaceID, userID)
+		if writeAuthCheckFailure(w, err) || !started && s.refuseSCIMManagedMember(w, r, workspaceID, userID) {
+			return
+		}
 	}
 	if member {
 		role, status, err := s.store.WorkspaceRole(r.Context(), workspaceID, userID)

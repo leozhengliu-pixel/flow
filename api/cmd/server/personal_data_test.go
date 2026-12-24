@@ -514,3 +514,70 @@ func TestFinishedErasureStaysFinished(t *testing.T) {
 		})
 	}
 }
+
+func TestAccountDeletionAfterWorkspaceDeparture(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newPersonalDataFixture(t, repo, "left")
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), domain.DeletedUserIdentity(f.user.ID)))
+			if err := (&server{store: repo}).erasePersonInWorkspace(ctx, f.db.key, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				confirmation string
+				want         int
+			}{{"wrong", http.StatusBadRequest}, {f.user.Email, http.StatusNoContent}, {f.user.Email, http.StatusUnauthorized}} {
+				status, _ := personalDataRequest(t, f.member, http.MethodDelete, f.baseURL+"/api/account", map[string]string{"confirmation": test.confirmation}, f.db.key)
+				if status != test.want {
+					t.Fatalf("account deletion returned %d, want %d", status, test.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminFinishesDirectoryMemberErasure(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newPersonalDataFixture(t, repo, "directory")
+			ctx := workspaceFixtureContext(t.Context())
+			if err := repo.MutateWorkspace(ctx, f.db.key, "test.directory", "", nil, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.SCIMEnabled = true
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.CreateSCIMToken(ctx, f.db.workspaceID, "Directory"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.ProvisionSCIMUser(ctx, f.db.workspaceID, f.user.ID, f.user.Email, f.user.DisplayName, f.user.Email, "", "member", true); err != nil {
+				t.Fatal(err)
+			}
+			url := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
+			body := map[string]string{"confirmation": f.user.Email}
+			authRequest[map[string]any](t, f.admin, http.MethodPost, url, body, f.db.key, http.StatusForbidden)
+			func() {
+				defer func() {
+					if got := recover(); got != http.ErrAbortHandler {
+						t.Fatalf("expected interruption before departure, got %v", got)
+					}
+				}()
+				observed := store.WithSQLStatementObserver(store.ContextWithActor(ctx, domain.DeletedUserIdentity(f.user.ID)), func(query string) {
+					if strings.HasPrefix(query, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery')") {
+						panic(http.ErrAbortHandler)
+					}
+				})
+				if err := (&server{store: repo}).eraseAccount(observed, f.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			if managed, err := repo.IsSCIMManagedMember(ctx, f.db.workspaceID, f.user.ID); err != nil || !managed {
+				t.Fatal("expected directory membership", err)
+			}
+			authRequest[map[string]string](t, f.admin, http.MethodPost, url, body, f.db.key, http.StatusOK)
+			if user, err := repo.UserByID(ctx, f.user.ID); err != nil || !user.Deleted {
+				t.Fatal("erasure incomplete", err)
+			}
+		})
+	}
+}
