@@ -63,6 +63,7 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 		if err != nil {
 			return false, err
 		}
+		found := 0
 		for rows.Next() {
 			var key, id string
 			if err := rows.Scan(&key, &id); err != nil {
@@ -73,9 +74,13 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 				rows.Close()
 				return false, ErrBoundedMetadataCoverage
 			}
+			found++
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return false, err
+		}
+		if found != len(ids) {
+			return false, ErrConcurrentWrite
 		}
 	}
 	tx.progressJobs = append(tx.progressJobs, projects...)
@@ -393,10 +398,9 @@ func (s *SQLiteStore) publishProjectProgress(ctx context.Context, job PostCommit
 	}
 	if event.ID != "" {
 		s.dropMetadataCache(ctx, workspace)
-		if s.BoundedMetadataEnabled() {
-			// Delivery must not queue behind a competing install or writer.
-			// A missed refresh leaves the existing source at its old stamp.
-			s.tryRefreshKnownMetadataSourceNow(ctx, workspace)
+		if s.BoundedMetadataEnabled() && s.tryRefreshKnownMetadataSourceNow(ctx, workspace) != nil {
+			// Leave repair to the next reader without waking a worker per job.
+			s.markUnpublished(workspace)
 		}
 		// This is derived state. Notify readers after commit without
 		// triggering project-edit webhooks or automation for an issue write.

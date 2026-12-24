@@ -549,7 +549,9 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return ErrConcurrentWrite
 		}
 	}
-	if original.Team.ID != seed.Team.ID || !reflect.DeepEqual(original.Project, seed.Project) && len(projects) != 0 {
+	// A first assignment can add a project to an empty lock plan.
+	checkProject := len(projects) != 0 || w.input.ProjectMilestoneID != nil || w.moves(original)
+	if original.Team.ID != seed.Team.ID || checkProject && !reflect.DeepEqual(original.Project, seed.Project) {
 		return ErrConcurrentWrite
 	}
 	others, err := w.issueRows(ctx, tx, rows, slices.DeleteFunc(slices.Clone(load), func(id string) bool { return planned[id] }), false)

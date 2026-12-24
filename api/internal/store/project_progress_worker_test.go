@@ -287,3 +287,28 @@ func TestProjectProgressOutboxRenewalAndTakeover(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProjectProgressRefreshAfterBusyWriter(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	ws := f.data.Workspace.URLKey
+	scaleIssuePersistenceUpdate(t, scaleIssuePersistenceView(t, f, true, false), ws, issue, true)
+	view := coldIncrementalReloadedView(t, f, ws)
+	if view.WorkspaceNeedsRefresh(ws) {
+		t.Fatal("fresh view already marked")
+	}
+	view.SetSaveCatchUpSink(func(string) { t.Error("worker woke a refresh") }, nil)
+	job := claimProjectProgressFixture(t, view, ws)
+	view.writeMu.Lock()
+	err := view.RunProjectProgressJob(t.Context(), job)
+	view.writeMu.Unlock()
+	if err != nil || !view.WorkspaceNeedsRefresh(ws) {
+		t.Fatalf("expected a pending reader refresh after progress publication: %v", err)
+	}
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceNeedsRefresh(ws) {
+		t.Fatalf("reader refresh: %v", err)
+	}
+	history := documentSaveInstalledProject(t, view, ws, issue.Project.ID).ProgressHistory
+	if len(history) == 0 || history[len(history)-1].CompletedEstimate != 7 {
+		t.Fatal("reader did not see the completed estimate")
+	}
+}

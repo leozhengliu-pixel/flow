@@ -25,8 +25,9 @@ func boundedIssuePointPatchRequest(r *http.Request) bool {
 type authorizationRetryKey struct{}
 
 type authorizationRetry struct {
-	requested bool
-	workspace string
+	requested         bool
+	workspace         string
+	createWorkspaceID string
 }
 
 // A stale read must rerun with fresh credentials and policy. Only checks
@@ -49,17 +50,18 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			return
 		}
 		patch := boundedIssuePointPatchRequest(r)
+		create := r.Method == http.MethodPost && r.URL.Path == "/api/issue-records" && r.Header.Get("Authorization") == ""
 		get := r.Method == http.MethodGet || r.Method == http.MethodHead
 		directory := isPublicDirectoryRequest(r) || get && slices.Contains([]string{"/api/projects", "/api/project-milestones", "/api/initiatives", "/api/documents"}, r.URL.Path)
 		window := get &&
 			(r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/resource-windows/trash" || scaleSyncRequest(r))
 		issueBootstrap := get && r.URL.Path == "/api/issue-records/bootstrap"
 		bootstrapRoute := issueBootstrap || get && r.URL.Path == "/api/bootstrap"
-		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(patch || window || directory || bootstrapRoute) {
+		if s.store == nil || !s.store.BoundedMetadataEnabled() || s.authDisabled || !(create || patch || window || directory || bootstrapRoute) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if patch {
+		if patch || create {
 			prepareAuthorizationBody(r)
 		}
 		header := w.Header().Clone()
@@ -67,12 +69,14 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		if patch {
 			attempts = 6
 		}
+		var createWorkspaceID string
 		for attempt := range attempts {
-			var retry authorizationRetry
+			retry := authorizationRetry{createWorkspaceID: createWorkspaceID}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, &retry)))
 			if !retry.requested {
 				return
 			}
+			createWorkspaceID = retry.createWorkspaceID
 			clear(w.Header())
 			maps.Copy(w.Header(), header)
 			if err := r.Context().Err(); err != nil {
@@ -112,7 +116,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			}
 		}
 		// The policy moved in every attempt, and none of them refused the caller.
-		if !patch && !issueBootstrap && !directory {
+		if !create && !patch && !issueBootstrap && !directory {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
 			return
 		}

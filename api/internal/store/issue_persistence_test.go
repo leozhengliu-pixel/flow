@@ -785,3 +785,34 @@ func TestScaleIssuePersistenceCanonicalIdentityBoundary(t *testing.T) {
 		t.Fatal("canonical identity mismatch was silently accepted or mutated", err, readErr)
 	}
 }
+
+func TestIssueProgressChecksEveryProject(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
+		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"},
+	}, nil)
+	ws := f.data.Workspace.URLKey
+	view := scaleIssuePersistenceView(t, f, true, false)
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "project.deleted", "destination", nil, func(data *domain.Bootstrap) error {
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input := domain.IssueUpdateInput{ProjectID: new("destination")}
+	_, err := view.UpdateIssueRecord(t.Context(), ws, issue.ID, &issue.Version, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, current *domain.Issue) error {
+		for _, project := range data.Projects {
+			if project.ID == *input.ProjectID {
+				current.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
+				return nil
+			}
+		}
+		return errors.New("expected the original project selection")
+	})
+	if !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("expected concurrent project change, got %v", err)
+	}
+	var project string
+	if err := f.db.QueryRowContext(t.Context(), "SELECT project_id FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID).Scan(&project); err != nil || project != issue.Project.ID {
+		t.Fatalf("stored project=%q err=%v", project, err)
+	}
+}

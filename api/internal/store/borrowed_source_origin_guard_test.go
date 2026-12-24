@@ -206,7 +206,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "c2335deff067672bda5b7e8d6a27a75ddb7e0bb553ee3646b4a14e709156a558",
+		"../../cmd/server/main.go":               "b749f8eb4ac6da7e1bcbc75e9aac79df23cfd9dc02e241c4293be879c3418507",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "5fb59ab52bf021aaf426483681da53e265ce8d254564c495ac889f1d30a0048e",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -231,7 +231,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "834916ea5316fa8ab934a9d4e3929f57b2557fb79d18b1f3a3b8fd58bafdd6bc",
+		"../../cmd/server/issue_record_authorization_read.go": "e4e44f948fde5252071a25756c9fab8cb98389c31c71acd8c7c8dc69ddfe09c5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
@@ -277,7 +277,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
 		"issue_delete_point.go":                 "7695adaf6f60d320384d3a958a10cde76f1e21371c96bb74c6135189476f6f9f",
-		"issue_create_session.go":               "1429cbd682607a0fcd1f4931c9a2f2d6f728a20ad4cf5489ae4dd56a1b57526a",
+		"issue_create_session.go":               "5f45be3f8ef16fc0fba411c72b2d5647a234424ae4d7b6454a9b0159f260692d",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "e4af948df68e5fe37b427de332641dc51511b1348ba53056e200e45e54b5d01b",
