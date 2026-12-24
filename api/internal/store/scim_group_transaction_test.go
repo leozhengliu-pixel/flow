@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"flow/api/internal/idgen"
 )
 
 func TestSCIMGroupLockedLists(t *testing.T) {
@@ -139,5 +141,45 @@ func TestSCIMGroupReadAfterCommit(t *testing.T) {
 	got, err := f.ReplaceSCIMGroupMembers(observed, ws, g.ID, []string{person.User.ID})
 	if !hit || err != nil || len(got.Members) != 1 {
 		t.Fatalf("post-commit read interrupted %v: %v", hit, err)
+	}
+}
+
+func TestDirectoryWritesRequireCatalogWorkspace(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("directory-")
+	data, err := f.CreateWorkspace(ctx, "Directory", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := data.Workspace.ID
+	group, err := f.CreateSCIMGroup(ctx, ws, "", "Existing", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := WorkspacePurgeTarget{Key: key, ID: ws}
+	if err := f.RemoveWorkspaceFromCatalog(ctx, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.PurgeWorkspaceRows(ctx, target, map[string]int64{})
+	for _, name := range []string{"active", "suspended"} {
+		email := ws + name + "@example.test"
+		if _, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: email, Active: name == "active"}); !errors.Is(err, ErrAuthForbidden) {
+			t.Errorf("%s user: %v", name, err)
+		}
+		var count int
+		if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM auth_users WHERE email=?", email).Scan(&count); err != nil || count != 0 {
+			t.Errorf("account creation committed: %d %v", count, err)
+		}
+	}
+	if _, _, err := f.CreateSCIMGroupWithMembers(ctx, ws, "", "New", "admin", nil); !errors.Is(err, ErrAuthForbidden) {
+		t.Errorf("create group: %v", err)
+	}
+	if _, err := f.UpdateSCIMGroup(ctx, ws, group.ID, "", "Renamed", ""); !errors.Is(err, ErrAuthForbidden) {
+		t.Errorf("edit group: %v", err)
+	}
+	var n int
+	if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=?", ws).Scan(&n); err != nil || n != 0 {
+		t.Errorf("memberships: %d %v", n, err)
 	}
 }

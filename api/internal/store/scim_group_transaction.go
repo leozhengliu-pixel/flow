@@ -83,7 +83,6 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 		}
 		ids := slices.Sorted(maps.Keys(affected))
 		roles := (create == nil || replace) && (before.Role != "" || update != nil && update.Role != "")
-		var viewer lockedViewer
 		var targets []string
 		if roles {
 			admins, err := scimAdministrators(ctx, tx, ws)
@@ -95,11 +94,9 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 				return err
 			}
 		}
-		if roles || create != nil {
-			viewer, err = s.lockViewerAfterMemberships(ctx, tx, ws, "")
-			if err != nil {
-				return err
-			}
+		viewer, err := s.lockDirectoryViewer(ctx, tx, ws, "")
+		if err != nil {
+			return err
 		}
 		stamp := formatStoredTime(time.Now())
 		if create != nil {
@@ -280,7 +277,7 @@ func (s *SQLiteStore) lockSCIMUserRoles(ctx context.Context, tx *sqlTx, ws, user
 			return lockedViewer{}, nil, err
 		}
 	}
-	v, err := s.lockViewerAfterMemberships(ctx, tx, ws, user)
+	v, err := s.lockDirectoryViewer(ctx, tx, ws, user)
 	if err != nil {
 		return v, nil, err
 	}

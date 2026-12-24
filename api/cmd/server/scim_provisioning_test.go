@@ -1166,3 +1166,11 @@ func TestSCIMExistingTeamParents(t *testing.T) {
 		})
 	}
 }
+
+func TestSCIMMissingWorkspaceRefusal(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeSCIMStoreError(w, store.ErrAuthForbidden)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "SCIM token is not valid for this workspace") {
+		t.Fatalf("unexpected directory response %d", w.Code)
+	}
+}

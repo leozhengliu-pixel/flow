@@ -1475,6 +1475,7 @@ dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
 dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDirectorySyncLocksTeamMembersBeforeChanges
 dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
+dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound
 dialect	./internal/store	TestDiscussionInputsLiteralReferences
