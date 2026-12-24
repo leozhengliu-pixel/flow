@@ -542,8 +542,27 @@ func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, team
 		return 0, err
 	}
 	d.ids.close()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM issue_records WHERE workspace_key=? AND team_id=?`, workspace, teamID); err != nil {
-		return 0, err
+	// MySQL journal capture keeps the matched keys until the statement
+	// finishes. Bound that set too, after locking all issues in ID order.
+	statement := "DELETE FROM issue_records WHERE workspace_key=? AND team_id=?"
+	if tx.dialect == "mysql" {
+		statement += " LIMIT 500"
+	}
+	for {
+		result, err := tx.ExecContext(ctx, statement, workspace, teamID)
+		if err != nil {
+			return 0, err
+		}
+		if tx.dialect != "mysql" {
+			break
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if n < 500 {
+			break
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issue_collection_counts SET total=total-? WHERE workspace_key=? AND total>=?`, d.count, workspace, d.count); err != nil {
 		return 0, err

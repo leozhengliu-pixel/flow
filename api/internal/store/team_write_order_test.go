@@ -102,9 +102,29 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 	defer view.SetMetadataWorkLimitForTesting(before + (6 << 20))()
 	stop := errors.New("checked counts")
 	event := domain.DomainEvent{ID: "purge-event", Type: "team.deleted", AggregateID: src.Team.ID, Payload: []byte(`{}`)}
-	_, err = view.persistTeamMetadata(t.Context(), tx, ws, f.data, &event, nil, false, false, func(tx *sqlTx) error {
+	deletes := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "DELETE FROM issue_records WHERE workspace_key=? AND team_id=?") {
+			deletes++
+			if f.dialect == "mysql" && !strings.HasSuffix(q, " LIMIT 500") {
+				t.Error("unbounded issue delete during journal capture")
+			}
+		}
+	})
+	_, err = view.persistTeamMetadata(ctx, tx, ws, f.data, &event, nil, false, false, func(tx *sqlTx) error {
 		if err := tx.flushIssueCounts(); err != nil {
 			return err
+		}
+		var remaining int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND team_id=?", ws, src.Team.ID).Scan(&remaining); err != nil {
+			return err
+		}
+		want := 1
+		if f.dialect == "mysql" {
+			want = 11
+		}
+		if remaining != 0 || deletes != want {
+			t.Fatalf("%d issues left after %d deletes, want %d deletes", remaining, deletes, want)
 		}
 		var total int
 		if err := tx.QueryRowContext(t.Context(), "SELECT SUM(total) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='team' AND scope_id=? AND state_id LIKE 'purge-%'", ws, src.Team.ID).Scan(&total); err != nil {
