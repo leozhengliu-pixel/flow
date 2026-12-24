@@ -36,6 +36,7 @@ func TestThreadReplyFanOut(t *testing.T) {
 			{UserID: "dee", IssueID: "issue_1", CommentID: rootID, State: "muted"},
 		},
 	}
+	data.IssueReaders = everyoneReadsIssues
 	reply := data.Comments["issue_1"][2]
 	activity := domain.ActivityEvent{ID: "a1", Type: "comment.created", Actor: users[2], CreatedAt: time.Now()}
 	appendIssueNotifications(data, issue, activity, &reply)

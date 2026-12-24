@@ -109,3 +109,27 @@ describe('project query windows', () => {
     ]) await expect(new ProjectQueryWindow('scope', vi.fn().mockResolvedValue(page)).read({})).rejects.toMatchObject({ status: 501 })
   })
 })
+
+it('holds four bounded pages until a replacement commits and releases each once', async () => {
+  const read = directory()
+  const events: string[] = []
+  const window = new ProjectQueryWindow('workspace', read, PROJECT_WINDOW_MAX_BYTES, {
+    commit: page => events.push('hold ' + page.items[0].id),
+    evict: page => events.push('release ' + page.items[0].id),
+  })
+  for (let i = 0; i < 4; i++) await window.read({}, i)
+  const bytes = window.retainedBytes
+  events.length = 0
+  window.refresh()
+  read.mockRejectedValueOnce(new TypeError('offline'))
+  await expect(window.read({}, 3)).rejects.toThrow('offline')
+  expect(events).toEqual([])
+  expect(window.retainedProjects).toBe(400)
+  expect(window.retainedBytes).toBe(bytes)
+  window.refresh()
+  await window.read({}, 3)
+  expect(window.retainedProjects).toBe(100)
+  expect(window.retainedBytes).toBeLessThan(bytes)
+  window.dispose()
+  expect(events).toEqual(['hold p-300', 'release p-0', 'release p-100', 'release p-200', 'release p-300', 'release p-300'])
+})

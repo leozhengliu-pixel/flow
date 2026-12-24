@@ -28,6 +28,7 @@ func TestNotificationRoutingMentionsAggregationAndPreferences(t *testing.T) {
 	data.NotificationPreferences = map[string]domain.NotificationPreferences{recipient.ID: defaultPreferences(recipient.ID)}
 	data.Notifications = nil
 	data.NotificationDeliveries = nil
+	data.IssueReaders = everyoneReadsIssues
 
 	activity := domain.ActivityEvent{ID: "activity_assignment", Type: "issue.updated", Actor: actor, CreatedAt: time.Now().UTC(), Metadata: map[string]string{"assignee": recipient.ID, "previousAssignee": actor.ID}}
 	appendIssueNotifications(&data, issue, activity, nil)

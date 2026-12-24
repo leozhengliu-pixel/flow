@@ -26,8 +26,8 @@ const consent = (patch = {}) => ({
 })
 
 /** Serves the consent page's team list and installation state. */
-function serve({ teams = [{ id: 't1', name: 'Flow-app', key: 'FLO', color: '#f00', icon: 'Team' }], installation = null }: { teams?: object[]; installation?: object | null } = {}) {
-  client.request.mockImplementation(async (path: string) => path.startsWith('/api/oauth/installation?') ? { installation } : teams)
+function serve({ teams = [{ id: 't1', name: 'Flow-app', key: 'FLO', color: '#f00', icon: 'Team' }], installation = null, closedTeamIds }: { teams?: object[]; installation?: object | null; closedTeamIds?: string[] } = {}) {
+  client.request.mockImplementation(async (path: string) => path.startsWith('/api/oauth/installation?') ? { installation, closedTeamIds } : teams)
 }
 
 function renderAt(search: string) {
@@ -151,6 +151,22 @@ describe('OAuth consent page', () => {
     await user.click(screen.getByRole('combobox', { name: 'Select other teams…' }))
     expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Secret'])
     await user.click(screen.getByRole('option', { name: 'Secret' }))
+    await user.click(screen.getByRole('button', { name: 'Authorize' }))
+    await waitFor(() => expect(api.decideOAuthAuthorization).toHaveBeenCalledWith(expect.objectContaining({ actor: 'app', allPublicTeams: true, teamIds: ['t2'] })))
+  })
+
+  it('offers a team that takes members only by invitation beside all public teams, marked like a private one', async () => {
+    const user = userEvent.setup()
+    serve({ teams: [{ id: 't1', name: 'Flow-app', key: 'FLO' }, { id: 't2', name: 'Invited', key: 'INV' }], closedTeamIds: ['t2'] })
+    api.fetchOAuthAuthorizationRequest.mockResolvedValue(consent({ actor: 'app', scopes: ['read'], scopeLabels: [] }))
+    renderAt('?client_id=c1&redirect_uri=x&response_type=code&scope=read&actor=app')
+    const access = await screen.findByRole('radiogroup', { name: 'Team access' })
+    expect(within(access).getByRole('radio', { name: 'All public teams' })).toBeChecked()
+    await user.click(await within(access).findByRole('radio', { name: 'All public teams and select other teams…' }))
+    await user.click(screen.getByRole('combobox', { name: 'Select other teams…' }))
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Invited'])
+    expect(screen.getByRole('option', { name: 'Invited' }).querySelector('.oauth-team-lock')).not.toBeNull()
+    await user.click(screen.getByRole('option', { name: 'Invited' }))
     await user.click(screen.getByRole('button', { name: 'Authorize' }))
     await waitFor(() => expect(api.decideOAuthAuthorization).toHaveBeenCalledWith(expect.objectContaining({ actor: 'app', allPublicTeams: true, teamIds: ['t2'] })))
   })

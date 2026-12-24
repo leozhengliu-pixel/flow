@@ -116,7 +116,7 @@ describe('shared realtime stream', () => {
   })
   afterEach(() => { vi.useRealTimers() })
 
-  function openTab({ workspace = 'acme', user = 'user-1', useLocks = true, stored, localCursor }: { workspace?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string } = {}): Tab {
+  function openTab({ workspace = 'acme', workspaceId, user = 'user-1', useLocks = true, stored, localCursor }: { workspace?: string; workspaceId?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string } = {}): Tab {
     const messages: RealtimeMessage[] = []
     const status: boolean[] = []
     const roles: string[] = []
@@ -129,6 +129,7 @@ describe('shared realtime stream', () => {
     }
     const dispose = connectSharedRealtime({
       workspaceKey: workspace,
+      workspaceId,
       userId: user,
       url: cursor => `/api/realtime/events?workspace=${workspace}${cursor ? `&since=${cursor}` : ''}`,
       cursor: () => stored ?? cursors[workspace],
@@ -187,7 +188,12 @@ describe('shared realtime stream', () => {
       }
     }
 
-    it.each([false, true])('replays a change after the first forced list read but before recovery finishes (syncV2=%s)', async syncV2 => {
+    it.each([
+      { syncV2: false }, { syncV2: true },
+      { syncV2: true, surface: 'projects-page' as const },
+      { syncV2: true, surface: 'initiatives-page' as const },
+    ])('replays a change after the first forced list read but before recovery finishes (%j)', async ({ syncV2, surface }) => {
+      const snapshot = surface ? makeBootstrap({ sync: { schema: 2, surface, head: '100', revision: 0, capabilities: ['sync-v2'], collections: {}, authzEpoch: 'epoch' } }) : undefined
       const reload = workspaceReload(syncV2)
       const reads: string[] = []
       let list = '149'
@@ -200,7 +206,7 @@ describe('shared realtime stream', () => {
         read()
       }
       const view = renderHook(() => useWorkspaceRealtime({
-        workspaceKey: 'workspace', route: '/', syncV2, syncCursor: 'opaque', baselineCursor: '100', onRemoteSync: apply,
+        workspaceKey: 'workspace', route: '/', snapshot, syncV2, syncCursor: 'opaque', baselineCursor: '100', onRemoteSync: apply,
       }))
       window.addEventListener(ISSUE_QUERY_INVALIDATED, read)
       try {
@@ -653,6 +659,19 @@ describe('shared realtime stream', () => {
     await settle(1_000)
     expect(FakeStream.live()).toHaveLength(1)
     tab.dispose()
+  })
+
+  it.each([true, false])('separates tabs by workspace ID at the same address (locks %s)', async useLocks => {
+    const a = openTab({ workspaceId: 'first', useLocks })
+    const b = openTab({ workspaceId: 'second', useLocks })
+    await settle(1000)
+    expect(FakeStream.live()).toHaveLength(2)
+    FakeStream.live()[0].open()
+    FakeStream.live()[0].emit('evt_1', { type: 'issue.created' })
+    await settle()
+    expect([types(a), types(b)].filter(list => list.includes('issue.created'))).toHaveLength(1)
+    a.dispose()
+    b.dispose()
   })
 
   it('keeps separate streams for different workspaces and different users', async () => {

@@ -173,7 +173,14 @@ describe('ProjectsPage integration', () => {
     act(() => next.click())
     await waitFor(() => expect(recoverySignal).toBeDefined())
 
+    // Scanning past an unrelated transaction leaves recovery alone.
     act(() => client.applyChanges({ authzEpoch: 'epoch-1', head: '1', next: '1', transactions: [], resyncRequired: false, hasMore: false }))
+    mounted.rerender(page(client.adapt(data)))
+    expect(recoverySignal?.aborted).toBe(false)
+    act(() => client.applyChanges({
+      authzEpoch: 'epoch-1', head: '2', next: '2', resyncRequired: false, hasMore: false,
+      transactions: [{ txId: 'refresh', seq: '2', upserts: [], removals: [], invalidations: ['project'] }],
+    }))
     mounted.rerender(page(client.adapt(data)))
     await waitFor(() => expect(ids()[0]).toBe('p-100'))
     expect(recoverySignal?.aborted).toBe(true)

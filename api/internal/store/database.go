@@ -188,6 +188,7 @@ type sqlTx struct {
 	journalRepair          bool
 	journalBudget          *recordJournalBudgetState
 	journalFinal           bool
+	retiredWorkspaceKey    string
 	journalCounts          map[string]bool
 	labelDeletionWorkspace string
 	labelCascadeWorkspace  string

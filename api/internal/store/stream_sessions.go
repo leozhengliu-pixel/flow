@@ -16,18 +16,37 @@ func SessionHash(token string) string { return tokenHash(token) }
 // Its role is empty when the account is no active member of the workspace.
 type ActiveStreamSession struct {
 	CreatedAt, ExpiresAt time.Time
-	Role                 string
+	Role, WorkspaceKey   string
 	Authentication       SessionAuthentication
 }
 
 const streamSessionChunk = 200
 
+type StreamAccessEpoch struct{ WorkspaceKey, Epoch string }
+
+type streamWorkspaceKey struct{}
+type streamWorkspace struct{ key, id string }
+
+// WithStreamWorkspace binds the existing projection reads to the opening
+// workspace, including when the resident copy has yet to follow a rename.
+func WithStreamWorkspace(ctx context.Context, key, id string) context.Context {
+	return context.WithValue(ctx, streamWorkspaceKey{}, streamWorkspace{key, id})
+}
+
+func streamWorkspaceQuery(ctx context.Context, query string, args ...any) (string, []any) {
+	if w, ok := ctx.Value(streamWorkspaceKey{}).(streamWorkspace); ok {
+		query += ` AND EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=? AND workspace_id=?)`
+		args = append(args, w.key, w.id)
+	}
+	return query, args
+}
+
 // AccessEpochs reads the access epoch of each workspace. Ending a session, a
 // change to a membership or account and a change to a key all move it in the
 // transaction that makes them, so an unchanged epoch keeps an earlier check
 // of those rows. The result is empty while changes are not being recorded.
-func (s *SQLiteStore) AccessEpochs(ctx context.Context, workspaceIDs []string) (map[string]string, error) {
-	epochs := map[string]string{}
+func (s *SQLiteStore) AccessEpochs(ctx context.Context, workspaceIDs []string) (map[string]StreamAccessEpoch, error) {
+	epochs := map[string]StreamAccessEpoch{}
 	if !s.RecordJournalReady() {
 		return epochs, nil
 	}
@@ -36,17 +55,17 @@ func (s *SQLiteStore) AccessEpochs(ctx context.Context, workspaceIDs []string) (
 		chunk := workspaceIDs[:min(len(workspaceIDs), streamSessionChunk)]
 		workspaceIDs = workspaceIDs[len(chunk):]
 		in, args := bindList("w.workspace_id", chunk)
-		rows, err := s.db.QueryContext(ctx, `SELECT w.workspace_id,j.generation,COALESCE(a.epoch,0) FROM workspace_states w CROSS JOIN record_journal_mode j
+		rows, err := s.db.QueryContext(ctx, `SELECT w.workspace_id,w.workspace_key,j.generation,COALESCE(a.epoch,0) FROM workspace_states w CROSS JOIN record_journal_mode j
 			LEFT JOIN workspace_authz_epochs a ON a.workspace_id=`+recordJournalIdentitySQL(s.dialect, "w.workspace_id")+` WHERE j.id=1 AND j.enabled=1 AND `+in, args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var id, generation, epoch string
-			if err = rows.Scan(&id, &generation, &epoch); err != nil {
+			var id, key, generation, epoch string
+			if err = rows.Scan(&id, &key, &generation, &epoch); err != nil {
 				break
 			}
-			epochs[id] = generation + ":" + epoch
+			epochs[id] = StreamAccessEpoch{key, generation + ":" + epoch}
 		}
 		if err == nil {
 			err = rows.Err()
@@ -76,9 +95,10 @@ func (s *SQLiteStore) ActiveStreamSessions(ctx context.Context, sessions []Strea
 			chunk := list[:min(len(list), streamSessionChunk)]
 			list = list[len(chunk):]
 			in, args := bindList("s.token_hash", chunk)
-			rows, err := s.db.QueryContext(ctx, `SELECT s.token_hash,s.user_id,s.created_at,s.expires_at,COALESCE(m.role,''),COALESCE(p.provider,'legacy'),COALESCE(p.issuer,''),p.mfa_verified_at FROM auth_sessions s
+			rows, err := s.db.QueryContext(ctx, `SELECT s.token_hash,s.user_id,s.created_at,s.expires_at,COALESCE(m.role,''),COALESCE(w.workspace_key,''),COALESCE(p.provider,'legacy'),COALESCE(p.issuer,''),p.mfa_verified_at FROM auth_sessions s
 				JOIN auth_users u ON u.id=s.user_id AND u.active=1
 				LEFT JOIN workspace_memberships m ON m.user_id=s.user_id AND m.status='active' AND m.workspace_id=?
+				LEFT JOIN workspace_states w ON w.workspace_id=m.workspace_id
 				LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash WHERE `+in, append([]any{workspaceID}, args...)...)
 			if err != nil {
 				return nil, err
@@ -88,7 +108,7 @@ func (s *SQLiteStore) ActiveStreamSessions(ctx context.Context, sessions []Strea
 				var verified sql.NullString
 				var found ActiveStreamSession
 				session := StreamSession{WorkspaceID: workspaceID}
-				if err = rows.Scan(&session.SessionHash, &session.UserID, &created, &expires, &found.Role, &found.Authentication.Provider, &found.Authentication.Issuer, &verified); err != nil {
+				if err = rows.Scan(&session.SessionHash, &session.UserID, &created, &expires, &found.Role, &found.WorkspaceKey, &found.Authentication.Provider, &found.Authentication.Issuer, &verified); err != nil {
 					break
 				}
 				var createdErr, expiresErr error

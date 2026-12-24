@@ -362,16 +362,32 @@ func realtimeIssueScopeRowBytes(id, team, parent string) int {
 // RealtimeIssueSource contains only the touched records, their referenced
 // scopes and ancestor grants. Projection below does no SQL and owns its slices.
 type RealtimeIssueSource struct {
-	workspace string
-	version   EventSourceVersion
-	issues    map[string]domain.Issue
-	scopes    map[string]realtimeIssueScope
-	projects  map[string][]string
-	labels    map[string]string
-	bytes     int
+	workspace      string
+	version        EventSourceVersion
+	issues         map[string]domain.Issue
+	recordVersions map[string]int64
+	scopes         map[string]realtimeIssueScope
+	projects       map[string][]string
+	labels         map[string]string
+	bytes          int
 }
 
 func (source *RealtimeIssueSource) Bytes() int { return source.bytes }
+
+// RecordVersion belongs to the same source snapshot as the issue body.
+func (source *RealtimeIssueSource) RecordVersion(id string) string {
+	if version := source.recordVersions[id]; version > 0 {
+		return strconv.FormatInt(version, 10)
+	}
+	return ""
+}
+
+// A known project outside the viewer's teams needs no further projection.
+// Unknown and unscoped projects still go through the normal project checks.
+func (source *RealtimeIssueSource) ProjectHidden(access EventAccess, id string) bool {
+	teams := source.projects[id]
+	return len(teams) > 0 && !slices.ContainsFunc(teams, access.TeamContentVisible)
+}
 
 func (source *RealtimeIssueSource) AuthorizationFingerprint() string {
 	type scope struct {
@@ -413,6 +429,11 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		return nil, ErrEventSourceBudget
 	}
 	source := &RealtimeIssueSource{workspace: workspace, version: version, issues: map[string]domain.Issue{}, scopes: map[string]realtimeIssueScope{}, projects: map[string][]string{}, labels: map[string]string{}}
+	versionSQL := "0"
+	if hydrate && s.RecordJournalReady() {
+		versionSQL = `COALESCE((SELECT v.version FROM record_versions v WHERE v.workspace_key=issue_records.workspace_key AND v.field='issues' AND v.record_key=issue_records.id AND v.deleted=0),0)`
+		source.recordVersions = make(map[string]int64, len(ids))
+	}
 	refs, projectIDs, labelIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, id := range ids {
 		refs[id] = true
@@ -424,10 +445,11 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		}
 		var raw []byte
 		var size int
+		var recordVersion int64
 		var storedID, team, parent string
 		var hasGrants bool
 		var err error
-		const body = `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END`
+		body := `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END,` + versionSQL
 		const point = ` FROM issue_records WHERE workspace_key=? AND id=?`
 		if len(ids) == 1 {
 			// Check the same indexed keys as the scope join in the body read.
@@ -435,9 +457,9 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 			const scope = `,id,team_id,parent_id,EXISTS (SELECT 1 FROM issue_permission_records p
 				WHERE p.workspace_key=issue_records.workspace_key AND p.issue_id=issue_records.id)`
 			err = s.db.QueryRowContext(ctx, body+scope+point, (1<<20)-source.bytes, workspace, id).
-				Scan(&size, &raw, &storedID, &team, &parent, &hasGrants)
+				Scan(&size, &raw, &recordVersion, &storedID, &team, &parent, &hasGrants)
 		} else {
-			err = s.db.QueryRowContext(ctx, body+point, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw)
+			err = s.db.QueryRowContext(ctx, body+point, (1<<20)-source.bytes, workspace, id).Scan(&size, &raw, &recordVersion)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
@@ -465,6 +487,9 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 			return nil, err
 		}
 		source.issues[id] = issue
+		if source.recordVersions != nil {
+			source.recordVersions[id] = recordVersion
+		}
 		if issue.ParentID != nil {
 			refs[*issue.ParentID] = true
 		}
