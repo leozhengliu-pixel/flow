@@ -168,6 +168,7 @@ dialect	./cmd/server	TestChatPersonalAggregatedDelivery
 dialect	./cmd/server	TestChatPersonalClaimRollback
 dialect	./cmd/server	TestChatPersonalFinalFailure
 dialect	./cmd/server	TestChatPersonalFinalLease
+dialect	./cmd/server	TestChatPersonalFinalReceipt
 dialect	./cmd/server	TestChatPersonalFinishAfterCancellation
 dialect	./cmd/server	TestChatPersonalIdentityOutage
 dialect	./cmd/server	TestChatPersonalIdentityReadRetry
@@ -181,6 +182,7 @@ dialect	./cmd/server	TestChatPersonalRename
 dialect	./cmd/server	TestChatPersonalReplacedClaim
 dialect	./cmd/server	TestChatPersonalRestartBeforeEnqueue
 dialect	./cmd/server	TestChatPersonalSecondProvider
+dialect	./cmd/server	TestChatPersonalSharedRetryAfter
 dialect	./cmd/server	TestChatPersonalTwoWorkers
 dialect	./cmd/server	TestChatPersonalUnconfirmedRetry
 dialect	./cmd/server	TestChatPolicyBaseline
@@ -196,6 +198,11 @@ dialect	./cmd/server	TestChatReplacementWhileWaiting
 dialect	./cmd/server	TestChatShortTickLeavesJobsPending
 dialect	./cmd/server	TestChatSyncCommentsContinuesAfterEditFailure
 dialect	./cmd/server	TestChatSyncCommentsDifferential
+dialect	./cmd/server	TestChatThreadConcurrentReplacement
+dialect	./cmd/server	TestChatThreadExpiredBeforeMove
+dialect	./cmd/server	TestChatThreadLastSendCheck
+dialect	./cmd/server	TestChatThreadRelinkCutoff
+dialect	./cmd/server	TestChatThreadReplacementOrder
 dialect	./cmd/server	TestChatThreadReplyDifferential
 dialect	./cmd/server	TestChatUpdateFormPointDifferential
 dialect	./cmd/server	TestChatWorkflowCardOutcomes

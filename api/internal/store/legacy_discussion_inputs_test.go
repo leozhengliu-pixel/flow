@@ -990,3 +990,19 @@ func TestChatLegacyDiscussionOccurrenceDue(t *testing.T) {
 	defer result.Release()
 	legacyIssueImageCompare(t, result, scope, want)
 }
+
+func TestChatWebhookDisableRetryTime(t *testing.T) {
+	view := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	later := time.Now().UTC().Add(time.Minute)
+	pending := domain.NotificationDelivery{ID: "delivery_notice_chat", Channel: "chat", Status: "pending"}
+	prior := pending
+	prior.NextAttemptAt = &later
+	source := legacyCountWriteCapture(t, domain.Bootstrap{NotificationDeliveries: []domain.NotificationDelivery{prior}})
+	defer source.Release()
+	w := &webhookFailureWriteWork{ctx: t.Context(), store: view}
+	defer w.close()
+	data, err := webhookDisablePersistInputs(w, source, domain.Bootstrap{NotificationDeliveries: []domain.NotificationDelivery{pending}})
+	if err != nil || len(data.NotificationDeliveries) != 1 || data.NotificationDeliveries[0].NextAttemptAt != nil {
+		t.Fatal("pending chat schedule", err)
+	}
+}

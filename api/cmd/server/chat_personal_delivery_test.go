@@ -737,3 +737,108 @@ func TestChatPersonalUnconfirmedRetry(t *testing.T) {
 		t.Fatalf("posts=%d status=%s reason=%s", calls, d.Status, d.Error)
 	}
 }
+
+func TestChatPersonalFinalReceipt(t *testing.T) {
+	for _, mode := range []string{"refused", "unavailable", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			chatPersonalNotify(t, f, f.identity.UserID, "final", "assignments", issue.ID)
+			f.s.dispatchChatNotifications(t.Context(), db.key)
+			job := personalClaim(t, db, time.Now().Add(time.Second))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			calls := 0
+			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+				if !strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+					return transport.RoundTrip(r)
+				}
+				calls++
+				if mode == "stop" {
+					cancel()
+					return nil, context.Canceled
+				}
+				if calls == 1 {
+					return nil, context.DeadlineExceeded
+				}
+				if mode == "unavailable" {
+					return chatTestResponse(400, `{"code":230013}`), nil
+				}
+				return chatTestResponse(400, `{"code":230001}`), nil
+			})
+			if mode == "stop" {
+				for job.Attempts < 8 {
+					job = personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+				}
+			} else {
+				if err := f.s.processChatClaimedJob(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+				job = personalClaim(t, db, time.Now().Add(time.Minute))
+			}
+			if err := f.s.processChatClaimedJob(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			rows := db.query(t, "SELECT status,last_error FROM chat_jobs WHERE id=?", job.ID)
+			var status, message string
+			if !rows.Next() || rows.Scan(&status, &message) != nil {
+				rows.Close()
+				t.Fatal("job missing")
+			}
+			rows.Close()
+			d, _ := chatPersonalDelivery(t, f, "final")
+			if status != "failed" || !strings.Contains(message, "unconfirmed") || d.Status != "failed" || d.Error != chatPersonalUnconfirmed || d.Attempts != 1 {
+				t.Errorf("job=%s %s delivery=%s %s attempts=%d", status, message, d.Status, d.Error, d.Attempts)
+			}
+			if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := db.repo.WorkspaceMetadataFields(db.key, "integrationConnections")
+			for _, c := range data.IntegrationConnections {
+				if c.ID == f.record.ConnectionID {
+					if mode == "stop" && c.LastError != "Chat delivery: previous failure" || mode != "stop" && chatErrorCode(c.LastError) != chatPersonalUnconfirmed {
+						t.Error("health", c.LastError)
+					}
+					return
+				}
+			}
+			t.Fatal("connection missing")
+		})
+	}
+}
+
+func TestChatPersonalSharedRetryAfter(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	calls := 0
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+			return transport.RoundTrip(r)
+		}
+		calls++
+		res := chatTestResponse(429, `{"code":99991400}`)
+		res.Header.Set("Retry-After", "300")
+		return res, nil
+	})
+	for _, id := range []string{"first", "next"} {
+		chatPersonalNotify(t, f, f.identity.UserID, id, "assignments", issue.ID)
+		f.s.dispatchChatNotifications(t.Context(), db.key)
+		job := personalClaim(t, db, time.Now().Add(time.Second))
+		start := time.Now()
+		if err := f.s.processChatClaimedJob(t.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+		rows := db.query(t, "SELECT run_at FROM chat_jobs WHERE id=?", job.ID)
+		var due int64
+		if !rows.Next() || rows.Scan(&due) != nil || due < start.Add(299*time.Second).UnixMilli() {
+			rows.Close()
+			t.Fatal("next attempt", due)
+		}
+		rows.Close()
+	}
+	if calls != 1 {
+		t.Fatal("requests during platform wait", calls)
+	}
+}
