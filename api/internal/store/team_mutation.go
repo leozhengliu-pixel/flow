@@ -1139,6 +1139,19 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 			}
 		}
 	}
+	var work streamedWork
+	if deleting {
+		owner := &ResourceRead{store: s}
+		if s.coldParent != nil {
+			owner.store = s.coldParent
+		}
+		defer owner.Close()
+		work.owner = owner
+		// Row scratch, bounded SQL batches and metadata key/field lists.
+		if err := work.charge(ctx, 1<<20+320*uint64(len(upserts))); err != nil {
+			return 0, err
+		}
+	}
 	// Fields stored inline (entries without unique IDs) have no rows: write
 	// them whole as the legacy delta writer does, the rest row by row.
 	var fields []string
@@ -1160,14 +1173,14 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		if err := s.checkTeamPurge(ctx, tx, workspaceKey, event.AggregateID, slices.Contains(inline, "teams")); err != nil {
 			return 0, err
 		}
-		if err := lockMatchingIssues(ctx, tx, workspaceKey, "team_id=?", event.AggregateID); err != nil {
+		if err := lockMatchingIssuesWithWork(ctx, tx, &work, workspaceKey, "team_id=?", event.AggregateID); err != nil {
 			return 0, err
 		}
-		ids, deltas, err = readTeamIssueDeletion(ctx, tx, workspaceKey, event.AggregateID)
+		ids, deltas, err = readTeamIssueDeletion(ctx, tx, &work, workspaceKey, event.AggregateID)
 		if err != nil {
 			return 0, err
 		}
-		if err := lockTeamDeletionChildren(ctx, tx, workspaceKey, ids, upserts, inline); err != nil {
+		if err := lockTeamDeletionChildren(ctx, tx, &work, workspaceKey, ids, upserts, inline); err != nil {
 			return 0, err
 		}
 	}

@@ -51,7 +51,9 @@ func TestProjectChildLifecycleTeamDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	ids, deltas, err := readTeamIssueDeletion(ctx, tx, workspace, issue.Team.ID)
+	owner := &ResourceRead{store: f.SQLiteStore}
+	defer owner.Close()
+	ids, deltas, err := readTeamIssueDeletion(ctx, tx, &streamedWork{owner: owner}, workspace, issue.Team.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

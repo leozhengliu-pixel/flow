@@ -55,3 +55,22 @@ func TestTeamPurgeLocksBeforePolicy(t *testing.T) {
 		t.Fatalf("issue scan %v, policy change %v", issues, policy)
 	}
 }
+
+func TestTeamPurgeWorkAdmission(t *testing.T) {
+	f, src := scaleIssuePersistenceFixture(t, nil, nil)
+	ws := f.data.Workspace.URLKey
+	view := coldIncrementalReloadedView(t, f, ws)
+	before := view.MetadataWorkUsedForTesting()
+	// Leave room for fixed scratch, but not the first issue. No metadata
+	// changes are needed to exercise the scan in this rollback-only call.
+	defer view.SetMetadataWorkLimitForTesting(before + (1 << 20))()
+	event := domain.DomainEvent{Type: "team.deleted", AggregateID: src.Team.ID}
+	_, err := view.persistTeamMetadata(t.Context(), nil, ws, f.data, &event, nil, false, false,
+		func(*sqlTx) error { return errors.New("unexpected prepare") }, nil)
+	if !errors.Is(err, ErrMetadataWorkBudget) {
+		t.Fatalf("purge over budget: %v", err)
+	}
+	if after := view.MetadataWorkUsedForTesting(); after != before {
+		t.Fatalf("work after refusal = %d, was %d", after, before)
+	}
+}

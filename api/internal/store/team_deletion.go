@@ -414,7 +414,7 @@ func collectTeamDeletionRecords(snap *teamDeletionSnapshot, next domain.Bootstra
 	return changes
 }
 
-func readTeamIssueDeletion(ctx context.Context, tx *sqlTx, workspace, teamID string) ([]string, map[issueStatsKey]int64, error) {
+func readTeamIssueDeletion(ctx context.Context, tx *sqlTx, work *streamedWork, workspace, teamID string) ([]string, map[issueStatsKey]int64, error) {
 	if teamID == "" {
 		return nil, nil, nil
 	}
@@ -431,8 +431,21 @@ func readTeamIssueDeletion(ctx context.Context, tx *sqlTx, workspace, teamID str
 			rows.Close()
 			return nil, nil, err
 		}
+		// ID slice growth, scanned dimensions and sort strings for all four scopes.
+		if err := work.charge(ctx, uint64(128+len(id)+len(project)+len(assignee)+len(state)+len(stateType)+
+			4*(len(state)+len(stateType))+len(teamID)+len(project)+len(assignee))); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
 		ids = append(ids, id)
+		before := len(deltas)
 		addIssueStats(deltas, &issueStatsDimensions{Team: teamID, Project: project, Assignee: assignee, State: state, Type: stateType, Priority: priority, Archived: archived}, -1)
+		// The fixed batch allowance covers one row until we know how many
+		// distinct counters need both maps and the sorted commit entries.
+		if err := work.charge(ctx, 640*uint64(len(deltas)-before)); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
 	}
 	err = rows.Err()
 	rows.Close()
@@ -536,9 +549,13 @@ func lockTeamDeletion(ctx context.Context, tx *sqlTx, workspace, workspaceID, te
 	return nil
 }
 
-func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, workspace string, ids []string, changes []metadataRecordChange, inline []string) error {
+func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, work *streamedWork, workspace string, ids []string, changes []metadataRecordChange, inline []string) error {
 	if tx.dialect == "sqlite" {
 		return nil
+	}
+	// Allow three 32-byte headers per version during slice growth.
+	if err := work.charge(ctx, 96*uint64(len(ids))); err != nil {
+		return err
 	}
 	slices.Sort(ids)
 	index := ""
@@ -580,6 +597,10 @@ func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, workspace string, 
 				}
 				key, err := json.Marshal([2]string{resource, id})
 				if err != nil {
+					rows.Close()
+					return err
+				}
+				if err := work.charge(ctx, uint64(96+len(field)+len(key))); err != nil {
 					rows.Close()
 					return err
 				}
