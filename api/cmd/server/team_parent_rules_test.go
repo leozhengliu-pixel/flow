@@ -117,6 +117,10 @@ func (f teamRulesFixture) seedChildMembership(t *testing.T, child, user, role st
 		f.data.Workspace.ID, child, user, role, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
+	// Number the row written outside the server, or its next write is refused.
+	if remaining, err := f.peers.stores[0].RepairRecordJournal(t.Context(), f.data.Workspace.ID); err != nil || remaining {
+		t.Fatalf("repair the journal: remaining=%t err=%v", remaining, err)
+	}
 }
 
 // leave takes the person out of the teams again, sub-teams first.
