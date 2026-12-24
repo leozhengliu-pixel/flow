@@ -32,6 +32,7 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 	}
 	// Locked epoch reads and the clause each one must use.
 	locked := map[string][]string{
+		"SQLiteStore.DeprovisionSCIMUser": {"authzEpochLockClause(tx.dialect, authzEpochExclusive)"},
 		// Issue PATCH: shared unless the input moves team or parent.
 		"SQLiteStore.validateIssuePointWrite": {"authzEpochLockClause(s.dialect, mode)", "authzEpochShared", "authzEpochExclusive", "read.pointPolicyNeutral"},
 		// The caller of lockWriteAuthority chooses. A foreign home is shared.

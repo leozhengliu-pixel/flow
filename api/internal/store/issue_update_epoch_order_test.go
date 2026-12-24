@@ -346,3 +346,33 @@ func TestIssueTeamMoveLocksDocumentBeforeIssue(t *testing.T) {
 			return err
 		})
 }
+
+func TestIssueUpdateLocksEpochAfterInbox(t *testing.T) {
+	f, _, child, _ := issueFamilyFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("one writer")
+	}
+	w := f.data.Workspace.URLKey
+	s := scaleIssuePersistenceView(t, f, true, false)
+	locked, content := false, false
+	ctx := WithSQLStatementObserver(priorityTestPolicy(t, s, w), func(q string) {
+		if strings.Contains(q, "FROM workspace_authz_epochs") && strings.Contains(q, "FOR SHARE") {
+			locked = true
+		}
+		if strings.Contains(q, "INSERT INTO workspace_content_records") {
+			content = true
+			if locked {
+				t.Error("locked epoch before content")
+			}
+		}
+	})
+	title := "Inbox order"
+	_, err := s.UpdateIssueRecord(ctx, w, child.ID, nil, IssueMutationScope{KnownParentID: *child.ParentID, Payload: domain.IssueUpdateInput{Title: &title}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
+		issue.Title = title
+		data.Notifications = append(data.Notifications, domain.Notification{ID: "edit-order", IssueID: issue.ID, SourceID: issue.ID, RecipientID: f.data.Viewer.ID, CreatedAt: time.Now().UTC()})
+		return nil
+	})
+	if err != nil || !content || !locked {
+		t.Fatalf("content=%t locked=%t err=%v", content, locked, err)
+	}
+}

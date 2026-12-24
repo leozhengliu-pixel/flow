@@ -595,10 +595,35 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return errStateNeedsInstall
 			}
 		}
-		// Only an archive, which carries no policy, locks more rows here.
-		// The content rows an edit changes are known after its callback, and
-		// that must not run for a revoked request.
-		if err := checkPolicy(); err != nil {
+		// A neutral edit can check the epoch before the callback and
+		// take its shared lock after writing the callback's content. Team
+		// and parent changes must still check before their own triggers.
+		read, _ := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
+		var finishPolicy func() error
+		if read != nil && read.pointPolicyNeutral && tx.dialect != "sqlite" {
+			if read.owner.store != s || read.query.Workspace != workspace {
+				checked = true
+				result = domain.Issue{}
+				return ErrAuthForbidden
+			}
+			verify := func(epoch string, err error) error {
+				if err == nil && epoch != read.pointEpoch {
+					err = issuePointPolicyChanged(false)
+				}
+				if err != nil {
+					result = domain.Issue{}
+				}
+				return beforeCommitReadError(ctx, err)
+			}
+			if err := verify(readAuthzEpoch(ctx, tx, read.pointStamp.workspaceID)); err != nil {
+				checked = true
+				return err
+			}
+			finishPolicy = func() error {
+				checked = true
+				return verify(lockAuthzEpochRow(ctx, tx, read.pointStamp.workspaceID, authzEpochShared))
+			}
+		} else if err := checkPolicy(); err != nil {
 			return err
 		}
 		if stateID != "" {
@@ -642,6 +667,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			if errors.Is(err, ErrNoMutation) {
 				result = original
 				if mutationKey != "" {
+					if finishPolicy != nil {
+						if err := finishPolicy(); err != nil {
+							return err
+						}
+					}
 					if receiptErr := writeChatMutationReceipt(ctx, tx, workspace, mutationActor, mutationKey, receipt); receiptErr != nil {
 						return receiptErr
 					}
@@ -778,6 +808,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 		} else {
 			realtime = enrichMetadataRealtimePayload(payload, result, event.Type)
+		}
+		if finishPolicy != nil {
+			if err := finishPolicy(); err != nil {
+				return err
+			}
 		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: payload, PreviousValues: before, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: metadata.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err

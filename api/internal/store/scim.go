@@ -850,7 +850,7 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 				return err
 			}
 			for _, id := range ids {
-				if err := lockRows(ctx, tx, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE", id); err != nil {
+				if err := lockRows(ctx, tx, `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?`+authzEpochLockClause(tx.dialect, authzEpochExclusive), id); err != nil {
 					return err
 				}
 			}
