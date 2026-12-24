@@ -235,7 +235,7 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		t.Fatalf("delete status %d, write status %d", d.Code, w.Code)
 	}
 	if deletingFirst {
-		if w.Code != http.StatusBadRequest && !(callback && w.Code == http.StatusConflict) && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
+		if w.Code != http.StatusBadRequest && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
 			t.Fatalf("expected missing target refusal, got %d", w.Code)
 		}
 	} else if w.Code != writeCode {

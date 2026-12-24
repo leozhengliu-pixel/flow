@@ -788,12 +788,12 @@ func TestScaleIssuePersistenceCanonicalIdentityBoundary(t *testing.T) {
 
 func TestIssueProgressChecksEveryProject(t *testing.T) {
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
-		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"},
+		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"}, {ID: "other", Name: "Other"},
 	}, nil)
 	ws := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "project.deleted", "destination", nil, func(data *domain.Bootstrap) error {
-		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" })
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" || p.ID == "other" })
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -804,13 +804,19 @@ func TestIssueProgressChecksEveryProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination"}, nil, nil)
+	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination", "other", "unknown"}, nil,
+		[]domain.Issue{{ID: issue.ID, Project: &domain.ProjectSummary{ID: "other"}}})
 	if queued || len(tx.progressJobs) != 0 {
 		t.Fatal("queued progress for a partial project set")
 	}
 	_ = tx.Rollback()
 	if !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("expected concurrent project change, got %v", err)
+	}
+	keys, ok := conflictedMetadataKeys(err)
+	want := []metadataRecordKey{{"projects", "destination"}, {"projects", "other"}}
+	if !ok || !slices.Equal(keys, want) {
+		t.Fatalf("refresh keys=%v, want %v", keys, want)
 	}
 	var project string
 	if err := f.db.QueryRowContext(t.Context(), "SELECT project_id FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID).Scan(&project); err != nil || project != issue.Project.ID {
