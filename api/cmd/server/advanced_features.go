@@ -614,23 +614,19 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		// A checkpoint can arrive on a newer base after authorization.
 		// Only an unversioned metadata edit can follow that base again.
-		if round == 3 || round == 2 && (input.ExpectedVersion != nil || input.ExpectedContentVersion != nil || installedDocumentTextSave(r)) {
+		if round == 3 || round == 2 && (input.ExpectedVersion != nil || input.ExpectedContentVersion != nil) {
 			writeVersionConflict(w, nil)
 			return
 		}
-		if installedDocumentTextSave(r) {
-			err = s.documentCheckpointBarrier(r, workspaceKey(r))
-		} else {
-			a := writeAdmissionFrom(ctx)
-			var head store.DocumentCheckpoint
-			head, err = s.store.DocumentCheckpoint(ctx, a.workspace, a.documentID)
-			if err == nil && head.Receipt != "" {
-				pinned := checkpointBaseForDocument(head, &base)
-				err = s.foldDocumentCheckpointAt(store.WithExpectedAuthzEpoch(ctx, a.epoch), head, &pinned)
-			}
-			if err != nil && (s.restartWrite(r, err) || writeStoreRefusal(w, err)) {
-				return
-			}
+		a := writeAdmissionFrom(ctx)
+		var head store.DocumentCheckpoint
+		head, err = s.store.DocumentCheckpoint(ctx, a.workspace, a.documentID)
+		if err == nil && head.Receipt != "" {
+			pinned := checkpointBaseForDocument(head, &base)
+			err = s.foldDocumentCheckpointAt(store.WithExpectedAuthzEpoch(ctx, a.epoch), head, &pinned)
+		}
+		if err != nil && (s.restartWrite(r, err) || writeStoreRefusal(w, err)) {
+			return
 		}
 		// A concurrent fold can also have advanced the base.
 		if err != nil && (errors.Is(err, store.ErrCommitOutcomeUnknown) ||
@@ -646,7 +642,9 @@ func retryDocumentCheckpoint(r *http.Request, input documentInput, err error) bo
 		return false
 	}
 	a := writeAdmissionFrom(r.Context())
-	return installedDocumentTextSave(r) || a != nil && !a.installed && !a.documentReadOnly && a.documentID != "" && !documentTextSave(input)
+	return a != nil && !a.installed && !a.documentReadOnly && a.documentID != "" &&
+		input.Title == nil && !documentBodyFields(input) && input.SnapshotDelta == nil &&
+		input.TemplateID == nil && len(input.DocumentUpdateIDs) == 0
 }
 
 type documentCheckpointInstall struct {
@@ -1028,7 +1026,10 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
-		if errors.Is(err, store.ErrDatabaseWriteBusy) {
+		// The commit check also marks a pending receipt as busy.
+		if errors.Is(err, store.ErrDocumentSavePendingCheckpoint) && !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+			writeVersionConflict(w, nil)
+		} else if errors.Is(err, store.ErrDatabaseWriteBusy) {
 			writeStoreBusy(w, err)
 		} else if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
