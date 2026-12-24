@@ -57,7 +57,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   // Advancing the list snapshot must not release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
-  const baselineRef = useLatestRef(() => (issueView ? committedCursor?.() : undefined) ?? baselineCursor)
+  const baselineRef = useLatestRef(baselineCursor)
+  const committedRef = useLatestRef(issueView ? committedCursor : undefined)
   const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
   const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
   const authzEpoch = surface && snapshot?.sync?.authzEpoch
@@ -257,7 +258,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
-      cursor: () => syncV2 ? syncCursor : scope ? baselineRef.current() : legacyBaseline,
+      cursor: () => syncV2 ? syncCursor : scope ? committedRef.current?.() ?? baselineRef.current : legacyBaseline,
       onAppliedCursor: checkpoint,
       onStatus: connected => { if (!disposed) setConnected(connected) },
       onMessage,
@@ -271,7 +272,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, unreadRef, ownerRef, baselineRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, unreadRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

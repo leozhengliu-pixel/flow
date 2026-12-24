@@ -564,7 +564,7 @@ describe('shared realtime stream', () => {
       }
     })
 
-    it('ignores a late unread count after the local baseline changes', async () => {
+    it.each(['100', '10500'])('applies a late unread count only for the same local baseline (%s)', async nextBaseline => {
       const refresh = vi.fn(async () => {})
       const unread = vi.fn()
       let finish!: (response: Response) => void
@@ -583,12 +583,13 @@ describe('shared realtime stream', () => {
           await settle(200)
         })
         const callsWhilePending = refresh.mock.calls.length
-        view.rerender('10500')
+        view.rerender(nextBaseline)
         await act(async () => {
           finish(Response.json({ notifications: [], unreadCount: 4 }))
           await settle()
         })
-        expect(unread).not.toHaveBeenCalled()
+        if (nextBaseline === '100') expect(unread).toHaveBeenCalledExactlyOnceWith(4)
+        else expect(unread).not.toHaveBeenCalled()
         expect(callsWhilePending).toBe(1)
       } finally {
         view.unmount()
