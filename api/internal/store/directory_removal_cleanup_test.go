@@ -24,8 +24,13 @@ type removalCleanupFixture struct {
 
 func newRemovalCleanupFixture(t *testing.T, repo *SQLiteStore, people, issues int) removalCleanupFixture {
 	t.Helper()
+	return newRemovalCleanupFixtureIn(t, repo, repo.Bootstrap(), people, issues)
+}
+
+func newRemovalCleanupFixtureIn(t *testing.T, repo *SQLiteStore, data domain.Bootstrap, people, issues int) removalCleanupFixture {
+	t.Helper()
 	ctx, tag := t.Context(), fmt.Sprintf("removal-%d", time.Now().UnixNano())
-	f := removalCleanupFixture{repo: repo, data: repo.Bootstrap(), issues: map[string][]string{}}
+	f := removalCleanupFixture{repo: repo, data: data, issues: map[string][]string{}}
 	f.team = f.data.Teams[0].ID
 	users := map[string]domain.User{}
 	for index := range people {
@@ -121,9 +126,9 @@ func (f removalCleanupFixture) refuse(t *testing.T, issue string) func() {
 func TestDirectorySyncLocksTeamMembersBeforeChanges(t *testing.T) {
 	for name, open := range loopAppendStoreOpeners(t) {
 		t.Run(name, func(t *testing.T) {
-			repo := open()
-			t.Cleanup(func() { repo.Close() })
-			f := newRemovalCleanupFixture(t, repo, 3, 1)
+			owned := seedJournalScaleDatabase(t, open())
+			repo := owned.SQLiteStore
+			f := newRemovalCleanupFixtureIn(t, repo, owned.data, 3, 1)
 			if _, err := f.sync(t, t.Context(), f.people[1:]...); err != nil {
 				t.Fatal(err)
 			}
