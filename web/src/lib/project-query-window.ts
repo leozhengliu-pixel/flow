@@ -24,6 +24,7 @@ export class ProjectQueryWindow {
   private clock?: { now: string; localMonth: string }
   private generation = 0
   private closed = false
+  private refreshing = false
   private bytes = 0
   private selected = new Map<string, Pick<Project, 'id' | 'name'>>()
   readonly workspace: string
@@ -55,7 +56,7 @@ export class ProjectQueryWindow {
     if (!this.retain()) { this.selected = previous; throw new Error('Project selection exceeds the shared directory budget') }
   }
 
-  async read(query: ProjectWindowQuery, index = 0): Promise<ProjectWindowPage> {
+  async read(query: ProjectWindowQuery, index = 0, target = index): Promise<ProjectWindowPage> {
     if (this.closed) throw new DOMException('Window disposed', 'AbortError')
     const key = JSON.stringify(query)
     const selectionKey = JSON.stringify([query.q, query.teamId, query.archived, query.filter])
@@ -66,7 +67,7 @@ export class ProjectQueryWindow {
     }
     if (!this.cursors.has(index)) throw new Error('Unknown project page')
     this.cancel()
-    const cached = this.pages.get(index)
+    const cached = !this.refreshing && this.pages.get(index)
     if (cached) {
       this.pages.delete(index); this.pages.set(index, cached)
       return cached
@@ -81,19 +82,38 @@ export class ProjectQueryWindow {
     const result: ProjectWindowPage = { ...page, index, offset: this.offsets.get(index)!, completeness: page.hasMore ? 'partial' : 'complete' }
     const size = cacheStringBytes(JSON.stringify(result))
     if (size > this.maxBytes / 2 || new TextEncoder().encode(JSON.stringify(page)).byteLength > 256 * 1024) throw new ApiError('Project page exceeds its byte budget', 501)
-    this.pages.set(index, result)
-    this.bytes += size
     if (page.hasMore) { this.cursors.set(index + 1, page.nextCursor); this.offsets.set(index + 1, result.offset + page.items.length) }
     else for (const cursor of this.cursors.keys()) if (cursor > index) { this.cursors.delete(cursor); this.offsets.delete(cursor) }
+    // Cursor recovery may cross several pages before reaching the one on screen.
+    if (index < target && page.hasMore) {
+      if (this.retainedBytes > this.maxBytes || !this.retain()) { this.invalidate(); throw new ApiError('Project window exceeds its byte budget', 501) }
+      return result
+    }
+    const replaced = this.refreshing ? [...this.pages.values()] : []
+    if (this.refreshing) {
+      this.pages.clear()
+      this.bytes = 0
+      this.refreshing = false
+    }
+    this.pages.set(index, result)
+    this.bytes += size
     while (this.pages.size > 4 || this.bytes > this.maxBytes / 2) {
       const oldest = this.pages.keys().next().value!
       const evicted = this.pages.get(oldest)!
       this.bytes -= cacheStringBytes(JSON.stringify(evicted))
       this.pages.delete(oldest)
-      this.lifecycle?.evict(evicted)
+      replaced.push(evicted)
     }
-    if (this.retainedBytes > this.maxBytes || !this.retain()) { this.invalidate(); throw new ApiError('Project window exceeds its byte budget', 501) }
-    this.lifecycle?.commit(page)
+    try {
+      if (this.retainedBytes > this.maxBytes || !this.retain()) {
+        this.pages.delete(index)
+        this.invalidate()
+        throw new ApiError('Project window exceeds its byte budget', 501)
+      }
+      this.lifecycle?.commit(page)
+    } finally {
+      for (const previous of replaced) this.lifecycle?.evict(previous)
+    }
     return result
   }
 
@@ -102,25 +122,30 @@ export class ProjectQueryWindow {
     while (start > 0 && !this.cursors.has(start)) start--
     for (let next = start; ; next++) {
       signal.throwIfAborted()
-      const page = await this.read(query, next)
+      const page = await this.read(query, next, index)
       if (next === index || !page.hasMore) return page
     }
   }
 
   refresh() {
     this.cancel()
-    for (const page of this.pages.values()) this.lifecycle?.evict(page)
-    this.pages.clear()
-    this.bytes = 0
-    this.retain()
+    // Bypass cached pages but keep their records pinned until commit.
+    this.refreshing = true
   }
 
-  invalidate() {
+  restartCursors() {
     this.refresh()
     this.clock = undefined
     this.cursors = new Map([[0, undefined]])
     this.offsets = new Map([[0, 0]])
     this.retain()
+  }
+
+  invalidate() {
+    for (const page of this.pages.values()) this.lifecycle?.evict(page)
+    this.pages.clear()
+    this.bytes = 0
+    this.restartCursors()
   }
 
   private retain() {

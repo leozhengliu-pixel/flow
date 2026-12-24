@@ -196,7 +196,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       } catch (error) {
         if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
         // Cursors belong to one revision. Rebuild the trail and finish the same navigation.
-        window.invalidate()
+        window.restartCursors()
         page = await read()
       }
       if (!signal.aborted && mounted.current) {
