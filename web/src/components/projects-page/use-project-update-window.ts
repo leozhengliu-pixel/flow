@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import { fetchSyncManifest } from '@/lib/api'
 import { ApiError, currentReadSession, singleReadAttempt } from '@/lib/api-client'
-import { retryAfter, transientReadFailure } from '@/lib/read-retry'
+import { readRefused, retryAfter, transientReadFailure } from '@/lib/read-retry'
 import { waitForRead, waitForVisibility } from '@/lib/wait-for-visibility'
 import { initiativeWindowsEnabled, queryWindowManifestMatches, projectWindowsEnabled } from '@/lib/query-window-surfaces'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
@@ -53,6 +53,7 @@ function useUpdateWindow<T extends ProjectUpdate | InitiativeUpdate>(projectId: 
       retry.current.attempts = 0
       setState({ client, id: projectId, items, page, index, loading: false })
     } catch (error) {
+      if (!client.disposed && readRefused(signal.reason)) client.requestReset()
       if (signal.aborted || error instanceof DOMException && error.name === 'AbortError') return
       // Revoked access reloads the workspace.
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }

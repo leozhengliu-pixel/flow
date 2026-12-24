@@ -47,7 +47,10 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
     const lifetime = AbortSignal.any([abort.signal, currentReadSession()])
     // A 401 ends the read session before the response reaches the batch.
     lifetime.addEventListener('abort', () => {
-      if (lifetime.reason instanceof ApiError && lifetime.reason.status === 401) setResult(undefined)
+      if (lifetime.reason instanceof ApiError && lifetime.reason.status === 401) {
+        setResult(undefined)
+        windowRefresh?.onError(lifetime.reason)
+      }
     }, { once: true })
     const requests: IssueRecordGroupsInput[] = JSON.parse(queryKey)
     const batch = async (part?: ReadPart) => {
