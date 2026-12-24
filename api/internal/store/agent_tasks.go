@@ -564,7 +564,7 @@ func (s *SQLiteStore) recordFailedApplicationSend(ctx context.Context, task doma
 		return ErrIssueVersion
 	}
 	// A plan or link can acknowledge this prompt without changing its version.
-	if current.Acknowledged || current.LastActivityAt != nil && current.LastActivityAt.After(current.UpdatedAt) {
+	if current.Acknowledged {
 		return s.DeferApplicationDelivery(ctx, task, 24*time.Hour+time.Minute)
 	}
 	if int(current.FailedSends) >= len(domain.WebhookRetrySchedule) {

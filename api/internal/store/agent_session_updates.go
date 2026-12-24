@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,13 +51,10 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		if err := mutate(&task); err != nil {
 			return task, err
 		}
-		// A plan or link can arrive before the next prompt has been sent.
-		// Only a turn already being delivered can be acknowledged.
-		if claim == nil && task.Status == "pending" && task.LastActivityAt != stored.LastActivityAt {
-			if stored.lease != "" || stored.DeliveredAt != nil || stored.FailedSends > 0 {
+		// An edit before delivery updates the activity time but leaves the prompt due.
+		if claim == nil && task.Status == "pending" && (stored.lease != "" || stored.DeliveredAt != nil || stored.FailedSends > 0) {
+			if !slices.Equal(task.Plan, stored.Plan) || len(task.ExternalURLs) > 0 && !slices.Equal(task.ExternalURLs, stored.ExternalURLs) {
 				stored.Acknowledged = true
-			} else {
-				task.LastActivityAt = stored.LastActivityAt
 			}
 		}
 		stored.AgentTask = task
