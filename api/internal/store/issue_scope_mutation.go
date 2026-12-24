@@ -336,6 +336,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				if err := checkDeleteChildren(ctx, tx, workspace, parentIDs, stored); err != nil {
 					return err
 				}
+				if err := lockIssuePermissions(ctx, tx, workspace, sortedKeys(stored)); err != nil {
+					return err
+				}
 			}
 		}
 		if batch.Update.StateID != nil {
@@ -476,7 +479,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
 			return err
 		}
-		if eventType == "issue.deleted" {
+		if deleting || relationOnly {
 			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
 				return err
 			}

@@ -257,7 +257,31 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		}
 		p.family = queue[1:]
 	}
+	if !simple {
+		if err := lockIssuePermissions(ctx, tx, workspace, sortedKeys(p.deleting)); err != nil {
+			return nil, err
+		}
+	}
 	return records, nil
+}
+
+// lockIssuePermissions takes the grants of already locked issues in primary
+// key order, before a family deletion can move the authorization epoch.
+func lockIssuePermissions(ctx context.Context, tx *sqlTx, workspace string, ids []string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	index := ""
+	if tx.dialect == "mysql" {
+		index = " FORCE INDEX (PRIMARY)"
+	}
+	for batch := range slices.Chunk(ids, issueRecordBatchSize) {
+		clause, args := bindList("issue_id", batch)
+		if err := lockRows(ctx, tx, "SELECT issue_id FROM issue_permission_records"+index+" WHERE workspace_key=? AND "+clause+" ORDER BY issue_id,subject_type,subject_id FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // After locking every discovered issue, repeat the indexed child lookup.

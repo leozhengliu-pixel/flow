@@ -671,11 +671,7 @@ func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, workspace string, 
 				return err
 			}
 		}
-		clause, args := bindList("issue_id", batch)
-		if err := lockRows(ctx, tx, "SELECT issue_id FROM issue_permission_records"+index+" WHERE workspace_key=? AND "+clause+" ORDER BY issue_id,subject_type,subject_id FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
-			return err
-		}
-		return nil
+		return lockIssuePermissions(ctx, tx, workspace, batch)
 	}); err != nil {
 		return err
 	}

@@ -420,6 +420,11 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 			if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
 				return err
 			}
+			// The relation selection already holds both endpoints and any
+			// ancestors. The batch writer need not select them again.
+			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+				return err
+			}
 		}
 		written, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, rawBefore)
 		if err != nil {

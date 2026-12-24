@@ -106,7 +106,7 @@ func TestBoundedIssueLifecycleTransaction(t *testing.T) {
 	}
 	checkUnchanged()
 
-	attempts, issueReads, issueLocks := 0, 0, 0
+	attempts, issueReads, issueLocks, permissionLocks := 0, 0, 0, 0
 	fixture.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
 		attempts++
 		if attempts == 1 {
@@ -114,6 +114,12 @@ func TestBoundedIssueLifecycleTransaction(t *testing.T) {
 		}
 	}})
 	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "FROM issue_permission_records") && strings.HasSuffix(query, " FOR UPDATE") {
+			permissionLocks++
+			if permissionLocks != issueLocks {
+				t.Error("permission locks must follow the family locks")
+			}
+		}
 		if strings.HasPrefix(query, "SELECT") && strings.Contains(query, "FROM issue_records") {
 			issueReads++
 			if strings.HasSuffix(query, " FOR UPDATE") {
@@ -133,6 +139,9 @@ func TestBoundedIssueLifecycleTransaction(t *testing.T) {
 	if issues != 0 || trash != 1 || comments != 0 || len(eventIDs(t, fixture.SQLiteStore, workspace)) != len(events)+1 ||
 		view.metadataResidency.logical[workspace] == installed || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("retried deletion did not commit one complete postimage")
+	}
+	if fixture.dialect != "sqlite" && permissionLocks != attempts {
+		t.Errorf("got %d permission locks for %d attempts", permissionLocks, attempts)
 	}
 	if fixture.dialect != "sqlite" && issueLocks != attempts {
 		t.Errorf("got %d locking issue reads for %d attempts", issueLocks, attempts)
