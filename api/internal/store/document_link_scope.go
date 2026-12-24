@@ -39,6 +39,9 @@ func (scope *DocumentLinkScope) ClosedTeams(document domain.Document) []string {
 	if scope.byID == nil {
 		scope.byID = make(map[string]domain.Team, len(scope.teams))
 		for _, team := range scope.teams {
+			if scope.visible != nil && team.ArchivedAt != nil {
+				continue
+			}
 			scope.byID[team.ID] = team
 		}
 	}
@@ -57,6 +60,21 @@ func (scope *DocumentLinkScope) ClosedTeams(document domain.Document) []string {
 func (scope *DocumentLinkScope) Open(document domain.Document, readable func(teamID string) bool) bool {
 	closed := scope.ClosedTeams(document)
 	return len(closed) == 0 || slices.ContainsFunc(closed, readable)
+}
+
+// A workspace grant must also pass the linked teams' own policies.
+// A public child can be closed only because its parent is outside the
+// reader's directory. Check mixed links again on the same team index.
+func (scope *DocumentLinkScope) grantOpen(document domain.Document, readable func(string) bool) bool {
+	if !scope.Open(document, readable) {
+		return false
+	}
+	if scope.visible == nil || len(document.InheritedTeamIDs) < 2 {
+		return true
+	}
+	policy := *scope
+	policy.visible = nil
+	return policy.Open(document, readable)
 }
 
 // documentScopes returns stored with the inherited scope fields (the only

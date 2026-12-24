@@ -118,16 +118,19 @@ func (e *DocumentRoleEvaluator) ProjectedRole(document domain.Document) (string,
 			e.data, e.scope, e.links = documentReadingScope(withoutArchivedMemberships(e.data))
 		}
 	}
+	// Only documents stored without grants use legacy access, even when
+	// the key keeps none of the document's team grants.
+	hasExplicit := len(document.Permissions) > 0
 	if e.keyAllows != nil {
 		// Keep full parent links, but only grants inside the key's teams.
 		document.Permissions = sliceWithoutHiddenDocuments(document.Permissions, func(p domain.DocumentPermission) bool {
 			return p.SubjectType == "team" && !e.keyAllows(p.SubjectID)
 		})
 	}
-	return e.readableRole(document), true
+	return e.readableRole(document, hasExplicit), true
 }
 
-func (e *DocumentRoleEvaluator) readableRole(document domain.Document) string {
+func (e *DocumentRoleEvaluator) readableRole(document domain.Document, hasExplicit bool) string {
 	data := &e.data
 	readable := bootstrapDocumentVisible(data, document, e.scope, e.links)
 	if !readable {
@@ -160,10 +163,10 @@ func (e *DocumentRoleEvaluator) readableRole(document domain.Document) string {
 		}
 		// Inherited workspace grants use the same directory and content
 		// decisions as the read, including the parents of linked teams.
-		e.grants = NewDocumentGrantEvaluator(view)
+		e.grants = newDocumentGrantEvaluator(&view)
 		e.grants.links, e.grants.content = e.links, e.scope.Content
 	}
-	return e.grants.Role(document)
+	return e.grants.role(document, hasExplicit)
 }
 
 func withoutArchivedMemberships(data domain.Bootstrap) domain.Bootstrap {
@@ -191,10 +194,16 @@ type DocumentGrantEvaluator struct {
 }
 
 func NewDocumentGrantEvaluator(data domain.Bootstrap) *DocumentGrantEvaluator {
+	g := newDocumentGrantEvaluator(&data)
+	g.links = NewDocumentLinkScope(data.Teams, data.TeamSettings)
+	return g
+}
+
+func newDocumentGrantEvaluator(data *domain.Bootstrap) *DocumentGrantEvaluator {
 	g := &DocumentGrantEvaluator{
 		viewerID: data.Viewer.ID, viewerRole: data.ViewerRole, workspaceID: data.Workspace.ID, workspaceKey: data.Workspace.URLKey,
 		app: data.Viewer.App, active: data.Viewer.Active, appTeamIDs: data.Viewer.AppTeamIDs,
-		viewerTeamIDs: data.ViewerTeamIDs, teamMembers: data.TeamMembers, links: NewDocumentLinkScope(data.Teams, data.TeamSettings),
+		viewerTeamIDs: data.ViewerTeamIDs, teamMembers: data.TeamMembers,
 		member: make(map[string]bool, max(len(data.ViewerTeamIDs), min(len(data.Teams), len(data.TeamMembers)))),
 	}
 	for _, id := range data.ViewerTeamIDs {
@@ -215,16 +224,16 @@ func DocumentGrantedRole(data domain.Bootstrap, document domain.Document) string
 }
 
 func (g *DocumentGrantEvaluator) Role(document domain.Document) string {
+	return g.role(document, len(document.Permissions) > 0)
+}
+
+func (g *DocumentGrantEvaluator) role(document domain.Document, hasExplicit bool) string {
 	best := "none"
 	// A document attached to an issue or project of a private team is scoped
 	// to that team: the workspace grant (and legacy workspace visibility)
 	// reaches only people who can read the team. User and team grants, and
 	// the document's own teams, still share it outside.
-	linkOpen := g.links.Open(document, g.linkReadable)
-	// A non-empty permissions list is an explicit ACL, including the
-	// canonical owner entry added by the permissions endpoint. Documents with
-	// no permissions retain their legacy workspace-visible behavior.
-	hasExplicit := len(document.Permissions) > 0
+	linkOpen := g.links.grantOpen(document, g.linkReadable)
 	for _, permission := range document.Permissions {
 		matched := permission.SubjectType == "user" && permission.SubjectID == g.viewerID
 		if !matched && permission.SubjectType == "workspace" && linkOpen {

@@ -430,6 +430,32 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 			t.Errorf("an admin in the team does not restore: %d %.200s", status, body)
 		}
 	})
+	t.Run("workspace grants with a selected team key", func(t *testing.T) {
+		_, member := join("Project member", "member", f.public, f.private)
+		key := domain.APIKey{CreatorID: member.ID, Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
+		actor := mcpActor{WorkspaceKey: f.key, User: member, APIKey: key}
+		view, err := f.service.mcpWorkspaceDataFrom(t.Context(), actor, func(ctx context.Context, workspace, userID string) (domain.Bootstrap, error) {
+			data, err := f.repository.PagedWorkspaceMetadata(ctx, workspace, userID)
+			// Model older rows without a creator grant.
+			outside := domain.DocumentPermission{SubjectType: "team", SubjectID: f.private, Role: "editor"}
+			inside := domain.DocumentPermission{SubjectType: "team", SubjectID: f.public, Role: "commenter"}
+			data.Documents = []domain.Document{
+				{ID: "outside", Permissions: []domain.DocumentPermission{outside}},
+				{ID: "mixed", Permissions: []domain.DocumentPermission{outside, inside}},
+				{ID: "legacy"},
+			}
+			return data, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]string{"outside": "none", "mixed": "commenter", "legacy": "viewer"} {
+			doc, err := documentByID(&view, id)
+			if err != nil || doc.ProjectedRole != want {
+				t.Errorf("%s: expected projected role %q, got %+v (%v)", id, want, doc, err)
+			}
+		}
+	})
 	// A key for one team keeps reading and changing a document of that team
 	// that also belongs to a project of another team.
 	t.Run("the key of an admin for one of the teams", func(t *testing.T) {
