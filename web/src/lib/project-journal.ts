@@ -8,7 +8,7 @@ type Scope = {
   workspace: Pick<BootstrapData['workspace'], 'id' | 'urlKey'>
   viewer: Pick<BootstrapData['viewer'], 'id'>
 }
-type Write = { request: number; delivered: number; position?: Position; pending?: Position; shown?: Position }
+type Write = { summary: string; request: number; delivered: number; position?: Position; pending?: Position; shown?: Position }
 type Journal = {
   generation: number
   viewer?: string
@@ -74,6 +74,7 @@ export function confirmProjectReads(data: Scope & Pick<BootstrapData, 'projects'
     if (!proof) continue
     const write = state.writes.get(row.id)
     if (!write || !covers(proof, write.position ?? write.pending) || covers(write.shown, proof)) continue
+    write.summary = row.summary
     write.shown = proof
     write.delivered = ++state.delivered
     if (covers(proof, write.pending)) write.pending = undefined
@@ -117,6 +118,7 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
         if ((!receipt || !prior.position || receipt.tag !== prior.position.tag) && request < prior.request) return
       }
       accepted = {
+        summary: project.summary,
         request: Math.max(request, prior?.request ?? 0),
         delivered: ++state.delivered,
         position: receipt,
@@ -151,7 +153,7 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
   }
 }
 
-type Read = { state: Journal; started: number; proof?: Position }
+type Read = { directory?: boolean; state: Journal; started: number; proof?: Position }
 const reads = new WeakMap<Project[], Read>()
 
 export function beginProjectRead(key: string, headers?: Record<string, string>) {
@@ -185,7 +187,7 @@ export function beginProjectRead(key: string, headers?: Record<string, string>) 
       return journals.get(key) === state
     },
     directory(rows: Project[]) {
-      reads.set(rows, { state, started })
+      reads.set(rows, { state, started, directory: true })
       return rows
     },
   }
@@ -217,7 +219,11 @@ export function mergeProjectSummaries(scope: Scope, current: Project[], incoming
     const stale = proof && earlier && earlier.tag === proof.tag && earlier.head > proof.head
     const covered = proof && covers(proof, write.position ?? write.pending)
     let next: Stamped
-    if (typeof row.summary !== 'string' || stale ||
+    // With the project-list projection the directory and the edited row
+    // live in separate lists. Its prior row can still predate the save.
+    if (read.directory && write.delivered > read.started) {
+      next = { ...row, summary: write.summary }
+    } else if (typeof row.summary !== 'string' || stale ||
         write.delivered > read.started && !(write.position && covered)) {
       if (!prior || typeof prior.summary !== 'string') continue
       next = { ...row, summary: prior.summary }

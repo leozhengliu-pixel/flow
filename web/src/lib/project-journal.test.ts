@@ -85,6 +85,18 @@ describe('project write and bootstrap ordering', () => {
     expect(mergeWorkspaceDirectory(confirmed, parsed).projects[0].summary).toBe('another edit')
   })
 
+  it.each(['saved', ''])('keeps an accepted summary (%s) when the fallback list still has the old row', summary => {
+    const directory = beginProjectRead(key)
+    save(summary, tag + '.7')
+    for (const value of ['old', summary]) {
+      const incoming = directory.directory([{ ...row(value), name: 'remote name' }])
+      expect(mergeProjectSummaries(scope, [row('old')], incoming)[0]).toMatchObject({ name: 'remote name', summary })
+    }
+    expect(mergeProjectSummaries(scope, [row('old')], directory.directory([]))).toEqual([])
+    const later = beginProjectRead(key).directory([row('later')])
+    expect(mergeProjectSummaries(scope, [row(summary)], later)[0].summary).toBe('later')
+  })
+
   it('does not consume a newer write on a response that only covers the earlier one', () => {
     save('one', tag + '.5')
     const before = read()

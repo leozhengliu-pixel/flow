@@ -5,6 +5,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
+import { beginProjectEdit } from '@/lib/project-journal'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -457,6 +458,26 @@ it.each([false, true])('restarts a retired directory immediately and preserves l
   expect(api.listProjectRecords.mock.calls.map(([query]) => query.cursor)).toEqual(more ? [undefined, '100', undefined, '101'] : [undefined, undefined])
   await advance(3000)
   expect(api.listProjectRecords).toHaveBeenCalledTimes(more ? 4 : 2)
+})
+
+it('keeps the saved summary through an overlapping fallback refresh', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  api.listProjectRecords.mockResolvedValueOnce({ items: [{ ...project, summary: 'old' }], hasMore: false })
+  render(page(data))
+  const summary = () => captured.data!.groups[0].projects[0].summary
+  await waitFor(() => expect(ids()).toEqual([project.id]))
+  expect(summary()).toBe('old')
+  let finish!: (page: ProjectQueryPage) => void
+  api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  act(() => announce(data))
+  const saved = { ...project, summary: 'saved' }
+  const edit = beginProjectEdit(data, project.id, { summary: saved.summary })
+  await act(async () => {
+    edit.complete(saved)
+    finish({ items: [saved], hasMore: false, total: 1 })
+  })
+  expect(summary()).toBe('saved')
+  clearSessionCaches(data.viewer.id, data.workspace.urlKey)
 })
 
 it('keeps a scroll request while refreshing the directory', async () => {
