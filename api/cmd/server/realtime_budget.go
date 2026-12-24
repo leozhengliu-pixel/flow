@@ -520,11 +520,15 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 		credential := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 		projected = event
 		var releasePayload func()
-		projected.Payload, releasePayload, err = s.store.RealtimeNotificationPayload(r.Context(), workspaceKey(r), session.workspaceID, credential.sessionToken, credential.userID, event.AggregateID, s.notificationReadable)
+		projected.Payload, releasePayload, err = s.store.RealtimeNotificationPayload(r.Context(), workspaceKey(r), session.workspaceID, credential.sessionToken, credential.userID, event.AggregateID)
 		if releasePayload != nil {
 			defer releasePayload()
 		}
-		visible = err == nil && len(projected.Payload) != 0
+		// Most streams are not the recipient's. Only the recipient's asks
+		// whether it can still open what the notification is about.
+		if visible = err == nil && len(projected.Payload) != 0; visible {
+			visible, err = s.notificationReadable(r.Context(), workspaceKey(r), credential.userID, event.AggregateID)
+		}
 	} else {
 		projected, visible, err = s.sessionEventFallback(r, session, event)
 	}
