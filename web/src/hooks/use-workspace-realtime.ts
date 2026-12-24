@@ -10,7 +10,7 @@ import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { connectSharedRealtime, type RealtimeAcknowledge, type RealtimeMessage } from '@/lib/shared-realtime'
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
-import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
+import { QUERY_WINDOW_STREAM_SCHEMA, queryWindowStreamSurface, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { LocalStoreDB, localStoreGeneration } from '@/lib/local-store-db'
@@ -55,7 +55,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const baselineRef = useLatestRef(baselineCursor)
   const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
-  const cursorSchema = syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
+  const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
+  const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
 
   // Presence starts empty and the previous subscription's cleanup empties it again, so there is nothing to
@@ -208,6 +209,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         const params = new URLSearchParams({ workspace: workspaceKey, issues: 'paged' })
         if (syncV2) params.set('sync', '2')
         if (workspaceId) params.set('workspaceId', workspaceId)
+        if (surface) params.set('surface', surface)
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
@@ -225,7 +227,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

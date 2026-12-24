@@ -188,7 +188,12 @@ describe('shared realtime stream', () => {
       }
     }
 
-    it.each([false, true])('replays a change after the first forced list read but before recovery finishes (syncV2=%s)', async syncV2 => {
+    it.each([
+      { syncV2: false }, { syncV2: true },
+      { syncV2: true, surface: 'projects-page' as const },
+      { syncV2: true, surface: 'initiatives-page' as const },
+    ])('replays a change after the first forced list read but before recovery finishes (%j)', async ({ syncV2, surface }) => {
+      const snapshot = surface ? makeBootstrap({ sync: { schema: 2, surface, head: '100', revision: 0, capabilities: ['sync-v2'], collections: {}, authzEpoch: 'epoch' } }) : undefined
       const reload = workspaceReload(syncV2)
       const reads: string[] = []
       let list = '149'
@@ -201,7 +206,7 @@ describe('shared realtime stream', () => {
         read()
       }
       const view = renderHook(() => useWorkspaceRealtime({
-        workspaceKey: 'workspace', route: '/', syncV2, syncCursor: 'opaque', baselineCursor: '100', onRemoteSync: apply,
+        workspaceKey: 'workspace', route: '/', snapshot, syncV2, syncCursor: 'opaque', baselineCursor: '100', onRemoteSync: apply,
       }))
       window.addEventListener(ISSUE_QUERY_INVALIDATED, read)
       try {

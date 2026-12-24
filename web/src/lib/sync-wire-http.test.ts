@@ -35,6 +35,13 @@ describe('HTTP contracts', () => {
     expect(fetch).toHaveBeenCalledTimes(4)
   })
 
+  it('requests the same project projection during catch-up', async () => {
+    const fetch = vi.fn(async (_url: string) => new Response(JSON.stringify({ transactions: [] })))
+    vi.stubGlobal('fetch', fetch)
+    await fetchSyncChanges('workspace', '10', undefined, 'projects-page')
+    expect(new URL(fetch.mock.calls[0][0], 'http://localhost').searchParams.get('surface')).toBe('projects-page')
+  })
+
   it('adapts canonical data projections, omissions, missing keys and Go key casing without treating missing as deleted', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ authzEpoch: 'epoch', items: [
       { key: { Kind: 'documents', ID: 'doc' }, version: '9007199254740993', data: { id: 'doc', content: 'Body' } },
