@@ -1,7 +1,7 @@
 import { modelRecordKind } from '@/lib/sync-wire'
 import type { SyncChanges } from '@/types/flow'
 
-const coreKinds = new Set(['userSettings', 'workspaceSettings', 'settings', 'teamSettings', 'cycleSettings', 'user', 'team', 'label', 'labelGroups', 'state', 'cycle', 'favorite', 'favoriteFolders', 'savedView', 'subscriptions', 'projectStatuses', 'projectTemplates', 'customers', 'customerStatuses', 'customerTiers', 'agentSkills'])
+const coreKinds = new Set(['@core', 'userSettings', 'workspaceSettings', 'settings', 'teamSettings', 'cycleSettings', 'user', 'team', 'label', 'labelGroups', 'state', 'cycle', 'favorite', 'favoriteFolders', 'savedView', 'subscriptions', 'projectStatuses', 'projectTemplates', 'customers', 'customerStatuses', 'customerTiers', 'agentSkills'])
 const windowKinds: Record<string, string> = { projectUpdates: 'project', initiativeUpdates: 'initiative', projectRelations: 'project', initiativeRelations: 'initiative' }
 
 // Issue writes can also change these collections outside the Projects view.
