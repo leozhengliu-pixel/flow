@@ -690,6 +690,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	bodyPatch := checkpoint == nil && !foldingBody && (documentBodyFields(input) || fileCard != nil)
 	var bodyGeneration store.DocumentBodyGeneration
 	var releaseSeed func()
+	submitted := input // Body preparation can supply its own expected content version.
 	if bodyPatch {
 		var err error
 		releaseSeed, err = s.store.AdmitRequestBodyWork(r.Context(), store.MaxDocumentBodySeedBytes)
@@ -1012,7 +1013,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
-	if retryDocumentCheckpoint(r, input, err) {
+	if retryDocumentCheckpoint(r, submitted, err) {
 		return current, err
 	}
 	if request.EditorSave && !errors.Is(err, store.ErrCommitOutcomeUnknown) &&
