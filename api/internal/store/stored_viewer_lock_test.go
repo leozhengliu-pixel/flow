@@ -263,3 +263,44 @@ func TestTeamMoveLocksLateMember(t *testing.T) {
 		t.Error("late member did not move with the team")
 	}
 }
+
+func TestSCIMTeamConcurrentAdd(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	const team = "sync-team"
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, team)
+	person, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "@example.test", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := f.CreateSCIMGroup(ctx, ws, ws, "Team", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group.ID, []string{person.User.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// One sync has read its previous group mapping. A second completes
+	// before the first starts locking its rows.
+	ran := false
+	outer := WithSQLStatementObserver(ctx, func(q string) {
+		if !ran && strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR SHARE") {
+			ran = true
+			changes, err := f.SyncSCIMGroupTeamChanges(ctx, ws, group.ID, team)
+			if err != nil || len(changes) != 1 {
+				t.Fatalf("first sync: %v, %v", changes, err)
+			}
+		}
+	})
+	changes, err := f.SyncSCIMGroupTeamChanges(outer, ws, group.ID, team)
+	if f.dialect == "sqlite" && err == nil && len(changes) == 1 {
+		ran = true
+		changes, err = f.SyncSCIMGroupTeamChanges(ctx, ws, group.ID, team)
+	}
+	if !ran || err != nil || len(changes) != 0 {
+		t.Fatalf("second sync: %v, %v", changes, err)
+	}
+	if m, found := originOf(t, f.SQLiteStore, ws, team, person.User.ID); !found || !m.Managed {
+		t.Error("expected one directory-managed membership")
+	}
+}

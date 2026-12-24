@@ -1028,6 +1028,7 @@ dialect	./cmd/server	TestTeamLabelDifferential
 dialect	./cmd/server	TestTeamLabelProjectReferences
 dialect	./cmd/server	TestTeamLargeBodyAndCurrentKey
 dialect	./cmd/server	TestTeamMembershipAuthorizationGolden
+dialect	./cmd/server	TestTeamMembershipConcurrentAddAudit
 dialect	./cmd/server	TestTeamMembershipKeyCoversParents
 dialect	./cmd/server	TestTeamMembershipsWhileTeamsChange
 dialect	./cmd/server	TestTeamParentAdministratorOutsideParent
@@ -1932,6 +1933,7 @@ dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestSCIMRetainsLastAdmin
+dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSQLStageCancellationAndRollback
 dialect	./internal/store	TestSQLStageCanonicalChargeMatchesLiteral
 dialect	./internal/store	TestSQLStageDialectSQL

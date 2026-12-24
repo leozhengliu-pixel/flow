@@ -324,12 +324,17 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			}
 		}
 	} else {
-		result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: role, Origin: origin})
 		if !request.DryRun {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?)`, workspaceID, teamID, userID, role, formatStoredTime(time.Now()), origin); err != nil {
+			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, workspaceID, teamID, userID, role, formatStoredTime(time.Now()), origin)
+			if err != nil {
+				return result, err
+			}
+			if count, err := added.RowsAffected(); err != nil || count == 0 {
+				// The other addition owns the change and its audit entry.
 				return result, err
 			}
 		}
+		result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: role, Origin: origin})
 	}
 	if inTeam {
 		if len(missing) > 0 {
@@ -385,8 +390,14 @@ func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Boot
 			return nil, err
 		}
 		if !dryRun {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,'member',?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, data.Workspace.ID, parent, userID, stamp, origin); err != nil {
+			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,'member',?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, data.Workspace.ID, parent, userID, stamp, origin)
+			if err != nil {
 				return nil, err
+			}
+			if count, err := added.RowsAffected(); err != nil {
+				return nil, err
+			} else if count == 0 {
+				continue
 			}
 		}
 		teamKey := ""

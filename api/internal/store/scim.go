@@ -1333,9 +1333,15 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			}
 		}
 		roles := make(map[string]string, len(users))
+		// Another sync may have committed since the group was read. Keep
+		// its management decision when refreshing this group's mapping.
+		managedHere := make(map[string]int, len(users))
 		for _, id := range users {
 			var role string
-			err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`+lock, workspaceID, teamID, id).Scan(&role)
+			var managed int
+			err := tx.QueryRowContext(ctx, `SELECT role,COALESCE((SELECT managed FROM scim_team_memberships sm
+			WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.group_id=?),0)
+			FROM team_memberships m WHERE workspace_id=? AND team_id=? AND user_id=?`+lock, groupID, workspaceID, teamID, id).Scan(&role, &managed)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -1343,6 +1349,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				return err
 			}
 			roles[id] = role
+			managedHere[id] = managed
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND group_id=?`, workspaceID, teamID, groupID); err != nil {
 			return err
@@ -1358,12 +1365,17 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				if !members[userID] {
 					continue
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?)`, workspaceID, teamID, userID, "member", stamp, domain.TeamMemberOriginSCIM); err != nil {
+				added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, workspaceID, teamID, userID, "member", stamp, domain.TeamMemberOriginSCIM)
+				if err != nil {
 					return err
 				}
-				managed = 1
-				changes = append(changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: "member", Origin: domain.TeamMemberOriginSCIM})
-			} else if previous[userID] {
+				if count, err := added.RowsAffected(); err != nil {
+					return err
+				} else if count > 0 {
+					managed = 1
+					changes = append(changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: "member", Origin: domain.TeamMemberOriginSCIM})
+				}
+			} else if managedHere[userID] == 1 {
 				managed = 1
 			} else {
 				var otherManaged int

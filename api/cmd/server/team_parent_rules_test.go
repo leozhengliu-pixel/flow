@@ -1205,3 +1205,50 @@ func refusalText(body string) string {
 	}
 	return fmt.Sprint(answer.Error)
 }
+
+func TestTeamMembershipConcurrentAddAudit(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	other, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Other administrator", idgen.New("rules-")+"@example.test", "admin")
+	_, person := f.person(t)
+	team := f.team(t, f.admin, "", nil)
+	if err := f.peers.stores[0].DeleteTeamMemberships(t.Context(), f.data.Workspace.ID, team); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/workspaces/" + f.key + "/teams/" + team + "/members/" + person.ID
+	peerAdded := false
+	add := func() {
+		peerAdded = true
+		if status, message := teamMembershipRequest(t, other, f.peers.second.URL+path, true, "member"); status != http.StatusNoContent {
+			t.Fatalf("peer add: %d %s", status, message)
+		}
+	}
+	var once sync.Once
+	if platformDatabaseFixtureScaleDatabaseConfig(t).Driver == "sqlite" {
+		once.Do(add)
+	}
+	// On row-locking databases let the peer commit after the first request
+	// has read the empty team. Both answers describe the same membership.
+	ctx := store.WithTeamMembershipWriteHookForTesting(t.Context(), func() { once.Do(add) })
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, f.host.URL+path, strings.NewReader(`{"member":true,"role":"member"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Workspace-Key", f.key)
+	for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(rec, req)
+	if !peerAdded || rec.Code != http.StatusNoContent || f.role(t, team, person.ID) != "member" {
+		t.Fatalf("add: %d %.200s", rec.Code, rec.Body.String())
+	}
+	entries := authRequest[[]domain.AuditLogEntry](t, f.admin, http.MethodGet, f.peers.second.URL+"/api/workspace/audit-log?resourceType=team_member&resourceId="+person.ID, nil, f.key, http.StatusOK)
+	count := 0
+	for _, entry := range entries {
+		if entry.Metadata["teamId"] == team {
+			requireAudit(t, entry, "added", map[string]any{"roleAfter": "member"})
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d audit entries, want one", count)
+	}
+}
