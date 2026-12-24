@@ -82,6 +82,7 @@ scim.go:DeprovisionSCIMUser
 scim.go:SyncSCIMGroupTeamChanges
 scim.go:UpdateSCIMUser
 scim.go:writeSCIMUser
+scim_group_transaction.go:applySCIMRoles
 scoped_mutation.go:persistScopedRecords
 sqlite.go:createWorkspaceLocked
 sqlite.go:updateWorkspace

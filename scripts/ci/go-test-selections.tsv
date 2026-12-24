@@ -2031,6 +2031,8 @@ dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestSCIMAdministratorHandover
+dialect	./internal/store	TestSCIMGroupLockedLists
+dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents

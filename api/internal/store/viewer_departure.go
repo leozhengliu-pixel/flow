@@ -35,10 +35,14 @@ type lockedViewer struct {
 }
 
 func (s *SQLiteStore) lockViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (lockedViewer, error) {
-	v := lockedViewer{workspaceID: workspaceID, userID: userID}
 	if err := s.lockMembershipsOf(ctx, tx, workspaceID, userID); err != nil {
-		return v, err
+		return lockedViewer{}, err
 	}
+	return s.lockViewerAfterMemberships(ctx, tx, workspaceID, userID)
+}
+
+func (s *SQLiteStore) lockViewerAfterMemberships(ctx context.Context, tx *sqlTx, workspaceID, userID string) (lockedViewer, error) {
+	v := lockedViewer{workspaceID: workspaceID, userID: userID}
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
