@@ -157,8 +157,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       const force = forcedInvalidation.test(event.type) || event.type === 'project.updated' && !event.aggregateId ||
         project && (event.payload as { scopeChanged?: boolean })?.scopeChanged === true
       if (!syncV2 && (project || force || event.type === 'trash.restored')) {
-        const immediate = force || event.type === 'project.deleted' || project && !event.aggregateId
-        window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey, force, immediate } }))
+        window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey, force } }))
       }
       const checkResourceBaseline = resourceWindow && message.followerBaseline
       if (['label.deleted', 'issue_label.deleted', 'label_group.deleted'].includes(event.type)) {

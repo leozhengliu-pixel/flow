@@ -101,9 +101,9 @@ it('signals directory edits and scope changes before queued metadata reads', () 
     emit('team_member.removed', 'member')
     emit('workspace.resync_required')
     expect(received).toEqual([
-      ...Array(5).fill({ workspaceKey, force: false, immediate: false }),
-      ...Array(4).fill({ workspaceKey, force: false, immediate: true }),
-      ...Array(4).fill({ workspaceKey, force: true, immediate: true }),
+      ...Array(5).fill({ workspaceKey, force: false }),
+      ...Array(4).fill({ workspaceKey, force: false }),
+      ...Array(4).fill({ workspaceKey, force: true }),
     ])
   } finally { window.removeEventListener('flow:project-directory', collect); view.unmount() }
 })
