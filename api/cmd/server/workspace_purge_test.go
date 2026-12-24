@@ -124,7 +124,7 @@ func TestWorkspacePurgeResumesOnStalePeer(t *testing.T) {
 	if err := repo.FinishPersonalDataExport(ctx, item.ID, archive, size, "", now, now.Add(personalDataExportTTL)); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.RemoveWorkspaceFromCatalog(ctx, key, nil); err != nil {
+	if err := repo.RemoveWorkspaceFromCatalog(ctx, receipt.Target(), nil); err != nil {
 		t.Fatal(err)
 	}
 	owned.workspaces = slices.DeleteFunc(owned.workspaces, func(ws string) bool { return ws == key })

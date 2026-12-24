@@ -665,6 +665,9 @@ func (s *SQLiteStore) scanWorkspaceRows(ctx context.Context, table, workspaceCol
 // are left out.
 func (s *SQLiteStore) WorkspaceObjectReferences(ctx context.Context, target WorkspacePurgeTarget) (WorkspaceObjects, error) {
 	var objects WorkspaceObjects
+	if _, err := s.purgeTargetInCatalog(ctx, target); err != nil {
+		return objects, err
+	}
 	collector := newObjectCollector()
 	scans := []struct {
 		table string
@@ -954,19 +957,33 @@ func (s *SQLiteStore) workspaceStrings(ctx context.Context, query string, args .
 
 // ---------------------------------------------------------------- catalog
 
+func (s *SQLiteStore) purgeTargetInCatalog(ctx context.Context, target WorkspacePurgeTarget) (bool, error) {
+	if target.Key == "" || target.ID == "" {
+		return false, fmt.Errorf("purge needs the workspace URL key and ID")
+	}
+	id, err := s.WorkspaceIDForKey(ctx, target.Key)
+	if errors.Is(err, ErrAuthForbidden) {
+		return false, nil
+	}
+	if err == nil && id != target.ID {
+		return false, ErrWorkspaceKeyReused
+	}
+	return err == nil, err
+}
+
 // RemoveWorkspaceFromCatalog makes the workspace disappear: its state row,
 // memberships and invitations are deleted, accounts that last opened it move
 // on, and every replica drops its copy. Its other rows stay until
 // PurgeWorkspaceRows deletes them. Deleted rows are added to counts (which
 // may be nil).
-func (s *SQLiteStore) RemoveWorkspaceFromCatalog(ctx context.Context, workspaceKey string, counts map[string]int64) error {
+func (s *SQLiteStore) RemoveWorkspaceFromCatalog(ctx context.Context, target WorkspacePurgeTarget, counts map[string]int64) error {
+	workspaceKey := target.Key
 	if counts == nil {
 		counts = map[string]int64{}
 	}
 	if s.coordinator == nil {
-		return s.removeWorkspaceFromCatalog(ctx, workspaceKey, counts)
+		return s.removeWorkspaceFromCatalog(ctx, target, counts)
 	}
-	var workspaceID string
 	err := s.coordinator.WithWorkspaceLock(ctx, "__workspace_catalog__", func() error {
 		if err := s.ReloadAllWorkspaces(ctx); err != nil {
 			return err
@@ -982,23 +999,30 @@ func (s *SQLiteStore) RemoveWorkspaceFromCatalog(ctx context.Context, workspaceK
 		} else {
 			data, ok = s.BootstrapFor(workspaceKey)
 		}
-		if ok {
-			workspaceID = data.Workspace.ID
+		if ok && data.Workspace.ID != target.ID {
+			return ErrWorkspaceKeyReused
 		}
-		return s.removeWorkspaceFromCatalog(ctx, workspaceKey, counts)
+		return s.removeWorkspaceFromCatalog(ctx, target, counts)
 	})
 	if err == nil {
-		s.publishWorkspaceEvent(ctx, workspaceKey, "workspace.deleted", workspaceID, map[string]string{"urlKey": workspaceKey})
+		s.publishWorkspaceEvent(ctx, workspaceKey, "workspace.deleted", target.ID, map[string]string{"urlKey": workspaceKey})
 	}
 	return err
 }
 
-func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceKey string, counts map[string]int64) error {
+func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, target WorkspacePurgeTarget, counts map[string]int64) error {
+	workspaceKey := target.Key
+	if _, err := s.purgeTargetInCatalog(ctx, target); err != nil {
+		return err
+	}
 	s.lockWorkspaceWrites()
 	defer s.unlockWorkspaceWrites()
 	data, ok := s.workspaces[workspaceKey]
 	if !ok {
 		return fmt.Errorf("workspace not found")
+	}
+	if data.Workspace.ID != target.ID {
+		return ErrWorkspaceKeyReused
 	}
 	remaining := maps.Clone(s.workspaces)
 	delete(remaining, workspaceKey)
@@ -1107,19 +1131,12 @@ func (s *SQLiteStore) forgetCatalogWorkspaceLocked(workspaceKey string, remainin
 // small batches and can be repeated: an interrupted purge finishes on the
 // next call.
 func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePurgeTarget, counts map[string]int64) error {
-	if target.Key == "" || target.ID == "" {
-		return fmt.Errorf("purge needs the workspace URL key and ID")
-	}
-	// The catalog commit can precede delivery of the deletion event.
-	id, err := s.WorkspaceIDForKey(ctx, target.Key)
-	if err == nil {
-		if id != target.ID {
-			return ErrWorkspaceKeyReused
-		}
-		return fmt.Errorf("workspace %s is still in the catalog", target.ID)
-	}
-	if !errors.Is(err, ErrAuthForbidden) {
+	present, err := s.purgeTargetInCatalog(ctx, target)
+	if err != nil {
 		return err
+	}
+	if present {
+		return fmt.Errorf("workspace %s is still in the catalog", target.ID)
 	}
 	if s.HasWorkspace(target.Key) {
 		if err := s.lockWorkspaceWritesContext(ctx); err != nil {

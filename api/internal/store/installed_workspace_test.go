@@ -289,7 +289,7 @@ func TestInstalledWorkspaceProducer(t *testing.T) {
 	if !ok || !found || identity.RegistryKey != physical || identity.URLKey != reloaded.Workspace.URLKey || identity.URLKey != canonical.Workspace.URLKey {
 		t.Fatal("reload changed source selection semantics")
 	}
-	if err := f.RemoveWorkspaceFromCatalog(t.Context(), physical, nil); err != nil {
+	if err := f.RemoveWorkspaceFromCatalog(t.Context(), WorkspacePurgeTarget{Key: physical, ID: created.Workspace.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, found := installedIdentity(t, f.SQLiteStore, physical); found {

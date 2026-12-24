@@ -1902,6 +1902,7 @@ dialect	./internal/store	TestPayloadWorkEncodingBounds
 dialect	./internal/store	TestPayloadWorkPreflight
 dialect	./internal/store	TestPayloadWorkProducerDifferential
 dialect	./internal/store	TestPeerFixtureSQLitePath
+dialect	./internal/store	TestPendingPurgeReservesWorkspaceKey
 dialect	./internal/store	TestPersistIssueMetadataCallset
 dialect	./internal/store	TestPersonalErasureUsesResidentIdentity
 dialect	./internal/store	TestPersonalLeakCheckUsesResidentIdentity
@@ -1986,6 +1987,7 @@ dialect	./internal/store	TestPulseScheduleReadSource
 dialect	./internal/store	TestPurgeLifecycleDifferential
 dialect	./internal/store	TestPurgeMeasurement
 dialect	./internal/store	TestPurgeMissingAndCancellation
+dialect	./internal/store	TestPurgeTargetAfterPeerKeyReuse
 dialect	./internal/store	TestRawLogicalRecoveryCancellationAndQuotas
 dialect	./internal/store	TestRawLogicalRecoveryJSONFixedZones
 dialect	./internal/store	TestRawLogicalRecoveryLegalLargeRecord

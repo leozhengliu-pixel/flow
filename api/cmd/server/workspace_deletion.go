@@ -108,7 +108,7 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 			return fail("data exports", err)
 		}
 		counts := map[string]int64{}
-		err = s.store.RemoveWorkspaceFromCatalog(ctx, target.Key, counts)
+		err = s.store.RemoveWorkspaceFromCatalog(ctx, target, counts)
 		for name, n := range counts {
 			receipt.AddCount(name, n)
 		}
