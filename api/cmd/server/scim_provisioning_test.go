@@ -465,6 +465,30 @@ func TestSCIMAuditsAdministratorHandover(t *testing.T) {
 			if roles[a] != 2 || roles[b] != 1 {
 				t.Fatalf("role audits %v", roles)
 			}
+			// A single PUT can change the group role and replace its members.
+			current, err := repo.SCIMGroup(t.Context(), ws, group["id"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := map[string]int{}
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.HasPrefix(q, "UPDATE workspace_memberships SET role=") {
+					writes[args[2].(string)]++
+				}
+			})
+			request := httptest.NewRequestWithContext(ctx, http.MethodPut, path, nil)
+			change := scimGroupChange{displayName: "flow-owners", replaceMembers: true, members: []string{a}}
+			if _, err := (&server{store: repo}).applySCIMGroupChange(request, db.key, ws, current, change); err != nil {
+				t.Fatal(err)
+			}
+			if writes[a] != 1 || writes[b] != 1 {
+				t.Fatalf("combined change wrote roles %v", writes)
+			}
+			for id, want := range map[string]string{a: "owner", b: "member"} {
+				if got, _, err := repo.WorkspaceRole(t.Context(), ws, id); err != nil || got != want {
+					t.Fatalf("role %s, want %s, %v", got, want, err)
+				}
+			}
 		})
 	}
 }
