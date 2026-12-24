@@ -254,6 +254,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.lockIssueFamilySession(ctx, workspaceKey, stored.Workspace.ID); err != nil {
+			return err
+		}
 		if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
 			return err
 		}

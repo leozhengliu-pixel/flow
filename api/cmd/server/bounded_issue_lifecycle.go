@@ -126,7 +126,9 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			// the direct children, so nested sub-issues are trashed too.
 			ctx = store.WithIssueDeleteFamily(ctx)
 		}
-		err = s.store.MutateWorkspace(ctx, workspace, "issue.deleted", id, payload, func(data *domain.Bootstrap) error { return mutate(data, nil) })
+		err = s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, _ issueEditors) error {
+			return s.store.MutateWorkspace(ctx, workspace, "issue.deleted", id, payload, func(data *domain.Bootstrap) error { return mutate(data, nil) })
+		})
 	}
 	if errors.Is(err, store.ErrAuthForbidden) && errors.Is(err, store.ErrResourceAccessChanged) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")

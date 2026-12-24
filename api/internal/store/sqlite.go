@@ -2431,6 +2431,9 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
+	if err := tx.lockIssueFamilySession(ctx, workspaceKey, data.Workspace.ID); err != nil {
+		return err
+	}
 	if event != nil && event.Type == "document.attachment_created" {
 		if err := checkAttachmentAuthority(ctx, tx, data.Workspace.ID); err != nil {
 			return err

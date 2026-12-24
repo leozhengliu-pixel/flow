@@ -195,11 +195,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "1c87948fef32e9f9b9168a765f6e8f48cec52de47ccf2492a8bc02d0f1fb1967",
+		"../../cmd/server/advanced_features.go": "7653b9a250eb251a821f3de5c93d675977643263f80d8495ddedeb502d609651",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "cced1b3e468db8699f9ed55b7e36603e6d446e4ec42aa661fe7920ab980a07e4",
+		"../../cmd/server/main.go":               "acc65ec97c95c86b803eccdba31fa39d2d7b5f1ca227be070653fd044ff66292",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -229,7 +229,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
 		"../../cmd/server/settings_features.go": "c46b42069020c662b765711578dfc25fc3e9db90c86d49c02bf371f79d592166",
-		"authz_epoch.go":                        "c848bbe8304f139cc4bb6c820dc82caed731a5a23696a5de1b5255516afe2188",
+		"authz_epoch.go":                        "63d55437bda4d9f8f27f2d7fdc8ca9d0636c07f7af6f1276482d3817f10165af",
 		"content_records.go":                    "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		// The transaction-local project marker contains only four record key strings.
 		// Search startup checks and transaction-local mode flags carry no workspace read handles.
@@ -238,7 +238,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "ec31c6b6410c7d5f4c5725ed1357b1b3b0d8954ffd50cb043810f60d6d51e52d",
+		"database.go":               "db8b4aad7dd95eee501da8a5901d35819a9e58844cba56d74cbcc1b4e8bbe72e",
 		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
@@ -290,7 +290,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "a686812e89750a6942f1b8b0c7ec52d77703d47f27523acd7d5200a3eb7cbc72",
 		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "d3a3f89e6ad293133f1eb66e962b6311412fed63567430526877d52afd7b2a81",
+		"cycle_schedule_write.go":        "ad3be669b3c29280d3257befec2bbe9ac9ebba2f2a222e9b1a06f2d243fcd8e2",
 		"delivery_context.go":            "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
 		// Preflight does not borrow callback inputs. Timestamp binding ends before each parser lease is released.
 		"desktop_ack_write.go": "db0b43f428e99d0cd59eaef71b37b76b70624ad8ca1a0ad6da68c2a4eaf0ebd7",

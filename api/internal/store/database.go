@@ -174,7 +174,8 @@ type sqlTx struct {
 	rebasedMetadata map[metadataRecordKey]bool
 	// expectedEpoch: the policy epoch this transaction was decided at and
 	// does not hold yet (authz_epoch.go).
-	expectedEpoch *expectedAuthzEpoch
+	expectedEpoch  *expectedAuthzEpoch
+	familyDeadline time.Time
 	// Absent keys reserved by this transaction, cleaned before commit.
 	fenceReservations map[string][]RecordKey
 	// metadataWritten: a metadata record or the workspace document changed,
@@ -380,6 +381,10 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		return err
+	}
+	if !tx.familyDeadline.IsZero() && !time.Now().Before(tx.familyDeadline) {
+		_ = tx.Rollback()
+		return ErrAuthForbidden
 	}
 	if check != nil {
 		if err := check(); err != nil {

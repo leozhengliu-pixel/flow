@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
@@ -80,6 +81,50 @@ func (s *SQLiteStore) AuthzEpoch(ctx context.Context, workspaceID string) (strin
 	}
 	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{})
 	return readAuthzEpoch(ctx, s.db, workspaceID)
+}
+
+type issueFamilyAccessKey struct{}
+
+type issueFamilyAccess struct {
+	workspaceID, actor, session string
+	expires                     time.Time
+}
+
+// WithIssueFamilyAccess binds an editor decision to the workspace and
+// credential that supplied it. Never retain the access projection.
+func WithIssueFamilyAccess(ctx context.Context, view AccessContext, session string, key *domain.APIKey) context.Context {
+	access := issueFamilyAccess{workspaceID: view.WorkspaceID, actor: view.PrincipalID, session: session}
+	if key != nil {
+		access.session = ""
+		if key.ExpiresAt != nil {
+			access.expires = *key.ExpiresAt
+		}
+	}
+	return context.WithValue(WithExpectedAuthzEpoch(ctx, view.AuthzEpoch), issueFamilyAccessKey{}, access)
+}
+
+// The ordinary deletion writer has its own retained session and lifetime
+// check. Other family edits take the session before their first issue lock.
+func (tx *sqlTx) lockIssueFamilySession(ctx context.Context, workspace, workspaceID string) error {
+	access, ok := ctx.Value(issueFamilyAccessKey{}).(issueFamilyAccess)
+	if !ok {
+		return nil
+	}
+	if access.workspaceID != workspaceID {
+		return ErrAuthForbidden
+	}
+	tx.familyDeadline = access.expires
+	if access.session != "" {
+		deadline, err := lockSessionLifetime(ctx, tx, workspace, access.session, access.actor)
+		if errors.Is(err, ErrAuthExpired) {
+			return ErrAuthForbidden
+		}
+		if err != nil {
+			return err
+		}
+		tx.familyDeadline = deadline
+	}
+	return nil
 }
 
 type expectedAuthzEpochKey struct{}

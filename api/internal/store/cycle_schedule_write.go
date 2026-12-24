@@ -499,6 +499,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer tx.Rollback()
+		if deleting && !sessionDelete {
+			if err := tx.lockIssueFamilySession(ctx, workspace, attempt.data.Workspace.ID); err != nil {
+				return err
+			}
+		}
 		if (sessionDelete || pointDocument && portfolioDocument.create == nil && deleteFence == nil) && tx.dialect == "sqlite" {
 			// Reserve SQLite's writer before reading the snapshot. Activity writes
 			// can otherwise prevent a read-to-write upgrade without changing the
@@ -911,6 +916,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		var deleted []string
 		if deleting {
+			// Removing a recorded grant may advance the epoch itself.
+			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+				return err
+			}
 			deleted, err = deletion.persistDeleted(ctx, tx, workspace, loaded)
 			if err != nil {
 				return err

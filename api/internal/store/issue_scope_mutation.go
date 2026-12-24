@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -112,6 +113,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.lockIssueFamilySession(ctx, workspace, data.Workspace.ID); err != nil {
+			return err
+		}
 		lock := ""
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
@@ -125,7 +129,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err != nil {
 			return err
 		}
-		records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
+		records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, !relationOnly)
 		if err != nil {
 			return err
 		}
@@ -157,7 +161,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					}
 				}
 			}
-			related, err := s.loadIssueRecordsByID(ctx, tx, workspace, []string{input.RelatedIssueID}, true)
+			related, err := s.loadIssueRecordsByID(ctx, tx, workspace, []string{input.RelatedIssueID}, false)
 			if err != nil {
 				return err
 			}
@@ -182,7 +186,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					if depth == 64 {
 						return fmt.Errorf("issue ancestor limit exceeded")
 					}
-					ancestors, err := s.loadIssueRecordsByID(ctx, tx, workspace, parents, true)
+					ancestors, err := s.loadIssueRecordsByID(ctx, tx, workspace, parents, false)
 					if err != nil {
 						return err
 					}
@@ -191,6 +195,20 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					}
 					for id, record := range ancestors {
 						loaded[id], stored[id] = record.issue, record.raw
+					}
+				}
+			}
+			if len(loaded) > 1000 {
+				return fmt.Errorf("issue mutation scope exceeds 1000 records")
+			}
+			if tx.dialect != "sqlite" {
+				locked, err := readIssueRows(ctx, tx, workspace, sortedKeys(stored), true, nil)
+				if err != nil {
+					return err
+				}
+				for id, raw := range stored {
+					if !bytes.Equal(raw, locked[id]) {
+						return ErrConcurrentWrite
 					}
 				}
 			}
@@ -451,6 +469,11 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		}
 		if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
 			return err
+		}
+		if eventType == "issue.deleted" {
+			if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+				return err
+			}
 		}
 		remaining := map[string]bool{}
 		for _, issue := range data.Issues {

@@ -3405,8 +3405,12 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	editors, accessErr := s.issueEditors(r)
+	ctx := r.Context()
+	if accessErr == nil {
+		ctx, accessErr = editors.bind(r)
+	}
 	var restored any
-	err := s.store.MutateWorkspace(trashRestoreScope(r.Context(), id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
+	err := s.store.MutateWorkspace(trashRestoreScope(ctx, id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound

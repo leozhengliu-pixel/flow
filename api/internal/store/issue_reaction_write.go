@@ -193,6 +193,9 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.lockIssueFamilySession(ctx, workspace, data.Workspace.ID); err != nil {
+			return err
+		}
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
@@ -209,14 +212,14 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 			return errMutationCopyStale
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
-		records, err := attempt.rows.load(ctx, ids, true)
+		var records map[string]storedIssueRecord
+		if relation {
+			records, err = loadScopedIssueRelationRows(ctx, attempt.rows, ids, payload)
+		} else {
+			records, err = attempt.rows.load(ctx, ids, true)
+		}
 		if err != nil {
 			return err
-		}
-		if relation {
-			if err := loadScopedIssueRelationRows(ctx, attempt.rows, records, payload); err != nil {
-				return err
-			}
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(records))*4096+64<<10); err != nil {
 			return err
@@ -412,6 +415,11 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		}
 		if err := attempt.reserveContent(ctx, data, payload); err != nil {
 			return err
+		}
+		if relation {
+			if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+				return err
+			}
 		}
 		written, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, rawBefore)
 		if err != nil {

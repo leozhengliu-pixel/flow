@@ -5808,58 +5808,52 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	parent := input.Type == "parent_of" || input.Type == "sub_issue_of"
-	var editors issueEditors
-	if parent {
-		var err error
-		if editors, err = s.issueEditors(r); err != nil {
-			issueRecordsErrorFor(w, r, err)
-			return
-		}
-	}
 	var relation domain.IssueRelation
 	ctx := store.WithIssueRecordMutations(r.Context(), id)
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueRelationMutation(ctx)
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.relation_added", id, input, func(data *domain.Bootstrap) error {
-		issue, err := issueByID(data, id)
-		if err != nil {
-			return err
-		}
-		target, err := issueByID(data, input.RelatedIssueID)
-		if err != nil {
-			return err
-		}
-		if access := toolAccess(ctx); !access.issue(s, *issue, "editor") || !access.issue(s, *target, "viewer") {
-			return store.ErrAuthForbidden
-		}
-		if id == input.RelatedIssueID {
-			return errInvalid
-		}
-		if parent {
-			child, parentID := issue, target.ID
+	err := s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
+		return s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.relation_added", id, input, func(data *domain.Bootstrap) error {
+			issue, err := issueByID(data, id)
+			if err != nil {
+				return err
+			}
+			target, err := issueByID(data, input.RelatedIssueID)
+			if err != nil {
+				return err
+			}
+			if access := toolAccess(ctx); !access.issue(s, *issue, "editor") || !access.issue(s, *target, "viewer") {
+				return store.ErrAuthForbidden
+			}
+			if id == input.RelatedIssueID {
+				return errInvalid
+			}
+			if parent {
+				child, parentID := issue, target.ID
+				if input.Type == "parent_of" {
+					child, parentID = target, issue.ID
+				}
+				// The parent belongs to the sub-issue, whichever issue the route names.
+				if !editors.allow(s, *child, data.Issues, "editor") {
+					return issueParentForbidden
+				}
+				if issueParentCreatesCycle(data, child.ID, parentID) {
+					return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
+				}
+			}
+			relation = domain.IssueRelation{ID: idgen.New("relation_"), Type: input.Type, IssueID: id, RelatedIssueID: input.RelatedIssueID}
+			issue.Relations = append(issue.Relations, relation)
+			inverse := domain.IssueRelation{ID: relation.ID, Type: inverseRelation(input.Type), IssueID: input.RelatedIssueID, RelatedIssueID: id}
+			target.Relations = append(target.Relations, inverse)
 			if input.Type == "parent_of" {
-				child, parentID = target, issue.ID
+				setParent(data, target, id)
+			} else if input.Type == "sub_issue_of" {
+				setParent(data, issue, input.RelatedIssueID)
 			}
-			// The parent belongs to the sub-issue, whichever issue the route names.
-			if !editors.allow(s, *child, data.Issues, "editor") {
-				return issueParentForbidden
-			}
-			if issueParentCreatesCycle(data, child.ID, parentID) {
-				return fmt.Errorf("%w: issue relation would create a parent cycle", errInvalid)
-			}
-		}
-		relation = domain.IssueRelation{ID: idgen.New("relation_"), Type: input.Type, IssueID: id, RelatedIssueID: input.RelatedIssueID}
-		issue.Relations = append(issue.Relations, relation)
-		inverse := domain.IssueRelation{ID: relation.ID, Type: inverseRelation(input.Type), IssueID: input.RelatedIssueID, RelatedIssueID: id}
-		target.Relations = append(target.Relations, inverse)
-		if input.Type == "parent_of" {
-			setParent(data, target, id)
-		} else if input.Type == "sub_issue_of" {
-			setParent(data, issue, input.RelatedIssueID)
-		}
-		appendRelationActivities(data, relation, "issue.relation_added")
-		return nil
+			appendRelationActivities(data, relation, "issue.relation_added")
+			return nil
+		})
 	})
 	respondMutation(w, err, http.StatusCreated, relation)
 }
