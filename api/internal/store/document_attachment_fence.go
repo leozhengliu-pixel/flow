@@ -160,6 +160,9 @@ func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAtte
 // JSON representation as the journal. Return just a boolean, never the body.
 // The canonical rewrite for packed or offloaded rows is not a field patch.
 func (a *smallRecordAttempt) lockAttachmentRecord(ctx context.Context, id string, permissions []domain.DocumentPermission) (string, error) {
+	if err := checkAttachmentAuthority(ctx, a.tx, a.base.workspaceID); err != nil {
+		return "", err
+	}
 	if a.tx.dialect == "sqlite" {
 		return "", a.lockArrayRecord(ctx, "documents", id)
 	}
@@ -218,11 +221,6 @@ func (a *smallRecordAttempt) lockAttachmentRecord(ctx context.Context, id string
 // path has already read policy and must additionally verify its original epoch.
 // An insert that loses the initialization race does not establish our lock.
 func (a *smallRecordAttempt) lockAttachmentEpoch(ctx context.Context, lock string, expected *sql.NullInt64) error {
-	// The document is locked. Match editor saves and take the session
-	// before the epoch, including on the exact alias path.
-	if err := checkAttachmentAuthority(ctx, a.tx, a.base.workspaceID); err != nil {
-		return err
-	}
 	exclusive := lock != "" && lock == a.lock
 	if expected != nil && lock != "" {
 		lock += " NOWAIT"
@@ -271,6 +269,13 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 	if err != nil {
 		return err
 	}
+	var root int64
+	if err := a.tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0"+a.shareLock, a.workspace).Scan(&root); err != nil {
+		return err
+	}
+	if root != f.root {
+		return ErrConcurrentWrite
+	}
 	rows, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{key}, true)
 	if err != nil {
 		return err
@@ -280,13 +285,6 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 	}
 	if err := a.lockAttachmentEpoch(ctx, lock, &f.epoch); err != nil {
 		return err
-	}
-	var root int64
-	if err := a.tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0"+a.shareLock, a.workspace).Scan(&root); err != nil {
-		return err
-	}
-	if root != f.root {
-		return ErrConcurrentWrite
 	}
 	return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
 }

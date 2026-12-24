@@ -55,3 +55,10 @@ func TestPointDocumentAttachmentSessionFence(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentAttachmentRootBeforeEpoch(t *testing.T) {
+	f, view, ws, ctx := attachmentFenceFixture(t)
+	requireLockOrder(t, f, rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}}, epochRow(f), func() error {
+		return view.AppendDocumentAttachment(ctx, ws, fencedAttachmentID, "ordered", func(data *domain.Bootstrap) error { return appendFencedFile(t, data, "ordered") })
+	})
+}
