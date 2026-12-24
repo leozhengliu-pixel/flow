@@ -298,9 +298,54 @@ func (s *SQLiteStore) lockIssueMetadataTargets(ctx context.Context, tx *sqlTx, w
 	// supplies a key to the locking lookup. In particular, MySQL can lock
 	// a unique key before evaluating a condition on its JSON payload.
 	key := "(SELECT workspace_key FROM workspace_states WHERE workspace_key=? AND (" + inline + ") LIMIT 1)"
-	if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key="+key+" FOR UPDATE", workspace); err != nil {
-		return err
+	return lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key="+key+" FOR UPDATE", workspace)
+}
+
+// Keep the keys refreshed by this request across transaction attempts.
+func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string) func(context.Context, *sqlTx, []string, bool) error {
+	var refreshed []metadataRecordKey
+	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
+		if tx.dialect == "sqlite" {
+			return nil
+		}
+		if root || len(moving) > 0 || optionalString(project) != "" {
+			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, moving); err != nil {
+				return err
+			}
+		}
+		for _, key := range []RecordKey{{"cycles", optionalString(cycle)}, {"projects", optionalString(project)}, {"states", optionalString(state)}} {
+			if key.Kind == "projects" {
+				if err := s.lockIssueDocuments(ctx, tx, workspace, moving); err != nil {
+					return err
+				}
+			}
+			if !issueKeyUsable(key) {
+				continue
+			}
+			// Synchronous progress needs the project for update from the start.
+			update := key.Kind == "projects" && (!s.BoundedMetadataEnabled() || !s.RecordJournalReady())
+			present, err := lockRecordRows(ctx, tx, workspace, []RecordKey{key}, update)
+			if err != nil {
+				return err
+			}
+			missing := metadataRecordKey{key.Kind, key.ID}
+			if present[key] || slices.Contains(refreshed, missing) {
+				continue
+			}
+			inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, key.Kind)
+			if err != nil {
+				return err
+			}
+			if !inline {
+				refreshed = append(refreshed, missing)
+				return &metadataConflictError{keys: []metadataRecordKey{missing}}
+			}
+		}
+		return nil
 	}
+}
+
+func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string) error {
 	if len(moving) == 0 {
 		return nil
 	}

@@ -83,6 +83,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	// held above; released once they are published (or abandoned).
 	releaseEvent := func() {}
 	defer func() { releaseEvent() }()
+	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID)
 	metadataWritten := false
 	pointProjects := newLegacyMetadataPointRequest([]string{"projects"})
 	traceStart(ctx, "issue_create")
@@ -175,12 +176,12 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
-		if input.ProjectID != nil || input.ParentID != nil || input.TemplateID != "" {
+		if input.ProjectID != nil || input.ParentID != nil || input.TemplateID != "" || input.CycleID != nil || input.StateID != nil {
 			if session && tx.dialect != "sqlite" {
 				if err := binding.lockInlineProject(ctx, tx); err != nil {
 					return err
 				}
-			} else if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+			} else if err := lockReferences(ctx, tx, nil, input.ParentID != nil || input.TemplateID != ""); err != nil {
 				return err
 			}
 		}

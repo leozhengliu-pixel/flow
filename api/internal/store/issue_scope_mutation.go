@@ -63,6 +63,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 	}
+	lockReferences := s.issueReferenceLocks(workspace, batch.Update.CycleID, batch.Update.ProjectID, batch.Update.StateID)
 	metadataWritten := false
 	relationOnly := eventType == "issue.relation_added" || eventType == "issue.relation_removed"
 	needsFamily := eventType == "issue.deleted" || eventType == "issue.batch_updated" && (batch.Update.StateID != nil || batch.Update.ParentID != nil)
@@ -119,6 +120,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		if err := tx.lockIssueFamilySession(ctx, workspace, data.Workspace.ID); err != nil {
+			return err
+		}
+		if err := lockReferences(ctx, tx, nil, false); err != nil {
 			return err
 		}
 		lock := ""

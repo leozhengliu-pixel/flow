@@ -798,21 +798,102 @@ func TestIssueProgressChecksEveryProject(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	input := domain.IssueUpdateInput{ProjectID: new("destination")}
-	_, err := view.UpdateIssueRecord(t.Context(), ws, issue.ID, &issue.Version, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, current *domain.Issue) error {
-		for _, project := range data.Projects {
-			if project.ID == *input.ProjectID {
-				current.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
-				return nil
-			}
-		}
-		return errors.New("expected the original project selection")
-	})
+	// Exercise progress independently of the request's earlier reference locks.
+	tx, err := view.db.BeginTx(t.Context(), view.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination"})
+	if queued || len(tx.progressJobs) != 0 {
+		t.Fatal("queued progress for a partial project set")
+	}
+	_ = tx.Rollback()
 	if !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("expected concurrent project change, got %v", err)
 	}
 	var project string
 	if err := f.db.QueryRowContext(t.Context(), "SELECT project_id FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID).Scan(&project); err != nil || project != issue.Project.ID {
 		t.Fatalf("stored project=%q err=%v", project, err)
+	}
+}
+
+func TestIssueReferenceKeyRefresh(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
+		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"},
+	}, nil)
+	ws := f.data.Workspace.URLKey
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := f.MutateWorkspace(ctx, ws, "cycles.seeded", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = append(data.Cycles, domain.Cycle{ID: "destination", TeamID: issue.Team.ID})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bounded := scaleIssuePersistenceView(t, f, true, false)
+	data, ok := f.BootstrapForContext(ctx, ws)
+	if !ok {
+		t.Fatal("missing workspace")
+	}
+	legacy := f.coldReceiver()
+	legacy.setWorkspaceLocked(ws, collectionMetadata(data))
+	if err := f.MutateWorkspace(ctx, ws, "references.removed", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = slices.DeleteFunc(data.Cycles, func(c domain.Cycle) bool { return c.ID == "destination" })
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" })
+		data.States = slices.DeleteFunc(data.States, func(s domain.WorkflowState) bool { return s.ID == "p21-completed" })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []*SQLiteStore{bounded, legacy} {
+		t.Run(fmt.Sprint("bounded=", view.BoundedMetadataEnabled()), func(t *testing.T) {
+			input := domain.IssueUpdateInput{CycleID: new("destination"), ProjectID: new("destination"), StateID: new("p21-completed")}
+			var locks []string
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.Contains(q, "record_key IN (?) ORDER BY") && len(args) == 3 {
+					locks = append(locks, fmt.Sprint(args[1])+q[strings.LastIndex(q, " "):])
+				}
+			})
+			calls := 0
+			_, err := view.UpdateIssueRecord(ctx, ws, issue.ID, &issue.Version, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, _ *domain.Issue) error {
+				calls++
+				if view.dialect != "sqlite" && (slices.ContainsFunc(data.Cycles, func(c domain.Cycle) bool { return c.ID == *input.CycleID }) ||
+					slices.ContainsFunc(data.Projects, func(p domain.Project) bool { return p.ID == *input.ProjectID }) ||
+					slices.ContainsFunc(data.States, func(s domain.WorkflowState) bool { return s.ID == *input.StateID })) {
+					t.Fatal("callback received a removed target")
+				}
+				return ErrInvalidValue
+			})
+			project := "projects SHARE"
+			if !view.BoundedMetadataEnabled() || !view.RecordJournalReady() {
+				project = "projects UPDATE"
+			}
+			want := []string{"cycles SHARE", "cycles SHARE", project, "cycles SHARE", project, "states SHARE", "cycles SHARE", project, "states SHARE"}
+			if view.dialect == "sqlite" {
+				want = nil
+			}
+			if calls != 1 || !errors.Is(err, ErrInvalidValue) || !slices.Equal(locks, want) {
+				t.Fatalf("calls=%d err=%v locks=%v, want %v", calls, err, locks, want)
+			}
+			// The missing project must not hide the original creation receipt.
+			var receipt string
+			projectLinkWrite(t, func(ctx context.Context) error {
+				ctx = WithIssueCreationKey(WithIssueRecordMutations(ContextWithActor(ctx, f.data.Viewer)), issue.ID)
+				create := domain.IssueCreateInput{Title: issue.Title, TeamID: issue.Team.ID, ProjectID: input.ProjectID}
+				return view.createIssueRecords(ctx, ws, create, func(data *domain.Bootstrap) (string, error) {
+					receipt = ""
+					for _, saved := range data.Issues {
+						if saved.ID == issue.ID {
+							receipt = saved.ID
+							return receipt, ErrNoMutation
+						}
+					}
+					return "", errors.New("missing creation receipt")
+				})
+			})
+			if receipt != issue.ID {
+				t.Fatal("did not replay the original creation")
+			}
+		})
 	}
 }

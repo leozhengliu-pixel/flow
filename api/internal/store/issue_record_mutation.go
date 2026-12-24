@@ -118,6 +118,8 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	var publicationWork *ResourceRead
 	defer func() { publicationWork.Close() }()
 	var progressMetadata *domain.Bootstrap
+	input, _ := scope.Payload.(domain.IssueUpdateInput)
+	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID)
 	metadataWritten := false
 	// written: the issues this write changed (the target and its family).
 	var written []string
@@ -257,8 +259,12 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			ids = append(ids, members...)
 		}
-		if input, ok := scope.Payload.(domain.IssueUpdateInput); issueRenumbering(ctx) || ok && input.TeamID != nil {
-			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, ids); err != nil {
+		if stateID == "" {
+			var moving []string
+			if issueRenumbering(ctx) || input.TeamID != nil {
+				moving = ids
+			}
+			if err := lockReferences(ctx, tx, moving, false); err != nil {
 				return err
 			}
 		}
@@ -484,7 +490,6 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			// An untyped payload (the stale-close and archive automation) runs
 			// applyUpdate's state path at most: it reads the closure of an
 			// update without input fields. Its event payload is unchanged.
-			input, _ := scope.Payload.(domain.IssueUpdateInput)
 			var inputs *issueHotInputs
 			if issueHotInputsSupported(metadata.Issues, *target, input) {
 				if inputs, err = s.loadIssueSelectedInputsFrom(ctx, workspace, &metadata, *target, input, source); err != nil {
