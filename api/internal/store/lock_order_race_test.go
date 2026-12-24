@@ -256,3 +256,28 @@ func TestCatalogRemovalLocksMembershipBeforeRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSearchPruneWhileMetadataLocked(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if f.dialect != "mysql" {
+		t.Skip("MySQL locking subquery")
+	}
+	ctx := t.Context()
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES(?,'projects','ci-project-00','project') ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET content=excluded.content`, ws); err != nil {
+		t.Fatal(err)
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	if err := lockRows(ctx, tx, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=? FOR UPDATE", ws, "ci-project-00"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var err error
+	go func() { defer close(done); err = f.pruneMetadataSearchDocuments(ctx, ws, "projects") }()
+	waited := awaitRowLockWait(t, f.SQLiteStore, done)
+	tx.Rollback()
+	<-done
+	if waited || err != nil {
+		t.Fatalf("prune waited=%t err=%v", waited, err)
+	}
+}

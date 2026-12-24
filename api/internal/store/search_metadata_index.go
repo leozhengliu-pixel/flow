@@ -583,8 +583,20 @@ func (s *SQLiteStore) pruneMetadataSearchDocuments(ctx context.Context, workspac
 	if s.dialect == "mysql" {
 		recordKey = "CAST(" + recordKey + " AS BINARY)"
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field=?
+	// The existence check reads canonical rows while the delete holds
+	// search rows. Use the same isolation as a record writer.
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		_, err = tx.ExecContext(ctx, `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field=?
 		AND NOT EXISTS (SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=? AND m.field=? AND m.record_key=`+
-		recordKey+`)`, workspace, field, workspace, field)
-	return err
+			recordKey+`)`, workspace, field, workspace, field)
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}, nil)
 }
