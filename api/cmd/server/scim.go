@@ -786,10 +786,9 @@ func (s *server) syncSCIMGroupTeamIfLinked(r *http.Request, workspaceKey, worksp
 	return nil
 }
 
-// scimGroupOrTeam resolves a group id. A team that no group is linked to
-// yet resolves to the team; with link set, a SCIM group linked to it is
-// created first.
-func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID, id string, link bool) (store.SCIMGroup, *domain.Team, error) {
+// An unlinked team supplies defaults for its first edit. Only a
+// successful edit creates a group with a persistent ID.
+func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID, id string) (store.SCIMGroup, *domain.Team, error) {
 	group, err := s.store.SCIMGroup(ctx, workspaceID, id)
 	if err == nil || !errors.Is(err, sql.ErrNoRows) {
 		return group, nil, err
@@ -797,9 +796,6 @@ func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID,
 	scope := store.MetadataRecordScope{}
 	if len(id) <= 191 && !strings.ContainsRune(id, '\x00') {
 		scope.Read = append(scope.Read, store.RecordKey{Kind: "teams", ID: id})
-	}
-	if link {
-		scope.Read = append(scope.Read, store.RecordKey{Kind: "workspaceSettings", ID: "scimRoleGroups"})
 	}
 	data, ok, readErr := s.store.WorkspaceMetadataScoped(ctx, workspaceKey, scope)
 	if readErr != nil {
@@ -813,11 +809,7 @@ func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID,
 		return store.SCIMGroup{}, nil, err
 	}
 	team := data.Teams[index]
-	if !link {
-		return store.SCIMGroup{}, &team, nil
-	}
-	group, err = s.store.CreateSCIMGroup(ctx, workspaceID, team.ID, team.Name, scimGroupRole(data.WorkspaceSettings, team.Name))
-	return group, nil, err
+	return store.SCIMGroup{WorkspaceID: workspaceID, ExternalID: team.ID, DisplayName: team.Name}, &team, nil
 }
 
 func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
@@ -829,12 +821,11 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 	base := scimBaseURL(r, workspaceKey)
 	projection := readSCIMProjection(r)
 	writes := r.Method == http.MethodPatch || r.Method == http.MethodPut
-	group, team, err := s.scimGroupOrTeam(r.Context(), workspaceKey, workspaceID, r.PathValue("id"), false)
+	group, team, err := s.scimGroupOrTeam(r.Context(), workspaceKey, workspaceID, r.PathValue("id"))
 	if err != nil {
 		writeSCIMStoreError(w, err)
 		return
 	}
-	linkedTeam := false
 	if team != nil {
 		version := scimTeamVersion(*team)
 		switch {
@@ -857,9 +848,6 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 		case scimPreconditionFailed(w, r, version):
 			return
 		}
-		// Use the team's defaults until the first edit commits.
-		group = store.SCIMGroup{WorkspaceID: workspaceID, ExternalID: team.ID, DisplayName: team.Name}
-		linkedTeam = true
 	} else {
 		version := scimGroupVersion(group)
 		if r.Method == http.MethodGet {
@@ -902,7 +890,7 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, changes, err := s.applySCIMGroupChange(r, workspaceKey, workspaceID, group, change)
 	action := "updated"
-	if linkedTeam {
+	if team != nil {
 		action = "linked"
 	}
 	if changes.Before.ID != "" {

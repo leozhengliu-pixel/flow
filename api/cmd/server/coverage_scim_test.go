@@ -66,9 +66,12 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 						count := 0
 						source.SetWebhookSink(func(string, domain.DomainEvent) { count++ })
 						source.SetRealtimeSink(func(string, domain.RealtimeEvent) { count++ })
-						ctx := f.request(user, key, nil).Context()
+						req := f.request(user, key, nil)
+						req.Method = http.MethodPut
+						ctx := req.Context()
+						srv := &server{store: source}
 						started := time.Now().UTC()
-						group, team, err := (&server{store: source}).scimGroupOrTeam(ctx, workspace, f.data.Workspace.ID, spec.id, spec.link)
+						group, team, err := srv.scimGroupOrTeam(ctx, workspace, f.data.Workspace.ID, spec.id)
 						if spec.missing && !errors.Is(err, sql.ErrNoRows) || !spec.missing && err != nil {
 							t.Fatalf("SCIM group/team error=%v", err)
 						}
@@ -80,6 +83,24 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 							}
 						}
 						if spec.id == targetID && spec.link {
+							if team == nil || group.ID != "" || group.ExternalID != targetID || group.DisplayName != target.Name {
+								t.Fatal("expected an unlinked team with defaults for its first edit")
+							}
+							bad := scimGroupChange{replaceMembers: true, members: []string{"missing"}}
+							if _, _, err := srv.applySCIMGroupChange(req, workspace, f.data.Workspace.ID, group, bad); !errors.Is(err, store.ErrSCIMMemberNotFound) {
+								t.Fatalf("invalid first edit: %v", err)
+							}
+							if _, err := repo.SCIMGroup(ctx, f.data.Workspace.ID, targetID); !errors.Is(err, sql.ErrNoRows) {
+								t.Fatalf("unexpected group after refusal: %v", err)
+							}
+							created, _, err := srv.applySCIMGroupChange(req, workspace, f.data.Workspace.ID, group, scimGroupChange{replaceMembers: true})
+							if err != nil {
+								t.Fatal(err)
+							}
+							group, team, err = srv.scimGroupOrTeam(ctx, workspace, f.data.Workspace.ID, targetID)
+							if err != nil || !reflect.DeepEqual(group, created) {
+								t.Fatalf("linked team lookup: %v", err)
+							}
 							if group.ID == "" || team != nil || group.ExternalID != targetID || group.DisplayName != target.Name || group.Role != "admin" ||
 								group.CreatedAt.Before(started) || group.CreatedAt.After(time.Now().UTC()) {
 								t.Fatalf("linked group lost role/name/identity or generated clock: %+v", group)
@@ -115,11 +136,11 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			if _, _, err := (&server{store: source}).scimGroupOrTeam(ctx, workspace, f.data.Workspace.ID, targetID, true); !errors.Is(err, context.Canceled) {
+			if _, _, err := (&server{store: source}).scimGroupOrTeam(ctx, workspace, f.data.Workspace.ID, targetID); !errors.Is(err, context.Canceled) {
 				t.Fatalf("cancelled SCIM lookup: %v", err)
 			}
 		}
-		if _, _, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace+"-missing", f.data.Workspace.ID, targetID, false); !errors.Is(err, sql.ErrNoRows) {
+		if _, _, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace+"-missing", f.data.Workspace.ID, targetID); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("missing workspace: %v", err)
 		}
 		token, err := repo.CreateSCIMToken(t.Context(), f.data.Workspace.ID, "SW19 boundary")
@@ -169,7 +190,7 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, source := range []*store.SQLiteStore{repo, f.probe} {
-			if _, _, err := (&server{store: source}).scimGroupOrTeam(t.Context(), foreign.Workspace.URLKey, foreign.Workspace.ID, targetID, true); !errors.Is(err, sql.ErrNoRows) {
+			if _, _, err := (&server{store: source}).scimGroupOrTeam(t.Context(), foreign.Workspace.URLKey, foreign.Workspace.ID, targetID); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("team escaped workspace binding: %v", err)
 			}
 		}
@@ -186,11 +207,11 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace, f.data.Workspace.ID, targetID, false); !errors.Is(err, store.ErrMetadataPageBudget) {
+		if _, _, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace, f.data.Workspace.ID, targetID); !errors.Is(err, store.ErrMetadataPageBudget) {
 			t.Fatalf("oversized selected team was silently omitted: %v", err)
 		}
 		// The primary SQL-group branch must not read any team metadata.
-		if group, team, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace, f.data.Workspace.ID, existing.ID, true); err != nil || team != nil || group.ID != existing.ID {
+		if group, team, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace, f.data.Workspace.ID, existing.ID); err != nil || team != nil || group.ID != existing.ID {
 			t.Fatalf("existing group lost precedence over metadata: %v", err)
 		}
 		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "team.updated", targetID, nil, func(data *domain.Bootstrap) error {
@@ -206,7 +227,7 @@ func TestSCIMGroupOrTeamDifferential(t *testing.T) {
 		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, workspace); err != nil {
 			t.Fatal(err)
 		}
-		if _, team, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace, f.data.Workspace.ID, targetID, false); err != nil || team == nil || team.ID != targetID {
+		if _, team, err := (&server{store: f.probe}).scimGroupOrTeam(t.Context(), workspace, f.data.Workspace.ID, targetID); err != nil || team == nil || team.ID != targetID {
 			t.Fatalf("team read after budget failure did not recover: %v", err)
 		}
 		if automationHash(t, repo, workspace, "teams", "") != before || f.probe.WorkspaceMetadataDecodes() != 0 {
