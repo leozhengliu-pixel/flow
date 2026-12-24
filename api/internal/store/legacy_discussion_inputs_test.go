@@ -962,3 +962,31 @@ func TestLegacyDiscussionMergeCancellation(t *testing.T) {
 		t.Fatal("canceled callback input retained work")
 	}
 }
+
+func TestChatLegacyDiscussionOccurrenceDue(t *testing.T) {
+	view := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	data := legacyDiscussionInputsData(domain.Workspace{ID: "discussion", URLKey: "discussion"}, 1000)
+	later := time.Now().UTC().Add(time.Minute)
+	data.NotificationDeliveries[0] = domain.NotificationDelivery{ID: "delivery_notice_chat", Channel: "chat", Status: "delivering", NextAttemptAt: &later}
+	source := legacyDiscussionInputsPrepare(t, view, data)
+	scope := fullScope(t, source)
+	want, err := source.Select(t.Context(), scope, 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := view.loadLegacyDiscussionInputs(t.Context(), source, "sw91-issue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	now := time.Now().UTC()
+	for _, d := range []*domain.NotificationDelivery{&want.NotificationDeliveries[0], &read.Data.NotificationDeliveries[0]} {
+		d.Status, d.UpdatedAt, d.NextAttemptAt = "pending", now, nil
+	}
+	result, err := read.MergeCallback(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Release()
+	legacyIssueImageCompare(t, result, scope, want)
+}

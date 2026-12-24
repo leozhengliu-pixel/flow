@@ -638,3 +638,102 @@ func TestChatPersonalSecondProvider(t *testing.T) {
 		t.Fatal("expected second account")
 	}
 }
+
+func TestChatPersonalOccurrenceDue(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "due", "assignments", issue.ID)
+	d, _ := chatPersonalDelivery(t, f, "due")
+	later := time.Now().UTC().Add(time.Minute)
+	if err := db.repo.MutateNotificationDelivery(t.Context(), db.key, d.ID, func(d *domain.NotificationDelivery) error {
+		d.NextAttemptAt = &later
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.chat_personal", "due", nil, func(data *domain.Bootstrap) error {
+		for _, n := range data.Notifications {
+			if n.ID == "due" {
+				n.UpdatedAt = time.Now().UTC()
+				enqueueNotificationDeliveries(data, n, data.NotificationPreferences[n.RecipientID])
+				return nil
+			}
+		}
+		return fmt.Errorf("missing notice")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := chatPersonalDelivery(t, f, "due"); d.Status != "pending" || d.NextAttemptAt != nil {
+		t.Fatalf("new occurrence status=%s due=%v", d.Status, d.NextAttemptAt)
+	}
+}
+
+func TestChatPersonalFinishAfterCancellation(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "finish", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	job := personalClaim(t, db, time.Now().Add(time.Second))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.HasPrefix(q, "UPDATE chat_jobs SET status=?") {
+			cancel()
+		}
+	})
+	if err := f.s.processChatClaimedJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := chatPersonalDelivery(t, f, "finish")
+	if ctx.Err() == nil || d.Status != "delivered" || len(f.sent) != 1 {
+		t.Fatalf("cancellation=%v delivery=%s posts=%d", ctx.Err(), d.Status, len(f.sent))
+	}
+	rows := db.query(t, "SELECT status FROM chat_jobs WHERE id=?", job.ID)
+	var status string
+	if !rows.Next() || rows.Scan(&status) != nil || status != "completed" {
+		rows.Close()
+		t.Fatal("job status", status)
+	}
+	rows.Close()
+	if err := db.repo.ReloadWorkspace(t.Context(), db.key); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := db.repo.WorkspaceMetadataFields(db.key, "integrationConnections")
+	for _, connection := range data.IntegrationConnections {
+		if connection.ID == f.record.ConnectionID && connection.LastDeliveryAt != nil {
+			return
+		}
+	}
+	t.Fatal("missing delivery health")
+}
+
+func TestChatPersonalUnconfirmedRetry(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "retry", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	calls := 0
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+		if !strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+			return transport.RoundTrip(r)
+		}
+		calls++
+		switch calls {
+		case 1:
+			return nil, context.DeadlineExceeded
+		case 2:
+			return chatTestResponse(503, `{"code":503}`), nil
+		default:
+			return chatTestResponse(400, `{"code":230001}`), nil
+		}
+	})
+	for i := range 3 {
+		job := personalClaim(t, db, time.Now().Add(time.Duration(i+1)*time.Minute))
+		if err := f.s.processChatClaimedJob(t.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, _ := chatPersonalDelivery(t, f, "retry")
+	if calls != 3 || d.Status != "failed" || d.Error != chatPersonalUnconfirmed {
+		t.Fatalf("posts=%d status=%s reason=%s", calls, d.Status, d.Error)
+	}
+}

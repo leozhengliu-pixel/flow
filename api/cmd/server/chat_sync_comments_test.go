@@ -564,3 +564,102 @@ func TestChatReplacementAccess(t *testing.T) {
 		t.Fatalf("expected only the remaining comment, calls=%d", len(platform.calls))
 	}
 }
+
+func seedWaitingComment(t *testing.T, f *chatWorkflowFixture, issue domain.Issue, id string, at time.Time) {
+	t.Helper()
+	thread := f.thread(t, issue.ID)
+	ok, err := f.s.store.InsertChatThreadItem(t.Context(), f.record.WorkspaceKey, f.record.ConnectionID, domain.ChatThreadItem{
+		ThreadID: thread.ID, ItemType: "waiting_comment", ItemID: id, MessageID: chatKey(chatKey(f.binding.ID, issue.ID), "comment", id), Origin: domain.ChatThreadOriginFlow, CreatedAt: at,
+	})
+	if err != nil || !ok {
+		t.Fatal("waiting comment", ok, err)
+	}
+}
+
+func TestChatReplacementWhileWaiting(t *testing.T) {
+	for _, mode := range []string{"carry", "gone-again"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, chatThreadSyncLimit+1)
+			f.binding.Language = "en"
+			at := time.Now().UTC().Add(-50 * time.Minute)
+			seedWaitingComment(t, f, issue, "waiting-00", at)
+			seedWaitingComment(t, f, issue, "waiting-01", at.Add(time.Second))
+			run := func() error {
+				return f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: "carry"}, chatNotificationJob{})
+			}
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/reply") && r.URL.Path != chatReplyPath("root") {
+					if mode == "gone-again" {
+						return chatTestResponse(400, `{"code":230110}`), nil
+					}
+					return chatTestResponse(500, `{"code":500}`), nil
+				}
+				return transport.RoundTrip(r)
+			})
+			err := run()
+			http.DefaultTransport = transport
+			if len(platform.calls) != 1 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "incomplete") {
+				t.Fatalf("expected one incomplete replacement, calls=%d err=%v", len(platform.calls), err)
+			}
+			thread := f.thread(t, issue.ID)
+			entries, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, thread.ID)
+			if readErr != nil || len(entries) != chatThreadSyncLimit || !entries[0].CreatedAt.Equal(at) || !entries[1].CreatedAt.Equal(at.Add(time.Second)) || entries[2].ItemID != "waiting-02" {
+				t.Fatalf("waiting entries=%d err=%v", len(entries), readErr)
+			}
+			if mode == "gone-again" {
+				if !chatMessageGone(err) {
+					t.Fatal("expected second root refusal", err)
+				}
+				return
+			}
+			if !chatTransient(err) {
+				t.Fatal("expected temporary failure", err)
+			}
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if len(platform.calls) != 1+chatThreadSyncLimit {
+				t.Fatal("reply count", len(platform.calls)-1)
+			}
+			for i, call := range platform.calls[1:] {
+				if chatThreadReplyTo(call) != thread.RootMessageID || !strings.Contains(fmt.Sprint(call.body["content"]), fmt.Sprintf("waiting-%02d", i)) {
+					t.Fatal("unexpected reply", i)
+				}
+			}
+		})
+	}
+}
+
+func TestChatReplacementHandledOnce(t *testing.T) {
+	for _, mode := range []string{"current", "expired", "new-binding"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			platform.gone["root"] = false
+			at := time.Now().UTC().Add(-time.Minute)
+			if mode == "expired" {
+				at = at.Add(-time.Hour)
+			}
+			seedWaitingComment(t, f, issue, "waiting-00", at)
+			if mode == "new-binding" {
+				if err := db.repo.DeleteChatBinding(t.Context(), db.key, f.record.ConnectionID, f.binding.ID); err != nil {
+					t.Fatal(err)
+				}
+				f.binding.ID += "-new"
+				if err := db.repo.PutChatBinding(t.Context(), db.key, f.binding); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: mode}, chatNotificationJob{})
+			if mode == "expired" {
+				var failure *chatPlatformError
+				if !errors.As(err, &failure) || !failure.WindowExpired || len(platform.calls) != 0 {
+					t.Fatalf("expired replies=%d err=%v", len(platform.calls), err)
+				}
+			} else if err != nil || len(platform.calls) != 1 || chatThreadReplyTo(platform.calls[0]) != "root" {
+				t.Fatalf("replies=%d err=%v", len(platform.calls), err)
+			}
+		})
+	}
+}
