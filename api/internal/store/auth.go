@@ -839,17 +839,9 @@ func (s *SQLiteStore) deleteSessionsTx(ctx context.Context, tx *sqlTx, userID, k
 		query += " AND token_hash LIKE ?"
 		args = append(args, prefix+"%")
 	}
-	hashes, err := txStrings(ctx, tx, query+" ORDER BY token_hash"+s.lockClause(), args...)
+	hashes, err := lockSessionRows(ctx, tx, query, args...)
 	if err != nil {
 		return 0, err
-	}
-	if tx.dialect != "sqlite" {
-		for batch := range slices.Chunk(hashes, recordFenceBatch) {
-			where, args := bindList("token_hash", batch)
-			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY token_hash FOR UPDATE", args...); err != nil {
-				return 0, err
-			}
-		}
 	}
 	for batch := range slices.Chunk(hashes, recordFenceBatch) {
 		where, args := bindList("token_hash", batch)
@@ -1661,6 +1653,10 @@ func (s *SQLiteStore) TeamMembership(ctx context.Context, workspaceID, teamID, u
 }
 
 func (s *SQLiteStore) Invite(ctx context.Context, workspaceID, inviterID, email, role string, teamIDs []string) (domain.Invitation, error) {
+	return s.issueInvitation(ctx, workspaceID, inviterID, email, role, teamIDs, "")
+}
+
+func (s *SQLiteStore) issueInvitation(ctx context.Context, workspaceID, inviterID, email, role string, teamIDs []string, replaceID string) (domain.Invitation, error) {
 	email = normalizeEmail(email)
 	if !validWorkspaceRole(role) || !strings.Contains(email, "@") || role == "guest" && len(teamIDs) == 0 {
 		return domain.Invitation{}, fmt.Errorf("invalid invitation")
@@ -1680,9 +1676,49 @@ func (s *SQLiteStore) Invite(ctx context.Context, workspaceID, inviterID, email,
 	}
 	now := time.Now().UTC()
 	item := domain.Invitation{ID: idgen.New("invite_"), WorkspaceID: workspaceID, Email: email, Role: role, TeamIDs: teamIDs, Status: "pending", InviterID: inviterID, ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now, Token: token}
-	teamRaw, _ := json.Marshal(teamIDs)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO workspace_invitations(id,workspace_id,email,role,team_ids,token_hash,inviter_id,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, item.ID, workspaceID, email, role, teamRaw, tokenHash(token), inviterID, item.Status, formatStoredTime(item.ExpiresAt), formatStoredTime(now))
-	return item, err
+	return item, s.insertInvitation(ctx, item, replaceID)
+}
+
+func (s *SQLiteStore) insertInvitation(ctx context.Context, item domain.Invitation, replaceID string) error {
+	teamRaw, _ := json.Marshal(item.TeamIDs)
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if tx.dialect == "sqlite" {
+			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+				return err
+			}
+		}
+		if isWorkspaceAdminRole(item.Role) {
+			var active int
+			err := tx.QueryRowContext(ctx, "SELECT active FROM auth_users WHERE id=? AND deleted_at IS NULL"+s.documentBodyReadLock(), item.InviterID).Scan(&active)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if active != 1 {
+				return ErrAuthForbidden
+			}
+			var role string
+			err = tx.QueryRowContext(ctx, "SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_id=? AND status='active'"+s.documentBodyReadLock(), item.WorkspaceID, item.InviterID).Scan(&role)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if !isWorkspaceAdminRole(role) {
+				return ErrAuthForbidden
+			}
+		}
+		if replaceID != "" {
+			result, err := tx.ExecContext(ctx, "UPDATE workspace_invitations SET status='revoked' WHERE id=? AND workspace_id=? AND status='pending'", replaceID, item.WorkspaceID)
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return err
+			} else if n != 1 {
+				return ErrAuthForbidden
+			}
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO workspace_invitations(id,workspace_id,email,role,team_ids,token_hash,inviter_id,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", item.ID, item.WorkspaceID, item.Email, item.Role, teamRaw, tokenHash(item.Token), item.InviterID, item.Status, formatStoredTime(item.ExpiresAt), formatStoredTime(item.CreatedAt))
+		return err
+	})
 }
 
 func (s *SQLiteStore) AcceptInvitation(ctx context.Context, token, userID string) (domain.WorkspaceMembership, error) {
@@ -1691,14 +1727,14 @@ func (s *SQLiteStore) AcceptInvitation(ctx context.Context, token, userID string
 }
 
 // A returning member may regain a higher role. Active members keep their
-// role, with the guest-to-member change as the sole exception.
+// role unless they are guests accepting a higher role.
 func invitationRole(current, status, invited string, managed bool) string {
 	if managed {
 		return current
 	}
 	if status == "active" {
-		if current == "guest" && invited == "member" {
-			return "member"
+		if current == "guest" && validWorkspaceRole(invited) {
+			return invited
 		}
 		return current
 	}
@@ -1737,34 +1773,89 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	now := time.Now().UTC()
 	var teamIDs []string
 	_ = json.Unmarshal([]byte(teamRaw), &teamIDs)
-	chains := make(map[string][]string, len(teamIDs))
+	planned := map[string]bool{}
 	for _, teamID := range teamIDs {
-		chains[teamID] = teamChain(metadata.TeamSettings, teamID)
+		for _, id := range teamChain(metadata.TeamSettings, teamID) {
+			planned[id] = true
+		}
 	}
 	changes := []domain.TeamMemberChange{}
 	var role string
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		changes = changes[:0]
-		lock := ""
-		if tx.dialect == "sqlite" {
-			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
+		users := []string{userID}
+		if len(teamIDs) > 0 && inviterID != userID {
+			users = append(users, inviterID)
+		}
+		if tx.dialect != "sqlite" {
+			if err := lockMembershipRows(ctx, tx, workspaceID, false, users...); err != nil {
 				return err
 			}
-		} else {
-			if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=? FOR SHARE`, userID); err != nil {
-				return err
-			}
-			lock = " FOR UPDATE"
+		}
+		// The address and account status may have changed since preview.
+		var address sql.NullString
+		accountErr := tx.QueryRowContext(ctx, "SELECT email FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL", userID).Scan(&address)
+		if accountErr != nil && !errors.Is(accountErr, sql.ErrNoRows) {
+			return accountErr
+		}
+		if !address.Valid || !strings.EqualFold(address.String, email) {
+			return ErrAuthExpired
 		}
 		if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
 			return err
 		}
 		var current, state string
 		var managed int
-		err := tx.QueryRowContext(ctx, `SELECT m.role,m.status,CASE WHEN `+scimManagedMemberSQL+` THEN 1 ELSE 0 END FROM workspace_memberships m WHERE m.workspace_id=? AND m.user_id=?`+lock, workspaceID, userID).Scan(&current, &state, &managed)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			role = invited
+		err := tx.QueryRowContext(ctx, `SELECT m.role,m.status,CASE WHEN `+scimManagedMemberSQL+` THEN 1 ELSE 0 END FROM workspace_memberships m WHERE m.workspace_id=? AND m.user_id=?`+s.lockClause(), workspaceID, userID).Scan(&current, &state, &managed)
+		joining := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !joining {
+			return err
+		}
+		// Keep the last departure date even after a later rejoin. An older
+		// invitation cannot grant teams on a subsequent membership either.
+		var last sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT MAX(left_at) FROM workspace_departures WHERE workspace_id=? AND user_id=?", workspaceID, userID).Scan(&last); err != nil {
+			return err
+		}
+		older := func(date string) bool {
+			created, e1 := time.Parse(time.RFC3339Nano, createdRaw)
+			at, e2 := time.Parse(time.RFC3339Nano, date)
+			return e1 == nil && e2 == nil && created.Before(at)
+		}
+		if older(last.String) {
+			return ErrAuthExpired
+		}
+		if state == "suspended" {
+			var directory int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM auth_identities WHERE issuer=? AND user_id=? AND provider IN ('scim',?)", workspaceID, userID, scimDeletedProvider).Scan(&directory); err != nil {
+				return err
+			}
+			if directory != 0 {
+				return ErrAuthExpired
+			}
+			if err := tx.QueryRowContext(ctx, "SELECT MAX(created_at) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='workspace_member.suspended'", workspaceID, eventAggregateKey(userID)).Scan(&last); err != nil {
+				return err
+			}
+			if older(last.String) {
+				return ErrAuthExpired
+			}
+		}
+		role = invited
+		if !joining {
+			role = invitationRole(current, state, invited, metadata.WorkspaceSettings.SCIMEnabled && managed != 0)
+		}
+		var policy domain.Bootstrap
+		var allowed []string
+		if len(teamIDs) > 0 {
+			policy, allowed, err = s.invitationTeams(ctx, tx, metadata.Workspace, inviterID, userID, role, teamIDs, planned)
+			if err != nil {
+				return err
+			}
+		}
+		if joining {
 			inserted, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO NOTHING`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
 			if err != nil {
 				return err
@@ -1774,22 +1865,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			} else if n == 0 {
 				return ErrConcurrentWrite
 			}
-		case err != nil:
-			return err
-		default:
-			if state == "suspended" {
-				// Older memberships can lack a dated suspension event.
-				var last sql.NullString
-				if err := tx.QueryRowContext(ctx, `SELECT MAX(created_at) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='workspace_member.suspended'`, workspaceID, eventAggregateKey(userID)).Scan(&last); err != nil {
-					return err
-				}
-				created, createdErr := time.Parse(time.RFC3339Nano, createdRaw)
-				suspended, suspendedErr := time.Parse(time.RFC3339Nano, last.String)
-				if createdErr == nil && suspendedErr == nil && created.Before(suspended) {
-					return ErrAuthExpired
-				}
-			}
-			role = invitationRole(current, state, invited, metadata.WorkspaceSettings.SCIMEnabled && managed != 0)
+		} else {
 			// This path only activates or promotes. A demotion would also
 			// require the workspace and viewer checks in prepareMemberRoleTx.
 			if state != "active" || role != current {
@@ -1798,7 +1874,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				}
 			}
 		}
-		for _, teamID := range teamIDs {
+		for _, teamID := range allowed {
 			teamRole := "member"
 			if role == "owner" && invited == "owner" {
 				teamRole = "owner"
@@ -1811,39 +1887,16 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return err
 			} else if count > 0 {
 				change := domain.TeamMemberChange{TeamID: teamID, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: teamRole, Origin: domain.TeamMemberOriginInvitation}
-				if index := slices.IndexFunc(metadata.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
-					change.TeamKey = metadata.Teams[index].Key
+				if index := slices.IndexFunc(policy.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
+					change.TeamKey = policy.Teams[index].Key
 				}
 				changes = append(changes, change)
 			}
-			inherited, err := addTeamAncestorMemberships(ctx, tx, metadata, chains[teamID], userID, role, domain.TeamMemberOriginInvitation, false)
+			inherited, err := addTeamAncestorMemberships(ctx, tx, policy, teamChain(policy.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false)
 			if err != nil {
 				return err
 			}
 			changes = append(changes, inherited...)
-		}
-		// Check every invited team, including existing memberships. If a
-		// parent moved, discard the tentative rows and use the new chains.
-		if role != "guest" && len(chains) > 0 {
-			var planned []string
-			for _, chain := range chains {
-				planned = append(planned, chain...)
-			}
-			slices.Sort(planned)
-			settings, err := s.lockTeamParentLinks(ctx, tx, metadata.Workspace.URLKey, metadata.TeamSettings, slices.Compact(planned), true)
-			if err != nil {
-				return err
-			}
-			moved := false
-			for teamID, chain := range chains {
-				if stored := teamChain(settings, teamID); !slices.Equal(stored, chain) {
-					chains[teamID] = stored
-					moved = true
-				}
-			}
-			if moved {
-				return ErrConcurrentWrite
-			}
 		}
 		// Claim the invitation once. Check the expiry after any wait for
 		// the row lock, while all membership changes can still roll back.
@@ -1921,12 +1974,12 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 			return err
 		}
 	}
-	return s.writeMemberRole(ctx, workspaceID, userID, role, true)
+	return s.writeMemberRole(ctx, workspaceID, userID, role)
 }
 
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
-func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string, administrative bool) error {
+func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string) error {
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
@@ -1938,7 +1991,7 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 		if err != nil {
 			return err
 		}
-		if count, _ := result.RowsAffected(); administrative && count == 0 {
+		if count, _ := result.RowsAffected(); count == 0 {
 			return ErrAuthForbidden
 		}
 		return nil
@@ -1968,7 +2021,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
 		if status == "suspended" {
-			if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true); err != nil {
+			if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID); err != nil {
 				return err
 			}
 		}
@@ -2056,18 +2109,15 @@ func (s *SQLiteStore) RevokeInvitation(ctx context.Context, workspaceID, invitat
 	return nil
 }
 
-func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitationID string) (domain.Invitation, error) {
-	var email, role, inviterID, teamRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT email,role,inviter_id,team_ids FROM workspace_invitations WHERE id=? AND workspace_id=? AND status='pending'`, invitationID, workspaceID).Scan(&email, &role, &inviterID, &teamRaw)
+func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitationID, actorID string) (domain.Invitation, error) {
+	var email, role, teamRaw string
+	err := s.db.QueryRowContext(ctx, "SELECT email,role,team_ids FROM workspace_invitations WHERE id=? AND workspace_id=? AND status='pending'", invitationID, workspaceID).Scan(&email, &role, &teamRaw)
 	if err != nil {
 		return domain.Invitation{}, ErrAuthForbidden
 	}
 	var teamIDs []string
 	_ = json.Unmarshal([]byte(teamRaw), &teamIDs)
-	if _, err := s.db.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE id=?`, invitationID); err != nil {
-		return domain.Invitation{}, err
-	}
-	return s.Invite(ctx, workspaceID, inviterID, email, role, teamIDs)
+	return s.issueInvitation(ctx, workspaceID, actorID, email, role, teamIDs, invitationID)
 }
 
 // SetTeamMembership adds (origin manual), updates or removes a team
@@ -2387,17 +2437,17 @@ func teamVisible(data *domain.Bootstrap, index *teamVisibilityIndex, teamID, use
 	if team == nil || team.ArchivedAt != nil {
 		return false
 	}
+	if workspaceRole == "app" && (data.Viewer.ID != userID || !data.Viewer.App || !data.Viewer.Active || !slices.Contains(data.Viewer.AppTeamIDs, teamID)) {
+		return false
+	}
 	if memberRole, _ := index.memberRole(data, teamID, userID); memberRole != "" {
 		return true
 	}
 	if directoryExcludedTeam(*team) {
 		return false
 	}
-	if isWorkspaceAdminRole(workspaceRole) {
+	if isWorkspaceAdminRole(workspaceRole) || workspaceRole == "app" {
 		return true
-	}
-	if workspaceRole == "app" {
-		return data.Viewer.ID == userID && data.Viewer.App && data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID)
 	}
 	settings := data.TeamSettings[teamID]
 	access := strings.ToLower(strings.TrimSpace(settings.Access))

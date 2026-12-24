@@ -138,19 +138,26 @@ func TestDirectorySyncLocksTeamMembersBeforeChanges(t *testing.T) {
 				if changed {
 					return
 				}
-				if query == "SELECT id FROM auth_users WHERE id=? FOR SHARE" {
+				if strings.HasPrefix(query, "SELECT id FROM auth_users") && strings.HasSuffix(query, "ORDER BY id FOR SHARE") {
 					if len(roles) > 0 {
 						t.Error("account lock after team roles")
 					}
-					accounts = append(accounts, args[0].(string))
+					for _, id := range args {
+						accounts = append(accounts, id.(string))
+					}
 				}
-				if strings.HasPrefix(query, "SELECT role,") && strings.Contains(query, "FROM team_memberships m WHERE") {
+				if strings.HasPrefix(query, "SELECT m.team_id,m.user_id,m.role,") && strings.Contains(query, "FROM team_memberships m WHERE") {
+					if !strings.Contains(query, "ORDER BY m.team_id,m.user_id") || args[0] != f.data.Workspace.ID || args[1] != f.team {
+						t.Errorf("unexpected team lock selection: %s", query)
+					}
 					if repo.dialect != "sqlite" && !strings.HasSuffix(query, " FOR UPDATE") {
 						t.Errorf("unlocked team role: %s", query)
 					}
-					roles = append(roles, args[len(args)-1].(string))
+					for _, id := range args[2:] {
+						roles = append(roles, id.(string))
+					}
 				}
-				if strings.HasPrefix(query, "DELETE FROM scim_team_memberships") ||
+				if strings.HasPrefix(query, "INSERT INTO scim_team_memberships") || strings.HasPrefix(query, "DELETE FROM scim_team_memberships") ||
 					strings.HasPrefix(query, "INSERT INTO team_memberships") ||
 					strings.HasPrefix(query, "DELETE FROM team_memberships") {
 					changed = true

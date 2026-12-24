@@ -125,13 +125,39 @@ func TestSCIMDeprovisionAccountBeforeSuspension(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if err := f.ErasePersonFromWorkspace(context.Background(), f.data.Workspace.URLKey, user.User.ID); err != nil {
+			t.Errorf("clean up directory membership: %v", err)
+		}
 		if err := f.EraseAccount(context.Background(), user.User.ID); err != nil {
 			t.Errorf("clean up directory account: %v", err)
 		}
 	})
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, "account-order")
+	if _, err := f.db.ExecContext(t.Context(), `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,'member','2026-01-01','manual')`, ws, "account-order", user.User.ID); err != nil {
+		t.Fatal(err)
+	}
 	account, suspended := false, false
+	var sessions, membership, teams, workspace bool
 	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FOR UPDATE") {
+			switch {
+			case strings.Contains(q, "FROM auth_sessions"):
+				sessions = true
+			case strings.Contains(q, "FROM workspace_memberships"):
+				membership = sessions
+			case strings.Contains(q, "FROM team_memberships"):
+				teams = membership
+			case strings.Contains(q, "FROM workspace_states"):
+				workspace = teams
+			}
+		}
+		if strings.Contains(q, "SELECT epoch FROM workspace_authz_epochs") && strings.Contains(q, "FOR UPDATE") && !workspace {
+			t.Error("epoch lock before workspace locks")
+		}
 		if strings.Contains(q, "UPDATE auth_users SET active=0") {
+			if account || f.dialect != "sqlite" && !workspace {
+				t.Error("expected one account change after session, membership, team and workspace locks")
+			}
 			account = true
 		}
 		if strings.Contains(q, "UPDATE workspace_memberships SET status='suspended'") {

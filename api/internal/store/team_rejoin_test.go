@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -56,6 +57,69 @@ func TestTeamRejoinUsesCurrentParents(t *testing.T) {
 	for id, origin := range map[string]string{unchecked.ID: domain.TeamMemberOriginManual, manual.ID: domain.TeamMemberOriginManual, invited.ID: domain.TeamMemberOriginInvitation} {
 		if member, ok := originOf(t, peer, ws, parent, id); !ok || member.Origin != origin || member.Role != "member" {
 			t.Errorf("parent membership for %s: %+v", origin, member)
+		}
+	}
+}
+
+func TestApplicationTeamParents(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, key := t.Context(), f.data.Workspace.ID, f.data.Workspace.URLKey
+	const child, parent, other = "app-child", "app-parent", "app-other"
+	for _, id := range []string{child, parent, other} {
+		createScopedTeam(t, f.SQLiteStore, key, id)
+	}
+	app, err := f.InstallApplication(ctx, key, domain.ApplicationInstallation{
+		ClientID: "agent-" + ws, Name: "Team agent", InstalledBy: f.data.Viewer.ID, Active: true,
+		Scopes: []string{"read"}, TeamIDs: []string{child},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string) {
+		t.Helper()
+		if _, ok := originOf(t, f.SQLiteStore, ws, child, app.UserID); !ok {
+			t.Fatalf("%s: missing granted team", step)
+		}
+		if _, ok := originOf(t, f.SQLiteStore, ws, parent, app.UserID); ok {
+			t.Errorf("%s: unexpected parent membership", step)
+		}
+	}
+	patchTeamParent(t, f.SQLiteStore, key, child, parent)
+	check("move")
+	if err := f.SetTeamMembership(ctx, ws, child, app.UserID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	check("rejoin")
+	if err := f.SetTeamMembership(ctx, ws, other, app.UserID, "member", true); !errors.Is(err, ErrAuthForbidden) {
+		t.Errorf("unlisted team: %v", err)
+	}
+	group, err := f.CreateSCIMGroup(ctx, ws, "", "Linked child", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO scim_group_memberships(workspace_id,group_id,user_id,updated_at) VALUES(?,?,?,?)", ws, group.ID, app.UserID, formatStoredTime(app.CreatedAt)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SyncSCIMGroupTeam(ctx, ws, group.ID, child); err != nil {
+		t.Fatal(err)
+	}
+	check("directory sync")
+	viewer := app.User()
+	policy := domain.Bootstrap{
+		Teams:        []domain.Team{{ID: child}, {ID: parent, Private: true}},
+		TeamSettings: map[string]domain.TeamSettings{child: {ParentTeamID: parent}},
+		Viewer:       viewer, Members: []domain.WorkspaceMember{{User: viewer, Role: "app"}},
+		TeamMembers: []domain.TeamMember{{TeamID: child, UserID: app.UserID, Role: "member"}},
+	}
+	domain.SyncTeamAncestorMembers(&policy)
+	if len(policy.TeamMembers) != 1 {
+		t.Errorf("in-memory membership count %d", len(policy.TeamMembers))
+	}
+	// A previously stored membership is independent of the installation grants.
+	policy.TeamMembers = append(policy.TeamMembers, domain.TeamMember{TeamID: parent, UserID: app.UserID, Role: "member"})
+	for _, index := range []*teamVisibilityIndex{nil, newTeamVisibilityIndex(&policy)} {
+		if !teamVisible(&policy, index, child, app.UserID, "app") || teamVisible(&policy, index, parent, app.UserID, "app") {
+			t.Error("expected only the granted team to be visible")
 		}
 	}
 }

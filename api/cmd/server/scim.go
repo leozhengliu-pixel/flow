@@ -138,6 +138,8 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 // writeSCIMStoreError maps store errors to SCIM status codes and types.
 func writeSCIMStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrLastAdmin):
+		writeSCIMError(w, http.StatusConflict, "", store.ErrLastAdmin.Error())
 	case errors.Is(err, store.ErrSCIMUniqueness):
 		writeSCIMError(w, http.StatusConflict, scimUniqueness, err.Error())
 	case errors.Is(err, store.ErrSCIMNotFound), errors.Is(err, sql.ErrNoRows):
@@ -670,6 +672,7 @@ func (s *server) scimGroups(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r = r.WithContext(store.WithSCIMMemberLookup(r.Context(), workspaceID))
 	base := scimBaseURL(r, workspaceKey)
 	if r.Method == http.MethodPost {
 		var input scimGroupPayload
@@ -817,6 +820,7 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r = r.WithContext(store.WithSCIMMemberLookup(r.Context(), workspaceID))
 	base := scimBaseURL(r, workspaceKey)
 	projection := readSCIMProjection(r)
 	writes := r.Method == http.MethodPatch || r.Method == http.MethodPut
@@ -926,21 +930,12 @@ func (s *server) scimRoleAffectedUsers(ctx context.Context, workspaceID string, 
 	if group.Role == "" && nextRole == "" {
 		return nil
 	}
-	ids := scimGroupMemberIDs(group.Members)
+	resolved, _ := s.store.ResolveSCIMMembers(ctx, workspaceID, values, true)
+	ids := scimGroupMemberIDs(group.Members, resolved)
 	admins, _ := s.store.SCIMAdministrators(ctx, workspaceID)
 	ids = append(ids, admins...)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	seen := map[string]bool{}
-	for _, id := range ids {
-		seen[id] = true
-	}
-	for _, value := range values {
-		if item, err := s.store.SCIMUser(ctx, workspaceID, value); err == nil && !seen[item.User.ID] {
-			seen[item.User.ID] = true
-			ids = append(ids, item.User.ID)
-		}
-	}
 	return ids
 }
 

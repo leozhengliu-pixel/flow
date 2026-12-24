@@ -228,11 +228,16 @@ func NoteTeamKeyChanged(data *Bootstrap, teamID, oldKey, newKey string) {
 	}
 }
 
+// InheritsParentTeams reports whether joining a team also joins its parents.
+func InheritsParentTeams(workspaceRole string) bool {
+	return workspaceRole != "guest" && workspaceRole != "app"
+}
+
 func SyncTeamAncestorMembers(data *Bootstrap) {
-	guests := map[string]bool{}
+	directOnly := map[string]bool{}
 	for _, member := range data.Members {
-		if member.Role == "guest" {
-			guests[member.User.ID] = true
+		if !InheritsParentTeams(member.Role) {
+			directOnly[member.User.ID] = true
 		}
 	}
 	seen := make(map[string]bool, len(data.TeamMembers))
@@ -241,7 +246,7 @@ func SyncTeamAncestorMembers(data *Bootstrap) {
 	}
 	for _, member := range data.TeamMembers {
 		visited := map[string]bool{member.TeamID: true}
-		if guests[member.UserID] {
+		if directOnly[member.UserID] {
 			continue
 		}
 		for parent := data.TeamSettings[member.TeamID].ParentTeamID; parent != "" && !visited[parent]; parent = data.TeamSettings[parent].ParentTeamID {

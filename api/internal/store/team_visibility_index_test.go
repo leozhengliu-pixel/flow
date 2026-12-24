@@ -33,6 +33,9 @@ func scannedTeamVisibleToUser(data domain.Bootstrap, teamID, userID, workspaceRo
 			break
 		}
 	}
+	if workspaceRole == "app" {
+		return data.Viewer.ID == userID && data.Viewer.App && data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID) && (memberRole != "" || !directoryExcludedTeam(*team))
+	}
 	if memberRole != "" {
 		return true
 	}
@@ -41,9 +44,6 @@ func scannedTeamVisibleToUser(data domain.Bootstrap, teamID, userID, workspaceRo
 	}
 	if isWorkspaceAdminRole(workspaceRole) {
 		return true
-	}
-	if workspaceRole == "app" {
-		return data.Viewer.ID == userID && data.Viewer.App && data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID)
 	}
 	settings := data.TeamSettings[teamID]
 	access := strings.ToLower(strings.TrimSpace(settings.Access))

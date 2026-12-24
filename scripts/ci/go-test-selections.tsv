@@ -508,6 +508,7 @@ dialect	./cmd/server	TestIntegrationOAuthDifferential
 dialect	./cmd/server	TestIntegrationProbeWithoutConnectionDifferential
 dialect	./cmd/server	TestIntegrationWorkerNearLimit
 dialect	./cmd/server	TestInternalConversationIdentityGolden
+dialect	./cmd/server	TestInvitationAdministrativeRoles
 dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchCancelledSQL
@@ -831,7 +832,9 @@ dialect	./cmd/server	TestRouteWriteModes
 dialect	./cmd/server	TestRoutesDifferential
 dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
+dialect	./cmd/server	TestSCIMFullListResolution
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
+dialect	./cmd/server	TestSCIMLastAdminResponse
 dialect	./cmd/server	TestSCIMMemberRemovalConflict
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
@@ -1487,6 +1490,7 @@ dialect	./internal/store	TestApplicationIdentityIDsOwnership
 dialect	./internal/store	TestApplicationIdentityIDsProducer
 dialect	./internal/store	TestApplicationIdentityIDsSource
 dialect	./internal/store	TestApplicationReadsAllTeams
+dialect	./internal/store	TestApplicationTeamParents
 dialect	./internal/store	TestApplicationWebhookCount
 dialect	./internal/store	TestArchiveCheckpointGap
 dialect	./internal/store	TestArchiveCheckpointRefusals
@@ -1926,9 +1930,13 @@ dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
 dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
+dialect	./internal/store	TestInvitationAccountErasure
+dialect	./internal/store	TestInvitationCurrentTeams
 dialect	./internal/store	TestInvitationDuringTeamMove
 dialect	./internal/store	TestInvitationExistingRoles
 dialect	./internal/store	TestInvitationFinalCheck
+dialect	./internal/store	TestInvitationIssuerRole
+dialect	./internal/store	TestInvitationReturnRules
 dialect	./internal/store	TestInvitationSuspensionDate
 dialect	./internal/store	TestIssueArchivePoint
 dialect	./internal/store	TestIssueArchivePointContention
@@ -3028,8 +3036,17 @@ dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestRowWritesRecoverLostPublication
 dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMDeprovisionAccountBeforeSuspension
+dialect	./internal/store	TestSCIMGroupLockedLists
+dialect	./internal/store	TestSCIMGroupReadBatches
+dialect	./internal/store	TestSCIMGroupRoleRollback
+dialect	./internal/store	TestSCIMLastAdmin
+dialect	./internal/store	TestSCIMLinkedDeparture
+dialect	./internal/store	TestSCIMParentGroupTakesOver
+dialect	./internal/store	TestSCIMParentWaitsForDescendants
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
+dialect	./internal/store	TestSCIMTeamSelectionChanged
+dialect	./internal/store	TestSCIMTeamSyncPages
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
 dialect	./internal/store	TestSQLStageCancellationAndRollback
 dialect	./internal/store	TestSQLStageCanonicalChargeMatchesLiteral
@@ -3600,6 +3617,7 @@ dialect	./internal/store	TestTeamJoinUsesCurrentParents
 dialect	./internal/store	TestTeamMembershipChecksSettingsBeforeInsert
 dialect	./internal/store	TestTeamMoveAfterRecordLocks
 dialect	./internal/store	TestTeamMoveLocksLateMember
+dialect	./internal/store	TestTeamMoveUnchangedParent
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
 dialect	./internal/store	TestTeamParentWorkspaceDroppedAfterPin

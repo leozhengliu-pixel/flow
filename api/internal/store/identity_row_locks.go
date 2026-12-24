@@ -26,6 +26,11 @@ func lockMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, account 
 	if err := lockMembershipRows(ctx, tx, workspaceID, account, userIDs...); err != nil {
 		return err
 	}
+	return lockMemberTeams(ctx, tx, workspaceID, userIDs...)
+}
+
+// A directory departure takes all workspace memberships before this pass.
+func lockMemberTeams(ctx context.Context, tx *sqlTx, workspaceID string, userIDs ...string) error {
 	var keys []memberTeamRow
 	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
 		clause, args := bindList("user_id", batch)
@@ -115,10 +120,28 @@ func lockTeamMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, keys
 // write, in the order a session's own transaction takes them.
 func lockAccountRows(ctx context.Context, tx *sqlTx, userID string) error {
 	if tx.dialect == "sqlite" {
-		return nil
+		return tx.lockSQLiteOAuthWriter(ctx)
 	}
 	if err := lockRows(ctx, tx, "SELECT id FROM auth_users WHERE id=? FOR UPDATE", userID); err != nil {
 		return err
 	}
-	return lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID)
+	_, err := lockSessionRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=?", userID)
+	return err
+}
+
+// Lock the selected sessions and then their security rows in token order.
+func lockSessionRows(ctx context.Context, tx *sqlTx, query string, args ...any) ([]string, error) {
+	hashes, err := txStrings(ctx, tx, query+" ORDER BY token_hash"+fenceLock(tx, true), args...)
+	if err != nil {
+		return nil, err
+	}
+	if tx.dialect != "sqlite" {
+		for batch := range slices.Chunk(hashes, recordFenceBatch) {
+			where, args := bindList("token_hash", batch)
+			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY token_hash FOR UPDATE", args...); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return hashes, nil
 }

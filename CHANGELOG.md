@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Directory suspensions, removals and account deletion now check that each workspace keeps an active owner or admin.
+- Invitations respect directory suspensions and expire when a member is removed.
+- When you accept an invitation, you join the workspace and only the teams the sender can still add you to.
+- Only active workspace owners and admins can send or resend invitations to become an owner or admin.
 - Apply inherited workspace permissions to documents using the teams the reader can see. Team-limited API keys use the same document permissions for details, history, lists and links on projects and initiatives.
 - Document edits that notify more than five people save Inbox updates and deliveries in batches within the same transaction.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
@@ -42,7 +46,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project summary edits check that the session is still active immediately before committing a fallback save.
 - A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.
-- Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests invited as members become members unless the directory manages their role.
+- Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests can accept a higher role unless the directory manages their role.
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.

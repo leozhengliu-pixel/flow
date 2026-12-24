@@ -1,0 +1,144 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestSCIMLastAdmin(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	input := SCIMUserInput{UserName: ws + "-admin@example.test", Role: "admin", RoleExplicit: true, Active: true}
+	account, err := f.CreateSCIMUser(ctx, ws, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := account.User.ID
+	check := func() {
+		t.Helper()
+		input.Active = false
+		if _, err := f.UpdateSCIMUser(ctx, ws, id, input); !errors.Is(err, ErrLastAdmin) {
+			t.Fatalf("suspend: %v", err)
+		}
+		if _, err := f.DeprovisionSCIMUser(ctx, ws, id); !errors.Is(err, ErrLastAdmin) {
+			t.Fatalf("remove: %v", err)
+		}
+		if got, err := f.SCIMUser(ctx, ws, id); err != nil || !got.Active() || got.Role != "admin" {
+			t.Fatalf("remaining admin: active %v role %q, %v", got.Active(), got.Role, err)
+		}
+	}
+	if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.CreateWorkspace(ContextWithActor(ctx, account.User), "Other", f.data.Workspace.URLKey+"-other", "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := f.DeleteWorkspace(context.WithoutCancel(ctx), other.Workspace.URLKey); err != nil {
+			t.Error(err)
+		}
+	}()
+	check()
+	if err := f.EnsureWorkspaceMembership(ctx, other.Workspace.ID, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.UpdateMemberRole(ctx, other.Workspace.ID, f.data.Viewer.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.DeprovisionSCIMUser(ctx, ws, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SuspendMember(ctx, other.Workspace.ID, f.data.Viewer.ID); !errors.Is(err, ErrLastAdmin) {
+		t.Errorf("other workspace: %v", err)
+	}
+}
+
+func TestSCIMLinkedDeparture(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	user := originTestMember(t, f.SQLiteStore, f.data, "Linked "+ws)
+	if _, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: user.Email, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.DeprovisionSCIMUser(ctx, ws, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.UserByID(ctx, user.ID); err != nil || !got.Active {
+		t.Errorf("linked account: active %v, %v", got.Active, err)
+	}
+}
+
+func TestInvitationAccountErasure(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	user, _, err := f.Register(ctx, "Returning", ws+"-return@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invitation, err := f.Invite(ctx, ws, f.data.Viewer.ID, user.Email, "owner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.createSession(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	var accepted, locked, sessions, security bool
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if !accepted && strings.Contains(q, "FROM auth_users WHERE id=") {
+			accepted = true
+			if _, err := f.AcceptInvitation(ctx, invitation.Token, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR UPDATE") || strings.HasPrefix(q, "UPDATE record_journal_context") {
+			locked = true
+		}
+		if strings.Contains(q, "FROM auth_sessions") && strings.Contains(q, "ORDER BY token_hash FOR UPDATE") {
+			if !locked {
+				t.Error("session locks before account lock")
+			}
+			sessions = true
+		}
+		if strings.Contains(q, "FROM auth_session_security") && strings.Contains(q, "ORDER BY token_hash FOR UPDATE") {
+			security = sessions
+		}
+		if strings.Contains(q, "FROM workspace_memberships") && !security && f.dialect != "sqlite" {
+			t.Error("membership read before session and security locks")
+		}
+		if strings.Contains(q, "FROM workspace_memberships") && !locked && f.dialect != "sqlite" {
+			t.Error("membership read before account lock")
+		}
+	})
+	if err := f.EraseAccount(observed, user.ID); !accepted || !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("accepted %v, erase: %v", accepted, err)
+	}
+	if got, err := f.UserByID(ctx, user.ID); err != nil || !got.Active || got.Deleted {
+		t.Fatal("accepted owner missing")
+	}
+
+	// A directory account may still have its address when it is disabled.
+	other, _, err := f.Register(ctx, "Leaving", ws+"-leaving@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer, err := f.Invite(ctx, ws, user.ID, other.Email, "admin", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, "UPDATE auth_users SET active=0 WHERE id=?", other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, offer.Token, other.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("disabled account: %v", err)
+	}
+}

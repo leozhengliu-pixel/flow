@@ -33,7 +33,11 @@ func lockTeamMoveAccounts(ctx context.Context, tx *sqlTx, data domain.Bootstrap,
 		ids = append(ids, actor)
 	}
 	slices.Sort(ids)
-	ids = slices.Compact(ids)
+	return lockTeamAccounts(ctx, tx, slices.Compact(ids))
+}
+
+// lockTeamAccounts takes a sorted list of distinct account IDs.
+func lockTeamAccounts(ctx context.Context, tx *sqlTx, ids []string) ([]string, error) {
 	hint := ""
 	if tx.dialect == "mysql" {
 		hint = " FORCE INDEX (PRIMARY)"
@@ -112,7 +116,7 @@ func teamParentChange(event string, payload any) (string, bool) {
 func syncTeamAncestorMembers(ctx context.Context, tx *sqlTx, data domain.Bootstrap, teamID string, locked map[string]bool) ([]string, error) {
 	ids := append([]string{teamID}, descendantTeamIDs(&data, teamID)...)
 	clause, values := bindList("team_id", ids)
-	clause += ` AND user_id IN (SELECT user_id FROM workspace_memberships WHERE workspace_id=team_memberships.workspace_id AND role<>'guest' AND status='active')`
+	clause += ` AND user_id IN (SELECT user_id FROM workspace_memberships WHERE workspace_id=team_memberships.workspace_id AND role NOT IN ('guest','app') AND status='active')`
 	chain := teamChain(data.TeamSettings, teamID)
 	if len(chain) < 2 {
 		return nil, nil

@@ -315,7 +315,8 @@ func (s *SQLiteStore) AccountWorkspaces(ctx context.Context, userID string) ([]s
 // workspace without anyone who can manage it.
 func (s *SQLiteStore) SoleAdminWorkspaces(ctx context.Context, userID string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT m.workspace_id FROM workspace_memberships m WHERE m.user_id=? AND m.status='active' AND m.role IN ('admin','owner')
-		AND (SELECT COUNT(*) FROM workspace_memberships o WHERE o.workspace_id=m.workspace_id AND o.status='active' AND o.role IN ('admin','owner'))=1`, userID)
+		AND NOT EXISTS (SELECT 1 FROM workspace_memberships o JOIN auth_users u ON u.id=o.user_id
+ WHERE o.workspace_id=m.workspace_id AND o.user_id<>m.user_id AND o.status='active' AND o.role IN ('owner','admin') AND u.active=1 AND u.deleted_at IS NULL)`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -593,12 +594,18 @@ func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
 	if err := lockAccountRows(ctx, tx, userID); err != nil {
 		return err
 	}
-	var memberships int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE user_id=?`, userID).Scan(&memberships); err != nil {
+	memberships, err := queryStrings(ctx, tx, "SELECT workspace_id FROM workspace_memberships WHERE user_id=? ORDER BY workspace_id", userID)
+	if err != nil {
 		return err
 	}
-	if memberships > 0 {
-		return fmt.Errorf("erase the account from its %d workspaces first", memberships)
+	for _, workspaceID := range memberships {
+		v := lockedViewer{workspaceID: workspaceID, userID: userID}
+		if err := v.requireOtherAdmin(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if len(memberships) > 0 {
+		return fmt.Errorf("erase the account from its %d workspaces first", len(memberships))
 	}
 	anonymous := domain.DeletedUserIdentity(userID)
 	stamp := formatStoredTime(time.Now())

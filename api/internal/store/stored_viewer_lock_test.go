@@ -699,3 +699,46 @@ func TestTeamParentWorkspaceDroppedAfterPin(t *testing.T) {
 		t.Fatal("workspace changed during the refused attempt")
 	}
 }
+
+func TestTeamMoveUnchangedParent(t *testing.T) {
+	for name, payload := range map[string]string{"same": `{"parentTeamId":"same-parent"}`, "null": `{"parentTeamId":null}`} {
+		t.Run(name, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+			const child, parent = "same-child", "same-parent"
+			createScopedTeam(t, f.SQLiteStore, key, parent)
+			createScopedTeam(t, f.SQLiteStore, key, child)
+			patchTeamParent(t, f.SQLiteStore, key, child, parent)
+			user := originTestMember(t, f.SQLiteStore, f.data, "Child only "+ws)
+			if _, err := f.db.ExecContext(t.Context(), "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,'member',?)", ws, child, user.ID, formatStoredTime(time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			work := WithColdWork(t.Context(), "unchanged parent fixture")
+			view, release, _, err := f.coldAccessorViewKept(work, "unchanged parent fixture", key, nil, false, false)
+			if err != nil || view == nil {
+				t.Fatalf("workspace view: %v", err)
+			}
+			defer release()
+			before, ok := view.storedWorkspace(key)
+			if !ok || before.TeamSettings[child].ParentTeamID != parent {
+				t.Fatal("missing parent")
+			}
+			next := cloneBootstrap(before)
+			settings := next.TeamSettings[child]
+			settings.MemberPermission = "owners"
+			next.TeamSettings[child] = settings
+			event := domain.DomainEvent{ID: "same-" + ws, Type: "team.settings_updated", AggregateID: child, Payload: []byte(payload), CreatedAt: time.Now().UTC()}
+			ctx := WithSQLStatementObserver(work, func(q string) {
+				if strings.Contains(q, "SELECT DISTINCT user_id FROM team_memberships") || strings.HasPrefix(q, "INSERT INTO team_memberships") || strings.Contains(q, "FROM team_memberships") && strings.Contains(q, "FOR UPDATE") {
+					t.Error("unexpected subtree operation")
+				}
+			})
+			if err := view.persistWorkspaceOnto(ctx, key, &before, &next, &event, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, found := originOf(t, f.SQLiteStore, ws, parent, user.ID); found {
+				t.Error("parent membership changed")
+			}
+		})
+	}
+}
