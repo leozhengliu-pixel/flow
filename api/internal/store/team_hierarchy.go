@@ -33,7 +33,11 @@ func lockTeamMoveAccounts(ctx context.Context, tx *sqlTx, data domain.Bootstrap,
 		ids = append(ids, actor)
 	}
 	slices.Sort(ids)
-	ids = slices.Compact(ids)
+	return lockTeamAccounts(ctx, tx, slices.Compact(ids))
+}
+
+// lockTeamAccounts takes a sorted list of distinct account IDs.
+func lockTeamAccounts(ctx context.Context, tx *sqlTx, ids []string) ([]string, error) {
 	hint := ""
 	if tx.dialect == "mysql" {
 		hint = " FORCE INDEX (PRIMARY)"

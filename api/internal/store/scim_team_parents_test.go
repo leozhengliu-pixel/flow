@@ -146,7 +146,13 @@ func TestSCIMParentGroupTakesOver(t *testing.T) {
 	check(true, true)
 	syncParentFixtureGroup(t, f, a, child)
 	check(true, true)
-	if changes := syncParentFixtureGroup(t, f, b, parent); len(changes) != 1 || changes[0].UserID != person || changes[0].Action != domain.TeamMemberRemoved {
+	other := parentFixtureGroup(t, f, "other parent group")
+	syncParentFixtureGroup(t, f, other, parent, person, manual)
+	if changes := syncParentFixtureGroup(t, f, b, parent); len(changes) != 0 {
+		t.Fatalf("another group still holds the team: %+v", changes)
+	}
+	check(true, true)
+	if changes := syncParentFixtureGroup(t, f, other, parent); len(changes) != 1 || changes[0].UserID != person || changes[0].Action != domain.TeamMemberRemoved {
 		t.Errorf("parent removals: %+v", changes)
 	}
 	check(false, false)

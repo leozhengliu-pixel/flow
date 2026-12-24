@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -1262,7 +1263,12 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	if workspaceID == "" || groupID == "" || teamID == "" {
 		return nil, nil
 	}
-	group, err := s.SCIMGroup(ctx, workspaceID, groupID)
+	var canonical string
+	if err := s.db.QueryRowContext(ctx, "SELECT id FROM scim_groups WHERE workspace_id=? AND (id=? OR "+s.scimExactEquals("external_id")+") ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1", workspaceID, groupID, groupID, groupID).Scan(&canonical); err != nil {
+		return nil, err
+	}
+	groupID = canonical
+	nextMembers, previous, err := scimTeamSelection(ctx, s.db, workspaceID, teamID, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -1277,91 +1283,59 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		teamKey = data.Teams[index].Key
 	}
 	changes := []domain.TeamMemberChange{}
-	nextMembers := map[string]bool{}
-	for _, member := range group.Members {
-		if strings.TrimSpace(member.UserID) != "" {
-			nextMembers[member.UserID] = true
-		}
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id,managed FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND group_id=?`, workspaceID, teamID, groupID)
-	if err != nil {
-		return nil, err
-	}
-	previous := map[string]bool{}
-	for rows.Next() {
-		var userID string
-		var managed int
-		if err := rows.Scan(&userID, &managed); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		previous[userID] = managed == 1
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if s.BoundedMetadataEnabled() && !InColdFacade(ctx) {
-		for userID, managed := range previous {
-			if !managed || nextMembers[userID] {
-				continue
-			}
-			// As in ChangeTeamMembership: admit the issue cleanup before
-			// committing a removal.
-			var changes []domain.TeamMemberChange
-			err := s.withColdMetadataRead(WithColdWork(ctx, "team member cleanup"), func(ctx context.Context, _ *SQLiteStore) error {
-				var err error
-				changes, err = s.SyncSCIMGroupTeamChanges(ctx, workspaceID, groupID, teamID)
-				return err
-			})
-			return changes, err
-		}
-	}
-	chain := []string{teamID}
-	if len(nextMembers) != 0 {
-		chain = teamChain(data.TeamSettings, teamID)
-	}
-	leaving := false
-	var descendants []string
-	for user, managed := range previous {
-		if managed && !nextMembers[user] {
-			leaving = true
-			descendants = descendantTeamIDs(&data, teamID)
-			slices.Sort(descendants)
-			break
-		}
-	}
+	var chain, descendants []string
 	stamp := formatStoredTime(time.Now())
-	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+	needCleanup := errors.New("team removal requires issue cleanup")
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		changes = changes[:0]
-		// A sync can add and remove people together. Take the team rows in
-		// primary key order before the first change moves the access epoch.
-		users := make([]string, 0, len(nextMembers))
-		for id := range nextMembers {
-			users = append(users, id)
-		}
+		users := sortedKeys(nextMembers)
+		joining := len(users)
+		leaving := false
 		for id, managed := range previous {
-			if managed && !nextMembers[id] {
+			if !nextMembers[id] {
 				users = append(users, id)
+				leaving = leaving || managed
 			}
 		}
-		slices.Sort(users)
+		if leaving && s.BoundedMetadataEnabled() && !InColdFacade(ctx) {
+			return needCleanup
+		}
+		if chain == nil {
+			chain = []string{teamID}
+			if len(nextMembers) > 0 {
+				chain = teamChain(data.TeamSettings, teamID)
+			}
+			if leaving {
+				descendants = descendantTeamIDs(&data, teamID)
+				slices.Sort(descendants)
+			}
+		}
 		lock := ""
 		if tx.dialect == "sqlite" {
 			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
 				return err
 			}
 		} else {
-			// An addition also references the account. Take that lock before
-			// the team rows, in the same order as a workspace departure.
-			for _, id := range users {
-				if nextMembers[id] {
-					if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=? FOR SHARE`, id); err != nil {
-						return err
-					}
-				}
+			if _, err := lockTeamAccounts(ctx, tx, users[:joining]); err != nil {
+				return err
 			}
 			lock = " FOR UPDATE"
 		}
+		// Group edits take this row before the workspace memberships too.
+		var locked string
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM scim_groups WHERE workspace_id=? AND id=?"+lock, workspaceID, groupID).Scan(&locked); err != nil {
+			return err
+		}
+		current, prior, err := scimTeamSelection(ctx, tx, workspaceID, teamID, groupID)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(current, nextMembers) || !maps.Equal(prior, previous) {
+			nextMembers, previous = current, prior
+			chain, descendants = nil, nil
+			return ErrConcurrentWrite
+		}
+		slices.Sort(users)
 		members := make(map[string]string, len(nextMembers))
 		for batch := range slices.Chunk(users, 500) {
 			clause, args := bindList("user_id", batch)
@@ -1395,34 +1369,25 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		if len(users) > 500 {
 			width = 1
 		}
-		// Keep the management decision of a sync committed since we read the group.
-		managedHere := make(map[string]int, len(users))
+		directoryOrigin := make(map[string]bool, len(users))
 		for teamBatch := range slices.Chunk(lockedTeams, width) {
 			filter, ids := bindList("m.team_id", teamBatch)
 			for batch := range slices.Chunk(users, 500) {
 				clause, people := bindList("m.user_id", batch)
-				args := append([]any{groupID, workspaceID}, ids...)
-				rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.user_id,m.role,m.origin,COALESCE((SELECT managed FROM scim_team_memberships sm
-					WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.group_id=?),0)
-					FROM team_memberships m WHERE m.workspace_id=? AND `+filter+" AND "+clause+" ORDER BY m.team_id,m.user_id"+lock, append(args, people...)...)
+				args := append([]any{workspaceID}, ids...)
+				rows, err := tx.QueryContext(ctx, "SELECT m.team_id,m.user_id,m.role,m.origin FROM team_memberships m WHERE m.workspace_id=? AND "+filter+" AND "+clause+" ORDER BY m.team_id,m.user_id"+lock, append(args, people...)...)
 				if err != nil {
 					return err
 				}
 				for rows.Next() {
 					var team, id, role, origin string
-					var managed int
-					if err := rows.Scan(&team, &id, &role, &origin, &managed); err != nil {
+					if err := rows.Scan(&team, &id, &role, &origin); err != nil {
 						rows.Close()
 						return err
 					}
 					roles[membership{team, id}] = role
-					if team == teamID {
-						// An inherited directory row has an origin before the
-						// first group linked directly to this team takes it over.
-						if origin == domain.TeamMemberOriginSCIM {
-							managed = 1
-						}
-						managedHere[id] = managed
+					if team == teamID && origin == domain.TeamMemberOriginSCIM {
+						directoryOrigin[id] = true
 					}
 				}
 				if err := rows.Close(); err != nil {
@@ -1458,7 +1423,47 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				return ErrConcurrentWrite
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND group_id=?`, workspaceID, teamID, groupID); err != nil {
+		// A manual row stays unmanaged unless another group manages it.
+		var check []string
+		for _, id := range users {
+			if members[id] == "app" {
+				continue
+			}
+			if nextMembers[id] {
+				if roles[membership{teamID, id}] != "" && !directoryOrigin[id] && !previous[id] {
+					check = append(check, id)
+				}
+			} else if previous[id] && roles[membership{teamID, id}] == "member" {
+				check = append(check, id)
+			}
+		}
+		others, err := otherSCIMTeamGroups(ctx, tx, workspaceID, teamID, groupID, check)
+		if err != nil {
+			return err
+		}
+		desired := make(map[string]bool, len(nextMembers))
+		var removed []string
+		for _, id := range users {
+			role := roles[membership{teamID, id}]
+			if members[id] == "app" {
+				continue
+			}
+			if nextMembers[id] {
+				if role != "" || members[id] != "" {
+					desired[id] = role == "" || directoryOrigin[id] || previous[id] || others[id]
+				}
+				continue
+			}
+			if _, held := others[id]; held || !previous[id] || role != "member" {
+				continue
+			}
+			if domain.InheritsParentTeams(members[id]) && slices.ContainsFunc(descendants, func(child string) bool { return roles[membership{child, id}] != "" }) {
+				desired[id] = true
+				continue
+			}
+			removed = append(removed, id)
+		}
+		if err := writeSCIMTeamMappings(ctx, tx, workspaceID, teamID, groupID, stamp, users, previous, desired); err != nil {
 			return err
 		}
 		// Only the linked team is managed by this mapping. Parent rows
@@ -1475,72 +1480,44 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				changes = append(changes, domain.TeamMemberChange{TeamID: team, TeamKey: key, UserID: id, Action: domain.TeamMemberAdded, RoleAfter: "member", Origin: domain.TeamMemberOriginSCIM, Inherited: team != teamID})
 			}
 		}
-		// Insert in the same key order, keeping six parameters per row
-		// within the SQLite parameter budget.
-		for batch := range slices.Chunk(changes, 150) {
-			args := make([]any, 0, 6*len(batch))
-			for _, change := range batch {
-				args = append(args, workspaceID, change.TeamID, change.UserID, change.RoleAfter, stamp, change.Origin)
+		// Team writes move the access epoch. Finish all selection and
+		// mapping work first, then write only the locked IDs in key order.
+		for start := 0; start < len(changes); {
+			team := changes[start].TeamID
+			ids := make([]string, 0, 500)
+			for start < len(changes) && changes[start].TeamID == team && len(ids) < 500 {
+				ids = append(ids, changes[start].UserID)
+				start++
 			}
-			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES`+
-				strings.Repeat("(?,?,?,?,?,?),", len(batch)-1)+`(?,?,?,?,?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, args...)
-			if err != nil {
-				return err
-			}
-			if n, err := added.RowsAffected(); err != nil {
-				return err
-			} else if n != int64(len(batch)) {
-				return ErrConcurrentWrite
-			}
-		}
-		for _, userID := range users {
-			_, existing := roles[membership{teamID, userID}]
-			if members[userID] == "app" || !nextMembers[userID] || !existing && members[userID] == "" {
-				continue
-			}
-			managed := 0
-			if !existing || managedHere[userID] == 1 {
-				managed = 1
-			} else {
-				var otherManaged int
-				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND user_id=? AND group_id<>?`, workspaceID, teamID, userID, groupID).Scan(&otherManaged); err != nil {
-					return err
-				}
-				if otherManaged > 0 {
-					managed = 1
-				}
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO scim_team_memberships(workspace_id,team_id,group_id,user_id,managed,updated_at) VALUES(?,?,?,?,?,?)`, workspaceID, teamID, groupID, userID, managed, stamp); err != nil {
+			clause, args := bindList("user_id", ids)
+			result, err := tx.ExecContext(ctx, "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) SELECT workspace_id,? AS team_id,user_id,'member' AS role,? AS joined_at,? AS origin FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING", append([]any{team, stamp, domain.TeamMemberOriginSCIM, workspaceID}, args...)...)
+			if err := checkSCIMTeamPage(result, err, len(ids)); err != nil {
 				return err
 			}
 		}
-		for _, userID := range users {
-			if members[userID] == "app" || nextMembers[userID] {
-				continue
-			}
-			var otherGroups int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID).Scan(&otherGroups); err != nil {
+		for batch := range slices.Chunk(removed, 500) {
+			clause, args := bindList("user_id", batch)
+			result, err := tx.ExecContext(ctx, "DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND role='member' AND "+clause, append([]any{workspaceID, teamID}, args...)...)
+			if err := checkSCIMTeamPage(result, err, len(batch)); err != nil {
 				return err
 			}
-			if otherGroups > 0 {
-				continue
-			}
-			if role := roles[membership{teamID, userID}]; strings.EqualFold(role, "member") {
-				// Keep the last mapping until a later sync can finish the removal.
-				if domain.InheritsParentTeams(members[userID]) && slices.ContainsFunc(descendants, func(child string) bool { return roles[membership{child, userID}] != "" }) {
-					if _, err := tx.ExecContext(ctx, "INSERT INTO scim_team_memberships(workspace_id,team_id,group_id,user_id,managed,updated_at) VALUES(?,?,?,?,1,?)", workspaceID, teamID, groupID, userID, stamp); err != nil {
-						return err
-					}
-					continue
-				}
-				if _, err := tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=? AND role='member'`, workspaceID, teamID, userID); err != nil {
-					return err
-				}
-				changes = append(changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberRemoved, RoleBefore: "member", Origin: domain.TeamMemberOriginSCIM})
+			for _, id := range batch {
+				changes = append(changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: id, Action: domain.TeamMemberRemoved, RoleBefore: "member", Origin: domain.TeamMemberOriginSCIM})
 			}
 		}
 		return nil
-	}); err != nil {
+	})
+	if errors.Is(err, needCleanup) {
+		// Admit issue cleanup outside the transaction, including when a
+		// refreshed group selection introduced the first removal.
+		err = s.withColdMetadataRead(WithColdWork(ctx, "team member cleanup"), func(ctx context.Context, _ *SQLiteStore) error {
+			var err error
+			changes, err = s.SyncSCIMGroupTeamChanges(ctx, workspaceID, groupID, teamID)
+			return err
+		})
+		return changes, err
+	}
+	if err != nil {
 		return nil, err
 	}
 	slices.SortFunc(changes, func(a, b domain.TeamMemberChange) int {
