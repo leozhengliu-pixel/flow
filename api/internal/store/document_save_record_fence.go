@@ -103,7 +103,7 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	}
 	data := &e.base.data
 	if prepare := e.profile.request.PrepareEditorSave; prepare != nil {
-		if err := prepare(ctx, policy); err != nil {
+		if err := prepare(ctx, policy, ""); err != nil {
 			return err
 		}
 	}
@@ -139,7 +139,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 		}
 	}()
 	// The base is read with this index and builds none.
-	if index, _ := savedProjectIndex(source, nil, stamp); index == nil {
+	if index, _ := savedProjectIndex(source, nil, stamp); index == nil || epoch == "" {
 		return false, nil
 	}
 	base, err := readDocumentPointBase(ctx, e.owner, source, e.profile.request, false)
@@ -181,7 +181,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 		return false, err
 	}
 	if prepare := e.profile.request.PrepareEditorSave; prepare != nil {
-		if err := prepare(ctx, base.data); errors.Is(err, ErrBoundedMetadataCoverage) {
+		if err := prepare(ctx, base.data, e.authzEpoch); errors.Is(err, ErrBoundedMetadataCoverage) {
 			return false, nil // SQL supplies the notification directory.
 		} else if err != nil {
 			return false, err
@@ -263,12 +263,15 @@ func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx)
 		return nil
 	}
 	data := &e.base.data
-	e.actor = mutationInputActor(actor)
 	pinned := context.WithValue(e.owner.metadataOutputContext(ctx), workspaceReadKey{}, workspaceRead{database: e.store.db, workspace: e.workspace, reader: tx})
-	_, role, teams, err := e.store.resourceAccessPrincipal(pinned, e.saveFence.stamp.workspaceID, actor.ID, func(size uint64) error { return e.owner.reserve(ctx, size) })
-	if err != nil {
+	user, role, teams, err := e.store.resourceAccessPrincipal(pinned, e.saveFence.stamp.workspaceID, actor.ID, func(size uint64) error { return e.owner.reserve(ctx, size) })
+	if e.profile.request.LocalViewer && user.ID == "" && errors.Is(err, ErrAuthForbidden) {
+		user, role = actor, data.ViewerRole
+	} else if err != nil {
 		return err
 	}
+	user.Via = actor.Via
+	e.actor = mutationInputActor(user)
 	data.Viewer, data.ViewerRole, data.TeamMembers, data.ViewerTeamIDs = e.actor, role, teams, nil
 	for _, membership := range teams {
 		data.ViewerTeamIDs = append(data.ViewerTeamIDs, membership.TeamID)

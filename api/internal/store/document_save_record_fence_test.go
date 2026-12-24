@@ -111,7 +111,7 @@ func TestDocumentSaveAcrossProjectSummary(t *testing.T) {
 			profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, EditorSessionToken: token}}
 			policies := 0
 			if mode == "policy" || mode == "allowed" || mode == "expired-policy" {
-				profile.request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+				profile.request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 					policies++
 					if policies > 1 && mode != "allowed" {
 						return ErrAuthForbidden

@@ -111,7 +111,7 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 					}
 					request := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, EditorSessionToken: session}}
 					if (mode == "policy" || mode == "expired-policy") && ref == first {
-						request.request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+						request.request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 							policies.Add(1)
 							if policyDenied.Load() {
 								return ErrAuthForbidden

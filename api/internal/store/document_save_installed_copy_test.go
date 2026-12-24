@@ -20,7 +20,7 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 		t.Helper()
 		before, attempts := ResidentWriteStatsForTesting(), 0
 		request := DocumentUpdateWriteRequest{Ref: "ci-doc-3", EditorSave: true, InstalledCopy: true, CopyFollowed: followed}
-		request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+		request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 			if attempts++; attempts == 1 && between != nil {
 				between()
 			}
@@ -117,8 +117,8 @@ func TestDocumentSaveInstalledFallback(t *testing.T) {
 			ctx := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
 			request := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: true}
 			copies, snapshots := 0, 0
-			request.PrepareEditorSave = func(_ context.Context, data domain.Bootstrap) error {
-				if data.Members == nil {
+			request.PrepareEditorSave = func(_ context.Context, _ domain.Bootstrap, copyEpoch string) error {
+				if copyEpoch != "" {
 					copies++
 					switch mode {
 					case "prepare budget":

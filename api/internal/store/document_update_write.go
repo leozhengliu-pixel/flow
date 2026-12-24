@@ -23,9 +23,11 @@ type DocumentUpdateWriteRequest struct {
 	// CopyFollowed: every request compares the installed copy with SQL, so a
 	// save that could not update it needs no mark.
 	CopyFollowed bool
+	// LocalViewer allows the default development viewer to have no membership.
+	LocalViewer bool
 	// PrepareEditorSave refreshes request-side authorization inputs at each
-	// attempt. The commit checks the same authorization epoch.
-	PrepareEditorSave  func(context.Context, domain.Bootstrap) error
+	// attempt. A nonempty epoch requires a matching notification directory.
+	PrepareEditorSave  func(context.Context, domain.Bootstrap, string) error
 	EditorSessionToken string
 	BodyGeneration     *DocumentBodyGeneration
 }

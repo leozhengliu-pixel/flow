@@ -92,6 +92,7 @@ func documentNotificationText(kind, actor, detail string) string {
 // The stored workspace snapshot only lists people who wrote something, so
 // recipients and subscribers are resolved against the membership instead.
 type memberDirectory struct {
+	epoch      string
 	loaded     bool
 	activeOnly bool
 	users      map[string]domain.User
@@ -110,7 +111,6 @@ const memberDirectoryTTL = 30 * time.Second
 
 type cachedMemberDirectory struct {
 	directory memberDirectory
-	epoch     string
 	loadedAt  time.Time
 }
 
@@ -163,9 +163,10 @@ func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID st
 			epoch = current
 		}
 	}
-	if cached, ok := memberDirectories.Load(key); ok {
+	cacheable := !checkEpoch || epoch != ""
+	if cached, ok := memberDirectories.Load(key); ok && cacheable {
 		entry := cached.(cachedMemberDirectory)
-		if time.Since(entry.loadedAt) < memberDirectoryTTL && (!checkEpoch || epoch == "" || entry.epoch == epoch) {
+		if time.Since(entry.loadedAt) < memberDirectoryTTL && (!checkEpoch || entry.directory.epoch == epoch) {
 			return entry.directory
 		}
 	}
@@ -177,11 +178,11 @@ func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID st
 	if err != nil {
 		return directory
 	}
-	directory.loaded = true
-	defer func() {
-		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, epoch: epoch, loadedAt: time.Now()})
-	}()
+	directory.loaded, directory.epoch = true, epoch
 	directory.populate(members, teamMembers)
+	if cacheable {
+		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, loadedAt: time.Now()})
+	}
 	return directory
 }
 

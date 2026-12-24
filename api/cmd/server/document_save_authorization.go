@@ -48,7 +48,7 @@ func (s *server) documentSQLWrite(r *http.Request, input documentInput) bool {
 func (s *server) recheckedDocumentSave(r *http.Request, input documentInput) bool {
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 	session := s.coordinator == nil && credential.sessionToken != "" && credential.apiKey == nil
-	return r.Method == http.MethodPatch && (session || documentRecordCredential(r) != nil) &&
+	return r.Method == http.MethodPatch && (s.authDisabled || session || documentRecordCredential(r) != nil) &&
 		documentSaveShape(input) && documentTextSave(input)
 }
 
@@ -147,9 +147,13 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 
 func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref string, directory *memberDirectory) store.DocumentUpdateWriteRequest {
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-	request := store.DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: ref != "" && documentTextSave(input), EditorSessionToken: credential.sessionToken, CopyFollowed: s.copyFollowsPeers(),
-		ProjectIDs: documentSaveProjects(input), ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil}
-	request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap) error {
+	request := store.DocumentUpdateWriteRequest{
+		Ref: ref, EditorSave: true, EditorSessionToken: credential.sessionToken,
+		InstalledCopy: ref != "" && documentTextSave(input), CopyFollowed: s.copyFollowsPeers(),
+		LocalViewer: s.authDisabled && workspaceKey(r) == "",
+		ProjectIDs:  documentSaveProjects(input), ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil,
+	}
+	request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap, copyEpoch string) error {
 		if admitted := writeAdmissionFrom(ctx); admitted != nil {
 			recordID := ""
 			if len(data.Documents) != 0 {
@@ -169,10 +173,10 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 		if !workspaceFeatureEnabled(data.WorkspaceSettings, "documents") {
 			return store.ErrAuthForbidden
 		}
-		if directory != nil && data.Members == nil && !s.authDisabled {
+		if directory != nil && copyEpoch != "" && !s.authDisabled {
 			// Prepared from the installed copy, which does not vouch for members.
-			*directory = s.documentMemberDirectory(r.WithContext(ctx))
-			if !directory.loaded {
+			*directory = s.memberDirectoryForWorkspace(ctx, data.Workspace.ID, true)
+			if !directory.loaded || directory.epoch != copyEpoch {
 				return store.ErrBoundedMetadataCoverage
 			}
 			directory.activeOnly = true

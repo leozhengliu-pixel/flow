@@ -313,7 +313,7 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 			ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
 			request := DocumentUpdateWriteRequest{Ref: ref, EditorSave: optimistic}
 			if test.before != nil {
-				request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+				request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 					test.before(t)
 					return nil
 				}

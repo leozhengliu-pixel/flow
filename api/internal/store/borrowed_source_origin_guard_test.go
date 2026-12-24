@@ -178,7 +178,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "b3f97c67543437b424b0f4ad5420f80362d5d50c79bd08edf79de7fbef33762b",
+		"../../cmd/server/advanced_features.go": "ba12667c35e702d6006dd29e5f9dc5bd81b6e684359752db7d848fc89f94a130",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
@@ -376,6 +376,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Session creation uses the same expected-source swap as summary writes after commit.
 		"logical_publication.go": "acdc6bbe10b3bb8e08e5b272f5392dc0f99e092b63e2eaff2f51d87740f8b4ad",
 		// The editor binds the membership query to its own SQL snapshot.
+		// Its application read belongs to the attempt. Only the epoch
+		// accompanies the policy to check the notification directory.
 		// It takes the installed copy before the snapshot's first read, copies
 		// only project IDs from it and releases it before the callback. A title
 		// or text save prepared from a copy taken before the read of its stamp
@@ -383,7 +385,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "2958368cb7084de0db43ff7a9f2eb857e46fc8da5a40daa708df97f71532c647",
+		"document_save_record_fence.go": "d1dac5cc15c79840b319546537bcb3875f9a2f792dd2e33940893c7fb623714b",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

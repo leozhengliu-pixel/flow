@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,6 +34,11 @@ func TestDocumentSaveMixedInputs(t *testing.T) {
 				w := target.save(t.Context(), caller.sign, `{"title":"After",`+field+"}")
 				if w.Code != http.StatusForbidden {
 					t.Errorf("%s answered %d, want 403", field, w.Code)
+				}
+				if caller.name == "application" {
+					if w := d.save(t.Context(), caller.sign, `{"title":"After",`+field+"}"); w.Code != http.StatusForbidden {
+						t.Errorf("%s outside application teams answered %d, want 403", field, w.Code)
+					}
 				}
 			}
 		})
@@ -96,7 +100,7 @@ func TestDocumentSaveDirectoryEpoch(t *testing.T) {
 	}
 	sign, _ := d.session(f.admin)
 	id := f.data.Workspace.ID
-	key := fmt.Sprintf("%p:%s", f.repository, id)
+	key := directoryCacheKey(f.repository, id)
 	defer memberDirectories.Delete(key)
 	if !f.service.memberDirectoryForWorkspace(t.Context(), id, true).loaded {
 		t.Fatal("could not warm directory")
@@ -112,7 +116,7 @@ func TestDocumentSaveDirectoryEpoch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		memberDirectories.Store(key, cachedMemberDirectory{epoch: epoch, loadedAt: time.Now()})
+		memberDirectories.Store(key, cachedMemberDirectory{directory: memberDirectory{epoch: epoch}, loadedAt: time.Now()})
 		if w := d.save(t.Context(), sign, `{"title":"SQL directory"}`); w.Code != http.StatusOK {
 			t.Errorf("save answered %d, want 200", w.Code)
 		}
