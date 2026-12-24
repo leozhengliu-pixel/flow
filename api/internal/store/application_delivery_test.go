@@ -297,12 +297,13 @@ func TestApplicationDeliveryConcurrentSession(t *testing.T) {
 			edit := func() {
 				edited = true
 				_, err := peer.UpdateAgentTaskSession(ctx, task.WorkspaceKey, task.ID, func(current *domain.AgentTask) error {
+					at := time.Now().UTC()
+					current.LastActivityAt = &at
 					if which == "rescheduled" {
+						// An activity timestamp alone does not acknowledge a delivery.
 						current.InitialPrompt = "Keep"
 					} else {
 						current.Plan = []domain.AgentPlanStep{{Content: "Keep", Status: "pending"}}
-						at := time.Now().UTC()
-						current.LastActivityAt = &at
 					}
 					return nil
 				})
@@ -461,7 +462,7 @@ func TestApplicationDeliveryTurn(t *testing.T) {
 	repo := openPreparationDatabase(t, preparationDatabase(t))
 	defer repo.Close()
 	ctx := t.Context()
-	for _, name := range []string{"before send", "after failure", "canceled"} {
+	for _, name := range []string{"before first send", "between prompts", "before send", "during send", "after failure", "canceled"} {
 		t.Run(name, func(t *testing.T) {
 			task := domain.AgentTask{ID: "mention_" + strings.ReplaceAll(name, " ", "_"), WorkspaceKey: "test-workspace", IssueID: "issue_1", AppUserID: "app", Version: 1}
 			if err := repo.CreateMentionTask(ctx, task); err != nil {
@@ -481,26 +482,40 @@ func TestApplicationDeliveryTurn(t *testing.T) {
 					t.Fatal(ok, err)
 				}
 			}
+			var at time.Time
 			patch := func() {
 				t.Helper()
-				if _, err := repo.UpdateAgentTaskSession(ctx, task.WorkspaceKey, task.ID, func(current *domain.AgentTask) error {
-					at := time.Now().UTC()
-					current.Plan = []domain.AgentPlanStep{{Content: "Plan", Status: "pending"}}
+				at = time.Now().UTC()
+				updated, err := repo.UpdateAgentTaskSession(ctx, task.WorkspaceKey, task.ID, func(current *domain.AgentTask) error {
+					if name == "during send" {
+						current.ExternalURLs = []domain.AgentExternalURL{{URL: "https://agent.example/run"}}
+					} else {
+						current.Plan = []domain.AgentPlanStep{{Content: "Plan", Status: "pending"}}
+					}
 					current.LastActivityAt = &at
 					return nil
-				}); err != nil {
-					t.Fatal(err)
+				})
+				if err != nil || updated.LastActivityAt == nil || !updated.LastActivityAt.Equal(at) {
+					t.Fatalf("updated activity %v, want %v (%v)", updated.LastActivityAt, at, err)
 				}
 			}
-			add(domain.AgentActivity{Type: "response", ActorID: "app", Body: "Done"})
-			add(domain.AgentActivity{Type: "prompt", Body: "Continue"})
-			if name == "before send" {
+			if name != "before first send" {
+				add(domain.AgentActivity{Type: "response", ActorID: "app", Body: "Done"})
+				if name == "between prompts" {
+					patch()
+				}
+				add(domain.AgentActivity{Type: "prompt", Body: "Continue"})
 				if task.StaleAt() != nil {
 					t.Error("follow-up kept previous deadline")
 				}
+			}
+			if name == "before first send" || name == "before send" {
 				patch()
 			}
 			claim()
+			if name == "during send" {
+				patch()
+			}
 			if name == "canceled" {
 				before := task
 				add(domain.AgentActivity{Type: "deleted", ActorID: "person", Metadata: map[string]any{"activityId": "00000000000000000002"}})
@@ -542,8 +557,23 @@ func TestApplicationDeliveryTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			parked := due >= formatStoredTime(time.Now().Add(24*time.Hour))
-			if (name == "after failure") != parked || got.Acknowledged != parked || (got.FailedSends == 1) == parked || len(got.Plan) != 1 {
-				t.Errorf("due %q, acknowledged %t, failures %d, plan %v", due, got.Acknowledged, got.FailedSends, got.Plan)
+			wantAck := name == "during send" || name == "after failure"
+			wantFailures := uint8(1)
+			if wantAck {
+				wantFailures = 0
+			}
+			if parked != wantAck || got.Acknowledged != wantAck || got.FailedSends != wantFailures {
+				t.Errorf("due %q, acknowledged %t, failures %d", due, got.Acknowledged, got.FailedSends)
+			}
+			if name == "during send" && len(got.ExternalURLs) != 1 || name != "during send" && len(got.Plan) != 1 {
+				t.Error("session edit lost")
+			}
+			if name == "between prompts" {
+				if got.LastActivityAt != nil || got.StaleAt() != nil {
+					t.Error("the new prompt inherited activity from the last turn")
+				}
+			} else if got.LastActivityAt == nil || !got.LastActivityAt.Equal(at) || got.StaleAt() == nil || !got.StaleAt().Equal(at.Add(domain.AgentStaleAfter)) {
+				t.Errorf("activity %v, stale at %v", got.LastActivityAt, got.StaleAt())
 			}
 		})
 	}
