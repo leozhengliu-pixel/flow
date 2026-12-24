@@ -19,11 +19,81 @@ import (
 	"github.com/alicebob/miniredis/v2"
 )
 
+func personalStreamRefresh(peer *server, key string) *workspaceReload {
+	v := &peer.workspaceVersions
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.loading[key]
+}
+
+// Observe only a refresh the stream started. It may already have finished.
+func awaitPersonalStreamRefresh(t *testing.T, peer *server, key string) {
+	t.Helper()
+	if load := personalStreamRefresh(peer, key); load != nil {
+		select {
+		case <-load.done:
+			if load.err != nil {
+				t.Fatal(load.err)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatal("personal stream refresh did not finish")
+		}
+	}
+}
+
+func TestRealtimePersonalStreamReconnect(t *testing.T) {
+	p := newSyncChangesPair(t)
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	data := authRequest[domain.Bootstrap](t, p.admin, http.MethodPost, p.host.URL+"/api/workspaces",
+		map[string]any{"urlKey": normalizeWorkspaceKey(idgen.New("stream-")), "name": "Stream", "tutorial": false}, "", http.StatusCreated)
+	key := data.Workspace.URLKey
+	p.resources.workspaces = append(p.resources.workspaces, key)
+	if p.peer.store.HasWorkspace(key) {
+		t.Fatal("expected an uninstalled workspace")
+	}
+	connect := func(id string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/realtime/events", nil)
+		req.Header.Set("X-Workspace-Key", key)
+		for _, cookie := range p.admin.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		sent := false
+		w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+			if sent {
+				cancel()
+				return
+			}
+			sent = true
+			p.peer.realtime.publish(key, domain.RealtimeEvent{ID: id, Type: "notifications.batch_updated",
+				ActorID: data.Viewer.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()})
+		}}
+		handler.ServeHTTP(w, req)
+		if rec.Code != http.StatusOK || ctx.Err() == context.DeadlineExceeded || !strings.Contains(rec.Body.String(), `"type":"connected"`) {
+			t.Fatalf("stream %s: status=%d err=%v", id, rec.Code, ctx.Err())
+		}
+		return rec.Body.String()
+	}
+	if body := connect("first-batch"); strings.Count(body, "retry:") != 1 || strings.Contains(body, "first-batch") {
+		t.Fatal("expected one retry on the cold stream")
+	}
+	awaitPersonalStreamRefresh(t, p.peer, key)
+	if body := connect("next-batch"); strings.Contains(body, "retry:") || strings.Count(body, `"id":"next-batch"`) != 1 {
+		t.Fatal("expected the next stream to deliver the personal event without a retry")
+	}
+}
+
 func TestRealtimePersonalWorkspaceIdentity(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
-	peer := &server{store: openScaleServerTestStore(t, config)}
 	writer := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, writer)
+	peer := syncChangesPeer(t, f, config, "").peer
 	key := normalizeWorkspaceKey(idgen.New("personal-"))
 	create := func() domain.Bootstrap {
 		data := authRequest[domain.Bootstrap](t, f.admin, "POST", f.host.URL+"/api/workspaces",
@@ -44,18 +114,32 @@ func TestRealtimePersonalWorkspaceIdentity(t *testing.T) {
 			t.Errorf("%s: visible=%t err=%v retry=%q, want %v", name, visible, err, w.Body.String(), want)
 		}
 	}
-	check("not installed", f.data.Viewer, store.ErrEventAccessStale)
 	_, member := resourceAccessScaleJoin(t, f, "Reader", idgen.New("personal-")+"@example.test", "member")
 	if err := writer.RemoveMember(t.Context(), f.data.Workspace.ID, member.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Keep installation pending while another stream joins the same load.
+	unlock := peer.store.HoldWriteLockForTesting()
+	defer unlock()
 	check("removed", member, store.ErrAuthForbidden)
-	if err := peer.store.ReloadWorkspace(t.Context(), key); err != nil {
-		t.Fatal(err)
+	if personalStreamRefresh(peer, key) != nil {
+		t.Fatal("refused stream requested installation")
 	}
+	check("not installed", f.data.Viewer, store.ErrEventAccessStale)
+	load := personalStreamRefresh(peer, key)
+	check("still installing", f.data.Viewer, store.ErrEventAccessStale)
+	if load == nil || personalStreamRefresh(peer, key) != load {
+		t.Fatal("expected both streams to share one installation")
+	}
+	unlock()
+	awaitPersonalStreamRefresh(t, peer, key)
+	check("installed", f.data.Viewer, nil)
 	authRequest[domain.Project](t, f.admin, "POST", f.host.URL+"/api/projects",
 		map[string]any{"name": "New project", "teamIds": []string{f.data.Teams[0].ID}}, key, http.StatusCreated)
 	check("behind", f.data.Viewer, nil)
+	if state, err := peer.store.WorkspacePeerState(t.Context(), key); err != nil || state.Current || personalStreamRefresh(peer, key) != nil {
+		t.Fatal("expected the installed workspace to remain behind", err)
+	}
 	moved := authRequest[domain.Bootstrap](t, f.admin, "PATCH", f.host.URL+"/api/workspaces/"+key,
 		map[string]string{"urlKey": normalizeWorkspaceKey(idgen.New("moved-")), "name": "Moved"}, key, http.StatusOK)
 	f.resources.workspaces[len(f.resources.workspaces)-1] = moved.Workspace.URLKey
@@ -64,6 +148,8 @@ func TestRealtimePersonalWorkspaceIdentity(t *testing.T) {
 		t.Fatal("expected the previous workspace at the reused address on the peer")
 	}
 	check("reused", f.data.Viewer, store.ErrEventAccessStale)
+	awaitPersonalStreamRefresh(t, peer, key)
+	check("replacement installed", f.data.Viewer, nil)
 }
 
 func TestRealtimeSessionPeerLag(t *testing.T) {
