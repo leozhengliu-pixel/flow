@@ -8,9 +8,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Workspace permissions on a document now check both the teams the reader can see and the access rules of its linked teams.
-- Team-scoped keys use a document’s default workspace access only when it has no stored grants.
-- For a document linked only through an archived team’s project or issue, administrators need to restore the team first unless they have a separate grant. Direct links to archived public teams keep their usual access.
-- Saving an unchanged workspace document with a team-scoped key returns an unchanged receipt.
+- If a document links to an archived team through a project or issue, restore the team first, even if the document also links to it directly. Separate grants still apply.
+- Administrators outside an archived private team need a separate grant to read its documents, including in the trash. Membership in an archived team no longer grants editing rights.
+- For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.
