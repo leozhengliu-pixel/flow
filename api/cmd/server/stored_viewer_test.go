@@ -444,37 +444,33 @@ func TestPeerFollowsTheReplacedStoredViewer(t *testing.T) {
 func TestStoredViewerWithoutSignIn(t *testing.T) {
 	for name, repo := range favoriteTabTestStores(t) {
 		t.Run(name, func(t *testing.T) {
-			workspace := "test-workspace"
-			if name != "sqlite" {
-				workspace = newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false).key
+			database := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+			workspace := database.key
+			viewer, other := database.users[0], database.users[1]
+			if _, status, err := repo.WorkspaceRole(t.Context(), database.workspaceID, viewer.ID); err != nil || status != "active" {
+				t.Fatalf("server viewer membership: %q, %v", status, err)
 			}
-			handler := newHandler(&server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
-			data, _ := repo.WorkspaceMetadata(workspace)
-			viewer := repo.DefaultViewer()
-			index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID != viewer.ID && !user.App })
-			if index < 0 {
-				t.Fatal("missing second viewer")
-			}
-			setStoredViewer(t, repo, workspace, data.Users[index])
-			if name == "sqlite" {
-				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), viewer))
-				if err := repo.MutateWorkspace(ctx, workspace, "test.viewer", "", nil, func(next *domain.Bootstrap) error {
-					if next.Viewer.ID != viewer.ID {
-						t.Error("callback lost its actor")
-					}
-					return nil
-				}); err != nil {
-					t.Fatal(err)
+			repo.SetDefaultViewerForTesting(t, viewer)
+			setStoredViewer(t, repo, workspace, other)
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), viewer))
+			if err := repo.MutateWorkspace(ctx, workspace, "test.viewer", "", nil, func(next *domain.Bootstrap) error {
+				if next.Viewer.ID != viewer.ID {
+					t.Error("callback lost its actor")
 				}
-				if got := storedViewer(t, repo, workspace); got != data.Users[index].ID {
-					t.Errorf("a signed-in edit by the default user changed the viewer to %s", got)
-				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
-			head := journalHead(t, repo, data.Workspace.ID)
+			if got := storedViewer(t, repo, workspace); got != other.ID {
+				t.Errorf("a signed-in edit by the default user changed the viewer to %s", got)
+			}
+
+			handler := newTestHandler(t, &server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
+			head := journalHead(t, repo, database.workspaceID)
 			for _, name := range []string{"One", "Two"} {
 				requestJSON[domain.SavedView](t, handler, http.MethodPost, "/api/views?workspace="+workspace, map[string]any{"name": name, "scope": "workspace"}, http.StatusCreated)
 			}
-			if writes := rootWrites(t, repo, data.Workspace.ID, head); writes != 1 {
+			if writes := rootWrites(t, repo, database.workspaceID, head); writes != 1 {
 				t.Errorf("the server's viewer wrote the workspace root %d times, want once", writes)
 			}
 			if got := storedViewer(t, repo, workspace); got != viewer.ID {
