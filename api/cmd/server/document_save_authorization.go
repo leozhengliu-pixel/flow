@@ -136,8 +136,9 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 	}
 	// The installed authorizer also knows project slugs and reverse
 	// links. It decides visibility only. A write still requires exact IDs.
-	if !validateResourceIDs(&data, "project", documentSaveProjects(input)) {
-		requestDocumentBody(r).invalidProjectID = true
+	body := requestDocumentBody(r)
+	body.invalidProjectID = !validateResourceIDs(&data, "project", documentSaveProjects(input))
+	if body.invalidProjectID {
 		admitted.installed = true
 		return false, nil
 	}
@@ -149,7 +150,7 @@ func documentSaveGrant(s *server, r *http.Request, admitted *writeAdmission) (bo
 		// among those the caller can read.
 		document := data.Documents[0]
 		role := realtimeDocumentRole(s, data, document)
-		if role == "none" || !documentTextSave(input) && !store.DocumentVisible(data, document) {
+		if !documentTextSave(input) && (role == "none" || !store.DocumentVisible(data, document)) {
 			return false, nil
 		}
 		admitted.documentID = strings.Clone(document.ID)

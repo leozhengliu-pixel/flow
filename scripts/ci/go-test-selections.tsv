@@ -281,6 +281,7 @@ dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag
 dialect	./cmd/server	TestDocumentDetailSnapshotCheckpoint
+dialect	./cmd/server	TestDocumentEditAnswerGolden
 dialect	./cmd/server	TestDocumentEditByPreviousSlug
 dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentInlineStandaloneSave

@@ -196,7 +196,7 @@ func (s *server) decodeDocumentBody(w http.ResponseWriter, r *http.Request, inpu
 		writeDocumentBodyError(w, err)
 		return false
 	}
-	if body.invalidProjectID {
+	if r.Method == http.MethodPost && body.invalidProjectID {
 		respondMutation(w, errInvalid, http.StatusOK, nil)
 		return false
 	}

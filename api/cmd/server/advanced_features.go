@@ -547,23 +547,30 @@ func (s *server) documentCreateCallback(input documentInput, viewer templateAcce
 	}
 }
 
-// documentEditRefused reports that the authorization of this request read the
-// document and the viewer's role on it cannot edit: the write callback would
-// answer store.ErrAuthForbidden for the same document and role. It decides
-// nothing else (a missing, ambiguous or editable document takes the write path).
-func (s *server) documentEditRefused(r *http.Request, ref string) bool {
+// Use the installed projection in the same order as the update callback.
+// An unresolved reference still needs the writer's lookup.
+func (s *server) documentEditError(r *http.Request, ref string, input documentInput) error {
 	if a := writeAdmissionFrom(r.Context()); a != nil && a.documentReadOnly {
-		return true
+		return store.ErrAuthForbidden
 	}
 	if !s.store.BoundedMetadataEnabled() || s.authDisabled {
-		return false
+		return nil
 	}
 	data, ok := takeDocumentWriteMetadata(r, workspaceKey(r), authUser(r).ID)
 	if !ok {
-		return false
+		return nil
 	}
 	document, err := documentByID(&data, ref)
-	return err == nil && !canEditDocument(documentRole(s, data, *document))
+	if err != nil {
+		return nil
+	}
+	if !canEditDocument(documentRole(s, data, *document)) {
+		return store.ErrAuthForbidden
+	}
+	if body := requestDocumentBody(r); body != nil && body.invalidProjectID && !validateResourceIDs(&data, "project", documentSaveProjects(input)) {
+		return errInvalid
+	}
+	return nil
 }
 
 func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
@@ -584,10 +591,7 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	telemetry.RecordDocumentBody(r.Context())
 	store.TraceMutationStage(ctx, "body")
 	id := r.PathValue("id")
-	if s.documentEditRefused(r, id) {
-		// The same answer the write callback gives, without queueing for the
-		// workspace write lock or loading the writer's image first.
-		err = store.ErrAuthForbidden
+	if err = s.documentEditError(r, id, input); err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}

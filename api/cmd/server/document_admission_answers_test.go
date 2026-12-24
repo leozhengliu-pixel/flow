@@ -33,15 +33,17 @@ func TestDocumentAdmissionAnswers(t *testing.T) {
 	client, user := f.join(t, "Reader", "member", f.public)
 	s := f.peers.servers[0]
 	limits := defaultAPIRateLimitConfig()
-	limits.Budgets[apiRateSession] = apiRateBudget{Requests: 2}
+	limits.Budgets[apiRateSession] = apiRateBudget{Requests: 4}
 	previous := s.apiRateLimits()
 	s.apiRateLimiter = newAPIRateLimiter(limits, nil)
 	defer func() { s.apiRateLimiter = previous }()
 	for _, role := range []string{"viewer", "commenter"} {
 		authRequest[[]domain.DocumentPermission](t, f.admin, "PUT", f.host.URL+path+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": user.ID, "role": role}}}, f.key, 200)
-		w := f.serve(t.Context(), client, "", "PATCH", path, `{"title":"Rejected"}`)
-		if w.Code != 403 || !strings.Contains(w.Body.String(), "permission to perform this action") {
-			t.Errorf("%s: %d %s", role, w.Code, w.Body)
+		for _, edit := range []string{`{"title":"Rejected"}`, body} {
+			w := f.serve(t.Context(), client, "", "PATCH", path, edit)
+			if w.Code != 403 || !strings.Contains(w.Body.String(), "permission to perform this action") {
+				t.Errorf("%s %s: %d %s", role, edit, w.Code, w.Body)
+			}
 		}
 	}
 	if w := f.serve(t.Context(), client, "", "PATCH", path, `{"title":"Rejected"}`); w.Code != 429 {
@@ -76,4 +78,43 @@ func TestDocumentAdmissionExpiredSession(t *testing.T) {
 		}
 	}
 	t.Error("session cookie not cleared")
+}
+
+func TestDocumentEditAnswerGolden(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	d := newDocumentSaves(t, f.admin, f.host, f.key, f.private)
+	member, _ := f.join(t, "Outside", "member", f.public)
+	session, _ := d.session(member)
+	key := signedByKey(scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public}))
+	s := f.peers.servers[0]
+	previous := s.apiRateLimits()
+	defer func() { s.apiRateLimiter = previous }()
+	for caller, sign := range map[string]func(*http.Request){"session": session, "key": key} {
+		for ref, path := range map[string]string{"hidden": d.path, "missing": "/api/documents/missing"} {
+			target := d
+			target.path = path
+			for _, field := range []string{"title", "icon", "content"} {
+				t.Run(caller+"/"+ref+"/"+field, func(t *testing.T) {
+					limits := defaultAPIRateLimitConfig()
+					limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+					limits.Budgets[apiRateAPIKey] = apiRateBudget{Requests: 1}
+					s.apiRateLimiter = newAPIRateLimiter(limits, nil)
+					body := fmt.Sprintf(`{%q:"Changed"}`, field)
+					code, message, repeat := 403, "You don't have permission to perform this action", 429
+					if field == "icon" {
+						message, repeat = "This resource is outside your teams", 403
+					} else if ref == "missing" {
+						code, message = 404, "resource not found"
+					}
+					w := target.save(t.Context(), sign, body)
+					if w.Code != code || strings.TrimSpace(w.Body.String()) != fmt.Sprintf(`{"error":%q}`, message) {
+						t.Errorf("first answer %d %s", w.Code, w.Body)
+					}
+					if again := target.save(t.Context(), sign, body); again.Code != repeat {
+						t.Errorf("repeat %d, want %d", again.Code, repeat)
+					}
+				})
+			}
+		}
+	}
 }
