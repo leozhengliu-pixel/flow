@@ -65,6 +65,11 @@ func supportEmail() string {
 	return value
 }
 
+// Request mail can finish after the browser disconnects. SMTP still sets its own deadline.
+func requestMailContext(r *http.Request) context.Context {
+	return context.WithoutCancel(r.Context())
+}
+
 // afterSignIn runs once a sign-in has issued its session cookie: it remembers the browser in a long-lived device
 // cookie, sends "New login to Flow" when the device is new for the account, and the welcome email after sign-up.
 // Email failures never fail the sign-in.
@@ -89,7 +94,7 @@ func (s *server) afterSignIn(w http.ResponseWriter, r *http.Request, session dom
 	if user.ID == "" {
 		return
 	}
-	ctx, now := context.WithoutCancel(r.Context()), time.Now().UTC()
+	ctx, now := requestMailContext(r), time.Now().UTC()
 	known, err := s.store.HasAccountEmailEvent(ctx, user.ID, accountEventDevice)
 	if err != nil {
 		log.Printf("Account email ledger: %v", err)
@@ -117,7 +122,7 @@ func (s *server) afterSignIn(w http.ResponseWriter, r *http.Request, session dom
 		decorateAccountSession(&device, r)
 		message, err := s.mailer.newLoginMessage(user.Email, workspaceKey, device.Name, authClientAddress(r), now)
 		if err == nil {
-			err = s.mailer.deliver(message)
+			err = s.mailer.deliver(ctx, message)
 		}
 		if err != nil {
 			log.Printf("New login email: %v", err)
@@ -133,7 +138,7 @@ func (s *server) afterSignIn(w http.ResponseWriter, r *http.Request, session dom
 			var message mailMessage
 			message, err = s.mailer.welcomeMessage(user.Email, workspaceKey, unsubscribe)
 			if err == nil {
-				err = s.mailer.deliver(message)
+				err = s.mailer.deliver(ctx, message)
 			}
 		}
 		if err != nil {
@@ -167,7 +172,7 @@ func (s *server) sendDueOnboardingEmails(ctx context.Context, now time.Time) {
 			var message mailMessage
 			message, err = s.mailer.mcpOnboardingMessage(user.Email, workspaceKey, unsubscribe)
 			if err == nil {
-				err = s.mailer.deliver(message)
+				err = s.mailer.deliver(ctx, message)
 			}
 		}
 		if err != nil {

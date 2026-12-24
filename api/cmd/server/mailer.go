@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -22,6 +24,7 @@ import (
 	"unicode"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 type smtpMailer struct {
@@ -58,30 +61,30 @@ func smtpMailerFromEnv() *smtpMailer {
 	return &smtpMailer{host: host, port: port, username: os.Getenv("FLOW_SMTP_USERNAME"), password: os.Getenv("FLOW_SMTP_PASSWORD"), from: from, appURL: appURL}
 }
 
-func (m *smtpMailer) sendVerification(email, token string) error {
-	return m.send(email, "Verify your email", "Verify your email address to finish creating your account.", m.appURL+"/verify-email?token="+url.QueryEscape(token)+"&email="+url.QueryEscape(email))
+func (m *smtpMailer) sendVerification(ctx context.Context, email, token string) error {
+	return m.send(ctx, email, "Verify your email", "Verify your email address to finish creating your account.", m.appURL+"/verify-email?token="+url.QueryEscape(token)+"&email="+url.QueryEscape(email))
 }
 
-func (m *smtpMailer) sendPasswordReset(email, token string) error {
-	return m.send(email, "Reset your password", "Use this link to choose a new password. It expires in one hour.", m.appURL+"/reset-password?token="+url.QueryEscape(token))
+func (m *smtpMailer) sendPasswordReset(ctx context.Context, email, token string) error {
+	return m.send(ctx, email, "Reset your password", "Use this link to choose a new password. It expires in one hour.", m.appURL+"/reset-password?token="+url.QueryEscape(token))
 }
 
-func (m *smtpMailer) sendMagicLink(email, token string) error {
-	return m.send(email, "Sign in to Flow", "Use this link to sign in. It expires in one hour.", m.appURL+"/auth/token?email="+url.QueryEscape(email)+"&token="+url.QueryEscape(token))
+func (m *smtpMailer) sendMagicLink(ctx context.Context, email, token string) error {
+	return m.send(ctx, email, "Sign in to Flow", "Use this link to sign in. It expires in one hour.", m.appURL+"/auth/token?email="+url.QueryEscape(email)+"&token="+url.QueryEscape(token))
 }
 
 // sendInvitation emails a workspace invitation from inviter; replies go to the inviter.
-func (m *smtpMailer) sendInvitation(email, workspace string, inviter domain.User, token string, directoryRole ...string) error {
+func (m *smtpMailer) sendInvitation(ctx context.Context, email, workspace string, inviter domain.User, token string, directoryRole ...string) error {
 	message, err := m.invitationMessage(email, workspace, inviter, token, directoryRole...)
 	if err != nil {
 		return err
 	}
-	return m.deliver(message)
+	return m.deliver(ctx, message)
 }
 
 // send delivers a plain-text email whose body ends with link.
-func (m *smtpMailer) send(to, subject, body, link string) error {
-	return m.deliver(mailMessage{To: to, Subject: subject, Text: body + "\r\n\r\n" + link + "\r\n"})
+func (m *smtpMailer) send(ctx context.Context, to, subject, body, link string) error {
+	return m.deliver(ctx, mailMessage{To: to, Subject: subject, Text: body + "\r\n\r\n" + link + "\r\n"})
 }
 
 // emailFontStack is the body font of Flow's HTML emails: Inter (served by the Flow instance) with system fallbacks.
@@ -417,7 +420,7 @@ func messageIDDomain(address string) string {
 }
 
 // deliver sends message over SMTP (implicit TLS on port 465, STARTTLS negotiation otherwise).
-func (m *smtpMailer) deliver(message mailMessage) error {
+func (m *smtpMailer) deliver(ctx context.Context, message mailMessage) error {
 	data, err := m.compose(message)
 	if err != nil {
 		return err
@@ -427,25 +430,52 @@ func (m *smtpMailer) deliver(message mailMessage) error {
 	if m.transport != nil {
 		return m.transport(envelope, []string{to}, data)
 	}
-	address := net.JoinHostPort(m.host, m.port)
-	var auth smtp.Auth
-	if m.username != "" {
-		auth = smtp.PlainAuth("", m.username, m.password, m.host)
-	}
-	if m.port != "465" {
-		return smtp.SendMail(address, auth, envelope, []string{to}, data)
-	}
-	connection, err := tls.Dial("tcp", address, &tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12})
+	config := &tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12}
+	return m.sendSMTP(ctx, net.JoinHostPort(m.host, m.port), config, envelope, to, data)
+}
+
+const smtpTimeout = 45 * time.Second
+
+var errMailUnconfirmed = errors.New(store.InterruptedDeliveryMessage)
+
+func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.Config, envelope, to string, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
+	defer cancel()
+	raw, err := new(net.Dialer).DialContext(ctx, "tcp", address)
 	if err != nil {
 		return err
+	}
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	if err := raw.SetDeadline(deadline); err != nil {
+		return err
+	}
+	connection := raw
+	if m.port == "465" {
+		connection = tls.Client(raw, config)
 	}
 	client, err := smtp.NewClient(connection, m.host)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	if auth != nil {
-		if err := client.Auth(auth); err != nil {
+	if err := client.Hello("localhost"); err != nil {
+		return err
+	}
+	if m.port != "465" {
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			if err := client.StartTLS(config); err != nil {
+				return err
+			}
+		}
+	}
+	if m.username != "" {
+		if ok, _ := client.Extension("AUTH"); !ok && m.port != "465" {
+			return errors.New("smtp: server doesn't support AUTH")
+		}
+		if err := client.Auth(smtp.PlainAuth("", m.username, m.password, m.host)); err != nil {
 			return err
 		}
 	}
@@ -463,7 +493,19 @@ func (m *smtpMailer) deliver(message mailMessage) error {
 		return err
 	}
 	if err := writer.Close(); err != nil {
+		// An explicit rejection permits retry. A lost reply after DATA does not.
+		var reply *textproto.Error
+		if !errors.As(err, &reply) {
+			return errMailUnconfirmed
+		}
 		return err
 	}
-	return client.Quit()
+	// The server already accepted the message before QUIT.
+	if quitBy := time.Now().Add(2 * time.Second); quitBy.Before(deadline) {
+		if err := raw.SetDeadline(quitBy); err != nil {
+			return nil
+		}
+	}
+	_ = client.Quit()
+	return nil
 }

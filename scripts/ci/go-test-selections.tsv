@@ -687,6 +687,19 @@ dialect	./cmd/server	TestNotificationDeliveryFollowsSettingsAndSessions
 dialect	./cmd/server	TestNotificationDeliveryFollowsSourceAccess
 dialect	./cmd/server	TestNotificationDeliveryFollowsTheDocumentPage
 dialect	./cmd/server	TestNotificationDigestLeavesOutUnreadableIssues
+dialect	./cmd/server	TestNotificationMailChecksContentBeforeClaim
+dialect	./cmd/server	TestNotificationMailDigestFinishTime
+dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
+dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
+dialect	./cmd/server	TestNotificationMailRecoveryAfterFailedSave
+dialect	./cmd/server	TestNotificationMailRecoveryAfterRename
+dialect	./cmd/server	TestNotificationMailRecoveryDuringWrite
+dialect	./cmd/server	TestNotificationMailRecoveryPage
+dialect	./cmd/server	TestNotificationMailRefreshIsDue
+dialect	./cmd/server	TestNotificationMailRefreshKeepsRetrying
+dialect	./cmd/server	TestNotificationMailSilentServer
+dialect	./cmd/server	TestNotificationMailUnconfirmedHandoff
+dialect	./cmd/server	TestNotificationMailWakesAnotherWorkspace
 dialect	./cmd/server	TestNotificationPointOutcomes
 dialect	./cmd/server	TestNotificationProviderRetryReadShare
 dialect	./cmd/server	TestNotificationProviderWorkAfterPin
@@ -880,6 +893,7 @@ dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
+dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSaveOfAMissingDocument
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting

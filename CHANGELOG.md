@@ -24,6 +24,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
 - You can retry an interrupted erasure to finish removing personal data.
+- The server checks for interrupted notification emails once a minute and marks them failed for manual retry. Check whether the message arrived before retrying. The server limits each SMTP send to 45 seconds.
+- While sending mail, the server queues requests for immediate email from other workspaces and handles them in order.
+- When a notification changes during an email send, the latest update keeps its own delivery result and retry time.
+- A new update set for immediate email no longer waits for an earlier digest or retry.
+- Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
