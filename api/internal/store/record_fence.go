@@ -271,7 +271,7 @@ type lockedRecordVersion struct {
 
 func (tx *sqlTx) lockRecordVersions(workspace string, keys []RecordKey, update bool) (map[RecordKey]lockedRecordVersion, error) {
 	where, args := recordFencePredicate(workspace, keys, tx.dialect == "sqlite")
-	rows, err := tx.QueryContext(tx.context(), "SELECT field,record_key,version,deleted FROM record_versions WHERE "+where+" ORDER BY field,record_key"+fenceLock(tx, update), args...)
+	rows, err := tx.QueryContext(tx.context(), "SELECT field,record_key,version,deleted FROM record_versions WHERE "+where+" ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+fenceLock(tx, update), args...)
 	if err != nil {
 		return nil, err
 	}

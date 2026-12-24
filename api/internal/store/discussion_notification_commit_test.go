@@ -137,7 +137,7 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 					comparisons.Add(1)
 					lockOrder = append(lockOrder, args[1].(string))
 				}
-				if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY id LIMIT 65") {
+				if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY "+rowLockOrder(view.dialect, "id")+" LIMIT 65") {
 					probes.Add(1)
 				}
 			})

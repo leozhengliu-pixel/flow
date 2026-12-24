@@ -49,7 +49,7 @@ func selectCommentHistory(ctx context.Context, tx *sqlTx, workspace, issue strin
 	if known != nil {
 		projection = "CASE WHEN " + owner.byteLength("id") + "<=764 THEN id ELSE NULL END"
 	}
-	query := "SELECT " + projection + " FROM " + table + " WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY id LIMIT " + strconv.Itoa(commentHistoryLimit+1)
+	query := "SELECT " + projection + " FROM " + table + " WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY " + rowLockOrder(tx.dialect, "id") + " LIMIT " + strconv.Itoa(commentHistoryLimit+1)
 	if known != nil && tx.dialect != "sqlite" {
 		query += " FOR UPDATE"
 	}
@@ -141,7 +141,7 @@ func lockNativeDeliveries(ctx context.Context, rows *issueMutationRows, items []
 	where, values := bindList("parent_id", ids)
 	query := "SELECT CASE WHEN " + rows.owner.byteLength("id") + "<=764 THEN id ELSE NULL END" +
 		" FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND " + where +
-		" ORDER BY resource_id,id LIMIT " + strconv.Itoa(limit)
+		" ORDER BY " + rowLockOrder(rows.tx.dialect, "resource_id,id") + " LIMIT " + strconv.Itoa(limit)
 	if rows.tx.dialect != "sqlite" {
 		query += " FOR UPDATE"
 	}

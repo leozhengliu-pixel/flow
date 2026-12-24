@@ -456,7 +456,7 @@ func (s *SQLiteStore) eraseMySQLInbox(ctx context.Context, tx *sqlTx, workspace,
 					return ErrConcurrentWrite
 				}
 			} else {
-				ids, err := queryStrings(ctx, tx, "SELECT id FROM "+table+where+" ORDER BY resource_id,id FOR UPDATE", args...)
+				ids, err := queryStrings(ctx, tx, "SELECT id FROM "+table+where+" ORDER BY "+rowLockOrder(tx.dialect, "resource_id,id")+" FOR UPDATE", args...)
 				if err != nil {
 					return err
 				}
@@ -536,7 +536,7 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		} else {
 			if tx.dialect == "postgres" {
 				for _, kind := range []string{"delivery", "notification"} {
-					if err := lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY resource_id COLLATE "C",id COLLATE "C" FOR UPDATE`, workspaceKey, kind, userID); err != nil {
+					if err := lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY `+rowLockOrder(tx.dialect, "resource_id,id")+` FOR UPDATE`, workspaceKey, kind, userID); err != nil {
 						return err
 					}
 				}

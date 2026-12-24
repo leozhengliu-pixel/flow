@@ -134,7 +134,7 @@ func (s *SQLiteStore) replaceLockedViewer(ctx context.Context, tx *sqlTx, v lock
 // Take the same primary key locks as a team edit. A lookup by user alone
 // can lock a secondary index first on MySQL.
 func lockDepartingTeams(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT team_id FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY team_id`, workspaceID, userID)
+	rows, err := tx.QueryContext(ctx, `SELECT team_id FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY `+rowLockOrder(tx.dialect, "team_id"), workspaceID, userID)
 	if err != nil {
 		return err
 	}

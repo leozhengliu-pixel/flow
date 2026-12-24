@@ -190,7 +190,11 @@ func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
 	stop := errors.New("selected prior association")
 	locks := 0
 	ctx := WithSQLStatementObserver(f.ctx, func(q string) {
-		if strings.Contains(q, "FROM workspace_content_records") && strings.HasSuffix(q, "ORDER BY resource_id,id FOR UPDATE") {
+		order := "resource_id,id"
+		if f.store.dialect == "postgres" {
+			order = `resource_id COLLATE "C",id COLLATE "C"`
+		}
+		if strings.Contains(q, "FROM workspace_content_records") && strings.HasSuffix(q, "ORDER BY "+order+" FOR UPDATE") {
 			locks++
 		}
 	})

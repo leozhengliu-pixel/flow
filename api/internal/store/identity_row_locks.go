@@ -69,7 +69,7 @@ func lockMembershipRows(ctx context.Context, tx *sqlTx, workspaceID string, acco
 	}
 	for batch := range slices.Chunk(userIDs, recordFenceBatch) {
 		clause, args := bindList("user_id", batch)
-		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id FOR UPDATE", append([]any{workspaceID}, args...)...); err != nil {
+		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", append([]any{workspaceID}, args...)...); err != nil {
 			return err
 		}
 	}
@@ -104,7 +104,7 @@ func lockTeamMemberRows(ctx context.Context, tx *sqlTx, workspaceID string, keys
 			args = append(args, key.team, key.user)
 		}
 		pairs := strings.TrimSuffix(strings.Repeat("(?,?),", len(batch)), ",")
-		if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND (team_id,user_id) IN ("+pairs+") ORDER BY team_id,user_id FOR UPDATE", args...); err != nil {
+		if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND (team_id,user_id) IN ("+pairs+") ORDER BY "+rowLockOrder(tx.dialect, "team_id,user_id")+" FOR UPDATE", args...); err != nil {
 			return err
 		}
 	}

@@ -56,7 +56,7 @@ func lockTeamMoveMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstr
 	locked := make(map[string]bool, len(accounts))
 	for batch := range slices.Chunk(accounts, 500) {
 		clause, args := bindList("user_id", batch)
-		ids, err := queryStrings(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id FOR UPDATE`, append([]any{data.Workspace.ID}, args...)...)
+		ids, err := queryStrings(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "user_id")+` FOR UPDATE`, append([]any{data.Workspace.ID}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +73,7 @@ func lockTeamMoveMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstr
 		teams += " AND " + filter
 		args = append(args, values...)
 	}
-	if err := lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE `+teams+` ORDER BY team_id,user_id FOR UPDATE`, args...); err != nil {
+	if err := lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE `+teams+` ORDER BY `+rowLockOrder(tx.dialect, "team_id,user_id")+` FOR UPDATE`, args...); err != nil {
 		return nil, err
 	}
 	// A checked join reads this row before committing. Once the move

@@ -213,7 +213,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 		where = "(" + where + " OR (" + teams + " AND " + people + "))"
 		args = append(append(args, parents...), ids...)
 	}
-	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY team_id,user_id FOR UPDATE`, args...)
+	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "team_id,user_id")+` FOR UPDATE`, args...)
 }
 
 // lockMembershipsOf takes the account, workspace membership and all team

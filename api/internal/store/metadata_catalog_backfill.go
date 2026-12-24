@@ -361,7 +361,7 @@ func seedCatalogRecordVersions(ctx context.Context, tx *sqlTx, workspace, kind s
 	}
 	clause, keys := bindList("record_key", ids)
 	_, err := tx.ExecContext(ctx, `INSERT INTO record_versions(workspace_key,field,record_key,version,deleted)
-		SELECT workspace_key,field,record_key,1,0 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+
+		SELECT workspace_key,field,record_key,1,0 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+" ORDER BY "+rowLockOrder(tx.dialect, "record_key")+
 		` ON CONFLICT(workspace_key,field,record_key) DO NOTHING`, append([]any{workspace, kind}, keys...)...)
 	return err
 }

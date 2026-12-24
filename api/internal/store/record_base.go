@@ -264,7 +264,16 @@ func (s *SQLiteStore) lockReplacedRecords(ctx context.Context, tx *sqlTx, worksp
 		return nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(locked)-1), ",")
-	return lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind IN (`+placeholders+`) ORDER BY kind,resource_id,id FOR UPDATE`, locked...)
+	return lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind IN (`+placeholders+`) ORDER BY `+rowLockOrder(tx.dialect, "kind,resource_id,id")+` FOR UPDATE`, locked...)
+}
+
+// rowLockOrder matches Go's sorted key batches on PostgreSQL regardless
+// of the database locale. Only pass comma-separated SQL column names.
+func rowLockOrder(dialect, columns string) string {
+	if dialect == "postgres" {
+		return strings.ReplaceAll(columns, ",", ` COLLATE "C",`) + ` COLLATE "C"`
+	}
+	return columns
 }
 
 func lockRows(ctx context.Context, tx *sqlTx, query string, args ...any) error {
