@@ -2039,7 +2039,31 @@ func (s *SQLiteStore) releaseSCIMAdministrators(ctx context.Context, ws, user st
 	var replaced string
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		v, admins, err := s.lockSCIMUserRoles(ctx, tx, ws, user)
+		if err != nil || len(admins) == 0 {
+			return err
+		}
+		// Check the stored setting under the workspace lock. A peer may
+		// have turned provisioning off since this server loaded the workspace.
+		scope := MetadataRecordScope{Read: []RecordKey{{Kind: "workspaceSettings", ID: "scimEnabled"}}}
+		budget := newMetadataHydrationBudget()
+		rows, err := s.loadScopedMetadataRecordRows(context.WithValue(ctx, scopedMetadataWriteKey{}, true), v.workspace, tx, map[string]string{"workspaceSettings": "map"}, scope, &budget, nil)
 		if err != nil {
+			return err
+		}
+		var enabled bool
+		if len(rows) > 0 {
+			err = json.Unmarshal(rows[0].Data, &enabled)
+		} else {
+			// Legacy workspaces can still have inline settings.
+			var inline sql.NullBool
+			err = tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspaceSettings.scimEnabled")+" FROM workspace_states WHERE workspace_key=?", v.workspace).Scan(&inline)
+			enabled = inline.Bool
+		}
+		if err != nil || !enabled {
+			return err
+		}
+		var live int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM scim_tokens WHERE workspace_id=? AND revoked_at IS NULL", ws).Scan(&live); err != nil || live == 0 {
 			return err
 		}
 		replaced, err = s.applySCIMRoles(ctx, tx, v, admins, &changes)

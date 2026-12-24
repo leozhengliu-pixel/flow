@@ -390,3 +390,96 @@ func TestSCIMAdministratorAfterWorkspaceChange(t *testing.T) {
 		})
 	}
 }
+
+func TestSCIMAdministratorAfterProvisioningEnds(t *testing.T) {
+	for _, mode := range []string{"disabled", "revoked"} {
+		for _, action := range []string{"appoint", "resume", "join"} {
+			t.Run(mode+"/"+action, func(t *testing.T) {
+				ctx := t.Context()
+				config := journalScaleDatabaseConfig(t)
+				f := openJournalScaleDatabase(t, config)
+				ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+				enable := func(repo *SQLiteStore, on bool) {
+					t.Helper()
+					if err := repo.MutateWorkspace(WithColdWork(ctx, "directory fixture"), key, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error {
+						data.WorkspaceSettings.SCIMEnabled = on
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				enable(f.SQLiteStore, true)
+				token, err := f.CreateSCIMToken(ctx, ws, "directory")
+				if err != nil {
+					t.Fatal(err)
+				}
+				first, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "-first@example.test", Role: "member", RoleExplicit: true, Active: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case mode == "revoked":
+					if err := f.RevokeSCIMToken(ctx, ws, token.ID); err != nil {
+						t.Fatal(err)
+					}
+				case action == "appoint":
+					peer, err := OpenDatabaseContext(ctx, config)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer peer.Close()
+					if err := peer.ReloadWorkspace(ctx, key); err != nil {
+						t.Fatal(err)
+					}
+					enable(peer, false)
+				default:
+					enable(f.SQLiteStore, false)
+				}
+				if err := f.UpdateMemberRole(ctx, ws, first.User.ID, "admin"); err != nil {
+					t.Fatal(err)
+				}
+				check := func(id string) {
+					t.Helper()
+					if role, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != "admin" || status != "active" {
+						t.Fatalf("want active admin, got %s %s: %v", role, status, err)
+					}
+				}
+				check(first.User.ID)
+				switch action {
+				case "appoint":
+					next := originTestMember(t, f.SQLiteStore, f.data, "Next "+ws)
+					if mode == "disabled" {
+						if data, _, ok := f.workspaceByID(ws); !ok || !data.WorkspaceSettings.SCIMEnabled {
+							t.Fatal("expected the first store to still show provisioning enabled")
+						}
+					}
+					if err := f.UpdateMemberRole(ctx, ws, next.ID, "admin"); err != nil {
+						t.Fatal(err)
+					}
+					check(next.ID)
+				case "resume":
+					if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+						t.Fatal(err)
+					}
+				case "join":
+					next, _, err := f.Register(ctx, "Joining", ws+"-next@example.test", "test-password")
+					if err != nil {
+						t.Fatal(err)
+					}
+					invite, err := f.Invite(ctx, ws, first.User.ID, next.Email, "admin", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := f.AcceptInvitation(ctx, invite.Token, next.ID); err != nil {
+						t.Fatal(err)
+					}
+					check(next.ID)
+				}
+				check(first.User.ID)
+			})
+		}
+	}
+}

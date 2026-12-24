@@ -25,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
-- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
+- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role. Once provisioning is off or all directory tokens are revoked, adding or restoring another administrator leaves manually assigned roles in place.
 - Issue views offer Try again when loading fails and show progress while a new read runs.
 - Workspaces and issue lists load in background tabs. After a failure they wait for a visible tab and follow the server’s retry delay. Retry shows loading progress again.
 - During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
