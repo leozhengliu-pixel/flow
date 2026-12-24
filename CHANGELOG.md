@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Send the latest update to a grouped personal chat notice, skip superseded messages and respect the chat platform’s retry time.
 - Keep a personal chat delivery unconfirmed after a timeout or interrupted send until receipt is confirmed. Check for receipt before retrying.
 - Preserve chat connection health when the server stops during delivery.
+- Pulse keeps the latest summary schedule when an older update arrives late. After a settings change, team lookups check the database when the local copy is incomplete. An OAuth revocation that changes nothing leaves the local workspace copy alone.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
 - Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
 - An issue that a workflow creates on its schedule starts without subscribers, because nobody started that run. A person who runs the workflow still follows the issue it creates.

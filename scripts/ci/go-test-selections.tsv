@@ -1787,6 +1787,7 @@ dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
 dialect	./internal/store	TestNotificationReadDueOwnershipErrorsAndBounds
 dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
+dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
@@ -2279,6 +2280,7 @@ dialect	./internal/store	TestScalePeerStateAcceptsExactLogicalSourceWithoutPolic
 dialect	./internal/store	TestScalePointCallbacksRejectUnavailableRequirements
 dialect	./internal/store	TestScalePointProjectDetailRecovery
 dialect	./internal/store	TestScalePolicyBudgetIsSharedAcrossWorkspaces
+dialect	./internal/store	TestScalePolicyCommitStamp
 dialect	./internal/store	TestScalePolicyCopiesDoNotReplaceCanonicalDetails
 dialect	./internal/store	TestScalePolicyDoesNotRetainUnrelatedMetadata
 dialect	./internal/store	TestScaleProjectDetailCatalogGaps
@@ -2289,6 +2291,7 @@ dialect	./internal/store	TestScaleProjectReplacementKeepsCurrentStatusReference
 dialect	./internal/store	TestScalePulseCursorKeepsAuthorization
 dialect	./internal/store	TestScalePulseLegacyFeedBoundary
 dialect	./internal/store	TestScalePulseLegacySourcesBoundary
+dialect	./internal/store	TestScalePulseSummaryCommitStamp
 dialect	./internal/store	TestScalePulseSummaryWriterDifferential
 dialect	./internal/store	TestScalePulseSummaryWriterInputAndCancellationBounds
 dialect	./internal/store	TestScalePulseSummaryWriterLargeCursorAndPeerNoop
