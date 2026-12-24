@@ -835,6 +835,43 @@ func TestStoredViewerSuspensionDeadlock(t *testing.T) {
 	}
 }
 
+func TestStoredViewerFilledByPeer(t *testing.T) {
+	stores, configs := configuredTestStores(t)
+	for name, repo := range stores {
+		t.Run(name, func(t *testing.T) {
+			db := newScaleDatabaseForStore(t, repo, configs[name], false)
+			setStoredViewer(t, repo, db.key, domain.User{})
+			peer := openScaleServerTestStore(t, configs[name])
+			if err := peer.ReloadWorkspace(t.Context(), db.key); err != nil {
+				t.Fatal(err)
+			}
+			editor, owner := db.users[1], db.users[0]
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), editor))
+			filled := false
+			err := repo.MutateWorkspace(ctx, db.key, "test.viewer", "", nil, func(data *domain.Bootstrap) error {
+				if data.Viewer.ID != editor.ID {
+					t.Fatal("missing edit actor")
+				}
+				data.Workspace.Name = "Edited during handover"
+				if !filled {
+					filled = true
+					setStoredViewer(t, peer, db.key, owner)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := storedViewer(t, repo, db.key); got != owner.ID {
+				t.Errorf("viewer %q, want %q", got, owner.ID)
+			}
+			if data, ok := repo.WorkspaceMetadata(db.key); !ok || data.Workspace.Name != "Edited during handover" {
+				t.Error("missing workspace edit")
+			}
+		})
+	}
+}
+
 func TestStoredViewerRechecksPendingEditor(t *testing.T) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
 	for name, repo := range favoriteTabTestStores(t) {
