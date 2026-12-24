@@ -2711,6 +2711,10 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) checkInvitation(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, role string, teamIDs []string) bool {
 	if workspaceAdminRole(role) && !s.authDisabled {
+		if key := documentRecordCredential(r); key != nil && key.Actor != "app" && !apiKeyHasScope(*key, "admin") {
+			writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
+			return false
+		}
 		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
 		if writeAuthCheckFailure(w, err) {
 			return false

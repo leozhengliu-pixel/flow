@@ -7,7 +7,7 @@ import { SyncClient } from '@/lib/sync-client'
 import { useProjectQueryWindow, useProjectWindowFilterCounts } from './project-query-window'
 import { useProjectUpdateWindow } from './use-project-update-window'
 import type { SyncManifest, ProjectUpdate } from '@/types/flow'
-import { ApiError, cancelPendingReads } from '@/lib/api-client'
+import { ApiError, cancelPendingReads, request } from '@/lib/api-client'
 import { projectWindowSummary } from '@/lib/project-window-summary'
 import { releaseQueryWindowBytes, retainedQueryWindowBytes, retainQueryWindowBytes, QUERY_DIRECTORY_MAX_BYTES } from '@/lib/query-window-budget'
 import { PROJECT_WINDOW_RETRIES, projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -277,4 +277,29 @@ it('opens the new workspace window on a hidden workspace switch', async () => {
     expect(api.listProjectRecords.mock.calls.map(call => call[2])).toEqual(['workspace', 'next'])
     expect(hook.result.current.page?.items).toHaveLength(1)
   } finally { visibility.mockRestore() }
+})
+
+it.each([409, 503])('opens updates once while hidden and stops retries with the session (%i)', async status => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    const { wrapper } = scope()
+    const busy = vi.fn(async () => new Response(null, { status, headers: { 'Retry-After': '10' } }))
+    vi.stubGlobal('fetch', busy)
+    api.listProjectUpdates.mockImplementation((_id, signal) => request('/api/projects/p/updates', { signal }))
+    renderHook(() => useProjectUpdateWindow('p', []), { wrapper })
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await tick(5000)
+    expect(busy).toHaveBeenCalledOnce()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick(4999)
+    expect(busy).toHaveBeenCalledOnce()
+    await tick(1)
+    expect(busy).toHaveBeenCalledTimes(2)
+    cancelPendingReads()
+    expect(api.listProjectUpdates.mock.calls.at(-1)![1].aborted).toBe(true)
+    await tick(60_000)
+    expect(busy).toHaveBeenCalledTimes(2)
+  } finally { visibility.mockRestore(); vi.unstubAllGlobals(); vi.useRealTimers() }
 })

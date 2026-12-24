@@ -16,8 +16,8 @@ export interface BootstrapRequest {
 }
 
 export interface StartupDeps {
-  fetchSession: () => Promise<AuthSession>
-  fetchAccount: () => Promise<AccountBootstrap>
+  fetchSession: (init: RequestInit) => Promise<AuthSession>
+  fetchAccount: (init: RequestInit) => Promise<AccountBootstrap>
   fetchBootstrap: (workspaceKey: string, projection: BootstrapProjection | undefined, signal: AbortSignal, quiet?: boolean) => Promise<BootstrapData>
 }
 
@@ -54,6 +54,11 @@ export function createBootstrapRequest(key: string, start: (signal: AbortSignal)
   return { key, controller, speculative, ...bootstrapAttempt(controller, start) }
 }
 
+export function readStartupIdentity(deps: Pick<StartupDeps, 'fetchSession' | 'fetchAccount'>) {
+  const { signal } = new AbortController()
+  return singleReadAttempt(signal, () => Promise.all([deps.fetchSession({ signal }), deps.fetchAccount({ signal })]))
+}
+
 /**
  * Session and account load together. When the viewer has opened this workspace
  * on this device before, its bootstrap starts alongside them and is only kept
@@ -74,7 +79,7 @@ export function startStartup(deps: StartupDeps, input: StartupInput) {
     speculative.promise.catch(() => {})
   }
   const discard = () => { speculative?.controller.abort(); speculative?.release() }
-  const ready = Promise.all([deps.fetchSession(), deps.fetchAccount()]).then(([session, account]) => {
+  const ready = readStartupIdentity(deps).then(([session, account]) => {
     if (speculative && (account.viewer.id !== remembered?.viewerId || !account.workspaces.some(item => item.workspace.urlKey === workspaceKey))) {
       discard()
       speculative = undefined

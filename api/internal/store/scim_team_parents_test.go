@@ -195,8 +195,8 @@ func TestSCIMParentWaitsForDescendants(t *testing.T) {
 	}
 	check(0)
 	check(0)
-	if m, found := originOf(t, peer, ws, parent, person); !found || !m.Managed {
-		t.Fatal("expected a managed parent until the last descendant is gone")
+	if m, found := originOf(t, peer, ws, parent, person); !found || m.Managed || m.Origin != domain.TeamMemberOriginSCIM {
+		t.Fatal("expected an unmanaged directory parent while a descendant remains")
 	}
 	if err := f.SetTeamMembership(ctx, ws, leaf, person, "member", false); err != nil {
 		t.Fatal(err)
@@ -206,4 +206,41 @@ func TestSCIMParentWaitsForDescendants(t *testing.T) {
 		t.Fatal("parent still present after last descendant left")
 	}
 	check(0)
+}
+
+func TestSCIMParentReleasedForManualEdit(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, key := t.Context(), f.data.Workspace.ID, f.data.Workspace.URLKey
+	const parent, child = "released-parent", "released-child"
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	createScopedTeam(t, f.SQLiteStore, key, child)
+	patchTeamParent(t, f.SQLiteStore, key, child, parent)
+	a, b := parentFixtureMember(t, f, "manual-return"), parentFixtureMember(t, f, "promoted")
+	g := parentFixtureGroup(t, f, parent)
+	syncParentFixtureGroup(t, f, g, parent, a, b)
+	set := func(team, user, role string, join bool) {
+		t.Helper()
+		if err := f.SetTeamMembership(ctx, ws, team, user, role, join); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{a, b} {
+		set(child, id, "member", true)
+	}
+	syncParentFixtureGroup(t, f, g, parent)
+	set(parent, b, "owner", true)
+	for _, id := range []string{a, b} {
+		set(child, id, "member", false)
+	}
+	set(parent, a, "member", false)
+	set(parent, a, "member", true)
+	if changes := syncParentFixtureGroup(t, f, g, parent); len(changes) != 0 {
+		t.Fatalf("unexpected removals: %+v", changes)
+	}
+	if m, ok := originOf(t, f.SQLiteStore, ws, parent, a); !ok || m.Managed || m.Origin != domain.TeamMemberOriginManual {
+		t.Fatal("manual membership changed")
+	}
+	if m, ok := originOf(t, f.SQLiteStore, ws, parent, b); !ok || m.Managed || m.Role != "owner" {
+		t.Fatal("owner changed")
+	}
 }

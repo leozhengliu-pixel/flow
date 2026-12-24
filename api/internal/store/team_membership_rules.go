@@ -209,6 +209,16 @@ func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspac
 	if s.dialect == "sqlite" {
 		return tx.lockSQLiteOAuthWriter(ctx)
 	}
+	if err := lockMembershipAccount(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {
+		return err
+	}
+	return lockDepartingTeams(ctx, tx, workspaceID, userID)
+}
+
+func lockMembershipAccount(ctx context.Context, tx *sqlTx, userID string) error {
 	lock := " FOR UPDATE"
 	if tx.dialect == "postgres" {
 		// Keep the account writer lock compatible with key references.
@@ -218,10 +228,7 @@ func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspac
 	if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=?`+lock, userID); err != nil {
 		return err
 	}
-	if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {
-		return err
-	}
-	return lockDepartingTeams(ctx, tx, workspaceID, userID)
+	return nil
 }
 
 // readAskingRoles reads the roles of request.ActorID in the workspace and the

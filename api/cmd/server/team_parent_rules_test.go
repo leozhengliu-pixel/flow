@@ -1301,3 +1301,42 @@ func TestInvitationResendChecks(t *testing.T) {
 		authRequest[domain.Invitation](t, f.admin, http.MethodPost, path, nil, "", http.StatusOK)
 	}
 }
+
+func TestInvitationPersonalKeyScope(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	f.patch(t, "/api/workspace/preferences", map[string]any{"guestsAllowed": true})
+	url := f.host.URL + "/api/workspaces/" + f.key + "/invitations"
+	key := f.token(t, f.admin)
+	send := func(method, path, body string) (int, string) {
+		return f.request(t, http.DefaultClient, key, method, path, body)
+	}
+	want, message := send(http.MethodDelete, url+"/missing", "")
+	if want != http.StatusUnauthorized {
+		t.Fatalf("delete status %d", want)
+	}
+	for _, role := range []string{"admin", "owner", "member", "guest"} {
+		input := map[string]any{"emails": []string{idgen.New("invite-") + "@example.test"}, "role": role, "teamIds": []string{f.public}}
+		body, _ := json.Marshal(input)
+		status, answer := send(http.MethodPost, url, string(body))
+		var pending []domain.Invitation
+		elevated := role == "admin" || role == "owner"
+		if elevated {
+			if status != want || refusalText(answer) != refusalText(message) {
+				t.Errorf("create %s status %d", role, status)
+			}
+			pending = authRequest[[]domain.Invitation](t, f.admin, http.MethodPost, url, input, "", http.StatusCreated)
+		} else if status != http.StatusCreated || json.Unmarshal([]byte(answer), &pending) != nil || len(pending) != 1 {
+			t.Fatalf("create %s status %d", role, status)
+		}
+		path := url + "/" + pending[0].ID + "/resend"
+		status, answer = send(http.MethodPost, path, "")
+		if elevated {
+			if status != want || refusalText(answer) != refusalText(message) {
+				t.Errorf("resend %s status %d", role, status)
+			}
+			authRequest[domain.Invitation](t, f.admin, http.MethodPost, path, nil, "", http.StatusOK)
+		} else if status != http.StatusOK {
+			t.Errorf("resend %s status %d", role, status)
+		}
+	}
+}

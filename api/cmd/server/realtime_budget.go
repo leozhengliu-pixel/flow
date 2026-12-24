@@ -334,7 +334,7 @@ type realtimeBudgetWriter struct {
 	frameBytes  int64
 	share       int64 // held for the opening and not spent yet
 	wrote       bool  // an event was started, so the status is sent
-	startStream func()
+	startStream func() bool
 }
 
 // acquire pays from the share first. Openings that hold the whole budget

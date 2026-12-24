@@ -71,8 +71,8 @@ func (m *smtpMailer) sendMagicLink(email, token string) error {
 }
 
 // sendInvitation emails a workspace invitation from inviter; replies go to the inviter.
-func (m *smtpMailer) sendInvitation(email, workspace string, inviter domain.User, token string) error {
-	message, err := m.invitationMessage(email, workspace, inviter, token)
+func (m *smtpMailer) sendInvitation(email, workspace string, inviter domain.User, token string, directoryRole ...string) error {
+	message, err := m.invitationMessage(email, workspace, inviter, token, directoryRole...)
 	if err != nil {
 		return err
 	}
@@ -268,20 +268,24 @@ func emailLink(href, text string) template.HTML {
 const invitationProduct = "Flow brings your team's issues, projects, code reviews, and agents together in one place."
 
 // invitationMessage builds the invitation email: "<inviter> invited you to join <workspace> on Flow", in text and HTML.
-func (m *smtpMailer) invitationMessage(email, workspace string, inviter domain.User, token string) (mailMessage, error) {
+func (m *smtpMailer) invitationMessage(email, workspace string, inviter domain.User, token string, directoryRole ...string) (mailMessage, error) {
 	inviterName := headerText(inviterDisplayName(inviter))
 	workspace = headerText(workspace)
 	if workspace == "" {
 		workspace = "a workspace"
 	}
 	subject := inviterName + " invited you to join " + workspace + " on Flow"
+	intro := invitationProduct + " Join the workspace to see what your team is working on."
+	if len(directoryRole) > 0 {
+		intro += " Your workspace role is " + directoryRole[0] + "."
+	}
 	acceptURL := m.appURL + "/invite/" + url.PathEscape(token)
 	html, err := m.renderEmail(emailLayout{
 		Title:     subject,
 		Preheader: invitationProduct + " Create your account to see what your team is working on.",
 		Heading:   emailHTML("%s invited you to join %s on Flow", emailStrong(inviterName), emailStrong(workspace)),
 		Blocks: []emailBlock{
-			{Kind: "p", HTML: emailHTML("%s Join the workspace to see what your team is working on.", invitationProduct)},
+			{Kind: "p", HTML: emailHTML("%s", intro)},
 			{Kind: "hero", Image: m.emailAsset("invite.jpg")},
 			{Kind: "button", Label: "Accept invite", URL: acceptURL},
 		},
@@ -289,7 +293,7 @@ func (m *smtpMailer) invitationMessage(email, workspace string, inviter domain.U
 	if err != nil {
 		return mailMessage{}, err
 	}
-	text := subject + ".\n\n" + invitationProduct + " Join the workspace to see what your team is working on.\n\nAccept invite: " + acceptURL + "\n"
+	text := subject + ".\n\n" + intro + "\n\nAccept invite: " + acceptURL + "\n"
 	return mailMessage{To: email, ReplyTo: replyAddress(inviter), Subject: subject, Text: text, HTML: html}, nil
 }
 

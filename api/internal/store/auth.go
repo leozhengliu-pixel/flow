@@ -1851,15 +1851,57 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			role = invitationRole(current, state, role, directoryManaged)
 		}
 		var policy domain.Bootstrap
-		var allowed []string
-		if len(teamIDs) > 0 && senderRole != "" && !fallback {
-			policy, allowed, err = s.invitationTeams(ctx, tx, metadata.Workspace, inviterID, userID, role, senderRole, teamIDs, planned)
+		var asking issueQueryMembership
+		checkTeams := len(teamIDs) > 0 && senderRole != "" && !fallback
+		restore := !joining && domain.InheritsParentTeams(role) && (current == "guest" || state == "suspended")
+		if checkTeams || restore {
+			actor := inviterID
+			if !checkTeams {
+				actor = ""
+			}
+			policy, asking, err = s.invitationTeamPolicy(ctx, tx, metadata.Workspace, actor, userID, senderRole, planned, restore)
 			if err != nil {
 				return err
 			}
 		}
-		if invited == "guest" && len(allowed) == 0 {
+		if joining && metadata.WorkspaceSettings.SCIMEnabled {
+			var direct string
+			err := tx.QueryRowContext(ctx, "SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=? AND m.user_id=? AND "+scimManagedMemberSQL, workspaceID, userID).Scan(&direct)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				// Group role edits take the workspace lock even before the
+				// person joins. Team policy already holds it when needed.
+				if !checkTeams && tx.dialect != "sqlite" {
+					if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_id=? FOR SHARE", workspaceID); err != nil {
+						return err
+					}
+				}
+				role, err = scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		var allowed []string
+		if checkTeams {
+			allowed = invitationTeams(policy, asking, inviterID, userID, role, teamIDs)
+		}
+		// Only directory invitations can be issued to guests without
+		// naming a team. Their groups supply team memberships separately.
+		if invited == "guest" && len(teamIDs) > 0 && len(allowed) == 0 {
 			return invalidValue("No team is available for this guest invitation. Ask a workspace admin to check team access.")
+		}
+		// Claim the invitation before membership writes advance the access epoch.
+		result, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=? AND status='pending'`, formatStoredTime(time.Now()), id)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrAuthExpired
 		}
 		if joining {
 			inserted, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO NOTHING`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
@@ -1904,16 +1946,12 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			}
 			changes = append(changes, inherited...)
 		}
-		// Claim the invitation once. Check the expiry after any wait for
-		// the row lock, while all membership changes can still roll back.
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=? AND status='pending'`, formatStoredTime(time.Now()), id)
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return err
-		} else if n != 1 {
-			return ErrAuthExpired
+		if restore {
+			added, err := addExistingTeamParents(ctx, tx, policy, userID, role)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, added...)
 		}
 		var deadline string
 		if err := tx.QueryRowContext(ctx, `SELECT expires_at FROM workspace_invitations WHERE id=?`, id).Scan(&deadline); err != nil {
@@ -1986,10 +2024,11 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
 func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string) error {
+	planned := map[string]bool{}
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
-		replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role)
+		replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role, planned)
 		if err != nil {
 			return err
 		}
@@ -2022,11 +2061,20 @@ func (s *SQLiteStore) ResumeMember(ctx context.Context, workspaceID, userID stri
 }
 
 func revokeMemberInvitations(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, workspaceID, userID)
-	return err
+	ids, err := queryStrings(ctx, tx, `SELECT id FROM workspace_invitations WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?) ORDER BY id`, workspaceID, userID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE id=? AND status='pending'`, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userID, status string) error {
+	planned := map[string]bool{}
 	var replaced string
 	var event domain.DomainEvent
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -2041,6 +2089,9 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		}
 		previous := "active"
 		if status == "active" {
+			if err := s.prepareMemberReturn(ctx, tx, workspaceID, userID, "", planned); err != nil {
+				return err
+			}
 			previous = "suspended"
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=? AND status=?`, status, workspaceID, userID, previous)

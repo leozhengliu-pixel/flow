@@ -421,3 +421,32 @@ it.each(['workspace switch', 'unmount'])('drops a hidden scoped retry on %s', as
   await advance(60_000)
   expect(read).toHaveBeenCalledTimes(action === 'unmount' ? 1 : 2)
 })
+
+it('hands a busy milestone read to the project window after one HTTP attempt', async () => {
+  const refresh = { revision: 1, onError: vi.fn() }
+  read.mockImplementationOnce(async () => new Response(null, { status: 503, headers: { 'Retry-After': '1' } }))
+  renderHook(() => useIssueRecordGroupBatch(data, [{ groupBy: 'milestone' }], refresh))
+  await advance(0)
+  expect(refresh.onError).toHaveBeenCalledWith(expect.objectContaining({ status: 503 }))
+  await advance(5000)
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it.each([200, 403])('ignores a late window milestone response after session end (%i)', async response => {
+  const refresh = { revision: 1, onError: vi.fn() }
+  const { result, rerender } = renderHook(windowRefresh => useIssueRecordGroupBatch(data, [{ groupBy: 'milestone' }], windowRefresh), { initialProps: refresh })
+  await advance(0)
+  const previous = result.current
+  expect(previous?.[0][0].count).toBe(1)
+  let finish!: () => void
+  let signal!: AbortSignal
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+    signal = init.signal!
+    return new Promise<Response>(resolve => { finish = () => resolve(Response.json({ groups: [] }, { status: response })) })
+  })
+  rerender({ ...refresh, revision: 2 })
+  await act(async () => { cancelPendingReads(); finish() })
+  expect.soft(signal.aborted).toBe(true)
+  expect(result.current).toBe(previous)
+  expect(refresh.onError).not.toHaveBeenCalled()
+})

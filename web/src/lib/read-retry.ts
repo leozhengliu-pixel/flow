@@ -20,7 +20,7 @@ export function readRefused(error: unknown) {
   return error instanceof ApiError && [401, 403, 404].includes(error.status)
 }
 
-function retryAfter(error: unknown) {
+export function retryAfter(error: unknown) {
   return error instanceof ApiError ? Math.min(300_000, error.retryAfterMs ?? 0) : 0
 }
 

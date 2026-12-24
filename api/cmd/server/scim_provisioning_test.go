@@ -835,3 +835,254 @@ func TestSCIMGroupCanceledCreateCleanup(t *testing.T) {
 		t.Fatalf("canceled %v, cleanup: %v", hit, err)
 	}
 }
+
+func TestSCIMPutKeepsActive(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	base := "/scim/v2/" + db.key + "/Users"
+	for _, kind := range []string{"linked", "pending", "owned"} {
+		name := db.key + "-owned@example.test"
+		if kind != "owned" {
+			u := db.register(t, kind)
+			name = u.Email
+			if kind == "linked" {
+				if err := db.repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, u.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		created := f.call(t, http.MethodPost, base, map[string]any{"userName": name, "active": kind == "pending"}, http.StatusCreated)
+		if kind == "owned" {
+			db.trackSCIMUser(t, created)
+		}
+		path := base + "/" + created["id"].(string)
+		if before := f.call(t, http.MethodGet, path, nil, http.StatusOK); before["active"] != false {
+			t.Fatalf("%s active before PUT", kind)
+		}
+		result := f.call(t, http.MethodPut, path, map[string]any{"userName": name, "displayName": "Updated"}, http.StatusOK)
+		if got := f.call(t, http.MethodGet, path, nil, http.StatusOK); got["active"] != false || result["active"] != false {
+			t.Errorf("%s changed activation", kind)
+		}
+		if kind == "pending" {
+			list, err := db.repo.ListInvitations(t.Context(), db.workspaceID)
+			if err != nil || !slices.ContainsFunc(list, func(i domain.Invitation) bool { return i.Email == name && i.Status == "pending" }) {
+				t.Fatalf("pending invitation: %v", err)
+			}
+		}
+	}
+}
+
+func TestSCIMCommittedUserDisconnect(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	requestJSON[domain.WorkspaceSettings](t, f.handler, http.MethodPatch, "/api/workspace/preferences?workspace="+db.key, map[string]any{"scimDeprovisionAction": "remove"}, http.StatusOK)
+	path := "/scim/v2/" + db.key + "/Users"
+	created := f.call(t, http.MethodPost, path, map[string]string{"userName": db.key + "-leaving@example.test"}, http.StatusCreated)
+	db.trackSCIMUser(t, created)
+	id := created["id"].(string)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	written, hit := false, false
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "INSERT INTO workspace_memberships") {
+			written = true
+		}
+		if written && strings.Contains(q, "SELECT role,status FROM workspace_memberships") {
+			hit = true
+			cancel()
+		}
+	})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, path+"/"+id, strings.NewReader(`{"Operations":[{"op":"replace","path":"active","value":false}]}`))
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	response := httptest.NewRecorder()
+	f.handler.ServeHTTP(response, req)
+	got, err := db.repo.SCIMUser(t.Context(), db.workspaceID, id)
+	if !hit || err != nil || got.MemberStatus != "" || response.Code != http.StatusOK {
+		t.Fatalf("disconnected %v, membership %q, status %d: %v", hit, got.MemberStatus, response.Code, err)
+	}
+	if !slices.Contains(scimAuditActions(auditLogOf(t, db.repo, db.key), id), "removed") {
+		t.Fatal("missing removal audit")
+	}
+}
+
+func TestSCIMFirstGroupWriteAtomic(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	base := "/scim/v2/" + db.key + "/"
+	user := f.call(t, http.MethodPost, base+"Users", map[string]string{"userName": db.key + "-first@example.test"}, http.StatusCreated)
+	db.trackSCIMUser(t, user)
+	id := user["id"].(string)
+	if err := db.repo.UpdateMemberRole(t.Context(), db.workspaceID, id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := db.repo.WorkspaceMetadata(db.key)
+	if !ok || len(data.Teams) == 0 {
+		t.Fatal("missing team")
+	}
+	groups := base + "Groups"
+	team := groups + "/" + data.Teams[0].ID
+	check := func() {
+		t.Helper()
+		items, err := db.repo.ListSCIMGroups(t.Context(), db.workspaceID, false)
+		if err != nil || len(items) != 0 {
+			t.Fatalf("groups after refusal: %v, %v", items, err)
+		}
+		member, err := db.repo.WorkspaceMember(t.Context(), db.workspaceID, id)
+		if err != nil || member.Role != "admin" {
+			t.Fatalf("role after refusal: %s, %v", member.Role, err)
+		}
+	}
+	bad := `{"displayName":"flow-admins","members":[{"value":"missing"}]}`
+	f.call(t, http.MethodPost, groups, bad, http.StatusBadRequest)
+	check()
+	f.call(t, http.MethodPut, team, bad, http.StatusBadRequest)
+	check()
+	if res := f.raw(t, http.MethodPatch, team, "{", nil); res.Code != http.StatusBadRequest {
+		t.Fatalf("patch: %d", res.Code)
+	}
+	check()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	hit := false
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "INSERT INTO scim_group_memberships") {
+			hit = true
+			cancel()
+		}
+	})
+	body := fmt.Sprintf(`{"displayName":"flow-admins","members":[{"value":%q}]}`, id)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, groups, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	f.handler.ServeHTTP(httptest.NewRecorder(), req)
+	if !hit {
+		t.Fatal("missing initial member write")
+	}
+	check()
+	f.call(t, http.MethodPut, team, body, http.StatusOK)
+	linked, err := db.repo.SCIMGroup(t.Context(), db.workspaceID, data.Teams[0].ID)
+	if err != nil || len(linked.Members) != 1 {
+		t.Fatalf("first edit: %v, %v", linked, err)
+	}
+}
+
+func TestSCIMCreateUserUniquenessAtCommit(t *testing.T) {
+	for _, kind := range []string{"username", "identityKey"} {
+		t.Run(kind, func(t *testing.T) {
+			f, db := scimAuditDatabase(t)
+			name := db.key + "-new@example.test"
+			hit := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if hit || !strings.Contains(q, "SELECT id FROM auth_users WHERE email=?") {
+					return
+				}
+				hit = true
+				input := store.SCIMUserInput{UserName: strings.ToUpper(name), ExternalID: "other", Email: db.key + "-other@example.test", Active: true}
+				if kind == "identityKey" {
+					input.UserName = input.Email
+					input.ExternalID = "first"
+				}
+				other, err := db.repo.CreateSCIMUser(t.Context(), db.workspaceID, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				db.trackSCIMUser(t, map[string]any{"id": other.User.ID})
+				if kind == "identityKey" {
+					// Deletion keeps the identity key for a future restore.
+					if _, err := db.repo.DeprovisionSCIMUser(t.Context(), db.workspaceID, other.User.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			body := fmt.Sprintf(`{"userName":%q,"externalId":"first"}`, name)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/scim/v2/"+db.key+"/Users", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+f.token)
+			req.Header.Set("Content-Type", "application/scim+json")
+			res := httptest.NewRecorder()
+			f.handler.ServeHTTP(res, req)
+			var result map[string]any
+			if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if res.Code == http.StatusCreated {
+				db.trackSCIMUser(t, result)
+			}
+			if !hit || res.Code != http.StatusConflict {
+				t.Fatalf("interleaved %v, status %d", hit, res.Code)
+			}
+			requireSCIMError(t, result, "409", scimUniqueness)
+		})
+	}
+}
+
+func TestSCIMUserAdministratorHandover(t *testing.T) {
+	for _, path := range []string{"create", "put", "patch", "activate"} {
+		t.Run(path, func(t *testing.T) {
+			f, db := scimAuditDatabase(t)
+			users := "/scim/v2/" + db.key + "/Users"
+			post := func(name, role string, active bool) string {
+				body := f.call(t, http.MethodPost, users, map[string]any{"userName": db.key + name + "@example.test", "roles": []string{role}, "active": active}, http.StatusCreated)
+				db.trackSCIMUser(t, body)
+				return body["id"].(string)
+			}
+			a := post("first", "admin", true)
+			members, err := db.repo.ListMembers(t.Context(), db.workspaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range members {
+				if m.User.ID != a && workspaceAdminRole(m.Role) {
+					if err := db.repo.UpdateMemberRole(t.Context(), db.workspaceID, m.User.ID, "member"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			f.call(t, http.MethodPatch, users+"/"+a, `{"Operations":[{"op":"replace","path":"roles","value":["member"]}]}`, http.StatusOK)
+			check := func(id, want string) {
+				t.Helper()
+				if role, status, err := db.repo.WorkspaceRole(t.Context(), db.workspaceID, id); err != nil || role != want || status != "active" {
+					t.Fatalf("want %s, got %s %s: %v", want, role, status, err)
+				}
+			}
+			check(a, "admin")
+			notified := 0
+			db.repo.SetAccountAccessSink(func(id string) {
+				if id == a {
+					notified++
+				}
+			})
+			defer db.repo.SetAccountAccessSink(nil)
+			var b string
+			switch path {
+			case "create":
+				b = post("next", "admin", true)
+			case "activate":
+				b = post("next", "admin", false)
+				check(a, "admin")
+				f.call(t, http.MethodPatch, users+"/"+b, `{"Operations":[{"op":"replace","path":"active","value":true}]}`, http.StatusOK)
+			case "put":
+				b = post("next", "member", true)
+				f.call(t, http.MethodPut, users+"/"+b, map[string]any{"userName": db.key + "next@example.test", "roles": []string{"owner"}}, http.StatusOK)
+			case "patch":
+				b = post("next", "member", true)
+				f.call(t, http.MethodPatch, users+"/"+b, `{"Operations":[{"op":"replace","path":"roles","value":["admin"]}]}`, http.StatusOK)
+			}
+			if path == "put" {
+				check(b, "owner")
+			} else {
+				check(b, "admin")
+			}
+			check(a, "member")
+			n := 0
+			for _, entry := range auditLogOf(t, db.repo, db.key) {
+				if entry.Action == "role_changed" && entry.ResourceID == a {
+					n++
+					if entry.Metadata["roleBefore"] != "admin" || entry.Metadata["roleAfter"] != "member" {
+						t.Error("wrong handover roles")
+					}
+				}
+			}
+			if n != 1 || notified != 1 {
+				t.Fatalf("audits %d, notifications %d", n, notified)
+			}
+		})
+	}
+}
