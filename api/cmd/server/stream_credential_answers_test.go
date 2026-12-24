@@ -26,13 +26,13 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 
 // openingStatus is the answer to a stream that waited for room until its
 // credential had to be read again. waits runs while it waits, and before when
-// that read begins.
+// that read begins. Without before, an earlier check may answer the opening.
 func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, host *httptest.Server, client *http.Client, waits, before func()) (int, http.Header) {
 	t.Helper()
 	var armed atomic.Bool
 	service.realtime.credentials.mu.Lock()
 	service.realtime.credentials.readContext = func(ctx context.Context) context.Context {
-		if armed.CompareAndSwap(true, false) {
+		if armed.CompareAndSwap(true, false) && before != nil {
 			before()
 		}
 		return ctx
@@ -65,7 +65,7 @@ func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, h
 			t.Fatal("no answer")
 		}
 		defer response.Body.Close()
-		if armed.Load() {
+		if before != nil && armed.Load() {
 			t.Fatal("the opening did not read its credential again")
 		}
 		return response.StatusCode, response.Header
@@ -98,9 +98,10 @@ func TestStreamOpeningIsRefusedLikeARequest(t *testing.T) {
 		for _, ending := range endings {
 			t.Run(fmt.Sprintf("%s/waiting=%t", ending.name, waiting), func(t *testing.T) {
 				client, end := ending.start(f, t)
-				waits, before := func() { end(0) }, func() {}
+				change := func() { end(0) }
+				waits, before := change, (func())(nil)
 				if !waiting {
-					waits, before = before, waits
+					waits, before = func() {}, change
 				}
 				got, _ := f.openingStatus(t, f.peers.servers[0], f.peers.first, client, waits, before)
 				want := authRequestStatus(t, client, http.MethodGet, f.peers.first.URL+"/api/issue-records", nil, f.workspace)

@@ -564,7 +564,7 @@ func TestAdminFinishesDirectoryMemberErasure(t *testing.T) {
 					}
 				}()
 				observed := store.WithSQLStatementObserver(store.ContextWithActor(ctx, domain.DeletedUserIdentity(f.user.ID)), func(query string) {
-					if strings.HasPrefix(query, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery')") {
+					if strings.HasPrefix(query, "DELETE FROM search_history WHERE workspace_id=? AND user_id=?") {
 						panic(http.ErrAbortHandler)
 					}
 				})
