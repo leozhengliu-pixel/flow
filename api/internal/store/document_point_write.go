@@ -74,8 +74,9 @@ func documentPointStringEqual(ctx context.Context, record metadataLogicalNode, n
 
 // readDocumentPointBase reads the edit's base from source, as
 // documentUpdateAttempt.callbackInputs selects it from the scoped writer's
-// source.
-func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, request DocumentUpdateWriteRequest, checkDisplay bool) (*documentPointBase, error) {
+// source. An installed save reads the document itself from SQL after
+// selecting the linked projects. A resident edit also checks project display.
+func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, request DocumentUpdateWriteRequest, installedSave bool) (*documentPointBase, error) {
 	base := &documentPointBase{best: -1}
 	target := reflect.ValueOf(&base.data).Elem()
 	for _, name := range documentUpdateCallbackFields {
@@ -112,7 +113,7 @@ func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *met
 	}); err != nil {
 		return nil, err
 	}
-	if err := base.readDocuments(ctx, owner, source, request.Ref); err != nil {
+	if err := base.readDocuments(ctx, owner, source, request.Ref, installedSave); err != nil {
 		return nil, err
 	}
 	if err := base.readSubscriptions(ctx, owner, source); err != nil {
@@ -127,13 +128,15 @@ func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *met
 			return nil, err
 		}
 	}
-	return base, base.readProjects(ctx, owner, source, wanted, checkDisplay)
+	return base, base.readProjects(ctx, owner, source, wanted, !installedSave)
 }
 
 // readDocuments selects the document as documentUpdateImageProfile.resolve
 // does (the first whose ID or slug is ref, else the first whose previous
-// slugs hold it) and reads every stored record with its ID.
-func (b *documentPointBase) readDocuments(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, ref string) error {
+// slugs hold it) and reads every stored record with its ID. For an installed
+// save the index supplies the identity and ordinal, leaving only ProjectIDs
+// to read before readSaveDocument supplies the complete record.
+func (b *documentPointBase) readDocuments(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, ref string, installedSave bool) error {
 	index, _, _ := metadataLogicalField("documents")
 	lookup, err := buildDocumentPointIndex(ctx, source.fields[index], nil, nil)
 	if err != nil {
@@ -147,11 +150,14 @@ func (b *documentPointBase) readDocuments(ctx context.Context, owner *ResourceRe
 			b.selectedID = lookup.rows[best].id
 		}
 		for _, ordinal := range ordinals {
-			if err := b.readDocument(ctx, owner, ordinal, lookup.rows[ordinal].node); err != nil {
+			if err := b.readDocument(ctx, owner, ordinal, lookup.rows[ordinal].node, installedSave); err != nil {
 				return err
 			}
 		}
 		return nil
+	}
+	if installedSave {
+		return ErrBoundedMetadataCoverage
 	}
 	absent, err := source.fields[index].isNil(ctx)
 	if err != nil {
@@ -218,12 +224,18 @@ func (b *documentPointBase) readDocuments(ctx context.Context, owner *ResourceRe
 		if err != nil || !match {
 			return err
 		}
-		return b.readDocument(ctx, owner, ordinal, node)
+		return b.readDocument(ctx, owner, ordinal, node, false)
 	})
 }
 
-func (b *documentPointBase) readDocument(ctx context.Context, owner *ResourceRead, ordinal int, node metadataLogicalNode) error {
-	value, err := cycleScheduleNativeValue(ctx, owner, node)
+func (b *documentPointBase) readDocument(ctx context.Context, owner *ResourceRead, ordinal int, node metadataLogicalNode, projectsOnly bool) error {
+	var value reflect.Value
+	var err error
+	if projectsOnly {
+		value, err = owner.projectNode(ctx, node, "ProjectIDs")
+	} else {
+		value, err = cycleScheduleNativeValue(ctx, owner, node)
+	}
 	if err != nil {
 		return err
 	}

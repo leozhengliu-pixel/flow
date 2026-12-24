@@ -385,7 +385,7 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	if err := owner.reserve(ctx, 128<<10); err != nil {
 		return err
 	}
-	base, err := readDocumentPointBase(ctx, owner, stored, e.profile.request, !e.optimistic)
+	base, err := readDocumentPointBase(ctx, owner, stored, e.profile.request, false)
 	if err != nil {
 		return err
 	}

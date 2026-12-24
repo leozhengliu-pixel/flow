@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document saves that load the full document from the database now read only its linked project IDs from the installed copy.
 - Documents can be created and edited in teams that still use the default settings.
 - Project summary edits check that the session is still active immediately before committing a fallback save.
 

@@ -188,7 +188,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	if index == nil || len(index.rows) != save.live {
 		return false, nil
 	}
-	base, err := readDocumentPointBase(ctx, e.owner, source, e.profile.request, false)
+	base, err := readDocumentPointBase(ctx, e.owner, source, e.profile.request, true)
 	if errors.Is(err, ErrBoundedMetadataCoverage) {
 		return false, nil // SQL reads less of the workspace.
 	}
