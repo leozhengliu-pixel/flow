@@ -66,6 +66,20 @@ describe('retained issues during a web update', () => {
     })
   }
 
+  it.each([true, false])('reports a committed list cursor only after applying the checkpoint (owner %s)', async owner => {
+    const { db, shadow, meta, notify } = list(owner)
+    try {
+      await vi.advanceTimersByTimeAsync(100)
+      if (!owner) db.readMeta = async () => ({ ...meta, head: '18', resume: { ...meta.resume!, eventCursor: '13' } })
+      Object.assign(db, { readIssueWorkspace: async () => ({ issues: [] }) })
+      notify()
+      expect(shadow.eventCursor(meta.baseline)).toBe('12')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(shadow.eventCursor(meta.baseline)).toBe('13')
+      expect(shadow.eventCursor('different')).toBeUndefined()
+    } finally { shadow.stop() }
+  })
+
   it('shows changes missed in the background on focus without a pending event', async () => {
     const { shadow, update } = list()
     try {

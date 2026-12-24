@@ -2228,6 +2228,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     syncV2: journalRealtime,
     syncCursor: journalRealtime ? syncClient?.manifest.head : undefined,
     baselineCursor: resourceWindowCursor ?? localBaselineCursor,
+    committedCursor: () => localStoreShadow.eventCursor(localCheckpoint?.baseline),
     resourceWindow: resourceWindowCursor !== undefined,
     localWorkspaceId: localRealtimeScope?.workspaceId,
     onStoreOwner: localStoreShadow.owner,

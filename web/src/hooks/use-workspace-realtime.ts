@@ -22,7 +22,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -33,6 +33,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   syncCursor?: string
   /** An authorized snapshot's domain-event cursor. It differs from the record-journal cursor. */
   baselineCursor?: string
+  committedCursor?: () => string | undefined
   resourceWindow?: boolean
   localWorkspaceId?: string
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
@@ -51,8 +52,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const pendingRef = useLatestRef(onPendingEdits)
   // Advancing the list snapshot must not release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
-  const baselineRef = useLatestRef(baselineCursor)
   const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
+  const baselineRef = useLatestRef(() => (issueView ? committedCursor?.() : undefined) ?? baselineCursor)
   const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
   const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
@@ -209,7 +210,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
-      cursor: () => syncV2 ? syncCursor : scope ? baselineRef.current : legacyBaseline,
+      cursor: () => syncV2 ? syncCursor : scope ? baselineRef.current() : legacyBaseline,
       onAppliedCursor: checkpoint,
       onStatus: connected => { if (!disposed) setConnected(connected) },
       onMessage,

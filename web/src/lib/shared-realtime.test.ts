@@ -201,6 +201,97 @@ describe('shared realtime stream', () => {
       }
     }
 
+    const retained = { workspaceKey: 'acme', viewerId: 'viewer', localWorkspaceId: 'workspace', baselineCursor: '10', route: '/acme/issues' }
+
+    it('replays only changes after the committed list position following 5,000 applied events', async () => {
+      let committed = 10
+      const applied: string[] = []
+      const view = renderHook(() => useWorkspaceRealtime({
+        ...retained, committedCursor: () => String(committed),
+        onRemoteSync: async event => { applied.push(event.type) },
+      }))
+      try {
+        const stream = FakeStream.live()[0]
+        expect(since(stream)).toBe('10')
+        await act(async () => {
+          stream.open()
+          for (let seq = 11; seq <= 5010; seq++) {
+            stream.emit(String(seq), { type: 'issue.updated', seq })
+            if ((seq - 10) % 100 === 0) {
+              await settle(200)
+              committed = seq
+            }
+          }
+          stream.emit('5011', { type: 'issue.updated', seq: 5011 })
+          await settle(200)
+          stream.fail()
+          await settle(1000)
+          const next = FakeStream.live()[0]
+          next.open()
+          const replayed = []
+          for (let seq = Number(since(next)) + 1; seq <= 5011; seq++) {
+            replayed.push(seq)
+            next.emit(String(seq), { type: 'issue.updated', seq })
+          }
+          expect({ since: since(next), replayed: replayed.length }).toEqual({ since: '5010', replayed: 1 })
+          await settle(200)
+        })
+        expect(applied).toHaveLength(5002)
+        expect(new Set(applied)).toEqual(new Set(['issue.updated']))
+      } finally { view.unmount() }
+    })
+
+    it('uses this list’s committed position on promotion and page restore', async () => {
+      let committed = '10'
+      const first = renderHook(() => useWorkspaceRealtime({ ...retained, onRemoteSync: vi.fn() }))
+      const list = renderHook(() => useWorkspaceRealtime({ ...retained, committedCursor: () => committed, onRemoteSync: vi.fn() }))
+      try {
+        committed = '17'
+        first.unmount()
+        await act(async () => { await settle() })
+        expect(FakeStream.live().map(since)).toEqual(['17'])
+        await act(async () => {
+          committed = '19'
+          window.dispatchEvent(new Event('pagehide'))
+          await settle()
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+          await settle()
+        })
+        expect(FakeStream.live().map(since)).toEqual(['19'])
+      } finally { first.unmount(); list.unmount() }
+    })
+
+    it.each(['', 'resync', 'workspace.resync_required'])('does not repeat a restart marker on document rejoin (%s)', async marker => {
+      const counts = { issues: 0, projects: 0, document: 0 }
+      const sync = (page: keyof typeof counts) => async ({ type }: { type: string }) => {
+        if (type === 'resync' || type === 'workspace.resync_required') counts[page]++
+      }
+      const issues = renderHook(() => useWorkspaceRealtime({ ...retained, onRemoteSync: sync('issues') }))
+      const snapshot = makeBootstrap({ sync: { schema: 2, surface: 'projects-page', head: '100', revision: 0, capabilities: ['sync-v2'], collections: {}, authzEpoch: 'epoch' } })
+      const projects = renderHook(() => useWorkspaceRealtime({ ...retained, snapshot, syncV2: true, syncCursor: '100', onRemoteSync: sync('projects') }))
+      const join = () => renderHook(() => useWorkspaceRealtime({ ...retained, resourceWindow: true, onRemoteSync: sync('document') }))
+      let doc = join()
+      try {
+        await act(async () => {
+          for (const stream of FakeStream.live()) stream.open()
+          await settle(200)
+          for (const stream of FakeStream.live()) stream.fail()
+          await settle(1000)
+          expect(FakeStream.live()).toHaveLength(2)
+          for (const stream of FakeStream.live()) {
+            stream.open()
+            if (marker) stream.emit('resync_1', { type: marker })
+          }
+          await settle(200)
+        })
+        doc.unmount()
+        doc = join()
+        await act(async () => { await settle(200) })
+        const expected = marker ? 1 : 0
+        expect(counts).toEqual({ issues: expected, projects: expected, document: expected })
+      } finally { doc.unmount(); projects.unmount(); issues.unmount() }
+    })
+
     it('resumes retained Issues at the applied list, even after acknowledging a wakeup', async () => {
       const apply = vi.fn(async () => {})
       const view = renderHook(() => useWorkspaceRealtime({

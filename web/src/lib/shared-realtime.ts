@@ -297,6 +297,8 @@ class SharedRealtime {
   private connect() {
     if (this.disposed || this.role !== 'leader') return
     this.greetingHead = undefined
+    // Only this tab's committed list checkpoint can advance an Issues wakeup.
+    if (this.options.localStore?.issueView) this.cursor = this.options.cursor?.()
     const stream = this.env.createStream(this.options.url(this.cursor ?? this.initialSince))
     this.stream = stream
     // Stale-stream watchdog, armed by the first keepalive any stream of this
@@ -372,7 +374,7 @@ class SharedRealtime {
       if (!ownedLeaderBaseline && !resync) this.accept(this.resyncMessage(this.role === 'follower'), false)
     }
     if (presenceMessage.test(message.data)) this.presence = message
-    else if (position?.type !== 'resync') this.remember(message)
+    else if (!resync) this.remember(message)
     if (broadcast) this.post({ k: 'msg', from: this.tabId, data: message.data, lastEventId: message.lastEventId })
     const cursor = position?.cursor
     // Sparse numeric sequences are valid: continuity refers to deliveries,
@@ -504,7 +506,7 @@ export function connectSharedRealtime(options: SharedRealtimeOptions): () => voi
     if (shared) return
     shared = new SharedRealtime({
       ...options,
-      cursor: () => cursor,
+      cursor: options.localStore?.issueView ? options.cursor : () => cursor,
       onAppliedCursor(value) {
         cursor = value
         options.onAppliedCursor?.(value)

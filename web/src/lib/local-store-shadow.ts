@@ -128,6 +128,11 @@ class ShadowRun {
     }
   }
 
+  eventCursor(baseline?: string) {
+    if (!baseline || this.controller.signal.aborted || this.meta?.baseline !== baseline) return
+    return this.meta.resume?.eventCursor
+  }
+
   watches(viewerId: string, workspaceKey: string) {
     return !this.controller.signal.aborted && this.viewerId === viewerId && this.workspaceKey === workspaceKey
   }
@@ -737,6 +742,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
       run = candidate
       void candidate.seed(data).then(() => settled(candidate, true))
     },
+    eventCursor(baseline?: string) { return run?.eventCursor(baseline) },
     scope(viewerId?: string, workspaceKey?: string) {
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
