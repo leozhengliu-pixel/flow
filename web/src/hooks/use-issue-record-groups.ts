@@ -27,7 +27,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean) {
 
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision'>
 
-export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput) {
+export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput, windowRefresh?: { revision: number; onError: (error: unknown) => void }) {
   const workspaceKey = data?.workspace.urlKey ?? ''
   const queryKey = data?.issueCollectionPaged && query ? JSON.stringify(query) : undefined
   const scope = JSON.stringify([data?.viewer.id, data?.workspace.id, workspaceKey, queryKey])
@@ -38,8 +38,8 @@ export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: 
     const abort = new AbortController()
     void listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey).then(({ groups }) => {
       if (!abort.signal.aborted) setResult({ scope, refresh, groups })
-    }).catch(() => undefined)
+    }).catch(error => { if (!abort.signal.aborted) windowRefresh?.onError(error) })
     return () => abort.abort()
-  }, [scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision])
+  }, [scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh])
   return queryKey && result?.scope === scope && result.refresh === refresh ? result.groups : undefined
 }

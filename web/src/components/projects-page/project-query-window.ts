@@ -4,7 +4,7 @@ import { queryWindowManifestMatches, projectWindowsEnabled } from '@/lib/query-w
 import { ProjectQueryWindow, type ProjectWindowPage, type ProjectWindowQuery } from '@/lib/project-query-window'
 import { ApiError } from '@/lib/api-client'
 import { fetchSyncBatch, fetchSyncManifest, listProjectRecords, type ProjectQueryPage } from '@/lib/api'
-import { compareSyncVersions, syncClientFor, SyncResetRequired } from '@/lib/sync-client'
+import { compareSyncVersions, syncClientFor, SyncResetRequired, type SyncClient } from '@/lib/sync-client'
 import { fallBackFromProjectWindows, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { Project, SyncRecord } from '@/types/flow'
 import type { ProjectFilterField, ProjectFilterOption } from './projects-filter-model'
@@ -15,6 +15,74 @@ import { readQueryWindow, QUERY_WINDOWS_CAPABILITY, type ProjectServerWindowPage
 
 const recordsForPage = Symbol('query-window-records')
 type VersionedPage = ProjectQueryPage & { [recordsForPage]?: SyncRecord[] }
+
+// Counts belong to the directory read, even when a pinned detail has the
+// same version or a newer partial summary arrives during the read.
+function directoryRow(project: Project, overlay?: Partial<Project>) {
+  return projectWindowSummary({ ...project, ...overlay, issueCount: project.issueCount })
+}
+
+function watchProjectWindow(client: SyncClient, read: (index: number | undefined, refresh: boolean) => Promise<boolean | undefined>) {
+  let urgent = client.projectWindowRevision
+  let issue = client.projectIssueRevision
+  let covered = issue
+  let nextAllowed = 0
+  let due = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let generation = 0
+  let running = false
+
+  function schedule() {
+    clearTimeout(timer)
+    if (running || !due || client.disposed || document.visibilityState === 'hidden') return
+    const delay = due - Date.now()
+    if (delay > 0) timer = setTimeout(schedule, delay)
+    else void run(undefined, true)
+  }
+
+  function mark() {
+    if (due) return
+    due = Math.max(nextAllowed, Date.now() + 2000)
+    schedule()
+  }
+
+  async function run(index?: number, fromTimer = false) {
+    const attempt = ++generation
+    const through = issue
+    running = true
+    clearTimeout(timer)
+    due = 0
+    if (fromTimer) nextAllowed = Date.now() + 30_000
+    const success = await read(index, index === undefined || covered !== through)
+    if (generation !== attempt || client.disposed) return
+    running = false
+    // A mark received during this read belongs to the next one.
+    if (success) covered = through
+    else if (!due) return mark()
+    schedule()
+  }
+
+  const unsubscribe = client.subscribe(() => {
+    if (client.disposed) { clearTimeout(timer); return }
+    const changed = issue !== client.projectIssueRevision
+    issue = client.projectIssueRevision
+    if (urgent !== client.projectWindowRevision) {
+      urgent = client.projectWindowRevision
+      void run()
+    } else if (changed) mark()
+  })
+  document.addEventListener('visibilitychange', schedule)
+  return {
+    mark,
+    navigate: (index: number) => run(index),
+    stop() {
+      generation++
+      clearTimeout(timer)
+      unsubscribe()
+      document.removeEventListener('visibilitychange', schedule)
+    },
+  }
+}
 
 export function useProjectQueryWindow(workspace: string, query: ProjectWindowQuery, active = true) {
   const context = useContext(ApplicationStoreContext)
@@ -36,9 +104,9 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
         const result: VersionedPage = { ...page, items: page.items.map(project => {
           const current = client.get({ kind: 'project', id: project.id })
           if (current?.completeness === 'deleted' && compareSyncVersions(current.version, page.versions[project.id]) >= 0) throw new ApiError('Project window changed while loading', 409)
-          return projectWindowSummary(current?.value && compareSyncVersions(current.version, page.versions[project.id]) > 0 ? current.value as unknown as Project : project)
+          return directoryRow(project, current?.value && compareSyncVersions(current.version, page.versions[project.id]) > 0 ? current.value : undefined)
         }) }
-        Object.defineProperty(result, recordsForPage, { value: page.items.map(value => ({ key: { kind: 'project', id: value.id }, version: page.versions[value.id], completeness: 'summary', value: projectWindowSummary(value) })) })
+        Object.defineProperty(result, recordsForPage, { value: page.items.map(value => ({ key: { kind: 'project', id: value.id }, version: page.versions[value.id], completeness: 'summary', value: { ...projectWindowSummary(value), creator: value.creator, previousSlugIds: value.previousSlugIds } })) })
         return result
       }
       const page = await listProjectRecords(query, client?.requestSignal(signal) ?? signal, workspace)
@@ -92,14 +160,26 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const request = useRef<AbortController | undefined>(undefined)
   const requestedPage = useRef(0)
   const initialized = useRef<{ window: ProjectQueryWindow; key: string } | undefined>(undefined)
-  const load = useCallback(async (index: number): Promise<void> => {
+  const live = client?.surface === 'projects-page' && Boolean(stableQuery.window)
+  const head = live ? undefined : context?.data?.sync?.head
+  const watcher = useRef<ReturnType<typeof watchProjectWindow> | undefined>(undefined)
+  const [refreshRevision, setRefreshRevision] = useState(0)
+  const groupRefresh = useMemo(() => live && enabled ? {
+    revision: refreshRevision,
+    onError(error: unknown) {
+      if (error instanceof ApiError && [401, 403].includes(error.status)) client?.requestReset()
+      else watcher.current?.mark()
+    },
+  } : undefined, [client, enabled, live, refreshRevision])
+  const load = useCallback(async (index: number, background = false): Promise<boolean | undefined> => {
     if (client && !retainQueryWindowCore(client, client.manifest.core)) { fallBackFromProjectWindows(client); return }
     request.current?.abort()
     window.cancel()
     const operation = request.current = new AbortController()
     const signal = client?.requestSignal(operation.signal) ?? operation.signal
     requestedPage.current = index
-    setState(current => ({ owner: window, key, page: current.owner === window && current.key === key ? current.page : undefined, loading: true }))
+    if (background) setRefreshRevision(value => value + 1)
+    else setState(current => ({ owner: window, key, page: current.owner === window && current.key === key ? current.page : undefined, loading: true }))
     try {
       if (client) {
         const manifest = await fetchSyncManifest(workspace, signal)
@@ -119,6 +199,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       if (!signal.aborted && mounted.current) {
         requestedPage.current = page.index
         setState({ owner: window, key, page, loading: false })
+        return true
       }
     } catch (error) {
       if (operation.signal.aborted || !mounted.current || error instanceof DOMException && error.name === 'AbortError') return
@@ -127,7 +208,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       if (client?.disposed) return
       // A window the server cannot serve now switches this page to the paged
       // project directory in place; the workspace snapshot stays loaded.
-      if (error instanceof SyncResetRequired || error instanceof ApiError && [400, 404, 405, 409, 501, 503].includes(error.status)) { fallBackFromProjectWindows(client); return }
+      if (error instanceof SyncResetRequired || error instanceof ApiError && ([400, 404, 405, 409, 501].includes(error.status) || !background && error.status === 503)) { fallBackFromProjectWindows(client); return }
+      if (background) return false
       setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
     }
   }, [client, key, stableQuery, window, workspace])
@@ -141,7 +223,14 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     else { window.invalidate(); requestedPage.current = 0 }
     initialized.current = { window, key }
     void load(requestedPage.current)
-  }, [enabled, key, load, window, context?.data?.sync?.head])
+    if (!live || !client) return
+    watcher.current = watchProjectWindow(client, (index, refresh) => {
+      if (refresh) window.refresh()
+      return load(index ?? requestedPage.current, index === undefined)
+    })
+    return () => { watcher.current?.stop(); watcher.current = undefined }
+  }, [client, enabled, head, key, live, load, window])
+  const navigate = (index: number) => watcher.current?.navigate(index) ?? load(index)
   const favoriteIds = JSON.stringify(context?.data?.favorites?.filter(item => item.resourceType === 'project').map(item => item.resourceId) ?? [])
   useEffect(() => {
     if (!enabled || !client) return
@@ -154,8 +243,9 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     const record = client?.get({ kind: 'project', id: project.id })
     if (record?.completeness === 'deleted') return []
     const value = entityStore?.getById('project', project.id) as Project | undefined
-    return [projectWindowSummary(value ?? (record?.value as unknown as Project | undefined) ?? project)]
-  }) } : undefined, [client, current, entityStore, state.page])
+    const overlay = value ?? (record?.value as unknown as Project | undefined)
+    return [live ? directoryRow(project, overlay) : projectWindowSummary(overlay ?? project)]
+  }) } : undefined, [client, current, entityStore, live, state.page])
   const selectedProjects = client?.disposed ? [] : window.selectedProjects.flatMap(project => {
     const record = client?.get({ kind: 'project', id: project.id })
     if (record?.completeness === 'deleted') return []
@@ -163,14 +253,14 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     const name = value?.name ?? record?.value?.name
     return [{ id: project.id, name: typeof name === 'string' ? name : project.name }]
   })
-  return { client, enabled, page, metadata, selectedProjects, error: current ? state.error : undefined, loading: enabled && (!current || state.loading), window, load, retry: () => load(requestedPage.current), legacy: () => fallBackFromProjectWindows(client), select: (ids: string[], projects: Project[]) => window.select(ids.filter(id => client?.get({ kind: 'project', id })?.completeness !== 'deleted'), [...selectedProjects, ...projects]) }
+  return { client, enabled, page, metadata, selectedProjects, error: current ? state.error : undefined, loading: enabled && (!current || state.loading), window, groupRefresh, load: navigate, retry: () => navigate(requestedPage.current), legacy: () => fallBackFromProjectWindows(client), select: (ids: string[], projects: Project[]) => window.select(ids.filter(id => client?.get({ kind: 'project', id })?.completeness !== 'deleted'), [...selectedProjects, ...projects]) }
 }
 
-export function useProjectWindowFilterCounts(enabled: boolean, workspace: string, query: ProjectWindowQuery, options: Partial<Record<ProjectFilterField, ProjectFilterOption[]>>, active = true, serverCounts?: Record<string, Record<string, number>>) {
+export function useProjectWindowFilterCounts(enabled: boolean, workspace: string, query: ProjectWindowQuery, options: Partial<Record<ProjectFilterField, ProjectFilterOption[]>>, active = true, serverCounts?: Record<string, Record<string, number>>, revision?: number) {
   const context = useContext(ApplicationStoreContext)
   const client = syncClientFor(context?.data)
   const definitions = Object.entries(options).flatMap(([field, values]) => field === 'project' ? [] : values!.map(value => ({ field, id: value.id })))
-  const key = JSON.stringify([workspace, query, definitions, context?.data?.sync?.authzEpoch, context?.data?.sync?.head])
+  const key = JSON.stringify([workspace, query, definitions, context?.data?.sync?.authzEpoch, revision ?? context?.data?.sync?.head])
   const [state, setState] = useState<{ key: string; counts: Map<string, number> }>()
   const owner = useRef({})
   useEffect(() => {

@@ -6,7 +6,7 @@ import { makeBootstrap, project, viewer } from '@/test/fixtures'
 import { ApiError } from '@/lib/api-client'
 import { SyncClient, SyncResetRequired } from '@/lib/sync-client'
 import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
-import type { Project, SyncManifest, SyncTransaction } from '@/types/flow'
+import type { BootstrapData, Project, SyncManifest, SyncTransaction } from '@/types/flow'
 import { useProjectQueryWindow } from './project-query-window'
 
 const api = vi.hoisted(() => ({ fetchSyncManifest: vi.fn(), listIssueRecordGroups: vi.fn(), readQueryWindow: vi.fn() }))
@@ -46,13 +46,13 @@ async function open(pin?: 'favorite' | 'detail') {
   api.readQueryWindow.mockResolvedValue(page())
   api.listIssueRecordGroups.mockImplementation(query => Promise.resolve({ groups: [{ value: 'm', count: query.filter ? 1 : 2 }] }))
   function Wrapper({ children }: { children: ReactNode }) {
-    const [data, setData] = useState(() => client.adapt())
+    const [data, setData] = useState<BootstrapData | null>(() => client.adapt())
     useEffect(() => client.subscribe(() => setData(old => client.disposed ? null : client.adapt(old))), [])
     return <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
   }
   const hook = renderHook(() => {
     const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1 } })
-    const progress = useMilestoneIssueProgress(core, [], [first.id], list.milestoneRevision)
+    const progress = useMilestoneIssueProgress(list.enabled ? core : undefined, [], [first.id], list.groupRefresh)
     return { ...list, progress: progress(first.id, 'm') }
   }, { wrapper: Wrapper })
   await tick(0)
@@ -245,4 +245,16 @@ it('treats unknown projects, removed fields, mixed changes and project removals 
   api.readQueryWindow.mockResolvedValue(page([second]))
   await send({ removals: [{ key: summary(first).key, version: '4' }] })
   expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+})
+
+it('keeps a failed milestone read pending and clears on a denied retry', async () => {
+  const { result, send } = await open()
+  api.listIssueRecordGroups.mockRejectedValueOnce(new Error('offline'))
+  await send()
+  await tick(2000)
+  expect(result.current.progress).toBe(50)
+  api.listIssueRecordGroups.mockRejectedValueOnce(new ApiError('denied', 403))
+  await tick(30000)
+  expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(6)
+  expect(result.current.page).toBeUndefined()
 })

@@ -104,7 +104,6 @@ test('Projects stays live through issue edits and clears on loss of access', asy
     expect.soft(deliveries).toBeGreaterThan(0)
     expect.soft(after).not.toEqual(before)
     const live = await row.innerText()
-    await session.detach()
     await viewer.reload()
     await expect(row).toBeVisible()
     expect.soft(await row.innerText()).toBe(live)
@@ -128,6 +127,15 @@ test('Projects stays live through issue edits and clears on loss of access', asy
     await viewer.goto(projects)
     await expect(row).toBeVisible()
     await viewer.waitForLoadState('networkidle')
+    // Lose access with an issue refresh pending. The notification read follows
+    // delivery of the edit and precedes the first project window deadline.
+    const initialReads = windowReads
+    const notified = viewer.waitForResponse(response => new URL(response.url()).pathname === '/api/notifications')
+    await edit(followed, { title: 'Pending refresh' })
+    await notified
+    await expect.poll(() => latest.get(followed.id)?.title).toBe('Pending refresh')
+    expect(windowReads).toBe(initialReads)
+    await session.detach()
     // The old row must disappear even if loading a replacement is blocked.
     await viewer.route('**/api/sync/manifest*', route => route.abort())
     await send(page, 'DELETE', `workspaces/${key}/members/${user.id}`, undefined, 204)
