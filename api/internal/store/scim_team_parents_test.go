@@ -151,3 +151,53 @@ func TestSCIMParentGroupTakesOver(t *testing.T) {
 	}
 	check(false, false)
 }
+
+func TestSCIMParentWaitsForDescendants(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx, ws, key := t.Context(), f.data.Workspace.ID, f.data.Workspace.URLKey
+	const leaf, middle, parent = "deep-leaf", "deep-middle", "deep-parent"
+	for _, team := range []string{leaf, middle, parent} {
+		createScopedTeam(t, f.SQLiteStore, key, team)
+	}
+	patchTeamParent(t, f.SQLiteStore, key, leaf, middle)
+	person := parentFixtureMember(t, f, "below")
+	group := parentFixtureGroup(t, f, parent)
+	syncParentFixtureGroup(t, f, group, parent, person)
+	if err := f.SetTeamMembership(ctx, ws, leaf, person, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	patchTeamParent(t, f.SQLiteStore, key, middle, parent)
+	// Keep just the deep membership to exercise more than one edge.
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?", ws, middle, person); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		changes, err := peer.SyncSCIMGroupTeamChanges(ctx, ws, group, parent)
+		if err != nil || len(changes) != want || want == 1 && (changes[0].UserID != person || changes[0].TeamID != parent || changes[0].Action != domain.TeamMemberRemoved) {
+			t.Fatalf("parent sync: %+v %v", changes, err)
+		}
+	}
+	check(0)
+	check(0)
+	if m, found := originOf(t, peer, ws, parent, person); !found || !m.Managed {
+		t.Fatal("expected a managed parent until the last descendant is gone")
+	}
+	if err := f.SetTeamMembership(ctx, ws, leaf, person, "member", false); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if _, found := originOf(t, peer, ws, parent, person); found {
+		t.Fatal("parent still present after last descendant left")
+	}
+	check(0)
+}

@@ -90,21 +90,8 @@ func (s *SQLiteStore) lockInvitationTeams(ctx context.Context, tx *sqlTx, data *
 	if tx.dialect != "sqlite" {
 		lock = " FOR SHARE NOWAIT"
 	}
-	// A collection kept inline has no individual rows.
-	var teams, settings sql.NullString
-	err := tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "teams")+","+s.jsonText("data", "teamSettings")+" FROM workspace_states WHERE workspace_key=?"+lock, data.Workspace.URLKey).Scan(&teams, &settings)
-	if err != nil {
+	if err := s.readInlineTeams(ctx, tx, data, lock); err != nil {
 		return err
-	}
-	if teams.Valid {
-		if err := json.Unmarshal([]byte(teams.String), &data.Teams); err != nil {
-			return err
-		}
-	}
-	if settings.Valid {
-		if err := json.Unmarshal([]byte(settings.String), &data.TeamSettings); err != nil {
-			return err
-		}
 	}
 	clause, args := bindList("record_key", ids)
 	rows, err := tx.QueryContext(ctx, "SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teamSettings','teams') AND "+clause+" ORDER BY field,record_key"+lock, append([]any{data.Workspace.URLKey}, args...)...)
@@ -136,4 +123,27 @@ func (s *SQLiteStore) lockInvitationTeams(ctx context.Context, tx *sqlTx, data *
 		}
 	}
 	return rows.Err()
+}
+
+// A collection kept inline has no individual rows.
+func (s *SQLiteStore) readInlineTeams(ctx context.Context, tx *sqlTx, data *domain.Bootstrap, lock string) error {
+	var teams, settings sql.NullString
+	err := tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "teams")+","+s.jsonText("data", "teamSettings")+" FROM workspace_states WHERE workspace_key=?"+lock, data.Workspace.URLKey).Scan(&teams, &settings)
+	if err != nil {
+		return err
+	}
+	if teams.Valid {
+		if err := json.Unmarshal([]byte(teams.String), &data.Teams); err != nil {
+			return err
+		}
+	}
+	if settings.Valid {
+		if err := json.Unmarshal([]byte(settings.String), &data.TeamSettings); err != nil {
+			return err
+		}
+	}
+	if data.TeamSettings == nil {
+		data.TeamSettings = map[string]domain.TeamSettings{}
+	}
+	return nil
 }

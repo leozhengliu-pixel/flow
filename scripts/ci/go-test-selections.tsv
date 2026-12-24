@@ -2041,6 +2041,7 @@ dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMLastAdmin
 dialect	./internal/store	TestSCIMLinkedDeparture
 dialect	./internal/store	TestSCIMParentGroupTakesOver
+dialect	./internal/store	TestSCIMParentWaitsForDescendants
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents

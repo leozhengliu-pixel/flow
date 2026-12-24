@@ -1320,6 +1320,16 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	if len(nextMembers) != 0 {
 		chain = teamChain(data.TeamSettings, teamID)
 	}
+	leaving := false
+	var descendants []string
+	for user, managed := range previous {
+		if managed && !nextMembers[user] {
+			leaving = true
+			descendants = descendantTeamIDs(&data, teamID)
+			slices.Sort(descendants)
+			break
+		}
+	}
 	stamp := formatStoredTime(time.Now())
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		changes = changes[:0]
@@ -1376,16 +1386,18 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		}
 		teams := slices.Clone(chain)
 		slices.Sort(teams)
+		lockedTeams := append(slices.Clone(teams), descendants...)
+		slices.Sort(lockedTeams)
 		type membership struct{ team, user string }
 		roles := make(map[membership]string, len(users))
 		// Keep team_id first even when users span more than one batch.
-		width := len(teams)
+		width := min(500, len(lockedTeams))
 		if len(users) > 500 {
 			width = 1
 		}
 		// Keep the management decision of a sync committed since we read the group.
 		managedHere := make(map[string]int, len(users))
-		for teamBatch := range slices.Chunk(teams, width) {
+		for teamBatch := range slices.Chunk(lockedTeams, width) {
 			filter, ids := bindList("m.team_id", teamBatch)
 			for batch := range slices.Chunk(users, 500) {
 				clause, people := bindList("m.user_id", batch)
@@ -1421,7 +1433,22 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				}
 			}
 		}
-		if len(nextMembers) != 0 {
+		if leaving {
+			tree, err := s.lockSCIMTeamTree(ctx, tx, workspaceKey)
+			if err != nil {
+				return err
+			}
+			stored := descendantTeamIDs(&tree, teamID)
+			slices.Sort(stored)
+			parents := chain
+			if len(nextMembers) > 0 {
+				parents = teamChain(tree.TeamSettings, teamID)
+			}
+			if !slices.Equal(stored, descendants) || !slices.Equal(parents, chain) {
+				descendants, chain = stored, parents
+				return ErrConcurrentWrite
+			}
+		} else if len(nextMembers) != 0 {
 			settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain)
 			if err != nil {
 				return err
@@ -1499,6 +1526,13 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				continue
 			}
 			if role := roles[membership{teamID, userID}]; strings.EqualFold(role, "member") {
+				// Keep the last mapping until a later sync can finish the removal.
+				if domain.InheritsParentTeams(members[userID]) && slices.ContainsFunc(descendants, func(child string) bool { return roles[membership{child, userID}] != "" }) {
+					if _, err := tx.ExecContext(ctx, "INSERT INTO scim_team_memberships(workspace_id,team_id,group_id,user_id,managed,updated_at) VALUES(?,?,?,?,1,?)", workspaceID, teamID, groupID, userID, stamp); err != nil {
+						return err
+					}
+					continue
+				}
 				if _, err := tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=? AND role='member'`, workspaceID, teamID, userID); err != nil {
 					return err
 				}
