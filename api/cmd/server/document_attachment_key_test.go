@@ -37,6 +37,11 @@ func TestMCPDocumentAttachmentCredentialChange(t *testing.T) {
 			if changeErr != nil || storage.put == "" {
 				t.Fatalf("upload callback not completed: %v, %q", changeErr, message)
 			}
+			// Bootstrap reads the installed image. Apply the same freshness
+			// check as a request when another write won publication.
+			if err := f.service.ensureCurrentWorkspace(t.Context(), f.data.Workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
 			count := -1
 			for _, d := range f.repository.Bootstrap().Documents {
 				if d.ID == id {
