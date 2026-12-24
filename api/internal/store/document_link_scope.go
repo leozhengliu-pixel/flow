@@ -19,10 +19,11 @@ import (
 // team private or public applies to its documents at once, without
 // rewriting them.
 type DocumentLinkScope struct {
-	teams    []domain.Team
-	settings map[string]domain.TeamSettings
-	byID     map[string]domain.Team
-	visible  map[string]bool // optional viewer directory, including for ancestor lookups
+	teams              []domain.Team
+	settings           map[string]domain.TeamSettings
+	byID               map[string]domain.Team
+	visible            map[string]bool // optional viewer directory, including for ancestor lookups
+	closeArchivedLinks bool
 }
 
 // NewDocumentLinkScope prepares the team graph once for checking many
@@ -39,9 +40,6 @@ func (scope *DocumentLinkScope) ClosedTeams(document domain.Document) []string {
 	if scope.byID == nil {
 		scope.byID = make(map[string]domain.Team, len(scope.teams))
 		for _, team := range scope.teams {
-			if scope.visible != nil && team.ArchivedAt != nil {
-				continue
-			}
 			scope.byID[team.ID] = team
 		}
 	}
@@ -74,6 +72,9 @@ func (scope *DocumentLinkScope) grantOpen(document domain.Document, readable fun
 	}
 	policy := *scope
 	policy.visible = nil
+	// Archived links stay closed. An archived ancestor still supplies
+	// its own privacy policy to the active teams below it.
+	policy.closeArchivedLinks = true
 	return policy.Open(document, readable)
 }
 
@@ -112,6 +113,9 @@ func (scope *DocumentLinkScope) teamClosed(teamID string) bool {
 		}
 		policy := scope.settings[current]
 		if current == teamID {
+			if scope.closeArchivedLinks && team.ArchivedAt != nil {
+				return true
+			}
 			// The non-member rule of visibleIssueTeams.
 			access := strings.ToLower(strings.TrimSpace(policy.Access))
 			if team.Private || access == "private" || access == "restricted" || strings.EqualFold(policy.MembershipRestriction, "members") || strings.EqualFold(policy.MembershipRestriction, "owners") {

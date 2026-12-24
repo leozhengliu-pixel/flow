@@ -89,6 +89,8 @@ func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
 		{"member", []string{"child", "private"}, "viewer"},
 		{"guest", []string{"archived", "child"}, "viewer"},
 		{"guest", []string{"child"}, "editor"},
+		{"guest", []string{"below archived", "private"}, "viewer"},
+		{"member", []string{"below archived", "private"}, "viewer"},
 	} {
 		data := domain.Bootstrap{
 			Viewer:       domain.User{ID: "reader", Active: true, App: tc.role == "app"},
@@ -100,6 +102,13 @@ func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
 		doc := domain.Document{TeamIDs: []string{"public"}, InheritedTeamIDs: tc.links, Permissions: []domain.DocumentPermission{
 			{SubjectType: "workspace", Role: "editor"}, {SubjectType: "user", SubjectID: "reader", Role: "viewer"},
 		}}
+		archivedParent := slices.Contains(tc.links, "below archived")
+		if archivedParent {
+			data.Teams = append(data.Teams, domain.Team{ID: "below archived"})
+			data.TeamSettings["below archived"] = domain.TeamSettings{ParentTeamID: "archived"}
+			data.TeamMembers[0].TeamID = "below archived"
+			doc.TeamIDs = nil
+		}
 		batch := NewDocumentRoleEvaluator(data, nil)
 		reader, scope, links := documentReadingScope(data)
 		check := func(want string, wantRead bool) {
@@ -117,7 +126,7 @@ func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
 			// Members see the direct public team. The guest sees the
 			// joined child but its public parent is outside the directory.
 			child := slices.Contains(tc.links, "child")
-			check("none", tc.role == "member" || child)
+			check("none", tc.role == "member" || child || archivedParent)
 			if child {
 				doc.TeamIDs = nil
 				check("none", tc.role == "guest")
