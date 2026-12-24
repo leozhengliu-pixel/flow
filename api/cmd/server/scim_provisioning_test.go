@@ -870,3 +870,36 @@ func TestSCIMPutKeepsActive(t *testing.T) {
 		}
 	}
 }
+
+func TestSCIMCommittedUserDisconnect(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	requestJSON[domain.WorkspaceSettings](t, f.handler, http.MethodPatch, "/api/workspace/preferences?workspace="+db.key, map[string]any{"scimDeprovisionAction": "remove"}, http.StatusOK)
+	path := "/scim/v2/" + db.key + "/Users"
+	created := f.call(t, http.MethodPost, path, map[string]string{"userName": db.key + "-leaving@example.test"}, http.StatusCreated)
+	db.trackSCIMUser(t, created)
+	id := created["id"].(string)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	written, hit := false, false
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "INSERT INTO workspace_memberships") {
+			written = true
+		}
+		if written && strings.Contains(q, "SELECT role,status FROM workspace_memberships") {
+			hit = true
+			cancel()
+		}
+	})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, path+"/"+id, strings.NewReader(`{"Operations":[{"op":"replace","path":"active","value":false}]}`))
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	response := httptest.NewRecorder()
+	f.handler.ServeHTTP(response, req)
+	got, err := db.repo.SCIMUser(t.Context(), db.workspaceID, id)
+	if !hit || err != nil || got.MemberStatus != "" || response.Code != http.StatusOK {
+		t.Fatalf("disconnected %v, membership %q, status %d: %v", hit, got.MemberStatus, response.Code, err)
+	}
+	if !slices.Contains(scimAuditActions(auditLogOf(t, db.repo, db.key), id), "removed") {
+		t.Fatal("missing removal audit")
+	}
+}

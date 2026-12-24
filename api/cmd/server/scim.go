@@ -391,6 +391,7 @@ func (s *server) scimUsers(w http.ResponseWriter, r *http.Request) {
 		writeSCIMStoreError(w, err)
 		return
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	action := "provisioned"
 	if item.Restored {
 		action = "restored"
@@ -487,6 +488,7 @@ func (s *server) scimUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMStoreError(w, err)
 		return
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	s.sendSCIMInvitation(r, item)
 	entries := []scimAuditEntry{}
 	changed := scimChangedAttributes(scimUserResource(base, current), scimUserResource(base, item))

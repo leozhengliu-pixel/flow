@@ -662,6 +662,7 @@ dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMAuditChangedMapping
 dialect	./cmd/server	TestSCIMAuditCommittedGroup
 dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
+dialect	./cmd/server	TestSCIMCommittedUserDisconnect
 dialect	./cmd/server	TestSCIMFullListResolution
 dialect	./cmd/server	TestSCIMGroupCanceledCreateCleanup
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
