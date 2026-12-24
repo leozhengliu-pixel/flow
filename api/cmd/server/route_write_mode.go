@@ -240,6 +240,11 @@ func (s *server) authorizeInstalledWrite(w http.ResponseWriter, r *http.Request)
 		admitted.installed = true
 	}
 	if !s.authorizeWorkspaceRequest(w, r, authUser(r)) {
+		// An inline create switches writers before its callback runs. A
+		// failed read here leaves no create for the claimed key to cover.
+		if body := requestDocumentBody(r); r.Method == http.MethodPost && body != nil && body.installedSave {
+			markCreateReceiptRefused(w)
+		}
 		return false
 	}
 	releaseColdWriteProjection(r)

@@ -243,6 +243,10 @@ func noteCreateReceiptRefusal(w http.ResponseWriter, err error) {
 	if !createStoreRefusal(err) && !errors.Is(err, store.ErrMetadataPageBudget) {
 		return
 	}
+	markCreateReceiptRefused(w)
+}
+
+func markCreateReceiptRefused(w http.ResponseWriter) {
 	for {
 		if capture, ok := w.(*createResponseWriter); ok {
 			capture.refused = true

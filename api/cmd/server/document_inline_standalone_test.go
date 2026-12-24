@@ -128,3 +128,52 @@ func TestDocumentInlineLocalWrites(t *testing.T) {
 		t.Errorf("stored %d creates, expected one create and an icon edit", created)
 	}
 }
+
+// The first create reaches the installed authorization step with a claimed
+// key and no admission restart. Cancel just that read and retry the same key.
+func TestDocumentInlineCreateReceipt(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	viewer := f.bootstrap(t).Viewer
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	defer db.Close()
+	inlineCollections(t, f, db, "repeated", "documents")
+	s := &server{store: f.repository, authDisabled: true, realtime: newRealtimeHub()}
+	cleanupTestServer(t, s)
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("POST /api/documents", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			requestDocumentBody(r).installedSave = true
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			if s.authorizeInstalledWrite(w, r.WithContext(ctx)) {
+				t.Fatal("authorized a canceled read")
+			}
+			return
+		}
+		s.createPortfolioDocument(w, r)
+	})
+	post := s.withHTTPCreateReceipts(mux, mux)
+	var created string
+	for i, want := range []int{503, 201, 201} {
+		ctx := context.WithValue(store.ContextWithActor(t.Context(), viewer), authUserContextKey{}, viewer)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/documents", strings.NewReader(`{"title":"Inline retry","teamIds":["`+f.public+`"]}`))
+		r.Header.Set("X-Workspace-Key", f.key)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", "inline-retry")
+		w := httptest.NewRecorder()
+		r, closeReads := beginRequestResourceReads(withDocumentRequestBody(s, w, r))
+		post.ServeHTTP(w, r)
+		closeReads()
+		if w.Code != want {
+			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body)
+		}
+		if i == 1 {
+			created = receiptEntityID(w.Body.Bytes())
+		}
+		if i == 2 && (calls != 2 || created == "" || receiptEntityID(w.Body.Bytes()) != created) {
+			t.Errorf("expected replay of one create, handler calls %d", calls)
+		}
+	}
+}
