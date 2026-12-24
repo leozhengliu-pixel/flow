@@ -471,12 +471,16 @@ func sharedEventType(kind string) bool {
 	if ephemeralRealtimeEvent(kind) && kind != "workspace.resync_required" {
 		return false
 	}
+	return !personalRealtimeEvent(kind) && kind != "workspace_preferences.updated" && kind != "coding.approval_requested"
+}
+
+func personalRealtimeEvent(kind string) bool {
 	for _, prefix := range []string{"favorite.", "favorite_folder.", "subscription.", "notifications.", "notification.", "draft.", "drafts.", "ai.", "document.draft_"} {
 		if strings.HasPrefix(kind, prefix) && kind != "document.draft_published" {
-			return false
+			return true
 		}
 	}
-	return kind != "workspace_preferences.updated" && kind != "coding.approval_requested"
+	return false
 }
 
 func (source *EventSource) authorizationFingerprint() string {

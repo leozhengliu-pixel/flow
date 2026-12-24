@@ -353,7 +353,9 @@ dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
+dialect	./cmd/server	TestDocumentCheckpointMixedPatch
 dialect	./cmd/server	TestDocumentCheckpointWaiterBase
+dialect	./cmd/server	TestDocumentCheckpointWaiterReceipt
 dialect	./cmd/server	TestDocumentCommentEpochRetry
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag
@@ -794,6 +796,7 @@ dialect	./cmd/server	TestRealtimeReplayLimit
 dialect	./cmd/server	TestRealtimeReplayLimitJournal
 dialect	./cmd/server	TestRealtimeReplayLimitLiveHandoff
 dialect	./cmd/server	TestRealtimeReplayRestoredStream
+dialect	./cmd/server	TestRealtimeSessionNotificationRace
 dialect	./cmd/server	TestRealtimeSessionPeerLag
 dialect	./cmd/server	TestRealtimeSessionRosterRetry
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile

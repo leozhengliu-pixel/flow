@@ -205,6 +205,21 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		}
 	})
 	lag()
+	t.Run("lagging-inbox-updates", func(t *testing.T) {
+		defer func() { live = nil }()
+		live = &domain.RealtimeEvent{ID: "own-batch", Type: "notifications.batch_updated", ActorID: user.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
+		var preceding []domain.RealtimeEvent
+		for _, kind := range []string{"notification.updated", "notification.desktop_acknowledged", "notification.delivery_retried", live.Type,
+			"favorite.added", "favorite_folder.created", "subscription.added", "draft.updated", "drafts.deleted", "ai.conversation_updated", "document.draft_updated"} {
+			preceding = append(preceding, domain.RealtimeEvent{ID: "foreign-" + kind, Type: kind, AggregateID: "scope-notification", ActorID: f.data.Viewer.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()})
+		}
+		body := connect(t, http.StatusOK, preceding...)
+		if strings.Contains(body, "foreign-") || strings.Contains(body, "scope-notification") || strings.Contains(body, "retry:") ||
+			strings.Count(body, `"id":"own-batch"`) != 1 {
+			t.Fatal("expected only the reader's batch on the open stream")
+		}
+	})
+	lag()
 	t.Run("lagging-own-notification", func(t *testing.T) {
 		original := member
 		member = f.admin
@@ -393,6 +408,114 @@ func TestRealtimeSessionRosterRetry(t *testing.T) {
 			}
 			if strings.Contains(body, "retry:") != (change == "other-role") {
 				t.Fatalf("unexpected retry decision after %s", change)
+			}
+		})
+	}
+}
+
+func TestRealtimeSessionNotificationRace(t *testing.T) {
+	p := newNoticePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Inbox reader", idgen.New("reader-")+"@example.test", "member")
+	team, sources, visible := p.inboxNotices(t, user)
+	var hidden, unrelated string
+	for id, name := range sources {
+		switch name {
+		case "issue":
+			hidden = id
+		case "document mention":
+			unrelated = id
+		}
+	}
+	if hidden == "" || unrelated == "" {
+		t.Fatal("missing private notifications")
+	}
+	writer := p.peers.stores[0]
+	const writes = 20
+	for _, race := range []string{"hidden", "visible", "continuous", "source-closed", "removed"} {
+		t.Run(race, func(t *testing.T) {
+			if race == "source-closed" {
+				if err := writer.SetTeamMembership(t.Context(), p.data.Workspace.ID, team, user.ID, "member", true); err != nil {
+					t.Fatal(err)
+				}
+				if readable, err := p.peers.servers[0].notificationReadable(t.Context(), p.workspace, user.ID, hidden); err != nil || !readable {
+					t.Fatalf("expected access before the change: %v", err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			// Change access or another row just before the closing check.
+			at := 2
+			if race == "visible" || race == "removed" {
+				at = 4
+			}
+			var checks atomic.Int32
+			ctx = store.WithSQLStatementObserver(ctx, func(string) {
+				if race == "continuous" {
+					if !calledFrom("validatePointRead") || checks.Add(1) > writes {
+						return
+					}
+				} else if !calledFrom("ReadMemberJournalStamp") || int(checks.Add(1)) != at {
+					return
+				}
+				var err error
+				switch race {
+				case "source-closed":
+					err = writer.SetTeamMembership(t.Context(), p.data.Workspace.ID, team, user.ID, "member", false)
+				case "removed":
+					err = writer.RemoveMember(t.Context(), p.data.Workspace.ID, user.ID)
+				default:
+					_, err = writer.UpdateNotificationRecord(t.Context(), p.workspace, user.ID, unrelated, "notification.updated", nil, func(n *domain.Notification) { n.OccurrenceCount++ })
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			host := p.peers.first
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/realtime/events", nil)
+			req.Header.Set("X-Workspace-Key", p.workspace)
+			for _, cookie := range client.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			send := func(id, row string) {
+				p.peers.servers[0].realtime.publish(p.workspace, domain.RealtimeEvent{ID: id, Type: "notification.updated", AggregateID: row, CreatedAt: time.Now().UTC()})
+			}
+			rec := httptest.NewRecorder()
+			started, followed := false, false
+			w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+				switch {
+				case !started:
+					started = true
+					if race == "continuous" {
+						// Include the hidden and visible updates below in the 20.
+						for range writes - 2 {
+							send(idgen.New("private-update-"), hidden)
+						}
+					}
+					send("private-update", hidden)
+					send("open-update", visible)
+				case strings.Contains(rec.Body.String(), "next-update"):
+					cancel()
+				case !followed && strings.Contains(rec.Body.String(), "open-update"):
+					if race == "continuous" && checks.Load() != writes {
+						t.Fatalf("visible update after %d projections, want %d", checks.Load(), writes)
+					}
+					followed = true
+					send("next-update", visible)
+				}
+			}}
+			host.Config.Handler.ServeHTTP(w, req)
+			body := rec.Body.String()
+			if int(checks.Load()) < at || strings.Contains(body, hidden) || strings.Contains(body, unrelated) || strings.Contains(body, "private-update") {
+				t.Fatalf("expected a concurrent write and only readable rows, version checks=%d", checks.Load())
+			}
+			if race == "removed" {
+				if ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) || strings.Contains(body, visible) || strings.Contains(body, "open-update") || strings.Contains(body, "retry:") {
+					t.Fatal("expected the stream to end without an update after removal")
+				}
+				return
+			}
+			if strings.Count(body, `"id":"open-update"`) != 1 || !strings.Contains(body, visible) || !strings.Contains(body, "next-update") || strings.Contains(body, "retry:") || strings.Contains(body, "workspace.resync_required") {
+				t.Fatalf("expected both visible updates on one stream, version checks=%d retry=%t", checks.Load(), strings.Contains(body, "retry:"))
 			}
 		})
 	}

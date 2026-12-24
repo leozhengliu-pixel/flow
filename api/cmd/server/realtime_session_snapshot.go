@@ -247,22 +247,38 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 		return projected, visible, nil
 	}
 	check := func() (store.EventSourceVersion, string, error) {
+		// Personal events use the viewer's identity. Inbox rows also check
+		// ownership in SQL and validate source access under point authorization.
+		// Neither needs the installed workspace's content revisions.
+		if personalRealtimeEvent(event.Type) {
+			id, epoch, _, err := s.store.ReadMemberJournalStamp(r.Context(), workspaceKey(r), authUser(r).ID)
+			if err == nil && (id == "" || id != session.workspaceID) {
+				err = errStreamAccessRefused
+			}
+			return store.EventSourceVersion{WorkspaceID: id}, epoch, err
+		}
 		return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
 	}
-	before, epoch, err := check()
-	if err != nil {
-		return event, false, err
+	// A concurrent write can move the revision during projection. Recheck
+	// access and rebuild the event before returning anything to the stream.
+	for attempt := 1; ; attempt++ {
+		before, epoch, err := check()
+		if err != nil {
+			return event, false, err
+		}
+		projected, visible, err := s.legacyPagedRealtimeEvent(r, event)
+		if err != nil {
+			return event, false, err
+		}
+		after, current, err := check()
+		if err != nil {
+			return event, false, err
+		}
+		if before == after && epoch == current {
+			return projected, visible, nil
+		}
+		if attempt == syncAccessAttempts || r.Context().Err() != nil {
+			return event, false, store.ErrEventAccessStale
+		}
 	}
-	projected, visible, err := s.legacyPagedRealtimeEvent(r, event)
-	if err != nil {
-		return event, false, err
-	}
-	after, current, err := check()
-	if err != nil {
-		return event, false, err
-	}
-	if before != after || epoch != current {
-		return event, false, store.ErrEventAccessStale
-	}
-	return projected, visible, nil
 }

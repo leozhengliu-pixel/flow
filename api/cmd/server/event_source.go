@@ -929,7 +929,7 @@ func (s *server) sharedEventFrameOnceTraced(r *http.Request, event domain.Realti
 		if traceSSEExits && trace != nil {
 			trace.projectionStep("session")
 		}
-		return EventFrame{}, true, store.ErrAuthForbidden
+		return EventFrame{}, true, errStreamAccessRefused
 	}
 	liveProject := mode == liveProjectAccess
 	if liveProject && !refresh && s.realtime != nil && authority.epoch != "" {

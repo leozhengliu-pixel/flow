@@ -11,6 +11,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you roll back a migration, issues added later stay in the workspace without the imported project, milestone, or cycle.
 - Issue creation checks that the cycle chosen by automation is still available.
 - Issues created from templates or assigned through triage check that the project still exists when saving.
+- Live Inbox updates keep their connection while other notifications change and recheck access before delivery.
+- Document saves apply pending changes before a title or text edit and report a conflict if another edit arrives during the retry. Waiting saves check which checkpoint was applied.
 - Moving a document checks the editor’s current role on the destination team.
 - Delegated comment tools check the application’s current teams alongside the requester’s access.
 - Issue creation asks you to retry when the database is unavailable during the session check.

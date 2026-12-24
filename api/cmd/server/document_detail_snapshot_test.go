@@ -15,6 +15,7 @@ import (
 	"flow/api/internal/store"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func documentDetailPeer(t *testing.T, config store.DatabaseConfig, workspace string) *server {
@@ -227,18 +228,9 @@ func TestDocumentCheckpointWaiterBase(t *testing.T) {
 	if err != nil || head.Receipt == "" {
 		t.Fatal("missing checkpoint", err)
 	}
-	key := head.Workspace + "\x00" + head.DocumentID
 	base := checkpointBaseForDocument(head, &doc)
 	wait := func(shared error, pinned documentCheckpointBase) error {
-		active := &documentFold{done: make(chan struct{}), err: shared}
-		peer.documentFolds.Store(key, active)
-		ctx := &reloadWaitContext{Context: t.Context(), waiting: make(chan struct{})}
-		go func() {
-			<-ctx.waiting
-			peer.documentFolds.Delete(key)
-			close(active.done)
-		}()
-		return peer.foldDocumentCheckpointAt(ctx, head, &pinned)
+		return waitForDocumentFold(t, peer, head, pinned, documentFold{receipt: head.Receipt, err: shared})
 	}
 	stale := base
 	stale.key.contentVersion++
@@ -247,8 +239,10 @@ func TestDocumentCheckpointWaiterBase(t *testing.T) {
 			t.Fatalf("shared result %v, want %v", err, shared)
 		}
 	}
-	for _, shared := range []error{store.ErrResourceAccessChanged, context.Canceled, context.DeadlineExceeded, errConflict} {
-		if err := wait(shared, stale); !errors.Is(err, store.ErrDocumentCheckpointConflict) {
+	for _, shared := range []error{store.ErrResourceAccessChanged, context.Canceled, context.DeadlineExceeded, errConflict,
+		errors.Join(store.ErrDatabaseWriteBusy, store.ErrDocumentCheckpointConflict),
+		errors.Join(context.Canceled, &pgconn.PgError{Code: "57014"})} {
+		if err := wait(shared, stale); !errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrDatabaseWriteBusy) {
 			t.Errorf("waiter did not check its own base after %v: %v", shared, err)
 		}
 	}
@@ -257,5 +251,82 @@ func TestDocumentCheckpointWaiterBase(t *testing.T) {
 	}
 	if current, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || current.Receipt != "" {
 		t.Fatal("checkpoint still pending", err)
+	}
+}
+
+func waitForDocumentFold(t *testing.T, peer *server, head store.DocumentCheckpoint, pinned documentCheckpointBase, active documentFold) error {
+	key := head.Workspace + "\x00" + head.DocumentID
+	active.done = make(chan struct{})
+	peer.documentFolds.Store(key, &active)
+	ctx := &reloadWaitContext{Context: t.Context(), waiting: make(chan struct{})}
+	go func() {
+		<-ctx.waiting
+		peer.documentFolds.Delete(key)
+		close(active.done)
+	}()
+	return peer.foldDocumentCheckpointAt(ctx, head, &pinned)
+}
+
+func TestDocumentCheckpointWaiterReceipt(t *testing.T) {
+	for _, mode := range []string{"new receipt", "canceled query"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newCheckpointHTTPFixture(t)
+			doc, _ := f.seed(t, "Waiting editor")
+			peer := documentDetailPeer(t, f.db.config, f.db.key)
+			head, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+			if err != nil || head.Receipt == "" {
+				t.Fatal("missing checkpoint", err)
+			}
+			// Capture the actual leader and replay its completion after the waiter joins.
+			key := head.Workspace + "\x00" + head.DocumentID
+			var leader *documentFold
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx = store.WithSQLStatementObserver(ctx, func(string) {
+				if leader == nil {
+					active, _ := peer.documentFolds.Load(key)
+					leader = active.(*documentFold)
+					if mode == "canceled query" {
+						cancel()
+					}
+				}
+			})
+			base := checkpointBaseForDocument(head, &doc)
+			err = peer.foldDocumentCheckpointAt(ctx, head, &base)
+			if leader == nil {
+				t.Fatal("missing leader")
+			}
+			if mode == "canceled query" {
+				if err == nil || ctx.Err() != context.Canceled {
+					t.Fatal("expected cancellation during the fold")
+				}
+				for _, failure := range []error{store.ErrCommitOutcomeUnknown, store.ErrDatabaseUnavailable, &pgconn.PgError{Code: "08006"}} {
+					leader.err = failure
+					if got := waitForDocumentFold(t, peer, head, base, *leader); got != failure {
+						t.Fatalf("shared failure %v, want %v", got, failure)
+					}
+				}
+				// A canceled query can return only the driver's SQLSTATE.
+				leader.err = &pgconn.PgError{Code: "57014"}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				doc = authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
+				f.patch(t, f.owner, doc, f.second, http.StatusAccepted)
+				next, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+				if err != nil || next.Receipt == "" || next.Receipt == head.Receipt {
+					t.Fatal("missing second receipt", err)
+				}
+				head = next
+				base = checkpointBaseForDocument(head, &doc)
+			}
+			if err := waitForDocumentFold(t, peer, head, base, *leader); err != nil {
+				t.Fatal("waiter failed", err)
+			}
+			if current, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || current.Receipt != "" {
+				t.Fatal("waiter's checkpoint still pending", err)
+			}
+		})
 	}
 }
