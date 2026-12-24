@@ -25,6 +25,7 @@ type SCIMGroupChanges struct {
 // Only group edits lock this row. Profile writes read roles without a group
 // lock after taking the same membership and workspace locks as this writer.
 func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, remove []string, update *SCIMGroup, replace, drop bool, create *SCIMGroup) (SCIMGroupChanges, error) {
+	add = slices.Sorted(slices.Values(add))
 	var changes SCIMGroupChanges
 	var replaced string
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -35,6 +36,9 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 		}
 		lock := ""
 		if tx.dialect != "sqlite" {
+			if _, err := lockTeamAccounts(ctx, tx, add); err != nil {
+				return err
+			}
 			lock = " FOR UPDATE"
 		}
 		before := &changes.Before
@@ -83,7 +87,6 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 		}
 		ids := slices.Sorted(maps.Keys(affected))
 		roles := (create == nil || replace) && (before.Role != "" || update != nil && update.Role != "")
-		var viewer lockedViewer
 		var targets []string
 		if roles {
 			admins, err := scimAdministrators(ctx, tx, ws)
@@ -95,10 +98,35 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 				return err
 			}
 		}
-		if roles || create != nil {
-			viewer, err = s.lockViewerAfterMemberships(ctx, tx, ws, "")
+		viewer, err := s.lockDirectoryViewer(ctx, tx, ws, "")
+		if err != nil {
+			return err
+		}
+		// Request-local resolution can predate a directory or erasure change.
+		for batch := range slices.Chunk(add, 500) {
+			filter, args := bindList("u.id", batch)
+			var eligible int
+			err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_users u WHERE u.deleted_at IS NULL
+ AND EXISTS (SELECT 1 FROM auth_identities i WHERE i.user_id=u.id AND i.provider='scim' AND i.issuer=?)
+ AND NOT EXISTS (SELECT 1 FROM workspace_departures d WHERE d.workspace_id=? AND d.user_id=u.id AND d.role IN (?,?))
+ AND `+filter, append([]any{ws, ws, departureRoleErasing, DepartureRoleErased}, args...)...).Scan(&eligible)
 			if err != nil {
 				return err
+			}
+			if eligible != len(batch) {
+				return ErrSCIMMemberNotFound
+			}
+			keys := make([]string, len(batch))
+			for i, user := range batch {
+				keys[i] = eventAggregateKey(user)
+			}
+			filter, args = bindList("aggregate_id", keys)
+			var started int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='workspace_member.erased' AND `+filter, append([]any{ws}, args...)...).Scan(&started); err != nil {
+				return err
+			}
+			if started != 0 {
+				return ErrSCIMMemberNotFound
 			}
 		}
 		stamp := formatStoredTime(time.Now())
@@ -280,7 +308,7 @@ func (s *SQLiteStore) lockSCIMUserRoles(ctx context.Context, tx *sqlTx, ws, user
 			return lockedViewer{}, nil, err
 		}
 	}
-	v, err := s.lockViewerAfterMemberships(ctx, tx, ws, user)
+	v, err := s.lockDirectoryViewer(ctx, tx, ws, user)
 	if err != nil {
 		return v, nil, err
 	}

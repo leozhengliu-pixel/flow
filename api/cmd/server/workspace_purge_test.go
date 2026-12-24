@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -84,5 +86,147 @@ func TestWorkspacePurgeRejectsReusedKey(t *testing.T) {
 				t.Fatal("the sibling project did not survive the refused purge")
 			}
 		})
+	}
+}
+
+func TestWorkspacePurgeResumesOnStalePeer(t *testing.T) {
+	ctx := t.Context()
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	s, _, _, data, owned := databaseScaleOwnedWorkspace(t, repo)
+	key, id, person := data.Workspace.URLKey, data.Workspace.ID, data.Viewer.ID
+	if _, err := repo.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	receipt, started, err := repo.BeginWorkspacePurge(ctx, key, now.Add(time.Minute))
+	if err != nil || !started {
+		t.Fatal("start purge", err)
+	}
+	peer := openScaleServerTestStore(t, config)
+	// The first export pass has finished. A new archive is now ready.
+	item, created, err := repo.CreatePersonalDataExport(ctx, person, now, personalDataExportWindow, personalDataExportLimit)
+	if err != nil || !created {
+		t.Fatal("create export", err)
+	}
+	if started, err := repo.StartPersonalDataExport(ctx, item.ID); err != nil || !started {
+		t.Fatal("start export", err)
+	}
+	storage, err := s.storage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := personalDataObjectPrefix + item.ID + ".zip"
+	size, err := storage.Put(ctx, archive, strings.NewReader("workspace"), "application/zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishPersonalDataExport(ctx, item.ID, archive, size, "", now, now.Add(personalDataExportTTL)); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RemoveWorkspaceFromCatalog(ctx, receipt.Target(), nil); err != nil {
+		t.Fatal(err)
+	}
+	owned.workspaces = slices.DeleteFunc(owned.workspaces, func(ws string) bool { return ws == key })
+	if !peer.HasWorkspace(key) {
+		t.Fatal("expected a stale peer")
+	}
+	recovery := &server{store: peer, objectStore: storage}
+	if !recovery.purgeWorkspace(ctx, receipt) {
+		t.Error("peer did not finish the purge")
+	}
+	if got, err := peer.PersonalDataExport(ctx, person, item.ID); err != nil || got.Status != store.PersonalDataExportExpired || got.ObjectKey != archive {
+		t.Fatal("expected an expired export awaiting archive removal", got.Status, err)
+	}
+	fresh, created, err := peer.CreatePersonalDataExport(ctx, person, now.Add(time.Second), personalDataExportWindow, personalDataExportLimit)
+	if err != nil || !created {
+		t.Fatal("request after catalog removal", err)
+	}
+	// Check the maintenance selection, then remove only this fixture's archive.
+	expired, err := peer.ExpiredPersonalDataExports(ctx, now, 200)
+	if err != nil || !slices.ContainsFunc(expired, func(job store.PersonalDataExportRecord) bool { return job.ID == item.ID }) {
+		t.Fatal("archive missing from storage cleanup", err)
+	}
+	if deleted, err := recovery.expirePersonalDataExports(ctx, []string{person}, true, nil); err != nil || deleted != 1 {
+		t.Fatal("remove archive", deleted, err)
+	}
+	if got, err := peer.PersonalDataExport(ctx, person, fresh.ID); err != nil || got.Status != store.PersonalDataExportQueued {
+		t.Fatal("later request changed", got.Status, err)
+	}
+	if file, _, _, err := storage.Open(ctx, archive); !errors.Is(err, os.ErrNotExist) {
+		if file != nil {
+			file.Close()
+		}
+		t.Fatal("archive remains", err)
+	}
+	saved, found, err := peer.WorkspaceDeletionReceipt(ctx, id)
+	if err != nil || !found || saved.Status != store.WorkspacePurgeCompleted || peer.HasWorkspace(key) {
+		t.Fatal("purge incomplete", saved.LastError, err)
+	}
+	if got, err := peer.PersonalDataExport(ctx, person, item.ID); err != nil || got.Status != store.PersonalDataExportExpired || got.ObjectKey != "" {
+		t.Fatal("export not withdrawn", got.Status, err)
+	}
+}
+
+func TestWorkspacePurgePeerFinishesDuringObjectScan(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	s, _, _, data, _ := databaseScaleOwnedWorkspace(t, repo)
+	ctx := store.ContextWithActor(t.Context(), data.Viewer)
+	key := data.Workspace.URLKey
+	if _, err := repo.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	receipt, started, err := repo.BeginWorkspacePurge(ctx, key, time.Now().Add(time.Minute))
+	if err != nil || !started {
+		t.Fatal("begin purge", err)
+	}
+	storage, err := s.storage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &server{store: openScaleServerTestStore(t, config), objectStore: storage}
+	name := idgen.New("owned-") + ".png"
+	var nextID string
+	paused := store.WithSQLStatementObserver(ctx, func(query string) {
+		if nextID != "" || !strings.Contains(query, "SELECT object_key FROM file_uploads WHERE workspace_key=?") {
+			return
+		}
+		// The peer has checked the catalog and is about to read upload names.
+		live, found, err := repo.WorkspaceDeletionReceipt(ctx, receipt.WorkspaceID)
+		if err != nil || !found || !s.purgeWorkspace(ctx, live) {
+			t.Fatal("finish purge", err)
+		}
+		next, err := repo.CreateWorkspace(ctx, "Replacement", key, "us")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextID = next.Workspace.ID
+		if _, err := storage.Put(ctx, name, strings.NewReader("replacement"), "image/png"); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.RecordStoredUpload(ctx, store.FileUpload{WorkspaceKey: key, UserID: data.Viewer.ID, ObjectKey: name}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !peer.purgeWorkspace(paused, receipt) {
+		t.Error("peer did not recognize completion")
+	}
+	if id, err := repo.WorkspaceIDForKey(ctx, key); err != nil || id != nextID || nextID == "" {
+		t.Fatal("replacement workspace", id, err)
+	}
+	if upload, err := repo.FileUploadByObject(ctx, name); err != nil || upload.WorkspaceKey != key {
+		t.Fatal("replacement upload", err)
+	}
+	file, _, _, err := storage.Open(ctx, name)
+	if err != nil {
+		t.Fatal("replacement object", err)
+	}
+	file.Close()
+	if saved, found, err := repo.WorkspaceDeletionReceipt(ctx, receipt.WorkspaceID); err != nil || !found || saved.Status != store.WorkspacePurgeCompleted || saved.LastError != "" {
+		t.Fatal("completed receipt", saved.Status, err)
+	}
+	if _, found, err := repo.WorkspaceDeletionReceipt(ctx, nextID); err != nil || found {
+		t.Fatal("replacement receipt", found, err)
 	}
 }

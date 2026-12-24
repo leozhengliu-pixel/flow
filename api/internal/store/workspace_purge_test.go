@@ -7,8 +7,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 type schemaColumn struct {
@@ -424,5 +428,498 @@ func TestWorkspaceObjectReferencesSkipsFilesOtherWorkspacesUse(t *testing.T) {
 	}
 	if !slices.Contains(objects.CodingObjects, "coding-artifact_cs1_art1.txt") {
 		t.Fatalf("coding objects = %v", objects.CodingObjects)
+	}
+}
+
+func TestPurgeTargetAfterPeerKeyReuse(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("purge-")
+	old, err := f.CreateWorkspace(ctx, "First", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := WorkspacePurgeTarget{Key: key, ID: old.Workspace.ID}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := f.DeleteWorkspace(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.CreateWorkspace(ctx, "Next", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.DeleteWorkspace(ctx, key)
+	if _, err := peer.WorkspaceObjectReferences(ctx, target); !errors.Is(err, ErrWorkspaceKeyReused) {
+		t.Errorf("objects: %v", err)
+	}
+	if err := peer.PurgeWorkspaceRows(ctx, target, map[string]int64{}); !errors.Is(err, ErrWorkspaceKeyReused) {
+		t.Errorf("rows: %v", err)
+	}
+	peer.coordinator = deletionCoordinator{}
+	if err := peer.RemoveWorkspaceFromCatalog(ctx, target, nil); !errors.Is(err, ErrWorkspaceKeyReused) {
+		t.Errorf("catalog: %v", err)
+	}
+	if id, err := f.WorkspaceIDForKey(ctx, key); err != nil || id != next.Workspace.ID {
+		t.Fatalf("replacement: %s %v", id, err)
+	}
+}
+
+func TestPendingPurgeReservesWorkspaceKey(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	key := idgen.New("pending-")
+	if _, err := f.CreateWorkspace(ctx, "Pending", key, "us"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	receipt, started, err := f.BeginWorkspacePurge(ctx, key, time.Now().Add(time.Minute))
+	if err != nil || !started {
+		t.Fatal("begin purge", err)
+	}
+	defer func() {
+		receipt.Status = WorkspacePurgeCompleted
+		if err := f.SaveWorkspaceDeletionReceipt(ctx, receipt); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := f.DeleteWorkspace(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	rename := f.data.Workspace
+	rename.URLKey = key
+	if _, err := peer.UpdateWorkspace(ctx, f.data.Workspace.URLKey, rename); !errors.Is(err, ErrWorkspaceKeyTaken) {
+		t.Fatalf("rename: %v", err)
+	}
+	receipt.Status = WorkspacePurgeCompleted
+	if err := f.SaveWorkspaceDeletionReceipt(ctx, receipt); err != nil {
+		t.Fatal(err)
+	}
+	_, err = peer.CreateWorkspaceWith(ctx, "New", key, "us", func(*domain.Bootstrap) error {
+		// Install a new reservation between the preflight and the insert.
+		receipt.WorkspaceID = idgen.New("pending-")
+		_, err := f.db.ExecContext(ctx, `INSERT INTO workspace_deletion_receipts(`+workspaceReceiptColumns+`) VALUES(?,?,?,?,?,'',?,'{}',NULL)`, receipt.WorkspaceID, key, receipt.RequestRef, formatStoredTime(receipt.RequestedAt), formatStoredTime(receipt.StartedAt), WorkspacePurgePurging)
+		return err
+	})
+	if !errors.Is(err, ErrWorkspaceKeyTaken) {
+		t.Fatalf("create: %v", err)
+	}
+}
+
+func TestWorkspacePurgePeerFinishesDuringRows(t *testing.T) {
+	t.Run("after entry", func(t *testing.T) { testPurgePeerFinishes(t, 0) })
+	t.Run("between batches", func(t *testing.T) { testPurgePeerFinishes(t, workspacePurgeBatch) })
+}
+
+func testPurgePeerFinishes(t *testing.T, beforePause int) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("batches-")
+	if _, err := f.CreateWorkspace(ctx, "First", key, "us"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	receipt, started, err := f.BeginWorkspacePurge(ctx, key, time.Now().Add(time.Minute))
+	if err != nil || !started {
+		t.Fatal("begin purge", err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	target := receipt.Target()
+	seed := func(n int) {
+		t.Helper()
+		for n > 0 {
+			var values []string
+			var args []any
+			for range min(n, 100) {
+				values = append(values, "(?,'comment','parent',?,'',?,1)")
+				args = append(args, key, fmt.Sprint(n), []byte(`{}`))
+				n--
+			}
+			if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data,record_version) VALUES`+strings.Join(values, ","), args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seed(beforePause + 1)
+	if err := f.RemoveWorkspaceFromCatalog(ctx, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	var nextID string
+	var metadata [32]byte
+	finish := func() {
+		done := receipt
+		done.Counts = map[string]int64{}
+		if err := f.PurgeWorkspaceRows(ctx, target, done.Counts); err != nil || done.Counts["workspace_content_records"] < 1 {
+			t.Fatal("resume rows", done.Counts["workspace_content_records"], err)
+		}
+		now := time.Now().UTC()
+		done.Status, done.CompletedAt = WorkspacePurgeCompleted, &now
+		if err := f.SaveWorkspaceDeletionReceipt(ctx, done); err != nil {
+			t.Fatal(err)
+		}
+		next, err := f.CreateWorkspace(ctx, "Replacement", key, "us")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextID = next.Workspace.ID
+		seed(1)
+		metadata = metadataHash(t, f.SQLiteStore, key)
+	}
+	batch := false
+	paused := WithSQLStatementObserver(ctx, func(query string) {
+		if nextID != "" && strings.HasPrefix(query, "DELETE FROM ") {
+			t.Error("peer attempted another delete after completion")
+		}
+		if strings.HasPrefix(query, "SELECT workspace_key,status FROM workspace_deletion_receipts") && !strings.HasSuffix(query, peer.documentBodyReadLock()) {
+			t.Fatal("receipt read without the shared lock")
+		}
+		if strings.HasPrefix(query, "DELETE FROM workspace_content_records ") {
+			batch = true
+		}
+	})
+	if beforePause == 0 {
+		// The peer has checked the catalog and dropped its local copy.
+		peer.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+			if workspace == key && event.Type == "workspace.deleted" {
+				finish()
+			}
+		})
+		defer peer.SetRealtimeSink(nil)
+	} else {
+		peer.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) {
+			if tx.ctx.Value(sqlStatementObserverKey{}) != nil && batch && nextID == "" {
+				finish()
+			}
+		}})
+		defer peer.db.commitHooks.Store(nil)
+	}
+	counts := map[string]int64{}
+	err = peer.PurgeWorkspaceRows(paused, target, counts)
+	if nextID == "" {
+		t.Fatal("peer did not reach the pause", err)
+	}
+	defer f.DeleteWorkspace(ctx, key)
+	if !errors.Is(err, ErrWorkspacePurgeCompleted) || counts["workspace_content_records"] != int64(beforePause) {
+		t.Errorf("expected to stop after completion, deleted %d rows, err=%v", counts["workspace_content_records"], err)
+	}
+	if id, err := f.WorkspaceIDForKey(ctx, key); err != nil || id != nextID || metadataHash(t, f.SQLiteStore, key) != metadata {
+		t.Error("replacement catalog or metadata changed", err)
+	}
+	var n int
+	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id='parent' AND id='1'`, key).Scan(&n); err != nil || n != 1 {
+		t.Error("replacement content", n, err)
+	}
+	receipt.LastError = "interrupted"
+	if err := peer.SaveWorkspaceDeletionReceipt(ctx, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if saved, found, err := f.WorkspaceDeletionReceipt(ctx, target.ID); err != nil || !found || saved.Status != WorkspacePurgeCompleted || saved.LastError != "" || saved.Counts["workspace_content_records"] < 1 {
+		t.Fatal("completed receipt changed", saved.Status, err)
+	}
+}
+
+func TestWorkspacePurgeOverlappingPostgresBatches(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if normalizeDatabaseDriver(config.Driver) != "postgres" {
+		t.Skip("PostgreSQL ctid batches")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	// A ctid names a tuple within one physical relation.
+	for _, table := range workspacePurgeTables {
+		var single bool
+		err := f.db.QueryRowContext(ctx, `SELECT relkind='r' AND NOT relispartition
+			AND NOT EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent=c.oid)
+			FROM pg_class c WHERE oid=to_regclass(?)`, table.table).Scan(&single)
+		if err != nil || !single {
+			t.Fatalf("%s needs a single table for ctid batches: %v", table.table, err)
+		}
+	}
+	key := idgen.New("overlap-")
+	if _, err := f.CreateWorkspace(ctx, "Overlap", key, "us"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	r, started, err := f.BeginWorkspacePurge(ctx, key, time.Now().Add(time.Minute))
+	if err != nil || !started {
+		t.Fatal("begin", err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := f.RemoveWorkspaceFromCatalog(ctx, r.Target(), nil); err != nil {
+		t.Fatal(err)
+	}
+	const extra = 17
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO file_uploads(`+fileUploadColumns+`,updated_at)
+		SELECT ?::text || n,?,?,'','file','',0,0,'','','','completed','','',''
+		FROM generate_series(1,?::int) n`, key, key, f.data.Viewer.ID, workspacePurgeBatch+extra); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the first batch through the second server's selection. Let the
+	// second server finish its pass before the first asks for more rows.
+	done, selecting := make(chan struct{}), make(chan struct{}, 1)
+	counts := map[string]int64{}
+	var peerErr error
+	second := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.HasPrefix(q, "DELETE FROM file_uploads ") {
+			select {
+			case selecting <- struct{}{}:
+			default:
+			}
+		}
+	})
+	first := WithSQLStatementObserver(ctx, func(string) {})
+	f.db.commitHooks.Store(&commitHooks{
+		beforeCommit: func(tx *sqlTx) {
+			if tx.ctx != first {
+				return
+			}
+			go func() {
+				defer close(done)
+				peerErr = peer.PurgeWorkspaceRows(second, r.Target(), counts)
+			}()
+			select {
+			case <-selecting:
+			case <-done:
+				t.Fatal("peer did not reach the batch", peerErr)
+			}
+			if !awaitRowLockWait(t, f.SQLiteStore, done) {
+				t.Fatal("peer did not wait for the first batch", peerErr)
+			}
+		},
+		afterCommit: func(tx *sqlTx) {
+			if tx.ctx != first {
+				return
+			}
+			f.db.commitHooks.Store(nil)
+			<-done
+			if peerErr != nil {
+				t.Fatal(peerErr)
+			}
+			var left int
+			if err := peer.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM file_uploads WHERE workspace_key=?", key).Scan(&left); err != nil || left != 0 || counts["file_uploads"] != extra {
+				t.Fatalf("before completion: %d left, peer deleted %d: %v", left, counts["file_uploads"], err)
+			}
+			now := time.Now().UTC()
+			r.Status, r.CompletedAt = WorkspacePurgeCompleted, &now
+			if err := peer.SaveWorkspaceDeletionReceipt(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+		},
+	})
+	defer f.db.commitHooks.Store(nil)
+	n, err := f.deleteWorkspaceRows(first, r.Target(), "file_uploads", "workspace_key", key)
+	if n != workspacePurgeBatch || !errors.Is(err, ErrWorkspacePurgeCompleted) {
+		t.Fatal("first peer", n, err)
+	}
+}
+
+func TestWorkspacePurgeAndRenameOrder(t *testing.T) {
+	for _, winner := range []string{"rename", "purge"} {
+		t.Run(winner, func(t *testing.T) {
+			config := journalScaleDatabaseConfig(t)
+			f := openJournalScaleDatabase(t, config)
+			ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+			old := idgen.New("scheduled-")
+			if _, err := f.CreateWorkspace(ctx, "Scheduled", old, "us"); err != nil {
+				t.Fatal(err)
+			}
+			renamed, err := f.ScheduleWorkspaceDeletion(ctx, old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			renamed.URLKey = idgen.New("moved-")
+			peer, err := OpenDatabaseContext(ctx, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			var started bool
+			run := func(ctx context.Context, repo *SQLiteStore, rename bool) error {
+				if rename {
+					_, err := repo.UpdateWorkspace(ctx, old, renamed)
+					return err
+				}
+				_, began, err := repo.BeginWorkspacePurge(ctx, old, time.Now().Add(time.Minute))
+				started = began
+				return err
+			}
+
+			// Pause the second writer after its initial receipt check. Release
+			// it inside the first writer's transaction, just before commit.
+			renameFirst := winner == "rename"
+			stopAt := "SELECT COUNT(*) FROM workspace_deletion_receipts WHERE workspace_key=?"
+			if renameFirst {
+				stopAt = "SELECT id,created_at FROM domain_events WHERE workspace_id=?"
+			}
+			ready, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			pause := sync.OnceFunc(func() {
+				close(ready)
+				<-resume
+			})
+			second := WithSQLStatementObserver(ctx, func(q string) {
+				if strings.HasPrefix(q, stopAt) {
+					pause()
+				}
+			})
+			var secondErr error
+			go func() {
+				defer close(done)
+				secondErr = run(second, peer, !renameFirst)
+			}()
+			select {
+			case <-ready:
+			case <-done:
+				t.Fatal("second writer missed preflight", secondErr)
+			}
+			inserting, hooked := false, false
+			first := WithSQLStatementObserver(ctx, func(q string) {
+				if strings.HasPrefix(q, "INSERT INTO workspace_deletion_receipts") {
+					inserting = true
+				}
+			})
+			f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+				if tx.ctx.Value(sqlStatementObserverKey{}) == nil || (tx.retiredWorkspaceKey != old && !inserting) {
+					return
+				}
+				hooked = true
+				release()
+				if tx.dialect != "sqlite" && !awaitRowLockWait(t, f.SQLiteStore, done) {
+					t.Error("second writer did not wait for the workspace")
+				}
+			}})
+			defer f.db.commitHooks.Store(nil)
+			firstErr := run(first, f.SQLiteStore, renameFirst)
+			release()
+			<-done
+			f.db.commitHooks.Store(nil)
+			if firstErr != nil || !hooked {
+				t.Fatal("first transaction", firstErr, hooked)
+			}
+			receipt, found, err := f.WorkspaceDeletionReceipt(ctx, renamed.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !renameFirst {
+				if !errors.Is(secondErr, ErrWorkspacePurging) || !started || !found || receipt.WorkspaceKey != old {
+					t.Fatal("rename during purge", secondErr, started, found)
+				}
+				if err := f.DeleteWorkspace(ctx, old); err != nil {
+					t.Fatal(err)
+				}
+				receipt.Status = WorkspacePurgeCompleted
+				if err := f.SaveWorkspaceDeletionReceipt(ctx, receipt); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			defer f.DeleteWorkspace(ctx, renamed.URLKey)
+			if secondErr != nil || started || found {
+				t.Fatal("purge after rename", secondErr, started, found)
+			}
+
+			// A historical receipt can still name the previous key.
+			now := formatStoredTime(time.Now())
+			if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_deletion_receipts(`+workspaceReceiptColumns+`) VALUES(?,?,'',?,?,'',?,'{}',NULL)`, renamed.ID, old, now, now, WorkspacePurgePurging); err != nil {
+				t.Fatal(err)
+			}
+			defer f.db.ExecContext(ctx, "DELETE FROM workspace_deletion_receipts WHERE workspace_id=?", renamed.ID)
+			stale, found, err := peer.WorkspaceDeletionReceipt(ctx, renamed.ID)
+			if err != nil || !found {
+				t.Fatal("historical receipt", err)
+			}
+			before := metadataHash(t, f.SQLiteStore, renamed.URLKey)
+			head, err := f.RecordJournalHead(ctx, renamed.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := peer.WorkspaceObjectReferences(ctx, stale.Target()); !errors.Is(err, ErrWorkspaceKeyReused) {
+				t.Errorf("object scan: %v", err)
+			}
+			if err := peer.PurgeWorkspaceRows(ctx, stale.Target(), map[string]int64{}); !errors.Is(err, ErrWorkspaceKeyReused) {
+				t.Errorf("rows: %v", err)
+			}
+			if after, err := f.RecordJournalHead(ctx, renamed.ID); err != nil || after != head || before != metadataHash(t, f.SQLiteStore, renamed.URLKey) {
+				t.Fatal("live workspace changed", err)
+			}
+			var members int
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=?", renamed.ID).Scan(&members); err != nil || members != 1 {
+				t.Fatal("live membership", members, err)
+			}
+		})
+	}
+}
+
+func TestWorkspacePurgePostgresUpdatedRow(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if normalizeDatabaseDriver(config.Driver) != "postgres" {
+		t.Skip("PostgreSQL ctid batches")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ctx := t.Context()
+	target := WorkspacePurgeTarget{Key: f.data.Workspace.URLKey, ID: f.data.Workspace.ID}
+	upload := FileUpload{ID: idgen.New("row-"), WorkspaceKey: target.Key, UserID: f.data.Viewer.ID, ObjectKey: idgen.New("file-")}
+	if err := f.RecordStoredUpload(ctx, upload, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM file_uploads WHERE id=? FOR UPDATE", upload.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Change the tuple after the delete has selected it and is waiting for its lock.
+	done := make(chan struct{})
+	var deleted int64
+	var purgeErr error
+	go func() {
+		defer close(done)
+		deleted, purgeErr = f.deleteWorkspaceRows(ctx, target, "file_uploads", "workspace_key", target.Key)
+	}()
+	if !awaitRowLockWait(t, f.SQLiteStore, done) {
+		t.Fatal("delete did not wait for the upload", purgeErr)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE file_uploads SET title='updated' WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if purgeErr != nil || deleted != 1 {
+		t.Fatalf("deleted %d uploads: %v", deleted, purgeErr)
+	}
+	if _, err := f.FileUpload(ctx, id); !errors.Is(err, ErrFileUploadNotFound) {
+		t.Fatal("updated upload still present", err)
 	}
 }
