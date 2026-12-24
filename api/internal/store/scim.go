@@ -1290,19 +1290,61 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		}
 	}
 	stamp := formatStoredTime(time.Now())
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// A sync can add and remove people together. Take the team rows in
+	// primary key order before the first change moves the access epoch.
+	users := make([]string, 0, len(nextMembers))
+	for id := range nextMembers {
+		users = append(users, id)
+	}
+	for id, managed := range previous {
+		if managed && !nextMembers[id] {
+			users = append(users, id)
+		}
+	}
+	slices.Sort(users)
+	lock := ""
+	if tx.dialect == "sqlite" {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		// An addition also references the account. Take that lock before
+		// the team rows, in the same order as a workspace departure.
+		for _, id := range users {
+			if nextMembers[id] {
+				if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=? FOR SHARE`, id); err != nil {
+					return nil, err
+				}
+			}
+		}
+		lock = " FOR UPDATE"
+	}
+	roles := make(map[string]string, len(users))
+	for _, id := range users {
+		var role string
+		err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`+lock, workspaceID, teamID, id).Scan(&role)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		roles[id] = role
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND group_id=?`, workspaceID, teamID, groupID); err != nil {
 		return nil, err
 	}
-	for userID := range nextMembers {
-		var existingRole string
-		existingErr := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID).Scan(&existingRole)
+	for _, userID := range users {
+		if !nextMembers[userID] {
+			continue
+		}
 		managed := 0
-		if errors.Is(existingErr, sql.ErrNoRows) {
+		if _, exists := roles[userID]; !exists {
 			// A user removed from the workspace (deprovisioning set to remove)
 			// stays in their IdP groups but gets no team membership.
 			var memberships int
@@ -1317,8 +1359,6 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			}
 			managed = 1
 			changes = append(changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: "member", Origin: domain.TeamMemberOriginSCIM})
-		} else if existingErr != nil {
-			return nil, existingErr
 		} else if previous[userID] {
 			managed = 1
 		} else {
@@ -1334,8 +1374,8 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			return nil, err
 		}
 	}
-	for userID, managed := range previous {
-		if !managed || nextMembers[userID] {
+	for _, userID := range users {
+		if nextMembers[userID] {
 			continue
 		}
 		var otherGroups int
@@ -1345,15 +1385,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		if otherGroups > 0 {
 			continue
 		}
-		var role string
-		membershipErr := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID).Scan(&role)
-		if errors.Is(membershipErr, sql.ErrNoRows) {
-			continue
-		}
-		if membershipErr != nil {
-			return nil, membershipErr
-		}
-		if strings.EqualFold(role, "member") {
+		if role := roles[userID]; strings.EqualFold(role, "member") {
 			if _, err = tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=? AND role='member'`, workspaceID, teamID, userID); err != nil {
 				return nil, err
 			}

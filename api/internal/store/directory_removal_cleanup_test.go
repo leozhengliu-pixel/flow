@@ -116,6 +116,55 @@ func (f removalCleanupFixture) refuse(t *testing.T, issue string) func() {
 	return func() { run(drop) }
 }
 
+// A group can add one person and remove several in the same transaction.
+// All their team roles must be taken in key order before the first change.
+func TestDirectorySyncLocksTeamMembersBeforeChanges(t *testing.T) {
+	for name, open := range loopAppendStoreOpeners(t) {
+		t.Run(name, func(t *testing.T) {
+			repo := open()
+			t.Cleanup(func() { repo.Close() })
+			f := newRemovalCleanupFixture(t, repo, 3, 1)
+			if _, err := f.sync(t, t.Context(), f.people[1:]...); err != nil {
+				t.Fatal(err)
+			}
+			var accounts, roles []string
+			var changed bool
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+				if changed {
+					return
+				}
+				if query == "SELECT id FROM auth_users WHERE id=? FOR SHARE" {
+					if len(roles) > 0 {
+						t.Error("account lock after team roles")
+					}
+					accounts = append(accounts, args[0].(string))
+				}
+				if strings.HasPrefix(query, "SELECT role FROM team_memberships WHERE") {
+					if repo.dialect != "sqlite" && !strings.HasSuffix(query, " FOR UPDATE") {
+						t.Errorf("unlocked team role: %s", query)
+					}
+					roles = append(roles, args[2].(string))
+				}
+				if strings.HasPrefix(query, "DELETE FROM scim_team_memberships") ||
+					strings.HasPrefix(query, "INSERT INTO team_memberships") ||
+					strings.HasPrefix(query, "DELETE FROM team_memberships") {
+					changed = true
+				}
+			})
+			changes, err := f.sync(t, ctx, f.people[0])
+			if err != nil || len(changes) != 3 {
+				t.Fatalf("mixed sync: %+v, %v", changes, err)
+			}
+			if repo.dialect != "sqlite" && !slices.Equal(accounts, f.people[:1]) {
+				t.Errorf("accounts before first change: %v, want %v", accounts, f.people[:1])
+			}
+			if !changed || !slices.Equal(roles, f.people) {
+				t.Errorf("team roles before first change: %v, want %v", roles, f.people)
+			}
+		})
+	}
+}
+
 // One person's failed cleanup leaves the others theirs. The removal itself
 // stands, so repeating it finds nothing to remove and does not clean up
 // later, neither for the directory nor for a removal by hand.
