@@ -599,17 +599,33 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store.TraceMutationStage(ctx, "edit_check")
-	_, err = s.applyDocumentUpdate(w, r, input, nil)
+	base, err := s.applyDocumentUpdate(w, r, input, nil)
 	if errors.Is(err, store.ErrDocumentSaveInline) {
 		requestDocumentBody(r).installedSave = true
 		if s.authorizeInstalledWrite(w, r) {
 			_, err = s.applyDocumentUpdate(w, r, input, nil)
 		}
 	}
-	// The installed writer's commit check already detects a pending
-	// checkpoint. Fold only after that rollback, then recheck the edit once.
-	if errors.Is(err, store.ErrDocumentSavePendingCheckpoint) && installedDocumentTextSave(r) {
-		if err = s.documentCheckpointBarrier(r, workspaceKey(r)); err != nil {
+	// The first attempt has rolled back. Fold the authorized version, then
+	// check the original edit once more against the new version.
+	if retryDocumentCheckpoint(r, input, err) {
+		if installedDocumentTextSave(r) {
+			err = s.documentCheckpointBarrier(r, workspaceKey(r))
+		} else {
+			a := writeAdmissionFrom(ctx)
+			var head store.DocumentCheckpoint
+			head, err = s.store.DocumentCheckpoint(ctx, a.workspace, a.documentID)
+			if err == nil && head.Receipt != "" {
+				pinned := checkpointBaseForDocument(head, &base)
+				err = s.foldDocumentCheckpointAt(store.WithExpectedAuthzEpoch(ctx, a.epoch), head, &pinned)
+			}
+			if err != nil && (s.restartWrite(r, err) || writeStoreRefusal(w, err)) {
+				return
+			}
+		}
+		// A concurrent fold can also have advanced the base.
+		if err != nil && (errors.Is(err, store.ErrCommitOutcomeUnknown) ||
+			!errors.Is(err, store.ErrDocumentCheckpointConflict) && !errors.Is(err, errConflict)) {
 			writeSyncError(w, err)
 			return
 		}
@@ -618,6 +634,14 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 			writeVersionConflict(w, nil)
 		}
 	}
+}
+
+func retryDocumentCheckpoint(r *http.Request, input documentInput, err error) bool {
+	if !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) || errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		return false
+	}
+	a := writeAdmissionFrom(r.Context())
+	return installedDocumentTextSave(r) || a != nil && !a.installed && !a.documentReadOnly && a.documentID != "" && !documentTextSave(input)
 }
 
 type documentCheckpointInstall struct {
@@ -759,6 +783,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if (request.EditorSave || installedDocumentTextSave(r)) && apiKeyDocumentOutsideScope(r, *data, *document) {
 			return store.ErrAuthForbidden
 		}
+		// Keep only the authorized checkpoint base across a rollback.
+		current = domain.Document{CollaborationID: document.CollaborationID, Version: document.Version, ContentVersion: document.ContentVersion}
 		workspace = data.Workspace.URLKey
 		staleCheckpointBase := document.ContentVersion >= firstCheckpointContentVersion &&
 			input.ExpectedContentVersion != nil && *input.ExpectedContentVersion != document.ContentVersion &&
@@ -972,8 +998,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
-	if errors.Is(err, store.ErrDocumentSavePendingCheckpoint) && installedDocumentTextSave(r) {
-		return domain.Document{}, err
+	if retryDocumentCheckpoint(r, input, err) {
+		return current, err
 	}
 	if request.EditorSave && (errors.Is(err, store.ErrDocumentSaveInline) || s.restartWrite(r, err)) {
 		return domain.Document{}, err
