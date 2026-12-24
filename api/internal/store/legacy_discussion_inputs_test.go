@@ -187,7 +187,7 @@ func legacyDiscussionInputsWant(full domain.Bootstrap, issueID string) (domain.B
 		users[activity.Actor.ID] = true
 	}
 	for index, item := range full.NotificationDeliveries {
-		want.NotificationDeliveries = append(want.NotificationDeliveries, domain.NotificationDelivery{ID: item.ID})
+		want.NotificationDeliveries = append(want.NotificationDeliveries, domain.NotificationDelivery{ID: item.ID, NextAttemptAt: item.NextAttemptAt})
 		deliveryOrdinals = append(deliveryOrdinals, index)
 	}
 	for index, item := range full.ThreadSubscriptions {

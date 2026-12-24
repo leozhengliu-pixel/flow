@@ -554,8 +554,15 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 	if status == "failed" && processing != "" {
 		message = processing
 	}
-	if status == "failed" && job.Kind == chatPersonalJobKind {
-		s.endChatPersonalDelivery(ctx, job, platform)
+	if job.Kind == chatPersonalJobKind {
+		if status == "failed" {
+			s.endChatPersonalDelivery(ctx, job, platform)
+		} else if status == "pending" && chatErrorCode("Chat delivery: "+job.LastError) == chatPersonalUnconfirmed {
+			message = job.LastError
+		}
+		var cancelFinish context.CancelFunc
+		ctx, cancelFinish = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelFinish()
 	}
 	// Record the job before updating connection health, which can take
 	// the remaining time in the tick.
