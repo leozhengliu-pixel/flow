@@ -733,7 +733,7 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 	defer tx.Rollback()
 	replaced := ""
 	if status == "suspended" {
-		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID); err != nil {
+		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, false); err != nil {
 			return SCIMUser{}, err
 		}
 	}
@@ -834,7 +834,7 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 		return nil, err
 	}
 	defer tx.Rollback()
-	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, item.User.ID)
+	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, item.User.ID, false)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,55 @@ func TestActorRoleReadUnderTheStoreLock(t *testing.T) {
 				}
 			case <-time.After(30 * time.Second):
 				t.Fatal("the write waits for a lock it holds")
+			}
+		})
+	}
+}
+
+func TestStoredViewerLastOwner(t *testing.T) {
+	for name, open := range loopAppendStoreOpeners(t) {
+		t.Run(name, func(t *testing.T) {
+			f := seedJournalScaleDatabase(t, open())
+			ctx, ws := t.Context(), f.data.Workspace.ID
+			first := f.data.Viewer.ID
+			second, token, err := f.Register(ctx, "Other owner", ws+"@example.test", "other-owner-fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.VerifyEmail(ctx, token); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.EnsureWorkspaceMembership(ctx, ws, second.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.UpdateMemberRole(ctx, ws, second.ID, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			// Both requests have finished admission. The first commits before the
+			// second takes the workspace row.
+			if err := f.ensureAdminRemains(ctx, ws, second.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.SuspendMember(ctx, ws, first); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.changeMemberStatus(ctx, ws, second.ID, "suspended"); !errors.Is(err, ErrLastAdmin) {
+				t.Errorf("second departure: %v", err)
+			}
+			if _, status, err := f.WorkspaceRole(ctx, ws, second.ID); err != nil || status != "active" {
+				t.Errorf("successor status %q: %v", status, err)
+			}
+			if err := f.ReloadWorkspace(ctx, f.data.Workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := f.WorkspaceMetadata(f.data.Workspace.URLKey); !ok || data.Viewer.ID != second.ID {
+				t.Error("successor was not retained")
+			}
+			if err := f.ErasePersonFromWorkspace(ctx, f.data.Workspace.URLKey, second.ID); err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := f.WorkspaceMetadata(f.data.Workspace.URLKey); !ok || data.Viewer.ID != "" {
+				t.Error("expected no viewer after erasure with no successor")
 			}
 		})
 	}

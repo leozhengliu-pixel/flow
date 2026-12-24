@@ -434,7 +434,7 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID)
+	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
 	if err != nil {
 		return nil, err
 	}

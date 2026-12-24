@@ -1760,7 +1760,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 	defer tx.Rollback()
 	replaced := ""
 	if status == "suspended" {
-		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID); err != nil {
+		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true); err != nil {
 			return err
 		}
 	}

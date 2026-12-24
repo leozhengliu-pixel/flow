@@ -35,10 +35,33 @@ func (s *SQLiteStore) lockViewerTx(ctx context.Context, tx *sqlTx, workspaceID, 
 	return v, err
 }
 
-func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (string, error) {
+// Administrative requests check the last admin again after acquiring the
+// workspace row. Directory suspensions can also end the last membership.
+func (v lockedViewer) requireOtherAdmin(ctx context.Context, tx *sqlTx) error {
+	var last int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships m
+ WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND m.role IN ('owner','admin')
+ AND NOT EXISTS (SELECT 1 FROM workspace_memberships a JOIN auth_users u ON u.id=a.user_id
+ WHERE a.workspace_id=m.workspace_id AND a.user_id<>m.user_id AND a.status='active'
+ AND a.role IN ('owner','admin') AND u.active=1 AND u.deleted_at IS NULL)`, v.workspaceID, v.userID).Scan(&last)
+	if err != nil {
+		return err
+	}
+	if last != 0 {
+		return ErrLastAdmin
+	}
+	return nil
+}
+
+func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string, protectAdmin bool) (string, error) {
 	v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
 	if err != nil {
 		return "", err
+	}
+	if protectAdmin {
+		if err := v.requireOtherAdmin(ctx, tx); err != nil {
+			return "", err
+		}
 	}
 	return s.replaceLockedViewer(ctx, tx, v)
 }
@@ -58,9 +81,9 @@ func (s *SQLiteStore) replaceLockedViewer(ctx context.Context, tx *sqlTx, v lock
 		ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.joined_at,m.user_id LIMIT 1`, workspaceID, userID).
 		Scan(&next.ID, &email, &next.Name, &next.DisplayName, &next.AvatarURL, &verified)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+		// Leave the slot empty until an eligible editor takes over.
+		next = domain.User{}
+	} else if err != nil {
 		return "", err
 	}
 	next.Email, next.EmailVerified = email.String, verified.Valid
