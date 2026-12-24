@@ -101,6 +101,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
 			if err := s.maintainCycleSchedule(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Cycle maintenance", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}
@@ -242,9 +245,6 @@ func (s *server) recoverNotificationMail(ctx context.Context, key string, now ti
 }
 
 func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key string, now time.Time) error {
-	if err := s.recoverNotificationMail(ctx, key, now); err != nil {
-		return err
-	}
 	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"failed"}, ExcludeTerminalFailures: true}
 	if s.mailer != nil {
 		selection.Statuses = append(selection.Statuses, "pending-disabled")

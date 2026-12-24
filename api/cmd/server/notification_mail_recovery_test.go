@@ -21,6 +21,9 @@ func (p *noticePeers) checkInterruptedMail(t *testing.T, claim domain.Notificati
 	s := p.peers.servers[0]
 	for _, delay := range []time.Duration{time.Minute, 24 * time.Hour} {
 		now := claim.UpdatedAt.Add(delay)
+		if err := s.recoverNotificationMail(t.Context(), p.workspace, now); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.prepareDueNotificationDeliveries(t.Context(), p.workspace, now); err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +52,7 @@ func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
 	if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.peers.servers[1].prepareDueNotificationDeliveries(t.Context(), p.workspace, claim.UpdatedAt.Add(time.Minute-time.Nanosecond)); err != nil {
+	if err := p.peers.servers[1].recoverNotificationMail(t.Context(), p.workspace, claim.UpdatedAt.Add(time.Minute-time.Nanosecond)); err != nil {
 		t.Fatal(err)
 	}
 	if got := p.delivery(t, "notice"); got.Status != "delivering" || !got.UpdatedAt.Equal(claim.UpdatedAt) || got.Attempts != 0 {
@@ -66,7 +69,7 @@ func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
 	for _, s := range p.peers.servers {
 		go func() {
 			<-start
-			results <- s.prepareDueNotificationDeliveries(ctx, p.workspace, claim.UpdatedAt.Add(time.Minute))
+			results <- s.recoverNotificationMail(ctx, p.workspace, claim.UpdatedAt.Add(time.Minute))
 		}()
 	}
 	close(start)
@@ -154,7 +157,7 @@ func TestNotificationMailRecoveryPage(t *testing.T) {
 	}
 	s := &server{store: view}
 	for _, want := range []int{1, 0} {
-		if err := s.prepareDueNotificationDeliveries(t.Context(), p.workspace, now.Add(time.Minute)); err != nil {
+		if err := s.recoverNotificationMail(t.Context(), p.workspace, now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		read, err := p.repository.BeginDueNotificationDeliveryRead(t.Context(), p.workspace, store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"delivering"}}, now.Add(time.Hour))
