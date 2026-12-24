@@ -525,21 +525,18 @@ func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (doma
 	}
 	now := time.Now().UTC()
 	expires := now.Add(30 * 24 * time.Hour)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return domain.AuthSession{}, "", err
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), user.ID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
-	if err != nil {
-		return domain.AuthSession{}, "", err
-	}
-	// External authentication callbacks replace this context before issuing
-	// the cookie. Persist the password context atomically for normal sign-ins.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), "password", "", nil); err != nil {
-		return domain.AuthSession{}, "", err
-	}
-	if err = tx.Commit(); err != nil {
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)`, tokenHash(token), user.ID, formatStoredTime(expires), formatStoredTime(now), formatStoredTime(now))
+		if err != nil {
+			return err
+		}
+		// External authentication callbacks replace this context before issuing
+		// the cookie. Persist the password context atomically for normal sign-ins.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?)`, tokenHash(token), "password", "", nil); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
 		return domain.AuthSession{}, "", err
 	}
 	return s.sessionForUser(ctx, user, expires), token, nil
@@ -697,10 +694,10 @@ func (s *SQLiteStore) Session(ctx context.Context, token string) (domain.AuthSes
 func (s *SQLiteStore) Logout(ctx context.Context, token string) error {
 	var userID string
 	_ = s.db.QueryRowContext(ctx, `SELECT user_id FROM auth_sessions WHERE token_hash=?`, tokenHash(token)).Scan(&userID)
-	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
 		return err
-	}, nil)
+	})
 	if err == nil {
 		s.accountAccessChanged(userID)
 	}

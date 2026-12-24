@@ -3472,6 +3472,7 @@ dialect	./internal/store	TestSessionMessageMerge
 dialect	./internal/store	TestSessionRawAndLoadedEquality
 dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
+dialect	./internal/store	TestSessionWritesWhileWorkspaceLocked
 dialect	./internal/store	TestSettingsPropertiesDifferential
 dialect	./internal/store	TestSettingsPropertiesSelection
 dialect	./internal/store	TestSharedBlockCache

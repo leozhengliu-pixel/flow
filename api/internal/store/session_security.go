@@ -33,8 +33,10 @@ func (s *SQLiteStore) SetSessionAuthentication(ctx context.Context, token, provi
 	if mfa {
 		verified = formatStoredTime(time.Now())
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?) ON CONFLICT(token_hash) DO UPDATE SET provider=excluded.provider,issuer=excluded.issuer,mfa_verified_at=excluded.mfa_verified_at`, tokenHash(token), provider, issuer, verified)
-	return err
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?) ON CONFLICT(token_hash) DO UPDATE SET provider=excluded.provider,issuer=excluded.issuer,mfa_verified_at=excluded.mfa_verified_at`, tokenHash(token), provider, issuer, verified)
+		return err
+	})
 }
 
 func (s *SQLiteStore) SessionAuthentication(ctx context.Context, token string) (SessionAuthentication, error) {

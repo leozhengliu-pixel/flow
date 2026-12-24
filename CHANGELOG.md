@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Signing in and signing out now retry when a workspace change briefly blocks them.
 - The Projects list keeps a saved summary when a directory refresh overlaps the edit.
 - Projects reloads interrupted directory reads immediately and keeps requests to load more.
 - Comment notifications check former members and issue readers together when saving.

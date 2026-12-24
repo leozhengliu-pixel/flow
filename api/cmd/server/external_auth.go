@@ -343,6 +343,9 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	policy := store.ExternalLinkPolicy{TrustedEmail: email != "" && emailVerified, UnverifiedEmail: !emailVerified}
 	session, sessionToken, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), providerID, issuer, subject, username, email, name, picture, string(claimsJSON), s.externalAuth.config.AutoProvision, policy)
 	if err != nil {
+		if writeStoreBusy(w, err) {
+			return
+		}
 		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if errors.Is(err, store.ErrIdentityConflict) {
 			redirectAuthError(w, r, appURL, identityConflictMessage)
@@ -352,6 +355,9 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetSessionAuthentication(r.Context(), sessionToken, providerID, issuer, verifiedMFAClaim(claims)); err != nil {
+		if writeStoreBusy(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
@@ -444,6 +450,9 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 	}
 	flowSession, token, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), "saml", identityIssuer, subject, subject, email, name, "", string(claims), s.externalAuth.config.AutoProvision, store.ExternalLinkPolicy{TrustedEmail: email != ""})
 	if err != nil {
+		if writeStoreBusy(w, err) {
+			return
+		}
 		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if errors.Is(err, store.ErrIdentityConflict) {
 			redirectAuthError(w, r, s.externalAuth.appURL, identityConflictMessage)
@@ -457,6 +466,9 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 		issuer = s.externalAuth.saml.ServiceProvider.IDPMetadata.EntityID
 	}
 	if err := s.store.SetSessionAuthentication(r.Context(), token, "saml", issuer, false); err != nil {
+		if writeStoreBusy(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}

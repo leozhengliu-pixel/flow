@@ -485,6 +485,9 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 	policy := store.ExternalLinkPolicy{TrustedEmail: emailTrusted && email != "", UnverifiedEmail: !emailVerified, MembershipWorkspaceID: workspaceID}
 	session, sessionToken, err := s.store.LoginExternalIdentityWithPolicy(ctx, "enterprise:"+provider.ID, provider.Issuer, subject, stringClaim(claims, "preferred_username"), email, name, picture, string(claimsJSON), autoProvision, policy)
 	if err != nil {
+		if writeStoreBusy(w, err) {
+			return
+		}
 		if errors.Is(err, store.ErrIdentityConflict) {
 			redirectAuthError(w, r, appURL, identityConflictMessage)
 			return
@@ -493,6 +496,9 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetSessionAuthentication(ctx, sessionToken, "enterprise:"+provider.ID, provider.Issuer, verifiedMFAClaim(claims)); err != nil {
+		if writeStoreBusy(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}

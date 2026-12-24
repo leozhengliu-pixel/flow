@@ -160,3 +160,35 @@ func TestIdentityWriterIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionWritesWhileWorkspaceLocked(t *testing.T) {
+	f := journalScaleDatabase(t)
+	if f.dialect != "mysql" {
+		t.Skip("locking reads in MySQL triggers")
+	}
+	ctx := t.Context()
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=? FOR UPDATE", f.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		var token string
+		_, token, err = f.createSession(ctx, f.data.Viewer)
+		if err == nil {
+			err = f.SetSessionAuthentication(ctx, token, "password", "", true)
+		}
+		if err == nil {
+			err = f.Logout(ctx, token)
+		}
+	}()
+	waited := awaitRowLockWait(t, f.SQLiteStore, done)
+	tx.Rollback()
+	<-done
+	if waited || err != nil {
+		t.Fatalf("session writes waited for workspace = %v, error = %v", waited, err)
+	}
+}
