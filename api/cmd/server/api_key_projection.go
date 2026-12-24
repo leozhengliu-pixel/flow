@@ -114,11 +114,7 @@ func (s *server) queryAPIKeyNotifications(ctx context.Context, key domain.APIKey
 // Record filtering must precede reference filtering and count derivation.
 // This runs only on credential projections; cookie projections keep their
 // existing contract, including the paged metadata's zero issue counts.
-func redactAPIKeyReferences(data *domain.Bootstrap, key domain.APIKey) {
-	redactAPIKeyReferencesForTeams(data, apiKeyTeamSet(key))
-}
-
-func redactAPIKeyReferencesForTeams(data *domain.Bootstrap, teams map[string]bool) {
+func redactAPIKeyReferences(data *domain.Bootstrap, teams map[string]bool) {
 	allowed := func(id string) bool { return teams[id] }
 	users := []*domain.User{&data.Viewer}
 	for i := range data.Users {

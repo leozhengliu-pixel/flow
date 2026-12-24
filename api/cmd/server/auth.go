@@ -666,7 +666,7 @@ func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, a
 		})
 		saveSettingCollection(data, meetingsSettingsKey, meetings)
 	}
-	redactAPIKeyReferencesForTeams(data, allowed)
+	redactAPIKeyReferences(data, allowed)
 }
 
 type teamMembershipUpdateInput struct {
