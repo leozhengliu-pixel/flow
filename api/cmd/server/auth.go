@@ -505,7 +505,7 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 	}
 	// Direct callers have not run filterKeyDocuments to own the rows.
 	data.Documents = slices.Clone(data.Documents)
-	applyAPIKeyProjectionWithTeams(data, key, apiKeyTeamSet(key))
+	finishAPIKeyProjection(data, key, apiKeyTeamSet(key))
 }
 
 func apiKeyTeamSet(key domain.APIKey) map[string]bool {
@@ -516,11 +516,18 @@ func apiKeyTeamSet(key domain.APIKey) map[string]bool {
 	return allowed
 }
 
-func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, allowed map[string]bool) {
+// Keep team filtering and final reference redaction together on every response.
+// Only references verified against the returned rows go on the wire.
+func finishAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey, allowed map[string]bool) {
 	filterApplicationScopeProjection(data, key)
 	if !apiKeyTeamRestrictionSelected(key) {
 		return
 	}
+	applyAPIKeyProjectionWithTeams(data, key, allowed)
+	redactAPIKeyReferences(data, allowed)
+}
+
+func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, allowed map[string]bool) {
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
 	data.Issues = slices.DeleteFunc(data.Issues, func(issue domain.Issue) bool { return !allowed[issue.Team.ID] })
 	data.Cycles = slices.DeleteFunc(data.Cycles, func(cycle domain.Cycle) bool { return !allowed[cycle.TeamID] })
@@ -586,14 +593,16 @@ func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, a
 	if len(data.Documents) > 0 {
 		for index := range data.Documents {
 			doc := &data.Documents[index]
-			// Reference redaction below also filters these nested slices.
+			// Final reference redaction needs owned slices even when the
+			// project rows were not loaded for team filtering.
+			doc.ProjectIDs = slices.Clone(doc.ProjectIDs)
 			doc.InheritedTeamIDs = slices.Clone(doc.InheritedTeamIDs)
 			doc.Permissions = slices.Clone(doc.Permissions)
 			if len(doc.TeamIDs) > 0 {
 				doc.TeamIDs = slices.DeleteFunc(slices.Clone(doc.TeamIDs), func(id string) bool { return !allowed[id] })
 			}
-			if len(doc.ProjectIDs) > 0 {
-				doc.ProjectIDs = slices.DeleteFunc(slices.Clone(doc.ProjectIDs), func(id string) bool { return !visibleProjects[id] })
+			if data.Projects != nil && len(doc.ProjectIDs) > 0 {
+				doc.ProjectIDs = slices.DeleteFunc(doc.ProjectIDs, func(id string) bool { return !visibleProjects[id] })
 			}
 			if doc.IssueID != "" && !visibleIssue(doc.IssueID) {
 				doc.IssueID = ""
@@ -674,7 +683,6 @@ func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, a
 		})
 		saveSettingCollection(data, meetingsSettingsKey, meetings)
 	}
-	redactAPIKeyReferences(data, allowed)
 }
 
 type teamMembershipUpdateInput struct {

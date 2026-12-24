@@ -1906,7 +1906,7 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool {
 		return !webhookWithinKeyTeams(item, key)
 	})
-	applyAPIKeyProjectionWithTeams(data, key, teams)
+	finishAPIKeyProjection(data, key, teams)
 }
 
 func (s *server) updateWorkspaceSettings(w http.ResponseWriter, r *http.Request) {
