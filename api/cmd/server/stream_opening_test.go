@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,62 @@ func fillRealtimeBudget(t *testing.T, budget *realtimeBudget, left int64) {
 		t.Fatal("the budget is in use")
 	}
 	t.Cleanup(func() { budget.release(held) })
+}
+
+func checkStreamOpeningRetry(t *testing.T, response *http.Response, delay time.Duration) {
+	t.Helper()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := response.Header.Get("Retry-After")
+	if response.StatusCode != http.StatusServiceUnavailable || retry != fmt.Sprint(int(delay/time.Second)) ||
+		response.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("opening returned %d, Retry-After %q, type %q", response.StatusCode, retry, response.Header.Get("Content-Type"))
+	}
+	var fields []string
+	for _, line := range strings.Split(string(body), "\n") {
+		if line != "" && !strings.HasPrefix(line, ":") {
+			fields = append(fields, line)
+		}
+	}
+	if !strings.HasSuffix(string(body), "\n\n") || len(fields) != 1 || fields[0] != fmt.Sprintf("retry: %d", delay.Milliseconds()) {
+		t.Fatalf("expected only a retry field, got %q", fields)
+	}
+}
+
+func TestStreamOpeningRetryWhenBudgetIsFull(t *testing.T) {
+	s := &server{realtime: newRealtimeHub()}
+	cleanupTestServer(t, s)
+	fillRealtimeBudget(t, s.realtime.budget, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/realtime/events", nil)
+	r.Header.Set("Last-Event-ID", "42")
+	w := httptest.NewRecorder()
+	apiErrorEnvelope(http.HandlerFunc(s.realtimeEvents)).ServeHTTP(w, r)
+	response := w.Result()
+	defer response.Body.Close()
+	checkStreamOpeningRetry(t, response, busyDeadlineRetryAfter)
+}
+
+func TestStreamOpeningRetryDuringAuthentication(t *testing.T) {
+	handler := apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeAuthCheckFailure(w, context.DeadlineExceeded)
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/realtime/events?sync=2", nil))
+	assertDatabaseOutage(t, w)
+	response := w.Result()
+	defer response.Body.Close()
+	checkStreamOpeningRetry(t, response, busyDeadlineRetryAfter)
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/realtime/presence", nil))
+	assertDatabaseOutage(t, w)
+	if !json.Valid(w.Body.Bytes()) {
+		t.Fatal("expected a JSON error for the roster request")
+	}
 }
 
 // A stream that is let in gets its first frame and stays open, even when the
@@ -104,6 +162,7 @@ func TestStreamRefusesAFirstFrameWithoutRoom(t *testing.T) {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 200))
 		t.Fatalf("answered %d, Retry-After %q, %q", response.StatusCode, response.Header.Get("Retry-After"), body)
 	}
+	checkStreamOpeningRetry(t, response, time.Second)
 }
 
 // Fifty streams that open at the same moment all get their first frame on
