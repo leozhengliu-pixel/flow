@@ -39,9 +39,13 @@ type chatPlatformError struct {
 	Retryable     bool
 	SendTimedOut  bool
 	WindowExpired bool
+	Incomplete    bool
 }
 
 func (e *chatPlatformError) Error() string {
+	if e.Incomplete {
+		return "Chat thread is incomplete. Some waiting comments expired."
+	}
 	if e.WindowExpired {
 		return "Chat delivery is unconfirmed. Another attempt would exceed the 55-minute retry window."
 	}

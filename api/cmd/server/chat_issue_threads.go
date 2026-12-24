@@ -281,6 +281,11 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 	// A temporary edit failure leaves its version unchanged for the retry.
 	var editErr error
 	sent, present := 0, map[string]bool{}
+	expired := false
+	expire := func() {
+		expired = true
+		editErr = &chatPlatformError{WindowExpired: true, Incomplete: true}
+	}
 	// chatReplyToThread also scopes each message to its current root.
 	scope := chatKey(binding.ID, issue.ID)
 	// A saved mirror wins if we stopped between recording it and removing the waiting entry.
@@ -293,7 +298,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 				continue
 			}
 			if time.Since(entry.CreatedAt) >= 55*time.Minute {
-				editErr = &chatPlatformError{WindowExpired: true}
+				expire()
 			} else if mirrored[entry.ItemID].ThreadID != thread.ID {
 				if err := s.chatWaitingComment(ctx, record, binding, thread, entry, users.Users, payload.Request); err != nil {
 					return err
@@ -307,8 +312,20 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		}
 		return nil
 	}
+	resumeReplacement := func() error {
+		err := resume(s.store.ChatThreadItems(ctx, record.WorkspaceKey, record.ConnectionID, thread.ID))
+		var platform *chatPlatformError
+		if chatMessageGone(err) && errors.As(err, &platform) {
+			// A later job attempt can replace this root.
+			platform.Retryable = true
+		}
+		if err == nil && expired {
+			return editErr
+		}
+		return err
+	}
 	prepare := func(id string, deleted bool) chatThreadStart {
-		start := chatThreadStart{syncFrom: snapshot, replacedRoot: thread.RootMessageID, incomplete: len(items) == 1000 || more != "" && len(comments) > 0 && !comments[0].CreatedAt.Before(thread.SyncFrom)}
+		start := chatThreadStart{syncFrom: snapshot, replacedRoot: thread.RootMessageID, incomplete: expired || len(items) == 1000 || more != "" && len(comments) > 0 && !comments[0].CreatedAt.Before(thread.SyncFrom)}
 		add := func(entry domain.ChatThreadItem) {
 			if len(start.waiting) >= chatThreadSyncLimit-sent {
 				start.incomplete = true
@@ -325,6 +342,12 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		} else {
 			for _, entry := range items {
 				if entry.ItemType == "waiting_comment" && !present[entry.ItemID] && mirrored[entry.ItemID].ThreadID == "" {
+					if time.Since(entry.CreatedAt) >= 55*time.Minute {
+						expire()
+						start.incomplete = true
+						present[entry.ItemID] = true
+						continue
+					}
 					add(entry)
 				}
 			}
@@ -345,7 +368,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			return err
 		}
 		// Only the initial pass can replace a missing root.
-		return resume(s.store.ChatThreadItems(ctx, record.WorkspaceKey, record.ConnectionID, thread.ID))
+		return resumeReplacement()
 	}
 	reply := func(id string, deleted bool, card map[string]any, key string) (string, error) {
 		previous := thread.ID
@@ -353,7 +376,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		if err != nil || previous == thread.ID {
 			return message, err
 		}
-		return "", resume(s.store.ChatThreadItems(ctx, record.WorkspaceKey, record.ConnectionID, thread.ID))
+		return "", resumeReplacement()
 	}
 	for _, comment := range comments {
 		if err := ctx.Err(); err != nil {
