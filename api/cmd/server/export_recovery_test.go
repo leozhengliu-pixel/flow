@@ -318,7 +318,7 @@ func TestExportRecoveryRecentPage(t *testing.T) {
 	}
 	save := func() {
 		if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.exports", "", nil, func(data *domain.Bootstrap) error {
-			data.ExportJobs = history
+			data.ExportJobs = append([]domain.ExportJob(nil), history...)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -363,5 +363,33 @@ func TestExportRecoveryRecentPage(t *testing.T) {
 	}
 	if !seen[history[161].ID] {
 		t.Error("older job missed")
+	}
+	// A busy workspace can fill both pages. The next pass still visits
+	// the newest jobs in the other workspace.
+	key := idgen.New("a-")
+	_, err = f.repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.users[0]), "Other exports", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.workspaces = append(f.workspaces, key)
+	next.ID = idgen.New("export_")
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.exports", "", nil, func(data *domain.Bootstrap) error {
+		data.ExportJobs = []domain.ExportJob{next}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cursor = nil
+	for range 2 {
+		jobs, cursor, err = f.repo.DueExports(t.Context(), []string{key, f.key}, now, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, job := range jobs {
+			seen[job.ID] = true
+		}
+	}
+	if !seen[next.ID] {
+		t.Error("the longer history hid another workspace")
 	}
 }
