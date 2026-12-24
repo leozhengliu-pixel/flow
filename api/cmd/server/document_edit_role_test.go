@@ -642,3 +642,38 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentKeyRolesBelongToEachCopy(t *testing.T) {
+	key := domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"open"}}
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/old", nil)
+	r = r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, key))
+	s := &server{}
+	for _, id := range []string{"shared", ""} {
+		for _, liveRestricted := range []bool{false, true} {
+			live := domain.Document{ID: id, SlugID: "current", TeamIDs: []string{"open"}, Restricted: liveRestricted}
+			deleted := domain.Document{ID: id, SlugID: "old", TeamIDs: []string{"open"}, Restricted: !liveRestricted}
+			raw, err := json.Marshal(deleted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := domain.Bootstrap{Viewer: domain.User{ID: "reader"}, ViewerRole: "member", ViewerTeamIDs: []string{"open"}, Teams: []domain.Team{{ID: "open"}},
+				Documents: []domain.Document{live}, Trash: []domain.TrashEntry{{ID: "removed", ResourceType: "document", Payload: raw}}}
+			if id == "" {
+				other := deleted
+				other.SlugID = "second"
+				data.Documents = append(data.Documents, other)
+			}
+			filterBootstrapForAPIKey(&data, r)
+			for _, doc := range data.Documents {
+				if role := s.requestDocumentRole(r.Context(), data, doc); (role == "none") != doc.Restricted {
+					t.Errorf("live id=%q slug=%q restricted=%t role=%q", id, doc.SlugID, doc.Restricted, role)
+				}
+			}
+			w := httptest.NewRecorder()
+			_, _, shown := s.selectScaleDocument(w, r, data, "old", true)
+			if shown == deleted.Restricted {
+				t.Errorf("trash id=%q restricted=%t shown=%t", id, deleted.Restricted, shown)
+			}
+		}
+	}
+}

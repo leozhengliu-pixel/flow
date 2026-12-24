@@ -196,6 +196,7 @@ dialect	./cmd/server	TestColdRouteBindings
 dialect	./cmd/server	TestColdRoutingFollowsTheTable
 dialect	./cmd/server	TestColdSettingsRoutesDifferential
 dialect	./cmd/server	TestColdTemplateLargeDifferential
+dialect	./cmd/server	TestCollaborationDocumentArchivedGrant
 dialect	./cmd/server	TestCollaborationDocumentAuthorityAndLifetime
 dialect	./cmd/server	TestCollaborationDocumentDifferential
 dialect	./cmd/server	TestCollaborationDocumentGrowthAndSource
