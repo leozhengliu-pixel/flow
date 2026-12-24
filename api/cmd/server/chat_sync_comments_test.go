@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -82,6 +83,10 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 	})
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	at := time.Date(2026, 11, 13, 1, 2, 3, 0, time.UTC)
+	f.binding.CreatedAt = at.Add(-time.Hour)
+	if err := repo.PutChatBinding(t.Context(), workspace, f.binding); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name                  string
 		posts, patches, items int
@@ -158,6 +163,7 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 					later := first
 					later.DisplayName = "Wrong later directory name"
 					next.Users = []domain.User{first, later}
+					next.Teams = append(slices.Clone(data.Teams), domain.Team{ID: "sw65-parent", Key: "PAR", Name: "Parent"})
 					next.TeamSettings[issue.Team.ID] = domain.TeamSettings{TeamID: issue.Team.ID, ParentTeamID: "sw65-parent", InheritWorkflowStatuses: true}
 					next.TeamSettings["sw65-parent"] = domain.TeamSettings{TeamID: "sw65-parent", DefaultStateID: "sw65-state"}
 					next.States = []domain.WorkflowState{{ID: "sw65-state", TeamID: "sw65-parent", Name: "Inherited exact workflow", Default: true}}
@@ -348,5 +354,443 @@ func TestChatSyncCommentsContinuesAfterEditFailure(t *testing.T) {
 				t.Fatalf("unexpected mirror %s version=%d deleted=%v", item.ItemID, item.Version, item.Deleted)
 			}
 		}
+	}
+}
+
+func TestChatReplacementWaitingComments(t *testing.T) {
+	for _, mode := range []string{"two-waiting", "retry", "edit", "deletion"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue := chatFixture(t)
+			ctx := t.Context()
+			at := time.Now().UTC().Add(-time.Hour)
+			if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
+				comments := []domain.Comment{{ID: "historical", Version: 1, Body: "Before sync", CreatedAt: at.Add(-time.Minute), User: data.Viewer}}
+				add := func(id, body string, version int64) {
+					comments = append(comments, domain.Comment{ID: id, Version: version, Body: body, CreatedAt: at.Add(time.Duration(len(comments)) * time.Minute), User: data.Viewer})
+				}
+				if mode == "edit" {
+					add("known", "Current revision", 2)
+				} else if mode != "deletion" {
+					add("first", "First waiting", 1)
+					add("known", "Already posted", 1)
+					if mode == "two-waiting" {
+						add("second", "Second waiting", 1)
+					}
+				}
+				data.Comments[issue.ID] = comments
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			old, err := db.repo.PutChatThread(ctx, db.key, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: issue.ID, RootMessageID: "root", BindingID: f.binding.ID, SyncFrom: at})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok, err := db.repo.InsertChatThreadItem(ctx, db.key, f.record.ConnectionID, domain.ChatThreadItem{ThreadID: old.ID, ItemType: chatThreadItemComment, ItemID: "known", MessageID: "mirror", Origin: domain.ChatThreadOriginFlow, Version: 1, CreatedAt: at.Add(2 * time.Minute)})
+			if err != nil || !ok {
+				t.Fatal("existing reply", err)
+			}
+			platform := f.threadPlatform(t)
+			platform.gone["root"], platform.gone["mirror"] = true, true
+			syncComments := func() error {
+				return f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "waiting"}, chatNotificationJob{Event: "comment.created", EventAt: at})
+			}
+			if mode == "retry" {
+				transport := http.DefaultTransport
+				http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(r.URL.Path, "/reply") && r.URL.Path != chatReplyPath(old.RootMessageID) {
+						return chatTestResponse(500, `{"code":500}`), nil
+					}
+					return transport.RoundTrip(r)
+				})
+				err := syncComments()
+				http.DefaultTransport = transport
+				if !chatTransient(err) || len(platform.calls) != 1 || f.thread(t, issue.ID).ID == old.ID {
+					t.Fatalf("expected a saved replacement before a temporary reply error: %v", err)
+				}
+			}
+			err = syncComments()
+			next := f.thread(t, issue.ID)
+			items, readErr := db.repo.ChatThreadItems(ctx, db.key, f.record.ConnectionID, next.ID)
+			if readErr != nil || next.ID == old.ID {
+				t.Fatal("replacement missing", readErr)
+			}
+			if err != nil {
+				t.Fatalf("after replacement, replies=%d saved items=%d error=%v", len(platform.calls)-1, len(items), err)
+			}
+			if err := syncComments(); err != nil {
+				t.Fatal("repeat sync", err)
+			}
+			var replies []string
+			for _, call := range platform.calls {
+				if chatThreadReplyTo(call) == next.RootMessageID {
+					replies = append(replies, fmt.Sprint(call.body["content"]))
+				}
+			}
+			want := 1
+			if mode == "two-waiting" {
+				want = 2
+			}
+			if len(replies) != want || len(items) != want {
+				t.Fatalf("cutoff advanced=%t replies=%d saved items=%d want=%d", next.SyncFrom.After(at.Add(3*time.Minute)), len(replies), len(items), want)
+			}
+			if mode == "retry" || mode == "two-waiting" {
+				if !strings.Contains(replies[0], "First waiting") || want == 2 && !strings.Contains(replies[1], "Second waiting") {
+					t.Fatal("waiting replies out of order")
+				}
+			} else if items[0].ItemID != "known" || mode == "deletion" && !items[0].Deleted || mode == "edit" && items[0].Version != 2 {
+				t.Fatal("replacement reply state missing")
+			}
+		})
+	}
+}
+
+func pendingThreadFixture(t *testing.T, count int) (*chatWorkflowFixture, *scaleDatabase, domain.Issue, *chatThreadPlatform) {
+	t.Helper()
+	f, db, issue := chatFixture(t)
+	at := time.Now().UTC().Add(-time.Hour)
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
+		data.Comments[issue.ID] = nil
+		for i := range count {
+			id := fmt.Sprintf("waiting-%02d", i)
+			data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: id, Body: id, User: data.Viewer, Version: 1, CreatedAt: at.Add(time.Duration(i) * time.Second)})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.repo.PutChatThread(t.Context(), db.key, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: issue.ID, RootMessageID: "root", BindingID: f.binding.ID, SyncFrom: at}); err != nil {
+		t.Fatal(err)
+	}
+	platform := f.threadPlatform(t)
+	platform.gone["root"] = true
+	return f, db, issue, platform
+}
+
+func TestChatReplacementBound(t *testing.T) {
+	f, _, issue, platform := pendingThreadFixture(t, chatThreadSyncLimit+1)
+	f.binding.Language = "en"
+	for range 2 {
+		if err := f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: "bound"}, chatNotificationJob{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(platform.calls) != chatThreadSyncLimit+1 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "incomplete") {
+		t.Fatalf("expected an incomplete thread and %d replies, calls=%d", chatThreadSyncLimit, len(platform.calls))
+	}
+}
+
+func TestChatReplacementRestart(t *testing.T) {
+	for _, mode := range []string{"restart", "two-workers"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			peer := &server{store: openScaleServerTestStore(t, db.config)}
+			if _, ok := peer.store.BootstrapFor(db.key); !ok {
+				t.Fatal("workspace missing")
+			}
+			run := func(ctx context.Context, s *server, key string) error {
+				return s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: key}, chatNotificationJob{})
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			overlap := false
+			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+				res, err := transport.RoundTrip(r)
+				if !overlap && err == nil && res.StatusCode == 200 && strings.HasSuffix(r.URL.Path, "/reply") {
+					overlap = true
+					if mode == "restart" {
+						cancel()
+					} else if err := run(t.Context(), peer, "peer"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return res, err
+			})
+			if err := run(ctx, f.s, "original"); !overlap || (mode == "restart") != (err != nil) {
+				t.Fatalf("overlap=%v err=%v", overlap, err)
+			}
+			if err := run(t.Context(), peer, "resumed"); err != nil {
+				t.Fatal(err)
+			}
+			items, err := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, f.thread(t, issue.ID).ID)
+			if err != nil || len(items) != 1 || items[0].ItemID != "waiting-00" || len(platform.calls) != 3 || platform.calls[1].body["uuid"] != platform.calls[2].body["uuid"] || len(f.responseIDs) != 2 {
+				t.Fatalf("calls=%d messages=%d saved=%d err=%v", len(platform.calls), len(f.responseIDs), len(items), err)
+			}
+		})
+	}
+}
+
+func TestChatReplacementAccess(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 2)
+	run := func() error {
+		return f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: "access"}, chatNotificationJob{})
+	}
+	transport := http.DefaultTransport
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/reply") && r.URL.Path != chatReplyPath("root") {
+			return chatTestResponse(500, `{"code":500}`), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	err := run()
+	http.DefaultTransport = transport
+	if !chatTransient(err) {
+		t.Fatal("expected a waiting reply", err)
+	}
+	// Rewriting the root with just the old fields must preserve waiting work.
+	next := f.thread(t, issue.ID)
+	if _, err := db.repo.PutChatThread(t.Context(), db.key, next); err != nil {
+		t.Fatal(err)
+	}
+	blocked := f.binding
+	blocked.Enabled = false
+	if err := db.repo.PutChatBinding(t.Context(), db.key, blocked); err != nil {
+		t.Fatal(err)
+	}
+	_ = run()
+	if len(platform.calls) != 1 {
+		t.Fatal("reply while binding disabled")
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
+		data.Comments[issue.ID] = slices.DeleteFunc(data.Comments[issue.ID], func(c domain.Comment) bool { return c.ID == "waiting-00" })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.PutChatBinding(t.Context(), db.key, f.binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(platform.calls) != 2 || !strings.Contains(fmt.Sprint(platform.calls[1].body["content"]), "waiting-01") {
+		t.Fatalf("expected only the remaining comment, calls=%d", len(platform.calls))
+	}
+}
+
+func seedWaitingComment(t *testing.T, f *chatWorkflowFixture, issue domain.Issue, id string, at time.Time) {
+	t.Helper()
+	thread := f.thread(t, issue.ID)
+	ok, err := f.s.store.InsertChatThreadItem(t.Context(), f.record.WorkspaceKey, f.record.ConnectionID, domain.ChatThreadItem{
+		ThreadID: thread.ID, ItemType: "waiting_comment", ItemID: id, MessageID: chatKey(chatKey(f.binding.ID, issue.ID), "comment", id), Origin: domain.ChatThreadOriginFlow, CreatedAt: at,
+	})
+	if err != nil || !ok {
+		t.Fatal("waiting comment", ok, err)
+	}
+}
+
+func TestChatReplacementWhileWaiting(t *testing.T) {
+	for _, mode := range []string{"carry", "gone-again"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, chatThreadSyncLimit+1)
+			f.binding.Language = "en"
+			at := time.Now().UTC().Add(-50 * time.Minute)
+			seedWaitingComment(t, f, issue, "waiting-00", at)
+			seedWaitingComment(t, f, issue, "waiting-01", at.Add(time.Second))
+			run := func() error {
+				return f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: "carry"}, chatNotificationJob{})
+			}
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/reply") && r.URL.Path != chatReplyPath("root") {
+					if mode == "gone-again" {
+						return chatTestResponse(400, `{"code":230110}`), nil
+					}
+					return chatTestResponse(500, `{"code":500}`), nil
+				}
+				return transport.RoundTrip(r)
+			})
+			err := run()
+			http.DefaultTransport = transport
+			if len(platform.calls) != 1 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "incomplete") {
+				t.Fatalf("expected one incomplete replacement, calls=%d err=%v", len(platform.calls), err)
+			}
+			thread := f.thread(t, issue.ID)
+			entries, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, thread.ID)
+			if readErr != nil || len(entries) != chatThreadSyncLimit || !entries[0].CreatedAt.Equal(at) || !entries[1].CreatedAt.Equal(at.Add(time.Second)) || entries[2].ItemID != "waiting-02" {
+				t.Fatalf("waiting entries=%d err=%v", len(entries), readErr)
+			}
+			if mode == "gone-again" {
+				if !chatMessageGone(err) || chatJobFinal(err, domain.ChatJob{Attempts: 1}) || !chatJobFinal(err, domain.ChatJob{Attempts: 8}) {
+					t.Fatal("expected second root refusal", err)
+				}
+				return
+			}
+			if !chatTransient(err) {
+				t.Fatal("expected temporary failure", err)
+			}
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if len(platform.calls) != 1+chatThreadSyncLimit {
+				t.Fatal("reply count", len(platform.calls)-1)
+			}
+			for i, call := range platform.calls[1:] {
+				if chatThreadReplyTo(call) != thread.RootMessageID || !strings.Contains(fmt.Sprint(call.body["content"]), fmt.Sprintf("waiting-%02d", i)) {
+					t.Fatal("unexpected reply", i)
+				}
+			}
+		})
+	}
+}
+
+func TestChatReplacementHandledOnce(t *testing.T) {
+	for _, mode := range []string{"current", "expired", "new-binding"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			platform.gone["root"] = false
+			at := time.Now().UTC().Add(-time.Minute)
+			if mode == "expired" {
+				at = at.Add(-time.Hour)
+			}
+			seedWaitingComment(t, f, issue, "waiting-00", at)
+			if mode == "new-binding" {
+				if err := db.repo.DeleteChatBinding(t.Context(), db.key, f.record.ConnectionID, f.binding.ID); err != nil {
+					t.Fatal(err)
+				}
+				f.binding.ID += "-new"
+				if err := db.repo.PutChatBinding(t.Context(), db.key, f.binding); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: mode}, chatNotificationJob{})
+			if mode == "expired" {
+				var failure *chatPlatformError
+				if !errors.As(err, &failure) || !failure.WindowExpired || len(platform.calls) != 0 {
+					t.Fatalf("expired replies=%d err=%v", len(platform.calls), err)
+				}
+			} else if err != nil || len(platform.calls) != 1 || chatThreadReplyTo(platform.calls[0]) != "root" {
+				t.Fatalf("replies=%d err=%v", len(platform.calls), err)
+			}
+		})
+	}
+}
+
+func TestChatThreadLastSendCheck(t *testing.T) {
+	for _, mode := range []string{"revoked", "retargeted", "replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			platform.gone["root"] = mode == "replacement"
+			seedWaitingComment(t, f, issue, "waiting-00", time.Now().UTC())
+			slots := 0
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if !strings.HasPrefix(q, "INSERT INTO chat_request_limits") {
+					return
+				}
+				slots++
+				if mode == "replacement" {
+					if slots != 2 {
+						return
+					}
+					if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.move", issue.ID, nil, func(data *domain.Bootstrap) error {
+						moved := domain.Team{ID: "other-team", Name: "Other", Key: "OTHER", Private: true}
+						data.Teams = append(data.Teams, moved)
+						for i := range data.Issues {
+							if data.Issues[i].ID == issue.ID {
+								data.Issues[i].Team = moved
+								data.Issues[i].Version++
+								return nil
+							}
+						}
+						return sql.ErrNoRows
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				b := f.binding
+				if mode == "retargeted" {
+					b.ChatID += "-other"
+				} else {
+					now := time.Now().UTC()
+					b.RevokedAt = &now
+				}
+				if err := db.repo.PutChatBinding(t.Context(), db.key, b); err != nil {
+					t.Fatal(err)
+				}
+			})
+			err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: mode}, chatNotificationJob{})
+			if slots == 0 || mode == "replacement" && slots != 2 || len(platform.calls) != 0 || err == nil {
+				t.Fatalf("slots=%d posts=%d err=%v", slots, len(platform.calls), err)
+			}
+		})
+	}
+}
+
+func TestChatThreadExpiredBeforeMove(t *testing.T) {
+	f, _, issue, platform := pendingThreadFixture(t, 2)
+	f.binding.Language = "en"
+	seedWaitingComment(t, f, issue, "waiting-00", time.Now().UTC().Add(-time.Hour))
+	seedWaitingComment(t, f, issue, "waiting-01", time.Now().UTC())
+	err := f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: "move"}, chatNotificationJob{})
+	if err == nil || !strings.Contains(err.Error(), "incomplete") || len(platform.calls) != 2 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "incomplete") || !strings.Contains(fmt.Sprint(platform.calls[1].body["content"]), "waiting-01") {
+		t.Fatalf("posts=%d err=%v", len(platform.calls), err)
+	}
+}
+
+func TestChatThreadReplacementOrder(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 2)
+	seedWaitingComment(t, f, issue, "waiting-00", time.Now().UTC().Add(time.Minute))
+	err := f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: "order"}, chatNotificationJob{})
+	if err != nil || len(platform.calls) != 3 || !strings.Contains(fmt.Sprint(platform.calls[1].body["content"]), "waiting-00") {
+		t.Fatalf("posts=%d err=%v", len(platform.calls), err)
+	}
+	items, err := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, f.thread(t, issue.ID).ID)
+	if err != nil || len(items) != 2 {
+		t.Fatal("mirrored items", len(items), err)
+	}
+}
+
+func TestChatThreadConcurrentReplacement(t *testing.T) {
+	f, _, issue, platform := pendingThreadFixture(t, 1)
+	run := func(key string) error {
+		return f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: key}, chatNotificationJob{})
+	}
+	transport := http.DefaultTransport
+	defer func() { http.DefaultTransport = transport }()
+	overlap := false
+	http.DefaultTransport = chatWorkflowTransport(func(r *http.Request) (*http.Response, error) {
+		res, err := transport.RoundTrip(r)
+		if !overlap && r.URL.Query().Get("receive_id_type") == "chat_id" {
+			overlap = true
+			if err := run("peer"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return res, err
+	})
+	if err := run("first"); err != nil || !overlap || len(f.responseIDs) != 2 || len(platform.calls) != 3 || platform.calls[0].body["uuid"] != platform.calls[1].body["uuid"] {
+		t.Fatalf("overlap=%v messages=%d err=%v", overlap, len(f.responseIDs), err)
+	}
+}
+
+func TestChatThreadRelinkCutoff(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 2)
+	platform.gone["root"] = false
+	seedWaitingComment(t, f, issue, "waiting-00", time.Now().UTC())
+	// The group already shows an earlier version of the other comment.
+	if ok, err := db.repo.InsertChatThreadItem(t.Context(), db.key, f.record.ConnectionID, domain.ChatThreadItem{
+		ThreadID: f.thread(t, issue.ID).ID, ItemType: chatThreadItemComment, ItemID: "waiting-01", MessageID: "posted", Origin: domain.ChatThreadOriginFlow, CreatedAt: time.Now().UTC(),
+	}); err != nil || !ok {
+		t.Fatal("posted comment", ok, err)
+	}
+	if err := db.repo.DeleteChatBinding(t.Context(), db.key, f.record.ConnectionID, f.binding.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.binding.ID += "-new"
+	f.binding.CreatedAt = time.Now().UTC()
+	if err := db.repo.PutChatBinding(t.Context(), db.key, f.binding); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.s.chatSyncIssueComments(t.Context(), f.record, f.binding, issue, domain.ChatJob{DedupKey: "relink"}, chatNotificationJob{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(platform.calls) != 1 || platform.calls[0].method != http.MethodPatch || !strings.HasSuffix(platform.calls[0].path, "/posted") {
+		t.Fatalf("expected only the edit of the posted comment, got %d calls: %+v", len(platform.calls), platform.calls)
 	}
 }

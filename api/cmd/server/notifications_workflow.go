@@ -2534,6 +2534,9 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 		id := "delivery_" + notification.ID + "_" + channel
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id })
 		if index >= 0 {
+			if channel == "chat" && status == "pending" {
+				data.NotificationDeliveries[index].NextAttemptAt = nil
+			}
 			data.NotificationDeliveries[index].Status, data.NotificationDeliveries[index].UpdatedAt = status, now
 			return
 		}

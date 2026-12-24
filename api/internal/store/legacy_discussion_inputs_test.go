@@ -187,7 +187,7 @@ func legacyDiscussionInputsWant(full domain.Bootstrap, issueID string) (domain.B
 		users[activity.Actor.ID] = true
 	}
 	for index, item := range full.NotificationDeliveries {
-		want.NotificationDeliveries = append(want.NotificationDeliveries, domain.NotificationDelivery{ID: item.ID})
+		want.NotificationDeliveries = append(want.NotificationDeliveries, domain.NotificationDelivery{ID: item.ID, NextAttemptAt: item.NextAttemptAt})
 		deliveryOrdinals = append(deliveryOrdinals, index)
 	}
 	for index, item := range full.ThreadSubscriptions {
@@ -960,5 +960,49 @@ func TestLegacyDiscussionMergeCancellation(t *testing.T) {
 	source.Release()
 	if view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("canceled callback input retained work")
+	}
+}
+
+func TestChatLegacyDiscussionOccurrenceDue(t *testing.T) {
+	view := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	data := legacyDiscussionInputsData(domain.Workspace{ID: "discussion", URLKey: "discussion"}, 1000)
+	later := time.Now().UTC().Add(time.Minute)
+	data.NotificationDeliveries[0] = domain.NotificationDelivery{ID: "delivery_notice_chat", Channel: "chat", Status: "delivering", NextAttemptAt: &later}
+	source := legacyDiscussionInputsPrepare(t, view, data)
+	scope := fullScope(t, source)
+	want, err := source.Select(t.Context(), scope, 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := view.loadLegacyDiscussionInputs(t.Context(), source, "sw91-issue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	now := time.Now().UTC()
+	for _, d := range []*domain.NotificationDelivery{&want.NotificationDeliveries[0], &read.Data.NotificationDeliveries[0]} {
+		d.Status, d.UpdatedAt, d.NextAttemptAt = "pending", now, nil
+	}
+	result, err := read.MergeCallback(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Release()
+	legacyIssueImageCompare(t, result, scope, want)
+}
+
+func TestChatWebhookDisableRetryTime(t *testing.T) {
+	view := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	later := time.Now().UTC().Add(time.Minute)
+	pending := domain.NotificationDelivery{ID: "delivery_notice_chat", Channel: "chat", Status: "pending"}
+	prior := pending
+	prior.NextAttemptAt = &later
+	source := legacyCountWriteCapture(t, domain.Bootstrap{NotificationDeliveries: []domain.NotificationDelivery{prior}})
+	defer source.Release()
+	w := &webhookFailureWriteWork{ctx: t.Context(), store: view}
+	defer w.close()
+	data, err := webhookDisablePersistInputs(w, source, domain.Bootstrap{NotificationDeliveries: []domain.NotificationDelivery{pending}})
+	if err != nil || len(data.NotificationDeliveries) != 1 || data.NotificationDeliveries[0].NextAttemptAt != nil {
+		t.Fatal("pending chat schedule", err)
 	}
 }

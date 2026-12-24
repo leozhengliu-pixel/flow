@@ -139,7 +139,7 @@ export const chatIntegrationsZhCN: Record<string, string> = {
   "A workspace administrator must link their account first to verify the organization.": "需要工作区管理员先关联账号以验证所属组织。",
   "This chat account is already linked to another Flow account.": "此聊天账号已关联到其他 Flow 账号。",
   "Application setup is incomplete. Disconnect and configure it again.": "应用配置未完成。请断开连接后重新配置。",
-  "Message delivery is unconfirmed. Check whether the message arrived.": "无法确认消息是否送达。请检查消息是否已收到。",
+  "Message delivery is unconfirmed. Check whether the message arrived before retrying.": "无法确认消息是否送达。请在重试前检查消息是否已收到。",
   "Messages could not be delivered. Check the bot's permissions, group access and application credentials.": "消息无法送达。请检查机器人权限、群访问权限和应用凭据。",
   "A member's chat request failed inside Flow and was not retried. The server log has the details.": "成员的聊天请求在 Flow 内部处理失败，未再重试。详情见服务端日志。",
   "The app has not been granted {scopes}. Without im:message.group_msg, replies in issue threads become comments only when they mention the bot; without im:message.p2p_msg:readonly, direct messages don't reach Flow. Grant the permissions and publish a new app version.": "应用尚未获得以下权限：{scopes}。没有 im:message.group_msg（获取群组中所有消息），事项话题中的回复只有 @ 机器人时才会成为评论；没有 im:message.p2p_msg:readonly（读取用户发给机器人的单聊消息），私聊消息不会到达 Flow。请开通权限并发布新版本应用。",

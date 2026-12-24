@@ -10,8 +10,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deleting an issue keeps sub-issues you can’t edit, along with everything below them. The confirmation excludes only sub-issues known to be read-only and explains when they will stay. Undo puts detached sub-issues back unless they have a new parent. Recently deleted checks current access when listing, restoring or permanently deleting an item. Document rules stay the same.
 
 - Removing a relation between two issues now needs read access to both, as adding one does. For someone who cannot see the other issue the relation is not shown, and removing it answers 404.
-- Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
+- Check the current group and issue before sending issue cards and comments. A newly linked group receives no earlier comments.
+- Keep waiting replies in order when a thread is replaced, retry if the new thread disappears, and indicate when comments are missing.
+- Retry personal chat account lookups once a minute for up to an hour and check the other linked account when available.
+- Keep queued personal chat notices when the workspace URL changes.
+- Show personal chat messages as delivered when accepted, even if the card controls could not be attached.
+- Send the latest update to a grouped personal chat notice, skip superseded messages and respect the chat platform’s retry time.
+- Keep a personal chat delivery unconfirmed after a timeout or interrupted send until receipt is confirmed. Check for receipt before retrying.
+- Preserve chat connection health when the server stops during delivery.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
+- Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
 - An issue that a workflow creates on its schedule starts without subscribers, because nobody started that run. A person who runs the workflow still follows the issue it creates.
 - Take a person off a team's issues when directory sync removes them from the team, as removing them by hand already does: they are unassigned and stop following. Deleting a person in the directory now always takes them out of every linked team and ends their access to the workspace: a failure in one team is reported at the end instead of stopping the rest, and the audit log records every step.
 - Ask only people who can open the issue, or its team when there is no issue, to approve a coding session. Someone who was removed from the team is no longer asked, and people who joined by invitation are.

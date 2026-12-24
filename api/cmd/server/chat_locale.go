@@ -82,6 +82,7 @@ var chatIMTexts = map[string][2]string{
 	"replied":                        {"%s replied", "%s 回复了"},
 	"edited_in_flow":                 {"Edited in Flow", "已在 Flow 中编辑"},
 	"comment_deleted":                {"This comment was deleted in Flow.", "此评论已在 Flow 中删除。"},
+	"thread_incomplete":              {"This thread is incomplete. Open the issue to see all comments.", "此话题中的评论不完整。请打开事项查看全部评论。"},
 	"thread_comment_deleted":         {"A comment in this thread was deleted in Flow.", "此话题中的一条评论已在 Flow 中删除。"},
 	"project_update":                 {"Project update", "项目更新"},
 	"initiative_update":              {"Initiative update", "目标更新"},
