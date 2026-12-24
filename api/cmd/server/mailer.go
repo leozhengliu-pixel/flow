@@ -461,6 +461,9 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	defer client.Close()
+	if err := client.Hello("localhost"); err != nil {
+		return err
+	}
 	if m.port != "465" {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(config); err != nil {
@@ -498,6 +501,11 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	// The server already accepted the message before QUIT.
+	if quitBy := time.Now().Add(2 * time.Second); quitBy.Before(deadline) {
+		if err := raw.SetDeadline(quitBy); err != nil {
+			return nil
+		}
+	}
 	_ = client.Quit()
 	return nil
 }
