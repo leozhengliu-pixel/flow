@@ -149,6 +149,13 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 	}
 	if config.Driver == "sqlite" {
 		first(t.Context())
+		if writer == "key" && !deletingFirst {
+			// Finish the key's queued activity write before the peer opens
+			// its read-then-write transaction on the same SQLite file.
+			if err := repo.DrainCredentialActivity(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Without a coordinator the second server does not hear of the first
 		// commit: give it the current copy.
 		stale := peer
