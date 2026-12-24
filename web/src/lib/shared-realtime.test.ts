@@ -166,7 +166,7 @@ describe('shared realtime stream', () => {
     })
     afterEach(() => vi.unstubAllGlobals())
 
-    it.each([false, true])('isolates project streams by access stamp with retained store %s', async retained => {
+    it.each([[false, 'old'], [false, 'fresh'], [true, 'old'], [true, 'fresh']] as const)('isolates project streams with retained store %s and %s tab first', async (retained, leader) => {
       const join = (epoch: string) => {
         const core = makeBootstrap()
         const client = new SyncClient({ schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
@@ -180,22 +180,25 @@ describe('shared realtime stream', () => {
         }))
         return { view, client }
       }
-      const old = join('old'), fresh = join('fresh'), peer = join('fresh')
+      const firstTab = join(leader)
+      const old = leader === 'old' ? firstTab : join('old')
+      const fresh = leader === 'fresh' ? firstTab : join('fresh')
+      const peer = join('fresh')
       try {
         await act(async () => settle())
         expect(FakeStream.live()).toHaveLength(2)
         expect(locks!.holderCount()).toBe(retained ? 3 : 2)
-        const [first, second] = FakeStream.live()
+        const stream = (epoch: string) => FakeStream.live().find(item => new URL(item.url, 'http://localhost').searchParams.get('authzEpoch') === epoch)!
         await act(async () => {
-          first.open(); second.open()
-          first.emit('reset', { type: 'workspace.resync_required' })
-          second.emit('opaque', { type: 'sync.delta', payload: { schema: 2, authzEpoch: 'old', transaction: { seq: '99' } } })
+          stream('old').open(); stream('fresh').open()
+          stream('old').emit('reset', { type: 'workspace.resync_required' })
+          stream('fresh').emit('opaque', { type: 'sync.delta', payload: { schema: 2, authzEpoch: 'old', transaction: { seq: '99' } } })
           await settle()
         })
         expect(old.client.disposed).toBe(true)
         expect(fresh.client.disposed).toBe(false)
         expect(peer.client.disposed).toBe(false)
-        await act(async () => { second.emit('reset', { type: 'workspace.resync_required' }); await settle() })
+        await act(async () => { stream('fresh').emit('reset', { type: 'workspace.resync_required' }); await settle() })
         expect(fresh.client.disposed).toBe(true)
         expect(peer.client.disposed).toBe(true)
       } finally {
