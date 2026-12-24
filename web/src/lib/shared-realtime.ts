@@ -508,7 +508,32 @@ class SharedRealtime {
 
 /** Joins (or starts) the shared stream. Returns a disposer. */
 export function connectSharedRealtime(options: SharedRealtimeOptions): () => void {
-  const shared = new SharedRealtime(options)
-  shared.start()
-  return () => shared.dispose()
+  let shared: SharedRealtime | undefined
+  let cursor = options.cursor?.()
+  const start = () => {
+    if (shared) return
+    shared = new SharedRealtime({
+      ...options,
+      cursor: () => cursor,
+      onAppliedCursor(value) {
+        cursor = value
+        options.onAppliedCursor?.(value)
+      },
+    })
+    shared.start()
+  }
+  const pause = () => {
+    if (!shared) return
+    shared.dispose()
+    shared = undefined
+    options.onStatus(false)
+  }
+  const lifecycle = new AbortController()
+  const { signal } = lifecycle
+  document.addEventListener('freeze', pause, { signal })
+  document.addEventListener('resume', start, { signal })
+  window.addEventListener('pagehide', pause, { signal })
+  window.addEventListener('pageshow', start, { signal })
+  start()
+  return () => { lifecycle.abort(); shared?.dispose() }
 }

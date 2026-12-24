@@ -609,6 +609,36 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it('releases both locks when frozen and rejoins without advancing the stopped tab', async () => {
+      const listen = vi.spyOn(document, 'addEventListener')
+      const first = openTab(projects)
+      const lifecycle = (type: string) => {
+        const handler = listen.mock.calls.find(call => call[0] === type)?.[1]
+        if (typeof handler === 'function') handler.call(document, new Event(type))
+      }
+      const second = openTab(projects)
+      try {
+        await settle()
+        const stream = FakeStream.live()[0]
+        stream.emit('101', { type: 'sync.delta', seq: 101 })
+        await settle()
+        lifecycle('freeze')
+        await settle()
+        expect(stream.closed).toBe(true)
+        expect(owners([first, second])).toEqual([second])
+        const next = FakeStream.live()[0]
+        expect(next.url).toContain('since=101')
+        next.emit('102', { type: 'sync.delta', seq: 102 })
+        await settle()
+        expect(deliveries(first)).toEqual(['sync.delta:101'])
+        lifecycle('resume')
+        await settle()
+        expect(owners([first, second])).toEqual([second])
+        expect(FakeStream.live()).toEqual([next])
+        expect(deliveries(first)).toEqual(['sync.delta:101', 'sync.delta:102'])
+      } finally { listen.mockRestore(); first.dispose(); second.dispose() }
+    })
+
     it('keeps one local writer when Web Locks are unavailable', async () => {
       const list = openTab({ ...projects, useLocks: false })
       await settle(1000)
@@ -624,6 +654,28 @@ describe('shared realtime stream', () => {
         expect(owners([list, row, peer])).toHaveLength(1)
         expect(FakeStream.live()).toHaveLength(1)
       } finally { list.dispose(); row.dispose(); peer.dispose() }
+    })
+
+    it('drops queued requests on sign-out and restores only the current workspace on page show', async () => {
+      const first = openTab(projects)
+      const waiting = openTab(projects)
+      await settle()
+      waiting.dispose()
+      first.dispose()
+      const next = openTab({ ...projects, workspace: 'other' })
+      try {
+        await settle()
+        expect(locks!.holderCount()).toBe(2)
+        FakeStream.live()[0].emit('101', { type: 'sync.delta', seq: 101 })
+        window.dispatchEvent(new Event('pagehide'))
+        await settle()
+        expect(locks!.holderCount()).toBe(0)
+        expect(FakeStream.live()).toHaveLength(0)
+        window.dispatchEvent(new Event('pageshow'))
+        await settle()
+        expect(owners([first, waiting, next])).toEqual([next])
+        expect(FakeStream.live().map(stream => stream.url)).toEqual(['/api/realtime/events?workspace=other&sync=2&since=101'])
+      } finally { next.dispose() }
     })
 
     it('shares two connections and one local writer across five tabs of each kind', async () => {
