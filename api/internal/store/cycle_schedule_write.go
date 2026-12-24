@@ -591,7 +591,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		if familyScope {
-			// The profile's own in-transaction family and issue sequence,
+			// The profile's own in-transaction family,
 			// resolved exactly where the scoped writer resolves them.
 			if ids, err = family.issueFamily(ctx, tx, workspace, attempt.owner, attempt.rows, cloned, scope, ids); err != nil {
 				return err
@@ -605,6 +605,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if err != nil {
 			return err
+		}
+		if action, ok := profile.(*commentActionResolveProfile); ok {
+			if err := action.lockSequence(ctx, tx, workspace, attempt.owner, cloned, records); err != nil {
+				return err
+			}
 		}
 		if filter, ok := profile.(interface {
 			filterIssueRecords(MutationScope, map[string]storedIssueRecord)

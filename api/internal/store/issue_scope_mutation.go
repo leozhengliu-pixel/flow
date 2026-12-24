@@ -112,13 +112,6 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		defer tx.Rollback()
-		if issueRenumbering(ctx) {
-			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
-			if err != nil {
-				return err
-			}
-			data.NextIssueNumber = max(data.NextIssueNumber, next)
-		}
 		lock := ""
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
@@ -128,7 +121,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		// Load the named records (and, for family-aware events, their parents
 		// and related issues) in batched id lookups rather than one round trip
 		// per record.
-		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids)
+		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids, needsFamily && issueRenumbering(ctx), batch.Update.ParentID)
 		if err != nil {
 			return err
 		}
@@ -345,6 +338,13 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					loaded[issue.ID] = issue
 				}
 			}
+		}
+		if issueRenumbering(ctx) {
+			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
+			if err != nil {
+				return err
+			}
+			data.NextIssueNumber = max(data.NextIssueNumber, next)
 		}
 		keys := make([]string, 0, len(loaded))
 		data.Issues = []domain.Issue{}

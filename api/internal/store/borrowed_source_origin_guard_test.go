@@ -276,7 +276,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "af919e023b189c3be84dd2fc48daaef380fcfe8dfc606d378d8c63d840889670",
 		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "9ca3d3419e4ca07b636e4e57ca221f4c5f0192b4859563bb176aaa3eeba72b52",
+		"cycle_schedule_write.go":        "3dce66a4a94118d4b43486622b5c922df0132ad656777d0fef12c0834211540c",
 		"delivery_context.go":            "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
 		// Preflight does not borrow callback inputs. Timestamp binding ends before each parser lease is released.
 		"desktop_ack_write.go": "db0b43f428e99d0cd59eaef71b37b76b70624ad8ca1a0ad6da68c2a4eaf0ebd7",
@@ -451,7 +451,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"fenced_webhook.go": "4ea9611c533f4d9d9545acaa88fbc94ce9a36f5b5bacb1c16e51596b7c920f8c",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
-		"team_mutation.go": "14835dfafb67239ad92fe6f6eaef523f978011bc15be70cd0936af8c5e57e61d",
+		"team_mutation.go": "6fdde9b5b3faae8fb464a7fbd03a006be26544dc0e4523fbfc78aea805815525",
 		// Borrows policy from the same database and workspace, then returns
 		// an owned copy of the viewer and team settings required by the route.
 		"legacy_comment_action_read.go": "aaa7405d4c4e7d493a72bde40bd3f575a2ac8aa08274b75998b1f787cbad11ed",

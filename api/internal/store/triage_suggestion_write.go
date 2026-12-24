@@ -553,13 +553,6 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			return err
 		}
 		defer tx.Rollback()
-		if renumber {
-			// Like the legacy writers, lock the sequence before any other
-			// row, in the order issue creation takes them.
-			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {
-				return err
-			}
-		}
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
@@ -580,6 +573,11 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		records, err := attempt.rows.load(ctx, ids, true)
 		if err != nil {
 			return err
+		}
+		if renumber {
+			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {
+				return err
+			}
 		}
 		// The payload map and key list; the decoded issues are admitted by
 		// their measured size where they are decoded.

@@ -97,10 +97,13 @@ func inheritedIssueGrants(ids []string, parents map[string]string, own map[strin
 // would fix what the later one sees; call this in no other transaction. SQLite
 // refuses the first write of a transaction that read before such a change,
 // which repeats the attempt too.
-func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, workspace string, ids []string) (*InheritedIssueGrants, error) {
+func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, workspace string, ids []string, lockFamily bool, parent *string) (*InheritedIssueGrants, error) {
 	inherited, wanted := ctx.Value(inheritedIssueGrantsKey{}).(*InheritedIssueGrants)
 	if !wanted {
-		return nil, nil
+		if !lockFamily {
+			return nil, nil
+		}
+		inherited = &InheritedIssueGrants{newParent: optionalString(parent)}
 	}
 	readParents := func(query string, args []any) (map[string]string, error) {
 		rows, err := tx.QueryContext(ctx, query, args...)
@@ -128,7 +131,7 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 		return nil, err
 	}
 	inherited.loaded, inherited.parents, inherited.grants, inherited.locked = true, parents, nil, nil
-	if !slices.ContainsFunc(ids, func(id string) bool { parent, found := parents[id]; return found && parent != inherited.newParent }) {
+	if !lockFamily && !slices.ContainsFunc(ids, func(id string) bool { parent, found := parents[id]; return found && parent != inherited.newParent }) {
 		return inherited, nil
 	}
 	chain := []string{}
@@ -163,6 +166,9 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 	inherited.locked = make(map[string]bool, len(held))
 	for _, id := range held {
 		inherited.locked[id] = true
+	}
+	if !wanted || len(chain) == 0 {
+		return inherited, nil
 	}
 	clause, args = bindList("issue_id", chain)
 	rows, err := tx.QueryContext(ctx, `SELECT issue_id,subject_type,subject_id FROM issue_permission_records WHERE workspace_key=? AND `+clause+` ORDER BY issue_id,subject_type,subject_id`, append([]any{workspace}, args...)...)

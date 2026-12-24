@@ -200,20 +200,6 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				err = refused
 			}
 		}()
-		if issueRenumbering(ctx) && s.BoundedMetadataEnabled() {
-			// The installed image holds NextIssueNumber (issueTeamMove).
-			if metadata.NextIssueNumber, err = s.issueUpdateSequence(ctx, tx, workspace); err != nil {
-				return err
-			}
-		} else if issueRenumbering(ctx) {
-			// Lock the sequence before any issue row, in the order issue
-			// creation takes them.
-			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
-			if err != nil {
-				return err
-			}
-			metadata.NextIssueNumber = max(metadata.NextIssueNumber, next)
-		}
 		lock := ""
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
@@ -454,6 +440,17 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		if len(metadata.Issues) > 1000 {
 			return fmt.Errorf("%w: issue family exceeds the synchronous mutation limit", ErrInvalidValue)
+		}
+		if issueRenumbering(ctx) && s.BoundedMetadataEnabled() {
+			if metadata.NextIssueNumber, err = s.issueUpdateSequence(ctx, tx, workspace); err != nil {
+				return err
+			}
+		} else if issueRenumbering(ctx) {
+			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
+			if err != nil {
+				return err
+			}
+			metadata.NextIssueNumber = max(metadata.NextIssueNumber, next)
 		}
 		var target *domain.Issue
 		for i := range metadata.Issues {

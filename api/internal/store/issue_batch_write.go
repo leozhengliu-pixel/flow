@@ -514,12 +514,6 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		defer tx.Rollback()
-		if renumber {
-			// Like the legacy writer, lock the sequence before any other row.
-			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {
-				return err
-			}
-		}
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
@@ -532,7 +526,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
-		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids)
+		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids, needsFamily && issueRenumbering(ctx), update.ParentID)
 		if err != nil {
 			return err
 		}
@@ -543,6 +537,11 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		if err := inherited.check(ids, loaded); err != nil {
 			return err
+		}
+		if renumber {
+			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {
+				return err
+			}
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(loaded))*4096+64<<10); err != nil {
 			return err

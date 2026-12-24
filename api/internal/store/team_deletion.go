@@ -414,13 +414,13 @@ func collectTeamDeletionRecords(snap *teamDeletionSnapshot, next domain.Bootstra
 	return changes
 }
 
-func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, teamID string) (int64, error) {
+func readTeamIssueDeletion(ctx context.Context, tx *sqlTx, workspace, teamID string) ([]string, map[issueStatsKey]int64, error) {
 	if teamID == "" {
-		return 0, nil
+		return nil, nil, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,project_id,assignee_id,state_id,state_type,priority,archived FROM issue_records WHERE workspace_key=? AND team_id=?`, workspace, teamID)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	ids := []string{}
 	deltas := map[issueStatsKey]int64{}
@@ -429,7 +429,7 @@ func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, team
 		var priority, archived int
 		if err := rows.Scan(&id, &project, &assignee, &state, &stateType, &priority, &archived); err != nil {
 			rows.Close()
-			return 0, err
+			return nil, nil, err
 		}
 		ids = append(ids, id)
 		addIssueStats(deltas, &issueStatsDimensions{Team: teamID, Project: project, Assignee: assignee, State: state, Type: stateType, Priority: priority, Archived: archived}, -1)
@@ -437,7 +437,14 @@ func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, team
 	err = rows.Err()
 	rows.Close()
 	if err != nil || len(ids) == 0 {
-		return 0, err
+		return nil, nil, err
+	}
+	return ids, deltas, nil
+}
+
+func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, teamID string, ids []string, deltas map[issueStatsKey]int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
 	}
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return 0, err
@@ -505,4 +512,94 @@ func deleteRowsByIDs(ctx context.Context, tx *sqlTx, table, column, workspace st
 		}
 	}
 	return nil
+}
+
+// A team deletion can advance authorization on its first inline or split
+// change. Hold all affected rows before either representation is written.
+func lockTeamDeletion(ctx context.Context, tx *sqlTx, workspace, workspaceID, team string, changes []metadataRecordChange) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE", workspaceID, team); err != nil {
+		return err
+	}
+	if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+		return err
+	}
+	keys := make([]RecordKey, 0, len(changes))
+	for _, c := range changes {
+		keys = append(keys, RecordKey{c.field, c.key})
+	}
+	if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+		return err
+	}
+	return lockMatchingIssues(ctx, tx, workspace, "team_id=?", team)
+}
+
+func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, workspace string, ids []string, changes []metadataRecordChange, inline []string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	slices.Sort(ids)
+	index := ""
+	if tx.dialect == "mysql" {
+		index = " FORCE INDEX (PRIMARY)"
+	}
+	versions := make([]RecordKey, 0, len(ids)+len(changes)+1)
+	if len(inline) > 0 {
+		versions = append(versions, RecordKey{"@core", "root"})
+	}
+	fields := make([]string, 0, len(changes))
+	for _, c := range changes {
+		fields = append(fields, c.field)
+		if !slices.Contains(inline, c.field) {
+			versions = append(versions, RecordKey{c.field, c.key})
+		}
+	}
+	for _, id := range ids {
+		versions = append(versions, RecordKey{"issues", id})
+	}
+	for batch := range slices.Chunk(ids, issueRecordBatchSize) {
+		clause, args := bindList("issue_id", batch)
+		if err := lockRows(ctx, tx, "SELECT issue_id FROM issue_permission_records"+index+" WHERE workspace_key=? AND "+clause+" ORDER BY issue_id,subject_type,subject_id FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
+			return err
+		}
+	}
+	for _, kind := range []string{"activity", "comment", issueFieldHistoryKind, "notification"} {
+		for batch := range slices.Chunk(ids, issueRecordBatchSize) {
+			clause, args := bindList("resource_id", batch)
+			rows, err := tx.QueryContext(ctx, "SELECT "+recordJournalContentFieldSQL("kind")+",resource_id,id FROM workspace_content_records"+index+" WHERE workspace_key=? AND kind=? AND "+clause+" ORDER BY resource_id,id FOR UPDATE", append([]any{workspace, kind}, args...)...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var field, resource, id string
+				if err := rows.Scan(&field, &resource, &id); err != nil {
+					rows.Close()
+					return err
+				}
+				key, err := json.Marshal([2]string{resource, id})
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				versions = append(versions, RecordKey{field, string(key)})
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+		}
+	}
+	slices.SortFunc(versions, compareRecordKeys)
+	for batch := range slices.Chunk(slices.Compact(versions), recordFenceBatch) {
+		if _, err := tx.lockRecordVersions(workspace, batch, true); err != nil {
+			return err
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	slices.Sort(fields)
+	clause, args := bindList("field", slices.Compact(fields))
+	return lockRows(ctx, tx, "SELECT field FROM metadata_field_versions WHERE workspace_key=? AND "+clause+" ORDER BY field FOR UPDATE", append([]any{workspace}, args...)...)
 }

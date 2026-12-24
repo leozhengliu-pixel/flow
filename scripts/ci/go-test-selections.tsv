@@ -1807,6 +1807,7 @@ dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteWithoutWorkspaceLock
 dialect	./internal/store	TestIssueSearchCandidateProjectionDifferential
 dialect	./internal/store	TestIssueSearchMigrationDifferential
+dialect	./internal/store	TestIssueSequenceAfterBatchRows
 dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
@@ -2883,6 +2884,7 @@ dialect	./internal/store	TestSmallRecordWriterBehindPeer
 dialect	./internal/store	TestSummaryFallbackSessionOrder
 dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestTeamCreateDisplayProjection
+dialect	./internal/store	TestTeamPurgeLocksBeforePolicy
 dialect	./internal/store	TestTeamSetupPeerBeforeCreate
 dialect	./internal/store	TestTeamStartupArchiveBurst
 dialect	./internal/store	TestTeamStartupBuiltinRefresh

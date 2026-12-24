@@ -1103,9 +1103,14 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	if cascade != nil {
 		tx = cascade.tx
 	}
+	deleting := event != nil && event.Type == "team.deleted"
 	if tx == nil {
 		var err error
-		if tx, err = s.db.BeginTx(ctx, nil); err != nil {
+		var options *sql.TxOptions
+		if deleting {
+			options = s.recordTxOptions()
+		}
+		if tx, err = s.db.BeginTx(ctx, options); err != nil {
 			return 0, err
 		}
 		defer tx.Rollback()
@@ -1140,9 +1145,25 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	for _, change := range upserts {
 		fields = append(fields, change.field)
 	}
+	if deleting {
+		if err := lockTeamDeletion(ctx, tx, workspaceKey, next.Workspace.ID, event.AggregateID, upserts); err != nil {
+			return 0, err
+		}
+	}
 	inline, err := s.inlineMetadataFields(ctx, tx, workspaceKey, fields...)
 	if err != nil {
 		return 0, err
+	}
+	var ids []string
+	var deltas map[issueStatsKey]int64
+	if deleting {
+		ids, deltas, err = readTeamIssueDeletion(ctx, tx, workspaceKey, event.AggregateID)
+		if err != nil {
+			return 0, err
+		}
+		if err := lockTeamDeletionChildren(ctx, tx, workspaceKey, ids, upserts, inline); err != nil {
+			return 0, err
+		}
 	}
 	rows, positions := upserts, []int(nil)
 	if len(inline) > 0 {
@@ -1169,8 +1190,8 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		upserts[position] = rows[index]
 	}
 	var removedIssues int64
-	if event != nil && event.Type == "team.deleted" {
-		removedIssues, err = deleteTeamOwnedIssueRecords(ctx, tx, workspaceKey, event.AggregateID)
+	if deleting {
+		removedIssues, err = deleteTeamOwnedIssueRecords(ctx, tx, workspaceKey, event.AggregateID, ids, deltas)
 		if err != nil {
 			return 0, err
 		}

@@ -51,7 +51,11 @@ func TestProjectChildLifecycleTeamDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if n, err := deleteTeamOwnedIssueRecords(ctx, tx, workspace, issue.Team.ID); err != nil || n != 1 {
+	ids, deltas, err := readTeamIssueDeletion(ctx, tx, workspace, issue.Team.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := deleteTeamOwnedIssueRecords(ctx, tx, workspace, issue.Team.ID, ids, deltas); err != nil || n != 1 {
 		t.Fatalf("team removal: issues=%d err=%v", n, err)
 	}
 	if err := tx.Commit(); err != nil {
