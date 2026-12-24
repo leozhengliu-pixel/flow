@@ -300,3 +300,18 @@ func TestCommitRolledBack(t *testing.T) {
 		}
 	}
 }
+
+func TestMembershipWriteUnconfirmedCommit(t *testing.T) {
+	failure := &pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"}
+	db := sql.OpenDB(commitErrorConnector{failure: failure})
+	defer db.Close()
+	repo := &SQLiteStore{db: &sqlDatabase{DB: db}}
+	attempts := 0
+	err := repo.membershipWrite(t.Context(), func(context.Context, *sqlTx) error {
+		attempts++
+		return nil
+	})
+	if attempts != 1 || !errors.Is(err, ErrCommitOutcomeUnknown) || !errors.Is(err, failure) {
+		t.Fatalf("unconfirmed commit: %d attempts, %v", attempts, err)
+	}
+}

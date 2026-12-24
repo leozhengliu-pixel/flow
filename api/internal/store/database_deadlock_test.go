@@ -173,3 +173,47 @@ func TestSCIMUserUnknownCommitOutcome(t *testing.T) {
 		t.Fatalf("read committed user: %v", err)
 	}
 }
+
+func TestEraseAccountRetriesInCatalogOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	user, _, err := f.Register(ctx, "Leaving", idgen.New("leaving-")+"@example.test", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts, notices int
+	f.SetAccountAccessSink(func(id string) {
+		if id == user.ID {
+			notices++
+		}
+	})
+	defer f.SetAccountAccessSink(nil)
+	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.ctx.Value(sqlStatementObserverKey{}) == nil {
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			tx.writeErr = &pgconn.PgError{Code: "40P01"}
+		}
+	}})
+	defer f.db.commitHooks.Store(nil)
+	var order []string
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		for _, prefix := range []string{"DELETE FROM personal_data_exports", "UPDATE workspace_departures", "DELETE FROM workspace_invitations", "DELETE FROM auth_account_state"} {
+			if strings.HasPrefix(q, prefix) {
+				order = append(order, prefix)
+			}
+		}
+	})
+	if err := f.EraseAccount(observed, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	const want = "DELETE FROM personal_data_exports,UPDATE workspace_departures,DELETE FROM workspace_invitations,DELETE FROM auth_account_state"
+	if attempts != 2 || notices != 1 || strings.Join(order, ",") != want+","+want {
+		t.Fatalf("attempts %d notices %d order %v", attempts, notices, order)
+	}
+	if got, err := f.UserByID(ctx, user.ID); err != nil || !got.Deleted {
+		t.Fatal("account still active", err)
+	}
+}

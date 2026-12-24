@@ -1360,7 +1360,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	// which may have been created on another server.
 	data, workspaceKey, ok := s.currentWorkspaceByID(ctx, workspaceID)
 	if !ok {
-		return nil, fmt.Errorf("workspace %q: %w", workspaceID, errors.New("not found"))
+		return nil, ErrAuthForbidden
 	}
 	teamKey := ""
 	if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
@@ -1481,6 +1481,16 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 					return err
 				}
 			}
+		}
+		var catalogID string
+		if err := tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+s.documentBodyReadLock(), workspaceKey).Scan(&catalogID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrAuthForbidden
+			}
+			return err
+		}
+		if catalogID != workspaceID {
+			return ErrAuthForbidden
 		}
 		if leaving {
 			tree, err := s.lockSCIMTeamTree(ctx, tx, workspaceKey)

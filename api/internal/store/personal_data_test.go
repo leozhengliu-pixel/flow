@@ -203,3 +203,71 @@ func TestAccountWorkspaceChecksLoadPeerCreations(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountWorkspaceChecksAfterPeerRename(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+	old := idgen.New("before-")
+	data, err := f.CreateWorkspace(ctx, "Before", old, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	renamed := data.Workspace
+	renamed.URLKey = idgen.New("after-")
+	if _, err := f.UpdateWorkspace(ctx, old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	defer f.DeleteWorkspace(ctx, renamed.URLKey)
+	if err := peer.ReloadWorkspace(ctx, renamed.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	if !peer.HasWorkspace(old) || !peer.HasWorkspace(renamed.URLKey) {
+		t.Fatal("expected both keys on the peer")
+	}
+	// Both copies have the same ID. Neither lookup should depend on map iteration order.
+	for range 128 {
+		for _, lookup := range []func(context.Context, string) ([]string, error){peer.AccountWorkspaces, peer.SoleAdminWorkspaces} {
+			keys, err := lookup(ctx, f.data.Viewer.ID)
+			if err != nil || !slices.Contains(keys, renamed.URLKey) || slices.Contains(keys, old) {
+				t.Fatalf("workspace keys %v, %v", keys, err)
+			}
+		}
+	}
+}
+
+func TestMemberErasureDeletesInvitationsBeforeMemberships(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	u := originTestMember(t, f.SQLiteStore, f.data, "Erase "+ws)
+	inv, err := f.Invite(ctx, ws, f.data.Viewer.ID, u.Email, "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		for _, table := range []string{"workspace_invitations", "team_memberships", "workspace_memberships"} {
+			if strings.HasPrefix(q, "DELETE FROM "+table+" ") {
+				order = append(order, table)
+			}
+		}
+	})
+	if err := f.ErasePersonFromWorkspace(observed, f.data.Workspace.URLKey, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(order, []string{"workspace_invitations", "team_memberships", "workspace_memberships"}) {
+		t.Errorf("deletion order %v", order)
+	}
+	var count int
+	if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_invitations WHERE id=?", inv.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("invitation remains", count, err)
+	}
+	if err := f.EraseAccount(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+}

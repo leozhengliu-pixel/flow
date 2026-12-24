@@ -1421,6 +1421,7 @@ dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
+dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
 dialect	./cmd/server	TestWorkspacePurgeResumesOnStalePeer
 dialect	./cmd/server	TestWorkspaceReloadRunsAsPeerInstall
@@ -1459,6 +1460,7 @@ dialect	./internal/store	TestAccountJoinedDefaultsAndSort
 dialect	./internal/store	TestAccountLiteralCountErrorsAndNativeValues
 dialect	./internal/store	TestAccountOrphanAndBodyGrowth
 dialect	./internal/store	TestAccountOutputTransferAndBorrowedValues
+dialect	./internal/store	TestAccountWorkspaceChecksAfterPeerRename
 dialect	./internal/store	TestAccountWorkspaceChecksLoadPeerCreations
 dialect	./internal/store	TestActorRetryIsolation
 dialect	./internal/store	TestActorRoleReadUnderTheStoreLock
@@ -1717,6 +1719,8 @@ dialect	./internal/store	TestDirectoriesPinnedSnapshot
 dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDirectorySyncLocksTeamMembersBeforeChanges
 dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
+dialect	./internal/store	TestDirectoryTeamSyncAfterPeerCatalogRemoval
+dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
 dialect	./internal/store	TestDiscussionCreationRefreshCoverage
 dialect	./internal/store	TestDiscussionCreationRefreshShared
 dialect	./internal/store	TestDiscussionCreationRefreshTimestamp
@@ -1825,6 +1829,7 @@ dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDroppedCommitIsUnpublished
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
+dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
 dialect	./internal/store	TestEventReceiversOnReplicaBehind
 dialect	./internal/store	TestEventReceiversRefusedWithoutWorkRoom
@@ -2328,9 +2333,11 @@ dialect	./internal/store	TestLoopStampWriterBehindPeerReloadsOffLock
 dialect	./internal/store	TestLoopStampWriterCommitsOnceAfterCatchUp
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
+dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
 dialect	./internal/store	TestMemberGroupSharedScope
+dialect	./internal/store	TestMembershipWriteUnconfirmedCommit
 dialect	./internal/store	TestMetadataCommitMarksEachWorkspace
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
@@ -3085,6 +3092,7 @@ dialect	./internal/store	TestSCIMGroupAccountIDCase
 dialect	./internal/store	TestSCIMGroupLockedLists
 dialect	./internal/store	TestSCIMGroupReadAfterCommit
 dialect	./internal/store	TestSCIMGroupReadBatches
+dialect	./internal/store	TestSCIMGroupRechecksResolvedAdditions
 dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMGuestInvitationWithoutTeam
 dialect	./internal/store	TestSCIMInvitationEffectiveRole
@@ -3805,6 +3813,7 @@ dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
+dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestWorkspaceReloadFullRetry
 dialect	./internal/store	TestWorkspaceReloadGenerationTrace

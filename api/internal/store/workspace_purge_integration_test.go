@@ -199,7 +199,7 @@ func TestExternalDatabaseWorkspacePurge(t *testing.T) {
 		if table.byID {
 			value = other.ID
 		}
-		if _, err := repo.deleteWorkspaceRows(ctx, table.table, table.column, value); err != nil {
+		if _, err := repo.deleteWorkspaceRows(ctx, other, table.table, table.column, value); err != nil {
 			t.Fatal(err)
 		}
 	}

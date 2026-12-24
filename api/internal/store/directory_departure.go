@@ -2,27 +2,37 @@ package store
 
 import "context"
 
+// Directory writes require a live catalog row. Erasure can still finish
+// cleaning up a workspace after it leaves the catalog.
+func (s *SQLiteStore) lockDirectoryViewer(ctx context.Context, tx *sqlTx, ws, user string) (lockedViewer, error) {
+	v, err := s.lockViewerAfterMemberships(ctx, tx, ws, user)
+	if err == nil && v.workspace == "" {
+		return v, ErrAuthForbidden
+	}
+	return v, err
+}
+
 // Only directory-owned accounts are disabled globally. Lock their sessions
 // before memberships, but check administrators only in the acting workspace.
 func (s *SQLiteStore) lockDirectoryDeparture(ctx context.Context, tx *sqlTx, ws, user string, linked bool) (lockedViewer, error) {
-	var v lockedViewer
-	var err error
 	if linked {
-		v, err = s.lockViewerTx(ctx, tx, ws, user)
+		if err := s.lockMembershipsOf(ctx, tx, ws, user); err != nil {
+			return lockedViewer{}, err
+		}
 	} else {
 		if err := lockAccountRows(ctx, tx, user); err != nil {
-			return v, err
+			return lockedViewer{}, err
 		}
 		if tx.dialect != "sqlite" {
 			if err := lockWorkspaceMembershipRows(ctx, tx, ws, []string{user}); err != nil {
-				return v, err
+				return lockedViewer{}, err
 			}
 			if err := lockMemberTeams(ctx, tx, ws, user); err != nil {
-				return v, err
+				return lockedViewer{}, err
 			}
 		}
-		v, err = s.lockViewerAfterMemberships(ctx, tx, ws, user)
 	}
+	v, err := s.lockDirectoryViewer(ctx, tx, ws, user)
 	if err != nil {
 		return v, err
 	}

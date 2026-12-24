@@ -510,10 +510,131 @@ func TestPendingPurgeReservesWorkspaceKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = peer.CreateWorkspaceWith(ctx, "New", key, "us", func(*domain.Bootstrap) error {
-		receipt.Status = WorkspacePurgePurging
-		return f.SaveWorkspaceDeletionReceipt(ctx, receipt)
+		// Install a new reservation between the preflight and the insert.
+		receipt.WorkspaceID = idgen.New("pending-")
+		_, err := f.db.ExecContext(ctx, `INSERT INTO workspace_deletion_receipts(`+workspaceReceiptColumns+`) VALUES(?,?,?,?,?,'',?,'{}',NULL)`, receipt.WorkspaceID, key, receipt.RequestRef, formatStoredTime(receipt.RequestedAt), formatStoredTime(receipt.StartedAt), WorkspacePurgePurging)
+		return err
 	})
 	if !errors.Is(err, ErrWorkspaceKeyTaken) {
 		t.Fatalf("create: %v", err)
+	}
+}
+
+func TestWorkspacePurgePeerFinishesDuringRows(t *testing.T) {
+	t.Run("after entry", func(t *testing.T) { testPurgePeerFinishes(t, 0) })
+	t.Run("between batches", func(t *testing.T) { testPurgePeerFinishes(t, workspacePurgeBatch) })
+}
+
+func testPurgePeerFinishes(t *testing.T, beforePause int) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("batches-")
+	if _, err := f.CreateWorkspace(ctx, "First", key, "us"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	receipt, started, err := f.BeginWorkspacePurge(ctx, key, time.Now().Add(time.Minute))
+	if err != nil || !started {
+		t.Fatal("begin purge", err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	target := receipt.Target()
+	seed := func(n int) {
+		t.Helper()
+		for n > 0 {
+			var values []string
+			var args []any
+			for range min(n, 100) {
+				values = append(values, "(?,'comment','parent',?,'',?,1)")
+				args = append(args, key, fmt.Sprint(n), []byte(`{}`))
+				n--
+			}
+			if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data,record_version) VALUES`+strings.Join(values, ","), args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seed(beforePause + 1)
+	if err := f.RemoveWorkspaceFromCatalog(ctx, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	var nextID string
+	var metadata [32]byte
+	finish := func() {
+		done := receipt
+		done.Counts = map[string]int64{}
+		if err := f.PurgeWorkspaceRows(ctx, target, done.Counts); err != nil || done.Counts["workspace_content_records"] < 1 {
+			t.Fatal("resume rows", done.Counts["workspace_content_records"], err)
+		}
+		now := time.Now().UTC()
+		done.Status, done.CompletedAt = WorkspacePurgeCompleted, &now
+		if err := f.SaveWorkspaceDeletionReceipt(ctx, done); err != nil {
+			t.Fatal(err)
+		}
+		next, err := f.CreateWorkspace(ctx, "Replacement", key, "us")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextID = next.Workspace.ID
+		seed(1)
+		metadata = metadataHash(t, f.SQLiteStore, key)
+	}
+	batch := false
+	paused := WithSQLStatementObserver(ctx, func(query string) {
+		if nextID != "" && strings.HasPrefix(query, "DELETE FROM ") {
+			t.Error("peer attempted another delete after completion")
+		}
+		if strings.HasPrefix(query, "SELECT workspace_key,status FROM workspace_deletion_receipts") && !strings.HasSuffix(query, peer.documentBodyReadLock()) {
+			t.Fatal("receipt read without the shared lock")
+		}
+		if strings.HasPrefix(query, "DELETE FROM workspace_content_records ") {
+			batch = true
+		}
+	})
+	if beforePause == 0 {
+		// The peer has checked the catalog and dropped its local copy.
+		peer.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+			if workspace == key && event.Type == "workspace.deleted" {
+				finish()
+			}
+		})
+		defer peer.SetRealtimeSink(nil)
+	} else {
+		peer.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) {
+			if tx.ctx.Value(sqlStatementObserverKey{}) != nil && batch && nextID == "" {
+				finish()
+			}
+		}})
+		defer peer.db.commitHooks.Store(nil)
+	}
+	counts := map[string]int64{}
+	err = peer.PurgeWorkspaceRows(paused, target, counts)
+	if nextID == "" {
+		t.Fatal("peer did not reach the pause", err)
+	}
+	defer f.DeleteWorkspace(ctx, key)
+	if !errors.Is(err, ErrWorkspacePurgeCompleted) || counts["workspace_content_records"] != int64(beforePause) {
+		t.Errorf("expected to stop after completion, deleted %d rows, err=%v", counts["workspace_content_records"], err)
+	}
+	if id, err := f.WorkspaceIDForKey(ctx, key); err != nil || id != nextID || metadataHash(t, f.SQLiteStore, key) != metadata {
+		t.Error("replacement catalog or metadata changed", err)
+	}
+	var n int
+	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id='parent' AND id='1'`, key).Scan(&n); err != nil || n != 1 {
+		t.Error("replacement content", n, err)
+	}
+	receipt.LastError = "interrupted"
+	if err := peer.SaveWorkspaceDeletionReceipt(ctx, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if saved, found, err := f.WorkspaceDeletionReceipt(ctx, target.ID); err != nil || !found || saved.Status != WorkspacePurgeCompleted || saved.LastError != "" || saved.Counts["workspace_content_records"] < 1 {
+		t.Fatal("completed receipt changed", saved.Status, err)
 	}
 }

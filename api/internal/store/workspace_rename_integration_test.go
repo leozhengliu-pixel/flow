@@ -50,7 +50,7 @@ func TestExternalDatabaseWorkspaceRename(t *testing.T) {
 	cleanup := func() {
 		for _, key := range []string{oldKey, newKey, otherKey} {
 			for _, table := range workspaceRenameTables() {
-				_, _ = repo.deleteWorkspaceRows(ctx, table, "workspace_key", key)
+				_, _ = repo.deleteWorkspaceRows(ctx, WorkspacePurgeTarget{Key: key}, table, "workspace_key", key)
 			}
 		}
 		_, _ = repo.db.ExecContext(ctx, `DELETE FROM oauth_refresh_tokens WHERE token_hash='rt_rename_integration'`)

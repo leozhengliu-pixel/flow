@@ -25,6 +25,14 @@
       "accessors": [
         "storedWorkspace"
       ]
+    },
+    "accountWorkspaceKeys": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Reads only the resident workspace ID under the catalog key before and after reload. TestAccountWorkspaceChecksAfterPeerRename checks both account lists with both keys installed.",
+      "accessors": [
+        "storedWorkspace"
+      ]
     }
   }
 }

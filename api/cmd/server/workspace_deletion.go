@@ -69,6 +69,9 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 		if ctx.Err() != nil {
 			return false
 		}
+		if errors.Is(err, store.ErrWorkspacePurgeCompleted) || errors.Is(s.store.CheckWorkspacePurge(ctx, target), store.ErrWorkspacePurgeCompleted) {
+			return true
+		}
 		// The receipt keeps the step and a short error; the log has the rest.
 		log.Printf("Workspace purge workspace_id=%s: %s: %v", target.ID, step, err)
 		message := step + ": " + err.Error()
@@ -119,7 +122,7 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 		if err := s.deleteWorkspaceObjects(ctx, target, &receipt); err != nil {
 			return fail("objects", err)
 		}
-		deleted, err := s.expirePersonalDataExports(ctx, people, true)
+		deleted, err := s.expirePersonalDataExports(ctx, people, true, &target)
 		receipt.AddCount("objects.personal_data_exports", deleted)
 		if err != nil {
 			return fail("data exports", err)
@@ -179,6 +182,9 @@ func (s *server) deleteWorkspaceObjects(ctx context.Context, target store.Worksp
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if err := s.store.CheckWorkspacePurge(ctx, target); err != nil {
+				return err
+			}
 			if err := storage.Delete(ctx, key); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failed++
 				continue
@@ -209,7 +215,7 @@ func (s *server) deleteWorkspaceCredentials(ctx context.Context, target store.Wo
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	return s.store.DeleteConnectorSecrets(ctx, ids)
+	return s.store.DeleteConnectorSecrets(ctx, target, ids)
 }
 
 // workspaceDeletionView is what the workspace deletion endpoints return:
