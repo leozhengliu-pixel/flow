@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -61,5 +62,45 @@ func TestNotificationBatchMarkUnreadClearsReadAt(t *testing.T) {
 		if notification.ID == "notification_read" && notification.ReadAt != nil {
 			t.Fatalf("markUnread left readAt at %s", notification.ReadAt)
 		}
+	}
+}
+
+func TestNotificationBatchResourceLockOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	ws, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
+	var ids []string
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "test.notifications", "", nil, func(d *domain.Bootstrap) error {
+		for i := 0; i <= 500; i++ {
+			id := fmt.Sprintf("batch-%03d", i)
+			ids = append(ids, id)
+			source := "z"
+			if i == 500 {
+				source = "a"
+			}
+			d.Notifications = append(d.Notifications, domain.Notification{ID: id, RecipientID: owner, SourceID: source, IssueID: source, SourceType: "issue", Actor: d.Viewer, Type: "issueComment", CreatedAt: time.Now().UTC()})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row := func(source, id string) rowLock {
+		return rowLock{"SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", []any{ws, source, id}}
+	}
+	var count int
+	write := func() error {
+		var err error
+		count, err = f.BatchNotificationRecords(ctx, ws, owner, domain.NotificationBatchInput{Action: "markRead", IDs: ids}, nil)
+		return err
+	}
+	if f.dialect == "sqlite" {
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		requireLockOrder(t, f, row("a", ids[500]), row("z", ids[0]), write)
+	}
+	if count != len(ids) {
+		t.Fatalf("updated %d, want %d", count, len(ids))
 	}
 }

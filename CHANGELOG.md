@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Updating several Inbox notifications retries briefly when another change is saving the same notifications.
 - Signing in and signing out now retry when a workspace change briefly blocks them.
 - The Projects list keeps a saved summary when a directory refresh overlaps the edit.
 - Projects reloads interrupted directory reads immediately and keeps requests to load more.

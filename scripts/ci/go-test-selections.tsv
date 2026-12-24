@@ -2263,6 +2263,7 @@ dialect	./internal/store	TestNormalizerDenseDependenciesRejectBeforeDecode
 dialect	./internal/store	TestNormalizerDependencyMissingAndCanceled
 dialect	./internal/store	TestNormalizerLargeDependencyUsesParentCredit
 dialect	./internal/store	TestNormalizerTypedDependencyNativeOffset
+dialect	./internal/store	TestNotificationBatchResourceLockOrder
 dialect	./internal/store	TestNotificationReadDefaultSwitch
 dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
 dialect	./internal/store	TestNotificationReadDueOutcomes

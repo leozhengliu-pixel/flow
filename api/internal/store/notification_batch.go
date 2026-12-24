@@ -82,7 +82,8 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 	}
 	var updated int
 	var event domain.DomainEvent
-	err := func() error {
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		updated = 0
 		tx, err := s.lockWorkspaceWritesTx(ctx)
 		if err != nil {
 			return err
@@ -97,35 +98,53 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 		if field == "snoozedUntil" && snooze != nil {
 			value = snooze.UTC().Format(time.RFC3339Nano)
 		}
-		last := ""
+		order := "resource_id,id"
+		if tx.dialect == "postgres" {
+			order = `resource_id COLLATE "C",id COLLATE "C"`
+		}
+		columns := "n." + strings.ReplaceAll(order, ",", ",n.")
+		lastResource, lastID := "", ""
 		for {
-			selected, err := tx.QueryContext(ctx, rows.prefix+"SELECT n.id"+rows.from+where+" AND n.id>? ORDER BY n.id LIMIT 500", append(slices.Clip(args), last)...)
+			selected, err := tx.QueryContext(ctx, rows.prefix+"SELECT n.resource_id,n.id"+rows.from+where+" AND ("+columns+")>(?,?) ORDER BY "+columns+" LIMIT 400", append(slices.Clip(args), lastResource, lastID)...)
 			if err != nil {
 				return err
 			}
-			ids := []string{}
+			var values []any
+			read := false
 			for selected.Next() {
-				var id string
-				if err := selected.Scan(&id); err != nil {
+				if err := selected.Scan(&lastResource, &lastID); err != nil {
 					selected.Close()
 					return err
 				}
-				ids = append(ids, id)
+				read = true
+				if !leaveOut[lastID] {
+					values = append(values, lastResource, lastID)
+				}
 			}
 			err = selected.Err()
 			selected.Close()
 			if err != nil {
 				return err
 			}
-			if len(ids) == 0 {
+			if !read {
 				break
 			}
-			last = ids[len(ids)-1]
-			// A person can have more hidden rows than a statement can name.
-			if ids = slices.DeleteFunc(ids, func(id string) bool { return leaveOut[id] }); len(ids) == 0 {
+			if len(values) == 0 {
 				continue
 			}
-			clause, values := bindList("id", ids)
+			// An UPDATE need not visit the keys in the order of its arguments.
+			count := len(values) / 2
+			clause := "(resource_id,id) IN (" + strings.Repeat("(?,?),", count-1) + "(?,?))"
+			if tx.dialect != "sqlite" {
+				table := "workspace_content_records"
+				if tx.dialect == "mysql" {
+					table += " FORCE INDEX (PRIMARY)"
+				}
+				query := "SELECT id FROM " + table + " WHERE workspace_key=? AND kind='notification' AND owner_id=? AND " + clause + " ORDER BY " + order + " FOR UPDATE"
+				if err := lockRows(ctx, tx, query, append([]any{workspace, user}, values...)...); err != nil {
+					return err
+				}
+			}
 			statement := "UPDATE workspace_content_records SET data=" + s.jsonPatchExpression(field)
 			params := []any{value, now.Format(time.RFC3339Nano)}
 			if field == "snoozedUntil" {
@@ -146,7 +165,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 			if _, err := tx.ExecContext(ctx, "UPDATE workspace_content_records SET status="+status+" WHERE workspace_key=? AND kind='notification' AND owner_id=? AND "+clause, append([]any{workspace, user}, values...)...); err != nil {
 				return err
 			}
-			updated += len(ids)
+			updated += count
 		}
 		payload, _ := json.Marshal(input)
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "notifications.batch_updated", AggregateID: user, Payload: payload, CreatedAt: now}
@@ -154,7 +173,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 			return err
 		}
 		return tx.Commit()
-	}()
+	}, nil)
 	if err != nil {
 		return 0, err
 	}
