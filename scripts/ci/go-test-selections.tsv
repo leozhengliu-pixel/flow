@@ -354,6 +354,7 @@ dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentCheckpointWaiterBase
+dialect	./cmd/server	TestDocumentCheckpointWaiterReceipt
 dialect	./cmd/server	TestDocumentCommentEpochRetry
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag

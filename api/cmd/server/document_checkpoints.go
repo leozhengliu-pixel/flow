@@ -404,8 +404,31 @@ func (s *server) checkpointSnapshot(ctx context.Context, key documentSnapshotKey
 }
 
 type documentFold struct {
-	done chan struct{}
-	err  error
+	done     chan struct{}
+	receipt  string
+	canceled bool
+	err      error
+}
+
+func (f *documentFold) sharedResult(receipt string) bool {
+	err := f.err
+	if err == nil {
+		return f.receipt == receipt
+	}
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) || errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+		return true
+	}
+	// A stale receipt can also carry the writer's busy marker.
+	stale := errors.Is(err, store.ErrDocumentCheckpointConflict)
+	if errors.Is(err, store.ErrDatabaseWriteBusy) && !stale {
+		return true
+	}
+	// A canceled statement may return a driver error without the context error.
+	if f.canceled || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return store.IsDatabaseError(err) || !(stale || errors.Is(err, store.ErrResourceAccessChanged) ||
+		errors.Is(err, errConflict) || errors.Is(err, store.ErrConcurrentWrite))
 }
 
 type documentCheckpointBase struct {
@@ -429,7 +452,7 @@ func (s *server) foldDocumentCheckpointAt(ctx context.Context, checkpoint store.
 		return err
 	}
 	key := checkpoint.Workspace + "\x00" + checkpoint.DocumentID
-	fold := &documentFold{done: make(chan struct{}), err: store.ErrDatabaseWriteBusy}
+	fold := &documentFold{done: make(chan struct{}), receipt: checkpoint.Receipt, err: store.ErrDatabaseWriteBusy}
 	for {
 		active, waiting := s.documentFolds.LoadOrStore(key, fold)
 		if !waiting {
@@ -438,14 +461,8 @@ func (s *server) foldDocumentCheckpointAt(ctx context.Context, checkpoint store.
 		other := active.(*documentFold)
 		select {
 		case <-other.done:
-			// The leader's admission, pinned base and deadline are its own.
-			err := other.err
-			local := errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, errConflict) ||
-				errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrConcurrentWrite) ||
-				errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-			if !local || errors.Is(err, store.ErrCommitOutcomeUnknown) || errors.Is(err, store.ErrDatabaseWriteBusy) ||
-				errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseError(err) {
-				return err
+			if other.sharedResult(checkpoint.Receipt) {
+				return other.err
 			}
 			if err := ctx.Err(); err != nil {
 				return err
@@ -459,6 +476,7 @@ func (s *server) foldDocumentCheckpointAt(ctx context.Context, checkpoint store.
 		close(fold.done)
 	}()
 	fold.err = s.installDocumentCheckpoint(ctx, checkpoint, base)
+	fold.canceled = ctx.Err() != nil
 	return fold.err
 }
 
