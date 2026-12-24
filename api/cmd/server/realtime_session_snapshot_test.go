@@ -19,6 +19,53 @@ import (
 	"github.com/alicebob/miniredis/v2"
 )
 
+func TestRealtimePersonalWorkspaceIdentity(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	peer := &server{store: openScaleServerTestStore(t, config)}
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	key := normalizeWorkspaceKey(idgen.New("personal-"))
+	create := func() domain.Bootstrap {
+		data := authRequest[domain.Bootstrap](t, f.admin, "POST", f.host.URL+"/api/workspaces",
+			map[string]any{"urlKey": key, "name": "Personal events", "tutorial": false}, "", http.StatusCreated)
+		f.resources.workspaces = append(f.resources.workspaces, data.Workspace.URLKey)
+		return data
+	}
+	f.data = create()
+	check := func(name string, user domain.User, want error) {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/realtime/events", nil)
+		r.Header.Set("X-Workspace-Key", key)
+		event := domain.RealtimeEvent{Type: "notifications.batch_updated", ActorID: user.ID}
+		_, visible, err := peer.sessionEventFallback(r, &realtimeSession{workspaceID: f.data.Workspace.ID}, event)
+		w := httptest.NewRecorder()
+		if !errors.Is(err, want) || visible != (want == nil) || writeRealtimeRetry(w, err) != (want == store.ErrEventAccessStale) {
+			t.Errorf("%s: visible=%t err=%v retry=%q, want %v", name, visible, err, w.Body.String(), want)
+		}
+	}
+	check("not installed", f.data.Viewer, store.ErrEventAccessStale)
+	_, member := resourceAccessScaleJoin(t, f, "Reader", idgen.New("personal-")+"@example.test", "member")
+	if err := writer.RemoveMember(t.Context(), f.data.Workspace.ID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("removed", member, store.ErrAuthForbidden)
+	if err := peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[domain.Project](t, f.admin, "POST", f.host.URL+"/api/projects",
+		map[string]any{"name": "New project", "teamIds": []string{f.data.Teams[0].ID}}, key, http.StatusCreated)
+	check("behind", f.data.Viewer, nil)
+	moved := authRequest[domain.Bootstrap](t, f.admin, "PATCH", f.host.URL+"/api/workspaces/"+key,
+		map[string]string{"urlKey": normalizeWorkspaceKey(idgen.New("moved-")), "name": "Moved"}, key, http.StatusOK)
+	f.resources.workspaces[len(f.resources.workspaces)-1] = moved.Workspace.URLKey
+	f.data = create()
+	if peer.store.MustWorkspaceID(key) != moved.Workspace.ID || f.data.Workspace.ID == moved.Workspace.ID {
+		t.Fatal("expected the previous workspace at the reused address on the peer")
+	}
+	check("reused", f.data.Viewer, store.ErrEventAccessStale)
+}
+
 func TestRealtimeSessionPeerLag(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
