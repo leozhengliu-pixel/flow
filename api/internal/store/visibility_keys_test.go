@@ -26,7 +26,7 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 			domain.Team{ID: public, Key: "V22P"},
 			domain.Team{ID: private, Key: "V22S", Private: true},
 			domain.Team{ID: child, Key: "V22C"},
-			domain.Team{ID: retired, Key: "V22R", RetiredAt: &at},
+			domain.Team{ID: retired, Key: "V22R"},
 			domain.Team{ID: archived, Key: "V22A", ArchivedAt: &at})
 		data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private", AgentGuidance: strings.Repeat("unrelated guidance ", 6000)}
 		data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: private, Access: "public"}
@@ -73,6 +73,12 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 	}
 	var extra []string
 	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "workspace fixture"), "teams", "teamSettings"), workspace, "scale_p21_sw22.visibility_headers", "", nil, func(data *domain.Bootstrap) error {
+		// Retire the team after the directory member has joined it.
+		for i := range data.Teams {
+			if data.Teams[i].ID == retired {
+				data.Teams[i].RetiredAt = &at
+			}
+		}
 		extra = nil
 		for index := range 140 {
 			id := idgen.New("sw22-visibility-many-")
@@ -172,8 +178,14 @@ func TestVisibilityKeysDifferential(t *testing.T) {
 		if len(adminParts) != 3 || !strings.Contains(adminParts[1], private) || strings.Contains(adminParts[2], private) {
 			t.Fatal("private outsider admin's row/content keys were collapsed", keys[f.data.Viewer.ID])
 		}
-		if !strings.Contains(keys[inherited.ID], child) || !strings.Contains(keys[directory.ID], retired) || strings.Contains(keys[directory.ID], archived) {
-			t.Fatal("inherited, retired or archived team policy changed")
+		if !strings.Contains(keys[inherited.ID], child) {
+			t.Fatal("parent member missing the child team")
+		}
+		if !strings.Contains(keys[directory.ID], retired) || strings.Contains(keys[member.ID], retired) {
+			t.Fatal("retired team visibility must follow existing membership")
+		}
+		if strings.Contains(keys[directory.ID], archived) {
+			t.Fatal("archived team visible to a member")
 		}
 	})
 	func() {
