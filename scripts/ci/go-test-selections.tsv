@@ -1588,6 +1588,7 @@ dialect	./internal/store	TestInvitationCurrentTeams
 dialect	./internal/store	TestInvitationDuringTeamMove
 dialect	./internal/store	TestInvitationExistingRoles
 dialect	./internal/store	TestInvitationFinalCheck
+dialect	./internal/store	TestInvitationGuestNeedsTeam
 dialect	./internal/store	TestInvitationIssuerRole
 dialect	./internal/store	TestInvitationReturnRules
 dialect	./internal/store	TestInvitationSenderAtAcceptance

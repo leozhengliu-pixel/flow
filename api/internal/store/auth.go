@@ -1831,6 +1831,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return err
 			}
 		}
+		if invited == "guest" && len(allowed) == 0 {
+			return invalidValue("No team is available for this guest invitation. Ask a workspace admin to check team access.")
+		}
 		if joining {
 			inserted, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO NOTHING`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
 			if err != nil {

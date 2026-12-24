@@ -391,3 +391,37 @@ func TestInvitationSenderAtAcceptance(t *testing.T) {
 		}
 	}
 }
+
+func TestInvitationGuestNeedsTeam(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	const team = "guest-invite"
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, team)
+	sender := originTestMember(t, f.SQLiteStore, f.data, "Guest sender "+ws)
+	if err := f.SetTeamMembership(ctx, ws, team, sender.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := f.Register(ctx, "Guest", ws+"-guest@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := f.Invite(ctx, ws, sender.ID, u.Email, "guest", []string{team})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SuspendMember(ctx, ws, sender.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, inv.Token, u.ID); !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "team") {
+		t.Fatalf("guest refusal: %v", err)
+	}
+	if _, _, err := f.InvitationPreview(ctx, inv.Token); err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if err := f.ResumeMember(ctx, ws, sender.ID); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.AcceptInvitationWithChanges(ctx, inv.Token, u.ID); err != nil || result.Membership.Role != "Guest" || len(result.Changes) != 1 {
+		t.Fatalf("guest retry: %v", err)
+	}
+}
