@@ -3,6 +3,7 @@ import { makeBootstrap } from '@/test/fixtures'
 import * as store from './local-store-db'
 import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
 import { applyLocalIssueView } from './local-store-model'
+import * as notices from './local-store-notice'
 import * as resume from './local-store-resume'
 import { createLocalStoreShadow } from './local-store-shadow'
 
@@ -77,6 +78,99 @@ describe('retained issues during a web update', () => {
       await vi.advanceTimersByTimeAsync(100)
       expect(shadow.eventCursor(meta.baseline)).toBe('13')
       expect(shadow.eventCursor('different')).toBeUndefined()
+    } finally { shadow.stop() }
+  })
+
+  it.each(['ordinary', 'burst', 'forced', 'uncovered'])('shares the owner commit across ten retained lists (%s)', async mode => {
+    const { meta, db, data, shadow } = workspace()
+    const updates = Array.from({ length: 9 }, () => vi.fn())
+    const followers = updates.map(update => createLocalStoreShadow(undefined, update))
+    const tabs = [shadow, ...followers]
+    const listeners = new Set<(notice: notices.LocalStoreNotice) => void>()
+    vi.spyOn(notices, 'openLocalStoreNotices').mockImplementation((_scope, receive) => {
+      listeners.add(receive)
+      return { post: notice => listeners.forEach(listener => listener(notice)), close: () => { listeners.delete(receive) } }
+    })
+    vi.spyOn(resume, 'localStoreLoadedWorkspace').mockReturnValue({ checkpoint: meta, seeded: false })
+    const eventCursor = mode === 'burst' ? '32' : '13'
+    const final = { ...meta, head: '18', resume: { ...meta.resume!, revision: '4:19', eventCursor } }
+    let disk = meta
+    const original = fetch
+    const reads = vi.fn(async () => mode === 'uncovered' ? removed() : disk === meta ? original('/') : Response.json({
+      ...final.resume, authzEpoch: '2', head: '18', next: '18', transactions: [], hasMore: false, resyncRequired: false,
+    }))
+    vi.stubGlobal('fetch', reads)
+    const notify = (seq: string, forced = false) => tabs.forEach(tab => tab.schedule(meta.viewerId, meta.workspaceKey, forced, seq))
+    db.applyIssues.mockImplementation(async () => { disk = final; return final })
+    let burst = false
+    db.readMeta = async () => {
+      if (burst) {
+        burst = false
+        for (let seq = 14; seq <= 32; seq++) notify(String(seq))
+      }
+      return disk
+    }
+    Object.assign(db, {
+      readIssueWorkspace: async () => ({ issues: [] }),
+      readCommittedIssues: async () => ({ meta: disk, changes: [] }),
+    })
+    try {
+      for (const tab of tabs) {
+        tab.owner(meta.viewerId, meta.workspaceKey, tab === shadow)
+        tab.confirm(data)
+      }
+      await vi.advanceTimersByTimeAsync(100)
+      if (mode === 'uncovered') {
+        shadow.stop()
+        notify('14', true)
+        await vi.advanceTimersByTimeAsync(50)
+        for (const update of updates) expect(update).toHaveBeenCalledExactlyOnceWith(meta, { changes: [{ kind: 'issue', id: 'new' }] })
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(reads).toHaveBeenCalledTimes(9)
+        return
+      }
+      if (mode === 'forced') {
+        shadow.schedule(meta.viewerId, meta.workspaceKey, true, '13')
+        await vi.advanceTimersByTimeAsync(60)
+        followers.forEach(tab => tab.schedule(meta.viewerId, meta.workspaceKey, true, '13'))
+      } else {
+        burst = mode === 'burst'
+        if (burst) tabs.reverse()
+        notify('13')
+      }
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(tabs.map(tab => tab.eventCursor(meta.baseline))).toEqual(Array(10).fill(eventCursor))
+      expect(reads).toHaveBeenCalledTimes(1)
+    } finally { tabs.forEach(tab => tab.stop()) }
+  })
+
+  it('recovers an uncovered numbered event after the writer stops', async () => {
+    const { shadow, meta, update } = list()
+    try {
+      shadow.schedule(meta.viewerId, meta.workspaceKey, false, '13')
+      await vi.advanceTimersByTimeAsync(60_050)
+      expect(update).toHaveBeenCalledTimes(1)
+    } finally { shadow.stop() }
+  })
+
+  it('keeps a forced check without a position when an earlier event follows it', async () => {
+    const { shadow, meta, update } = list()
+    try {
+      shadow.schedule(meta.viewerId, meta.workspaceKey, true)
+      shadow.schedule(meta.viewerId, meta.workspaceKey, false, '12')
+      await vi.advanceTimersByTimeAsync(50)
+      expect(update).toHaveBeenCalledTimes(1)
+    } finally { shadow.stop() }
+  })
+
+  it('still reconciles a withdrawal when the first server response is behind', async () => {
+    const { shadow, meta, update } = list()
+    try {
+      shadow.schedule(meta.viewerId, meta.workspaceKey, true, '14')
+      await vi.advanceTimersByTimeAsync(100)
+      vi.stubGlobal('fetch', async () => removed())
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(update).toHaveBeenLastCalledWith(meta, { changes: [{ kind: 'issue', id: 'new' }] })
     } finally { shadow.stop() }
   })
 

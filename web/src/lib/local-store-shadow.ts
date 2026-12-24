@@ -78,7 +78,7 @@ class ShadowRun {
   private verifyAuthority = false
   private page?: 'hidden' | 'restoring'
   private owner: boolean | undefined
-  private awaitingCommit?: symbol
+  private awaitingCommit?: { cursor?: string; verify: boolean }
   private reader?: AbortController
   private notices?: ReturnType<typeof openLocalStoreNotices>
   private commit?: Extract<LocalStoreNotice, { type: 'commit' }>
@@ -238,11 +238,18 @@ class ShadowRun {
     if (this.meta?.resume && !this.db?.valid) this.schedule()
   }
 
+  private restartCheck() {
+    clearInterval(this.checkTimer)
+    this.checkTimer = setInterval(() => {
+      if (this.awaitingCommit) this.awaitingCommit.verify = true
+      this.schedule()
+    }, reconcileInterval)
+  }
+
   watch(checkNow = true) {
     const { signal } = this.controller
     if (signal.aborted) return
-    // One commit may cover only the first of several deliveries.
-    this.checkTimer ??= setInterval(() => this.schedule(!!this.awaitingCommit), reconcileInterval)
+    this.restartCheck()
     window.addEventListener('online', this.onOnline, { signal })
     window.addEventListener('focus', this.onOnline, { signal })
     window.addEventListener('pagehide', this.onPageHide, { signal })
@@ -261,9 +268,14 @@ class ShadowRun {
     }, 50)
   }
 
-  journalActivity(verify = false) {
-    if (this.meta?.resume && !this.owner) this.awaitingCommit = Symbol()
-    this.schedule(verify || this.running && !this.owner)
+  journalActivity(verify = false, cursor?: string) {
+    if (this.meta?.resume && !this.owner) {
+      const previous = this.awaitingCommit
+      if (previous?.verify && !previous.cursor) cursor = undefined
+      if (cursor && previous?.cursor && compareLocalStoreSeq(previous.cursor, cursor) > 0) cursor = previous.cursor
+      this.awaitingCommit = { cursor, verify: verify || !!previous?.verify }
+    }
+    this.schedule()
   }
 
   ownsStore(owned: boolean) {
@@ -326,13 +338,19 @@ class ShadowRun {
           // An earlier owner may only check access. Focus also checks for
           // changes missed without any delivery. A later wakeup supersedes
           // a read already in progress, even at the same disk checkpoint.
-          const waiting = this.awaitingCommit
           await this.readOwnerCommit(db, meta)
-          if (verifyAuthority && !this.owner) {
-            const checkpoint = this.meta
+          const checkpoint = this.meta
+          const target = this.awaitingCommit?.cursor
+          if (target && checkpoint.resume && compareLocalStoreSeq(checkpoint.resume.eventCursor, target) >= 0) this.awaitingCommit = undefined
+          if ((verifyAuthority || this.awaitingCommit?.verify) && !this.owner) {
+            const waiting = this.awaitingCommit
             const delta = await readLocalIssueDelta(checkpoint, this.controller.signal)
-            if (this.awaitingCommit !== waiting || this.owner || !db.valid || this.controller.signal.aborted) return
-            this.awaitingCommit = undefined
+            if (this.owner || !db.valid || this.controller.signal.aborted) return
+            if (this.awaitingCommit !== waiting) {
+              if (verifyAuthority) this.schedule(true)
+              return
+            }
+            if (!waiting?.cursor || compareLocalStoreSeq(delta.stamp.eventCursor, waiting.cursor) >= 0) this.awaitingCommit = undefined
             if (delta.changes.length) this.onCommit?.(checkpoint, { changes: delta.changes })
           }
         } else await this.drainIssues(this.db, this.meta)
@@ -446,6 +464,7 @@ class ShadowRun {
     const update = await catchUpLocalIssues(db, meta, reader.signal, this.budget)
     if (this.controller.signal.aborted || reader.signal.aborted) return
     if (update) {
+      this.restartCheck()
       this.meta = update.checkpoint
       if (update.changes.length) this.onCommit?.(update.checkpoint, { changes: update.changes })
       if (update.checkpoint !== meta) this.notices?.post({ type: 'commit', head: update.checkpoint.head, from: meta.head,
@@ -746,8 +765,8 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
     scope(viewerId?: string, workspaceKey?: string) {
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
-    schedule(viewerId?: string, workspaceKey?: string, verify?: boolean) {
-      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity(verify)
+    schedule(viewerId?: string, workspaceKey?: string, verify?: boolean, cursor?: string) {
+      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity(verify, cursor)
     },
     owner(viewerId: string, workspaceKey: string, owned: boolean) {
       ownership = { viewerId, workspaceKey, owned }

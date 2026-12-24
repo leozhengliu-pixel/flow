@@ -31,7 +31,7 @@ export interface RealtimeMessage {
   followerBaseline?: true
 }
 
-export type RealtimeAcknowledge = ((recoveredCursor?: string) => void) & { pending?: () => boolean }
+export type RealtimeAcknowledge = ((recoveredCursor?: string) => void) & { pending?: () => boolean; cursor?: string }
 
 export interface StreamLike {
   onopen: ((event: unknown) => void) | null
@@ -417,6 +417,7 @@ class SharedRealtime {
       }
       if (advanced && this.cursor) this.options.onAppliedCursor?.(this.cursor)
     }
+    if (delivery === message) acknowledge.cursor = cursor
     acknowledge.pending = () => !this.disposed && generation === this.generation && !item.done
     try { this.options.onMessage(delivery, acknowledge) }
     catch { /* An unacknowledged delivery is replayed or recovered, never skipped. */ }

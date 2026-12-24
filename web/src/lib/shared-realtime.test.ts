@@ -203,6 +203,16 @@ describe('shared realtime stream', () => {
 
     const retained = { workspaceKey: 'acme', viewerId: 'viewer', localWorkspaceId: 'workspace', baselineCursor: '10', route: '/acme/issues' }
 
+    it('passes only domain positions to the list journal', async () => {
+      const journal = vi.fn()
+      const view = renderHook(() => useWorkspaceRealtime({ ...retained, onJournalActivity: journal, onRemoteSync: vi.fn() }))
+      try {
+        FakeStream.live()[0].emit('evt_a', { type: 'issue.updated', seq: 11 })
+        FakeStream.live()[0].emit('evt_b', { type: 'issue.unshared', seq: '12' })
+        expect(journal.mock.calls).toEqual([['viewer', 'acme', false, '11'], ['viewer', 'acme', true, '12']])
+      } finally { view.unmount() }
+    })
+
     it('replays only changes after the committed list position following 5,000 applied events', async () => {
       let committed = 10
       const applied: string[] = []
