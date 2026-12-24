@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A new update set for immediate email no longer waits for an earlier digest or retry.
 - Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.
