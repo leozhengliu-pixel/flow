@@ -552,6 +552,9 @@ func (s *server) documentCreateCallback(input documentInput, viewer templateAcce
 // answer store.ErrAuthForbidden for the same document and role. It decides
 // nothing else (a missing, ambiguous or editable document takes the write path).
 func (s *server) documentEditRefused(r *http.Request, ref string) bool {
+	if a := writeAdmissionFrom(r.Context()); a != nil && a.documentReadOnly {
+		return true
+	}
 	if !s.store.BoundedMetadataEnabled() || s.authDisabled {
 		return false
 	}

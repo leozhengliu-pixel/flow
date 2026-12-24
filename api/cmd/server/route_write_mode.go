@@ -62,6 +62,7 @@ type writeAdmission struct {
 	rule                   *routeWriteRule
 	workspace, workspaceID string
 	target, actor          string
+	documentReadOnly       bool
 	documentID             string         // Canonical identity behind a document alias.
 	epoch                  string         // Policy epoch of the snapshot.
 	session                string         // Session token, empty for a key.
@@ -156,6 +157,7 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	allowed, err := false, error(nil)
 	if !installed && workspaceID != "" && pinned == workspaceID {
 		allowed, err = admitted.rule.grant(s, r, admitted)
+		installed = admitted.installed
 	}
 	var authority *store.WriteAuthority
 	if allowed && err == nil {
@@ -196,6 +198,12 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 		if err == nil {
 			// The epoch still matches, so the duration setting does too.
 			err = authority.CheckDeadline()
+		}
+		if admitted.key == nil && errors.Is(err, store.ErrAuthForbidden) && authority.CheckDeadline() != nil &&
+			(admitted.rule == routeWriteModes["POST /api/documents"] || admitted.rule == routeWriteModes["PATCH /api/documents/{id}"]) {
+			clearSessionCookie(w, r)
+			writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
+			return false
 		}
 		if err == nil && answer != nil {
 			if answer.status != 0 {

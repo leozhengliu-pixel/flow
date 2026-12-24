@@ -122,8 +122,9 @@ type documentRequestBody struct {
 	input documentInput
 	// fields are the members other than content, contentState and
 	// contentData, as a JSON object, for peeks into other types.
-	fields []byte
-	err    error
+	fields           []byte
+	invalidProjectID bool
+	err              error
 }
 
 type documentRequestBodyKey struct{}
@@ -192,6 +193,10 @@ func (s *server) decodeDocumentBody(w http.ResponseWriter, r *http.Request, inpu
 	}
 	if err := body.decode(r.Context()); err != nil {
 		writeDocumentBodyError(w, err)
+		return false
+	}
+	if body.invalidProjectID {
+		respondMutation(w, errInvalid, http.StatusOK, nil)
 		return false
 	}
 	*input = body.input

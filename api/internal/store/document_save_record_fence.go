@@ -964,7 +964,7 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 			return err
 		}
 		if authority := writeAuthorityFrom(ctx); authority != nil {
-			return authority.CheckDeadline()
+			return checkDocumentDeadline(authority.deadline)
 		}
 		return nil
 	})
