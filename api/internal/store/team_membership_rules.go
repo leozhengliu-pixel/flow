@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"flow/api/internal/domain"
@@ -111,6 +112,129 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 		}
 	}
 	return settings, nil
+}
+
+// lockTeamParentLinks checks the planned chains in one read. Only a
+// different chain needs a new plan. Its new links are locked on retry,
+// before the transaction using that plan can commit.
+func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, workspace string, cached map[string]domain.TeamSettings, planned []string, invitation bool) (map[string]domain.TeamSettings, error) {
+	lock := s.documentBodyReadLock()
+	if invitation && lock != "" {
+		// Invitation writes already hold the access epoch. Never wait for
+		// a move holding the settings row and needing that epoch.
+		lock = " FOR SHARE NOWAIT"
+	}
+	clause, args := bindList("record_key", planned)
+	readError := func(err error) error {
+		if invitation && (databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572") {
+			return ErrDatabaseWriteBusy
+		}
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
+	if err != nil {
+		return nil, readError(err)
+	}
+	defer rows.Close()
+	var updated map[string]domain.TeamSettings
+	for rows.Next() {
+		var id string
+		var parent sql.NullString
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, err
+		}
+		if cached[id].ParentTeamID != parent.String {
+			if updated == nil {
+				updated = make(map[string]domain.TeamSettings, len(cached))
+				maps.Copy(updated, cached)
+			}
+			updated[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent.String}
+		}
+	}
+	if updated == nil {
+		updated = cached
+	}
+	return updated, readError(rows.Err())
+}
+
+// Lock the target and the person asking in primary key order. The team
+// owner check needs the whole first team. On ancestors only the two
+// people's grants can be read or changed.
+func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChangeRequest, chain []string) (string, error) {
+	ws, user := request.WorkspaceID, request.UserID
+	locking := !request.DryRun && tx.dialect != "sqlite"
+	asking := ""
+	if request.Member && request.Allow != nil {
+		asking = request.ActorID
+	}
+	users := []string{user}
+	if asking != "" && asking != user {
+		users = append(users, asking)
+		slices.Sort(users)
+	}
+	if locking && request.Member {
+		clause, args := bindList("id", users)
+		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE `+clause+` ORDER BY id FOR SHARE`, args...); err != nil {
+			return "", err
+		}
+	}
+	var role, status string
+	for _, id := range users {
+		if id != user {
+			if locking {
+				if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, ws, id); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		lock := ""
+		if locking && request.Member {
+			lock = " FOR SHARE"
+			if asking == user {
+				lock = " FOR UPDATE"
+			}
+		}
+		err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`+lock, ws, user).Scan(&role, &status)
+		if databaseDeadlock(err) || databaseLockWait(err) {
+			return "", err
+		}
+		if _, err := activeMutationRole(role, status, err); err != nil {
+			return "", err
+		}
+	}
+	if !locking {
+		return role, nil
+	}
+	where, args := "team_id=?", []any{ws, request.TeamID}
+	if request.Member && len(chain) > 1 {
+		teams, parents := bindList("team_id", chain[1:])
+		people, ids := bindList("user_id", users)
+		where = "(" + where + " OR (" + teams + " AND " + people + "))"
+		args = append(append(args, parents...), ids...)
+	}
+	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY team_id,user_id FOR UPDATE`, args...)
+}
+
+// lockMembershipsOf takes the account, workspace membership and all team
+// memberships before locking the workspace or moving its access epoch.
+func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
+	if s.dialect == "sqlite" {
+		return tx.lockSQLiteOAuthWriter(ctx)
+	}
+	lock := " FOR UPDATE"
+	if tx.dialect == "postgres" {
+		// Keep the account writer lock compatible with key references.
+		// Team additions also hold the workspace membership below.
+		lock = " FOR NO KEY UPDATE"
+	}
+	if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=?`+lock, userID); err != nil {
+		return err
+	}
+	if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {
+		return err
+	}
+	return lockDepartingTeams(ctx, tx, workspaceID, userID)
 }
 
 // readAskingRoles reads the roles of request.ActorID in the workspace and the
@@ -235,10 +359,9 @@ func (s *SQLiteStore) unchangedTeamParents(ctx context.Context, tx *sqlTx, works
 	return settings, nil
 }
 
-// changeCheckedTeamMembership runs an addition that request.Allow decides. It
-// writes nothing before its commit, so a lost race or a changed parent team is
-// the same request again.
-func (s *SQLiteStore) changeCheckedTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
+// addTeamMembership retries a rolled-back addition with fresh membership
+// rows. Only the final attempt supplies changes for the audit log.
+func (s *SQLiteStore) addTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
 	var result TeamMembershipChangeResult
 	var chain []string
 	attempts := fullMutationAttempts

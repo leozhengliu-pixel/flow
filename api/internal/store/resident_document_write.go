@@ -139,8 +139,7 @@ type residentDocumentEdit struct {
 	// rebased: a change took a record another server committed beside
 	// the pinned generation (rebaseRecord).
 	rebased bool
-	// viewerChanged: the stored viewer is another principal; the edit
-	// stores the actor as the viewer.
+	// viewerChanged records a profile refresh or a change of viewer.
 	viewerChanged bool
 	actor         domain.User
 	lookups       *issueEditorLookups
@@ -419,7 +418,17 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 	var teams []string
 	applyRole := false
 	if hasActor {
-		role, teams, applyRole, err = s.boundedLegacyActorDirectory(ctx, base.data.Workspace.ID, actor.ID, owner)
+		var takeViewer bool
+		var decision *bool
+		if e.viewerChanged {
+			decision = &takeViewer
+		}
+		role, teams, applyRole, err = s.boundedActorDirectory(ctx, base.data.Workspace.ID, actor.ID, owner, base.data.Viewer.ID, decision)
+		if e.viewerChanged {
+			written := actor
+			restoreStoredViewer(ctx, takeViewer, base.data.Viewer, &written)
+			e.viewerChanged = written.ID == actor.ID
+		}
 		if err != nil {
 			return err
 		}
@@ -936,6 +945,16 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	} else if baseStamp != e.stored.Stamp() {
 		return residentFallback(residentStampMoved)
 	}
+	if e.viewerChanged {
+		written := e.actor
+		if err := s.recheckViewer(ctx, tx, e.workspace, e.base.data.Viewer, &written, true); err != nil {
+			return err
+		}
+		if written.ID != e.actor.ID {
+			// The prepared publication contains the proposed viewer.
+			return residentFallback("callback lookups changed")
+		}
+	}
 	// A save writes content rows only for its notices, which compares them.
 	if !e.optimistic {
 		if err := e.checkContent(ctx, tx); err != nil {
@@ -1006,12 +1025,18 @@ func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (docu
 	if e.optimistic && e.saveFence.create == nil {
 		return e.readSaveCheck(ctx, tx)
 	}
+	// A viewer change writes the root after notifications. Lock it at the
+	// stamp read, before content, in the same order as personal data erasure.
+	lock := ""
+	if e.viewerChanged && tx.dialect != "sqlite" {
+		lock = " FOR UPDATE"
+	}
 	var check documentSaveCheck
 	var err error
 	if e.store.metadataResidency.requireCoverage {
-		check.stamp, err = readMetadataStampWithCoverage(ctx, tx, e.workspace)
+		check.stamp, err = readMetadataStampWithCoverageLocked(ctx, tx, e.workspace, lock)
 	} else {
-		check.stamp, err = readMetadataStamp(ctx, tx, e.workspace)
+		check.stamp, err = readMetadataStampLocked(ctx, tx, e.workspace, lock)
 	}
 	return check, err
 }

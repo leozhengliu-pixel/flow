@@ -919,14 +919,18 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 // scimRoleAffectedUsers lists the users whose workspace role a write to a
-// role group can change (its current members and the member values the
-// write names), or none for a group that is not a role group before or
+// role group can change, including retained administrators. It returns
+// none for a group that is not a role group before or
 // after the write.
 func (s *server) scimRoleAffectedUsers(ctx context.Context, workspaceID string, group store.SCIMGroup, nextRole string, values []string) []string {
 	if group.Role == "" && nextRole == "" {
 		return nil
 	}
 	ids := scimGroupMemberIDs(group.Members)
+	admins, _ := s.store.SCIMAdministrators(ctx, workspaceID)
+	ids = append(ids, admins...)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	seen := map[string]bool{}
 	for _, id := range ids {
 		seen[id] = true
@@ -1017,9 +1021,18 @@ func (s *server) applySCIMGroupChange(r *http.Request, workspaceKey, workspaceID
 		}
 	}
 	if displayName != group.DisplayName || role != group.Role || (change.externalID != "" && change.externalID != group.ExternalID) {
-		if group, err = s.store.UpdateSCIMGroup(ctx, workspaceID, group.ID, change.externalID, displayName, role); err != nil {
-			return store.SCIMGroup{}, err
+		edit := store.SCIMGroupMemberEdit{Add: change.add, Remove: change.remove}
+		if change.replaceMembers {
+			edit = store.SCIMGroupMemberEdit{Replace: true, Add: change.members}
 		}
+		group, err = s.store.UpdateSCIMGroupWithMembers(ctx, workspaceID, group.ID, change.externalID, displayName, role, edit)
+	} else if change.replaceMembers {
+		group, err = s.store.ReplaceSCIMGroupMembers(ctx, workspaceID, group.ID, change.members)
+	} else if len(change.add) > 0 || len(change.remove) > 0 {
+		group, err = s.store.PatchSCIMGroupMembers(ctx, workspaceID, group.ID, change.add, change.remove)
+	}
+	if err != nil {
+		return store.SCIMGroup{}, err
 	}
 	currentTeam := ""
 	if linkedTeam != "" {
@@ -1034,15 +1047,6 @@ func (s *server) applySCIMGroupChange(r *http.Request, workspaceKey, workspaceID
 		if err := s.store.DetachSCIMGroupTeams(ctx, workspaceID, group.ID); err != nil {
 			return store.SCIMGroup{}, err
 		}
-	}
-	switch {
-	case change.replaceMembers:
-		group, err = s.store.ReplaceSCIMGroupMembers(ctx, workspaceID, group.ID, change.members)
-	case len(change.add) > 0 || len(change.remove) > 0:
-		group, err = s.store.PatchSCIMGroupMembers(ctx, workspaceID, group.ID, change.add, change.remove)
-	}
-	if err != nil {
-		return store.SCIMGroup{}, err
 	}
 	return group, s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group)
 }

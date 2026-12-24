@@ -1187,7 +1187,7 @@ func issueRecordsErrorFor(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, store.ErrResourceAccessChanged) {
 		noteWriteRefusal(w, err)
 		retryAfter = authorizationRetryAfter(err)
-	} else if errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrEventAccessStale) {
+	} else if !errors.Is(err, store.ErrDatabaseWriteBusy) && errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrEventAccessStale) {
 		writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 		return
 	}

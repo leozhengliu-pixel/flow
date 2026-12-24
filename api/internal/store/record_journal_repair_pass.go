@@ -122,7 +122,7 @@ func (s *SQLiteStore) recordJournalMarkersSQL(pending, journal string) string {
 		OR EXISTS(SELECT 1 FROM record_journal j WHERE ` + journal + ` AND j.seq IS NULL AND ` + recordJournalMissingSequenceSQL(s.dialect) + `)`
 }
 
-func queryStrings(ctx context.Context, db *sqlDatabase, query string, args ...any) ([]string, error) {
+func queryStrings(ctx context.Context, db metadataReader, query string, args ...any) ([]string, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

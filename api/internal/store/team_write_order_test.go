@@ -71,7 +71,7 @@ func TestTeamPurgeWorkAdmission(t *testing.T) {
 	defer view.SetMetadataWorkLimitForTesting(before + (1 << 20))()
 	event := domain.DomainEvent{Type: "team.deleted", AggregateID: src.Team.ID}
 	_, err := view.persistTeamMetadata(t.Context(), nil, ws, f.data, &event, nil, false, false,
-		func(*sqlTx) error { return errors.New("unexpected prepare") }, nil, nil)
+		func(*sqlTx) error { return errors.New("unexpected prepare") }, nil, nil, nil)
 	if !errors.Is(err, ErrMetadataWorkBudget) {
 		t.Fatalf("purge over budget: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 			t.Fatalf("delta %d", total)
 		}
 		return stop
-	}, nil, nil)
+	}, nil, nil, nil)
 	if !errors.Is(err, stop) || view.MetadataWorkUsedForTesting() != before {
 		t.Fatalf("paged purge: %v, work %d", err, view.MetadataWorkUsedForTesting())
 	}

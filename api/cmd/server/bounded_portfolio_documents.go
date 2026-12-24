@@ -160,6 +160,10 @@ func (s *server) createPortfolioDocument(w http.ResponseWriter, r *http.Request)
 	if sqlWrite && s.restartWrite(r, err) {
 		return
 	}
+	if sqlWrite && errors.Is(err, store.ErrDatabaseWriteBusy) {
+		writeStoreBusy(w, err)
+		return
+	}
 	if sqlWrite && errors.Is(err, store.ErrConcurrentWrite) {
 		writeVersionConflict(w, nil)
 		return

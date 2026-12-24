@@ -30,6 +30,7 @@ func TestIssueRecordsErrorMapsBusyTo503WithRetryAfter(t *testing.T) {
 		{"handler deadline", fmt.Errorf("search: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, "2"},
 		{"authorization revision changed", errors.Join(store.ErrAuthForbidden, store.ErrResourceAccessChanged), http.StatusServiceUnavailable, "2"},
 		{"other error stays 500", errors.New("boom"), http.StatusInternalServerError, ""},
+		{"busy with denial", errors.Join(store.ErrDatabaseWriteBusy, store.ErrAuthForbidden), http.StatusServiceUnavailable, "2"},
 		{"forbidden stays 403", store.ErrAuthForbidden, http.StatusForbidden, ""},
 	}
 	for _, tc := range cases {
@@ -183,7 +184,11 @@ func TestSCIMMemberRemovalConflict(t *testing.T) {
 	const users = "/scim/v2/test-workspace/Users"
 	user := f.call(t, http.MethodPost, users, map[string]string{"userName": "leaver@example.test"}, http.StatusCreated)
 
-	// Hold a second writer while the membership transaction reads its rows.
+	id := user["id"].(string)
+	workspace := repo.Bootstrap().Workspace.ID
+	remove := outageRequest{http.MethodDelete, users + "/" + id, "", outageBearer(f.token)}
+	// Token authentication writes its last-use time. Take the writer on
+	// the group lookup that follows it, before deprovisioning starts.
 	peer, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
@@ -192,21 +197,47 @@ func TestSCIMMemberRemovalConflict(t *testing.T) {
 	race := teamCreateMembershipRaceRace{t: t, database: peer}
 	defer race.release()
 	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-		if strings.Contains(query, "FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id") {
+		if query == "SELECT group_id FROM scim_group_memberships WHERE workspace_id=? AND user_id=?" {
 			race.hook()
 		}
+		if race.conn != nil && strings.Contains(query, " FROM workspace_states WHERE workspace_id=?") {
+			t.Error("deprovisioning read the viewer before taking the SQLite writer")
+		}
 	})
-	w := (outageRequest{http.MethodDelete, users + "/" + user["id"].(string), "", outageBearer(f.token)}).serve(ctx, handler)
-	if race.writes != 1 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" || w.Header().Get("Content-Type") != scimContentType {
-		t.Fatalf("membership reads %d, status %d, type %q, Retry-After %q", race.writes, w.Code, w.Header().Get("Content-Type"), w.Header().Get("Retry-After"))
+	w := remove.serve(ctx, handler)
+	if race.conn == nil || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" || w.Header().Get("Content-Type") != scimContentType {
+		t.Fatalf("writer held %t, status %d, type %q, Retry-After %q", race.conn != nil, w.Code, w.Header().Get("Content-Type"), w.Header().Get("Retry-After"))
 	}
+	race.release()
 	var body map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	requireSCIMError(t, body, "503", "")
-	if _, present := body["scimType"]; present || body["detail"] != store.ErrConcurrentWrite.Error() {
-		t.Fatal("expected a retryable SCIM conflict")
+	if _, present := body["scimType"]; present || body["detail"] != databaseUnavailableMessage {
+		t.Fatal("expected a retryable SCIM database refusal")
+	}
+	if member, err := repo.SCIMUser(t.Context(), workspace, id); err != nil || !member.Active() {
+		t.Fatalf("after refusal: active member %t, error %v", member.Active(), err)
+	}
+
+	// On retry the separate workspace removal must already hold the
+	// writer when it reads the team rows. The peer has no busy timeout.
+	reads := 0
+	ctx = store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id") {
+			reads++
+			_, err := peer.ExecContext(t.Context(), "UPDATE record_journal_context SET tx_id=tx_id WHERE 0")
+			if store.DatabaseErrorCode(err) != "sqlite_5" {
+				t.Errorf("expected SQLITE_BUSY at the team read, got %v", err)
+			}
+		}
+	})
+	if retry := remove.serve(ctx, handler); retry.Code != http.StatusNoContent || reads != 1 {
+		t.Fatalf("retry: status %d, team reads %d", retry.Code, reads)
+	}
+	if _, _, err := repo.WorkspaceRole(t.Context(), workspace, id); !errors.Is(err, store.ErrAuthForbidden) {
+		t.Fatalf("expected no workspace membership after retry, got %v", err)
 	}
 }
 
@@ -264,6 +295,7 @@ func TestProtocolWriteErrors(t *testing.T) {
 		{store.ErrMetadataWorkBudget, "2"},
 		{store.ErrRecordSpoolContended, "2"},
 		{store.ErrDatabaseUnavailable, "2"},
+		{store.ErrDatabaseWriteBusy, "2"},
 		{errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite), "2"},
 		{store.ErrResourceAccessChanged, "2"},
 		{errors.Join(store.ErrResourceAccessChanged, store.ErrAuthForbidden), "2"},
@@ -294,6 +326,23 @@ func TestProtocolWriteErrors(t *testing.T) {
 	}
 }
 
+func TestBusyWriteKeepsRetryAfter(t *testing.T) {
+	restart, retry := &writeRestart{}, &authorizationRetry{}
+	ctx := context.WithValue(t.Context(), writeRestartKey{}, restart)
+	ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: &routeWriteRule{restarts: 1}})
+	ctx = context.WithValue(ctx, authorizationRetryKey{}, retry)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issues", nil)
+	err := errors.Join(store.ErrDatabaseWriteBusy, store.ErrResourceAccessChanged, store.ErrConcurrentWrite)
+	if (&server{}).restartWrite(r, err) || deferAuthorizationRetry(r, err) || !restart.rolledBack {
+		t.Fatal("expected a rolled back write without an automatic restart")
+	}
+	w := httptest.NewRecorder()
+	writeAdmissionDenied(w, r, err)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || retry.requested {
+		t.Fatalf("status %d, retry %q, deferred %t", w.Code, w.Header().Get("Retry-After"), retry.requested)
+	}
+}
+
 func TestMutationConflictResponses(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/issues", nil)
 	for name, respond := range map[string]func(http.ResponseWriter, error){
@@ -315,6 +364,7 @@ func TestMutationConflictResponses(t *testing.T) {
 		}{
 			{store.ErrConcurrentWrite, http.StatusConflict, ""},
 			{store.ErrResourceAccessChanged, http.StatusServiceUnavailable, "2"},
+			{errors.Join(store.ErrDatabaseWriteBusy, store.ErrResourceAccessChanged), http.StatusServiceUnavailable, "2"},
 			{store.ErrMetadataWorkBudget, http.StatusServiceUnavailable, "2"},
 			{errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite), http.StatusServiceUnavailable, "2"},
 		} {

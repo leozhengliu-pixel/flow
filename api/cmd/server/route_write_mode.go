@@ -202,7 +202,7 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 			// The epoch still matches, so the duration setting does too.
 			err = authority.CheckDeadline()
 		}
-		if admitted.key == nil && errors.Is(err, store.ErrAuthForbidden) && authority.CheckDeadline() != nil &&
+		if admitted.key == nil && !errors.Is(err, store.ErrDatabaseWriteBusy) && errors.Is(err, store.ErrAuthForbidden) && authority.CheckDeadline() != nil &&
 			(admitted.rule == routeWriteModes["POST /api/documents"] || admitted.rule == routeWriteModes["PATCH /api/documents/{id}"]) {
 			clearSessionCookie(w, r)
 			writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
@@ -282,7 +282,7 @@ func (s *server) restartWrite(r *http.Request, err error) bool {
 		return false
 	}
 	restart.rolledBack = true
-	if restart.count >= admitted.rule.restarts {
+	if errors.Is(err, store.ErrDatabaseWriteBusy) || restart.count >= admitted.rule.restarts {
 		return false
 	}
 	restart.count++

@@ -447,7 +447,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		baseStamp, takeViewer, err := s.viewerStamp(ctx, tx, workspace)
 		if err != nil {
 			return err
 		}
@@ -691,12 +691,16 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 					matched = true
 				}
 				if matched && (before.Viewer.ID != actor.ID || resourceWireEqual(before.Viewer, actor)) && resourceWireEqual(next.Viewer, actor) {
-					next.Viewer = before.Viewer
 					keepSelection = true
 				}
 			}
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
+			}
+			// A summary switch or profile repair still persists its selection.
+			// Ordinary edits may fill a vacant viewer under the root lock.
+			if !isSummary || keepSelection {
+				restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
 			}
 			writeScope, appendOrders, err := s.prepareMetadataAppends(ctx, tx, workspace, before, next, scope)
 			if err != nil {

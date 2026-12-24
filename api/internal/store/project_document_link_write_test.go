@@ -48,6 +48,20 @@ func projectLinkWrite(t *testing.T, write func(context.Context) error) projectLi
 }
 
 func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
+	checkPortfolioDocumentCreateRaces(t, 1)
+}
+
+// An unrelated revision does not require a retry. Repeated changes of
+// the authorization revision each require a fresh attempt.
+func TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces(t *testing.T) {
+	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); driver == "" || driver == "sqlite" {
+		t.Skip("requires concurrent writes during the callback")
+	}
+	checkPortfolioDocumentCreateRaces(t, fullMutationAttempts)
+}
+
+func checkPortfolioDocumentCreateRaces(t *testing.T, changes int) {
+	t.Helper()
 	f := journalScaleDatabase(t)
 	view := documentPointView(t, f)
 	view.metadataResidency.requireCoverage = true
@@ -76,7 +90,7 @@ func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
 			if epochReads != 2*callbacks-1 {
 				t.Errorf("callback %d saw %d authorization reads", callbacks, epochReads)
 			}
-			if callbacks == 1 && view.dialect != "sqlite" {
+			if callbacks <= changes && view.dialect != "sqlite" {
 				// A concurrent policy change can finish while the callback runs.
 				// The first attempt must then be discarded before writing.
 				change, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -92,7 +106,7 @@ func TestPortfolioDocumentCreateLocksAuthorizationAfterCallback(t *testing.T) {
 	})
 	wantCallbacks := 1
 	if view.dialect != "sqlite" {
-		wantCallbacks = 2
+		wantCallbacks += changes
 	}
 	if callbacks != wantCallbacks || epochReads != 2*wantCallbacks || events != 1 {
 		t.Fatalf("create ran %d callbacks and %d epoch reads, published %d events", callbacks, epochReads, events)

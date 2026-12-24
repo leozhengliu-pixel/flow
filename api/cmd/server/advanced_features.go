@@ -670,7 +670,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 			if s.restartWrite(r, err) {
 				return domain.Document{}, err
 			}
-			if w != nil && (errors.Is(err, errConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || errors.Is(err, store.ErrDocumentCheckpointConflict)) {
+			if w != nil && !errors.Is(err, store.ErrDatabaseWriteBusy) && (errors.Is(err, errConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || errors.Is(err, store.ErrDocumentCheckpointConflict)) {
 				writeVersionConflict(w, nil)
 			} else if w != nil {
 				respondMutation(w, err, http.StatusOK, nil)
@@ -992,7 +992,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
-		if errors.Is(err, errConflict) {
+		if errors.Is(err, store.ErrDatabaseWriteBusy) {
+			writeStoreBusy(w, err)
+		} else if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
 		} else if errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrDocumentBodyGeneration) || request.EditorSave && errors.Is(err, store.ErrConcurrentWrite) {
 			writeVersionConflict(w, nil)

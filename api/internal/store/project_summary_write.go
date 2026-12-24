@@ -454,16 +454,18 @@ func (f *projectResourceFence) summaryInputs(ctx context.Context, a *smallRecord
 	var viewer, workspace []byte
 	var users, statuses sql.NullInt64
 	var selected sql.NullString
+	var eligible bool
 	var split int
 	s := a.store
 	q := "SELECT " + s.jsonText("w.data", "viewer") + "," + s.jsonText("w.data", "workspace") + ",u.version,p.version,CASE WHEN " +
 		journalNoInlineArraySQL(s.dialect, "w.data", "users") + " AND " + journalNoInlineArraySQL(s.dialect, "w.data", "projectStatuses") +
 		" AND " + s.jsonText("w.data", metadataCollectionsKey+".users") + "='array' AND " + s.jsonText("w.data", metadataCollectionsKey+".projectStatuses") + `='array' THEN 1 ELSE 0 END,
-		(SELECT last_workspace_key FROM account_state WHERE id=1)
+		(SELECT last_workspace_key FROM account_state WHERE id=1),
+		CASE WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=w.workspace_id AND v.user_id=` + s.jsonText("w.data", "viewer.id") + `) THEN 1 ELSE 0 END
 		FROM workspace_states w LEFT JOIN metadata_field_versions u ON u.workspace_key=w.workspace_key AND u.field='users'
 		LEFT JOIN metadata_field_versions p ON p.workspace_key=w.workspace_key AND p.field='projectStatuses'
 		WHERE w.workspace_key=? AND w.workspace_id=? AND ` + metadataByteLength(s.dialect, "w.data") + "<=?"
-	if err := a.tx.QueryRowContext(ctx, q, a.workspace, a.base.workspaceID, MetadataRecordPageMaxBytes).Scan(&viewer, &workspace, &users, &statuses, &split, &selected); err != nil {
+	if err := a.tx.QueryRowContext(ctx, q, a.workspace, a.base.workspaceID, MetadataRecordPageMaxBytes).Scan(&viewer, &workspace, &users, &statuses, &split, &selected, &eligible); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return empty, nil, errProjectSummaryScope
 		}
@@ -493,6 +495,10 @@ func (f *projectResourceFence) summaryInputs(ctx context.Context, a *smallRecord
 			return empty, nil, err
 		}
 		f.checkSummaryProfile = true
+	}
+	// A replacement needs the scoped writer's locked viewer decision.
+	if *current && !eligible && installed.ID != actor.Viewer.ID {
+		return empty, nil, errProjectSummaryScope
 	}
 	if !resourceWireEqual(installed, actor.Viewer) {
 		if _, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); !session ||

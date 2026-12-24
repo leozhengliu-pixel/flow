@@ -169,6 +169,9 @@ type sqlTx struct {
 	issueCounts *pendingIssueCounts
 	// Split projects affected by this attempt, attached to its source event.
 	progressJobs []string
+	// A full workspace move locks members before records and adds ancestor
+	// memberships after the records, when it can advance the access epoch.
+	teamMoveMembers map[string]bool
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata map[metadataRecordKey]bool

@@ -209,7 +209,23 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 		}
 		appendReviewLinkbacks(data, provider, updated, sender, now)
 		if !slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.SourceID == eventID }) {
-			data.Notifications = appendCodeReviewNotifications(data, updated, event, eventID, now)
+			// Without sign-in the server's viewer receives a copy too.
+			actor, recipients := author, updated.ReviewerIDs
+			if formerMember(data, actor.ID) {
+				actor = data.Viewer
+			}
+			if s.authDisabled {
+				recipients = append([]string{data.Viewer.ID}, recipients...)
+			} else if !slices.ContainsFunc(recipients, func(id string) bool {
+				return id != "" && !formerMember(data, id)
+			}) {
+				// Keep the review history intact even when none of the
+				// requested reviewers can receive the notice.
+				if user, ok := linked[strings.ToLower(strings.TrimSpace(authorLogin))]; ok {
+					recipients = []string{user.ID}
+				}
+			}
+			data.Notifications = appendCodeReviewNotifications(data, updated, event, eventID, actor, recipients, now)
 		}
 		return nil
 	})
@@ -291,9 +307,14 @@ func (s *server) slackWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	// Slack deliveries only read and add notifications keyed by the event id.
-	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resources: []string{eventID}})
+	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resources: []string{eventID}, ExcludeGuestRecipients: true})
 	err = s.store.MutateWorkspace(scope, workspaceKey(r), "slack.webhook", eventID, map[string]string{"eventType": event.Event.Type}, func(data *domain.Bootstrap) error {
+		recipient := data.Viewer.ID
 		for i := range data.IntegrationConnections {
+			item := &data.IntegrationConnections[i]
+			if item.ID == connection.ID && item.ConnectedBy != "" && !formerMember(data, item.ConnectedBy) {
+				recipient = item.ConnectedBy
+			}
 			if data.IntegrationConnections[i].Provider == "slack" {
 				data.IntegrationConnections[i].LastWebhookAt = &now
 				data.IntegrationConnections[i].LastError = ""
@@ -302,8 +323,11 @@ func (s *server) slackWebhook(w http.ResponseWriter, r *http.Request) {
 		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.SourceID == eventID }) {
 			return nil
 		}
+		if recipient == "" || formerMember(data, recipient) {
+			return nil
+		}
 		actor := data.Viewer
-		data.Notifications = append(data.Notifications, domain.Notification{ID: idgen.New("notification_slack_"), RecipientID: actor.ID, Type: "integration", SourceType: "integration", SourceID: eventID, Actor: actor, Category: "integrations", GroupKey: "slack:" + event.TeamID, OccurrenceCount: 1, LatestActorIDs: []string{actor.ID}, CreatedAt: now, UpdatedAt: now})
+		data.Notifications = append(data.Notifications, domain.Notification{ID: idgen.New("notification_slack_"), RecipientID: recipient, Type: "integration", SourceType: "integration", SourceID: eventID, Actor: actor, Category: "integrations", GroupKey: "slack:" + event.TeamID, OccurrenceCount: 1, LatestActorIDs: []string{actor.ID}, CreatedAt: now, UpdatedAt: now})
 		return nil
 	})
 	if err != nil {
@@ -731,20 +755,12 @@ func reviewEventType(provider string, event externalCodeReviewEvent) string {
 	}
 }
 
-func appendCodeReviewNotifications(data *domain.Bootstrap, review domain.CodeReview, event externalCodeReviewEvent, eventID string, now time.Time) []domain.Notification {
-	actor := data.Viewer
-	recipients := []string{data.Viewer.ID}
-	for _, login := range reviewerLogins(event) {
-		for _, user := range data.Users {
-			local := strings.SplitN(user.Email, "@", 2)[0]
-			if strings.EqualFold(login, user.Name) || strings.EqualFold(login, user.DisplayName) || strings.EqualFold(login, local) {
-				recipients = append(recipients, user.ID)
-			}
-		}
-	}
-	recipients = uniqueStrings(recipients)
+func appendCodeReviewNotifications(data *domain.Bootstrap, review domain.CodeReview, event externalCodeReviewEvent, eventID string, actor domain.User, recipients []string, now time.Time) []domain.Notification {
 	result := append([]domain.Notification{}, data.Notifications...)
-	for _, recipient := range recipients {
+	for _, recipient := range uniqueStrings(recipients) {
+		if formerMember(data, recipient) {
+			continue
+		}
 		if settings, ok := data.UserSettings[recipient]; ok && !reviewNotificationEnabled(settings, event) {
 			continue
 		}
@@ -774,18 +790,6 @@ func reviewerLogins(event externalCodeReviewEvent) []string {
 		}
 	}
 	return result
-}
-func reviewerIDs(data *domain.Bootstrap, event externalCodeReviewEvent) []string {
-	result := []string{}
-	for _, login := range reviewerLogins(event) {
-		for _, user := range data.Users {
-			local := strings.SplitN(user.Email, "@", 2)[0]
-			if strings.EqualFold(login, user.Name) || strings.EqualFold(login, user.DisplayName) || strings.EqualFold(login, local) {
-				result = append(result, user.ID)
-			}
-		}
-	}
-	return uniqueStrings(result)
 }
 func uniqueStrings(values []string) []string {
 	result := []string{}
@@ -828,14 +832,20 @@ func linkedActor(linked, appUsers map[string]domain.User, login string, fallback
 	return githubActor(appUsers, login, fallback)
 }
 
-// linkedReviewerIDs are the requested reviewers: linked members exactly,
-// then the name heuristics of reviewerIDs.
+// A linked login identifies one reviewer. Match names only for unlinked logins.
 func linkedReviewerIDs(data *domain.Bootstrap, event externalCodeReviewEvent, linked map[string]domain.User) []string {
 	result := []string{}
 	for _, login := range reviewerLogins(event) {
-		if user, ok := linked[strings.ToLower(login)]; ok {
+		if user, ok := linked[strings.ToLower(strings.TrimSpace(login))]; ok {
 			result = append(result, user.ID)
+			continue
+		}
+		for _, user := range data.Users {
+			local := strings.SplitN(user.Email, "@", 2)[0]
+			if strings.EqualFold(login, user.Name) || strings.EqualFold(login, user.DisplayName) || strings.EqualFold(login, local) {
+				result = append(result, user.ID)
+			}
 		}
 	}
-	return uniqueStrings(append(result, reviewerIDs(data, event)...))
+	return uniqueStrings(result)
 }

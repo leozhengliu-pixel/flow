@@ -88,6 +88,35 @@ func TestCommitPolicyReadStalled(t *testing.T) {
 	}
 }
 
+// The team is already committed when the creator's membership is written.
+func TestCommitPolicyReadAfterTeamCreation(t *testing.T) {
+	if httpAllocationDatabaseFixtureScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("the single-statement journal has no separate membership epoch read")
+	}
+	db := newScaleDatabase(t)
+	handler := db.handler(t, true)
+	inserted, stalled := false, false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO team_memberships(") {
+			inserted = true
+		} else if inserted && !stalled && strings.HasPrefix(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
+			stalled = true
+			time.Sleep(2100 * time.Millisecond)
+		}
+	})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/workspaces/"+db.key+"/teams", strings.NewReader(`{"name":"Commit check","key":"CMT"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if !stalled || w.Code != http.StatusInternalServerError || w.Header().Get("Retry-After") != "" {
+		t.Fatalf("membership stalled=%v status=%d retry=%q body=%s", stalled, w.Code, w.Header().Get("Retry-After"), w.Body)
+	}
+	data, ok := db.repo.WorkspaceMetadata(db.key)
+	if !ok || !domain.TeamKeyTaken(&data, "CMT", "") {
+		t.Fatal("the first transaction did not store the team")
+	}
+}
+
 // After COMMIT was sent, an expired limit does not say whether the write is
 // stored. The client must not be told that it was not.
 func TestAmbiguousDeadlineIsNotRetryable(t *testing.T) {
@@ -167,7 +196,7 @@ func TestWritePolicyReadStalled(t *testing.T) {
 		{name: "installed comment", reader: ".checkCommentEpoch", path: comments, body: `{"body":"installed comment"}`},
 		{name: "create issue", reader: ".issueCreateSession.lock", path: issues, body: `{"title":"create issue","teamId":"scope-public"}`},
 		{name: "delete issue", reader: ".issueDeleteSession.verifySession", method: http.MethodDelete, path: issues, body: `{"title":"delete issue","teamId":"scope-public"}`},
-		{name: "delete sub-issue", reader: ".issueDeleteSession.lockFamily", method: http.MethodDelete, path: issues, body: `{"title":"delete sub-issue","teamId":"scope-public","parentId":"scope-child"}`},
+		{name: "delete sub-issue", reader: ".issueDeleteSession.lockDelete", method: http.MethodDelete, path: issues, body: `{"title":"delete sub-issue","teamId":"scope-public","parentId":"scope-child"}`},
 		{name: "edit issue", reader: ".validateIssuePointWrite", method: http.MethodPatch, path: issues + "/scope-child", body: `{"title":"edit issue"}`},
 		{name: "create view", reader: ".(*savedViewWrite).validateAccess", path: "/api/views", body: `{"name":"create view","resource":"issues","scope":"workspace"}`},
 		{name: "create project", reader: ".CreateProjectRecord", path: projects, body: `{"name":"create project","teamIds":["scope-public"],"leadId":"` + f.data.Viewer.ID + `"}`, sqlite: true},

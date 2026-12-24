@@ -5560,6 +5560,10 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	if read == nil {
 		ctx = discussionContext(r, "", "", nil)
 	}
+	// Internal callers can add a comment after committing an issue change.
+	if r.Pattern == "POST /api/issue-records/{id}/comments" || r.Pattern == "POST /api/issues/{id}/comments" {
+		ctx = store.WithRetryableEpochRead(ctx)
+	}
 	err := s.store.MutateIssueCommentCreation(ctx, workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {

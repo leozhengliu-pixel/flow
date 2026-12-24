@@ -9,6 +9,23 @@ import (
 	"flow/api/internal/domain"
 )
 
+// SetDefaultViewerForTesting selects this test server's viewer until cleanup.
+func (s *SQLiteStore) SetDefaultViewerForTesting(t testing.TB, viewer domain.User) {
+	if !testing.Testing() {
+		panic("default viewer fixture used outside a test")
+	}
+	t.Helper()
+	s.mu.Lock()
+	previous := s.viewer
+	s.viewer = viewer
+	s.mu.Unlock()
+	t.Cleanup(func() {
+		s.mu.Lock()
+		s.viewer = previous
+		s.mu.Unlock()
+	})
+}
+
 func (s *SQLiteStore) ForgetInstalledMetadataRevisionForTesting(workspace string) error {
 	if !testing.Testing() || s == nil {
 		return ErrBoundedMetadataCoverage

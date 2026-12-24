@@ -74,10 +74,8 @@ type TeamMembershipChangeRequest struct {
 	// DryRun computes the result without writing; guards that would fail
 	// are reported in Kept instead of as errors.
 	DryRun bool
-	// RetryConcurrentWrites reruns an addition that lost a write race
-	// (ErrConcurrentWrite: its transaction was rolled back, nothing was
-	// written) instead of returning the conflict. Removals and dry runs
-	// ignore it.
+	// RetryConcurrentWrites uses the background retry budget for a
+	// membership added after the team itself has already committed.
 	RetryConcurrentWrites bool
 	// Allow decides about every team in which an addition makes the user a new
 	// member; ActorID is who asks. Its error refuses to add the user to the
@@ -125,26 +123,13 @@ func (s *SQLiteStore) ChangeTeamMembership(ctx context.Context, request TeamMemb
 		})
 		return result, err
 	}
-	if request.Member && request.Allow != nil {
-		return s.changeCheckedTeamMembership(ctx, request)
+	if request.Member && (!request.DryRun || request.Allow != nil) {
+		return s.addTeamMembership(ctx, request)
 	}
 	if !request.Member && !request.DryRun {
 		return s.removeTeamMembership(ctx, request)
 	}
-	if !request.RetryConcurrentWrites || request.DryRun {
-		return s.changeTeamMembership(ctx, request, nil)
-	}
-	// An addition fails with ErrConcurrentWrite only before its commit (an
-	// SQLite read transaction that cannot become a writer while another
-	// connection writes): it wrote nothing, so a rerun on fresh reads is the
-	// same request.
-	var result TeamMembershipChangeResult
-	err := mutationAttempts(ctx, backgroundWriteAttempts, func(ctx context.Context) error {
-		var err error
-		result, err = s.changeTeamMembership(ctx, request, nil)
-		return err
-	}, nil)
-	return result, err
+	return s.changeTeamMembership(ctx, request, nil)
 }
 
 // removeTeamMembership runs a removal that lost a write race or a deadlock
@@ -188,12 +173,8 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	if chain == nil {
 		chain = teamChain(data.TeamSettings, teamID)
 	}
-	workspaceRole, err := s.mutationWorkspaceRole(ctx, workspaceID, userID)
-	if err != nil {
-		return result, err
-	}
-	// Serialize local writers, while row locks below coordinate separate
-	// application instances on databases that support SELECT ... FOR UPDATE.
+	// Read the role in the same transaction as the addition, including
+	// on SQLite where the write must use the snapshot that read it.
 	s.teamMembershipMu.Lock()
 	defer s.teamMembershipMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
@@ -201,14 +182,9 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		return result, err
 	}
 	defer tx.Rollback()
-	if s.dialect != "sqlite" && !request.DryRun {
-		asking := ""
-		if request.Member && request.Allow != nil {
-			asking = request.ActorID
-		}
-		if err := lockTeamChangeRows(ctx, tx, workspaceID, teamID, userID, asking); err != nil {
-			return result, err
-		}
+	workspaceRole, err := lockTeamMembers(ctx, tx, request, chain)
+	if err != nil {
+		return result, err
 	}
 	var currentRole, currentOrigin string
 	currentErr := tx.QueryRowContext(ctx, `SELECT role,origin FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID).Scan(&currentRole, &currentOrigin)
@@ -304,7 +280,20 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			return result, err
 		}
 	}
-	if request.Allow != nil && (!inTeam || len(missing) > 0) {
+	// The permission check below also checks the chain. An unchecked
+	// addition, or a creator with no planned parent gains, still needs
+	// the current chain before inserting any membership.
+	checksGains := request.Allow != nil && (!inTeam || len(missing) > 0)
+	if !checksGains && !request.DryRun && workspaceRole != "guest" && (!exists || len(missing) > 0) {
+		settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain, false)
+		if err != nil {
+			return result, err
+		}
+		if stored := teamChain(settings, teamID); !slices.Equal(stored, chain) {
+			return result, teamParentsChangedError{stored}
+		}
+	}
+	if checksGains {
 		if asking, err = s.readAskingRoles(ctx, tx, request, chain); err != nil {
 			return result, err
 		}
@@ -341,12 +330,19 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			}
 		}
 	} else {
-		result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: role, Origin: origin})
 		if !request.DryRun {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?)`, workspaceID, teamID, userID, role, formatStoredTime(time.Now()), origin); err != nil {
+			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, workspaceID, teamID, userID, role, formatStoredTime(time.Now()), origin)
+			if err != nil {
 				return result, err
 			}
+			if count, err := added.RowsAffected(); err != nil {
+				return result, err
+			} else if count == 0 {
+				// Read the committed role and apply the existing-member rules.
+				return TeamMembershipChangeResult{}, ErrConcurrentWrite
+			}
 		}
+		result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: role, Origin: origin})
 	}
 	if inTeam {
 		if len(missing) > 0 {
@@ -400,8 +396,14 @@ func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Boot
 			return nil, err
 		}
 		if !dryRun {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,'member',?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, data.Workspace.ID, parent, userID, stamp, origin); err != nil {
+			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,'member',?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, data.Workspace.ID, parent, userID, stamp, origin)
+			if err != nil {
 				return nil, err
+			}
+			if count, err := added.RowsAffected(); err != nil {
+				return nil, err
+			} else if count == 0 {
+				continue
 			}
 		}
 		teamKey := ""
@@ -420,66 +422,66 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 		return nil, err
 	}
 	data, _, _ := s.workspaceByID(workspaceID)
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	if err := lockMemberRows(ctx, tx, workspaceID, false, userID); err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.role,m.origin,
+	var replaced string
+	var event domain.DomainEvent
+	var changes []domain.TeamMemberChange
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.role,m.origin,
 		CASE WHEN EXISTS (SELECT 1 FROM scim_team_memberships sm WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.managed=1) THEN 1 ELSE 0 END
 		FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id`, workspaceID, userID)
-	if err != nil {
-		return nil, err
-	}
-	changes := []domain.TeamMemberChange{}
-	for rows.Next() {
-		var teamID, role, origin string
-		var managed int
-		if err := rows.Scan(&teamID, &role, &origin, &managed); err != nil {
+		if err != nil {
+			return err
+		}
+		changes = []domain.TeamMemberChange{}
+		for rows.Next() {
+			var teamID, role, origin string
+			var managed int
+			if err := rows.Scan(&teamID, &role, &origin, &managed); err != nil {
+				rows.Close()
+				return err
+			}
+			origin = domain.TeamMemberOriginOrDefault(origin)
+			if managed == 1 {
+				origin = domain.TeamMemberOriginSCIM
+			}
+			change := domain.TeamMemberChange{TeamID: teamID, UserID: userID, Action: domain.TeamMemberRemoved, RoleBefore: role, Origin: origin}
+			if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
+				change.TeamKey = data.Teams[index].Key
+			}
+			changes = append(changes, change)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
-			return nil, err
+			return err
 		}
-		origin = domain.TeamMemberOriginOrDefault(origin)
-		if managed == 1 {
-			origin = domain.TeamMemberOriginSCIM
+		if err := rows.Close(); err != nil {
+			return err
 		}
-		change := domain.TeamMemberChange{TeamID: teamID, UserID: userID, Action: domain.TeamMemberRemoved, RoleBefore: role, Origin: origin}
-		if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
-			change.TeamKey = data.Teams[index].Key
+		if _, err = tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID); err != nil {
+			return err
 		}
-		changes = append(changes, change)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID); err != nil {
-		return nil, err
-	}
-	if err = recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, time.Now()); err != nil {
-		return nil, err
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID)
-	if err != nil {
-		return nil, err
-	}
-	if count, err := result.RowsAffected(); err != nil || count == 0 {
-		return nil, ErrAuthForbidden
-	}
-	event, err := recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed")
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+		if err = recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, time.Now()); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count == 0 {
+			return ErrAuthForbidden
+		}
+		event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed")
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	s.accountAccessChanged(userID)
+	s.reloadReplacedViewer(ctx, replaced)
 	s.publishMemberStatus(ctx, workspaceID, event)
 	return changes, nil
 }

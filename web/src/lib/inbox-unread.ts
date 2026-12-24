@@ -238,7 +238,12 @@ export const inboxUnread = {
   },
 }
 
-/** The server's unread count while `enabled` (paged workspaces); undefined otherwise. */
+/** Paged and local issue lists have no complete notification list. */
+export function usesServerInboxCount(snapshot: { issueCollectionPaged?: boolean } | null | undefined, localIssues = false) {
+  return Boolean(snapshot?.issueCollectionPaged || localIssues)
+}
+
+/** The server's unread count while enabled, undefined otherwise. */
 export function useInboxUnread(workspaceKey: string | undefined, enabled: boolean) {
   const count = useInboxUnreadCount(enabled ? workspaceKey : undefined)
   useEffect(() => {

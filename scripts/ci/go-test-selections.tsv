@@ -282,6 +282,7 @@ dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentToolsFollowTheAPI
 dialect	./cmd/server	TestCommentToolsKeepTheLimitsOfAnApplication
 dialect	./cmd/server	TestCommentToolsOfAnApplicationActingForAPerson
+dialect	./cmd/server	TestCommitPolicyReadAfterTeamCreation
 dialect	./cmd/server	TestCommitPolicyReadStalled
 dialect	./cmd/server	TestCompatibilityBootstrapConcurrentAdmission
 dialect	./cmd/server	TestConcurrentCreationDifferential
@@ -325,6 +326,8 @@ dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryTeamsAreNotDecidedByAFailedRead
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
+dialect	./cmd/server	TestDepartedMemberIsReplacedAsStoredViewer
+dialect	./cmd/server	TestDepartedStoredViewerIsReplacedByTheNextEditor
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
@@ -653,6 +656,7 @@ dialect	./cmd/server	TestParentRelationKeepsInheritedEditors
 dialect	./cmd/server	TestParentRelationKeepsRoles
 dialect	./cmd/server	TestParentRelationNeedsEditorOfSubIssue
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
+dialect	./cmd/server	TestPeerFollowsTheReplacedStoredViewer
 dialect	./cmd/server	TestPeerInitialHintBoundary
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
@@ -770,6 +774,7 @@ dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
 dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
+dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
 dialect	./cmd/server	TestRemovedRelationChecksEpoch
 dialect	./cmd/server	TestRemovedRelationNeedsSightOfBothIssues
 dialect	./cmd/server	TestRequestActorDifferential
@@ -791,6 +796,7 @@ dialect	./cmd/server	TestResyncFrameAdmission
 dialect	./cmd/server	TestResyncFrameLifetime
 dialect	./cmd/server	TestResyncFrameProgress
 dialect	./cmd/server	TestRetainedUploadReleaseDifferential
+dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestRouteReadModeProjectDuringPeerLag
@@ -798,6 +804,7 @@ dialect	./cmd/server	TestRouteReadModeVariants
 dialect	./cmd/server	TestRouteWriteModes
 dialect	./cmd/server	TestRoutesDifferential
 dialect	./cmd/server	TestRuntimeTypedSourceHold
+dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
 dialect	./cmd/server	TestSCIMMemberRemovalConflict
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
@@ -1201,11 +1208,22 @@ dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
 dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestShutdownRoutesWaitingEvents
+dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
 dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestStoredViewerAfterPolicyChange
+dialect	./cmd/server	TestStoredViewerEditStatements
+dialect	./cmd/server	TestStoredViewerErasureOrder
+dialect	./cmd/server	TestStoredViewerFilledByPeer
+dialect	./cmd/server	TestStoredViewerRechecksPendingEditor
+dialect	./cmd/server	TestStoredViewerRoleChanges
+dialect	./cmd/server	TestStoredViewerStaysWhenEditorsTakeTurns
+dialect	./cmd/server	TestStoredViewerSuspensionDeadlock
+dialect	./cmd/server	TestStoredViewerWithApplicationActor
+dialect	./cmd/server	TestStoredViewerWithoutSignIn
 dialect	./cmd/server	TestStreamCredentialReadOnABusyServer
 dialect	./cmd/server	TestStreamCredentialReadsAreShared
 dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
@@ -1250,6 +1268,7 @@ dialect	./cmd/server	TestTeamLabelDifferential
 dialect	./cmd/server	TestTeamLabelProjectReferences
 dialect	./cmd/server	TestTeamLargeBodyAndCurrentKey
 dialect	./cmd/server	TestTeamMembershipAuthorizationGolden
+dialect	./cmd/server	TestTeamMembershipConcurrentAddAudit
 dialect	./cmd/server	TestTeamMembershipKeyCoversParents
 dialect	./cmd/server	TestTeamMembershipsWhileTeamsChange
 dialect	./cmd/server	TestTeamParentAdministratorOutsideParent
@@ -1388,6 +1407,7 @@ dialect	./internal/store	TestAccountLiteralCountErrorsAndNativeValues
 dialect	./internal/store	TestAccountOrphanAndBodyGrowth
 dialect	./internal/store	TestAccountOutputTransferAndBorrowedValues
 dialect	./internal/store	TestActorRetryIsolation
+dialect	./internal/store	TestActorRoleReadUnderTheStoreLock
 dialect	./internal/store	TestActualDeliveryWriterWarmReload
 dialect	./internal/store	TestAgentConversationPointDifferential
 dialect	./internal/store	TestAgentSessionDraftLoop
@@ -1633,6 +1653,7 @@ dialect	./internal/store	TestDesktopAcknowledgementOutcomes
 dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
 dialect	./internal/store	TestDirectoriesPinnedSnapshot
 dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
+dialect	./internal/store	TestDirectorySyncLocksTeamMembersBeforeChanges
 dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
 dialect	./internal/store	TestDiscussionCreationRefreshCoverage
 dialect	./internal/store	TestDiscussionCreationRefreshShared
@@ -1703,6 +1724,7 @@ dialect	./internal/store	TestDocumentSaveInstalledFallback
 dialect	./internal/store	TestDocumentSaveKeepsIndexes
 dialect	./internal/store	TestDocumentSaveKeepsIndexesAcrossLinkChanges
 dialect	./internal/store	TestDocumentSaveKeepsIndexesWhenSavesRace
+dialect	./internal/store	TestDocumentSaveMissingInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestDocumentSaveMovedDependencies
 dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
 dialect	./internal/store	TestDocumentSavePendingEvent
@@ -1719,6 +1741,7 @@ dialect	./internal/store	TestDocumentSaveProjectIndexSnapshotStart
 dialect	./internal/store	TestDocumentSaveRechecksCollaborationLookupsBeforeCommit
 dialect	./internal/store	TestDocumentSaveRechecksMembershipBeforeCommit
 dialect	./internal/store	TestDocumentSaveRejectsRevokedSessionBeforeCommit
+dialect	./internal/store	TestDocumentSaveRetriesSlowRevisionRaces
 dialect	./internal/store	TestDocumentSaveSessionExpiresDuringFlush
 dialect	./internal/store	TestDocumentSaveSeveralProjectsAfterSave
 dialect	./internal/store	TestDocumentSaveSlugBytes
@@ -1859,6 +1882,10 @@ dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
 dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
+dialect	./internal/store	TestInvitationDuringTeamMove
+dialect	./internal/store	TestInvitationExistingRoles
+dialect	./internal/store	TestInvitationFinalCheck
+dialect	./internal/store	TestInvitationSuspensionDate
 dialect	./internal/store	TestIssueArchivePoint
 dialect	./internal/store	TestIssueArchivePointContention
 dialect	./internal/store	TestIssueArchivePointSettings
@@ -2377,6 +2404,7 @@ dialect	./internal/store	TestPolicyChangeLocksFieldVersionBeforeEpoch
 dialect	./internal/store	TestPolicyHeaders
 dialect	./internal/store	TestPortfolioDocumentCreateIgnoresUnrelatedRevisionRace
 dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallback
+dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
 dialect	./internal/store	TestPostgresSearchFoldMatchesILIKE
@@ -2925,6 +2953,9 @@ dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestRowWritesRecoverLostPublication
+dialect	./internal/store	TestSCIMAdministratorHandover
+dialect	./internal/store	TestSCIMRetainsLastAdmin
+dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSQLStageCancellationAndRollback
 dialect	./internal/store	TestSQLStageCanonicalChargeMatchesLiteral
 dialect	./internal/store	TestSQLStageDialectSQL
@@ -3459,6 +3490,7 @@ dialect	./internal/store	TestSnapshotRepeatableRead
 dialect	./internal/store	TestSnapshotRetriesChangedAccessMetadata
 dialect	./internal/store	TestSnapshotRootOnly
 dialect	./internal/store	TestSnapshotStampPinAndOwnership
+dialect	./internal/store	TestSoleOwnerBecomesAdmin
 dialect	./internal/store	TestSourceLeftBehindIsUnpublished
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
@@ -3466,6 +3498,9 @@ dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
 dialect	./internal/store	TestStartupRestoresLostFullTextEntries
 dialect	./internal/store	TestStartupRetainsRepeatedProjectTimestamps
+dialect	./internal/store	TestStoredViewerCurrentRead
+dialect	./internal/store	TestStoredViewerJoinOrder
+dialect	./internal/store	TestStoredViewerLastOwner
 dialect	./internal/store	TestStoredWorkspaceResidentBoundary
 dialect	./internal/store	TestStreamCounterIsPayloadLength
 dialect	./internal/store	TestStringEncodingBudgetBoundary
@@ -3478,8 +3513,15 @@ dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestSyncRequestSnapshot
 dialect	./internal/store	TestTeamCreateDisplayProjection
 dialect	./internal/store	TestTeamCreateRefreshOutsideLocks
+dialect	./internal/store	TestTeamJoinParentReadCount
+dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
+dialect	./internal/store	TestTeamJoinUsesCurrentParents
 dialect	./internal/store	TestTeamMembershipChecksSettingsBeforeInsert
+dialect	./internal/store	TestTeamMoveAfterRecordLocks
+dialect	./internal/store	TestTeamMoveLocksLateMember
 dialect	./internal/store	TestTeamNativeReads
+dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
+dialect	./internal/store	TestTeamParentWorkspaceDroppedAfterPin
 dialect	./internal/store	TestTeamPolicyNamespacePredicate
 dialect	./internal/store	TestTeamPolicyNativeOwnedEncoding
 dialect	./internal/store	TestTeamPolicyNativePreservesInstalledRecovery

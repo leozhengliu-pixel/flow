@@ -5798,7 +5798,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   );
   const workspaceSidebar = (snapshot: BootstrapData, page: ReturnType<typeof pageForRoute>, refreshing = false) => account && (
     <Sidebar
-      localIssues={localBaselineCursor !== undefined}
+      localIssues={realtime.localIssues}
       onReload={refreshing ? undefined : teamId => refreshMembershipBehindWrite(snapshot.workspace.urlKey, teamId)}
       account={account}
       data={snapshot}

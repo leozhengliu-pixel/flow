@@ -438,6 +438,54 @@ func TestDocumentSaveIgnoresOtherDocumentRevision(t *testing.T) {
 	}
 }
 
+func TestDocumentSaveRetriesSlowRevisionRaces(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
+	seedDocumentPointDocuments(t, f, time.Now().UTC())
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare bounded metadata: %+v, %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	ctx := WithMetadataOutputOwner(withMutationAggregateID(t.Context(), ref), func(close func()) bool { t.Cleanup(close); return true })
+	profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
+	attempts := 0
+	defer SetResidentWriteBeforeCommitForTesting(func() {
+		attempts++
+		if attempts > 2 {
+			return
+		}
+		if attempts == 2 {
+			time.Sleep(documentSaveRetryWindow)
+		}
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "document.test.peer", "", nil, func(data *domain.Bootstrap) error {
+			data.Documents[0].Title += " edited by peer"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})()
+	outcome := &residentWriteOutcome{}
+	handled, err := view.writeResidentDocument(ctx, workspace, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
+		if n := strings.Count(data.Documents[0].Title, " edited by peer"); n != attempts {
+			t.Fatalf("saw %d peer edits after %d commits", n, attempts)
+		}
+		data.Documents[0].Title = "Saved after revision races"
+		return ref, nil
+	}, false, outcome)
+	if !handled || !outcome.written || err != nil || attempts != 3 {
+		t.Fatalf("handled=%v written=%v attempts=%d err=%v", handled, outcome.written, attempts, err)
+	}
+}
+
+func TestDocumentSaveMissingInstalledSourceRefusesScopedWriter(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	checkDocumentSaveSource(t, ctx, f.view, f.ws, "ci-doc-2", true)
+	f.view.releaseMetadataLogicalSources()
+	// SQL supplies the point inputs without handing off to a scoped writer.
+	checkDocumentSaveSource(t, ctx, f.view, f.ws, "ci-doc-2", false)
+}
+
 func TestDocumentSaveMySQLCommitAllowsJournalLatency(t *testing.T) {
 	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {
 		t.Skip("requires MySQL")
