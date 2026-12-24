@@ -774,16 +774,11 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 			if projected, ok := visible[item.ID]; ok {
 				data.Documents = append(data.Documents, projected)
 			} else if !item.Restricted && len(item.TeamIDs) == 0 && len(item.InheritedTeamIDs) == 0 {
-				// Only documents stored without grants use legacy workspace access.
 				explicit := len(item.Permissions) != 0
 				item.Permissions = filterOwned(item.Permissions, func(p domain.DocumentPermission) bool {
 					return p.SubjectType != "team" || allowed(p.SubjectID)
 				})
-				if explicit && len(item.Permissions) == 0 {
-					item.ProjectedRole = "none"
-				} else {
-					item.ProjectedRole = workspaceRoles.Role(item)
-				}
+				item.ProjectedRole, _ = workspaceRoles.ProjectedRoleWithGrants(item, explicit)
 				data.Documents = append(data.Documents, item)
 			}
 		}

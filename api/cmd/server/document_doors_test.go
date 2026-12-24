@@ -429,29 +429,44 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 	})
 	t.Run("workspace grants with a selected team key", func(t *testing.T) {
 		_, member := join("Project member", "member", f.public, f.private)
-		key := domain.APIKey{CreatorID: member.ID, Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: []string{f.public}}
-		actor := mcpActor{WorkspaceKey: f.key, User: member, APIKey: key}
-		view, err := f.service.mcpWorkspaceDataFrom(t.Context(), actor, func(ctx context.Context, workspace, userID string) (domain.Bootstrap, error) {
+		paged := func(ctx context.Context, workspace, userID string) (domain.Bootstrap, error) {
 			data, err := f.repository.PagedWorkspaceMetadata(ctx, workspace, userID)
 			// Model older rows without a creator grant.
 			outside := domain.DocumentPermission{SubjectType: "team", SubjectID: f.private, Role: "editor"}
 			inside := domain.DocumentPermission{SubjectType: "team", SubjectID: f.public, Role: "commenter"}
 			data.Documents = []domain.Document{
-				{ID: "outside", Permissions: []domain.DocumentPermission{outside}},
+				{ID: "outside", Title: "Shared", Creator: memberUser, Permissions: []domain.DocumentPermission{outside}},
+				{ID: "owned", Title: "Created", Creator: member, Permissions: []domain.DocumentPermission{outside}},
 				{ID: "mixed", Permissions: []domain.DocumentPermission{outside, inside}},
 				{ID: "legacy"},
 			}
 			return data, err
-		})
-		if err != nil {
-			t.Fatal(err)
 		}
-		for id, want := range map[string]string{"outside": "none", "mixed": "commenter", "legacy": "viewer"} {
-			doc, err := documentByID(&view, id)
-			if err != nil || doc.ProjectedRole != want {
-				t.Errorf("%s: expected projected role %q, got %+v (%v)", id, want, doc, err)
+		check := func(user domain.User, scopes []string, roles map[string]string) {
+			t.Helper()
+			key := domain.APIKey{CreatorID: user.ID, Scopes: scopes, TeamRestriction: "selected", TeamIDs: []string{f.public}}
+			actor := mcpActor{WorkspaceKey: f.key, User: user, APIKey: key}
+			view, err := f.service.mcpWorkspaceDataFrom(t.Context(), actor, paged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range roles {
+				doc, err := documentByID(&view, id)
+				if err != nil || doc.ProjectedRole != want {
+					t.Fatalf("%s: expected projected role %q, got %+v (%v)", id, want, doc, err)
+				}
+				if want == "owner" {
+					result, err := f.service.saveMCPDocument(t.Context(), actor, view, map[string]any{"id": id, "title": doc.Title})
+					receipt, _ := result.(map[string]any)
+					if err != nil || receipt["unchanged"] != true {
+						t.Errorf("%s: expected unchanged receipt, err %v", id, err)
+					}
+				}
 			}
 		}
+		check(member, []string{"read"}, map[string]string{"outside": "none", "mixed": "commenter", "legacy": "viewer"})
+		check(member, []string{"read", "write"}, map[string]string{"owned": "owner"})
+		check(insideUser, []string{"read", "write"}, map[string]string{"outside": "owner"})
 	})
 	// A key for one team keeps reading and changing a document of that team
 	// that also belongs to a project of another team.
