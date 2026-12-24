@@ -749,6 +749,83 @@ describe('shared realtime stream', () => {
       expect(FakeStream.all.map(since)).toEqual(['5000', '5000', '10'])
     })
 
+    it.each([
+      { first: 'leader', closes: true },
+      { first: 'follower', closes: true },
+      { first: 'follower', closes: false },
+    ] as const)('delivers each edit after restore, $first recovers first and server closes=$closes', async ({ first, closes }) => {
+      const applied = { leader: '5000', follower: '5000' }
+      const tab = (role: keyof typeof applied) => openTab({ stored: '5000', localCursor: '5000', committedCursor: () => applied[role] })
+      const leader = tab('leader')
+      const follower = tab('follower')
+      try {
+        const old = FakeStream.live()[0]
+        old.open()
+        old.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+        old.emit('resync_1', { type: 'workspace.resync_required' })
+        await settle()
+        applied[first] = '10'
+        if (closes) {
+          old.fail()
+          await settle(1000)
+          if (first === 'follower') {
+            const retry = FakeStream.live()[0]
+            expect(since(retry)).toBe('5000')
+            retry.open()
+            retry.emit('connected_2', { type: 'connected', payload: { cursor: 10 } })
+            retry.emit('resync_2', { type: 'workspace.resync_required' })
+            retry.fail()
+            applied.leader = '10'
+            await settle(2000)
+          }
+          const reopened = FakeStream.live()[0]
+          expect(since(reopened)).toBe('10')
+          reopened.open()
+          reopened.emit('connected_3', { type: 'connected', payload: { cursor: 10 } })
+          await settle()
+        }
+        const next = FakeStream.live()[0]
+        applied.leader = applied.follower = '10'
+        for (const seq of [11, 12, 13]) {
+          next.emit(String(seq), { type: 'issue.updated', seq })
+          await settle()
+          applied.leader = applied.follower = String(seq)
+        }
+        for (const current of [leader, follower]) {
+          expect(current.messages.map(message => JSON.parse(message.data).seq).filter(Boolean)).toEqual([11, 12, 13])
+        }
+        leader.dispose()
+        await settle()
+        expect(since(FakeStream.live()[0])).toBe('13')
+      } finally {
+        follower.dispose()
+        leader.dispose()
+      }
+    })
+
+    it.each([
+      { head: 10500, applied: '10300', expected: '10300' },
+      { head: 10500, applied: '10600', expected: '10500' },
+      { head: 50, applied: '50', expected: '50' },
+    ])('reconnects during a second reset to $head with this tab at $applied', async ({ head, applied, expected }) => {
+      let committed = '100'
+      const tab = openTab({ stored: committed, localCursor: '10600', committedCursor: () => committed })
+      try {
+        for (const cursor of [10200, head]) {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_' + cursor, { type: 'connected', payload: { cursor } })
+          stream.emit('resync_' + cursor, { type: 'workspace.resync_required' })
+          if (cursor === head) committed = applied
+          stream.fail()
+          await settle(2000)
+        }
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', expected])
+      } finally {
+        tab.dispose()
+      }
+    })
+
     it('never treats cached presence on join as the reset position', async () => {
       const leader = openTab({ stored: '100', localCursor: '100' })
       const stream = FakeStream.live()[0]
