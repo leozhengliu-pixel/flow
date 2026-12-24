@@ -259,8 +259,7 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	// Also include the three content-key and authorization trigger migrations.
 	// Include the project update parent lookup (52), collection version capture (53)
 	// event aggregate field (54), progress coverage (55), search source stamps (56) and project split state (57).
-	// SQLite also shares root parsing across collection versions (58).
-	const want = 70
+	const want = 69
 	if count != want {
 		t.Fatalf("schema migration count = %d, want %d", count, want)
 	}
