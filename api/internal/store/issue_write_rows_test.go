@@ -19,7 +19,6 @@ type issueRowsFixture struct {
 	workspace   string
 	viewer      domain.User
 	issue       domain.Issue
-	count       int
 }
 
 func (f issueRowsFixture) notice(index int) string {
@@ -37,7 +36,7 @@ func issueRows(t *testing.T, bounded bool, count int) issueRowsFixture {
 	t.Helper()
 	fixture, issue := scaleIssuePersistenceFixture(t, nil, nil)
 	workspace, at := fixture.data.Workspace.URLKey, time.Now().UTC().Add(-time.Minute)
-	f := issueRowsFixture{workspace: workspace, viewer: fixture.data.Viewer, issue: issue, count: count}
+	f := issueRowsFixture{workspace: workspace, viewer: fixture.data.Viewer, issue: issue}
 	discussionWriterSeed(t, fixture, issue, at)
 	if err := fixture.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "notices.seeded", "", nil, func(data *domain.Bootstrap) error {
 		data.Notifications, data.NotificationDeliveries = nil, nil
@@ -277,7 +276,16 @@ func externalIssueRows(t *testing.T) {
 // Rows an edit of the issue leaves alone keep what is stored meanwhile.
 func TestIssueWritesKeepRowsStoredMeanwhile(t *testing.T) {
 	externalIssueRows(t)
-	for _, writer := range issueRowsWriters() {
+	writers := issueRowsWriters()
+	// History heads reload the chunk after the callback. Also exercise the
+	// interval after that read, when the writer starts syncing comments.
+	for _, writer := range writers {
+		if writer.name == "triage_suggestion_history" {
+			writer.name += "/sync"
+			writers = append(writers, writer)
+		}
+	}
+	for _, writer := range writers {
 		t.Run(fmt.Sprintf("%s/bounded=%t", writer.name, writer.bounded), func(t *testing.T) {
 			f := issueRows(t, writer.bounded, 5)
 			sent, calls := 0, 0
@@ -307,11 +315,20 @@ func TestIssueWritesKeepRowsStoredMeanwhile(t *testing.T) {
 					t.Error("erase", err)
 				}
 			}
-			if err := writer.run(t, f, f.context(t), during); err != nil {
+			ctx, callback := f.context(t), during
+			if writer.name == "triage_suggestion_history/sync" {
+				callback = func(*domain.Bootstrap) {}
+				ctx = WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+					if strings.HasPrefix(query, "SELECT resource_id,id,data FROM workspace_content_records") && len(args) > 1 && args[1] == "comment" {
+						during(nil)
+					}
+				})
+			}
+			if err := writer.run(t, f, ctx, callback); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 			if calls != 1 {
-				t.Errorf("unchanged rows caused %d callback attempts", calls)
+				t.Errorf("expected one pass over unchanged rows, got %d", calls)
 			}
 			var issue domain.Issue
 			var read, archived, added domain.Notification
@@ -485,6 +502,10 @@ func TestIssueOccurrenceWaitsForTheEdit(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	var notification domain.Notification
+	if !f.row(t, "notification", f.notice(0), &notification) || notification.OccurrenceCount != 2 {
+		t.Errorf("expected two occurrences, got %d", notification.OccurrenceCount)
+	}
 	if status := f.status(t, 0, "chat"); status != "pending" {
 		t.Errorf("OCCURRENCE: the delivery is %s", status)
 	}
@@ -584,6 +605,30 @@ func TestIssueEditRechecksRemovedNotification(t *testing.T) {
 	var n domain.Notification
 	if calls != 2 || !f.row(t, "notification", f.notice(0), &n) || n.ReadAt == nil || f.status(t, 0, "chat") != "pending" {
 		t.Errorf("expected one retry to keep the read notification and its delivery, got %d attempts", calls)
+	}
+}
+
+func TestIssueEditRechecksErasedRecipient(t *testing.T) {
+	externalIssueRows(t)
+	f := issueRows(t, true, 5)
+	calls := 0
+	if err := issueRowsWriters()[0].run(t, f, f.context(t), func(data *domain.Bootstrap) {
+		if calls++; calls == 1 {
+			if err := f.other.ErasePersonFromWorkspace(t.Context(), f.workspace, "p21-person"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range data.Notifications {
+			if data.Notifications[i].ID == f.notice(4) {
+				data.Notifications[i].OccurrenceCount++
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var n domain.Notification
+	if calls != 2 || f.row(t, "notification", f.notice(4), &n) || f.status(t, 4, "chat") != "" {
+		t.Errorf("expected one retry without the erased recipient, got %d attempts", calls)
 	}
 }
 

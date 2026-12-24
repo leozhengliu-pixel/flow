@@ -1434,6 +1434,7 @@ dialect	./internal/store	TestIssueChildContentRows
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueEditAttemptsWhileAMessageIsSent
 dialect	./internal/store	TestIssueEditOnOneServerKeepsRows
+dialect	./internal/store	TestIssueEditRechecksErasedRecipient
 dialect	./internal/store	TestIssueEditRechecksRemovedNotification
 dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
