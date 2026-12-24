@@ -41,7 +41,7 @@ const ids = () => captured.data!.groups.flatMap(group => group.projects.map(proj
 beforeEach(() => {
   localStorage.clear()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  api.listProjectRecords.mockImplementation(async (query: { cursor?: string; limit?: number }) => {
+  api.listProjectRecords.mockReset().mockImplementation(async (query: { cursor?: string; limit?: number }) => {
     const start = Number(query.cursor ?? 0)
     return { items: Array.from({ length: query.limit ?? 100 }, (_, index) => ({ ...project, id: `p-${start + index}`, name: `Project ${start + index}`, position: start + index })), total: 23210, hasMore: true, nextCursor: String(start + 100) }
   })
@@ -51,7 +51,7 @@ beforeEach(() => {
     return { ...page, schema: 1, revision: '99', versions: Object.fromEntries(page.items.map((item: { id: string }) => [item.id, '1'])), authzEpoch: 'epoch-1', offset: Number(cursor ?? 0), counts: { health: { 'on-track': 23210 } }, insights: { health: [{ value: 'on-track', label: 'On track', count: 23210 }] } }
   })
 })
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 describe('ProjectsPage integration', () => {
   it('appends exactly the next directory page when capability negotiation falls back', async () => {
@@ -134,9 +134,9 @@ describe('ProjectsPage integration', () => {
     expect(ids()).toEqual([project.id])
   })
 
-  it('switches a busy Projects query window to compatibility reads in place', async () => {
+  it.each([404, 405, 501])('switches an unsupported Projects query window to compatibility reads in place (%i)', async status => {
     const { data, client } = scope()
-    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Workspace is busy', 503))
+    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Window unavailable', status))
     render(page(data))
     // The page reads the paged project directory; the workspace snapshot and its sync client stay.
     await waitFor(() => expect(ids()).toEqual(Array.from({ length: 100 }, (_, index) => `p-${index}`)))
@@ -147,10 +147,14 @@ describe('ProjectsPage integration', () => {
     expect(api.listProjectRecords.mock.calls.at(-1)![0]).toMatchObject({ limit: 100, archived: 'false' })
   })
 
-  it('retries a failed Projects query window without reloading the workspace', async () => {
+  it.each([400, 500, 503])('retries a failed Projects query window without reloading the workspace (%i)', async status => {
     const { data, client } = scope()
-    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Server error', 500))
+    api.readQueryWindow.mockRejectedValueOnce(new ApiError('Server error', status))
     render(page(data))
+    await waitFor(() => expect(api.readQueryWindow).toHaveBeenCalledTimes(1))
+    expect(projectWindowsFellBack(client)).toBe(false)
+    expect(client.legacyRequired).toBe(false)
+    expect(api.listProjectRecords).not.toHaveBeenCalled()
     await waitFor(() => expect(captured.data!.error).toBe('Server error'))
     act(() => captured.data!.onRetry!())
     await waitFor(() => expect(ids()[0]).toBe('p-0'))
@@ -159,16 +163,18 @@ describe('ProjectsPage integration', () => {
     expect(projectWindowsFellBack(client)).toBe(false)
   })
 
-  it('keeps the requested page when a sync refresh interrupts cursor recovery', async () => {
+  it('finishes the requested page when a sync refresh arrives during cursor recovery', async () => {
     const { data, client } = scope()
     const mounted = render(page(data))
     const next = screen.getByRole<HTMLButtonElement>('button', { name: 'Next page' })
     await waitFor(() => expect(next).toBeEnabled())
     let recoverySignal: AbortSignal | undefined
+    let resume!: () => void
+    const read = api.readQueryWindow.getMockImplementation()!
     api.readQueryWindow.mockRejectedValueOnce(new ApiError('cursor changed', 409))
       .mockImplementationOnce((_workspace, _kind, _query, _cursor, signal: AbortSignal) => {
         recoverySignal = signal
-        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+        return new Promise(resolve => { resume = () => resolve(read(_workspace, _kind, _query, _cursor, signal)) })
       })
     act(() => next.click())
     await waitFor(() => expect(recoverySignal).toBeDefined())
@@ -182,8 +188,10 @@ describe('ProjectsPage integration', () => {
       transactions: [{ txId: 'refresh', seq: '2', upserts: [], removals: [], invalidations: ['project'] }],
     }))
     mounted.rerender(page(client.adapt(data)))
+    expect(recoverySignal?.aborted).toBe(false)
+    await act(async () => resume())
     await waitFor(() => expect(ids()[0]).toBe('p-100'))
-    expect(recoverySignal?.aborted).toBe(true)
+    expect(captured.data!.loadingMore).toBe(false)
     expect(client.disposed).toBe(false)
   })
 
@@ -276,4 +284,185 @@ describe('ProjectsPage integration', () => {
     await waitFor(() => expect(api.readQueryWindow.mock.calls.some(([, , query]) => query.insight?.value === 'at-risk')).toBe(true))
     expect(client.legacyRequired).toBe(false)
   })
+})
+
+function announce(data: BootstrapData, force = false) {
+  window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force } }))
+}
+
+it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  await act(async () => { await captured.data!.onLoadMore!() })
+  expect(ids()).toHaveLength(200)
+  vi.useFakeTimers()
+  try {
+    let finish!: (value: ProjectQueryPage) => void
+    api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+    for (let i = 0; i < 20; i++) {
+      await act(async () => { announce(data); await vi.advanceTimersByTimeAsync(50) })
+    }
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+    await act(async () => finish({ items: [{ ...project, id: 'new' }], total: 101, hasMore: true, nextCursor: '100' }))
+    expect(ids()).toContain('new')
+    expect(ids()).toContain('p-199')
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
+    api.listProjectRecords.mockResolvedValueOnce({ items: [{ ...project, id: 'final' }], total: 1, hasMore: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1999) })
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(ids()).toEqual(['final'])
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(5)
+
+    api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+    await act(async () => { announce(data); await vi.advanceTimersByTimeAsync(2000) })
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+    act(() => announce(data))
+    mounted.unmount()
+    await act(async () => { finish({ items: [], total: 0, hasMore: false }); await vi.advanceTimersByTimeAsync(3000) })
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+  } finally { vi.useRealTimers() }
+})
+
+it('clears immediately on a scope change and discards an older directory response', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  let finish!: (value: ProjectQueryPage) => void
+  api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  let more!: Promise<unknown>
+  act(() => { more = Promise.resolve(captured.data!.onLoadMore!()) })
+  api.listProjectRecords.mockRejectedValueOnce(new ApiError('Denied', 403))
+  act(() => announce(data, true))
+  expect(ids()).toEqual([])
+  await act(async () => { finish({ items: [project], total: 1, hasMore: false }); await more })
+  await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalledTimes(3))
+  expect(ids()).toEqual([])
+})
+
+it('drops the directory on a refused background refresh', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  api.listProjectRecords.mockRejectedValueOnce(new ApiError('Denied', 401))
+  act(() => announce(data))
+  await waitFor(() => expect(ids()).toEqual([]))
+})
+
+it('refreshes the entire loaded prefix during cooldown and keeps it until the last page arrives', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  await act(async () => { await captured.data!.onLoadMore!(); await captured.data!.onLoadMore!() })
+  expect(ids()).toHaveLength(300)
+  vi.useFakeTimers()
+  await act(async () => announce(data))
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+  const before = ids()
+  let finish!: (page: ProjectQueryPage) => void
+  const read = api.listProjectRecords.getMockImplementation()!
+  api.listProjectRecords.mockImplementationOnce(read).mockImplementationOnce(read)
+    .mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  await act(async () => announce(data))
+  await advance(1999)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+  await advance(1)
+  expect(api.listProjectRecords.mock.calls.slice(6).map(([query]) => query.cursor)).toEqual([undefined, '100', '200'])
+  expect(ids()).toEqual(before)
+  await act(async () => finish({ items: [{ ...project, position: 200 }], total: 201, hasMore: false }))
+  expect(ids()).toEqual([...before.slice(0, 200), project.id])
+})
+
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it('backs off failed directory refreshes and resumes on reconnect without replacing loaded rows', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  vi.useFakeTimers()
+  const read = api.listProjectRecords.getMockImplementation()!
+  api.listProjectRecords.mockRejectedValue(new ApiError('Busy', 503))
+  await act(async () => announce(data))
+  let count = 2
+  for (const delay of [2000, 4000, 8000, 16000, 30000, 30000]) {
+    expect(captured.data!.error).toBeNull()
+    expect(ids()).toHaveLength(100)
+    await advance(delay - 1)
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(count)
+    await advance(1)
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(++count)
+  }
+  await advance(2000)
+  api.listProjectRecords.mockImplementation(read).mockResolvedValueOnce({ items: [project], total: 1, hasMore: false })
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(ids()).toEqual([project.id])
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(count + 1)
+})
+
+it('clears hidden rows at once and restores all loaded pages once visible', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  await act(async () => { await captured.data!.onLoadMore!() })
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await act(async () => announce(data))
+  expect(ids()).toHaveLength(200)
+  act(() => { announce(data, true); announce(data, true) })
+  expect(ids()).toEqual([])
+  await advance(4000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(ids()).toHaveLength(200)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
+  act(() => { announce(data, true); announce(data, true) })
+  expect(ids()).toEqual([])
+  await advance(1999)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
+  await advance(1)
+  expect(ids()).toHaveLength(200)
+})
+
+it('keeps a scroll request while refreshing the directory', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  let finish!: (page: ProjectQueryPage) => void
+  api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  act(() => announce(data))
+  act(() => { captured.data!.onLoadMore!() })
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+  await act(async () => finish({ items: [project], hasMore: true, nextCursor: '101', total: 201 }))
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+  expect(ids()).toContain('p-200')
+})
+
+it.each([401, 403])('keeps seed rows cleared after %i even on reconnect', async status => {
+  const data = makeBootstrap({ projects: [project], issueCollectionPaged: false })
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  vi.useFakeTimers()
+  api.listProjectRecords.mockRejectedValueOnce(new ApiError('Denied', status))
+  await act(async () => { await captured.data!.onLoadMore!() })
+  expect(ids()).toEqual([])
+  mounted.rerender(page(data, [...data.projects]))
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  await advance(60000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+  expect(ids()).toEqual([])
+})
+
+it('drops previous workspace rows and customers before the next directory answer', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  api.listProjectRecords.mockResolvedValueOnce({ items: [project], customers: [{ id: 'former', name: 'Former customer' }], total: 1, hasMore: false })
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toEqual([project.id]))
+  const customers = () => JSON.stringify(captured.surface!.customerFilterOptions)
+  expect(customers()).toContain('Former customer')
+  mounted.rerender(page({ ...data, workspace: { ...data.workspace, urlKey: 'other' } }))
+  expect(ids()).toEqual([])
+  expect(customers()).not.toContain('Former customer')
 })

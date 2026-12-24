@@ -132,7 +132,7 @@ func TestIssueFamilyWriterPairs(t *testing.T) {
 						id := p.child.ID
 						other <- right.DeleteIssueScoped(WithIssueRecordMutations(peer, id), w, IssueDeleteSelection{ID: id, Principal: f.data.Viewer.ID}, map[string]string{"id": id},
 							func(d domain.Bootstrap, target domain.Issue) bool { return target.ID == id && d.ViewerRole == "owner" },
-							func(d *domain.Bootstrap) error {
+							func(d *domain.Bootstrap, _ []string) error {
 								d.Trash = append(d.Trash, domain.TrashEntry{ID: "trash-" + id, ResourceType: "issue", ResourceID: id, DeletedAt: time.Now().UTC()})
 								d.Issues = slices.DeleteFunc(d.Issues, func(i domain.Issue) bool { return i.ID == id })
 								return nil

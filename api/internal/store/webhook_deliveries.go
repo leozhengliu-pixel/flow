@@ -161,6 +161,11 @@ func (s *SQLiteStore) EnqueueWebhookDelivery(ctx context.Context, delivery domai
 	if delivery.Status == "" {
 		delivery.Status = domain.WebhookDeliveryPending
 	}
+	delivery.UpdatedAt = now
+	return s.insertWebhookDelivery(ctx, delivery, millis(next), 0, []byte("[]"))
+}
+
+func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, next, completed int64, attempts []byte) (bool, error) {
 	var publicTeamIDs any
 	if delivery.PublicTeamIDs != nil {
 		encoded, err := json.Marshal(delivery.PublicTeamIDs)
@@ -171,8 +176,8 @@ func (s *SQLiteStore) EnqueueWebhookDelivery(ctx context.Context, delivery domai
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 		delivery.ID, delivery.WorkspaceKey, delivery.WebhookID, delivery.SecretRef, delivery.Kind, delivery.EventID, truncateText(delivery.EventType, 64), truncateText(delivery.Action, 64), delivery.URL,
-		delivery.Status, 0, delivery.MaxAttempts, millis(next), int64(0), 0, "", "", int64(0), []byte("[]"), delivery.RedeliveryOf,
-		millis(delivery.CreatedAt), millis(now), int64(0), []byte(delivery.Payload), publicTeamIDs)
+		delivery.Status, delivery.Attempt, delivery.MaxAttempts, next, delivery.LeaseUntil, delivery.ResponseStatus, delivery.ResponseBody, delivery.Error, delivery.DurationMS, attempts, delivery.RedeliveryOf,
+		millis(delivery.CreatedAt), millis(delivery.UpdatedAt), completed, []byte(delivery.Payload), publicTeamIDs)
 	if err != nil {
 		return false, err
 	}
@@ -281,6 +286,16 @@ type WebhookDeliveryOutcome struct {
 
 // CompleteWebhookDeliveryAttempt records an attempt made under a claim.
 func (s *SQLiteStore) CompleteWebhookDeliveryAttempt(ctx context.Context, delivery domain.WebhookDelivery, outcome WebhookDeliveryOutcome) (domain.WebhookDelivery, error) {
+	return s.finishWebhookDelivery(ctx, delivery, outcome, false)
+}
+
+// RecordApplicationWebhook adds only a finished history entry. The task owns retries.
+func (s *SQLiteStore) RecordApplicationWebhook(ctx context.Context, delivery domain.WebhookDelivery, outcome WebhookDeliveryOutcome) (domain.WebhookDelivery, error) {
+	outcome.NextAttemptAt = nil
+	return s.finishWebhookDelivery(ctx, delivery, outcome, true)
+}
+
+func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, outcome WebhookDeliveryOutcome, insert bool) (domain.WebhookDelivery, error) {
 	attempt := delivery.Attempt + 1
 	if outcome.Canceled {
 		attempt = delivery.Attempt
@@ -313,21 +328,30 @@ func (s *SQLiteStore) CompleteWebhookDeliveryAttempt(ctx context.Context, delive
 	}
 	body := truncateText(outcome.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	errorText := truncateText(outcome.Error, 2048)
-	result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`,
-		status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt)
-	if err != nil {
-		return delivery, err
-	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		if err == nil {
-			err = ErrIssueVersion
+	if !insert {
+		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`,
+			status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt)
+		if err != nil {
+			return delivery, err
 		}
-		return delivery, err
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			if err == nil {
+				err = ErrIssueVersion
+			}
+			return delivery, err
+		}
 	}
 	delivery.LeaseUntil = 0
 	delivery.Status, delivery.Attempt, delivery.ResponseStatus, delivery.ResponseBody, delivery.Error = status, attempt, outcome.ResponseStatus, body, errorText
 	delivery.DurationMS, delivery.Attempts, delivery.UpdatedAt = outcome.Duration.Milliseconds(), attempts, at
 	delivery.NextAttemptAt, delivery.CompletedAt = fromMillis(next), fromMillis(completed)
+	if insert {
+		ok, err := s.insertWebhookDelivery(ctx, delivery, 0, completed, encoded)
+		if err == nil && !ok {
+			err = ErrIssueVersion
+		}
+		return delivery, err
+	}
 	return delivery, nil
 }
 

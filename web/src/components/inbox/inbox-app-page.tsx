@@ -152,13 +152,30 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   useRequestEntityUpdates('initiative', [selectedProjection?.initiativeId ?? (selectedProjection?.hostKind?.startsWith('initiative') ? selectedProjection.sourceId : undefined)])
   // …and the opened issue's full record and history (the list only holds summaries).
   const selectedIssueId = selectedProjection?.issueId || undefined
-  const selectedIssueSummary = Boolean(selectedIssueId && (issueById.get(selectedIssueId)?.isSummary || !data.issues.some(issue => issue.id === selectedIssueId)))
-  const requestedContext = useRef(new Set<string>())
+  const selectedIssue = selectedIssueId ? data.issues.find(issue => issue.id === selectedIssueId) : undefined
+  const selectedIssueSummary = !selectedIssue || selectedIssue.isSummary
+  const version = selectedIssue?.version ?? 0
+  const contextScope = JSON.stringify([data.workspace.id, data.workspace.urlKey, data.viewer.id])
+  const context = useRef({ scope: contextScope, requests: new Map<string, number | 'pending'>() })
+  const [contextReads, setContextReads] = useState(0)
   useEffect(() => {
-    if (!paged || !selectedIssueId || !selectedIssueSummary || !onLoadIssueContext || requestedContext.current.has(selectedIssueId)) return
-    requestedContext.current.add(selectedIssueId)
-    void Promise.resolve(onLoadIssueContext(selectedIssueId)).catch(() => requestedContext.current.delete(selectedIssueId))
-  }, [onLoadIssueContext, paged, selectedIssueId, selectedIssueSummary])
+    if (context.current.scope !== contextScope) context.current = { scope: contextScope, requests: new Map() }
+    if (!paged || !selectedIssueId || !onLoadIssueContext) return
+    const { requests } = context.current
+    const requested = requests.get(selectedIssueId)
+    if (requested === 'pending') return
+    if (!selectedIssueSummary) {
+      requests.delete(selectedIssueId)
+      return
+    }
+    if (requested !== undefined && requested >= version) return
+    requests.set(selectedIssueId, 'pending')
+    void Promise.resolve(onLoadIssueContext(selectedIssueId)).then(() => {
+      // A newer summary can win the merge. Check again after the read, once per version.
+      requests.set(selectedIssueId, version)
+      setContextReads(count => count + 1)
+    }).catch(() => requests.delete(selectedIssueId))
+  }, [contextReads, contextScope, onLoadIssueContext, paged, selectedIssueId, selectedIssueSummary, version])
   const [displayOptions, setDisplayOptions] = useState(readInboxDisplayOptions)
   const [filters, setFilters] = useState<InboxFilterCondition[]>(readInboxFilters)
   // Opening a notification marks it read. With "unreads only" on it must not vanish from under the open

@@ -7,6 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Deleting an issue keeps sub-issues you can’t edit, along with everything below them. The confirmation excludes only sub-issues known to be read-only and explains when they will stay. Undo puts detached sub-issues back unless they have a new parent. Recently deleted checks current access when listing, restoring or permanently deleting an item. Document rules stay the same.
+
+- Removing a relation between two issues now needs read access to both, as adding one does. For someone who cannot see the other issue the relation is not shown, and removing it answers 404.
+- Check the current group and issue before sending issue cards and comments. A newly linked group receives no earlier comments.
+- Keep waiting replies in order when a thread is replaced, retry if the new thread disappears, and indicate when comments are missing.
+- Retry personal chat account lookups once a minute for up to an hour and check the other linked account when available.
+- Keep queued personal chat notices when the workspace URL changes.
+- Show personal chat messages as delivered when accepted, even if the card controls could not be attached.
+- Send the latest update to a grouped personal chat notice, skip superseded messages and respect the chat platform’s retry time.
+- Keep a personal chat delivery unconfirmed after a timeout or interrupted send until receipt is confirmed. Check for receipt before retrying.
+- Preserve chat connection health when the server stops during delivery.
+- Pulse keeps the latest summary schedule when an older update arrives late. After a settings change, team lookups check the database when the local copy is incomplete. An OAuth revocation that changes nothing leaves the local workspace copy alone.
+- Show a loop’s outputs after you undo an edit made while the editor was reading the instructions.
+- Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
+- Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.
+- Keep Issues and Projects up to date when they are open in separate tabs.
+- When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. Signing out clears remaining edits and signs you out of other tabs too.
+- Open project lists now show teammates’ new projects, edits, health updates, archives, restores and deletions. Lists that load more as you scroll keep your place when a teammate deletes a project off screen. Projects you lose access to disappear immediately.
+- Projects keeps updating counts when issues are deleted or their service targets or triage suggestions change. If edits interrupt a page change, Projects retries that page. Closing a list or picker cancels pending requests.
 - Show the issue identifier, title and state in the Inbox even when notifications refresh while the issue is loading.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
 - Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
@@ -34,6 +53,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - An installed application with access to all public teams reads a team that takes members only by invitation only when that team is selected for it, as people without membership cannot read it either. This holds for the API, realtime events and webhooks. The team can be selected beside "All public teams" on the consent screen and in the settings, where it is shown like a private team. An installation that selected such a team keeps it. The application cannot be delegated to in a team it cannot read, and a mention there starts no task.
 - A team-limited API key can mention an application in a public sub-team even when the key omits its parent. Applications with access to all teams can work in newly created teams. The consent screen handles large team settings and recognizes access rules regardless of capitalization.
 - A task given to an application or to the Flow Agent is canceled for missing access only when the access is really gone. When it cannot be read at that moment, the task runs at its next attempt.
+- If Flow cannot deliver a task to your application, it tries again after one minute, then one hour, then six hours. After the fourth failure, the task ends with a message asking you to check the endpoint and select Retry. Waiting for a worker or retrying an access check does not count as a failed delivery.
 - The content feed shows posts, meetings and dashboards as they are now, to the people who may read them. An entry whose source was removed is left out, and an entry names only the teams its reader can see. When a read fails, the feed and the meeting list answer with an error instead of a list with gaps.
 - List a meeting without teams for everyone who can read all the issues it names. The meeting list left such meetings out for all people, because it looked for their issues in a list that is not loaded there. An API key limited to teams lists a meeting when it can read all its issues, and a meeting that names a removed issue stays hidden, both as before in the complete workspace data.
 - Keep the error from a failed manual retry of an integration delivery older than two days.

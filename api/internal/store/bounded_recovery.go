@@ -1154,7 +1154,13 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 		s.lastWorkspaceKey = workspace
 	}
 	s.forgetCopyRevisionLocked(workspace)
-	residency.stamps[workspace], residency.applied[workspace] = stamp, head
+	// Use the commit for ordering. The policy can only certify the
+	// revision covered by the source from which it was projected.
+	policyStamp := stamp
+	if len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {
+		policyStamp.revision, head = -1, 0
+	}
+	residency.stamps[workspace], residency.applied[workspace] = policyStamp, head
 	var previous *metadataLogicalSource
 	if len(sources) == 1 && (current == nil || !metadataStampPrecedes(stamp, current.committedStamp())) {
 		if residency.logical == nil {

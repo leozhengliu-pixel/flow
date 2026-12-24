@@ -33,6 +33,12 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 		}
 		issue := domain.Issue{ID: idgen.New("request-result-issue-"), Identifier: "RESULT-1", Title: "Exact request title",
 			Team: domain.Team{ID: f.public, Name: "Request team"}, State: domain.WorkflowState{Name: "Triage"}, Version: 7}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.request_issue", issue.ID, nil, func(data *domain.Bootstrap) error {
+			data.Issues = append(data.Issues, issue)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		cases := []struct {
 			name, provider, language, wantLanguage string
 			missing, noPersonal, unlinked          bool
@@ -131,6 +137,9 @@ func TestScaleChatRequestResultDifferential(t *testing.T) {
 						t.Fatal(err)
 					}
 					if err := repo.PutChatIntegration(t.Context(), record); err != nil {
+						t.Fatal(err)
+					}
+					if err := repo.PutChatBinding(t.Context(), workspace, binding); err != nil {
 						t.Fatal(err)
 					}
 					if !test.unlinked {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -46,10 +48,10 @@ func (s *server) issueEditors(r *http.Request) (issueEditors, error) {
 	return editors, nil
 }
 
-// allow reports whether the caller may edit the issue. The issues that the
+// allow checks the requested role on the issue. The issues that the
 // write has loaded give the grants of the issue's ancestors; issues
 // and memberships outside the teams of a limited key give nothing.
-func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue) bool {
+func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue, role string) bool {
 	if e.disabled {
 		return true
 	}
@@ -58,12 +60,43 @@ func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue
 			return true
 		}
 		data := view.IssueRolePolicy()
+		data.Viewer.AppTeamIDs = slices.DeleteFunc(slices.Clone(data.Viewer.AppTeamIDs), func(id string) bool { return !view.TeamInCredential(id) })
 		data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), func(member domain.TeamMember) bool { return !view.TeamInCredential(member.TeamID) })
-		for _, item := range loaded {
-			if view.TeamInCredential(item.Team.ID) {
-				data.Issues = append(data.Issues, item)
-			}
+		data.Issues = loaded
+		outside := func(item domain.Issue) bool { return !view.TeamInCredential(item.Team.ID) }
+		if slices.ContainsFunc(loaded, outside) {
+			data.Issues = slices.DeleteFunc(slices.Clone(loaded), outside)
+		}
+		if role == "viewer" {
+			return !view.TeamContentAllowed(issue.Team.ID) && issueGrantedRole(data, issue) == ""
 		}
 		return issuePermissionRank(issueRole(s, data, issue)) < issuePermissionRank("editor")
 	})
+}
+
+func (e issueEditors) familyEdit(s *server) func(domain.Bootstrap, domain.Issue) bool {
+	return func(data domain.Bootstrap, issue domain.Issue) bool {
+		return e.allow(s, issue, data.Issues, "viewer") && e.allow(s, issue, data.Issues, "editor")
+	}
+}
+
+func (s *server) writeIssueFamily(r *http.Request, write func(context.Context, issueEditors) error) error {
+	for attempt := 1; ; attempt++ {
+		editors, err := s.issueEditors(r)
+		if err != nil {
+			return err
+		}
+		ctx := r.Context()
+		if len(editors.views) > 1 && editors.views[0].AuthzEpoch != editors.views[1].AuthzEpoch {
+			err = store.ErrResourceAccessChanged
+		} else {
+			if len(editors.views) > 0 {
+				ctx = store.WithExpectedAuthzEpoch(ctx, editors.views[0].AuthzEpoch)
+			}
+			err = write(ctx, editors)
+		}
+		if attempt == 3 || !errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAuthForbidden) {
+			return err
+		}
+	}
 }

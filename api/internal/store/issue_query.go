@@ -135,10 +135,10 @@ func (s *SQLiteStore) PagedWorkspaceMetadata(ctx context.Context, workspace, use
 	if !ok {
 		return data, ErrAuthForbidden
 	}
-	return s.pagedWorkspaceProjection(ctx, data, userID, nil)
+	return s.pagedWorkspaceProjection(ctx, data, userID, nil, nil)
 }
 
-func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember) (domain.Bootstrap, error) {
+func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember, body *bootstrapBodyProjection) (domain.Bootstrap, error) {
 	if err := s.mergeTeamDefaultFavorites(ctx, &data, userID); err != nil {
 		return data, err
 	}
@@ -159,7 +159,7 @@ func (s *SQLiteStore) pagedWorkspaceProjection(ctx context.Context, data domain.
 	customerRequests := slices.Clone(data.CustomerRequests)
 	// Meetings without teams follow their issues, so they are checked the same way.
 	meetings := SetAsideLinkedMeetings(data.Settings)
-	data, ok, err := s.projectBootstrapForMembership(ctx, data, userID, viewer)
+	data, ok, err := s.projectBootstrapForMembership(ctx, data, userID, viewer, body)
 	if err != nil {
 		return data, err
 	}
