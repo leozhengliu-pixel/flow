@@ -70,8 +70,23 @@ func testTriageSuggestionsWithLongTargetIds(t *testing.T, repo *store.SQLiteStor
 	other := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Checkout payment fails " + suffix, "teamId": team.ID, "labelIds": []string{label.ID}}, http.StatusCreated)
 	issue := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{"title": "Checkout payment fails again " + suffix, "teamId": team.ID, "stateId": bootstrap.States[backlog].ID}, http.StatusCreated)
 
-	// The generator's own path: refresh produces and stores suggestions.
-	requestJSON[[]domain.IssueSuggestion](t, handler, http.MethodPost, "/api/issues/"+issue.ID+"/suggestions/refresh", nil, http.StatusOK)
+	// Wait for the signed-in refresh to store its suggestions before replacing them.
+	queued := requestJSON[triageSuggestionList](t, handler, http.MethodPost, "/api/issues/"+issue.ID+"/suggestions/refresh", nil, http.StatusAccepted)
+	if !queued.Pending || queued.IssueID != issue.ID {
+		t.Fatalf("refresh was not queued for %s: %+v", issue.ID, queued)
+	}
+	type refreshResult struct {
+		triageSuggestionList
+		Failed                 bool
+		SuggestionsGeneratedAt *time.Time
+	}
+	waitForCondition(t, func() bool {
+		result := requestJSON[refreshResult](t, handler, http.MethodGet, "/api/issue-records/"+issue.ID+"/suggestions", nil, http.StatusOK)
+		if result.IssueID != issue.ID || result.Failed || !result.Pending && result.SuggestionsGeneratedAt == nil {
+			t.Fatalf("refresh for %s: %+v", issue.ID, result)
+		}
+		return !result.Pending
+	})
 
 	now := time.Now().UTC()
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.triage_long_ids", issue.ID, nil, func(data *domain.Bootstrap) error {
