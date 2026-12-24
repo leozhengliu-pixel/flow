@@ -79,6 +79,7 @@ it.each([
     await signIn()
     const viewer = localStorage.getItem('flow:local-store:viewer')
     window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: viewer }))
+    await vi.waitFor(() => expect(old).toHaveBeenCalledOnce())
     release()
     await first
     expect(await waiting).toMatchObject({ status: 401 })
@@ -87,4 +88,78 @@ it.each([
     expect(same).not.toHaveBeenCalled()
     expect(messages).toContainEqual(expect.objectContaining({ viewerId: 'next' }))
   } finally { stopOld(); stopSame() }
+})
+
+const viewerKey = 'flow:local-store:viewer'
+function tellViewer(id: string) {
+  new Channel().postMessage({ type: 'session-viewer', viewerId: id })
+  window.dispatchEvent(new StorageEvent('storage', { key: viewerKey, newValue: id }))
+}
+
+it('checks a late session answer once across both transports without echoing it or ending the current session', async () => {
+  let answer!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  const earlier = fetchAuthSession()
+  const end = vi.fn()
+  const stop = onLocalStoreSessionEnd(end, () => 'next')
+  try {
+    answer(Response.json({ user: { id: 'old' } }))
+    await earlier
+    const notice = localStorage.getItem(viewerKey)!
+    expect(notice).toBe('old')
+    messages.length = 0
+    tellViewer(notice)
+    tellViewer(notice)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(end).not.toHaveBeenCalled()
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/auth/session', '/api/auth/session'])
+    const sent = { type: 'session-viewer', viewerId: notice }
+    expect(messages).toEqual([sent, sent])
+    expect(localStorage.getItem(viewerKey)).toBe('old')
+  } finally { stop() }
+})
+
+it.each([401, 204, 503, 'offline'] as const)('checks a viewer notice quietly when the session read returns %s', async status => {
+  if (status === 'offline') vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'))
+  else vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status, headers: { 'Retry-After': '1' } }))
+  const end = vi.fn()
+  const stop = onLocalStoreSessionEnd(end, () => 'old')
+  try {
+    tellViewer('next')
+    expect(end).not.toHaveBeenCalled()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(end).toHaveBeenCalledTimes(status === 401 || status === 204 ? 1 : 0)
+    expect(messages).toEqual([{ type: 'session-viewer', viewerId: 'next' }])
+  } finally { stop() }
+})
+
+it('ignores a pending check after the viewer changes and handles an explicit end immediately', async () => {
+  let current = 'old'
+  const end = vi.fn()
+  const stop = onLocalStoreSessionEnd(end, () => current)
+  try {
+    tellViewer('next')
+    current = 'third'
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(end).not.toHaveBeenCalled()
+    tellViewer('next')
+    new Channel().postMessage({ type: 'session-ended' })
+    expect(end).toHaveBeenCalledOnce()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(end).toHaveBeenCalledOnce()
+  } finally { stop() }
+})
+
+it('changes storage even if it still names the same viewer and channels are unavailable', async () => {
+  vi.stubGlobal('BroadcastChannel', undefined)
+  localStorage.setItem(viewerKey, 'next')
+  const set = Storage.prototype.setItem
+  const changes: string[] = []
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === viewerKey && this.getItem(key) !== value) changes.push(value)
+    set.call(this, key, value)
+  })
+  await fetchAuthSession()
+  expect(changes).toEqual(['next'])
 })

@@ -369,8 +369,11 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
 export function announceSessionChange(viewerId?: string) {
   if (typeof window === 'undefined') return
   try {
-    if (viewerId) localStorage.setItem(sessionViewerKey, viewerId)
-    else localStorage.setItem(sessionEndKey, crypto.randomUUID())
+    if (viewerId) {
+      // Repeated sign-ins must produce a storage event for tabs without a channel.
+      if (localStorage.getItem(sessionViewerKey) === viewerId) localStorage.removeItem(sessionViewerKey)
+      localStorage.setItem(sessionViewerKey, viewerId)
+    } else localStorage.setItem(sessionEndKey, crypto.randomUUID())
   } catch { /* The channel also carries session changes. */ }
   const channel = openSessionChannel()
   try {
@@ -380,27 +383,48 @@ export function announceSessionChange(viewerId?: string) {
 }
 
 export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined) {
-  const changed = (viewerId: string) => {
+  let checking: AbortController | undefined
+  const ended = () => {
+    checking?.abort()
+    checking = undefined
+    callback()
+  }
+  const changed = async (viewerId: string) => {
     const current = currentViewer?.()
-    if (current && current !== viewerId) callback(current)
+    if (!current || current === viewerId || checking) return
+    const check = checking = new AbortController()
+    let confirmed: string | undefined
+    try {
+      // One quiet check. The normal request path retries busy reads and announces a 401.
+      const response = await fetch('/api/auth/session', { cache: 'no-store', signal: check.signal })
+      if (response.status !== 401 && response.status !== 204) {
+        if (!response.ok) return
+        confirmed = (await response.json())?.user?.id
+      }
+    } catch {
+      return
+    } finally {
+      if (checking === check) checking = undefined
+    }
+    if (!check.signal.aborted && currentViewer?.() === current && confirmed !== current) callback(current)
   }
   const storage = (event: StorageEvent) => {
     if (!event.newValue) return
-    if (event.key === sessionEndKey) callback()
+    if (event.key === sessionEndKey) ended()
     if (event.key === sessionViewerKey) changed(event.newValue)
   }
   const channel = openSessionChannel()
   const message = ({ data }: MessageEvent) => {
     // The sender opens a separate channel, which also reaches this page.
     if (data?.source === sessionSource) return
-    if (data?.type === 'session-ended') callback()
+    if (data?.type === 'session-ended') ended()
     if (data?.type === 'session-viewer') changed(data.viewerId)
   }
-  const ended = () => callback()
   window.addEventListener(sessionEndKey, ended)
   window.addEventListener('storage', storage)
   channel?.addEventListener('message', message)
   return () => {
+    checking?.abort()
     window.removeEventListener(sessionEndKey, ended)
     window.removeEventListener('storage', storage)
     channel?.removeEventListener('message', message)
