@@ -34,8 +34,8 @@ type routeWriteRule struct {
 }
 
 var routeWriteModes = map[string]*routeWriteRule{
-	"POST /api/documents":           {target: documentSaveTarget, grant: documentSaveGrant, restarts: 1},
-	"PATCH /api/documents/{id}":     {target: documentSaveTarget, grant: documentSaveGrant, restarts: 1},
+	"POST /api/documents":           {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
+	"PATCH /api/documents/{id}":     {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
 	"PATCH /api/issue-records/{id}": {target: issueUpdateTarget, grant: issueUpdateGrant, prepare: prepareAdmittedIssueUpdate, keys: true, restarts: 5},
 	"PATCH /api/projects/{id}":      {target: projectSummaryTarget, grant: projectSummaryGrant, restarts: 1},
 

@@ -298,6 +298,7 @@ dialect	./cmd/server	TestDocumentUpdateLargePeerMergeDifferential
 dialect	./cmd/server	TestDocumentUpdateLargePeerMergeLimitedDifferential
 dialect	./cmd/server	TestDocumentUpdatePeerDifferential
 dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
+dialect	./cmd/server	TestDocumentWithAnEmptyProject
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange
 dialect	./cmd/server	TestEditAnswerOfToolRecordsNamedFields
