@@ -690,6 +690,9 @@ func (s *server) moveWorkspaceLabelToTeams(w http.ResponseWriter, r *http.Reques
 func (s *server) deleteWorkspaceLabel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "label.deleted")
+	if r.Pattern == "DELETE /api/labels/{id}" {
+		ctx = store.WithRetryableEpochRead(ctx)
+	}
 	err := s.store.MutateLabelDeletion(ctx, workspaceKey(r), "label.deleted", id, false, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
 		before := len(data.Labels)

@@ -154,7 +154,9 @@ func (s *SQLiteStore) migrateMemberDirectory(ctx context.Context) error {
 // formerMembersQuery lists the workspace's former members: suspended
 // memberships, and people who left or were removed (a departure without a
 // membership; one who rejoined is a member again).
-const formerMembersQuery = `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND status<>'active'
+const formerMembersQuery = membershipIDs + "status<>'active'" + departedIDs
+const membershipIDs = "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "
+const departedIDs = `
 	UNION SELECT d.user_id FROM workspace_departures d WHERE d.workspace_id=? AND NOT EXISTS (SELECT 1 FROM workspace_memberships m WHERE m.workspace_id=d.workspace_id AND m.user_id=d.user_id)`
 
 // formerMemberLookup is Bootstrap.FormerMembers for one write. The users
@@ -210,15 +212,20 @@ func readFormerMembers(ctx context.Context, q metadataReader, workspaceID string
 	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
 		return former, err
 	}
+	scope, _ := mutationScopeFromContext(ctx)
 	if !hasMemberships {
 		for _, member := range snapshot {
-			if member.Status == "suspended" {
+			if member.Status == "suspended" || scope.ExcludeGuestRecipients && member.Role == "guest" {
 				former[member.User.ID] = true
 			}
 		}
 		return former, nil
 	}
-	rows, err = q.QueryContext(ctx, formerMembersQuery, workspaceID, workspaceID)
+	query := formerMembersQuery
+	if scope.ExcludeGuestRecipients {
+		query = membershipIDs + "(status<>'active' OR role='guest')" + departedIDs
+	}
+	rows, err = q.QueryContext(ctx, query, workspaceID, workspaceID)
 	if err != nil {
 		return former, err
 	}

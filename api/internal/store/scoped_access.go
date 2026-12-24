@@ -409,7 +409,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		baseStamp, takeViewer, err := s.viewerStamp(ctx, tx, workspace)
 		if err != nil {
 			return err
 		}
@@ -624,6 +624,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
 			}
+			restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
 			writeScope, appendOrders, err := s.prepareMetadataAppends(ctx, tx, workspace, before, next, scope)
 			if err != nil {
 				return err

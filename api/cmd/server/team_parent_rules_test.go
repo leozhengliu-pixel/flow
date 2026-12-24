@@ -1205,3 +1205,66 @@ func refusalText(body string) string {
 	}
 	return fmt.Sprint(answer.Error)
 }
+
+func TestTeamMembershipConcurrentAddAudit(t *testing.T) {
+	for _, role := range []string{"member", "owner"} {
+		t.Run(role, func(t *testing.T) { concurrentTeamAdd(t, role) })
+	}
+}
+
+func concurrentTeamAdd(t *testing.T, role string) {
+	f := newTeamRulesFixture(t)
+	other, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Other administrator", idgen.New("rules-")+"@example.test", "admin")
+	_, person := f.person(t)
+	team := f.team(t, f.admin, "", nil)
+	if err := f.peers.stores[0].DeleteTeamMemberships(t.Context(), f.data.Workspace.ID, team); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/workspaces/" + f.key + "/teams/" + team + "/members/" + person.ID
+	peerAdded := false
+	add := func() {
+		peerAdded = true
+		if status, message := teamMembershipRequest(t, other, f.peers.second.URL+path, true, "member"); status != http.StatusNoContent {
+			t.Fatalf("peer add: %d %s", status, message)
+		}
+	}
+	var once sync.Once
+	if platformDatabaseFixtureScaleDatabaseConfig(t).Driver == "sqlite" {
+		once.Do(add)
+	}
+	// On row-locking databases let the peer commit after the first request
+	// has read the empty team. The second writer must honor its requested role.
+	ctx := store.WithTeamMembershipWriteHookForTesting(t.Context(), func() { once.Do(add) })
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, f.host.URL+path, strings.NewReader(fmt.Sprintf(`{"member":true,"role":%q}`, role)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Workspace-Key", f.key)
+	for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(rec, req)
+	if !peerAdded || rec.Code != http.StatusNoContent || f.role(t, team, person.ID) != role {
+		t.Fatalf("add: %d %.200s", rec.Code, rec.Body.String())
+	}
+	entries := authRequest[[]domain.AuditLogEntry](t, f.admin, http.MethodGet, f.peers.second.URL+"/api/workspace/audit-log?resourceType=team_member&resourceId="+person.ID, nil, f.key, http.StatusOK)
+	added, changed := 0, 0
+	for _, entry := range entries {
+		if entry.Metadata["teamId"] != team {
+			continue
+		}
+		if entry.Action == "role_changed" {
+			requireAudit(t, entry, "role_changed", map[string]any{"roleBefore": "member", "roleAfter": "owner"})
+			changed++
+		} else {
+			requireAudit(t, entry, "added", map[string]any{"roleAfter": "member"})
+			added++
+		}
+	}
+	wantChanges := 0
+	if role == "owner" {
+		wantChanges = 1
+	}
+	if added != 1 || changed != wantChanges {
+		t.Fatalf("got %d additions and %d role changes, want one addition and %d role changes", added, changed, wantChanges)
+	}
+}
