@@ -1,6 +1,6 @@
 import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from '@/lib/navigation-cache'
 import * as surfaces from '@/lib/resource-window-adapters'
-import { ApiError, currentReadSession } from './lib/api-client'
+import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -12,11 +12,14 @@ import { makeBootstrap, viewer } from '@/test/fixtures'
 import { queueIssueWrite } from '@/lib/issue-mutation-queue'
 
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+vi.mock('@/components/layout/sidebar', async original => ({
+  ...await original<typeof import('@/components/layout/sidebar')>(), Sidebar: () => null,
+}))
 vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
-    CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page, InviteLinkAccept,
+    CreateIssueDialog: page, DetailPane: Object.assign(() => <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
     SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
     AuthPage: () => <div>Signed out</div>,
   }
@@ -34,14 +37,15 @@ function Location() {
   return <output>{useLocation().pathname}</output>
 }
 
-async function openPage(path: string, bootstrap?: () => Promise<Response>) {
+async function openPage(path: string, bootstrap?: (init: RequestInit) => Promise<Response>) {
   const data = makeBootstrap({ userSettings: {} })
   const sessionViewer = vi.fn(() => viewer)
-  vi.stubGlobal('fetch', async (url: string) => {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: sessionViewer() })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url.startsWith('/api/invite-links/preview/')) return Response.json({ token: 'link', workspace: data.workspace })
-    if (url === '/api/issue-records/bootstrap') return bootstrap?.() ?? Response.json(data)
+    if (url === '/api/issue-records/bootstrap') return bootstrap?.(init) ?? Response.json(data)
+    if (url === '/api/issue-records/TST-1') return Response.json(data.issues[0])
     if (url === '/api/auth/logout') return new Response(null, { status: 204 })
     return Response.json([])
   })
@@ -362,4 +366,24 @@ it.each([429, 503])('keeps startup cached and repeats only when visible after Re
   await advance(2000)
   expect(account).toHaveBeenCalledTimes(2)
   expect(screen.getByText('Sign out')).toBeVisible()
+})
+
+it.each([200, 500, 422, 404])('retries the same issue workspace projection once and handles a %i response', async status => {
+  vi.useFakeTimers()
+  const read = vi.fn(async (_init: RequestInit) => Response.json({}, { status: 500 }))
+  await openPage('/workspace/issue/TST-1/test-issue', read)
+  await advance(400)
+  await advance(400)
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(screen.getByText('Unable to load workspace')).toBeVisible()
+  read.mockImplementation(async () => Response.json(status === 200 ? makeBootstrap({ userSettings: {}, comments: {} }) : {}, { status }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry' })))
+  expect.soft(read).toHaveBeenCalledTimes(4)
+  expect.soft(new Headers(read.mock.calls[3][0].headers).get('X-Flow-Projection')).toBe('issue-detail')
+  expect.soft(read.mock.calls[3][0].signal).toBeInstanceOf(AbortSignal)
+  if (status === 404) expect(screen.getByText('This workspace does not exist.')).toBeVisible()
+  else if (status === 200) expect(screen.getByText('Issue editor')).toBeVisible()
+  else expect(screen.getByText('Unable to load workspace')).toBeVisible()
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(4)
 })

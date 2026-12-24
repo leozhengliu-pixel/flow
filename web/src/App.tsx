@@ -680,25 +680,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   if (data) setViewerCanInvite(canInviteMembers(data));
   // The project page shows its initiatives read-only when the viewer cannot edit them.
   if (data) setViewerCanEditInitiatives(canEditInitiatives(data));
-  const acceptBootstrap = useCallback((next:BootstrapData, before:ReturnType<typeof projectUpdatesSnapshot>)=>{
-    if(next.viewer.id!==sessionViewerRef.current) return;
-    // Retry after a failed same-epoch refresh: the kept rows are replaced, never merged into the new baseline.
-    const previous = localCheckpointRef.current;
-    const replacesInvalidated = Boolean(previous?.invalidated && previous.workspaceKey === next.workspace.urlKey && previous.viewerId === next.viewer.id);
-    const checkpoint = localStoreLoadedWorkspace(next)?.checkpoint;
-    const restored = localStoreCursor(checkpoint);
-    localCheckpointRef.current = restored;
-    localStoreShadow.confirm(next);
-    // Fresh data wins over a cached snapshot: none of the snapshot's issue rows survive the merge.
-    const replacesSnapshot = unconfirmedRef.current?.viewerId === next.viewer.id && unconfirmedRef.current.workspaceKey === next.workspace.urlKey;
-    setData(current=>{
-      const base = replacesSnapshot && current?.workspace.urlKey === next.workspace.urlKey ? withoutSnapshotIssues(current) : current;
-      const merged=replacesInvalidated || base?.sync || next.sync ? next : mergeWorkspaceDirectory(base,rebaseBootstrapProjectUpdates(before,current,next));
-      if (!merged.sync && !restored) writeNavigationCacheWhenIdle(next.viewer.id, next.workspace.urlKey, merged);
-      return merged;
-    });
-    if (replacesSnapshot) confirmSnapshot(next.workspace.urlKey);
-  },[confirmSnapshot, localStoreShadow]);
   // Metadata edits (projects, releases, documents, customers, drafts, ...)
   // never rewrite issue records. Refresh the metadata projection and keep the
   // loaded issues instead of downloading every issue again; only issues a
@@ -1087,17 +1068,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }, () => { logout.current = undefined; });
     return pending;
   };
-  const load = async () => {
+  const retryBootstrap = () => {
     if (retryWorkspace.current) return retryWorkspace.current();
-    const key = data?.workspace.urlKey || requestedWorkspaceKey;
-    if (!key) return;
     setError(false);
-    try {
-      const before = projectUpdatesSnapshot(dataRef.current);
-      acceptBootstrap(await fetchRouteBootstrap(key), before);
-    } catch {
-      setError(true);
-    }
+    setBootstrapRetry(value => value + 1);
   };
   useEffect(() => {
     if (prepared?.current && startedFromStore.current) {
@@ -1554,7 +1528,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           return true;
         };
         if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !transientReadFailure(error)) {
-          bootstrapFailures.current = { key: '', count: 0 };
           if (loadedWorkspaceKey === requestedWorkspaceKey && (invalidatedBaseline || showsUnconfirmed(account.viewer.id, requestedWorkspaceKey) || [401, 403, 404].includes(error.status))) refusedBootstrap.current = { key: requestKey, location: locationKey.current };
           // A cached view the server refused is dropped with every cache of the workspace, never kept on screen.
           dropInvalidatedBaseline();
@@ -1567,13 +1540,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             const rejected = syncClientFor(dataRef.current);
             if (rejected?.manifest.core.workspace.urlKey === requestedWorkspaceKey && rejected.manifest.viewerId === account.viewer.id) rejected.requestReset();
             setData(current => current?.workspace.urlKey === requestedWorkspaceKey && current.viewer.id === account.viewer.id ? null : current);
+            bootstrapFailures.current = { key: '', count: 0 };
+            setError(true); return;
           }
-          setError(true); return;
+          setError('unavailable'); return;
         }
         const cached = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
         const transient = transientReadFailure(error) || request.controller.signal.aborted;
+        // A manual retry uses this route's request and keeps the quick attempts already spent.
+        bootstrapFailures.current = { key: inFlightKey, count: count + 1 };
         if (cached || transient || count < 2) {
-          bootstrapFailures.current = { key: inFlightKey, count: count + 1 };
           retryWait = new AbortController();
           void waitToRetry(retryWait.signal, count, error, 400).then(retry, () => undefined);
           if (cached) setSnapshotConfirmationRetry(retry);
@@ -1583,8 +1559,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const current = dataRef.current;
           if (current?.workspace.id === requestedWorkspace.id && current.viewer.id === account.viewer.id &&
               !invalidatedBaseline && !replacesLoadedRows && current.sync?.surface === syncSurface) return;
-        } else {
-          bootstrapFailures.current = { key: '', count: 0 };
         }
         setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : 'unavailable');
       });
@@ -6071,11 +6045,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
   }
   if (projectRequestKey && typeof bootstrapError === 'object' && bootstrapError.projectRequestKey === projectRequestKey) {
-    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={() => {
-      if (retryWorkspace.current) return retryWorkspace.current();
-      setError(false);
-      setBootstrapRetry(value => value + 1);
-    }} />);
+    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={retryBootstrap} />);
   }
   // A route that needs another snapshot of the loaded workspace keeps its frame
   // and navigation mounted while that snapshot loads; only another workspace or
@@ -6101,7 +6071,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return withWorkspaceFrame(data, <>{workspaceSidebar(data, 'reviews', true)}{reviewsLoading}</>);
     }
   }
-  if (data?.sync && data.sync.surface !== syncSurface) return error ? withStore(<ErrorState retry={load} />) : loadingInPlace ?? withStore(<AppStartup />);
+  if (data?.sync && data.sync.surface !== syncSurface) return error ? withStore(<ErrorState retry={retryBootstrap} />) : loadingInPlace ?? withStore(<AppStartup />);
   if (!data && !error && issuesRoute.current && issueRefresh?.locationKey === location.key && 'workspaceSlug' in route &&
       issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&
       account?.workspaces.some(({ workspace }) => workspace.id === issueRefresh.view.workspace.id)) {
@@ -6113,20 +6083,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     </>);
   }
   if (!data && !error && route.kind !== "issue" && (!previewIssue || previewIssue.isSummary)) return withStore(<AppStartup />);
-  if (!data && error && (route.kind === 'document' || bootstrapError === 'unavailable') && account.workspaces.some(({ workspace }) => workspace.urlKey === requestedWorkspaceKey)) {
-    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={load} />);
+  if (!data && bootstrapError === 'unavailable' && account.workspaces.some(({ workspace }) => workspace.urlKey === requestedWorkspaceKey)) {
+    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={retryBootstrap} />);
   }
   if (!data)
     return withStore(
       <WorkspaceBootShell>
-        {previewIssue && !previewIssue.isSummary ? <Suspense fallback={<LoadingContainer loading label="Loading issue"/>}><IssueLoadingPreview issue={previewIssue} onBack={()=>navigateTo(workspaceIssuesPath(detailWorkspaceKey,'all'))}/></Suspense> : error ? (
+        {!error && previewIssue && !previewIssue.isSummary ? <Suspense fallback={<LoadingContainer loading label="Loading issue"/>}><IssueLoadingPreview issue={previewIssue} onBack={()=>navigateTo(workspaceIssuesPath(detailWorkspaceKey,'all'))}/></Suspense> : error ? (
           requestedWorkspaceKey ? (
             <OrganizationNotFound
               orgKey={requestedWorkspaceKey}
               onLogout={signOut}
             />
           ) : (
-            <ErrorState retry={load} />
+            <ErrorState retry={retryBootstrap} />
           )
         ) : <LoadingContainer loading label="Loading issue"/>}
       </WorkspaceBootShell>
@@ -6607,7 +6577,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       {workspaceSidebar(data, page)}
       {error ? (
         <main className="main-panel">
-          <ErrorState retry={load} />
+          <ErrorState retry={retryBootstrap} />
         </main>
       ) : workspaceMain(routeScopeValid && workspaceIssuePage(data, openIssue),
         <TeamPagesLayout
@@ -7927,7 +7897,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   projectPath(data.workspace.urlKey, project)
                 }
                 onOpenSidebar={() => setMobileSidebarOpen(true)}
-                onRetry={load}
+                onRetry={retryBootstrap}
                 onOpenProject={openProject}
                 onOpenProjectIssues={openProjectIssues}
                 onCreateProject={addProject}
@@ -8072,7 +8042,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   projectPath(data.workspace.urlKey, project)
                 }
                 onOpenSidebar={() => setMobileSidebarOpen(true)}
-                onRetry={load}
+                onRetry={retryBootstrap}
                 onOpenProject={openProject}
                 onOpenProjectIssues={openProjectIssues}
                 onCreateProject={addProject}
