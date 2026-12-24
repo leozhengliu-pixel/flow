@@ -491,8 +491,8 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 	// The event sequencer numbers each workspace consecutively. Replay
 	// requires every number through this fixed head, even for hidden events.
 	const pageSize = 64
-	const pages = (maxReplayPages*maxChangesLimit + pageSize - 1) / pageSize
-	if window.ResyncRequired || window.Head-since > pages*pageSize {
+	const pages = (maxReplayChanges + pageSize - 1) / pageSize
+	if window.ResyncRequired || window.Head-since > maxReplayChanges {
 		return window.Head, s.writeReplayResync(w)
 	}
 	for range pages {
@@ -502,7 +502,7 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 			return cursor, ok
 		}
 	}
-	return cursor, s.writeReplayResync(w)
+	return window.Head, s.writeReplayResync(w)
 }
 
 func (s *server) writeReplayResync(w http.ResponseWriter) bool {

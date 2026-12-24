@@ -534,7 +534,7 @@ func (s *server) collectSyncChanges(r *http.Request, access store.EventAccess, j
 		if err != nil {
 			return result, err
 		}
-		if head-stream.cursor > maxReplayPages*maxChangesLimit {
+		if head-stream.cursor > maxReplayChanges {
 			result.Next, result.ResyncRequired = page.Head, true
 			return result, nil
 		}

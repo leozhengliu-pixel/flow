@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -76,9 +77,9 @@ func seedReplayRows(t *testing.T, d *scaleDatabase, count int, journal bool) int
 
 func TestRealtimeReplayLimit(t *testing.T) {
 	d := newScaleDatabase(t)
-	const limit = 10048
-	start := seedReplayRows(t, d, limit+1, false)
-	head := start + limit + 1
+	const limit = 10000
+	start := seedReplayRows(t, d, 10049, false)
+	head := start + 10049
 	s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
 	r := scaleRequest(d.key, d.users[0])
 	r = r.WithContext(store.WithStreamWorkspace(r.Context(), d.key, d.workspaceID))
@@ -119,6 +120,15 @@ func TestRealtimeReplayLimit(t *testing.T) {
 			}
 			if seq != head {
 				t.Fatalf("last event %d want %d", seq, head)
+			}
+		})
+	}
+	for _, distance := range []int64{limit + 1, 10048} {
+		t.Run(fmt.Sprint(distance), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			cursor, ok := s.replayChanges(w, r, d.workspaceID, head-distance, w)
+			if !ok || cursor != head || bytes.Count(w.Body.Bytes(), []byte("data: ")) != 1 || !bytes.Contains(w.Body.Bytes(), []byte("workspace.resync_required")) {
+				t.Fatalf("expected only a reset at %d for distance %d, got cursor %d", head, distance, cursor)
 			}
 		})
 	}
@@ -245,6 +255,15 @@ func TestRealtimeReplayLimitLiveHandoff(t *testing.T) {
 	if len(batch) != 1 || !s.writeRealtimeBatch(w, r, sub, batch, true, cursor) || bytes.Count(w.Body.Bytes(), []byte("data: ")) != 66 || bytes.Count(w.Body.Bytes(), []byte(fmt.Sprintf(`"seq":%d,`, start+66))) != 1 {
 		t.Fatal("expected one live change following the replay")
 	}
+	// The first page can be complete even when the next page has a gap.
+	if _, err := replayLimitDB(t, d).Exec("DELETE FROM domain_events WHERE workspace_id=? AND seq=?", d.workspaceID, start+65); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	cursor, ok = s.replayChanges(w, r, d.workspaceID, start, w)
+	if !ok || cursor != start+66 || bytes.Count(w.Body.Bytes(), []byte("data: ")) != 65 || bytes.Count(w.Body.Bytes(), []byte("workspace.resync_required")) != 1 {
+		t.Fatalf("expected one page and a reset at %d, got cursor %d", start+66, cursor)
+	}
 	// A missing number within a page invalidates that page.
 	if _, err := replayLimitDB(t, d).Exec("DELETE FROM domain_events WHERE workspace_id=? AND seq=?", d.workspaceID, start+2); err != nil {
 		t.Fatal(err)
@@ -291,4 +310,46 @@ func TestRealtimeReplayAboveHead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRealtimeReplayFinalPage(t *testing.T) {
+	t.Run("events", func(t *testing.T) {
+		d := newScaleDatabase(t)
+		s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+		r := scaleRequest(d.key, d.users[0])
+		const count = 10000
+		start := seedReplayRows(t, d, count, false)
+		// The first record occupies a page by itself. The other pages
+		// cannot reach the head, even though the count fits.
+		db := replayLimitDB(t, d)
+		if _, err := db.Exec("UPDATE domain_events SET event_type='api_key.used',payload=? WHERE workspace_id=? AND seq=?", []byte(`{"value":"`+strings.Repeat("a", 1<<20)+`"}`), d.workspaceID, start+1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE domain_events SET event_type='api_key.used' WHERE workspace_id=? AND seq>?", d.workspaceID, start+1); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		cursor, ok := s.replayChanges(w, r, d.workspaceID, start, w)
+		if !ok || cursor != start+count || bytes.Count(w.Body.Bytes(), []byte("workspace.resync_required")) != 1 {
+			t.Fatalf("event reset at %d, want %d", cursor, start+count)
+		}
+	})
+	t.Run("journal", func(t *testing.T) {
+		d := newScaleDatabase(t)
+		s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+		r := scaleRequest(d.key, d.users[0])
+		start := seedReplayRows(t, d, maxReplayPages+1, true)
+		r.URL.RawQuery += "&sync=2"
+		reads := 0
+		// Return one real transaction per page as on a byte-limited read.
+		journal := scaleJournalFunc(func(ctx context.Context, workspace, after string, limit, maxBytes int) (store.CommittedPage, error) {
+			reads++
+			return d.repo.ReadCommittedChanges(ctx, workspace, after, 1, maxBytes)
+		})
+		w := httptest.NewRecorder()
+		cursor, ok := s.replaySyncJournal(w, s.attachSyncStream(r, d.workspaceID, start), journal, start)
+		if !ok || reads != maxReplayPages || cursor != start+maxReplayPages+1 || bytes.Count(w.Body.Bytes(), []byte("workspace.resync_required")) != 1 {
+			t.Fatalf("journal reset at %d, want %d", cursor, start+maxReplayPages+1)
+		}
+	})
 }
