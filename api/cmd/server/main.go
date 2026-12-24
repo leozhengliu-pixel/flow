@@ -1616,6 +1616,48 @@ func workspaceScope(scope string) bool {
 	return scope == "" || strings.EqualFold(scope, "workspace")
 }
 
+// Decide roles while all parent links and grants are still present. A
+// previously projected read already has its decisions from the original rows.
+func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, allowed func(string) bool) {
+	roles := store.NewDocumentRoleEvaluator(*data, &key)
+	save := data.DocumentRoles == nil
+	if save {
+		data.DocumentRoles = make(map[string]string)
+	}
+	data.Documents = slices.DeleteFunc(data.Documents, func(doc domain.Document) bool {
+		if !roles.WithinKeyTeams(doc) {
+			return true
+		}
+		if save {
+			data.DocumentRoles[doc.ID] = roles.Role(doc)
+		}
+		return false
+	})
+	var policy func(domain.Document) domain.Document
+	data.Trash = slices.DeleteFunc(data.Trash, func(entry domain.TrashEntry) bool {
+		if len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, allowed) {
+			return true
+		}
+		if entry.ResourceType != "document" {
+			return false
+		}
+		var doc domain.Document
+		if json.Unmarshal(entry.Payload, &doc) != nil {
+			return false
+		}
+		if !roles.WithinKeyTeams(doc) {
+			return true
+		}
+		if _, live := data.DocumentRoles[doc.ID]; save && !live && doc.ID != "" {
+			if policy == nil {
+				policy = deletedDocumentPolicies(*data)
+			}
+			data.DocumentRoles[doc.ID] = roles.Role(policy(doc))
+		}
+		return false
+	})
+}
+
 func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.CommentActions = nil
 	if slices.ContainsFunc(data.IssueSuggestions, domain.IssueSuggestion.IsSelfTarget) {
@@ -1649,27 +1691,9 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	if !apiKeyTeamRestrictionSelected(key) {
 		return
 	}
-	if (len(data.Documents) > 0 || len(data.Trash) > 0) && data.DocumentRoles == nil {
-		data.DocumentRoles = make(map[string]string, len(data.Documents))
-		for _, document := range data.Documents {
-			data.DocumentRoles[document.ID] = store.DocumentRole(*data, document, &key)
-		}
-		for _, entry := range data.Trash {
-			if entry.ResourceType != "document" {
-				continue
-			}
-			var document domain.Document
-			if json.Unmarshal(entry.Payload, &document) == nil && document.ID != "" {
-				if _, live := data.DocumentRoles[document.ID]; !live {
-					data.DocumentRoles[document.ID] = store.DocumentRole(*data, deletedDocumentPolicy(*data, document), &key)
-				}
-			}
-		}
-	}
 	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
-	keyTeams := make(map[string]bool, len(key.TeamIDs))
-	for _, id := range key.TeamIDs {
-		keyTeams[id] = true
+	if len(data.Documents) > 0 || len(data.Trash) > 0 {
+		filterKeyDocuments(data, key, allowed)
 	}
 	data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !allowed(item.ID) })
 	data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !allowed(item.TeamID) })
@@ -1727,26 +1751,6 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	})
 	data.ProjectTemplates = slices.DeleteFunc(data.ProjectTemplates, func(item domain.ProjectTemplate) bool {
 		return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, allowed)
-	})
-	// The one document rule of every key read, single reads included
-	// (apiKeyDocumentOutOfTeams). The viewer projection has already applied
-	// the document's grants.
-	documentScope := apiKeyDocumentLinkScope(*data, keyTeams)
-	documentOutside := func(item domain.Document) bool {
-		return apiKeyDocumentOutOfTeams(key, keyTeams, documentScope, item)
-	}
-	data.Documents = slices.DeleteFunc(data.Documents, documentOutside)
-	// A deleted resource stays within its teams like a live one: the key's
-	// owner having deleted (or created) it does not widen the key.
-	data.Trash = slices.DeleteFunc(data.Trash, func(entry domain.TrashEntry) bool {
-		if len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, allowed) {
-			return true
-		}
-		if entry.ResourceType != "document" {
-			return false
-		}
-		var document domain.Document
-		return json.Unmarshal(entry.Payload, &document) == nil && documentOutside(document)
 	})
 	for id := range data.Comments {
 		if !visibleIssue(id) && !visibleProject(id) && !slices.ContainsFunc(data.Documents, func(item domain.Document) bool { return item.ID == id || item.SlugID == id }) {

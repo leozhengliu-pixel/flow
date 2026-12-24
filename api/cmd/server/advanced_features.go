@@ -35,13 +35,22 @@ func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain
 	return s.authDisabled || workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID || store.DocumentGrantedRole(data, document) != "none"
 }
 
+// A credential projection stores only retained IDs. An absent ID has no
+// role and must never be judged again on the reduced rows.
+func projectedDocumentRole(roles map[string]string, id string) string {
+	if role, ok := roles[id]; ok {
+		return role
+	}
+	return "none"
+}
+
 // documentRole is for a viewer without a request credential.
 func documentRole(s *server, data domain.Bootstrap, document domain.Document) string {
 	if s.authDisabled {
 		return "owner"
 	}
-	if role, ok := data.DocumentRoles[document.ID]; ok {
-		return role
+	if data.DocumentRoles != nil {
+		return projectedDocumentRole(data.DocumentRoles, document.ID)
 	}
 	return store.DocumentRole(data, document, nil)
 }
@@ -52,8 +61,8 @@ func (s *server) requestDocumentRole(ctx context.Context, data domain.Bootstrap,
 	if s.authDisabled {
 		return "owner"
 	}
-	role, projected := data.DocumentRoles[document.ID]
-	if !projected {
+	role := projectedDocumentRole(data.DocumentRoles, document.ID)
+	if data.DocumentRoles == nil {
 		key, _ := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
 		role = store.DocumentRole(data, document, &key)
 	}

@@ -496,6 +496,30 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			t.Error("the team filter must preserve the viewer grant")
 		}
 	})
+	t.Run("a key keeps only roles for retained documents and trash", func(t *testing.T) {
+		data := rows(person, "admin", "open")
+		r := limited("", "open")
+		key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+		kept := domain.Document{ID: "kept", TeamIDs: []string{"open"}, InheritedTeamIDs: []string{"below"}, Restricted: true, Permissions: []domain.DocumentPermission{grant("user", viewer, "viewer")}}
+		dropped := domain.Document{ID: "dropped", TeamIDs: []string{"private"}, Permissions: []domain.DocumentPermission{grant("user", viewer, "editor")}}
+		want := store.DocumentRole(data, deletedDocumentPolicy(data, kept), &key)
+		for _, doc := range []domain.Document{kept, dropped} {
+			payload, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data.Trash = append(data.Trash, domain.TrashEntry{ResourceType: "document", ResourceID: doc.ID, Payload: payload})
+		}
+		data.Documents = []domain.Document{dropped}
+		filterBootstrapForAPIKey(&data, r)
+		if len(data.Documents) != 0 || len(data.Trash) != 1 || len(data.DocumentRoles) != 1 || data.DocumentRoles[kept.ID] != want || want != "viewer" {
+			t.Fatalf("kept %d documents, %d trash, roles %v, want %q", len(data.Documents), len(data.Trash), data.DocumentRoles, want)
+		}
+		dropped.TeamIDs = []string{"open"}
+		if documentRole(s, data, dropped) != "none" || s.requestDocumentRole(r.Context(), data, dropped) != "none" {
+			t.Error("a dropped ID must stay outside the projection")
+		}
+	})
 	t.Run("an application acting for a viewer", func(t *testing.T) {
 		personData := rows(person, "member", "open")
 		app := domain.User{ID: "app", App: true, Active: true, AppTeamIDs: []string{"open"}}

@@ -351,14 +351,37 @@ func adminMayRestoreDocument(s *server, r *http.Request, data domain.Bootstrap, 
 // Only a complete administrator team directory can identify a permanent removal.
 // A selected key gets its decision before the directory is narrowed.
 func deletedDocumentPolicy(data domain.Bootstrap, document domain.Document) domain.Document {
-	if !workspaceAdminRole(data.ViewerRole) {
-		return document
-	}
-	removed := func(id string) bool {
+	return applyDeletedDocumentPolicy(data.ViewerRole, document, func(id string) bool {
 		return !slices.Contains(data.ArchivedDocumentTeamIDs, id) && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+	})
+}
+
+func deletedDocumentPolicies(data domain.Bootstrap) func(domain.Document) domain.Document {
+	var known map[string]bool
+	if workspaceAdminRole(data.ViewerRole) {
+		known = make(map[string]bool, len(data.Teams)+len(data.ArchivedDocumentTeamIDs))
+		for _, team := range data.Teams {
+			known[team.ID] = true
+		}
+		for _, id := range data.ArchivedDocumentTeamIDs {
+			known[id] = true
+		}
 	}
-	document.TeamIDs = slices.DeleteFunc(slices.Clone(document.TeamIDs), removed)
-	document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), removed)
+	role := data.ViewerRole
+	return func(doc domain.Document) domain.Document {
+		return applyDeletedDocumentPolicy(role, doc, func(id string) bool { return !known[id] })
+	}
+}
+
+func applyDeletedDocumentPolicy(role string, document domain.Document, removed func(string) bool) domain.Document {
+	if workspaceAdminRole(role) {
+		if slices.ContainsFunc(document.TeamIDs, removed) {
+			document.TeamIDs = slices.DeleteFunc(slices.Clone(document.TeamIDs), removed)
+		}
+		if slices.ContainsFunc(document.InheritedTeamIDs, removed) {
+			document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), removed)
+		}
+	}
 	return document
 }
 
