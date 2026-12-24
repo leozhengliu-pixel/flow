@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -190,5 +191,37 @@ func TestSessionWritesWhileWorkspaceLocked(t *testing.T) {
 	<-done
 	if waited || err != nil {
 		t.Fatalf("session writes waited for workspace = %v, error = %v", waited, err)
+	}
+}
+
+func TestSessionRevocationLocksBeforeDelete(t *testing.T) {
+	f := journalScaleDatabase(t)
+	for _, password := range []bool{false, true} {
+		for range 2 {
+			if _, _, err := f.createSession(t.Context(), f.data.Viewer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		locked, deleted := false, false
+		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "FROM auth_sessions WHERE user_id=") && strings.Contains(q, "ORDER BY token_hash FOR UPDATE") {
+				locked = true
+			}
+			if strings.HasPrefix(q, "DELETE FROM auth_sessions") {
+				deleted = true
+				if f.dialect != "sqlite" && !locked {
+					t.Error("session delete before ordered locks")
+				}
+			}
+		})
+		var err error
+		if password {
+			err = f.setPassword(ctx, f.data.Viewer.ID, "", "replacement-password")
+		} else {
+			err = f.RevokeOtherSessions(ctx, f.data.Viewer.ID, "")
+		}
+		if err != nil || !deleted {
+			t.Fatalf("password=%t deleted=%t err=%v", password, deleted, err)
+		}
 	}
 }

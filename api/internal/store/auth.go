@@ -795,18 +795,14 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID); err != nil {
+			return err
+		}
+		_, err := s.deleteSessionsTx(ctx, tx, userID, tokenHash(keptToken), "")
+		return err
+	})
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.accountAccessChanged(userID)
@@ -834,8 +830,41 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken str
 	return result, rows.Err()
 }
 
+// Collect the exact set before any delete advances an epoch. A session
+// created after the locking read belongs to a later sign-in.
+func (s *SQLiteStore) deleteSessionsTx(ctx context.Context, tx *sqlTx, userID, keep, prefix string) (int, error) {
+	query := "SELECT token_hash FROM auth_sessions WHERE user_id=? AND token_hash<>?"
+	args := []any{userID, keep}
+	if prefix != "" {
+		query += " AND token_hash LIKE ?"
+		args = append(args, prefix+"%")
+	}
+	hashes, err := txStrings(ctx, tx, query+" ORDER BY token_hash"+s.lockClause(), args...)
+	if err != nil {
+		return 0, err
+	}
+	if tx.dialect != "sqlite" {
+		for batch := range slices.Chunk(hashes, recordFenceBatch) {
+			where, args := bindList("token_hash", batch)
+			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY token_hash FOR UPDATE", args...); err != nil {
+				return 0, err
+			}
+		}
+	}
+	for batch := range slices.Chunk(hashes, recordFenceBatch) {
+		where, args := bindList("token_hash", batch)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM auth_sessions WHERE user_id=? AND "+where, append([]any{userID}, args...)...); err != nil {
+			return 0, err
+		}
+	}
+	return len(hashes), nil
+}
+
 func (s *SQLiteStore) RevokeOtherSessions(ctx context.Context, userID, currentToken string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(currentToken))
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		_, err := s.deleteSessionsTx(ctx, tx, userID, tokenHash(currentToken), "")
+		return err
+	})
 	if err == nil {
 		err = s.revokeChatIdentities(ctx, userID)
 		s.accountAccessChanged(userID)
@@ -849,11 +878,16 @@ func (s *SQLiteStore) RevokeSession(ctx context.Context, userID, sessionID, curr
 		return ErrAuthInvalid
 	}
 	currentHash := tokenHash(currentToken)
-	result, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash LIKE ? AND token_hash<>?`, userID, sessionID+"%", currentHash)
+	var count int
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		count, err = s.deleteSessionsTx(ctx, tx, userID, currentHash, sessionID)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	if count, _ := result.RowsAffected(); count != 1 {
+	if count != 1 {
 		return sql.ErrNoRows
 	}
 	err = s.revokeChatIdentities(ctx, userID)
