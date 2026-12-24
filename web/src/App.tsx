@@ -389,7 +389,7 @@ import { useExitPresence } from '@/components/ui/motion';
 import { PeopleProvider } from '@/components/property/people-provider'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { migratedSyncSignal, syncBootstrapRequestKey, syncClientFor, syncScopeMatches, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
-import { clearLocalStores, clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
+import { clearUnlistedLocalStores, hasLocalStore, keepLocalWorkspaceOpen, LOCAL_STARTUP_ISSUE_LIMIT, onLocalStoreSessionEnd, retainedLocalAuthority } from '@/lib/local-store-db'
 import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
@@ -618,11 +618,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     });
   }));
   useLayoutEffect(() => localStoreShadow.listen(), [localStoreShadow]);
-  useEffect(() => onLocalStoreSessionEnd(() => {
-    void clearLocalStores('session-ended');
+  const endSession = useCallback((previousViewerId?: string) => {
     if (!sessionViewerRef.current) return;
     sessionViewerRef.current = undefined;
-    clearNavigationCache();
+    clearNavigationCache(previousViewerId);
     localStoreShadow.stop();
     bootstrapRequest.current?.controller.abort();
     localCheckpointRef.current = undefined;
@@ -631,7 +630,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData(null);
     setAccount(null);
     setSession(null);
-  }), [localStoreShadow]);
+  }, [localStoreShadow]);
+  useEffect(() => onLocalStoreSessionEnd(endSession, () => sessionViewerRef.current), [endSession]);
   useEffect(() => () => localStoreShadow.stop(), [localStoreShadow]);
   useEffect(() => localStoreShadow.scope(session?.user.id, data?.workspace.urlKey), [localStoreShadow, session?.user.id, data?.workspace.urlKey]);
   const inboxWorkspaceKey = data?.workspace.urlKey;
@@ -1822,9 +1822,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [initialIssue, setInitialIssue] = useState<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [detailAccessPending,setDetailAccessPending]=useState('');
   useEffect(()=>{initialIssueRef.current=null;setInitialIssue(null);setDetailAccessPending('');},[session?.user.id]);
-  useEffect(() => {
-    if (authReady && !session?.user.id) clearNavigationCache();
-  }, [authReady, session?.user.id]);
   const [issueHistoryState, setIssueHistoryState] = useState<{key:string;loading:boolean;error:boolean}>({key:'',loading:false,error:false});
   const [verifiedHistory, setVerifiedHistory] = useState<{ location: typeof location; key: string }>();
   const issueContextKey = useRef('');
@@ -5893,6 +5890,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       <Suspense fallback={<AppStartup />}>
         <InviteLinkAccept
           session={session}
+          onSignedOut={endSession}
           onJoined={(workspaceKey, membership) => {
             if (membership && session) applyWorkspaceMembership(session.user.id, membership);
             else if (!account?.workspaces.some(item => item.workspace.urlKey === workspaceKey)) {

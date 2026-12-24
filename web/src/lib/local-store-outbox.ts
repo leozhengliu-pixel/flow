@@ -1,6 +1,6 @@
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request } from './api-client'
-import { fetchAuthSession } from './api-startup'
+import { readAuthSession } from './api-startup'
 import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalStores } from './local-store-db'
 import { LOCAL_STORE_HEADER } from './local-store-model'
 import { openLocalStoreNotices, localStoreOwnerName, type LocalStoreScope } from './local-store-notice'
@@ -32,7 +32,7 @@ registerSessionFlusher(async signal => {
   if (!stores.length) return
   // Sign-out can also start on a page without a workspace subscription.
   const viewers = new Set([...tabs.values()].filter(tab => tab.valid()).map(tab => tab.viewerId))
-  const viewerId = viewers.size === 1 ? [...viewers][0] : (await fetchAuthSession({ signal })).user.id
+  const viewerId = viewers.size === 1 ? [...viewers][0] : (await readAuthSession({ signal })).user.id
   await Promise.allSettled(stores.map(async ({ token, ...scope }) => {
     if (signal.aborted || scope.viewerId !== viewerId ||
         retainedLocalAuthority(viewerId, scope.workspaceId, scope.workspaceKey)?.token !== token) return
