@@ -467,8 +467,13 @@ func TestBuiltinActivityRetriesAccessRead(t *testing.T) {
 			// Leave room for the initial reservation but not for decoding the
 			// installation. The next read can reserve that room again.
 			reads, restore := 0, func() {}
-			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-				if !strings.Contains(query, "FROM application_installations WHERE user_id") || len(model.snapshot()) == 0 {
+			// The inbox listener reads the installation again after the write.
+			writing := false
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+				if strings.HasPrefix(query, "UPDATE application_agent_tasks SET status=") {
+					writing = true
+				}
+				if writing || !strings.Contains(query, "FROM application_installations WHERE user_id=?") || args[len(args)-1] != task.AppUserID || len(model.snapshot()) == 0 {
 					return
 				}
 				reads++

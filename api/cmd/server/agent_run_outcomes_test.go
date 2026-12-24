@@ -218,22 +218,35 @@ func TestWorkerRunResponseWaitsForAccessRead(t *testing.T) {
 		body: map[string]any{"activityId": id, "type": "response", "body": outcomeInventedZH}}
 
 	// Fail the installation reads at admission and during the outcome check,
-	// then the workspace read for the person who delegated the issue.
-	for _, after := range []string{"FROM application_agent_tasks", "FROM agent_run_states", "FROM auth_users WHERE id="} {
+	// then the membership query for the person who delegated the issue.
+	for _, after := range []string{"FROM application_agent_tasks", "FROM agent_run_states", "SELECT role,status FROM workspace_memberships WHERE workspace_id=?"} {
 		var restore func()
 		failedRead := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
-				if restore == nil && strings.Contains(query, after) {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+				if restore != nil || !strings.Contains(query, after) {
+					return
+				}
+				if strings.Contains(after, "workspace_memberships") {
+					if len(args) == 2 && args[1] == task.CreatorID {
+						restore = cancel
+						cancel()
+					}
+				} else {
 					restore = repo.SetMetadataWorkLimitForTesting(1)
 				}
 			})
 			handler.ServeHTTP(w, r.WithContext(ctx))
 		})
-		status, _, _ := runtimeDo(t, failedRead, call)
+		status, _, headers := runtimeDo(t, failedRead, call)
 		if restore == nil {
 			t.Fatalf("did not reach %s", after)
 		}
 		restore()
+		if !strings.Contains(after, "workspace_memberships") && (status != http.StatusServiceUnavailable || headers.Get("Retry-After") == "") {
+			t.Errorf("after %s: status %d, want 503 with Retry-After", after, status)
+		}
 		if status < 500 || status >= 600 {
 			t.Errorf("after %s: status %d, want a server error", after, status)
 		}
