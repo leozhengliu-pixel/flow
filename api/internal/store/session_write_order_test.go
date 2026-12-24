@@ -124,6 +124,11 @@ func TestSCIMDeprovisionAccountBeforeSuspension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := f.EraseAccount(context.Background(), user.User.ID); err != nil {
+			t.Errorf("clean up directory account: %v", err)
+		}
+	})
 	account, suspended := false, false
 	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
 		if strings.Contains(q, "UPDATE auth_users SET active=0") {

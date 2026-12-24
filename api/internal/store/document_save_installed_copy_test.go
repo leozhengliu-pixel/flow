@@ -434,7 +434,7 @@ func TestDocumentSaveInstalledCommitBudget(t *testing.T) {
 	}
 	var refused bool
 	f.view.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
-		if !refused && len(sources) == 1 {
+		if mutationAggregateID(tx.context()) == ref && !refused && len(sources) == 1 {
 			refused = true
 			tx.writeErr = ErrMetadataWorkBudget
 		}

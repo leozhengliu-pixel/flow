@@ -71,7 +71,7 @@ func TestDocumentSaveDeadlockReturnsBusy(t *testing.T) {
 	f := newKeptIndexFixture(t)
 	attempts := 0
 	f.view.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
-		if tx.journalToken != "" {
+		if mutationAggregateID(tx.context()) == "ci-doc-2" && tx.journalToken != "" {
 			attempts++
 			tx.writeErr = &pgconn.PgError{Code: "40P01"}
 		}
