@@ -1368,6 +1368,7 @@ dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentNoticeApplicationCapture
 dialect	./internal/store	TestDocumentNoticeCollision
+dialect	./internal/store	TestDocumentNoticeCommitChecks
 dialect	./internal/store	TestDocumentNoticeGolden
 dialect	./internal/store	TestDocumentNoticePages
 dialect	./internal/store	TestDocumentNoticeRetry

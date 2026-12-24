@@ -383,3 +383,83 @@ func TestDocumentNoticeRetry(t *testing.T) {
 		t.Fatalf("unread=%d err=%v", state.UnreadCount, err)
 	}
 }
+
+func TestDocumentNoticeCommitChecks(t *testing.T) {
+	f := journalScaleDatabase(t)
+	view := noticeTestView(t, f)
+	for _, enabled := range []int{0, 2} {
+		t.Run(fmt.Sprintf("mode %d", enabled), func(t *testing.T) {
+			tx, err := view.db.BeginTx(t.Context(), view.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(t.Context(), `UPDATE record_journal_mode SET enabled=? WHERE id=1`, enabled); err != nil {
+				t.Fatal(err)
+			}
+			if err := lockDocumentJournalMode(t.Context(), tx); err != ErrRecordJournalCoverage {
+				t.Fatalf("mode %d: %v", enabled, err)
+			}
+		})
+	}
+	t.Run("changed epoch", func(t *testing.T) {
+		e := prepareNoticeEdit(t, f, view, func(data *domain.Bootstrap) { addDocumentNotices(data, 8, "desktop") })
+		e.authzEpoch += ":stale"
+		var order []string
+		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+			switch {
+			case strings.HasPrefix(q, "SELECT generation FROM record_journal_mode"):
+				order = append(order, "mode")
+			case strings.HasPrefix(q, "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='documents'"):
+				order = append(order, "document")
+			case strings.HasPrefix(q, "SELECT id,data,record_version FROM workspace_content_records"):
+				order = append(order, "lock")
+			case strings.HasPrefix(q, contentRecordUpsertPrefix):
+				order = append(order, "write")
+			case strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs"):
+				order = append(order, "epoch")
+			}
+		})
+		var outcome residentWriteOutcome
+		if err := e.commitRows(ctx, &outcome, false); err != residentFallback("authorization changed") || outcome.written {
+			t.Fatalf("stale epoch written=%t err=%v", outcome.written, err)
+		}
+		if !slices.Equal(order, []string{"mode", "document", "lock", "lock", "write", "write", "epoch"}) {
+			t.Fatalf("lock order %v", order)
+		}
+		var rows int
+		if err := view.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind IN ('delivery','notification')`, e.workspace).Scan(&rows); err != nil || rows != 0 {
+			t.Fatalf("rolled back rows=%d err=%v", rows, err)
+		}
+	})
+	t.Run("large payload", func(t *testing.T) {
+		e := prepareNoticeEdit(t, f, view, func(data *domain.Bootstrap) {
+			addDocumentNotices(data, 8)
+			for i := range data.Notifications {
+				data.Notifications[i].Text = strings.Repeat("x", 192<<10)
+			}
+		})
+		tx, err := view.db.BeginTx(t.Context(), view.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		writes := 0
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if !strings.HasPrefix(q, contentRecordUpsertPrefix) {
+				return
+			}
+			writes++
+			size := 0
+			for i := 5; i < len(args); i += 10 {
+				size += len(args[i].([]byte))
+			}
+			if size > 1<<20 {
+				t.Fatalf("page payload %d", size)
+			}
+		})
+		if err := e.writeNotifications(ctx, tx); err != nil || writes != 2 {
+			t.Fatalf("pages=%d err=%v", writes, err)
+		}
+	})
+}
