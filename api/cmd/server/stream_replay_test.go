@@ -250,3 +250,44 @@ func TestMissedChangesReachEveryStream(t *testing.T) {
 	round("change of 3 MB", 3<<20, false)
 	round("change of 7 MB", 7<<20, false)
 }
+
+// Openings can hold the whole budget between them. What a stream missed is
+// then queued from its own share instead of ending the stream.
+func TestOpeningQueuesMissedEventsFromItsShare(t *testing.T) {
+	for _, since := range []string{"first", "unknown"} {
+		t.Run(since, func(t *testing.T) {
+			hub := newRealtimeHub()
+			hub.publish("w", domain.RealtimeEvent{ID: "first", Type: "issue.updated", Payload: json.RawMessage(`{}`)})
+			hub.publish("w", domain.RealtimeEvent{ID: "missed", Type: "issue.updated", Payload: json.RawMessage(`{}`)})
+			before := hub.budget.used.Load()
+			const share = 4 << 20
+			others := hub.budget.limit - before - share
+			if !hub.budget.acquire(share) || !hub.budget.acquire(others) {
+				t.Fatal("could not fill the budget")
+			}
+			w := &realtimeBudgetWriter{budget: hub.budget, share: share}
+			subscriber, stop := hub.subscribeTransport("w", "", since, false, w.acquire)
+			want := "issue.updated"
+			if since == "unknown" {
+				want = "workspace.resync_required"
+			}
+			select {
+			case event, open := <-subscriber.channel:
+				if !open || event.Type != want || want == "issue.updated" && event.ID != "missed" {
+					t.Errorf("got %s %s, open %v, want %s", event.Type, event.ID, open, want)
+				}
+			default:
+				t.Error("nothing is queued")
+			}
+			if used := hub.budget.used.Load(); used != hub.budget.limit {
+				t.Errorf("opening changed the use to %d of %d bytes", used, hub.budget.limit)
+			}
+			stop()
+			w.releaseShare()
+			hub.budget.release(others)
+			if used := hub.budget.used.Load(); used != before {
+				t.Errorf("%d bytes are still held, want %d", used, before)
+			}
+		})
+	}
+}

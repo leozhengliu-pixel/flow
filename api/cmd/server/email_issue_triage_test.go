@@ -70,7 +70,7 @@ func testEmailIssueTriageStaysInItsTeam(t *testing.T, repo *store.SQLiteStore, m
 		return authRequest[domain.Team](t, admin, http.MethodPost, host.URL+"/api/workspaces/"+database.key+"/teams", map[string]any{"name": name, "key": key, "private": private}, "", http.StatusCreated)
 	}
 	support, closed := createTeam("Support", "SUP", false), createTeam("Closed", "CLO", true)
-	// The last person to edit belongs to both teams.
+	// The workspace's stored viewer belongs to both teams.
 	editor, editorUser := database.join(t, host.URL, admin, "Both teams", "member", support.ID, closed.ID)
 	reader, _ := database.join(t, host.URL, admin, "Support only", "member", support.ID)
 	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), database.key, "test.email_triage", support.ID, nil, func(data *domain.Bootstrap) error {
@@ -94,7 +94,9 @@ func testEmailIssueTriageStaysInItsTeam(t *testing.T, repo *store.SQLiteStore, m
 	address := authRequest[struct {
 		InboundToken string `json:"inboundToken"`
 	}](t, admin, http.MethodPost, host.URL+"/api/teams/"+support.ID+"/email-intake-addresses", map[string]string{"type": "team"}, "", http.StatusCreated)
-	authRequest[domain.SavedView](t, editor, http.MethodPost, host.URL+"/api/views", map[string]any{"name": "Mine"}, "", http.StatusCreated)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithServerViewer(t.Context(), editorUser)), database.key, "test.viewer", "", nil, func(*domain.Bootstrap) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
 	if data, _ := repo.WorkspaceMetadata(database.key); data.Viewer.ID != editorUser.ID {
 		t.Fatalf("stored viewer is %s, want the member of both teams", data.Viewer.ID)
 	}
