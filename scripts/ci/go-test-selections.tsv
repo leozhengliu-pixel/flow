@@ -1774,6 +1774,7 @@ dialect	./internal/store	TestExpiredTeamPolicyParentLease
 dialect	./internal/store	TestExpiredTeamPolicySelectedBudget
 dialect	./internal/store	TestExpiredTeamPolicySnapshot
 dialect	./internal/store	TestExportNativePage
+dialect	./internal/store	TestExternalSessionAuthenticationAtomic
 dialect	./internal/store	TestFacadeSharesWakersAndAPIKeyUses
 dialect	./internal/store	TestFacetDeleteFuncOrderOrphansAndLabelNames
 dialect	./internal/store	TestFacetNativeAuthorityLargePopulation

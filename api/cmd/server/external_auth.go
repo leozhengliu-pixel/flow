@@ -340,25 +340,18 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	// A configured provider that states a verified email in an allowed
 	// domain may attach to the account owning that email on first sign-in.
-	policy := store.ExternalLinkPolicy{TrustedEmail: email != "" && emailVerified, UnverifiedEmail: !emailVerified}
+	policy := store.ExternalLinkPolicy{TrustedEmail: email != "" && emailVerified, MFAVerified: verifiedMFAClaim(claims), UnverifiedEmail: !emailVerified}
 	session, sessionToken, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), providerID, issuer, subject, username, email, name, picture, string(claimsJSON), s.externalAuth.config.AutoProvision, policy)
 	if err != nil {
-		if writeStoreBusy(w, err) {
+		s.recordSignInFailure(r, email, signInFailureReason(err))
+		if writeExternalAuthBusy(w, r, appURL, err) {
 			return
 		}
-		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if errors.Is(err, store.ErrIdentityConflict) {
 			redirectAuthError(w, r, appURL, identityConflictMessage)
 			return
 		}
 		redirectAuthError(w, r, appURL, "could not create Flow session")
-		return
-	}
-	if err := s.store.SetSessionAuthentication(r.Context(), sessionToken, providerID, issuer, verifiedMFAClaim(claims)); err != nil {
-		if writeStoreBusy(w, err) {
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
 	if role := externalOIDCRole(s.externalAuth.config.OIDC, claims); role != "" {
@@ -448,28 +441,21 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 	if identityIssuer == "" {
 		identityIssuer = "saml"
 	}
-	flowSession, token, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), "saml", identityIssuer, subject, subject, email, name, "", string(claims), s.externalAuth.config.AutoProvision, store.ExternalLinkPolicy{TrustedEmail: email != ""})
+	issuer := ""
+	if s.externalAuth.saml != nil && s.externalAuth.saml.ServiceProvider.IDPMetadata != nil {
+		issuer = s.externalAuth.saml.ServiceProvider.IDPMetadata.EntityID
+	}
+	flowSession, token, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), "saml", identityIssuer, subject, subject, email, name, "", string(claims), s.externalAuth.config.AutoProvision, store.ExternalLinkPolicy{TrustedEmail: email != "", SessionIssuer: &issuer})
 	if err != nil {
-		if writeStoreBusy(w, err) {
+		s.recordSignInFailure(r, email, signInFailureReason(err))
+		if writeExternalAuthBusy(w, r, s.externalAuth.appURL, err) {
 			return
 		}
-		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if errors.Is(err, store.ErrIdentityConflict) {
 			redirectAuthError(w, r, s.externalAuth.appURL, identityConflictMessage)
 			return
 		}
 		writeError(w, http.StatusForbidden, "could not create Flow session")
-		return
-	}
-	issuer := ""
-	if s.externalAuth.saml != nil && s.externalAuth.saml.ServiceProvider.IDPMetadata != nil {
-		issuer = s.externalAuth.saml.ServiceProvider.IDPMetadata.EntityID
-	}
-	if err := s.store.SetSessionAuthentication(r.Context(), token, "saml", issuer, false); err != nil {
-		if writeStoreBusy(w, err) {
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
 	setSessionCookie(w, r, token, flowSession.ExpiresAt)
@@ -498,6 +484,21 @@ func randomURLToken(size int) string {
 	buffer := make([]byte, size)
 	_, _ = rand.Read(buffer)
 	return base64.RawURLEncoding.EncodeToString(buffer)
+}
+
+func writeExternalAuthBusy(w http.ResponseWriter, r *http.Request, appURL string, err error) bool {
+	if prefersJSONAuthError(r) {
+		return writeStoreBusy(w, err)
+	}
+	if storeBusyRetryAfter(err) == 0 {
+		return false
+	}
+	message := "Sign-in is busy. Please try again shortly."
+	if tutorialLocale("", r.Header.Get("Accept-Language")) == tutorialLocaleChinese {
+		message = "登录服务繁忙，请稍后重试。"
+	}
+	redirectAuthError(w, r, appURL, message)
+	return true
 }
 
 func redirectAuthError(w http.ResponseWriter, r *http.Request, appURL, message string) {
