@@ -28,18 +28,27 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean) {
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision'>
 
 export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput) {
+  return useIssueRecordGroupBatch(data, query && [query])?.[0]
+}
+
+export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }) {
   const workspaceKey = data?.workspace.urlKey ?? ''
-  const queryKey = data?.issueCollectionPaged && query ? JSON.stringify(query) : undefined
+  const queryKey = data?.issueCollectionPaged && queries ? JSON.stringify(queries) : undefined
   const scope = JSON.stringify([data?.viewer.id, data?.workspace.id, workspaceKey, queryKey])
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
-  const [result, setResult] = useState<{ scope: string; refresh: number; groups: IssueRecordGroup[] }>()
+  const [result, setResult] = useState<{ scope: string; refresh: number; groups: IssueRecordGroup[][] }>()
   useEffect(() => {
     if (!queryKey) return
     const abort = new AbortController()
-    void listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey).then(({ groups }) => {
-      if (!abort.signal.aborted) setResult({ scope, refresh, groups })
-    }).catch(() => undefined)
+    const requests: IssueRecordGroupsInput[] = JSON.parse(queryKey)
+    // Report each refusal immediately, even when another request already failed.
+    void Promise.all(requests.map(async query => {
+      try { return (await listIssueRecordGroups(query, abort.signal, workspaceKey)).groups }
+      catch (error) { if (!abort.signal.aborted) windowRefresh?.onError(error) }
+    })).then(groups => {
+      if (!abort.signal.aborted && groups.every(group => group !== undefined)) setResult({ scope, refresh, groups })
+    })
     return () => abort.abort()
-  }, [scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision])
+  }, [scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh])
   return queryKey && result?.scope === scope && result.refresh === refresh ? result.groups : undefined
 }

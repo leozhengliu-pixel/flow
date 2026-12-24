@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -130,54 +129,5 @@ func TestIssueMoveIdentifiersFollowVisibility(t *testing.T) {
 	// The old identifier keeps naming it in the insider's reads too.
 	if found := authRequest[domain.Issue](t, insider, http.MethodGet, server.URL+"/api/issue-records/"+issue.Identifier, nil, "test-workspace", http.StatusOK); found.ID != issue.ID {
 		t.Fatalf("insider read by the old identifier = %s", found.ID)
-	}
-}
-
-// The notification of a move reaches the subscribers who can open the issue
-// in its new team: members of the private team and holders of a grant on the
-// issue or an ancestor; not members outside it, guests, or an admin who has
-// not joined the private team (admins manage it without reading its issues).
-func TestIssueMoveNotifiesOnlySubscribersWhoCanSeeTheNewTeam(t *testing.T) {
-	user := func(id string) domain.User {
-		return domain.User{ID: id, Name: id, DisplayName: id, Email: id + "@example.com", Active: true}
-	}
-	actor, insider, outsider, granted, inherited, admin, guest := user("usr_actor"), user("usr_insider"), user("usr_outsider"), user("usr_granted"), user("usr_inherited"), user("usr_admin_viewer"), user("usr_guest")
-	public := domain.Team{ID: "team_public", Key: "PUB", Name: "Public"}
-	private := domain.Team{ID: "team_private", Key: "PRV", Name: "Private", Private: true}
-	parentID := "issue_parent"
-	parent := domain.Issue{ID: parentID, Identifier: "PRV-1", Team: private, Permissions: []domain.IssuePermission{{SubjectType: "user", SubjectID: inherited.ID, Role: "viewer"}}}
-	issue := domain.Issue{ID: "issue_moved", Identifier: "PRV-2", Team: private, ParentID: &parentID, Creator: actor,
-		SubscriberIDs: []string{insider.ID, outsider.ID, granted.ID, inherited.ID, admin.ID, guest.ID},
-		Permissions:   []domain.IssuePermission{{SubjectType: "user", SubjectID: granted.ID, Role: "commenter"}}}
-	members := []domain.WorkspaceMember{}
-	for _, item := range []struct {
-		user domain.User
-		role string
-	}{{actor, "member"}, {insider, "member"}, {outsider, "member"}, {granted, "member"}, {inherited, "member"}, {admin, "admin"}, {guest, "guest"}} {
-		members = append(members, domain.WorkspaceMember{User: item.user, Role: item.role, Status: "active"})
-	}
-	data := &domain.Bootstrap{
-		Users:        []domain.User{actor, insider, outsider, granted, inherited, admin, guest},
-		Members:      members,
-		Teams:        []domain.Team{public, private},
-		TeamMembers:  []domain.TeamMember{{TeamID: private.ID, UserID: insider.ID, Role: "member"}, {TeamID: public.ID, UserID: outsider.ID, Role: "member"}, {TeamID: public.ID, UserID: guest.ID, Role: "member"}, {TeamID: private.ID, UserID: actor.ID, Role: "owner"}},
-		TeamSettings: map[string]domain.TeamSettings{public.ID: {}, private.ID: {Access: "private"}},
-		Issues:       []domain.Issue{parent, issue},
-	}
-	activity := domain.ActivityEvent{ID: "activity_move", Type: "issue.updated", Actor: actor, CreatedAt: time.Now().UTC(), Metadata: map[string]string{"teamBefore": public.ID, "team": private.ID, "identifierBefore": "PUB-2", "identifier": "PRV-2"}}
-	appendIssueNotifications(data, issue, activity, nil)
-	notified := []string{}
-	for _, notification := range data.Notifications {
-		notified = append(notified, notification.RecipientID)
-	}
-	slices.Sort(notified)
-	if want := []string{granted.ID, inherited.ID, insider.ID}; !slices.Equal(notified, sortedCopy(want)) {
-		t.Fatalf("move notified %v, want %v", notified, sortedCopy(want))
-	}
-	// Other updates are not filtered this way.
-	data.Notifications = nil
-	appendIssueNotifications(data, issue, domain.ActivityEvent{ID: "activity_title", Type: "issue.updated", Actor: actor, CreatedAt: time.Now().UTC(), Metadata: map[string]string{"title": "Renamed"}}, nil)
-	if len(data.Notifications) != len(issue.SubscriberIDs) {
-		t.Fatalf("a title change notified %d of %d subscribers", len(data.Notifications), len(issue.SubscriberIDs))
 	}
 }

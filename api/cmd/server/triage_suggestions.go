@@ -337,7 +337,7 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 		defer installed.Close()
 	}
 	closeViewer := func() {}
-	if actor.User.ID == "" && found {
+	if actor.User.ID == "" && found && triageOnlyTeam(ctx) == "" {
 		viewer, ok, err := s.store.BeginInstalledViewerRead(reads, workspace)
 		if err != nil {
 			return nil, err
@@ -351,7 +351,7 @@ func (s *server) generateTriageIntelligenceForIssuesBounded(ctx context.Context,
 	if key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		actor.APIKey = key
 	}
-	query, err := s.mcpIssueQuery(ctx, actor)
+	query, err := s.triageIssueQuery(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -482,6 +482,7 @@ func generateBoundedTriageMutation(ctx context.Context, issueIDs []string, sourc
 	// The IDs whose first candidate occurrence the source replaces with a
 	// mutation; like the source's mutations they outlive an attempt.
 	mutatedIDs := map[string]bool{}
+	team := triageOnlyTeam(ctx)
 	return func(data *domain.Bootstrap) error {
 		// A write that lost a race to another server runs the callback
 		// again: the results are those of the attempt that commits.
@@ -560,7 +561,7 @@ func generateBoundedTriageMutation(ctx context.Context, issueIDs []string, sourc
 				}
 				issue = fallback
 			}
-			if issue == nil || !triageIntelligenceEnabled(data.WorkspaceSettings) || !isTriageIssue(data, issue) {
+			if issue == nil || !triageIntelligenceEnabled(data.WorkspaceSettings) || !isTriageIssue(data, issue) || team != "" && issue.Team.ID != team {
 				continue
 			}
 			encountered = append(encountered, issueID)
@@ -627,7 +628,7 @@ func generateBoundedTriageMutation(ctx context.Context, issueIDs []string, sourc
 				}
 				sortTriageSuggestionCandidates(ranked)
 				now := time.Now().UTC()
-				items := generateIssueSuggestionsCached(data, issue, now, ranked, cache)
+				items := generateTeamIssueSuggestions(team, data, issue, now, ranked, cache)
 				if fallback != nil {
 					data.Issues = append(data.Issues, *fallback)
 				}
@@ -793,7 +794,7 @@ func (s *server) runTriageIntelligenceBounded(ctx context.Context, actor mcpActo
 			}
 			defer scoring.Close()
 			scoring.Data.Issues = candidates
-			return generateIssueSuggestions(&scoring.Data, &issue, now), nil
+			return generateTeamIssueSuggestions(triageOnlyTeam(ctx), &scoring.Data, &issue, now, similarTriageIssues(&scoring.Data, &issue), nil), nil
 		},
 		func(ctx context.Context, scope []string, generated []domain.IssueSuggestion, teamMove bool) (context.Context, func(), error) {
 			var input store.IssueSuggestionWrite

@@ -246,6 +246,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		data.Activities = map[string][]domain.ActivityEvent{}
 		data.Notifications = []domain.Notification{}
 		data.NotificationDeliveries = []domain.NotificationDelivery{}
+		tx.beginIssueInbox()
 		attempt.content = s.newIssueChildContentRows(tx, workspace)
 		if len(keys) != 0 && !relation {
 			var content domain.Bootstrap
@@ -365,15 +366,15 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		if data.Viewer.Via != nil {
 			beforeCallback.Viewer.Via = cloneSnapshotValue(reflect.ValueOf(data.Viewer.Via)).Interface().(*domain.ActorBot)
 		}
-		data.FormerMembers = attempt.lookups.formerMembers
+		data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
 		data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		if !registerMetadataOutputClose(ctx, attempt.Close) {
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
 		traceMark(ctx, "load")
-		aggregate, callbackErr := mutate(&data)
-		data.FormerMembers, data.CollaborationUpdates = nil, nil
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
 		}
@@ -433,13 +434,8 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 			if err := syncContentRecords(writeCtx, tx, workspace, "activity", data.Activities, data, keys); err != nil {
 				return err
 			}
-			if err := syncContentRecords(writeCtx, tx, workspace, "notification", notificationRecords(data.Notifications), data, keys); err != nil {
+			if err := tx.writeIssueInbox(writeCtx, workspace, data); err != nil {
 				return err
-			}
-			for _, delivery := range data.NotificationDeliveries {
-				if err := writeContentRecord(writeCtx, tx, workspace, "delivery", "", delivery); err != nil {
-					return err
-				}
 			}
 		}
 		requested, err := boundedDiscussionEventSource(ctx, display, frameData)

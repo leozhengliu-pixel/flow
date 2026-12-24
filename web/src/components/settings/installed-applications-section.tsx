@@ -15,7 +15,7 @@ import { fetchAuthorizedApplications, revokeMCPAccess, revokeOAuthAuthorization,
 import { isMCPAuthorization, matchesApplication, mcpApplication } from '@/lib/mcp-application'
 import { FlowLogo } from '@/components/ui/flow-logo'
 import type { OAuthAuthorization } from '@/types/flow'
-import { OAUTH_SCOPE_LABELS, REALTIME_PERMISSION, TEAM_MODE_OPTIONS, consentPermissions, installedTeamMode, nextTeamSelection, teamAccessInput, type TeamMode } from '@/lib/oauth-consent'
+import { OAUTH_SCOPE_LABELS, REALTIME_PERMISSION, TEAM_MODE_OPTIONS, closedTeamIds, consentPermissions, installedTeamMode, nextTeamSelection, teamAccessInput, withClosedTeams, type TeamMode } from '@/lib/oauth-consent'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { TeamIcon } from '@/components/issue/issue-icons'
 import { applicationSettingsPath, installedApplicationPath, settingsPath } from '@/lib/app-routes'
@@ -256,7 +256,8 @@ function AppUserSection({ data, name, installation, onRevoke, onSaved }: { data:
   const [teamIds, setTeamIds] = useState<string[]>(installedTeamIds)
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const teams = data.teams.filter(team => !team.retiredAt && !team.archivedAt)
+  const allTeams = withClosedTeams(data.teams, closedTeamIds(data.teams, data.teamSettings))
+  const teams = allTeams.filter(team => !team.retiredAt && !team.archivedAt)
   const changed = mode !== initialMode || [...teamIds].sort().join() !== [...installedTeamIds].sort().join()
   const invalid = (mode === 'mixed' || mode === 'selected') && !teamIds.length
   const update = async () => {
@@ -305,7 +306,7 @@ function AppUserSection({ data, name, installation, onRevoke, onSaved }: { data:
       </Fragment>)}
       <footer><button type="button" className="oauth-app-button is-primary" disabled={!changed || invalid || busy} onClick={() => setConfirming(true)}>{t('Update')}</button></footer>
     </div>
-    <TeamAccessConfirmDialog open={confirming} name={name} from={{ mode: initialMode, teams: installedTeamIds }} to={{ mode, teams: teamIds }} teams={data.teams} onCancel={() => setConfirming(false)} onConfirm={() => void update()}/>
+    <TeamAccessConfirmDialog open={confirming} name={name} from={{ mode: initialMode, teams: installedTeamIds }} to={{ mode, teams: teamIds }} teams={allTeams} onCancel={() => setConfirming(false)} onConfirm={() => void update()}/>
   </Section>
 }
 

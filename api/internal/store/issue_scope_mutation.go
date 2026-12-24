@@ -31,6 +31,9 @@ func scopedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return nil, err
 		}
+		if n, ok := any(value).(domain.Notification); ok {
+			tx.recordInboxRow(kind, id, n.ID, raw)
+		}
 		result[id] = append(result[id], value)
 	}
 	return result, rows.Err()
@@ -112,6 +115,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		if issueRenumbering(ctx) {
 			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
 			if err != nil {
@@ -346,6 +352,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if discussionOnly {
 			traceLoadMark(ctx, "issue")
 		}
+		tx.beginIssueInbox()
 		var notifications map[string][]domain.Notification
 		if relationOnly {
 			data.Comments = map[string][]domain.Comment{}
@@ -391,10 +398,6 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err != nil {
 			return err
 		}
-		oldDeliveries := map[string]bool{}
-		for _, delivery := range data.NotificationDeliveries {
-			oldDeliveries[delivery.ID] = true
-		}
 		if discussionOnly {
 			traceLoadMark(ctx, "notification_records")
 		}
@@ -416,11 +419,16 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if creation == nil {
 			data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
 		}
+		readers := s.newIssueReadersLookup(ctx, tx, workspace, current)
+		data.IssueReaders = readers.readers
 		data.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		commentCount := len(data.Comments[ids[0]])
-		aggregate, err := mutate(&data)
+		aggregate, err := tx.mutateWithIssueInbox(&data, mutate)
 		data.CollaborationUpdates = nil
-		data.FormerMembers = nil
+		data.FormerMembers, data.IssueReaders = nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		traceMark(ctx, "mutate")
 		data.Members, data.TeamMembers = storedMembers, storedTeamMembers
 		if len(fields) > 0 {
@@ -487,13 +495,6 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 					}
 				}
 			}
-			for resource, items := range notificationRecords(data.Notifications) {
-				for _, item := range items {
-					if err := writeContentRecord(ctx, tx, workspace, "notification", resource, item); err != nil {
-						return err
-					}
-				}
-			}
 		} else if discussionOnly {
 			commentID := discussion.CommentID
 			if creation != nil {
@@ -512,20 +513,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			if err := syncContentRecords(ctx, tx, workspace, "activity", data.Activities, data, keys); err != nil {
 				return err
 			}
-			if err := syncContentRecords(ctx, tx, workspace, "notification", notificationRecords(data.Notifications), data, keys); err != nil {
-				return err
-			}
 		}
-		for _, delivery := range data.NotificationDeliveries {
-			delete(oldDeliveries, delivery.ID)
-			if err := writeContentRecord(ctx, tx, workspace, "delivery", "", delivery); err != nil {
-				return err
-			}
-		}
-		for id := range oldDeliveries {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, workspace, id); err != nil {
-				return err
-			}
+		if err := tx.writeIssueInbox(ctx, workspace, data); err != nil {
+			return err
 		}
 		// Metadata is written from this server's copy, which can be behind:
 		// rebase the changed records (and the projects whose progress the

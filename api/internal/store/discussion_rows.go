@@ -194,10 +194,18 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 			rows.Close()
 			return err
 		}
+		// At read committed, a read or delivery update can resize the
+		// payload between its header and this bounded fetch.
+		if r.tx.issueInbox != nil && (kind == "notification" || kind == "delivery") &&
+			ordinal == len(bodies) && ordinal < len(headers) && size.Valid && size.Int64 != headers[ordinal].size {
+			rows.Close()
+			return ErrConcurrentWrite
+		}
 		if ordinal != len(bodies) || ordinal >= len(headers) || !size.Valid || size.Int64 != headers[ordinal].size || int64(len(body)) != headers[ordinal].size {
 			rows.Close()
 			return io.ErrUnexpectedEOF
 		}
+		r.tx.recordInboxRow(kind, headers[ordinal].resource, headers[ordinal].id, body)
 		bodies = append(bodies, body)
 		r.discussion.raw = append(r.discussion.raw, body)
 		sqlRetained = true

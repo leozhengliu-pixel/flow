@@ -51,10 +51,12 @@ type SQLiteStore struct {
 	// documentCanonicalRefused (tests only) refuses BeginDocumentRead's
 	// canonical hydration, as an oversized or over-budget workspace row does.
 	documentCanonicalRefused atomic.Bool
-	metadataResidency        *metadataResidency
-	projectUpdateSources     projectUpdateSourceShares // project_update_source_share.go
-	logicalTestViews         []*metadataResidency
-	viewer                   domain.User
+	// signInOff: see SetSignInOff.
+	signInOff            atomic.Bool
+	metadataResidency    *metadataResidency
+	projectUpdateSources projectUpdateSourceShares // project_update_source_share.go
+	logicalTestViews     []*metadataResidency
+	viewer               domain.User
 	// The sinks are read after every committed write; atomics keep that
 	// read from queueing behind a writer holding mu.
 	realtimeSink atomic.Pointer[func(string, domain.RealtimeEvent)]
@@ -140,10 +142,14 @@ func (s *SQLiteStore) unlockWorkspaceWrites() {
 // while holding the store lock deadlocked with it until a request timed out.
 // The caller ends the transaction and calls unlockWorkspaceWrites.
 func (s *SQLiteStore) lockWorkspaceWritesTx(ctx context.Context) (*sqlTx, error) {
+	return s.lockWorkspaceWritesWithOptions(ctx, nil)
+}
+
+func (s *SQLiteStore) lockWorkspaceWritesWithOptions(ctx context.Context, options *sql.TxOptions) (*sqlTx, error) {
 	if err := s.writeMu.LockContext(ctx); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		s.writeMu.Unlock()
 		return nil, err
@@ -1902,6 +1908,8 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 		}
 		next.FormerMembers = s.formerMemberLookup(ctx, s.db, &next)
+		readers := s.newIssueReadersLookup(ctx, s.db, workspaceKey, stored)
+		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, s.db, workspaceKey)
 		var progressInputs projectProgressInputs
 		progressChecks := copyWrite.base.progressChecks
@@ -1927,7 +1935,10 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		aggregateID, err := s.documentSubscriberCallback(ctx, s.db, mutate)(&next)
 		next.CollaborationUpdates = nil
-		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
+		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.IssueReaders = originalViewerRole, nil, nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		traceMark(ctx, "mutate")
 		if err != nil {
 			return err
@@ -2322,7 +2333,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			if err := syncTeamAncestorMembers(ctx, tx, data, event.AggregateID); err != nil {
+			if _, err := syncTeamAncestorMembers(ctx, tx, data, event.AggregateID); err != nil {
 				return err
 			}
 		}
@@ -2688,7 +2699,7 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 	if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: idgen.New("evt_"), Type: "workspace.updated", AggregateID: workspace.ID, Payload: payload, CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspace.ID}); err != nil {
 		return domain.Bootstrap{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
 		return domain.Bootstrap{}, err
 	}
 	if renaming {

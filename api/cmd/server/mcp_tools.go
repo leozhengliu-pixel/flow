@@ -114,6 +114,9 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			return nil, err
 		}
 	}
+	if name == "save_comment" && apiKeyTeamRestrictionSelected(actor.APIKey) {
+		actor.mentionPublicTeams = make(map[string]bool)
+	}
 	data, err := s.mcpWorkspaceDataForTool(ctx, actor, name, args)
 	if err != nil {
 		return nil, err
@@ -635,6 +638,12 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	}
 	if apiKeyTeamRestrictionSelected(actor.APIKey) {
 		keyAllowed := func(id string) bool { return slices.Contains(actor.APIKey.TeamIDs, id) }
+		if actor.mentionPublicTeams != nil {
+			public := domain.PublicTeams(data.Teams, data.TeamSettings)
+			for _, id := range actor.APIKey.TeamIDs {
+				actor.mentionPublicTeams[id] = public(id)
+			}
+		}
 		data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !keyAllowed(item.ID) })
 		data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(item domain.TeamMember) bool { return !keyAllowed(item.TeamID) })
 		data.Cycles = slices.DeleteFunc(data.Cycles, func(item domain.Cycle) bool { return !keyAllowed(item.TeamID) })

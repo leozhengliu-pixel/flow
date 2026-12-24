@@ -136,6 +136,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		if issueRenumbering(ctx) && s.BoundedMetadataEnabled() {
 			// The installed image holds NextIssueNumber (issueTeamMove).
 			if metadata.NextIssueNumber, err = s.issueUpdateSequence(ctx, tx, workspace); err != nil {
@@ -374,6 +377,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 			return loadIssueHistoryHead(ctx, tx, workspace, issueID)
 		}
+		tx.beginIssueInbox()
 		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
 		if err != nil {
 			return err
@@ -389,6 +393,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				rows.Close()
 				return err
 			}
+			tx.recordInboxRow("notification", id, notification.ID, encoded)
 			metadata.Notifications = append(metadata.Notifications, notification)
 		}
 		if err := rows.Err(); err != nil {
@@ -400,10 +405,15 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if err != nil {
 			return err
 		}
+		var readers *issueReadersLookup
 		if editor != nil {
 			editor.install(&metadata)
 		} else {
 			metadata.FormerMembers = s.formerMemberLookup(ctx, tx, &metadata)
+			if !s.BoundedMetadataEnabled() {
+				readers = s.newIssueReadersLookup(ctx, tx, workspace, storedMetadata)
+				metadata.IssueReaders = readers.readers
+			}
 			metadata.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		}
 		if len(fields) > 0 && !slices.Contains(fields, "projects") {
@@ -412,11 +422,17 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			copyMutationProjects(&metadata, storedMetadata)
 		}
+		if err := tx.issueInbox.fingerprintLoaded(metadata); err != nil {
+			return err
+		}
 		stopWorkRetry()
 		err = mutate(&metadata, target)
 		metadata.CollaborationUpdates = nil
-		metadata.FormerMembers = nil
+		metadata.FormerMembers, metadata.IssueReaders = nil, nil
 		metadata.CollaborationWork = nil
+		if readers != nil && readers.err != nil {
+			return readers.err
+		}
 		if editor != nil && editor.err != nil {
 			// A budget, coverage or cancellation failure of a bounded lookup
 			// the callback used; SQL errors keep the legacy warning.
@@ -490,17 +506,8 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		metadata.ActivityHistoryLoader = nil
 		metadata.ActivityHistoryError = nil
 		metadata.ActivityHistoryHeads = nil
-		for resource, items := range notificationRecords(metadata.Notifications) {
-			for _, item := range items {
-				if err := writeContentRecord(writeCtx, tx, workspace, "notification", resource, item); err != nil {
-					return err
-				}
-			}
-		}
-		for _, delivery := range metadata.NotificationDeliveries {
-			if err := writeContentRecord(writeCtx, tx, workspace, "delivery", "", delivery); err != nil {
-				return err
-			}
+		if err := tx.writeIssueInbox(writeCtx, workspace, metadata); err != nil {
+			return err
 		}
 		// Issue edits only touch issue records, except the progress history
 		// of the projects whose scope or completion they changed and the

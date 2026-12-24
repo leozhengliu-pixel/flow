@@ -52,14 +52,19 @@ func (a ApplicationInstallation) AccessTeamIDs() []string {
 	return a.TeamIDs
 }
 
-func (a *ApplicationInstallation) ResolveTeamAccess(teams []Team, settings map[string]TeamSettings) {
-	a.GrantedTeamIDs = []string{}
+// PublicTeams returns the rule for "all public teams": people can read the
+// team without being its members. A team that takes members only by invitation
+// is closed itself; its sub-teams have settings of their own.
+func PublicTeams(teams []Team, settings map[string]TeamSettings) func(id string) bool {
 	byID := make(map[string]Team, len(teams))
 	for _, team := range teams {
 		byID[team.ID] = team
 	}
-	public := func(id string) bool {
-		seen := map[string]bool{}
+	return func(team string) bool {
+		if restriction := settings[team].MembershipRestriction; strings.EqualFold(restriction, "members") || strings.EqualFold(restriction, "owners") {
+			return false
+		}
+		id, seen := team, map[string]bool{}
 		for id != "" {
 			team, ok := byID[id]
 			policy := settings[id]
@@ -71,6 +76,11 @@ func (a *ApplicationInstallation) ResolveTeamAccess(teams []Team, settings map[s
 		}
 		return true
 	}
+}
+
+func (a *ApplicationInstallation) ResolveTeamAccess(teams []Team, settings map[string]TeamSettings) {
+	a.GrantedTeamIDs = []string{}
+	public := PublicTeams(teams, settings)
 	for _, team := range teams {
 		if team.RetiredAt == nil && team.ArchivedAt == nil && (a.AllTeams || slices.Contains(a.TeamIDs, team.ID) || a.AllPublicTeams && public(team.ID)) {
 			a.GrantedTeamIDs = append(a.GrantedTeamIDs, team.ID)
@@ -82,8 +92,16 @@ func (u User) CanDelegateTo(teamID string) bool {
 	return u.App && u.Active && slices.Contains(u.AppScopes, "app:assignable") && slices.Contains(u.AppTeamIDs, teamID)
 }
 
-func (u User) CanDelegateToTeam(team Team) bool {
-	return u.App && u.Active && slices.Contains(u.AppScopes, "app:assignable") && team.RetiredAt == nil && (slices.Contains(u.AppTeamIDs, team.ID) || u.AppAllPublicTeams && !team.Private)
+// CanDelegateToTeam is CanDelegateTo for a stored user, see WorksInTeam.
+func (u User) CanDelegateToTeam(team Team, teams []Team, settings map[string]TeamSettings) bool {
+	return u.App && u.Active && slices.Contains(u.AppScopes, "app:assignable") && team.RetiredAt == nil && u.WorksInTeam(team.ID, teams, settings)
+}
+
+// WorksInTeam reports whether the application may read the team. A stored
+// user lists the teams of the last time its installation was saved; an
+// application with all public teams also has those that are public by now.
+func (u User) WorksInTeam(id string, teams []Team, settings map[string]TeamSettings) bool {
+	return slices.Contains(u.AppTeamIDs, id) || u.AppAllPublicTeams && PublicTeams(teams, settings)(id)
 }
 
 func (u User) IsMentionable() bool {

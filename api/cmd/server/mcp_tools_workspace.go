@@ -306,25 +306,63 @@ func (s *server) saveMCPTeam(ctx context.Context, actor mcpActor, data domain.Bo
 		}
 		return err
 	}
-	addedMembers := []string{}
+	// A person who would also join a parent team that the caller may not add
+	// them to is reported like the unresolved ones; the others are added.
+	var refused error
+	personName := func(userID string) string {
+		if index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID == userID }); index >= 0 {
+			return firstNonEmpty(data.Users[index].Name, data.Users[index].Email, userID)
+		}
+		return userID
+	}
+	addPerson := func(field, userID, role string) (bool, error) {
+		err := setMembership(userID, true, role)
+		if !refusedTeamMembership(err) {
+			return err == nil, err
+		}
+		refused = err
+		unresolved = append(unresolved, map[string]any{"field": field, "query": personName(userID), "status": "refused", "reason": err.Error()})
+		return false, nil
+	}
+	addedMembers, setOwners := []string{}, []string{}
 	for _, userID := range members {
 		if _, ok := roles[userID]; ok || creating && userID == actor.User.ID {
 			continue // already on the team (the creator is its owner)
 		}
-		if err := setMembership(userID, true, "member"); err != nil {
+		added, err := addPerson("members", userID, "member")
+		if err != nil {
 			return nil, err
 		}
-		addedMembers = append(addedMembers, userID)
+		if added {
+			addedMembers = append(addedMembers, userID)
+		}
 	}
 	// Promote before demoting so a hand-over from one owner to another
 	// never leaves the team without an owner in between.
 	for _, userID := range owners {
 		if roles[userID] == "owner" || creating && userID == actor.User.ID {
+			setOwners = append(setOwners, userID)
 			continue
 		}
-		if err := setMembership(userID, true, "owner"); err != nil {
+		added, err := addPerson("owners", userID, "owner")
+		if err != nil {
 			return nil, err
 		}
+		if added {
+			setOwners = append(setOwners, userID)
+		}
+	}
+	// A hand-over waits until the new owner is on the team.
+	if ownerRefused := slices.ContainsFunc(unresolved, func(item map[string]any) bool { return item["field"] == "owners" && item["status"] == "refused" }); ownerRefused {
+		for _, userID := range removeOwners {
+			unresolved = append(unresolved, map[string]any{"field": "removeOwners", "query": personName(userID), "status": "refused", "reason": "They stay an owner, because a new owner was refused"})
+		}
+		removeOwners = nil
+	}
+	// The refusal is the whole answer only if the call asked for nothing else.
+	stored := creating || len(settings) > 0 || hasAnyArg(args, "name", "key", "color", "icon", "private") || hasBoolArg(args, "cyclesEnabled") || hasNumberArg(args, "cycleDurationWeeks")
+	if refused != nil && !stored && len(addedMembers)+len(setOwners)+len(removeOwners)+len(removeMembers)+len(states)+len(labels) == 0 {
+		return nil, refused
 	}
 	for _, userID := range removeOwners {
 		if roles[userID] != "owner" {
@@ -380,7 +418,7 @@ func (s *server) saveMCPTeam(ctx context.Context, actor mcpActor, data domain.Bo
 	receipt["memberCount"] = people
 	if len(unresolved) > 0 {
 		receipt["unresolved"] = unresolved
-		receipt["unresolvedNote"] = "These people were not added. not_found: not a member of this workspace; workspace invitations cannot be sent from here, so say who was not added and pass on inviteHint with every email written out in full (the user pastes them). ambiguous: several members match; pass one candidate's id or email."
+		receipt["unresolvedNote"] = "These people were not added or changed; the rest of the call is done. not_found: not a member of this workspace; workspace invitations cannot be sent from here, so say who was not added and pass on inviteHint with every email written out in full (the user pastes them). ambiguous: several members match; pass one candidate's id or email. refused: the reason names the permission that is missing on the team or one of its parent teams."
 		if hint := mcpTeamInviteHint(team.Name, unresolved); hint != "" {
 			receipt["inviteHint"] = hint
 		}
@@ -391,8 +429,8 @@ func (s *server) saveMCPTeam(ctx context.Context, actor mcpActor, data domain.Bo
 	if len(addedMembers) > 0 {
 		receipt["addedMembers"] = addedMembers
 	}
-	if len(owners) > 0 {
-		receipt["owners"] = owners
+	if len(setOwners) > 0 {
+		receipt["owners"] = setOwners
 	}
 	if len(removeOwners) > 0 {
 		receipt["removedOwners"] = removeOwners

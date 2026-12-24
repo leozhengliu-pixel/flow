@@ -190,13 +190,6 @@ func persistDiscussion(ctx context.Context, tx *sqlTx, workspace, issue, comment
 			}
 		}
 	}
-	for resource, notifications := range notificationRecords(data.Notifications) {
-		for _, notification := range notifications {
-			if err := writeContentRecord(ctx, tx, workspace, "notification", resource, notification); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
 
@@ -233,6 +226,7 @@ func (s *SQLiteStore) activeDiscussionNotifications(ctx context.Context, tx *sql
 			if err := json.Unmarshal(raw, &notification); err != nil {
 				return err
 			}
+			tx.recordInboxRow("notification", issue, notification.ID, raw)
 			result[issue] = append(result[issue], notification)
 		}
 		return rows.Err()
