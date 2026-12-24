@@ -1,3 +1,6 @@
+import { act, renderHook } from '@testing-library/react'
+import { useIssueAutosave } from '@/components/issue/editor/use-issue-autosave'
+import { queueIssueWrite } from './issue-mutation-queue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { logoutAccount } from './api'
 import { invalidateLocalStoreResponse, LocalStoreDB } from './local-store-db'
@@ -222,5 +225,67 @@ it('makes a final attempt while the normal writer is waiting to retry a busy res
     await vi.advanceTimersByTimeAsync(2000)
     expect(events).toEqual(['patch team', 'patch team', 'logout', `delete ${name(scope)} with 0 pending`])
     expect(patch.mock.calls[1][0].get('X-Flow-Local-Mutation')).toBe(patch.mock.calls[0][0].get('X-Flow-Local-Mutation'))
+  } finally { tab.close() }
+})
+
+it.each([false, true])('includes the next title when the editor is still saving (wait for receipt: %s)', async waitForReceipt => {
+  const { tab, events, patch } = fixture()
+  try {
+    const titles: string[] = []
+    const { result } = renderHook(() => useIssueAutosave(async input => {
+      const edit = await queueDurableIssueEdit(scope, 'issue', { ...input, expectedVersion: 1 })
+      titles.push(input.title!)
+      if (waitForReceipt) await edit!.acknowledged
+      else void edit!.acknowledged.catch(() => undefined)
+    }))
+    let release!: () => void
+    patch.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(Response.json({})) }))
+    await act(async () => {
+      result.current.schedule({ title: 'A' })
+      void result.current.flush()
+      result.current.schedule({ title: 'AB' })
+      const logout = logoutAccount()
+      await vi.advanceTimersByTimeAsync(0)
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events).toEqual(['patch team', 'patch team', 'logout', `delete ${name(scope)} with 0 pending`])
+      await logout
+    })
+    expect(titles).toEqual(['A', 'AB'])
+  } finally { tab.close() }
+})
+
+it.each([false, true])('waits for a delayed fallback within the original deadline (timeout: %s)', async timeout => {
+  const { tab, events, manifest } = fixture()
+  try {
+    let decide!: () => void
+    manifest.mockImplementationOnce(() => new Promise(resolve => {
+      decide = () => resolve(Response.json({
+        ...scope, schema: 2, authzEpoch: '2', head: '17', eventCursor: '10', revision: '1:1',
+        capabilities: ['local-store-issues-v1'],
+      }))
+    }))
+    let complete!: () => void
+    const save = async () => {
+      const queued = queueDurableIssueEdit(scope, 'issue', { title: 'first', expectedVersion: 1 })
+      if (await queued!.catch(error => { throw error })) throw new Error('Expected ordinary write')
+      await queueIssueWrite('issue', () => new Promise<void>(resolve => {
+        events.push('ordinary')
+        complete = () => { events.push('saved'); resolve() }
+      }))
+    }
+    const saving = save()
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS - 1)
+    decide()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events).toEqual(['ordinary'])
+    if (timeout) {
+      await vi.advanceTimersByTimeAsync(1)
+      expect(events.slice(0, 2)).toEqual(['ordinary', 'logout'])
+    }
+    complete()
+    await Promise.all([saving, logout])
+    if (!timeout) expect(events.slice(0, 3)).toEqual(['ordinary', 'saved', 'logout'])
   } finally { tab.close() }
 })

@@ -27,7 +27,7 @@ export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, i
   return staged.finally(() => tab.staging.delete(staged))
 }
 
-registerSessionFlusher(async signal => {
+registerSessionFlusher(async (signal, editorsDone) => {
   const stores = retainedLocalStores()
   if (!stores.length) return
   // Sign-out can also start on a page without a workspace subscription.
@@ -37,12 +37,12 @@ registerSessionFlusher(async signal => {
     if (signal.aborted || scope.viewerId !== viewerId ||
         retainedLocalAuthority(viewerId, scope.workspaceId, scope.workspaceKey)?.token !== token) return
     const tab = tabs.get(localStoreOwnerName(scope))
-    if (tab?.valid()) return tab.finish(signal)
+    if (tab?.valid()) return tab.finish(signal, editorsDone)
     const outbox = createLocalOutbox(scope)
     try { await outbox.finish(signal) }
     finally { outbox.close() }
   }))
-})
+}, 'outbox')
 
 export function connectLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected: (error: ApiError) => void, showPending: (view?: LocalOutboxView) => void) {
   const name = localStoreOwnerName(scope)
@@ -70,6 +70,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   let pending = false
   let running = false
   let finishing = false
+  let appended: (() => void) | undefined
   const staging = new Set<Promise<unknown>>()
   let waitUntil = 0
   const waits = new Map<string, { issueId: string; resolve(result: EditConfirmation): void; reject(error: unknown): void }>()
@@ -235,18 +236,30 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
     viewerId,
     valid,
     staging,
-    async finish(signal: AbortSignal) {
+    async finish(signal: AbortSignal, editorsDone?: Promise<unknown>) {
       // Replace any writer retry that could outlast sign-out. The stored
       // mutation ID stays the same even if the first PATCH reached the server.
       finishing = true
-      signal.addEventListener('abort', () => { finishing = false }, { once: true })
+      signal.addEventListener('abort', () => { finishing = false; appended = undefined }, { once: true })
       if (owner) {
         owner.abort()
         owner = new AbortController()
       }
       // Wait for local appends, never for a receipt from the writer in another tab.
       await Promise.allSettled(staging)
-      if (!signal.aborted) await flush(signal)
+      if (signal.aborted) return
+      let pass = flush(signal)
+      if (!editorsDone) return pass
+      // An editor can stage another title once its earlier save is confirmed.
+      // Serialize that pass behind the one already sending this workspace.
+      appended = () => {
+        pass = pass.then(() => signal.aborted ? undefined : flush(signal))
+        void pass.catch(() => undefined)
+      }
+      try {
+        await Promise.allSettled([editorsDone, pass])
+        await pass
+      } finally { appended = undefined }
     },
     async enqueue(issueId: string, input: IssueUpdateInput) {
       if (!(eligible ?? await eligibility())) return undefined
@@ -271,6 +284,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
       })
       readPending()
       bus?.post({ type: 'outbox' })
+      appended?.()
       wake()
       return { acknowledged }
     },

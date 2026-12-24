@@ -22,6 +22,7 @@ import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useStableCallback } from './editor/use-stable-callback'
 import { bytesToBase64, descriptionDocumentJSON, parseDescriptionContent, sameDocument, serializeDescription, type DescriptionSnapshot } from './editor/editor-content'
+import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { createSerialSave } from '@/lib/serial-save'
 import { initProseMirrorDoc, prosemirrorJSONToYXmlFragment, ySyncPluginKey, type SyncPluginOptions } from '@tiptap/y-tiptap'
 import { applyUpdate, encodeStateAsUpdate, encodeStateVector, Doc as YDoc } from 'yjs'
@@ -491,6 +492,14 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     onPersistReady?.(persist)
     return () => onPersistReady?.(undefined)
   })
+
+  useEffect(() => {
+    if (!collaboration?.issueId) return
+    return registerSessionEditor(() => persistRef.current(), () => {
+      window.clearTimeout(persistTimerRef.current)
+      blockedRef.current = true
+    })
+  }, [collaboration?.issueId])
 
   const markRecovered = useStableCallback(() => {
     revisionRef.current++

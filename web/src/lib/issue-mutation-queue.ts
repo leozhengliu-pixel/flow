@@ -203,4 +203,4 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
 
 registerSessionFlusher(async signal => {
   while (!signal.aborted && tails.size) await Promise.all([...tails.values()])
-})
+}, 'issues')
