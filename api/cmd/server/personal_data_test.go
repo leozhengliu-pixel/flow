@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -398,4 +399,220 @@ func openPersonalDataStore(t *testing.T) *store.SQLiteStore {
 	t.Helper()
 	stores := favoriteTabTestStores(t)
 	return stores["sqlite"]
+}
+
+func TestMemberErasureResumesAtEachCommit(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		for _, scope := range []string{"workspace", "account"} {
+			t.Run(name+"/"+scope, func(t *testing.T) {
+				f := newPersonalDataFixture(t, repo, "resume")
+				if scope == "workspace" {
+					key := "elsewhere-" + fmt.Sprint(time.Now().UnixNano())
+					authRequest[domain.Bootstrap](t, f.member, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Elsewhere", "urlKey": key}, "", http.StatusCreated)
+					f.db.workspaces = append(f.db.workspaces, key)
+				}
+				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.db.users[0]))
+				data := f.db.bootstrap(t)
+				var sessionID string
+				for _, session := range data.AgentSessions {
+					if session.UserID == f.user.ID {
+						sessionID = session.ID
+					}
+				}
+				if err := repo.SaveAgentSessionState(ctx, store.AgentSessionState{WorkspaceKey: f.db.key, SessionID: sessionID, Data: []byte("private")}); err != nil {
+					t.Fatal(err)
+				}
+				s := &server{store: repo, uploadPath: t.TempDir()}
+				// Stop before each statement, allowing committed work to survive.
+				interrupt := func(statement string) {
+					t.Helper()
+					defer func() {
+						if got := recover(); got != http.ErrAbortHandler {
+							t.Fatalf("expected interruption at %q, got %v", statement, got)
+						}
+					}()
+					observed := store.WithSQLStatementObserver(ctx, func(query string) {
+						if strings.Contains(query, statement) && (statement != "FROM issue_records" || strings.Contains(query, " LIKE ? ESCAPE")) {
+							panic(http.ErrAbortHandler)
+						}
+					})
+					var err error
+					if scope == "workspace" {
+						err = s.erasePersonInWorkspace(observed, f.db.key, f.user.ID)
+					} else {
+						err = s.eraseAccount(observed, f.user.ID)
+					}
+					t.Fatalf("did not reach %q: %v", statement, err)
+				}
+				interrupt("DELETE FROM agent_session_states")
+				interrupt("FROM issue_records")
+				if _, err := repo.AgentSessionStateFor(ctx, f.db.key, sessionID); err != store.ErrAgentRunNotFound {
+					t.Errorf("session state after recovery: %v", err)
+				}
+				if erased, err := repo.ErasedFromWorkspace(ctx, data.Workspace.ID, f.user.ID); err != nil || !erased {
+					t.Fatal("expected a committed departure", err)
+				}
+				if scope == "account" {
+					interrupt(" FROM personal_connections WHERE user_id=? ORDER BY provider")
+					interrupt("DELETE FROM auth_session_security WHERE token_hash IN")
+				}
+				erase := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
+				authRequest[map[string]any](t, f.admin, http.MethodPost, erase, map[string]string{"confirmation": "wrong"}, "test-workspace", http.StatusBadRequest)
+				result := authRequest[map[string]string](t, f.admin, http.MethodPost, erase, map[string]string{"confirmation": f.user.Email}, "test-workspace", http.StatusOK)
+				if result["scope"] != scope {
+					t.Fatal(result)
+				}
+				authRequest[map[string]any](t, f.admin, http.MethodPost, erase, map[string]string{"confirmation": f.user.Email}, "test-workspace", http.StatusNotFound)
+				user, err := repo.UserByID(ctx, f.user.ID)
+				if err != nil || scope == "account" && (!user.Deleted || user.Active || user.Email != "") || scope == "workspace" && (!user.Active || user.Email != f.user.Email) {
+					t.Fatal("account erasure incomplete", err)
+				}
+				if leaks := repo.PersonalDataLeaks(ctx, f.db.key, f.user.Email, f.user.DisplayName); len(leaks) != 0 {
+					t.Fatal(leaks)
+				}
+				if chains := auditMentions(t, repo, f.user.Email, f.user.DisplayName); slices.Contains(chains, data.Workspace.ID) || scope == "account" && len(chains) != 0 {
+					t.Fatal("audit still names member", chains)
+				}
+				requireAuditChainsVerify(t, repo)
+			})
+		}
+	}
+}
+
+func TestFinishedErasureStaysFinished(t *testing.T) {
+	stores, configs := configuredTestStores(t)
+	for name, repo := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newPersonalDataFixture(t, repo, "finished")
+			f.db.config = configs[name]
+			if err := repo.RemoveMember(ctx, f.db.workspaceID, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			// A completed departure from an earlier release.
+			query := "UPDATE workspace_departures SET role='erased' WHERE workspace_id=? AND user_id=?"
+			if name == "postgres" || name == "postgresql" {
+				query = "UPDATE workspace_departures SET role='erased' WHERE workspace_id=$1 AND user_id=$2"
+			}
+			if _, err := f.db.sqlDB(t).ExecContext(ctx, query, f.db.workspaceID, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			// A second writer that had already checked the membership finishes late.
+			if err := repo.ErasePersonFromWorkspace(ctx, f.db.key, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if erased, done, err := repo.WorkspaceErasureStatus(ctx, f.db.workspaceID, f.user.ID); err != nil || !erased || !done {
+				t.Errorf("completed departure changed: %v %v %v", erased, done, err)
+			}
+			url := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
+			status, _ := personalDataRequest(t, f.admin, http.MethodPost, url, map[string]string{"confirmation": f.user.Email}, "test-workspace")
+			if status != http.StatusNotFound {
+				t.Errorf("finished erasure returned %d", status)
+			}
+			if user, err := repo.UserByID(ctx, f.user.ID); err != nil || user.Deleted || !user.Active {
+				t.Fatal("account changed", err)
+			}
+		})
+	}
+}
+
+func TestAccountDeletionAfterWorkspaceDeparture(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newPersonalDataFixture(t, repo, "left")
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), domain.DeletedUserIdentity(f.user.ID)))
+			if err := (&server{store: repo}).erasePersonInWorkspace(ctx, f.db.key, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				confirmation string
+				want         int
+			}{{"wrong", http.StatusBadRequest}, {f.user.Email, http.StatusNoContent}, {f.user.Email, http.StatusUnauthorized}} {
+				status, _ := personalDataRequest(t, f.member, http.MethodDelete, f.baseURL+"/api/account", map[string]string{"confirmation": test.confirmation}, f.db.key)
+				if status != test.want {
+					t.Fatalf("account deletion returned %d, want %d", status, test.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminFinishesDirectoryMemberErasure(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newPersonalDataFixture(t, repo, "directory")
+			ctx := workspaceFixtureContext(t.Context())
+			if err := repo.MutateWorkspace(ctx, f.db.key, "test.directory", "", nil, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.SCIMEnabled = true
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.CreateSCIMToken(ctx, f.db.workspaceID, "Directory"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.ProvisionSCIMUser(ctx, f.db.workspaceID, f.user.ID, f.user.Email, f.user.DisplayName, f.user.Email, "", "member", true); err != nil {
+				t.Fatal(err)
+			}
+			url := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
+			body := map[string]string{"confirmation": f.user.Email}
+			authRequest[map[string]any](t, f.admin, http.MethodPost, url, body, f.db.key, http.StatusForbidden)
+			func() {
+				defer func() {
+					if got := recover(); got != http.ErrAbortHandler {
+						t.Fatalf("expected interruption before departure, got %v", got)
+					}
+				}()
+				observed := store.WithSQLStatementObserver(store.ContextWithActor(ctx, domain.DeletedUserIdentity(f.user.ID)), func(query string) {
+					if strings.HasPrefix(query, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery')") {
+						panic(http.ErrAbortHandler)
+					}
+				})
+				if err := (&server{store: repo}).eraseAccount(observed, f.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			if managed, err := repo.IsSCIMManagedMember(ctx, f.db.workspaceID, f.user.ID); err != nil || !managed {
+				t.Fatal("expected directory membership", err)
+			}
+			authRequest[map[string]string](t, f.admin, http.MethodPost, url, body, f.db.key, http.StatusOK)
+			if user, err := repo.UserByID(ctx, f.user.ID); err != nil || !user.Deleted {
+				t.Fatal("erasure incomplete", err)
+			}
+		})
+	}
+}
+
+func TestAgentAttachmentCleanupWithoutFiles(t *testing.T) {
+	s := &server{uploadPath: t.TempDir()}
+	if err := s.deleteAgentAttachments(t.Context(), []domain.AgentMessageAttachment{{}, {URL: "inline"}}); err != nil || s.objectStore != nil {
+		t.Fatal("opened storage for metadata", err)
+	}
+}
+
+func TestMissingAccountRedactionAndPasswordChange(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	s, _, _, data, _ := databaseScaleOwnedWorkspace(t, repo)
+	id := data.Workspace.ID
+	person := domain.User{ID: "gone-" + id, DisplayName: "Removed member"}
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, person)
+	if err := repo.AppendAuditEntries(ctx, id, domain.AuditLogEntry{Action: "signed_in", ResourceType: "account", ResourceID: person.ID, Actor: person, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.redactPerson(ctx, []string{id}, person.ID); err != nil {
+		t.Error(err)
+	}
+	entries, err := repo.ListAuditEntries(ctx, id, store.AuditQuery{})
+	if err != nil || !slices.ContainsFunc(entries, func(entry domain.AuditLogEntry) bool {
+		return entry.Actor.ID == person.ID && entry.Actor.DisplayName == domain.DeletedUserDisplayName
+	}) {
+		t.Error("missing redacted actor", err)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/account/password", strings.NewReader(`{"currentPassword":"old-password","newPassword":"new-password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.changeAccountPassword(w, req)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "Your session has expired") {
+		t.Errorf("password change status %d", w.Code)
+	}
 }

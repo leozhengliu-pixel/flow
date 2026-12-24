@@ -765,33 +765,56 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	}
 	var hash string
 	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=?`, userID).Scan(&hash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAuthExpired
+		}
 		return err
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {
 		return ErrAuthInvalid
 	}
-	return s.setPassword(ctx, userID, currentToken, nextPassword)
+	return s.setPassword(ctx, userID, currentToken, nextPassword, "")
 }
 
-// setPassword stores the password and ends the person's sessions except the one
-// of keptToken, both or neither. API keys and linked chat accounts stay.
-func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password string) error {
+// setPassword commits the password, session revocation and any reset
+// token claim together. Only a reset also revokes linked chat identities.
+func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID)
+		if err != nil {
+			return err
+		}
+		if rowsAffected(result) != 1 {
+			return ErrAuthExpired
+		}
+		if tx.dialect != "sqlite" {
+			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
+				return err
+			}
+		}
+		if resetHash != "" {
+			// Recheck the link after waiting for the account and sessions on
+			// every attempt. Only the transaction that claims it can commit.
+			now := formatStoredTime(time.Now())
+			result, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND kind='reset' AND used_at IS NULL AND expires_at>?`, now, resetHash, userID, now)
+			if err != nil {
+				return err
+			}
+			if rowsAffected(result) != 1 {
+				return ErrAuthExpired
+			}
+			if err := revokeChatIdentities(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken))
+		return err
+	})
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.accountAccessChanged(userID)
@@ -822,7 +845,7 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken str
 func (s *SQLiteStore) RevokeOtherSessions(ctx context.Context, userID, currentToken string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(currentToken))
 	if err == nil {
-		err = s.revokeChatIdentities(ctx, userID)
+		err = revokeChatIdentities(ctx, s.db, userID)
 		s.accountAccessChanged(userID)
 	}
 	return err
@@ -841,7 +864,7 @@ func (s *SQLiteStore) RevokeSession(ctx context.Context, userID, sessionID, curr
 	if count, _ := result.RowsAffected(); count != 1 {
 		return sql.ErrNoRows
 	}
-	err = s.revokeChatIdentities(ctx, userID)
+	err = revokeChatIdentities(ctx, s.db, userID)
 	s.accountAccessChanged(userID)
 	return err
 }
@@ -939,13 +962,13 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	if len(password) < 8 {
 		return fmt.Errorf("password must be at least 8 characters")
 	}
-	userID, err := s.consumeAuthToken(ctx, token, "reset")
+	resetHash := tokenHash(token)
+	userID, err := s.unusedAuthTokenOwner(ctx, resetHash, "reset")
 	if err != nil {
 		return err
 	}
-	err = s.setPassword(ctx, userID, "", password)
+	err = s.setPassword(ctx, userID, "", password, resetHash)
 	if err == nil {
-		err = s.revokeChatIdentities(ctx, userID)
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)
 		}
@@ -996,7 +1019,7 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 	}
 	if forceReauth {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID)
-		if err := s.revokeChatIdentities(ctx, user.ID); err != nil {
+		if err := revokeChatIdentities(ctx, s.db, user.ID); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 		s.accountAccessChanged(user.ID)
@@ -2363,10 +2386,10 @@ func (s *SQLiteStore) createAuthToken(ctx context.Context, userID, kind string, 
 	return token, err
 }
 
-func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) (string, error) {
+func (s *SQLiteStore) unusedAuthTokenOwner(ctx context.Context, hash, kind string) (string, error) {
 	var userID, expiresRaw string
 	var used sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT user_id,expires_at,used_at FROM auth_tokens WHERE token_hash=? AND kind=?`, tokenHash(token), kind).Scan(&userID, &expiresRaw, &used)
+	err := s.db.QueryRowContext(ctx, `SELECT user_id,expires_at,used_at FROM auth_tokens WHERE token_hash=? AND kind=?`, hash, kind).Scan(&userID, &expiresRaw, &used)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && used.Valid {
 		return "", ErrAuthExpired
 	}
@@ -2377,7 +2400,16 @@ func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) 
 	if time.Now().After(expires) {
 		return "", ErrAuthExpired
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=?`, formatStoredTime(time.Now()), tokenHash(token))
+	return userID, nil
+}
+
+func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) (string, error) {
+	hash := tokenHash(token)
+	userID, err := s.unusedAuthTokenOwner(ctx, hash, kind)
+	if err != nil {
+		return "", err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=?`, formatStoredTime(time.Now()), hash)
 	return userID, err
 }
 

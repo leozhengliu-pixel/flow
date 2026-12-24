@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -40,6 +41,9 @@ const (
 // ErrWorkspacePurging is returned when a deletion can no longer be canceled
 // because the permanent purge has started.
 var ErrWorkspacePurging = errors.New("workspace deletion is already in progress")
+
+// ErrWorkspacePurgeCompleted reports that a peer finished this purge.
+var ErrWorkspacePurgeCompleted = errors.New("workspace purge already completed")
 
 // ErrWorkspaceKeyReused stops a purge whose URL key now belongs to another
 // workspace: rows keyed by that URL key are no longer the purged workspace's.
@@ -263,6 +267,8 @@ var workspacePurgeExempt = map[string]string{
 type WorkspacePurgeTarget struct {
 	Key string
 	ID  string
+
+	fromReceipt bool
 }
 
 // WorkspaceDeletionReceipt records that a workspace was (or is being)
@@ -281,7 +287,7 @@ type WorkspaceDeletionReceipt struct {
 
 // Target is the workspace the receipt purges.
 func (r WorkspaceDeletionReceipt) Target() WorkspacePurgeTarget {
-	return WorkspacePurgeTarget{Key: r.WorkspaceKey, ID: r.WorkspaceID}
+	return WorkspacePurgeTarget{Key: r.WorkspaceKey, ID: r.WorkspaceID, fromReceipt: true}
 }
 
 // AddCount adds n to the receipt's count for name.
@@ -373,8 +379,55 @@ func (s *SQLiteStore) SaveWorkspaceDeletionReceipt(ctx context.Context, receipt 
 	if receipt.LastError != "" {
 		lastError = receipt.LastError
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE workspace_deletion_receipts SET counts=?,status=?,completed_at=?,last_error=? WHERE workspace_id=?`, string(counts), receipt.Status, completed, lastError, receipt.WorkspaceID)
+	_, err := s.db.ExecContext(ctx, `UPDATE workspace_deletion_receipts SET counts=?,status=?,completed_at=?,last_error=? WHERE workspace_id=? AND status=?`, string(counts), receipt.Status, completed, lastError, receipt.WorkspaceID, WorkspacePurgePurging)
 	return err
+}
+
+func (target WorkspacePurgeTarget) checkReceipt(ctx context.Context, db metadataRowReader, lock string) error {
+	var key, status string
+	err := db.QueryRowContext(ctx, `SELECT workspace_key,status FROM workspace_deletion_receipts WHERE workspace_id=?`+lock, target.ID).Scan(&key, &status)
+	switch {
+	case errors.Is(err, sql.ErrNoRows) && !target.fromReceipt:
+		return nil // Direct DeleteWorkspace has no scheduled purge.
+	case err != nil:
+		return err
+	case key != target.Key:
+		return ErrWorkspaceKeyReused
+	case status == WorkspacePurgeCompleted:
+		return ErrWorkspacePurgeCompleted
+	case status != WorkspacePurgePurging:
+		return fmt.Errorf("unexpected workspace purge status %q", status)
+	}
+	return nil
+}
+
+// CheckWorkspacePurge checks the receipt just before an object storage call.
+func (s *SQLiteStore) CheckWorkspacePurge(ctx context.Context, target WorkspacePurgeTarget) error {
+	return target.checkReceipt(ctx, s.db, "")
+}
+
+// purgeWrite holds a shared receipt lock until this batch commits. Completion
+// takes the exclusive lock before the workspace key becomes available again.
+func (s *SQLiteStore) purgeWrite(ctx context.Context, target WorkspacePurgeTarget, write func(context.Context, *sqlTx) error) error {
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
+		if err := target.checkReceipt(ctx, tx, s.documentBodyReadLock()); err != nil {
+			return err
+		}
+		return write(ctx, tx)
+	})
+}
+
+func (s *SQLiteStore) purgeExec(ctx context.Context, target WorkspacePurgeTarget, query string, args ...any) (sql.Result, error) {
+	var result sql.Result
+	err := s.purgeWrite(ctx, target, func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		result, err = tx.ExecContext(ctx, query, args...)
+		return err
+	})
+	return result, err
 }
 
 // WorkspacesDueForDeletion lists workspaces whose deletion was requested at
@@ -401,6 +454,19 @@ func (s *SQLiteStore) withDeletionLock(ctx context.Context, workspaceKey string,
 		return action()
 	}
 	return s.coordinator.WithWorkspaceLock(ctx, "__workspace_deletion__:"+workspaceKey, action)
+}
+
+// Serialize a rename and the first receipt on the workspace row.
+func (s *SQLiteStore) lockPurgeKey(ctx context.Context, tx *sqlTx, id, key string) error {
+	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		return err
+	}
+	var current string
+	err := tx.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?"+s.lockClause(), id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && current != key {
+		return ErrWorkspaceKeyReused
+	}
+	return err
 }
 
 // BeginWorkspacePurge records that the purge of a workspace whose deletion
@@ -445,12 +511,20 @@ func (s *SQLiteStore) BeginWorkspacePurge(ctx context.Context, workspaceKey stri
 			return nil
 		}
 		now := time.Now().UTC()
-		receipt = WorkspaceDeletionReceipt{WorkspaceID: workspace.ID, WorkspaceKey: workspace.URLKey, RequestRef: s.deletionRequestRef(ctx, workspace.ID), RequestedAt: requested.UTC(), StartedAt: now, Status: WorkspacePurgePurging, Counts: map[string]int64{}}
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO workspace_deletion_receipts(`+workspaceReceiptColumns+`) VALUES(?,?,?,?,?,'',?,'{}',NULL) ON CONFLICT DO NOTHING`, receipt.WorkspaceID, receipt.WorkspaceKey, receipt.RequestRef, formatStoredTime(receipt.RequestedAt), formatStoredTime(now), receipt.Status); err != nil {
+		receipt = WorkspaceDeletionReceipt{WorkspaceID: workspace.ID, WorkspaceKey: workspaceKey, RequestRef: s.deletionRequestRef(ctx, workspace.ID), RequestedAt: requested.UTC(), StartedAt: now, Status: WorkspacePurgePurging, Counts: map[string]int64{}}
+		err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+			if err := s.lockPurgeKey(ctx, tx, workspace.ID, workspaceKey); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO workspace_deletion_receipts(`+workspaceReceiptColumns+`) VALUES(?,?,?,?,?,'',?,'{}',NULL) ON CONFLICT DO NOTHING`, receipt.WorkspaceID, receipt.WorkspaceKey, receipt.RequestRef, formatStoredTime(receipt.RequestedAt), formatStoredTime(now), receipt.Status)
 			return err
+		})
+		if errors.Is(err, ErrWorkspaceKeyReused) {
+			receipt = WorkspaceDeletionReceipt{}
+			return nil
 		}
-		started = true
-		return nil
+		started = err == nil
+		return err
 	})
 	return receipt, started, err
 }
@@ -664,6 +738,9 @@ func (s *SQLiteStore) scanWorkspaceRows(ctx context.Context, table, workspaceCol
 // are left out.
 func (s *SQLiteStore) WorkspaceObjectReferences(ctx context.Context, target WorkspacePurgeTarget) (WorkspaceObjects, error) {
 	var objects WorkspaceObjects
+	if _, err := s.purgeTargetInCatalog(ctx, target); err != nil {
+		return objects, err
+	}
 	collector := newObjectCollector()
 	scans := []struct {
 		table string
@@ -772,11 +849,11 @@ func (s *SQLiteStore) WorkspaceUserIDs(ctx context.Context, workspaceID string) 
 
 // DeleteConnectorSecrets deletes the sealed secrets with these IDs and
 // reports how many existed.
-func (s *SQLiteStore) DeleteConnectorSecrets(ctx context.Context, ids []string) (int64, error) {
+func (s *SQLiteStore) DeleteConnectorSecrets(ctx context.Context, target WorkspacePurgeTarget, ids []string) (int64, error) {
 	var deleted int64
 	for start := 0; start < len(ids); start += 250 {
 		clause, args := bindList("id", ids[start:min(start+250, len(ids))])
-		result, err := s.db.ExecContext(ctx, `DELETE FROM connector_secrets WHERE `+clause, args...)
+		result, err := s.purgeExec(ctx, target, `DELETE FROM connector_secrets WHERE `+clause, args...)
 		if err != nil {
 			return deleted, err
 		}
@@ -953,19 +1030,34 @@ func (s *SQLiteStore) workspaceStrings(ctx context.Context, query string, args .
 
 // ---------------------------------------------------------------- catalog
 
+func (s *SQLiteStore) purgeTargetInCatalog(ctx context.Context, target WorkspacePurgeTarget) (bool, error) {
+	if target.Key == "" || target.ID == "" {
+		return false, fmt.Errorf("purge needs the workspace URL key and ID")
+	}
+	var id, key string
+	err := s.db.QueryRowContext(ctx, `SELECT workspace_id,workspace_key FROM workspace_states WHERE workspace_key=? OR workspace_id=?`, target.Key, target.ID).Scan(&id, &key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err == nil && (id != target.ID || key != target.Key) {
+		return false, ErrWorkspaceKeyReused
+	}
+	return err == nil, err
+}
+
 // RemoveWorkspaceFromCatalog makes the workspace disappear: its state row,
 // memberships and invitations are deleted, accounts that last opened it move
 // on, and every replica drops its copy. Its other rows stay until
 // PurgeWorkspaceRows deletes them. Deleted rows are added to counts (which
 // may be nil).
-func (s *SQLiteStore) RemoveWorkspaceFromCatalog(ctx context.Context, workspaceKey string, counts map[string]int64) error {
+func (s *SQLiteStore) RemoveWorkspaceFromCatalog(ctx context.Context, target WorkspacePurgeTarget, counts map[string]int64) error {
+	workspaceKey := target.Key
 	if counts == nil {
 		counts = map[string]int64{}
 	}
 	if s.coordinator == nil {
-		return s.removeWorkspaceFromCatalog(ctx, workspaceKey, counts)
+		return s.removeWorkspaceFromCatalog(ctx, target, counts)
 	}
-	var workspaceID string
 	err := s.coordinator.WithWorkspaceLock(ctx, "__workspace_catalog__", func() error {
 		if err := s.ReloadAllWorkspaces(ctx); err != nil {
 			return err
@@ -981,58 +1073,97 @@ func (s *SQLiteStore) RemoveWorkspaceFromCatalog(ctx context.Context, workspaceK
 		} else {
 			data, ok = s.BootstrapFor(workspaceKey)
 		}
-		if ok {
-			workspaceID = data.Workspace.ID
+		if ok && data.Workspace.ID != target.ID {
+			return ErrWorkspaceKeyReused
 		}
-		return s.removeWorkspaceFromCatalog(ctx, workspaceKey, counts)
+		return s.removeWorkspaceFromCatalog(ctx, target, counts)
 	})
 	if err == nil {
-		s.publishWorkspaceEvent(ctx, workspaceKey, "workspace.deleted", workspaceID, map[string]string{"urlKey": workspaceKey})
+		s.publishWorkspaceEvent(ctx, workspaceKey, "workspace.deleted", target.ID, map[string]string{"urlKey": workspaceKey})
 	}
 	return err
 }
 
-func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceKey string, counts map[string]int64) error {
-	s.lockWorkspaceWrites()
-	defer s.unlockWorkspaceWrites()
+func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, target WorkspacePurgeTarget, counts map[string]int64) error {
+	workspaceKey := target.Key
+	present, err := s.purgeTargetInCatalog(ctx, target)
+	if err != nil {
+		return err
+	}
+	s.mu.RLock()
 	data, ok := s.workspaces[workspaceKey]
+	remaining := maps.Clone(s.workspaces)
+	viewerRaw, _ := json.Marshal(s.viewer)
+	s.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("workspace not found")
-	}
-	remaining := map[string]domain.Bootstrap{}
-	for key, value := range s.workspaces {
-		if key != workspaceKey {
-			remaining[key] = value
+		if present {
+			return fmt.Errorf("workspace not found")
 		}
+		return nil
 	}
+	if data.Workspace.ID != target.ID {
+		return ErrWorkspaceKeyReused
+	}
+	delete(remaining, workspaceKey)
 	nextWorkspaceKey := firstWorkspaceKey(remaining)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	deleted := map[string]int64{}
-	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ?`, workspaceKey)
-	if err != nil {
-		return err
-	}
-	deleted["workspace_states"] = rowsAffected(result)
-	for _, table := range []string{"team_memberships", "workspace_memberships", "workspace_departures", "workspace_invitations"} {
-		result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_id = ?`, data.Workspace.ID)
+	var deleted map[string]int64
+	err = s.purgeWrite(ctx, target, func(ctx context.Context, tx *sqlTx) error {
+		deleted = map[string]int64{}
+		if tx.dialect != "sqlite" {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY user_id FOR UPDATE", target.ID); err != nil {
+				return err
+			}
+			if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY team_id,user_id FOR UPDATE", target.ID); err != nil {
+				return err
+			}
+		}
+
+		result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ? AND workspace_id = ?`, workspaceKey, target.ID)
 		if err != nil {
 			return err
 		}
-		deleted[table] = rowsAffected(result)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), workspaceKey); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	viewerRaw, _ := json.Marshal(s.viewer)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO account_state(id,last_workspace_key,viewer,updated_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET last_workspace_key=excluded.last_workspace_key,viewer=excluded.viewer,updated_at=excluded.updated_at`, nextWorkspaceKey, viewerRaw, formatStoredTime(now)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+		if rowsAffected(result) != 1 {
+			var id string
+			err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, workspaceKey).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if id == target.ID {
+				return ErrConcurrentWrite
+			}
+			return ErrWorkspaceKeyReused
+		}
+		deleted["workspace_states"] = 1
+		// Withdraw exports while the catalog still names their owners. Keep
+		// object keys until storage maintenance confirms archive deletion.
+		if _, err := tx.ExecContext(ctx, `UPDATE personal_data_exports SET status='expired'
+		WHERE status IN ('queued','running','completed') AND user_id IN (
+			SELECT user_id FROM workspace_memberships WHERE workspace_id=?
+			UNION SELECT user_id FROM workspace_departures WHERE workspace_id=?
+			UNION SELECT user_id FROM scim_user_roles WHERE workspace_id=?
+		)`, target.ID, target.ID, target.ID); err != nil {
+			return err
+		}
+		for _, table := range []string{"team_memberships", "workspace_memberships", "workspace_departures", "workspace_invitations"} {
+			result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_id = ?`, target.ID)
+			if err != nil {
+				return err
+			}
+			deleted[table] = rowsAffected(result)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), workspaceKey); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO account_state(id,last_workspace_key,viewer,updated_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET last_workspace_key=excluded.last_workspace_key,viewer=excluded.viewer,updated_at=excluded.updated_at`, nextWorkspaceKey, viewerRaw, formatStoredTime(now)); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	for table, n := range deleted {
@@ -1040,6 +1171,20 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 			counts[table] += n
 		}
 	}
+	// Keep other catalog changes installed while the transaction ran.
+	s.lockWorkspaceWrites()
+	defer s.unlockWorkspaceWrites()
+	if current, ok := s.workspaces[workspaceKey]; ok && current.Workspace.ID == target.ID {
+		remaining = maps.Clone(s.workspaces)
+		delete(remaining, workspaceKey)
+		s.forgetCatalogWorkspaceLocked(workspaceKey, remaining, firstWorkspaceKey(remaining))
+	}
+	return nil
+}
+
+// Both the deleting server and a peer finishing the purge discard the same
+// installed state under the workspace write locks.
+func (s *SQLiteStore) forgetCatalogWorkspaceLocked(workspaceKey string, remaining map[string]domain.Bootstrap, nextWorkspaceKey string) {
 	s.forgetChatSnapshotFlag(workspaceKey)
 	s.issueGroupCounts.drop(workspaceKey)
 	s.workspaces = remaining
@@ -1068,7 +1213,6 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 		}
 	}
 	s.lastWorkspaceKey = nextWorkspaceKey
-	return nil
 }
 
 // ---------------------------------------------------------------- rows
@@ -1079,31 +1223,36 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 // small batches and can be repeated: an interrupted purge finishes on the
 // next call.
 func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePurgeTarget, counts map[string]int64) error {
-	if target.Key == "" || target.ID == "" {
-		return fmt.Errorf("purge needs the workspace URL key and ID")
+	present, err := s.purgeTargetInCatalog(ctx, target)
+	if err != nil {
+		return err
 	}
-	var data domain.Bootstrap
-	var ok bool
+	if present {
+		return fmt.Errorf("workspace %s is still in the catalog", target.ID)
+	}
+	if s.HasWorkspace(target.Key) {
+		if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+			return err
+		}
+		if data, ok := s.workspaces[target.Key]; ok {
+			if data.Workspace.ID != target.ID {
+				s.unlockWorkspaceWrites()
+				return ErrWorkspaceKeyReused
+			}
+			remaining := maps.Clone(s.workspaces)
+			delete(remaining, target.Key)
+			s.forgetCatalogWorkspaceLocked(target.Key, remaining, firstWorkspaceKey(remaining))
+		}
+		s.unlockWorkspaceWrites()
+		s.publishWorkspaceEvent(ctx, target.Key, "workspace.deleted", target.ID, map[string]string{"urlKey": target.Key})
+	}
 	if s.BoundedMetadataEnabled() {
 		var release func()
-		var err error
 		ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
 		if err != nil {
 			return err
 		}
 		defer release()
-		data, ok, err = s.WorkspaceMetadataScoped(ctx, target.Key, MetadataRecordScope{})
-		if err != nil {
-			return err
-		}
-	} else {
-		data, ok = s.BootstrapFor(target.Key)
-	}
-	if ok {
-		if data.Workspace.ID != target.ID {
-			return ErrWorkspaceKeyReused
-		}
-		return fmt.Errorf("workspace %s is still in the catalog", target.ID)
 	}
 	add := func(name string, n int64) {
 		if n != 0 {
@@ -1112,36 +1261,15 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 	}
 	// Chat integrations, their credentials, rate limits and pending OAuth.
 	if validChatKey(target.Key) {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		err = deleteChatWorkspace(ctx, tx, target.Key)
-		if err == nil {
-			err = tx.Commit()
-		}
-		_ = tx.Rollback()
-		if err != nil {
+		if err := s.purgeWrite(ctx, target, func(ctx context.Context, tx *sqlTx) error {
+			return deleteChatWorkspace(ctx, tx, target.Key)
+		}); err != nil {
 			return fmt.Errorf("chat: %w", err)
 		}
 	}
 	// Code host account tokens are sealed under the account's ID.
-	if s.BoundedMetadataEnabled() {
-		if err := s.purgeCodeHostSecrets(ctx, target.Key, add); err != nil {
-			return err
-		}
-	} else {
-		accounts, err := s.workspaceStrings(ctx, `SELECT id FROM code_host_accounts WHERE workspace_key=?`, target.Key)
-		if err != nil {
-			return err
-		}
-		for _, id := range accounts {
-			result, err := s.db.ExecContext(ctx, `DELETE FROM connector_secrets WHERE id=?`, CodeHostAccountSecretID(id))
-			if err != nil {
-				return err
-			}
-			add("connector_secrets", rowsAffected(result))
-		}
+	if err := s.purgeCodeHostSecrets(ctx, target, add); err != nil {
+		return err
 	}
 	// Application agent activity logs are keyed by their task.
 	for {
@@ -1153,13 +1281,13 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 			break
 		}
 		clause, args := bindList("session_id", tasks)
-		result, err := s.db.ExecContext(ctx, `DELETE FROM application_agent_activities WHERE `+clause, args...)
+		result, err := s.purgeExec(ctx, target, `DELETE FROM application_agent_activities WHERE `+clause, args...)
 		if err != nil {
 			return err
 		}
 		add("application_agent_activities", rowsAffected(result))
 		clause, args = bindList("id", tasks)
-		result, err = s.db.ExecContext(ctx, `DELETE FROM application_agent_tasks WHERE workspace_key=? AND `+clause, append([]any{target.Key}, args...)...)
+		result, err = s.purgeExec(ctx, target, `DELETE FROM application_agent_tasks WHERE workspace_key=? AND `+clause, append([]any{target.Key}, args...)...)
 		if err != nil {
 			return err
 		}
@@ -1167,7 +1295,7 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 	}
 	// OAuth grants issued for the workspace.
 	for _, table := range []string{"oauth_authorization_codes", "oauth_refresh_tokens"} {
-		result, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+s.jsonText("data", "workspaceKey")+`=?`, target.Key)
+		result, err := s.purgeExec(ctx, target, `DELETE FROM `+table+` WHERE `+s.jsonText("data", "workspaceKey")+`=?`, target.Key)
 		if err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}
@@ -1202,7 +1330,7 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 			decodeErr = json.Unmarshal(legacy, &stored)
 		}
 		if decodeErr == nil && (stored.Workspace.ID == target.ID || stored.Workspace.ID == "" && stored.Workspace.URLKey == target.Key) {
-			result, err := s.db.ExecContext(ctx, `DELETE FROM workspace_state WHERE id=1`)
+			result, err := s.purgeExec(ctx, target, `DELETE FROM workspace_state WHERE id=1`)
 			if err != nil {
 				return err
 			}
@@ -1212,7 +1340,7 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 		return legacyErr
 	}
 	// Offloaded bodies in the content store, then their rows.
-	if deleted, err := s.purgeWorkspaceContentObjects(ctx, target.Key); err != nil {
+	if deleted, err := s.purgeWorkspaceContentObjects(ctx, target); err != nil {
 		return err
 	} else {
 		add("objects.content", deleted)
@@ -1222,13 +1350,13 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 		if table.byID {
 			value = target.ID
 		}
-		deleted, err := s.deleteWorkspaceRows(ctx, table.table, table.column, value)
+		deleted, err := s.deleteWorkspaceRows(ctx, target, table.table, table.column, value)
 		add(table.table, deleted)
 		if err != nil {
 			return fmt.Errorf("%s: %w", table.table, err)
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), target.Key); err != nil {
+	if _, err := s.purgeExec(ctx, target, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), target.Key); err != nil {
 		return err
 	}
 	s.dropMetadataCache(ctx, target.Key)
@@ -1237,20 +1365,22 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 	return nil
 }
 
-func (s *SQLiteStore) purgeCodeHostSecrets(ctx context.Context, workspace string, add func(string, int64)) error {
+func (s *SQLiteStore) purgeCodeHostSecrets(ctx context.Context, target WorkspacePurgeTarget, add func(string, int64)) error {
 	last := ""
 	for {
-		ids, err := s.workspaceStrings(ctx, `SELECT id FROM code_host_accounts WHERE workspace_key=? AND id>? ORDER BY id LIMIT 200`, workspace, last)
+		ids, err := s.workspaceStrings(ctx, `SELECT id FROM code_host_accounts WHERE workspace_key=? AND id>? ORDER BY id LIMIT 200`, target.Key, last)
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			result, err := s.db.ExecContext(ctx, `DELETE FROM connector_secrets WHERE id=?`, CodeHostAccountSecretID(id))
-			if err != nil {
-				return err
-			}
-			add("connector_secrets", rowsAffected(result))
+		secrets := make([]string, len(ids))
+		for i, id := range ids {
+			secrets[i] = CodeHostAccountSecretID(id)
 		}
+		deleted, err := s.DeleteConnectorSecrets(ctx, target, secrets)
+		if err != nil {
+			return err
+		}
+		add("connector_secrets", deleted)
 		if len(ids) < 200 {
 			return nil
 		}
@@ -1261,7 +1391,8 @@ func (s *SQLiteStore) purgeCodeHostSecrets(ctx context.Context, workspace string
 // purgeWorkspaceContentObjects deletes the content-store bodies of the
 // workspace's offloaded metadata, a page of rows at a time; the rows go with
 // the other tables.
-func (s *SQLiteStore) purgeWorkspaceContentObjects(ctx context.Context, workspace string) (int64, error) {
+func (s *SQLiteStore) purgeWorkspaceContentObjects(ctx context.Context, target WorkspacePurgeTarget) (int64, error) {
+	workspace := target.Key
 	content := s.db.content
 	if content == nil {
 		return 0, nil
@@ -1278,6 +1409,9 @@ func (s *SQLiteStore) purgeWorkspaceContentObjects(ctx context.Context, workspac
 			if content.objects == nil {
 				continue
 			}
+			if err := s.CheckWorkspacePurge(ctx, target); err != nil {
+				return deleted, err
+			}
 			if err := content.objects.Delete(ctx, offloadedObjectKey(workspace, key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return deleted, fmt.Errorf("delete offloaded content: %w", err)
 			}
@@ -1292,13 +1426,14 @@ func (s *SQLiteStore) purgeWorkspaceContentObjects(ctx context.Context, workspac
 
 // deleteWorkspaceRows deletes a table's rows whose column equals value, one
 // batch per statement, and returns how many it deleted.
-func (s *SQLiteStore) deleteWorkspaceRows(ctx context.Context, table, column, value string) (int64, error) {
+func (s *SQLiteStore) deleteWorkspaceRows(ctx context.Context, target WorkspacePurgeTarget, table, column, value string) (int64, error) {
 	var statement string
 	switch s.dialect {
 	case "mysql":
 		statement = `DELETE FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch)
 	case "postgres":
-		statement = `DELETE FROM ` + table + ` WHERE ctid IN (SELECT ctid FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch) + `)`
+		// Count live rows toward the limit after waiting for a concurrent batch.
+		statement = `DELETE FROM ` + table + ` WHERE ctid IN (SELECT ctid FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch) + ` FOR UPDATE)`
 	default:
 		statement = `DELETE FROM ` + table + ` WHERE rowid IN (SELECT rowid FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch) + `)`
 		if primary := recordJournalPrimaryKey(table); primary != "" {
@@ -1310,13 +1445,23 @@ func (s *SQLiteStore) deleteWorkspaceRows(ctx context.Context, table, column, va
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		result, err := s.db.ExecContext(ctx, statement, value)
+		result, err := s.purgeExec(ctx, target, statement, value)
 		if err != nil {
 			return total, err
 		}
 		deleted := rowsAffected(result)
 		total += deleted
 		if deleted < workspacePurgeBatch {
+			if s.dialect == "postgres" {
+				// A locked row can have a newer ctid than the DELETE snapshot.
+				var more bool
+				if err := s.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+table+" WHERE "+column+"=?)", value).Scan(&more); err != nil {
+					return total, err
+				}
+				if more {
+					continue
+				}
+			}
 			return total, nil
 		}
 	}
