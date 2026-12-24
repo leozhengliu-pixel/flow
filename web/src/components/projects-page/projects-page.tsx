@@ -250,7 +250,8 @@ export function ProjectsPage({
   const bandActive = Boolean(savedView && !editingView)
   const activeFilters = useMemo(() => bandActive && extraFilters.length ? [...projectFilters, ...extraFilters] : projectFilters, [bandActive, extraFilters, projectFilters])
   const projectFilterQuery = useMemo(() => activeFilters.map(filter => ({ field: filter.field, operator: filter.operator, values: filter.values.map(value => value.id) })), [activeFilters])
-  const windowTeamIds = useMemo(() => scopeTeamId ? [...teamHierarchy(teams, teamSettings, teamParents).subtree(scopeTeamId)] : undefined, [scopeTeamId, teamParents, teamSettings, teams])
+  const scopeIds = useMemo(() => scopeTeamId ? teamHierarchy(teams, teamSettings, teamParents).subtree(scopeTeamId) : undefined, [scopeTeamId, teamParents, teamSettings, teams])
+  const windowTeamIds = scopeIds && [...scopeIds]
   const [windowQuery, setWindowQuery] = useState<ServerWindowQuery>({ schema: 1, display: DEFAULT_PROJECTS_DISPLAY, locale: navigator.language })
   const projectWindow = useProjectQueryWindow(workspaceKey, { teamId: windowTeamIds, archived: 'false', filter: projectFilterQuery, ...(windowQuery ? { window: { ...windowQuery, teamIds: windowTeamIds, filters: projectFilterQuery } } : {}) })
   // A workspace refresh can fill the project lookup while the directory
@@ -263,7 +264,7 @@ export function ProjectsPage({
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryRetry, setDirectoryRetry] = useState(0)
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
-  const reconcileDirectory = useRef<((teams: Team[], projects: Project[], matches: (project: Project) => boolean) => void) | undefined>(undefined)
+  const reconcileDirectory = useRef<((teams: Team[], projects: Project[], scope: Set<string> | undefined, matches: (project: Project) => boolean) => void) | undefined>(undefined)
   const loadMoreDirectory = useRef<(() => Promise<void>) | undefined>(undefined)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
   const [directoryCustomers, setDirectoryCustomers] = useState<DirectoryCustomers>({ summaries: {}, customers: [] })
@@ -434,21 +435,22 @@ export function ProjectsPage({
     // Team events already refresh the viewer's directory, including changes
     // inherited from a parent and projects that have lost their last team.
     if (customerData?.issueCollectionPaged && !client) {
-      let previous: { teams: Team[]; projects: Project[] } | undefined
-      reconcileDirectory.current = (teams, projects, matches) => {
+      let previous: { teams: Team[]; projects: Project[]; scope?: Set<string> } | undefined
+      reconcileDirectory.current = (teams, projects, scope, matches) => {
         const before = previous
-        previous = { teams, projects }
+        previous = { teams, projects, scope }
         if (!before || before.teams === teams) return
         const added = new Set(teams.map(team => team.id))
         const lost = new Set<string>()
         for (const team of before.teams) if (!added.delete(team.id)) lost.add(team.id)
         for (const id of lost) removedTeams.add(id)
         for (const id of added) removedTeams.delete(id)
-        const affected = (project: Project, changed: Set<string>) => !project.archivedAt &&
-          (!scopeTeamId || project.teamIds?.includes(scopeTeamId)) && project.teamIds?.some(id => changed.has(id))
+        // Removed teams belong to the previous hierarchy. Added teams use the new one.
+        const affected = (project: Project, changed: Set<string>, ids?: Set<string>) => !project.archivedAt &&
+          (!ids || project.teamIds?.some(id => ids.has(id))) && project.teamIds?.some(id => changed.has(id))
         const rows = directoryRows.current
-        const losing = lost.size > 0 && (current !== undefined || rows.some(row => affected(row, lost)))
-        const gaining = added.size > 0 && projects.some(project => affected(project, added) && matches(project))
+        const losing = lost.size > 0 && (current !== undefined || rows.some(row => affected(row, lost, before.scope)))
+        const gaining = added.size > 0 && projects.some(project => affected(project, added, scope) && matches(project))
         if (!losing && !gaining) {
           const limit = cursor && !projectFilterQuery.length ? depth * DIRECTORY_PAGE_SIZE : Infinity
           if (scopeTeamId || !newWorkspaceProject(before.projects, projects, rows, limit, matches)) return
@@ -460,7 +462,7 @@ export function ProjectsPage({
           current = undefined
           setDirectoryLoadingMore(false)
           const visible = new Set(projects.map(project => project.id))
-          setPagedProjects(items => items.filter(item => !affected(item, lost) || visible.has(item.id)))
+          setPagedProjects(items => items.filter(item => !affected(item, lost, before.scope) || visible.has(item.id)))
           setDirectoryCustomers(current => visibleDirectoryCustomers(current, visible))
         }
         if (!pending && started) finished = Date.now()
@@ -525,10 +527,9 @@ export function ProjectsPage({
   // The server pages already exclude them; this also covers local data and a project archived while open.
   const scopedProjects = useMemo(() => {
     const active = projectCollection.filter(project => !project.archivedAt)
-    if (!scopeTeamId) return active
-    const ids = teamHierarchy(teams, teamSettings, teamParents).subtree(scopeTeamId)
-    return active.filter(project => project.teamIds.some(id => ids.has(id)))
-  }, [projectCollection, scopeTeamId, teamParents, teams, teamSettings])
+    if (!scopeIds) return active
+    return active.filter(project => project.teamIds.some(id => scopeIds.has(id)))
+  }, [projectCollection, scopeIds])
   const projectLabels = useMemo(() => labelsForResource(labels, 'project', labelGroups), [labelGroups, labels])
   const projectLabelGroups = useMemo(() => labelGroups.filter(group => group.resourceType === 'project'), [labelGroups])
   const itemIndexes = useMemo<ProjectPageIndexes>(() => ({
@@ -565,7 +566,7 @@ export function ProjectsPage({
     day: new Intl.DateTimeFormat(dateLocale, { month: 'short', day: 'numeric' }),
   }), [dateLocale])
   useEffect(() => {
-    reconcileDirectory.current?.(teams, projects, project => {
+    reconcileDirectory.current?.(teams, projects, scopeIds, project => {
       if (!activeFilters.length) return true
       const item = toPageItem(project, undefined, itemIndexes, undefined, milestoneProgress, dateFormats)
       return activeFilters.every(filter => {
@@ -577,7 +578,7 @@ export function ProjectsPage({
         return filter.operator === 'is' ? matched : !matched
       })
     })
-  }, [teams, projects, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
+  }, [teams, projects, scopeIds, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
   const items = useMemo(() => scopedProjects.map(project => ({
     ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id]?.[0], milestoneProgress, dateFormats),
     ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
