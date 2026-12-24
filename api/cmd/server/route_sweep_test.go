@@ -1002,9 +1002,28 @@ func (x *routeSweepSweep) run(t *testing.T, source string, request routeSweepReq
 	x.coldSlots[request.pattern] += slots
 	x.totalSlots += slots
 	x.totalViews += views
-	// Publications and follow-up writes (an export's completion) may follow
-	// the response on another goroutine; a COLD one first hydrates its
-	// facade. Wait until the stored state stops changing.
+	// Two equal snapshots can both see a queued export. Wait for this job's
+	// completion in SQL before sampling the remaining publications.
+	if w.Code == http.StatusAccepted && (request.pattern == "POST /api/exports" || request.pattern == "POST /api/exports/{id}/retry") {
+		id := decodeInto[domain.ExportJob](t, w.Body.Bytes()).ID
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		for {
+			job, found, err := f.repository.ExportJobRecord(ctx, x.workspace, "", id, true)
+			if err != nil || !found {
+				t.Fatalf("SW530 %s %s: reading export %q: found=%t err=%v", source, request.pattern, id, found, err)
+			}
+			if job.Status != "queued" {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("SW530 %s %s: export %q still queued after 4s", source, request.pattern, id)
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
+	// Publications may follow the response on another goroutine.
 	time.Sleep(time.Millisecond)
 	after := x.snapshot(t)
 	for range 50 {
