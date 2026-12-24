@@ -258,10 +258,12 @@ describe('NewProjectDialog', () => {
       </I18nProvider>,
     )
 
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Project name' })).toHaveFocus())
     await user.click(screen.getByRole('combobox', { name: 'Change project members' }))
     await user.click(await screen.findByRole('option', { name: /Zheng Liu/ }))
     await user.click(screen.getByRole('combobox', { name: 'Add dependencies' }))
+    // The picker's initial focus can dismiss a submenu opened in the same frame.
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Dependencies…' })).toHaveFocus())
     await user.click(await screen.findByRole('option', { name: 'Blocked by…' }))
     await user.click(await screen.findByRole('option', { name: 'Blocked project' }))
     await user.type(screen.getByRole('textbox', { name: 'Project name' }), 'Roadmap')
