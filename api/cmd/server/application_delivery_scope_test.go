@@ -723,6 +723,26 @@ func TestDeliveryTeamsAreNotDecidedByAFailedRead(t *testing.T) {
 	}
 }
 
+func TestApplicationTaskAccessOnReplicaBehind(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	f.grant(t, true)
+	peer, err := f.s.store.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &server{store: peer}
+	task := domain.AgentTask{AppUserID: f.installed.UserID, WorkspaceKey: f.workspace, TeamID: f.other.ID}
+	check := func(want bool) {
+		t.Helper()
+		if got, err := worker.applicationTaskAccess(t.Context(), task); err != nil || got != want {
+			t.Fatalf("worker access = %v, want %v, err = %v", got, want, err)
+		}
+	}
+	check(true)
+	requestJSON[any](t, f.handler, http.MethodPatch, "/api/teams/"+f.other.ID+"/settings?workspace=test-workspace", map[string]any{"membershipRestriction": "members"}, http.StatusOK)
+	check(false)
+}
+
 // An event of a team that is closed to people without membership reaches an
 // application with all public teams only when the team is selected for it, also
 // when the team is closed after the event was queued.

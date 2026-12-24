@@ -278,7 +278,7 @@ func (s *SQLiteStore) resolveEventAccessAt(ctx context.Context, source *EventPol
 		if live.SubjectID() == principal && strings.HasPrefix(principal, "app_") {
 			// The key of the request is what the stored token stood for when
 			// the request signed in.
-			app, err := s.BeginApplicationAccessRead(ctx, principal, "user")
+			app, err := s.BeginApplicationAccessRead(applicationPolicyContext(ctx, principal, source.version.WorkspaceID), principal, "user")
 			if err != nil {
 				return EventAccess{}, err
 			}

@@ -45,7 +45,7 @@ func (s *server) applicationAccessRead(ctx context.Context, userID, projection s
 		app, err := s.store.ApplicationByUser(ctx, userID)
 		return app, func() {}, err
 	}
-	read, err := s.store.BeginApplicationAccessRead(ctx, userID, projection)
+	read, err := s.store.BeginApplicationAccessRead(store.WithLiveApplicationPolicy(ctx), userID, projection)
 	if err != nil {
 		return domain.ApplicationInstallation{}, func() {}, err
 	}

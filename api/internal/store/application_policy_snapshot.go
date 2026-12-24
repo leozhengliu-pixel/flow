@@ -13,6 +13,15 @@ import (
 // directory semantics. Only principal checks opt into live authorization.
 type applicationPolicyKey struct{}
 
+// WithLiveApplicationPolicy resolves team and registration grants in the
+// installation's SQL snapshot for work without a request principal.
+func WithLiveApplicationPolicy(ctx context.Context) context.Context {
+	if _, bound := ctx.Value(applicationPolicyKey{}).(string); bound {
+		return ctx
+	}
+	return context.WithValue(ctx, applicationPolicyKey{}, "")
+}
+
 func applicationPolicyContext(ctx context.Context, userID, workspaceID string) context.Context {
 	if !strings.HasPrefix(userID, "app_") {
 		return ctx

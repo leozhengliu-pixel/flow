@@ -133,6 +133,7 @@ dialect	./cmd/server	TestApplicationPublicTeamsAreOpenTeams
 dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
+dialect	./cmd/server	TestApplicationTaskAccessOnReplicaBehind
 dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
 dialect	./cmd/server	TestApplicationTaskDeliveryLog
 dialect	./cmd/server	TestApplicationTaskDeliveryOwnership
