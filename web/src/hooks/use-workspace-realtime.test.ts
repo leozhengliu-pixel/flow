@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 import { CODING_SESSION_EVENT } from '@/components/coding-sessions/coding-session-events'
-import { PROJECT_PROGRESS_CHANGED } from '@/components/project-detail/use-project-progress-history'
+import { PROJECT_PROGRESS_CHANGED, useProjectProgressHistory } from '@/components/project-detail/use-project-progress-history'
 import { loadRealtimeCursor } from '@/lib/realtime-cache'
 import type { BootstrapData } from '@/types/flow'
 import { useDocumentAccess } from '@/components/documents/use-document-access'
@@ -11,7 +11,8 @@ import { documentViewerRole } from '@/components/documents/document-role'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { updatePresence } from '@/lib/api'
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async importOriginal => ({
+  fetchProjectProgressHistory: (await importOriginal<typeof import('@/lib/api')>()).fetchProjectProgressHistory,
   realtimeClientId: () => 'tab-self',
   updatePresence: vi.fn(async () => []),
 }))
@@ -213,6 +214,32 @@ describe('useWorkspaceRealtime', () => {
     } finally {
       window.removeEventListener(PROJECT_PROGRESS_CHANGED, listen)
     }
+  })
+
+  it('expires only the updated project history when no chart is mounted', async () => {
+    let completed = 0
+    const fetch = vi.fn(async () => Response.json({
+      issueCountHistory: [], scopeHistory: [], inProgressScopeHistory: [], progressHistory: [],
+      completedScopeHistory: [{ date: '2026-11-01', value: completed }],
+    }))
+    vi.stubGlobal('fetch', fetch)
+    renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: 'evt_0', onRemoteSync: async () => undefined }))
+    const read = async (workspace: string, project: string) => {
+      const chart = renderHook(() => useProjectProgressHistory(workspace, 'u1', project, '2026-11-01', 'same-revision'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      const value = chart.result.current.history?.completedScopeHistory[0].value
+      chart.unmount()
+      return value
+    }
+    expect(await read('acme', 'p1')).toBe(0)
+    expect(await read('acme', 'p2')).toBe(0)
+    expect(await read('other', 'p1')).toBe(0)
+    completed = 1
+    act(() => { FakeEventSource.all[0].emit('evt_1', { type: 'project.updated', aggregateId: 'p1', payload: { progressHistory: true } }) })
+    expect(await read('acme', 'p1')).toBe(1)
+    expect(await read('acme', 'p2')).toBe(0)
+    expect(await read('other', 'p1')).toBe(0)
+    expect(fetch).toHaveBeenCalledTimes(4)
   })
 
   it('resumes a dropped stream from the instance-tagged id and hands the server resync to the workspace sync', async () => {

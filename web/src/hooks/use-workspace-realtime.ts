@@ -19,7 +19,7 @@ import { connectLocalOutbox, type LocalOutboxView } from '@/lib/local-store-outb
 import { localStoreOwnerName } from '@/lib/local-store-notice'
 import type { ApiError } from '@/lib/api-client'
 import type { BootstrapData, Presence, RealtimeEvent } from '@/types/flow'
-import { PROJECT_PROGRESS_CHANGED, type ProjectProgressChange } from '@/components/project-detail/use-project-progress-history'
+import { announceProjectProgress } from '@/components/project-detail/use-project-progress-history'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
@@ -242,7 +242,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       }
       // Announce this before queueing: a later copy of the project replaces a queued one and would drop the signal.
       if (event.type === 'project.updated' && event.payload?.progressHistory === true && event.aggregateId) {
-        window.dispatchEvent(new CustomEvent(PROJECT_PROGRESS_CHANGED, { detail: { workspaceKey, projectId: event.aggregateId } satisfies ProjectProgressChange }))
+        announceProjectProgress({ workspaceKey, projectId: event.aggregateId })
       }
       if (event.payload?.presence) setPresence(event.payload.presence)
       if (event.type === 'connected') {

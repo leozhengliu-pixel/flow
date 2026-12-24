@@ -10,6 +10,15 @@ export type ProjectProgressChange = { workspaceKey: string; projectId: string }
 
 const cache = new LoaderResultCache<ProjectProgressHistory>(30_000, 32)
 
+export function announceProjectProgress(detail: ProjectProgressChange) {
+  // Closed charts have no listener. Expire every cached revision before notifying open charts.
+  cache.expireMatching(key => {
+    const [workspace, , project] = JSON.parse(key)
+    return workspace === detail.workspaceKey && project === detail.projectId
+  })
+  window.dispatchEvent(new CustomEvent(PROJECT_PROGRESS_CHANGED, { detail }))
+}
+
 type HistoryResult = { key: string; refresh: number } & ({ history: ProjectProgressHistory } | { error: true })
 
 async function loadHistory(workspace: string, project: string, from: string, signal: AbortSignal) {
