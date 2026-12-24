@@ -1,3 +1,4 @@
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
@@ -45,6 +46,15 @@ import { ProjectWindowTimelineContext, projectWindowGroups } from './project-win
 import { projectSummaryText } from '@/lib/resource-bodies'
 
 const EMPTY_PROJECTS: Project[] = []
+const DIRECTORY_PAGE_SIZE = 100
+
+type DirectoryCustomers = { summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }
+
+function visibleDirectoryCustomers({ summaries, customers }: DirectoryCustomers, visible: Set<string>): DirectoryCustomers {
+  const kept = Object.fromEntries(Object.entries(summaries).filter(([id]) => visible.has(id)))
+  const ids = new Set(Object.values(kept).flatMap(summary => summary.customers.map(customer => customer.id)))
+  return { summaries: kept, customers: customers.filter(customer => ids.has(customer.id)) }
+}
 
 /** The row's one-line summary falls back to the description as plain text (descriptions are stored as HTML). */
 function descriptionPreview(description: string | undefined) {
@@ -246,14 +256,16 @@ export function ProjectsPage({
   // loads. Only directory rows carry authoritative counts in a paged workspace.
   const seedProjects = workspaceKey && customerData?.issueCollectionPaged ? EMPTY_PROJECTS : projects
   const [pagedProjects, setPagedProjects] = useState<Project[]>(projectWindow.enabled ? EMPTY_PROJECTS : seedProjects)
+  const directoryRows = useLatestRef(pagedProjects)
   const [directoryLoading, setDirectoryLoading] = useState(seedProjects.length === 0)
   const [directoryLoadingMore, setDirectoryLoadingMore] = useState(false)
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryRetry, setDirectoryRetry] = useState(0)
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
+  const reconcileDirectory = useRef<((teams: Team[], projects: Project[], matches: (project: Project) => boolean) => void) | undefined>(undefined)
   const loadMoreDirectory = useRef<(() => Promise<void>) | undefined>(undefined)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
-  const [directoryCustomers, setDirectoryCustomers] = useState<{ summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }>({ summaries: {}, customers: [] })
+  const [directoryCustomers, setDirectoryCustomers] = useState<DirectoryCustomers>({ summaries: {}, customers: [] })
   const mergeDirectoryCustomers = useCallback((page: ProjectQueryPage, reset: boolean) => setDirectoryCustomers(current => {
     const base = reset ? { summaries: {}, customers: [] as Customer[] } : current
     const customers = [...base.customers]
@@ -275,14 +287,21 @@ export function ProjectsPage({
     setPagedProjects(seedProjects)
   } else if (!projectWindow.enabled && !directoryDenied && seededProjects !== seedProjects) {
     setSeededProjects(seedProjects)
-    setPagedProjects(seedProjects)
+    if (seededProjects && seedProjects === EMPTY_PROJECTS) {
+      // When a workspace list switches to paging, keep the authorized part
+      // of the loaded list until the directory supplies counts and cursors.
+      const visible = new Set(projects.map(project => project.id))
+      setPagedProjects(pagedProjects.filter(project => visible.has(project.id)))
+      setDirectoryCustomers(visibleDirectoryCustomers(directoryCustomers, visible))
+    } else setPagedProjects(seedProjects)
   }
   useEffect(() => {
-    if (projectWindow.enabled || directoryDenied || !workspaceKey || seedProjects.length > 100) return
+    if (projectWindow.enabled || directoryDenied || !workspaceKey || seedProjects.length > DIRECTORY_PAGE_SIZE) return
+    const removedTeams = new Set<string>()
     let current: AbortController | undefined
     let cursor: string | undefined
-    let depth = 1
-    let loaded = seedProjects.length > 0
+    let depth = Math.max(1, Math.ceil(directoryRows.current.length / DIRECTORY_PAGE_SIZE))
+    let loaded = directoryRows.current.length > 0
     const hidden = () => document.visibilityState === 'hidden'
     let started = false
     let pending = false
@@ -344,9 +363,17 @@ export function ProjectsPage({
         let after = more ? cursor : undefined
         do {
           if (hidden()) await waitForVisibility(controller.signal)
-          const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: after }, controller.signal, workspaceKey)
+          const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey)
           if (controller.signal.aborted) return
-          pages.push(page)
+          // All active teams can be readable while this page still includes
+          // projects of an archived team. Keep the viewer's team changes in force.
+          const items = removedTeams.size ? page.items.filter(item => !item.teamIds?.length || !item.teamIds.every(id => removedTeams.has(id))) : page.items
+          if (items.length === page.items.length) pages.push(page)
+          else {
+            const visible = new Set(items.map(item => item.id))
+            const { summaries, customers } = visibleDirectoryCustomers({ summaries: page.customerSummaries ?? {}, customers: page.customers ?? [] }, visible)
+            pages.push({ ...page, items, customerSummaries: summaries, customers })
+          }
           after = page.hasMore ? page.nextCursor : undefined
         } while (!more && after && pages.length < depth)
         if (!more) retry = 0
@@ -398,6 +425,42 @@ export function ProjectsPage({
       if (detail.workspaceKey === workspaceKey) refresh(detail.force)
     }
     const client = projectWindow.client
+    // Team events already refresh the viewer's directory, including changes
+    // inherited from a parent and projects that have lost their last team.
+    if (customerData?.issueCollectionPaged && !client) {
+      let previous: { teams: Team[]; projects: Project[] } | undefined
+      reconcileDirectory.current = (teams, projects, matches) => {
+        const before = previous
+        previous = { teams, projects }
+        if (!before || before.teams === teams) return
+        const added = new Set(teams.map(team => team.id))
+        const lost = new Set<string>()
+        for (const team of before.teams) if (!added.delete(team.id)) lost.add(team.id)
+        for (const id of lost) removedTeams.add(id)
+        for (const id of added) removedTeams.delete(id)
+        const affected = (project: Project, changed: Set<string>) => !project.archivedAt &&
+          (!scopeTeamId || project.teamIds?.includes(scopeTeamId)) && project.teamIds?.some(id => changed.has(id))
+        const rows = directoryRows.current
+        const losing = lost.size > 0 && (current !== undefined || rows.some(row => affected(row, lost)))
+        const gaining = added.size > 0 && projects.some(project => affected(project, added) && matches(project))
+        if (!losing && !gaining) {
+          const limit = cursor && !projectFilterQuery.length ? depth * DIRECTORY_PAGE_SIZE : Infinity
+          if (scopeTeamId || !newWorkspaceProject(before.projects, projects, rows, limit, matches)) return
+        }
+        if (losing) {
+          // Keep shared projects and the existing scroll container. An older
+          // directory response must not put the removed rows back.
+          current?.abort()
+          current = undefined
+          setDirectoryLoadingMore(false)
+          const visible = new Set(projects.map(project => project.id))
+          setPagedProjects(items => items.filter(item => !affected(item, lost) || visible.has(item.id)))
+          setDirectoryCustomers(current => visibleDirectoryCustomers(current, visible))
+        }
+        if (!pending && started) finished = Date.now()
+        refresh(false)
+      }
+    }
     const visibleProject = (project: Project) => client?.get({ kind: 'project', id: project.id })?.completeness !== 'deleted'
     let revision = client?.projectWindowRevision
     let issueRevision = client?.projectIssueRevision
@@ -429,12 +492,13 @@ export function ProjectsPage({
       window.removeEventListener('online', reconnect)
       window.removeEventListener('flow:project-directory', onEdit)
       unsubscribe?.()
+      reconcileDirectory.current = undefined
       loadMoreDirectory.current = undefined
       cancelAnimationFrame(frame)
       clearTimeout(timer)
       current?.abort()
     }
-  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
@@ -492,6 +556,20 @@ export function ProjectsPage({
     month: new Intl.DateTimeFormat(dateLocale, { month: 'short', year: 'numeric' }),
     day: new Intl.DateTimeFormat(dateLocale, { month: 'short', day: 'numeric' }),
   }), [dateLocale])
+  useEffect(() => {
+    reconcileDirectory.current?.(teams, projects, project => {
+      if (!activeFilters.length) return true
+      const item = toPageItem(project, undefined, itemIndexes, undefined, milestoneProgress, dateFormats)
+      return activeFilters.every(filter => {
+        // Only the directory has customer summaries. Its milestone filter
+        // checks all milestones, including ones the row does not display.
+        if (filter.field === 'customers') return true
+        if (filter.field !== 'milestones') return matchesProjectFilter(item, filter)
+        const matched = filter.values.some(({ id }) => project.milestones?.some(m => m.id === id || m.name === id))
+        return filter.operator === 'is' ? matched : !matched
+      })
+    })
+  }, [teams, projects, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
   const items = useMemo(() => scopedProjects.map(project => ({
     ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id]?.[0], milestoneProgress, dateFormats),
     ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
@@ -964,6 +1042,22 @@ export function ProjectsPage({
       projects={selectedProjects}
     />
   </ProjectsPageSurface>
+}
+
+// A purge can make a project workspace-wide even for someone who never saw
+// the team. The first lookup can contain only favorites, so check loaded rows too.
+function newWorkspaceProject(before: Project[], after: Project[], rows: Project[], limit: number, matches: (project: Project) => boolean) {
+  if (before === after) return false
+  const unassigned = (project: Project) => !project.archivedAt && !project.teamIds?.length
+  const known = new Set(before.filter(unassigned).map(project => project.id))
+  for (const row of rows) if (unassigned(row)) known.add(row.id)
+  let active = 0
+  for (const project of after) {
+    if (project.archivedAt) continue
+    if (++active > limit) break
+    if (unassigned(project) && !known.has(project.id) && matches(project)) return true
+  }
+  return false
 }
 
 type ProjectPageIndexes = { teams: Map<string, Team>; initiatives: Map<string, string>; labels: Map<string, IssueLabel>; labelGroups: LabelGroup[] }
