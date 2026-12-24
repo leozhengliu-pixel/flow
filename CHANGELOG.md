@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document edits that notify more than five people save Inbox updates and deliveries in batches within the same transaction.
+
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
 - Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.

@@ -168,6 +168,7 @@ type residentDocumentEdit struct {
 	optimistic    bool
 	authzEpoch    string
 	packDocument  bool
+	noticeBatch   []documentNoticeRow
 }
 
 func (e *residentDocumentEdit) release() {
@@ -609,6 +610,9 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		e.lookups = lookups
 		e.owner.release = append(e.owner.release, lookups.close)
 	}
+	if err := e.prepareNoticeBatch(ctx); err != nil {
+		return err
+	}
 	return e.outputs(ctx, payload, webhookEnabled)
 }
 
@@ -975,6 +979,11 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	if err := e.checkLookups(ctx, tx); err != nil {
 		return err
 	}
+	if len(e.noticeBatch) > 0 {
+		if err := e.writeNotifications(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if e.optimistic {
 		if err := e.lockEditorSaveEpoch(ctx, tx); err != nil {
 			return err
@@ -983,8 +992,10 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	if err := e.writeRows(ctx, tx); err != nil {
 		return err
 	}
-	if err := e.writeNotifications(ctx, tx); err != nil {
-		return err
+	if len(e.noticeBatch) == 0 {
+		if err := e.writeNotifications(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := e.writeViewer(ctx, tx); err != nil {
 		return err
@@ -1029,6 +1040,14 @@ func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (copy
 // lockEditorSave keeps a checkpoint or permission change from passing the
 // editor's preimage check and then committing ahead of this save.
 func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) error {
+	if len(e.noticeBatch) > 0 {
+		if err := lockDocumentJournalMode(ctx, tx); err != nil {
+			return err
+		}
+		if err := e.lockEditorSession(ctx, tx); err != nil {
+			return err
+		}
+	}
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
@@ -1044,13 +1063,22 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
 	if err != nil {
 		return err
 	}
+	if len(e.noticeBatch) == 0 {
+		if err := e.lockEditorSession(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return e.checkEditorCheckpoint(ctx, tx)
+}
+
+func (e *residentDocumentEdit) lockEditorSession(ctx context.Context, tx *sqlTx) error {
 	if token := e.profile.request.EditorSessionToken; token != "" {
 		// Session revocation locks the credential before changing the epoch.
 		if err := lockDocumentEditorSession(ctx, tx, token, e.actor.ID); err != nil {
 			return err
 		}
 	}
-	return e.checkEditorCheckpoint(ctx, tx)
+	return nil
 }
 
 func (e *residentDocumentEdit) lockEditorSaveEpoch(ctx context.Context, tx *sqlTx) error {
@@ -1173,6 +1201,9 @@ func (e *residentDocumentEdit) checkLookups(ctx context.Context, tx *sqlTx) erro
 }
 
 func (e *residentDocumentEdit) writeNotifications(ctx context.Context, tx *sqlTx) error {
+	if len(e.noticeBatch) > 0 {
+		return e.writeNoticeBatch(ctx, tx)
+	}
 	if reflect.DeepEqual(e.before.Notifications, e.data.Notifications) &&
 		reflect.DeepEqual(e.before.NotificationDeliveries, e.data.NotificationDeliveries) {
 		return nil
