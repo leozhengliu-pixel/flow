@@ -302,7 +302,12 @@ func TestIssueLifecycleOutcomes(t *testing.T) {
 			len(payload.Activities) != 1 || len(payload.Issue.Attachments) != 1 || entry.Links == nil || len(entry.Links.InverseRelations) != 1 {
 			t.Fatal("missing typed issue preimage or captured links")
 		}
-		w, timeout := x.call(x.warm.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
+		// The root is shared directly with the owner. The grandchild in the same team is not.
+		unshared := slices.IndexFunc(deleted.Trash, func(item domain.TrashEntry) bool { return item.ResourceID == issueDeleteGrandchild })
+		if unshared < 0 {
+			t.Fatal("missing unshared grandchild")
+		}
+		w, timeout := x.call(x.warm.handler, http.MethodPost, "/api/trash/"+deleted.Trash[unshared].ID+"/restore", "", owner, false)
 		if timeout || w.Code != http.StatusForbidden {
 			t.Fatalf("administrator outside the private team got %d (timeout=%t)", w.Code, timeout)
 		}
