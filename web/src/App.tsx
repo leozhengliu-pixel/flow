@@ -6295,7 +6295,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const loadInboxIssueContext = async (issueId: string) => {
     const workspace = data.workspace.urlKey, viewerId = data.viewer.id;
     const context = await fetchIssueRecordContext(issueId);
-    setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? {
+    setData(current => current?.workspace.id === data.workspace.id && current.workspace.urlKey === workspace && current.viewer.id === viewerId ? {
       ...current,
       issues: mergeIssueRecords(current.issues, [context.issue, ...context.relatedIssues]),
       comments: { ...current.comments, [context.issue.id]: context.comments },
