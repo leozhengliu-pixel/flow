@@ -168,6 +168,18 @@ func TestIssueDeleteSessionRevokedDuringCallback(t *testing.T) {
 		t.Fatalf("revoked during callback: %v", err)
 	}
 	f.check(t, 1, 0)
+
+	t.Run("unrelated epoch change", func(t *testing.T) {
+		f := newIssueDeleteFixture(t, nil)
+		err := f.remove(f.ctx, func(*domain.Bootstrap) error {
+			_, err := f.store.db.ExecContext(t.Context(), "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?", f.data.Workspace.ID)
+			return err
+		})
+		if !errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrAuthForbidden) {
+			t.Fatalf("expected fresh access decision after callback: %v", err)
+		}
+		f.check(t, 1, 0)
+	})
 }
 
 func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
