@@ -1347,7 +1347,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	}
 	// Looked up before anything is removed: the cleanup needs the workspace,
 	// which may have been created on another server.
-	data, workspaceKey, ok := s.currentWorkspaceByID(ctx, workspaceID)
+	data, _, ok := s.currentWorkspaceByID(ctx, workspaceID)
 	if !ok {
 		return nil, ErrAuthForbidden
 	}
@@ -1356,6 +1356,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		teamKey = data.Teams[index].Key
 	}
 	changes := []domain.TeamMemberChange{}
+	var workspaceKey string
 	var chain, descendants []string
 	stamp := formatStoredTime(time.Now())
 	needCleanup := errors.New("team removal requires issue cleanup")
@@ -1471,15 +1472,11 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				}
 			}
 		}
-		var catalogID string
-		if err := tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+s.documentBodyReadLock(), workspaceKey).Scan(&catalogID); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?"+s.documentBodyReadLock(), workspaceID).Scan(&workspaceKey); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrAuthForbidden
 			}
 			return err
-		}
-		if catalogID != workspaceID {
-			return ErrAuthForbidden
 		}
 		if leaving {
 			tree, err := s.lockSCIMTeamTree(ctx, tx, workspaceKey)

@@ -260,3 +260,58 @@ func TestDirectoryTeamSyncAfterPeerCatalogRemoval(t *testing.T) {
 		t.Fatalf("team sync: %v", err)
 	}
 }
+
+func TestDirectoryTeamSyncAfterPeerRename(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+	old := idgen.New("before-")
+	data, err := f.CreateWorkspace(ctx, "Directory", old, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := scaleFixture{f.SQLiteStore, data}
+	group := parentFixtureGroup(t, fixture, "Members")
+	user := parentFixtureMember(t, fixture, "member")
+	ws, team := data.Workspace.ID, "linked"
+	createScopedTeam(t, f.SQLiteStore, old, team)
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, []string{user}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	renamed := data.Workspace
+	renamed.URLKey = idgen.New("after-")
+	if _, err := f.UpdateWorkspace(ctx, old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	defer f.DeleteWorkspace(ctx, renamed.URLKey)
+	// First sync with only the old copy, then remove with both copies installed.
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		parent := strings.Contains(query, "field='teamSettings' AND record_key")
+		tree := strings.Contains(query, "field IN ('teamSettings','teams')")
+		if (parent || tree) && args[0] != renamed.URLKey {
+			t.Error("team links read under the previous key")
+		}
+	})
+	changes, err := peer.SyncSCIMGroupTeamChanges(observed, ws, group, team)
+	if err != nil || len(changes) != 1 || changes[0].UserID != user {
+		t.Fatalf("add after rename: %v, %v", changes, err)
+	}
+	if err := peer.ReloadWorkspace(ctx, renamed.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	if !peer.HasWorkspace(old) || !peer.HasWorkspace(renamed.URLKey) {
+		t.Fatal("expected both keys on the peer")
+	}
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, nil); err != nil {
+		t.Fatal(err)
+	}
+	changes, err = peer.SyncSCIMGroupTeamChanges(observed, ws, group, team)
+	if err != nil || len(changes) != 1 || changes[0].UserID != user {
+		t.Fatalf("remove after rename: %v, %v", changes, err)
+	}
+}
