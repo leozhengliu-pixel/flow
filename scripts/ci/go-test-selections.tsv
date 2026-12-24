@@ -228,6 +228,7 @@ dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentToolsFollowTheAPI
 dialect	./cmd/server	TestCommentToolsKeepTheLimitsOfAnApplication
 dialect	./cmd/server	TestCommentToolsOfAnApplicationActingForAPerson
+dialect	./cmd/server	TestCommitPolicyReadAfterTeamCreation
 dialect	./cmd/server	TestCommitPolicyReadStalled
 dialect	./cmd/server	TestCompatibilityBootstrapConcurrentAdmission
 dialect	./cmd/server	TestConcurrentCreationDifferential

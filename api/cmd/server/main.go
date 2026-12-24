@@ -5551,7 +5551,12 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	var comment domain.Comment
 	// The event names the created comment beside the input (comment_events.go).
 	payload := &commentCreatedPayload{CommentCreateInput: &input}
-	err := s.store.MutateIssueCommentCreation(r.Context(), workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
+	// Internal callers can add a comment after committing an issue change.
+	ctx := r.Context()
+	if r.Pattern == "POST /api/issue-records/{id}/comments" || r.Pattern == "POST /api/issues/{id}/comments" {
+		ctx = store.WithRetryableEpochRead(ctx)
+	}
+	err := s.store.MutateIssueCommentCreation(ctx, workspaceKey(r), id, input, payload, func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err

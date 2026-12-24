@@ -279,6 +279,14 @@ type recordJournalBudgetState struct {
 	counts                      *pendingIssueCounts
 }
 
+type retryableEpochReadKey struct{}
+
+// WithRetryableEpochRead marks a single write whose rollback leaves the
+// entire request safe to repeat.
+func WithRetryableEpochRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, retryableEpochReadKey{}, true)
+}
+
 // flushRecordJournal drains only this transaction's trigger rows. Rows from
 // old binaries remain a durable coverage failure. Large writes keep their
 // original SQL budget and defer sidecars to repair when that budget is tight.
@@ -607,9 +615,8 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 		p.change.AuthzEpoch, err = readAuthzEpoch(ctx, tx, workspaceID)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				// Only the read's own limit expired. COMMIT was not sent and
-				// the caller rolls back, so the write can safely be repeated.
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && ctx.Value(retryableEpochReadKey{}) == true {
+				// Only the read's own limit expired, before COMMIT.
 				err = PreWriteDatabaseError(err)
 			}
 			return err
