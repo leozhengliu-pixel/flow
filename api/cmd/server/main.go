@@ -2536,6 +2536,9 @@ func (s *server) purgeTeam(ctx context.Context, workspaceKey, teamID string) err
 		}
 		return err
 	})
+	if errors.Is(err, store.ErrTeamArchiveChanged) {
+		return nil
+	}
 	if err == nil {
 		// Only the workspace id is needed; BootstrapFor would load every issue.
 		data, _ := s.store.WorkspaceSettingsMetadata(workspaceKey)

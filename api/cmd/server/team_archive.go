@@ -153,7 +153,8 @@ func (s *server) purgeExpiredTeams(ctx context.Context, workspaceKey string, now
 		if team.ArchivedAt == nil || now.Before(team.ArchivedAt.Add(teamRestoreWindow)) {
 			continue
 		}
-		if err := s.purgeTeam(ctx, workspaceKey, team.ID); err != nil && !errors.Is(err, errNotFound) {
+		selected := store.WithExpiredTeam(ctx, team.ID, *team.ArchivedAt, now.Add(-teamRestoreWindow))
+		if err := s.purgeTeam(selected, workspaceKey, team.ID); err != nil && !errors.Is(err, errNotFound) {
 			return err
 		}
 	}

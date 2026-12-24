@@ -383,6 +383,7 @@ dialect	./cmd/server	TestProjectWriteKeepsAPIKeyTeams
 dialect	./cmd/server	TestProjectWriteOfUnattendedLoops
 dialect	./cmd/server	TestProjectWriteRefusesRunThatLostItsTeam
 dialect	./cmd/server	TestProjectWriteRefusesTokenLostAfterAdmission
+dialect	./cmd/server	TestPurgeRequiresSelectedArchive
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded

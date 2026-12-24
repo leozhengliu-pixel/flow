@@ -129,3 +129,39 @@ func TestPurgeExpiredTeamInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestPurgeRequiresSelectedArchive(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	repo := f.peers.stores[0]
+	path := "/api/workspaces/" + f.key
+	archive := func() {
+		t.Helper()
+		if w := f.serve(t.Context(), f.admin, "", "DELETE", path+"/teams/"+f.private, ""); w.Code != 204 {
+			t.Fatalf("archive: %d", w.Code)
+		}
+	}
+	archive()
+	now := time.Now().Add(teamRestoreWindow + time.Hour)
+	read, found, err := repo.BeginExpiredTeamPolicyRead(t.Context(), f.key, now, teamRestoreWindow)
+	if err != nil || !found || !slices.Contains(read.IDs(), f.private) {
+		t.Fatal("expected selected team", err)
+	}
+	defer read.Close()
+	if w := f.serve(t.Context(), f.admin, "", "POST", path+"/deleted-teams/"+f.private+"/restore", "{}"); w.Code != 200 {
+		t.Fatalf("restore: %d", w.Code)
+	}
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	defer db.Close()
+	for _, state := range []string{"restored", "archived again"} {
+		if state == "archived again" {
+			archive()
+		}
+		if err := f.peers.servers[0].purgeTeam(read.Context(), f.key, f.private); err != nil {
+			t.Fatal(err)
+		}
+		var teams int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key='"+f.key+"' AND field='teams' AND record_key='"+f.private+"'").Scan(&teams); err != nil || teams != 1 {
+			t.Fatalf("%s: stored teams %d, error %v", state, teams, err)
+		}
+	}
+}

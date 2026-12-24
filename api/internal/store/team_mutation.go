@@ -1157,6 +1157,12 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	var ids []string
 	var deltas map[issueStatsKey]int64
 	if deleting {
+		if err := s.checkTeamPurge(ctx, tx, workspaceKey, event.AggregateID, slices.Contains(inline, "teams")); err != nil {
+			return 0, err
+		}
+		if err := lockMatchingIssues(ctx, tx, workspaceKey, "team_id=?", event.AggregateID); err != nil {
+			return 0, err
+		}
 		ids, deltas, err = readTeamIssueDeletion(ctx, tx, workspaceKey, event.AggregateID)
 		if err != nil {
 			return 0, err

@@ -533,7 +533,7 @@ func lockTeamDeletion(ctx context.Context, tx *sqlTx, workspace, workspaceID, te
 	if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
 		return err
 	}
-	return lockMatchingIssues(ctx, tx, workspace, "team_id=?", team)
+	return nil
 }
 
 func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, workspace string, ids []string, changes []metadataRecordChange, inline []string) error {
