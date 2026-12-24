@@ -554,6 +554,15 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 		userID = idgen.New("usr_")
 	}
 	writeProfile := func(ctx context.Context, tx *sqlTx) error {
+		// All creates for this directory hold the workspace row, even
+		// when the two requests chose different new account IDs.
+		var matches int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_identities WHERE provider='scim' AND issuer=? AND (user_id=? OR lower(username)=? OR `+s.scimExactEquals("subject")+`)`, workspaceID, userID, strings.ToLower(input.UserName), subject).Scan(&matches); err != nil {
+			return err
+		}
+		if matches != 0 {
+			return ErrSCIMUniqueness
+		}
 		var err error
 		if restored && !linked {
 			_, err = tx.ExecContext(ctx, `UPDATE auth_users SET email=?,name=?,display_name=?,active=?,updated_at=? WHERE id=?`, nullableString(input.Email), scimFullName(input), scimDisplayName(input), boolInt(input.Active), stamp, userID)
@@ -572,6 +581,10 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	input.RoleExplicit = input.RoleExplicit || !restored
 	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, newAccount, writeProfile)
 	if err != nil {
+		switch DatabaseErrorCode(err) {
+		case "mysql_1062", "postgres_23505", "sqlite_2067", "sqlite_1555":
+			return SCIMUser{}, ErrSCIMUniqueness
+		}
 		return SCIMUser{}, err
 	}
 	item.Restored, item.Linked = restored, linked

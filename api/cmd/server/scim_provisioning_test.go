@@ -963,3 +963,52 @@ func TestSCIMFirstGroupWriteAtomic(t *testing.T) {
 		t.Fatalf("first edit: %v, %v", linked, err)
 	}
 }
+
+func TestSCIMCreateUserUniquenessAtCommit(t *testing.T) {
+	for _, kind := range []string{"username", "identityKey"} {
+		t.Run(kind, func(t *testing.T) {
+			f, db := scimAuditDatabase(t)
+			name := db.key + "-new@example.test"
+			hit := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if hit || !strings.Contains(q, "SELECT id FROM auth_users WHERE email=?") {
+					return
+				}
+				hit = true
+				input := store.SCIMUserInput{UserName: strings.ToUpper(name), ExternalID: "other", Email: db.key + "-other@example.test", Active: true}
+				if kind == "identityKey" {
+					input.UserName = input.Email
+					input.ExternalID = "first"
+				}
+				other, err := db.repo.CreateSCIMUser(t.Context(), db.workspaceID, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				db.trackSCIMUser(t, map[string]any{"id": other.User.ID})
+				if kind == "identityKey" {
+					// Deletion keeps the identity key for a future restore.
+					if _, err := db.repo.DeprovisionSCIMUser(t.Context(), db.workspaceID, other.User.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			body := fmt.Sprintf(`{"userName":%q,"externalId":"first"}`, name)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/scim/v2/"+db.key+"/Users", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+f.token)
+			req.Header.Set("Content-Type", "application/scim+json")
+			res := httptest.NewRecorder()
+			f.handler.ServeHTTP(res, req)
+			var result map[string]any
+			if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if res.Code == http.StatusCreated {
+				db.trackSCIMUser(t, result)
+			}
+			if !hit || res.Code != http.StatusConflict {
+				t.Fatalf("interleaved %v, status %d", hit, res.Code)
+			}
+			requireSCIMError(t, result, "409", scimUniqueness)
+		})
+	}
+}
