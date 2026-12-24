@@ -368,9 +368,10 @@ describe('shared realtime stream', () => {
       const { db, sent, scope, restore } = projectsOutbox(() => new Promise<void>(resolve => { finish = resolve }), true)
       const toast = vi.fn()
       const confirmed = vi.fn()
-      const view = renderHook(({ cursor }: { cursor?: string }) => useWorkspaceRealtime({
+      const initialProps: { cursor?: string } = { cursor: '10' }
+      const view = renderHook(({ cursor }) => useWorkspaceRealtime({
         ...retained, baselineCursor: cursor, onReplayError: toast, onRemoteSync: vi.fn(),
-      }), { initialProps: { cursor: '10' } })
+      }), { initialProps })
       try {
         const edit = await queueDurableIssueEdit(scope, 'issue', { title: 'Pending', expectedVersion: 1 })
         void edit!.acknowledged.then(confirmed, toast)
