@@ -393,6 +393,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			return err
 		}
 		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
+		if err := s.recheckViewer(ctx, tx, workspaceKey, stored.Viewer, &next.Viewer, false); err != nil {
+			return err
+		}
 		if narrowPortfolio {
 			createdID := ""
 			if eventType == "document.created" {

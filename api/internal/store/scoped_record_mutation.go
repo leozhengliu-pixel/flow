@@ -123,6 +123,9 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 			return err
 		}
 		restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
+		if err := s.recheckViewer(ctx, tx, workspace, before.Viewer, &next.Viewer, false); err != nil {
+			return err
+		}
 		scaleRestoreReadRecords(&next, before, scope)
 		raw, err := json.Marshal(payload)
 		if err != nil {

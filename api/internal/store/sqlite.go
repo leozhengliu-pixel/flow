@@ -1979,6 +1979,9 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				return err
 			}
 		} else {
+			if err := s.recheckViewer(ctx, labelTx, workspaceKey, stored.Viewer, &next.Viewer, false); err != nil {
+				return err
+			}
 			changes, err := writeLabelAutomations(ctx, labelTx, workspaceKey, labelAutomations, &next, stored)
 			if err != nil {
 				return err
@@ -2246,7 +2249,8 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		}
 	}
 	var options *sql.TxOptions
-	if base != nil && len(base.progressProjects) > 0 {
+	if base != nil && len(base.progressProjects) > 0 || before != nil && before.Viewer.ID != data.Viewer.ID {
+		// A viewer change reads current memberships after locking the root.
 		// Progress rebuilt in the transaction counts issue rows other servers
 		// commit while it runs (see recordWriteTxOptions).
 		options = s.recordTxOptions()
@@ -2258,6 +2262,11 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 	defer tx.Rollback()
 	if event != nil && teamParentChange(event.Type, event.Payload) {
 		if err := lockTeamMoveAccounts(ctx, tx, *data, event.AggregateID); err != nil {
+			return err
+		}
+	}
+	if before != nil {
+		if err := s.recheckViewer(ctx, tx, workspaceKey, before.Viewer, &data.Viewer, false); err != nil {
 			return err
 		}
 	}

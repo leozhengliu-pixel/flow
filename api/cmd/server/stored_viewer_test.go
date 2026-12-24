@@ -834,3 +834,42 @@ func TestStoredViewerSuspensionDeadlock(t *testing.T) {
 		t.Errorf("got %d events, %d audits, want one each", events, audits)
 	}
 }
+
+func TestStoredViewerRechecksPendingEditor(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			host, admin, db := newOwnedAuthServerForStore(t, repo)
+			for _, action := range []string{"guest", "suspend", "remove"} {
+				_, editor := db.join(t, host.URL, admin, "Pending "+action, "member")
+				setStoredViewer(t, repo, db.key, domain.User{})
+				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), editor))
+				changed := false
+				err := repo.MutateWorkspace(ctx, db.key, "test.viewer", "", nil, func(data *domain.Bootstrap) error {
+					if data.Viewer.ID != editor.ID {
+						t.Fatal("wrong callback actor")
+					}
+					data.Workspace.Name = "Pending " + action
+					if changed {
+						return nil
+					}
+					changed = true
+					switch action {
+					case "guest":
+						return repo.UpdateMemberRole(t.Context(), db.workspaceID, editor.ID, "guest")
+					case "suspend":
+						return repo.SuspendMember(t.Context(), db.workspaceID, editor.ID)
+					default:
+						return repo.RemoveMember(t.Context(), db.workspaceID, editor.ID)
+					}
+				})
+				if err != nil || !changed {
+					t.Fatalf("%s during edit: %v", action, err)
+				}
+				if got := storedViewer(t, repo, db.key); got != "" {
+					t.Errorf("%s: stored viewer %q, want vacant", action, got)
+				}
+			}
+		})
+	}
+}

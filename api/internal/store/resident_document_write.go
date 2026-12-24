@@ -976,6 +976,16 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	if baseStamp != e.stored.Stamp() {
 		return residentFallback("stored stamp moved")
 	}
+	if e.viewerChanged {
+		written := e.actor
+		if err := s.recheckViewer(ctx, tx, e.workspace, e.base.data.Viewer, &written, true); err != nil {
+			return err
+		}
+		if written.ID != e.actor.ID {
+			// The prepared publication contains the proposed viewer.
+			return residentFallback("callback lookups changed")
+		}
+	}
 	if !e.optimistic {
 		if err := e.checkContent(ctx, tx); err != nil {
 			return err

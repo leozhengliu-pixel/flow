@@ -15,8 +15,8 @@ func ContextWithServerViewer(ctx context.Context, viewer domain.User) context.Co
 }
 
 // The callback sees its actor. Only a current human member may fill a
-// vacant viewer slot. Compute that decision in a read the writer already
-// makes, once per attempt. No viewer state is shared between edits.
+// vacant viewer slot. Screen candidates in an existing read. A takeover
+// needs a current decision under the same workspace lock as departures.
 const eligibleViewer = `SELECT 1 FROM workspace_memberships v JOIN auth_users a ON a.id=v.user_id
  WHERE v.status='active' AND v.role NOT IN ('guest','app') AND a.active=1 AND a.deleted_at IS NULL`
 
@@ -55,6 +55,29 @@ func (s *SQLiteStore) viewerStamp(ctx context.Context, tx *sqlTx, workspace stri
 	return stamp, take, err
 }
 
+// Read eligibility in a separate statement after acquiring the root. A
+// departure can commit while the locking statement waits. SQLite serializes
+// the read with the write or refuses the transaction's snapshot.
+func (s *SQLiteStore) recheckViewer(ctx context.Context, tx *sqlTx, workspace string, stored domain.User, written *domain.User, locked bool) error {
+	actor, ok := actorFromContext(ctx)
+	if !ok || actor.ID != written.ID || stored.ID == written.ID {
+		return nil
+	}
+	if !locked && tx.dialect != "sqlite" {
+		if err := lockRows(ctx, tx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE`, workspace); err != nil {
+			return err
+		}
+	}
+	var current string
+	var take bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+s.jsonText("data", "viewer.id")+`, '')`+s.viewerRootColumn(ctx)+` FROM workspace_states WHERE workspace_key=?`, actor.ID, workspace).Scan(&current, &take)
+	if err != nil {
+		return err
+	}
+	restoreStoredViewer(ctx, take && current == stored.ID, stored, written)
+	return nil
+}
+
 func restoreStoredViewer(ctx context.Context, take bool, stored domain.User, written *domain.User) {
 	actor, ok := actorFromContext(ctx)
 	if !ok || written.ID != actor.ID || stored.ID == actor.ID {
@@ -67,7 +90,7 @@ func restoreStoredViewer(ctx context.Context, take bool, stored domain.User, wri
 
 // keepStoredViewerImage applies restoreStoredViewer for a write's logical images. The
 // caller owns the returned source.
-func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, take bool, work *ResourceRead, before, target *metadataLogicalSource) (*metadataLogicalSource, error) {
+func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, tx *sqlTx, workspace string, take bool, work *ResourceRead, before, target *metadataLogicalSource) (*metadataLogicalSource, error) {
 	index, _, _ := metadataLogicalField("viewer")
 	keep := false
 	if _, ok := actorFromContext(ctx); ok && before.fields[index] != target.fields[index] {
@@ -84,6 +107,9 @@ func (s *SQLiteStore) keepStoredViewerImage(ctx context.Context, take bool, work
 		}
 		id := viewers[1].ID
 		restoreStoredViewer(ctx, take, viewers[0], &viewers[1])
+		if err := s.recheckViewer(ctx, tx, workspace, viewers[0], &viewers[1], false); err != nil {
+			return nil, err
+		}
 		keep = id != viewers[1].ID
 	}
 	if !keep {
