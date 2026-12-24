@@ -2,10 +2,10 @@
   "source": "server/pulse_settings.go",
   "unmigrated": 0,
   "consumers": {
-    "preparePulseSummaries": {
+    "preparePulseWindow": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "BeginPulseScheduleRead owns the schedule, feed and ordered member inputs. Application and guest members advance their cursors. CommitPulseSummaries rechecks the workspace feature, schedule and delivery preferences before atomically writing cursors, notifications and deliveries. The scheduler goldens check durable results and ordered publication on warm and reopened stores. TestDeliverySchedulerIdleWorkspaceWork limits idle scheduler queries.",
+      "reason": "BeginPulseScheduleRead owns the schedule, feed and ordered member inputs. A due window releases the initial read and refreshes once before selecting the feed. Application and guest members advance their cursors. CommitPulseSummaries rechecks the workspace feature, schedule and delivery preferences before atomically writing cursors, notifications and deliveries. The scheduler goldens check durable results and ordered publication on warm and reopened stores. TestDeliverySchedulerIdleWorkspaceWork limits idle scheduler queries.",
       "accessors": [
         "BeginPulseScheduleRead",
         "CommitPulseSummaries"
@@ -13,7 +13,7 @@
       "temperature": "hot",
       "temperatureReason": "Once-per-minute branch of the delivery scheduler.",
       "callers": [
-        "processDueDeliveries -> preparePulseSummaries"
+        "processDueDeliveries -> preparePulseSummaries -> preparePulseWindow"
       ]
     }
   }

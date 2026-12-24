@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -107,34 +106,27 @@ func pulseUserZone(zones pulseZones, settings domain.UserSettings, memberships [
 const pulseMaxWindow = 31 * 24 * time.Hour
 
 func (s *server) preparePulseSummaries(ctx context.Context, key string, now time.Time) error {
-	for attempt := 0; ; attempt++ {
-		read, found, err := s.store.BeginPulseScheduleRead(ctx, key)
-		if err != nil || !found {
-			return err
-		}
-		batch, err := s.pulseSummaryCandidates(ctx, read, now)
-		if err != nil || len(batch) == 0 {
-			read.Close()
-			return err
-		}
-		err = s.store.CommitPulseSummaries(ctx, key, batch, pulseSummaryDispatch, read)
-		read.Close()
-		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
-			return err
-		}
-		// Rebuild the same window after releasing the old feed and its budget.
-		if err := s.store.RefreshInstalledMetadataSource(ctx, key); err != nil {
-			return err
-		}
+	refresh := s.store.RefreshInstalledMetadataSource
+	if s.reloadWorkspaceFn != nil {
+		refresh = s.reloadWorkspaceFn
 	}
+	return s.preparePulseWindow(ctx, key, now, refresh)
 }
 
-func (s *server) pulseSummaryCandidates(ctx context.Context, read *store.PulseRead, now time.Time) ([]store.PulseSummaryCandidate, error) {
+func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Time, refresh func(context.Context, string) error) error {
+	read, found, err := s.store.BeginPulseScheduleRead(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	defer read.Close()
 	if !workspaceFeatureEnabled(read.Snapshot.WorkspaceSettings, "pulse") {
-		return nil, nil
+		return nil
 	}
 	if err := read.LoadSchedule(ctx); err != nil {
-		return nil, err
+		return err
 	}
 	metadata := domain.Bootstrap{Workspace: read.Snapshot.Workspace, WorkspaceSettings: read.Snapshot.WorkspaceSettings,
 		Settings: read.Snapshot.Settings, UserSettings: read.Snapshot.UserSettings, TeamSettings: read.Snapshot.TeamSettings}
@@ -144,7 +136,7 @@ func (s *server) pulseSummaryCandidates(ctx context.Context, read *store.PulseRe
 	// wrote anything (the metadata user list only grows on writes).
 	members, err := read.ScheduleMembers(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	zones := pulseZones{}
 	var candidates []store.PulseScheduleMember
@@ -165,11 +157,11 @@ func (s *server) pulseSummaryCandidates(ctx context.Context, read *store.PulseRe
 		candidates = append(candidates, member)
 	}
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil
 	}
 	memberships, err := s.store.ListTeamMembers(ctx, metadata.Workspace.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	byUser := map[string][]domain.TeamMember{}
 	for _, membership := range memberships {
@@ -202,10 +194,19 @@ func (s *server) pulseSummaryCandidates(ctx context.Context, read *store.PulseRe
 		}
 	}
 	if len(due) == 0 {
-		return nil, nil
+		return nil
+	}
+	// Only a due window needs a refresh. Recheck the schedule and cursor
+	// on the fresh copy before loading the feed for this same tick.
+	if refresh != nil {
+		read.Close()
+		if err := refresh(ctx, key); err != nil {
+			return err
+		}
+		return s.preparePulseWindow(ctx, key, now, nil)
 	}
 	if err := read.LoadFeed(ctx); err != nil {
-		return nil, err
+		return err
 	}
 	{
 		snapshot := read.Snapshot
@@ -238,7 +239,7 @@ func (s *server) pulseSummaryCandidates(ctx context.Context, read *store.PulseRe
 		}
 		candidatesForWrite = append(candidatesForWrite, candidate)
 	}
-	return candidatesForWrite, nil
+	return s.store.CommitPulseSummaries(ctx, key, candidatesForWrite, pulseSummaryDispatch)
 }
 
 func pulseSummaryDispatch(input store.PulseSummaryDispatchInput) (store.PulseSummaryDispatch, error) {

@@ -14,7 +14,7 @@ import (
 )
 
 func TestPulseSummaryPeerCommit(t *testing.T) {
-	for _, change := range []string{"post", "timezone", "post during preparation", "busy until next tick"} {
+	for _, change := range []string{"post", "timezone", "unrelated writes", "failed refresh"} {
 		t.Run(change, func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			writer := openScaleServerTestStore(t, config)
@@ -42,8 +42,12 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 				data.UserSettings[id] = settings
 				data.Settings["pulseDeliveryCursors"] = map[string]time.Time{id: end.Add(-24 * time.Hour)}
 				data.Projects = append(data.Projects, domain.Project{ID: project, Name: "Scheduled project", TeamIDs: []string{f.data.Teams[0].ID}, MemberIDs: []string{id}})
-				if change == "timezone" {
+				if change != "post" {
 					post(data)
+				}
+				if change == "failed refresh" {
+					data.Loops = []domain.Loop{{ID: "scheduled-loop", Name: "Daily", TriggerType: "schedule", Status: "published", Enabled: true,
+						CreatedAt: end, TriggerConfig: map[string]any{"unit": "day", "time": "10:00", "timezone": "UTC"}}}
 				}
 			})
 			// Only the scheduler's own reads can refresh this second copy.
@@ -59,20 +63,6 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 				})
 				end = end.Add(5 * time.Hour)
 			}
-			attempts := 0
-			peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
-				attempts++
-				if attempts == 1 && change == "post during preparation" {
-					save(post)
-				}
-				if change == "busy until next tick" && attempts <= 3 {
-					save(func(data *domain.Bootstrap) {
-						post(data)
-						data.ProjectUpdates[project][0].Body = strconv.Itoa(attempts)
-					})
-				}
-				return apply()
-			}))
 			cursor := func() time.Time {
 				t.Helper()
 				rows, err := writer.ReadCanonicalRecords(ctx, ws, []store.RecordKey{{Kind: "settings", ID: "pulseDeliveryCursors"}}, "detail")
@@ -83,14 +73,43 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 				return got[id]
 			}
 			scheduler := &server{store: peer}
-			if change == "busy until next tick" {
-				err := scheduler.preparePulseSummaries(ctx, ws, end.Add(time.Hour))
-				if !errors.Is(err, store.ErrResourceAccessChanged) || attempts != 3 || !cursor().Equal(end.Add(-24*time.Hour)) {
-					t.Fatalf("expected an open window after three changes, attempts=%d cursor=%v err=%v", attempts, cursor(), err)
+			if change == "failed refresh" {
+				view, err := peer.BoundedMetadataViewForWorkspacesForTesting(ctx, ws)
+				if err != nil {
+					t.Fatal(err)
 				}
+				scheduler.store = view
+				failure := errors.New("refresh unavailable")
+				scheduler.reloadWorkspaceFn = func(context.Context, string) error { return failure }
+				if err := scheduler.processDueDeliveries(store.WithColdWork(ctx, "delivery-scheduler"), end.Add(time.Hour)); !errors.Is(err, failure) {
+					t.Fatalf("expected the refresh error, got %v", err)
+				}
+				if !cursor().Equal(end.Add(-24 * time.Hour)) {
+					t.Fatal("failed refresh advanced the cursor")
+				}
+				loops, found, err := view.BeginLoopScheduleRead(ctx, ws, "schedule")
+				if err != nil || !found {
+					t.Fatal("read loop schedule", err)
+				}
+				defer loops.Close()
+				if len(loops.Data.Loops) != 1 || loops.Data.Loops[0].NextRunAt == nil || !loops.Data.Loops[0].NextRunAt.Equal(end.Add(4*time.Hour)) {
+					t.Fatal("loop schedule did not advance in the same tick")
+				}
+				return
 			}
+			writes := 0
+			peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+				if change == "unrelated writes" {
+					writes++
+					save(func(data *domain.Bootstrap) { data.Settings["display"] = strconv.Itoa(writes) })
+				}
+				return apply()
+			}))
 			if err := scheduler.preparePulseSummaries(ctx, ws, end.Add(time.Hour)); err != nil {
 				t.Fatal(err)
+			}
+			if change == "unrelated writes" && writes != 1 {
+				t.Fatalf("expected one summary write, got %d", writes)
 			}
 			got := cursor()
 			if !got.Equal(end) {

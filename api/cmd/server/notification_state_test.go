@@ -242,7 +242,7 @@ func TestScaleBusinessWriterInventory(t *testing.T) {
 		"disableFailingWebhook", "applyCodeReviewEvent", "slackWebhook", "notifyUpdateAuthor", "trashIssue", "restoreIssueLinks",
 		"appendProjectUpdateReminders", "archiveProjectUpdateReminders", "notifyApprovers", "appendDocumentNotifications", "appendAgentReplyNotifications",
 		"createDocumentReminder", "applyTriageResponsibility", "applyWorkflowActions", "appendWelcomeNotification", "appendOnboardingAnnouncement",
-		"appendIssueNotifications", "aggregatableNotification", "preparePulseSummaries", "createInitiativeReminder", "createProjectUpdate", "createIssueReminder", "createProjectReminder",
+		"appendIssueNotifications", "aggregatableNotification", "preparePulseWindow", "createInitiativeReminder", "createProjectUpdate", "createIssueReminder", "createProjectReminder",
 	}
 	var found []string
 	readProjections := map[string]string{
