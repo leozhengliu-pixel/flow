@@ -262,8 +262,11 @@ describe('NewProjectDialog', () => {
     await user.click(screen.getByRole('combobox', { name: 'Change project members' }))
     await user.click(await screen.findByRole('option', { name: /Zheng Liu/ }))
     await user.click(screen.getByRole('combobox', { name: 'Add dependencies' }))
+    // The parent popover takes focus on its first frame, before the submenu opens.
+    await waitFor(() => expect(screen.getByPlaceholderText('Dependencies…')).toHaveFocus())
     await user.click(await screen.findByRole('option', { name: 'Blocked by…' }))
     await user.click(await screen.findByRole('option', { name: 'Blocked project' }))
+    expect(screen.getByRole('combobox', { name: 'Add dependencies' })).toHaveTextContent('Blocked project')
     await user.type(screen.getByRole('textbox', { name: 'Project name' }), 'Roadmap')
     await user.click(screen.getByRole('button', { name: 'Create project' }))
 
