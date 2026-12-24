@@ -536,6 +536,7 @@ dialect	./cmd/server	TestIssueCommentCreationHTTPMultiAudience
 dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP
+dialect	./cmd/server	TestIssueCreateRetryRate
 dialect	./cmd/server	TestIssueCreateSessionHTTP
 dialect	./cmd/server	TestIssueCreateSessionPolicyRetry
 dialect	./cmd/server	TestIssueCreationAutomationDifferential

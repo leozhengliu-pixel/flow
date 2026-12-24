@@ -69,6 +69,10 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 		if patch {
 			attempts = 6
 		}
+		// Share the limiter decision for this subject across create attempts.
+		if create && writeRestartFrom(r) == nil {
+			r = r.WithContext(context.WithValue(r.Context(), writeRestartKey{}, &writeRestart{}))
+		}
 		var createWorkspaceID string
 		for attempt := range attempts {
 			retry := authorizationRetry{createWorkspaceID: createWorkspaceID}
@@ -104,7 +108,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 					return
 				}
 			}
-			if patch {
+			if patch || create {
 				// Consecutive metadata commits can invalidate back-to-back
 				// preflights. Give the next attempt a fresh read window.
 				select {

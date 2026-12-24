@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -134,4 +137,31 @@ func TestIssueCreateSessionPolicyRetry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIssueCreateRetryRate(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	synctest.Test(t, func(t *testing.T) {
+		limits := defaultAPIRateLimitConfig()
+		limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+		s := &server{store: repo, apiRateLimiter: newAPIRateLimiter(limits, nil)}
+		var attempts int
+		start := time.Now()
+		handler := s.retryInstalledAuthorization(s.limitAuthenticatedAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts < 3 && deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		})))
+		ctx := context.WithValue(t.Context(), authUserContextKey{}, domain.User{ID: "creator"})
+		for _, want := range []int{http.StatusCreated, http.StatusTooManyRequests} {
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", strings.NewReader("{}"))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != want || attempts != 3 || time.Since(start) != 75*time.Millisecond {
+				t.Fatalf("status=%d want=%d attempts=%d elapsed=%s", w.Code, want, attempts, time.Since(start))
+			}
+		}
+	})
 }
