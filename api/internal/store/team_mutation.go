@@ -147,7 +147,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				var ok bool
 				data, ok = s.storedWorkspace(workspaceKey)
 				if !ok {
-					return ErrAuthForbidden
+					return fmt.Errorf("workspace %q: %w", workspaceKey, errors.New("not found"))
 				}
 			}
 			var err error

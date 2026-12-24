@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -302,5 +303,43 @@ func TestSCIMTeamConcurrentAdd(t *testing.T) {
 	}
 	if m, found := originOf(t, f.SQLiteStore, ws, team, person.User.ID); !found || !m.Managed {
 		t.Error("expected one directory-managed membership")
+	}
+}
+
+func TestTeamParentLoadsMissingWorkspace(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	child, parent := "move-child", "move-parent"
+	createScopedTeam(t, f.SQLiteStore, key, child)
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	f.writeMu.Lock()
+	f.dropResidentWorkspace(key)
+	f.writeMu.Unlock()
+	if f.HasWorkspace(key) {
+		t.Fatal("workspace still installed")
+	}
+	checked := false
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "team settings fixture")
+	ctx = WithTeamSettingsPatch(ctx, &TeamSettingsPatchAuthorization{
+		WorkspaceID: f.data.Workspace.ID,
+		CheckCredential: func(context.Context) error {
+			checked = true
+			return nil
+		},
+	}, nil)
+	err := f.MutateWorkspace(ctx, key, "team.settings_updated", child, domain.TeamSettingsMutationInput{ParentTeamID: &parent}, func(next *domain.Bootstrap) error {
+		settings := next.TeamSettings[child]
+		settings.ParentTeamID = parent
+		next.TeamSettings[child] = settings
+		return nil
+	})
+	if err != nil || !checked {
+		t.Fatalf("move with credential check %v: %v", checked, err)
+	}
+	if err := f.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok := f.WorkspaceMetadata(key); !ok || data.TeamSettings[child].ParentTeamID != parent {
+		t.Error("parent change was not stored")
 	}
 }

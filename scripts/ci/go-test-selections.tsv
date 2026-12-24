@@ -2020,8 +2020,6 @@ dialect	./internal/store	TestScaleColdFullWriteNativePublication
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
-dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
-dialect	./internal/store	TestTeamMoveLocksLateMember
 dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock
@@ -2446,7 +2444,10 @@ dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
 dialect	./internal/store	TestStringEncodingLarge
 dialect	./internal/store	TestSyncRequestSnapshot
+dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
+dialect	./internal/store	TestTeamMoveLocksLateMember
 dialect	./internal/store	TestTeamNativeReads
+dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
 dialect	./internal/store	TestTeamPolicyNamespacePredicate
 dialect	./internal/store	TestTeamPolicyNativeOwnedEncoding
 dialect	./internal/store	TestTeamPolicyNativePreservesInstalledRecovery

@@ -643,6 +643,13 @@ func coldLegacyWrite(ctx context.Context) bool {
 // metadata writer does). Events, webhooks and realtime publications are the
 // legacy writer's own.
 func (s *SQLiteStore) coldLegacyMutation(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
+	// The team writer needs the directory before it can select the
+	// subtree. Load a newly created workspace before pinning its image.
+	if _, moving := teamParentChange(eventType, payload); moving && workspace != "" && !s.HasWorkspace(workspace) {
+		if err := s.ReloadWorkspace(ctx, workspace); err != nil {
+			return PreWriteDatabaseError(err)
+		}
+	}
 	if s.dialect == "sqlite" && eventType == "loop.output_contract" &&
 		!projectRecordSelectionEnabled(ctx) && ctx.Value(coldMetadataReadKey{}) == nil {
 		ctx = context.WithValue(ctx, coldLoopContractReadKey{}, true)
