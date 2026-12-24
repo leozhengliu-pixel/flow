@@ -66,3 +66,19 @@ func TestMutationAttemptsRetryDatabaseDeadlocks(t *testing.T) {
 		t.Fatalf("other errors run once: err %v after %d", err, calls)
 	}
 }
+
+func TestDocumentSaveDeadlockReturnsBusy(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	attempts := 0
+	f.view.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.journalToken != "" {
+			attempts++
+			tx.writeErr = &pgconn.PgError{Code: "40P01"}
+		}
+	}})
+	defer f.view.db.commitHooks.Store(nil)
+	err := f.trySave(t, t.Context(), f.view, "ci-doc-2", 1, false, nil, nil)
+	if !errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, ErrConcurrentWrite) || attempts < 2 || attempts > documentSaveAttempts {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+}

@@ -96,6 +96,7 @@ func noteResidentFallback(reason string) {
 // scoped writer's caller.
 type residentWriteOutcome struct {
 	commitUnknown bool
+	deadlock      bool
 	written       bool
 	event         domain.DomainEvent
 	realtime      json.RawMessage
@@ -171,6 +172,9 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 	finish := func(reason string) (bool, error) {
 		if optimistic {
 			traceDocumentFallback(ctx, reason, "refused")
+			if outcome.deadlock {
+				return true, ErrDatabaseWriteBusy
+			}
 			if reason == residentSaveBeforeCommitDeadline {
 				return true, errDocumentSaveDeadline
 			}
@@ -198,6 +202,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		}
 	}
 	for attempt := 1; ; attempt++ {
+		outcome.deadlock = false
 		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic)
 		if handled {
 			return handled, err
@@ -1118,7 +1123,8 @@ func (e *residentDocumentEdit) lockEditorSaveEpoch(ctx context.Context, tx *sqlT
 // break a lock cycle into a race: nothing was written, and the edit is
 // prepared again.
 func residentDeadlockFallback(err error, outcome *residentWriteOutcome) error {
-	if !outcome.written && databaseDeadlock(err) {
+	if !outcome.written && !outcome.commitUnknown && databaseDeadlock(err) {
+		outcome.deadlock = true
 		return residentFallback("concurrent commit")
 	}
 	if !outcome.written && databaseLockWait(err) {

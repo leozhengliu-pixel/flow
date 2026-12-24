@@ -1722,6 +1722,7 @@ dialect	./internal/store	TestDocumentSaveCommittedStamp
 dialect	./internal/store	TestDocumentSaveCompactIndependent
 dialect	./internal/store	TestDocumentSaveCompactLinked
 dialect	./internal/store	TestDocumentSaveConcurrentRecords
+dialect	./internal/store	TestDocumentSaveDeadlockReturnsBusy
 dialect	./internal/store	TestDocumentSaveFromTheInstalledCopy
 dialect	./internal/store	TestDocumentSaveIgnoresOtherDocumentRevision
 dialect	./internal/store	TestDocumentSaveIndexesAfterPeerWrite
