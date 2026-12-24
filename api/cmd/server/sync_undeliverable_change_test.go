@@ -179,7 +179,7 @@ func TestSyncStreamUndeliverableChangeReadsNoIssue(t *testing.T) {
 				change := store.CommittedChange{TxID: "stream-" + tc.name, Seq: "7", Records: tc.records}
 				r, reads := countIssueReads(admin.request(f.data.Workspace.URLKey))
 				w := httptest.NewRecorder()
-				next, more, ok := f.service.writeSyncJournalPage(w, r, f.journal(t, admin, change, nil), 0)
+				next, more, ok := f.service.writeSyncJournalPage(w, r, f.journal(t, admin, change, nil), 0, false)
 				if next != 7 || more || !ok || !strings.Contains(w.Body.String(), change.TxID) {
 					t.Fatalf("%s: next=%d more=%t ok=%t %s", tc.name, next, more, ok, w.Body)
 				}

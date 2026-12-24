@@ -24,8 +24,13 @@ type removalCleanupFixture struct {
 
 func newRemovalCleanupFixture(t *testing.T, repo *SQLiteStore, people, issues int) removalCleanupFixture {
 	t.Helper()
+	return newRemovalCleanupFixtureIn(t, repo, repo.Bootstrap(), people, issues)
+}
+
+func newRemovalCleanupFixtureIn(t *testing.T, repo *SQLiteStore, data domain.Bootstrap, people, issues int) removalCleanupFixture {
+	t.Helper()
 	ctx, tag := t.Context(), fmt.Sprintf("removal-%d", time.Now().UnixNano())
-	f := removalCleanupFixture{repo: repo, data: repo.Bootstrap(), issues: map[string][]string{}}
+	f := removalCleanupFixture{repo: repo, data: data, issues: map[string][]string{}}
 	f.team = f.data.Teams[0].ID
 	users := map[string]domain.User{}
 	for index := range people {
@@ -114,6 +119,62 @@ func (f removalCleanupFixture) refuse(t *testing.T, issue string) func() {
 	t.Cleanup(func() { run(drop) })
 	run(create)
 	return func() { run(drop) }
+}
+
+// A group can add one person and remove several in the same transaction.
+// All their team roles must be taken in key order before the first change.
+func TestDirectorySyncLocksTeamMembersBeforeChanges(t *testing.T) {
+	for name, open := range loopAppendStoreOpeners(t) {
+		t.Run(name, func(t *testing.T) {
+			owned := seedJournalScaleDatabase(t, open())
+			repo := owned.SQLiteStore
+			f := newRemovalCleanupFixtureIn(t, repo, owned.data, 3, 1)
+			if _, err := f.sync(t, t.Context(), f.people[1:]...); err != nil {
+				t.Fatal(err)
+			}
+			var accounts, roles []string
+			var changed bool
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+				if changed {
+					return
+				}
+				if strings.HasPrefix(query, "SELECT id FROM auth_users") && strings.HasSuffix(query, "ORDER BY id FOR SHARE") {
+					if len(roles) > 0 {
+						t.Error("account lock after team roles")
+					}
+					for _, id := range args {
+						accounts = append(accounts, id.(string))
+					}
+				}
+				if strings.HasPrefix(query, "SELECT m.team_id,m.user_id,m.role,") && strings.Contains(query, "FROM team_memberships m WHERE") {
+					if !strings.Contains(query, "ORDER BY m.team_id,m.user_id") || args[0] != f.data.Workspace.ID || args[1] != f.team {
+						t.Errorf("unexpected team lock selection: %s", query)
+					}
+					if repo.dialect != "sqlite" && !strings.HasSuffix(query, " FOR UPDATE") {
+						t.Errorf("unlocked team role: %s", query)
+					}
+					for _, id := range args[2:] {
+						roles = append(roles, id.(string))
+					}
+				}
+				if strings.HasPrefix(query, "INSERT INTO scim_team_memberships") || strings.HasPrefix(query, "DELETE FROM scim_team_memberships") ||
+					strings.HasPrefix(query, "INSERT INTO team_memberships") ||
+					strings.HasPrefix(query, "DELETE FROM team_memberships") {
+					changed = true
+				}
+			})
+			changes, err := f.sync(t, ctx, f.people[0])
+			if err != nil || len(changes) != 3 {
+				t.Fatalf("mixed sync: %+v, %v", changes, err)
+			}
+			if repo.dialect != "sqlite" && !slices.Equal(accounts, f.people[:1]) {
+				t.Errorf("accounts before first change: %v, want %v", accounts, f.people[:1])
+			}
+			if !changed || !slices.Equal(roles, f.people) {
+				t.Errorf("team roles before first change: %v, want %v", roles, f.people)
+			}
+		})
+	}
 }
 
 // One person's failed cleanup leaves the others theirs. The removal itself

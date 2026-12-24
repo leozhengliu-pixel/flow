@@ -68,6 +68,11 @@ func (b *realtimeBudget) retainEvent(event domain.RealtimeEvent) bool {
 // retainEventWithReservation transfers an owned work reservation to the frame.
 // On failure it leaves the reservation intact and returns the required bytes.
 func (b *realtimeBudget) retainEventWithReservation(event domain.RealtimeEvent, reserved int64) int64 {
+	return b.retainEventFrom(event, reserved, b.acquire)
+}
+
+// retainEventFrom takes what the reservation does not cover from acquire.
+func (b *realtimeBudget) retainEventFrom(event domain.RealtimeEvent, reserved int64, acquire func(int64) bool) int64 {
 	if b == nil {
 		return 0
 	}
@@ -80,7 +85,7 @@ func (b *realtimeBudget) retainEventWithReservation(event domain.RealtimeEvent, 
 		size += int64(realtimeEventBytes(event)) + 512
 	}
 	delta := size - reserved
-	if delta > 0 && !b.acquire(delta) {
+	if delta > 0 && !acquire(delta) {
 		return size
 	}
 	if entry == nil {
@@ -236,6 +241,12 @@ func (s *realtimeSubscriber) releaseLocked(key realtimeEventKey, size int) {
 }
 
 func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
+	return s.pushFrom(event, s.budget.acquire)
+}
+
+// pushFrom queues an event and pays for it with acquire. An opening stream
+// uses its own share: the openings can hold the whole budget between them.
+func (s *realtimeSubscriber) pushFrom(event domain.RealtimeEvent, acquire func(int64) bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reconcileLocked()
@@ -244,7 +255,7 @@ func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
 	if s.maxBytes > 0 {
 		limit = s.maxBytes
 	}
-	if s.closed || s.retained+size > limit || !s.budget.retainEvent(event) {
+	if s.closed || s.retained+size > limit || s.budget.retainEventFrom(event, 0, acquire) != 0 {
 		return false
 	}
 	select {
@@ -272,6 +283,10 @@ func (s *realtimeSubscriber) releaseEvent(event domain.RealtimeEvent) {
 }
 
 func (s *realtimeSubscriber) collapse(event domain.RealtimeEvent) {
+	s.collapseFrom(event, s.budget.acquire)
+}
+
+func (s *realtimeSubscriber) collapseFrom(event domain.RealtimeEvent, acquire func(int64) bool) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -289,7 +304,7 @@ drain:
 	}
 	s.pending = nil
 	s.mu.Unlock()
-	if !s.push(domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: event.CreatedAt}) {
+	if !s.pushFrom(domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: event.CreatedAt}, acquire) {
 		s.mu.Lock()
 		if !s.closed {
 			s.closed = true
@@ -328,12 +343,13 @@ func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, d
 // middleware, so the deadline covers a blocked socket flush as well.
 type realtimeBudgetWriter struct {
 	http.ResponseWriter
-	budget     *realtimeBudget
-	telemetry  *telemetry.Recorder
-	frames     []realtimeEventKey
-	frameBytes int64
-	share      int64 // held for the opening and not spent yet
-	wrote      bool  // an event was started, so the status is sent
+	budget      *realtimeBudget
+	telemetry   *telemetry.Recorder
+	frames      []realtimeEventKey
+	frameBytes  int64
+	share       int64 // held for the opening and not spent yet
+	wrote       bool  // an event was started, so the status is sent
+	startStream func() bool
 }
 
 // acquire pays from the share first. Openings that hold the whole budget
@@ -488,14 +504,32 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 		writeRealtimeRetry(w, err)
 		return cursor, false
 	}
-	for range (maxReplayPages*maxChangesLimit + 63) / 64 {
+	// The event sequencer numbers each workspace consecutively. Replay
+	// requires every number through this fixed head, even for hidden events.
+	const pageSize = 64
+	const pages = (maxReplayChanges + pageSize - 1) / pageSize
+	if window.ResyncRequired || window.Head-since > maxReplayChanges {
+		return window.Head, s.writeReplayResync(w, window.Head, false)
+	}
+	for range pages {
 		next, more, ok := s.replayBudgetedPage(w, r, window, cursor)
 		cursor = next
 		if !ok || !more {
 			return cursor, ok
 		}
 	}
-	return cursor, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+	return window.Head, s.writeReplayResync(w, window.Head, false)
+}
+
+func (s *server) writeReplayResync(w http.ResponseWriter, head int64, journal bool) bool {
+	// Replay can reach a newer head than the greeting. Send the same
+	// position used for the handoff to live delivery.
+	position := map[string]any{"cursor": strconv.FormatInt(head, 10)}
+	if journal {
+		position["schema"] = 2
+	}
+	payload, _ := json.Marshal(position)
+	return writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", Payload: payload, CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
 }
 
 func (s *server) replayBudgetedRecord(w http.ResponseWriter, r *http.Request, workspaceID string, cursor int64) (int64, bool, bool) {
@@ -535,7 +569,7 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 		return cursor, false, false
 	}
 	if page.ResyncRequired {
-		return max(cursor, page.Head), false, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+		return page.Head, false, s.writeReplayResync(w, page.Head, false)
 	}
 	for _, record := range page.Records {
 		cursor = record.Seq

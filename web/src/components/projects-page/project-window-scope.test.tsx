@@ -4,10 +4,10 @@ import type { ReactNode } from 'react'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
-import { useProjectQueryWindow } from './project-query-window'
+import { useProjectQueryWindow, useProjectWindowFilterCounts } from './project-query-window'
 import { useProjectUpdateWindow } from './use-project-update-window'
 import type { SyncManifest, ProjectUpdate } from '@/types/flow'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, cancelPendingReads, request } from '@/lib/api-client'
 import { projectWindowSummary } from '@/lib/project-window-summary'
 import { releaseQueryWindowBytes, retainedQueryWindowBytes, retainQueryWindowBytes, QUERY_DIRECTORY_MAX_BYTES } from '@/lib/query-window-budget'
 import { PROJECT_WINDOW_RETRIES, projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -44,6 +44,19 @@ describe('scope and authorization barriers', () => {
     expect(hook.result.current.page!.items).toEqual(empty ? [] : [projectWindowSummary(project)])
     expect(hook.result.current.page!.total).toBe(empty ? 0 : 312)
     expect(api.listProjectRecords.mock.calls[0][2]).toBe('workspace')
+  })
+
+  it.each(['1', '2', '3'])('compares deletion version %s with the directory summary before accepting it', async version => {
+    const { wrapper, client, manifest } = scope()
+    const key = { kind: 'project', id: project.id }
+    client.install([{ key, version, completeness: 'deleted' }])
+    api.listProjectRecords.mockResolvedValueOnce({ items: [project], total: 1, hasMore: false })
+      .mockResolvedValue({ items: [], total: 0, hasMore: false })
+    api.fetchSyncBatch.mockResolvedValue({ authzEpoch: manifest.authzEpoch, items: [{ key, version: '2', completeness: 'summary', value: project }] })
+    const hook = renderHook(() => useProjectQueryWindow('workspace', {}), { wrapper })
+    await waitFor(() => expect(hook.result.current.page).toBeDefined())
+    expect(hook.result.current.page!.items).toEqual(version === '1' ? [projectWindowSummary(project)] : [])
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(version === '1' ? 1 : 2)
   })
 
   it('rejects a late page after revocation, even if its request returned rows', async () => {
@@ -199,6 +212,7 @@ it('coalesces dependency picker reads and defers them while hidden', async () =>
       hook.rerender()
     })
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
     await edit('1')
     await edit('2')
     expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
@@ -210,4 +224,82 @@ it('coalesces dependency picker reads and defers them while hidden', async () =>
     expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
     hook.unmount()
   } finally { visibility.mockRestore(); vi.useRealTimers() }
+})
+
+it('waits for visibility before filter counts and their final manifest check', async () => {
+  const { wrapper } = scope()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const show = () => act(async () => {
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  try {
+    api.listProjectRecords.mockImplementation(async () => {
+      visibility.mockReturnValue('hidden')
+      return { items: [], total: 3, hasMore: false }
+    })
+    const options = { status: [{ id: 'started', label: 'Started' }] }
+    const hook = renderHook(() => useProjectWindowFilterCounts(true, 'workspace', {}, options), { wrapper })
+    expect(api.listProjectRecords).not.toHaveBeenCalled()
+    await show()
+    expect(api.listProjectRecords).toHaveBeenCalledOnce()
+    expect(api.fetchSyncManifest).not.toHaveBeenCalled()
+    await show()
+    expect(api.fetchSyncManifest).toHaveBeenCalledOnce()
+    expect(hook.result.current.status?.[0].count).toBe(3)
+  } finally { visibility.mockRestore() }
+})
+
+it('cancels hidden project filter counts when signing out', async () => {
+  const { wrapper, client } = scope()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    const options = { status: [{ id: 'started', label: 'Started' }] }
+    renderHook(() => useProjectWindowFilterCounts(true, 'workspace', {}, options), { wrapper })
+    await act(async () => cancelPendingReads())
+    visibility.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.listProjectRecords).not.toHaveBeenCalled()
+    expect(projectWindowsFellBack(client)).toBe(false)
+  } finally { visibility.mockRestore() }
+})
+
+it('opens the new workspace window on a hidden workspace switch', async () => {
+  let data = scope().client.adapt()
+  const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+  api.listProjectRecords.mockResolvedValue({ items: [project], total: 1, hasMore: false })
+  const hook = renderHook((key: string) => useProjectQueryWindow(key, {}), { wrapper, initialProps: 'workspace' })
+  await waitFor(() => expect(hook.result.current.page).toBeDefined())
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    data = scope('member', 'epoch-2', 'next').client.adapt()
+    await act(async () => hook.rerender('next'))
+    expect(api.listProjectRecords.mock.calls.map(call => call[2])).toEqual(['workspace', 'next'])
+    expect(hook.result.current.page?.items).toHaveLength(1)
+  } finally { visibility.mockRestore() }
+})
+
+it.each([409, 503])('opens updates once while hidden and stops retries with the session (%i)', async status => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    const { wrapper } = scope()
+    const busy = vi.fn(async () => new Response(null, { status, headers: { 'Retry-After': '10' } }))
+    vi.stubGlobal('fetch', busy)
+    api.listProjectUpdates.mockImplementation((_id, signal) => request('/api/projects/p/updates', { signal }))
+    renderHook(() => useProjectUpdateWindow('p', []), { wrapper })
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await tick(5000)
+    expect(busy).toHaveBeenCalledOnce()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick(4999)
+    expect(busy).toHaveBeenCalledOnce()
+    await tick(1)
+    expect(busy).toHaveBeenCalledTimes(2)
+    cancelPendingReads()
+    expect(api.listProjectUpdates.mock.calls.at(-1)![1].aborted).toBe(true)
+    await tick(60_000)
+    expect(busy).toHaveBeenCalledTimes(2)
+  } finally { visibility.mockRestore(); vi.unstubAllGlobals(); vi.useRealTimers() }
 })

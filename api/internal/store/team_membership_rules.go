@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -110,31 +112,123 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 	return settings, nil
 }
 
-// lockTeamMembers locks the membership rows of the team, and before them the
-// workspace membership of whoever asks: a team settings write takes the rows of
-// its actor in the same order. These are two statements, because a planner may
-// change the order within one. Their team roles are read after this: two people
-// who ask about one team would each hold a row the other needs.
-func lockTeamMembers(ctx context.Context, tx *sqlTx, workspaceID, teamID, askingID string) error {
-	if askingID != "" {
-		if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, askingID); err != nil {
-			return err
+// lockTeamParentLinks checks the planned chains in one read. Only a
+// different chain needs a new plan. Its new links are locked on retry,
+// before the transaction using that plan can commit.
+func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, workspace string, cached map[string]domain.TeamSettings, planned []string) (map[string]domain.TeamSettings, error) {
+	lock := s.documentBodyReadLock()
+	clause, args := bindList("record_key", planned)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var updated map[string]domain.TeamSettings
+	for rows.Next() {
+		var id string
+		var parent sql.NullString
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, err
+		}
+		if cached[id].ParentTeamID != parent.String {
+			if updated == nil {
+				updated = make(map[string]domain.TeamSettings, len(cached))
+				maps.Copy(updated, cached)
+			}
+			updated[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent.String}
 		}
 	}
-	return lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`, workspaceID, teamID)
+	if updated == nil {
+		updated = cached
+	}
+	return updated, rows.Err()
 }
 
-// lockMembershipsOf locks the user's membership of the workspace and then those
-// of its teams, before the end of a membership changes the first of them: that
-// moves the access epoch, for which the holder of another row may be waiting.
+// Lock the target and the person asking in primary key order. The team
+// owner check needs the whole first team. On ancestors only the two
+// people's grants can be read or changed.
+func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChangeRequest, chain []string) (string, error) {
+	ws, user := request.WorkspaceID, request.UserID
+	locking := !request.DryRun && tx.dialect != "sqlite"
+	asking := ""
+	if request.Member && request.Allow != nil {
+		asking = request.ActorID
+	}
+	users := []string{user}
+	if asking != "" && asking != user {
+		users = append(users, asking)
+		slices.Sort(users)
+	}
+	if locking && request.Member {
+		clause, args := bindList("id", users)
+		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE `+clause+` ORDER BY id FOR SHARE`, args...); err != nil {
+			return "", err
+		}
+	}
+	var role, status string
+	for _, id := range users {
+		if id != user {
+			if locking {
+				if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, ws, id); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		lock := ""
+		if locking && request.Member {
+			lock = " FOR SHARE"
+			if asking == user {
+				lock = " FOR UPDATE"
+			}
+		}
+		err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`+lock, ws, user).Scan(&role, &status)
+		if databaseDeadlock(err) || databaseLockWait(err) {
+			return "", err
+		}
+		if _, err := activeMutationRole(role, status, err); err != nil {
+			return "", err
+		}
+	}
+	if !locking {
+		return role, nil
+	}
+	where, args := "team_id=?", []any{ws, request.TeamID}
+	if request.Member && len(chain) > 1 {
+		teams, parents := bindList("team_id", chain[1:])
+		people, ids := bindList("user_id", users)
+		where = "(" + where + " OR (" + teams + " AND " + people + "))"
+		args = append(append(args, parents...), ids...)
+	}
+	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY team_id,user_id FOR UPDATE`, args...)
+}
+
+// lockMembershipsOf takes the account, workspace membership and all team
+// memberships before locking the workspace or moving its access epoch.
 func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
 	if s.dialect == "sqlite" {
-		return nil
+		return tx.lockSQLiteOAuthWriter(ctx)
+	}
+	if err := lockMembershipAccount(ctx, tx, userID); err != nil {
+		return err
 	}
 	if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {
 		return err
 	}
-	return lockRows(ctx, tx, `SELECT team_id FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY team_id FOR UPDATE`, workspaceID, userID)
+	return lockDepartingTeams(ctx, tx, workspaceID, userID)
+}
+
+func lockMembershipAccount(ctx context.Context, tx *sqlTx, userID string) error {
+	lock := " FOR UPDATE"
+	if tx.dialect == "postgres" {
+		// Keep the account writer lock compatible with key references.
+		// Team additions also hold the workspace membership below.
+		lock = " FOR NO KEY UPDATE"
+	}
+	if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=?`+lock, userID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // readAskingRoles reads the roles of request.ActorID in the workspace and the
@@ -265,10 +359,9 @@ func (s *SQLiteStore) unchangedTeamParents(ctx context.Context, tx *sqlTx, works
 	return settings, nil
 }
 
-// changeCheckedTeamMembership runs an addition that request.Allow decides. It
-// writes nothing before its commit, so a lost race or a changed parent team is
-// the same request again.
-func (s *SQLiteStore) changeCheckedTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
+// addTeamMembership retries a rolled-back addition with fresh membership
+// rows. Only the final attempt supplies changes for the audit log.
+func (s *SQLiteStore) addTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
 	var result TeamMembershipChangeResult
 	var chain []string
 	attempts := fullMutationAttempts
@@ -285,4 +378,35 @@ func (s *SQLiteStore) changeCheckedTeamMembership(ctx context.Context, request T
 		return err
 	}, nil)
 	return result, err
+}
+
+// TeamOperationAllowed checks the team's permission for an operation.
+func TeamOperationAllowed(settings domain.TeamSettings, permission, teamRole, workspaceRole string) bool {
+	if workspaceRole == "guest" {
+		return false
+	}
+	if teamRole == "owner" {
+		return true
+	}
+	if strings.TrimSpace(permission) == "" {
+		// A permission the team never stored (teams created before the setting existed, or by a path that did not
+		// store it) is the default the team settings show: "allMembers" (teamSettings). Reading the unset value as
+		// "nobody but owners" refused every member, e.g. pinning a link or document to Team resources.
+		permission = "allMembers"
+	}
+	if permission == "teamMembers" {
+		return teamRole == "member"
+	}
+	if permission == "allMembers" {
+		// "allMembers" refers to every member of this team. Team visibility is
+		// controlled separately and must never grant mutation rights to an
+		// unrelated workspace member.
+		return teamRole == "member"
+	}
+	return false
+}
+
+// CanAddMember applies the rule for adding someone else to a team.
+func (g TeamMembershipGain) CanAddMember() bool {
+	return isWorkspaceAdminRole(g.WorkspaceRole) || TeamOperationAllowed(g.Settings, g.Settings.MemberPermission, g.TeamRole, g.WorkspaceRole)
 }

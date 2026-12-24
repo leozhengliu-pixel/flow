@@ -32,6 +32,7 @@ import {
   TRIAGE_CHANGED_EVENT, TRIAGE_SHORTCUTS, triageDisplayKey, triageIssueFilter, writeTriageDisplay, type TriageActionKind, type TriageDisplaySettings, type TriageOrdering,
 } from './triage-model'
 import { TriageResponsibilityDialog } from './triage-responsibility-dialog'
+import { MyIssuesListError } from '@/components/my-issues/my-issues-list'
 import { TriageEmptyPage, TriageIllustration, TriageNotSelectedPage } from './triage-not-selected-page'
 import './triage.css'
 
@@ -80,7 +81,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   const predicate = useCallback((issue: Issue) => isTriageCandidate(issue, team.id), [team.id])
   const query = useMemo(() => ({ teamId: team.id, archived: 'false' as const, filter: triageIssueFilter() }), [team.id])
-  const { issues, loading } = useScopedIssueRecords(data, query, predicate, enabled)
+  const { issues, loading, error, retry } = useScopedIssueRecords(data, query, predicate, enabled)
   const options = useMemo(() => explorerPropertyOptions(data, issues), [data, issues])
   const active = useMemo(() => issues.filter(issue => !isSnoozed(issue)), [issues])
   const visible = useMemo(() => sortTriageIssues(applyExplorerFilters(display.showSnoozed ? issues : active, filters, data), display), [active, data, display, filters, issues])
@@ -184,7 +185,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     </div>
   </header>
 
-  const rows = loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
+  const rows = error ? <MyIssuesListError message={error} onRetry={retry}/> : loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
     key={issue.id}
     issue={issue}
     data={data}
@@ -205,8 +206,8 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   </div>
 
   const selection = controlled ? (selectedKey ? detail : undefined) : (selected ? renderIssue?.(selected) : undefined)
-  const rightPane = selection ?? (loading && !issues.length
-    ? <div className="flow-triage-not-selected" aria-busy="true"/>
+  const rightPane = selection ?? ((loading || error) && !issues.length
+    ? <div className="flow-triage-not-selected" aria-busy={loading || undefined}/>
     : active.length === 0 ? <TriageEmptyPage onCreate={onCreateIssue}/> : <TriageNotSelectedPage issueCount={active.length} onCreate={onCreateIssue}/>)
 
   return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(selectedKey)}>

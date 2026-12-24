@@ -826,13 +826,10 @@ func TestMetadataSearchRollbackAndSameContentAvoidIndexWrites(t *testing.T) {
 }
 
 func TestMetadataSearchPagesKeepSortAndTieOrder(t *testing.T) {
-	repo := openSearchOrderRepo(t)
-	defer repo.Close()
-	data := repo.Bootstrap()
+	fixture := journalScaleDatabase(t)
+	repo := fixture.SQLiteStore
+	data := fixture.data
 	ctx := context.Background()
-	t.Cleanup(func() {
-		_, _ = repo.db.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key LIKE 'tie-doc-%'`, data.Workspace.URLKey)
-	})
 	policy, access, err := repo.IssueQueryAccess(ctx, data.Workspace.URLKey, data.Viewer.ID)
 	if err != nil {
 		t.Fatal(err)

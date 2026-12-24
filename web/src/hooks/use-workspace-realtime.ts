@@ -4,7 +4,7 @@ import { realtimeClientId, updatePresence } from '@/lib/api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
-import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, usesServerInboxCount } from '@/lib/inbox-unread'
 import { saveRealtimeCursor } from '@/lib/realtime-cache'
 import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
@@ -23,7 +23,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, localBaseline, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -37,6 +37,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   committedCursor?: () => string | undefined
   resourceWindow?: boolean
   localWorkspaceId?: string
+  localBaseline?: string
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
@@ -48,19 +49,40 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const [connected, setConnected] = useState(false)
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
+  const detailRef = useLatestRef(issueId)
   const ownerRef = useLatestRef(onStoreOwner)
   const errorRef = useLatestRef(onReplayError)
   const pendingRef = useLatestRef(onPendingEdits)
   // Advancing the list snapshot must not release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
-  const baselineRef = useLatestRef(() => (issueView ? committedCursor?.() : undefined) ?? baselineCursor)
+  const baselineRef = useLatestRef(baselineCursor)
+  const committedRef = useLatestRef(issueView ? committedCursor : undefined)
   const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
   const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
   const authzEpoch = surface && snapshot?.sync?.authzEpoch
   const windowClient = surface ? syncClientFor(snapshot) : undefined
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
+
+  const inboxWorkspace = workspaceKey ?? snapshot?.workspace.urlKey
+  const inboxViewer = viewerId ?? snapshot?.viewer?.id
+  const inboxEpoch = snapshot?.sync?.authzEpoch
+  const capabilities = JSON.stringify(snapshot?.sync?.capabilities ?? [])
+  // The open list keeps its baseline even if the retained storage hint disappears.
+  const localIssues = issueView && (localBaseline !== undefined || localWorkspaceId !== undefined)
+  const inboxBaseline = localIssues ? JSON.stringify([localBaseline, baselineCursor]) : undefined
+  const hasSnapshot = Boolean(snapshot)
+  const serverBadge = usesServerInboxCount(snapshot, localIssues)
+  const serverBadgeRef = useLatestRef(serverBadge)
+  useEffect(() => {
+    inboxUnread.configure(inboxWorkspace && inboxViewer ? {
+      workspaceKey: inboxWorkspace, viewerId: inboxViewer, capabilities: JSON.parse(capabilities),
+      authzEpoch: inboxEpoch, baseline: inboxBaseline,
+    } : undefined)
+    if (inboxWorkspace && serverBadge && hasSnapshot) inboxUnread.schedule(inboxWorkspace, 0)
+  }, [inboxWorkspace, inboxViewer, capabilities, inboxEpoch, inboxBaseline, serverBadge, hasSnapshot])
+  useEffect(() => () => inboxUnread.configure(), [])
 
   // Pending edits belong to the workspace across list and stream refreshes.
   const outboxRef = useRef<ReturnType<typeof connectLocalOutbox> | undefined>(undefined)
@@ -118,6 +140,15 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
               const detail: IssueQueryInvalidation = { workspaceKey, issueId: event.aggregateId, issue: event.payload?.issue, force, eventId: force && announcedForce || event.id }
               if (force) announcedForce = undefined
               window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail }))
+            }
+            if (scope && issueView && detailRef.current && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
+              window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
+            }
+            // Both local and paged lists read the same badge independently of row recovery.
+            if (serverBadgeRef.current && viewerId && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
+              if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspaceKey)
+              else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 2000)
+              window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }))
             }
             const cursor = await syncRef.current(event)
             if (!disposed) queue.complete(delivery, cursor || undefined)
@@ -180,7 +211,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (!scope || event.type !== 'resync' && event.type !== 'workspace.resync_required') clearNavigationCache(viewerId, workspaceKey)
         // Revoke cached query rows immediately, even while an older apply is
         // waiting on the network. Reconciliation below remains ordered.
-        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueId: event.aggregateId, force: true, eventId: event.id } satisfies IssueQueryInvalidation }))
+        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueId: event.aggregateId, force: true, eventId: event.id, reconnect: event.type === 'resync' || event.type === 'workspace.resync_required' } satisfies IssueQueryInvalidation }))
         if (forcedInvalidation.test(event.type)) announcedForce = event.id
       }
       // Agent task pushes (streamed thoughts and output) refresh only the task panels of their resource. They skip the
@@ -244,7 +275,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
-      cursor: () => syncV2 ? syncCursor : scope ? baselineRef.current() : legacyBaseline,
+      cursor: () => syncV2 ? syncCursor : scope ? committedRef.current?.() ?? baselineRef.current : legacyBaseline,
       onAppliedCursor: checkpoint,
       onStatus: connected => { if (!disposed) setConnected(connected) },
       onMessage,
@@ -257,7 +288,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, baselineRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return
@@ -274,5 +305,5 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     }
   }, [issueId, route, workspaceKey, viewerId])
 
-  return { connected, presence, clientId: realtimeClientId() }
+  return { connected, presence, localIssues, clientId: realtimeClientId() }
 }

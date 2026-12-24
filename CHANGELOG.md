@@ -7,6 +7,44 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
+- Guests can accept a higher role. Suspended members who return by invitation get the invited role.
+- Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
+- The directory waits for activation before inviting an existing account. It saves the account, profile, membership and any invitation together before sending email.
+- Directory group updates now match the same account IDs as directory user lookups. External IDs still require an exact match.
+- Directory group audits show the members and roles each update actually changed, including changes made after a role mapping is edited.
+- When you accept an invitation, you join the workspace. Of the invited teams, you join only those the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.
+- Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.
+- Live updates and local issue sync keep their place when a workspace changes its address.
+- Issue edits now start sending immediate notification emails as soon as the edit is saved.
+- Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
+- Re-adding someone to a sub-team checks its current parents. When a guest becomes a member or a suspended member returns, they also join the current parents of their existing teams.
+- A sole workspace owner can switch to the administrator role.
+- Erasing a workspace member checks that another active administrator will remain.
+- New members managed by the directory join with their current directory role, including group assignments. Existing managed members keep their role.
+- A recorded suspension takes precedence over an earlier invitation.
+- Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
+- When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
+- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role. Once provisioning is off or all directory tokens are revoked, adding or restoring another administrator leaves manually assigned roles in place.
+- Issue views offer Try again when loading fails and show progress while a new read runs.
+- Workspaces and issue lists load in background tabs. After a failure they wait for a visible tab and follow the server’s retry delay. Retry shows loading progress again.
+- During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
+- Signing out cancels pending reads and clears workspace retry counts.
+- Issue lists and totals clear immediately when access changes or the workspace resets.
+- Realtime connections allow 90 seconds for the first event and resume from the last applied change after sleep.
+- Realtime connections send streaming headers only when the first event is ready.
+- Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
+- When the server shuts down during a realtime connection attempt, it tells the client when to try again.
+- Issue lists and counts keep their current results and retry when the server is temporarily busy.
+- Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
+- Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
+- If sign-in expires or access ends while live updates are connecting, the server returns a 401 or 403 error. If the server cannot read the latest change, it returns 503 with a retry delay and a JSON error.
+- A team’s project list includes projects from its active sub-teams that you can see. It starts over when that set of teams changes. Other team changes keep your place in the list.
+- Projects keeps the current rows after a temporary refresh failure and tries again when another edit arrives. If your session expires, the list clears or the workspace reloads.
+- Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.
+- A tab still opening when you sign out elsewhere checks your session again before showing your workspace.
+- After a refresh, live updates resume from the current workspace position even when the page remembers a later one. Open issue history and the inbox badge also refresh on pages that store issues locally.
+- When a reconnecting page has missed more changes than the live stream can replay, the server now asks it to refresh right away.
 - Deleting an issue keeps sub-issues you can’t edit, along with everything below them. The confirmation excludes only sub-issues known to be read-only and explains when they will stay. Undo puts detached sub-issues back unless they have a new parent. Recently deleted checks current access when listing, restoring or permanently deleting an item. Document rules stay the same.
 
 - Removing a relation between two issues now needs read access to both, as adding one does. For someone who cannot see the other issue the relation is not shown, and removing it answers 404.
@@ -26,6 +64,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. Signing out clears remaining edits and signs you out of other tabs too.
 - Open project lists now show teammates’ new projects, edits, health updates, archives, restores and deletions. Lists that load more as you scroll keep your place when a teammate deletes a project off screen. Projects you lose access to disappear immediately.
 - Projects keeps updating counts when issues are deleted or their service targets or triage suggestions change. If edits interrupt a page change, Projects retries that page. Closing a list or picker cancels pending requests.
+- Changing a team's parent loads the workspace if the server hasn't seen it yet. If the workspace disappears during the change, the server asks the client to retry.
+- Concurrent additions of the same person to a team record one addition. If the second request changes the role, the audit log records that change separately.
+- Team joins, invitations and parent changes now check current memberships and parent teams in the transaction that adds people.
+- Directory role changes now check that another active administrator remains in the workspace.
 - Show the issue identifier, title and state in the Inbox even when notifications refresh while the issue is loading.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
 - Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
@@ -40,6 +82,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Check access again when a notification email, email digest or personal chat message is sent. One about an issue, document, review, project, initiative or update thread goes only to active members who can open it at that moment, a Pulse summary only to those who can open everything it names, a notice about a disabled webhook only to administrators who can open the webhook, a request to approve a coding session only to people who can open the session, and a digest lists and counts only what its recipient can open. If access cannot be checked, nothing is sent and the check is retried up to 8 times. A digest entry that cannot be read waits for the next digest. An agent's reply creates a notification only for people who can open the issue or project of its thread. Invitations, sign-in links and password mail are unchanged.
 - Send reminders about project updates by email, email digest and personal chat message with the project's name, a link to the project and the line the Inbox shows. A reminder that was archived or deleted meanwhile, or is older than three days, is not sent. Desktop notifications show the same line.
 - Send a team-restricted API key only the realtime notification events that its Inbox lists.
+- Keep the workspace viewer stable when people take turns editing. Check current membership again before an editor takes over as viewer. If that person leaves, is suspended or becomes a guest, the active owner or longest-serving active admin takes over. Email triage notifies the designated readers even when one is the workspace viewer. Code review notices go to the named reviewers, or to the linked author when none match. Integration messages go to the person who connected the integration when they are still a member.
+- Return 503 with `Retry-After` when the last policy read before a save reaches its own deadline and the transaction rolls back.
 - Apply the workspace's session duration to open document and issue editing connections. A connection closes when its session is older than the workspace allows; the session stays valid for other workspaces.
 - A realtime issue event holds only the projected issue and the ids of issues its viewer can read. Someone who loses an issue is still told to drop it.
 - Send progress of a workflow run only to people and API keys that can open the workflow.
@@ -71,6 +115,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Keep looking up a document's linked projects quickly after many edits. Older copies of the project list no longer hold the memory set aside for this lookup, so later saves do not have to search all projects again.
 - Send missed changes without a delay of several seconds when many tabs open again at the same moment, for example after a restart. A change too large to send at that moment asks the client to load everything again instead of ending the stream without a word.
 - Open realtime event streams reliably when many tabs connect at the same moment. Each stream pays its queue and its first frame from the memory it reserved for opening, so it does not depend on what other openings hold. A stream that still cannot send its first frame is answered with 503 and `Retry-After`.
+- Deliver missed changes to every tab when many tabs return at the same moment and use all memory reserved for realtime streams. Before, some of these streams ended without a word. A stream whose queue has no room for a change now asks the client to reconnect.
 - Spread the reconnects of open tabs after the server closed their realtime event streams at the same moment. A tab waits a random time between half and all of its retry delay; the first retry still comes within one second.
 - Apply the workspace's sign-in rules to open realtime event streams: single sign-on, allowed sign-in methods, second factor and session duration. A stream whose session does not satisfy them is closed at once, or within 15 seconds when no other server announced the change.
 - Check the session or API key of an open realtime event stream before anything is sent on it. The stream closes when the session ends, the key is revoked or expires, or the member is suspended or removed. Nothing is sent on an answer that is older than one second, or than three seconds while the database is slow, and idle streams close within 15 seconds even when no other server announced the change. When the check gets no answer because the server is busy, nothing is sent and the client is asked to come back; a new stream is then answered with 503 and `Retry-After`.

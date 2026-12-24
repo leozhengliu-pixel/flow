@@ -100,12 +100,9 @@ const beatIntervalMs = 700
 const leaderTimeoutMs = 1_800
 const reconnectBaseMs = 1_000
 const reconnectMaxMs = 15_000
-/**
- * The server sends a `keepalive` event every 15 seconds. A stream that has sent
- * them and then goes quiet this long is dead without an error (a proxy that
- * kept the connection after the API restarted, a dropped NAT mapping, a laptop
- * that slept): it is reconnected like a failed one.
- */
+const restoreRetryMaxMs = 5 * 60_000
+const openingSilenceMs = 90_000
+// After the first frame allow three missed keepalives.
 export const STALE_STREAM_MS = 45_000
 const staleCheckMs = 5_000
 // The server marshals `id` then `type` first; only these two carry the roster.
@@ -139,21 +136,22 @@ function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cu
     const event = JSON.parse(message.data)
     if (!event || typeof event !== 'object') return { cursor: fallback }
     const type = typeof event.type === 'string' ? event.type : undefined
-    if (type === 'connected') {
+    if (type === 'connected' || type === 'workspace.resync_required') {
       const head = event.payload?.cursor
       const syncV2 = schema === SYNC_V2_STREAM_SCHEMA || schema === QUERY_WINDOW_STREAM_SCHEMA
       if (syncV2 !== (event.payload?.schema === 2)) return { type }
       if (typeof head === 'string' && /^\d+$/.test(head) || Number.isSafeInteger(head) && head >= 0) return { type, head: String(head) }
       return { type }
     }
-    if (/^(presence\.updated$|resync$|workspace\.resync_required$|coding_session\.|loop_run\.|notification\.created$)/.test(type ?? '') || type?.startsWith('agent_task.') && type !== 'agent_task.replied') return { type }
+    if (/^(presence\.updated$|resync$|coding_session\.|loop_run\.|notification\.created$)/.test(type ?? '') || type?.startsWith('agent_task.') && type !== 'agent_task.replied') return { type }
     if (typeof event.seq === 'string' && /^[1-9]\d*$/.test(event.seq)) return { type, cursor: event.seq }
     if (typeof event.seq === 'number' && Number.isSafeInteger(event.seq) && event.seq > 0) return { type, cursor: String(event.seq) }
     return { type, cursor: fallback }
   } catch { return { cursor: fallback } }
 }
 
-type PendingDelivery = { cursor?: string; recoveredCursor?: string; done: boolean }
+type PendingReset = { head: string; restoreFrom?: string }
+type PendingDelivery = { fresh?: boolean; cursor?: string; recoveredCursor?: string; reset?: PendingReset; done: boolean }
 
 class SharedRealtime {
   private readonly env: SharedRealtimeEnv
@@ -168,10 +166,10 @@ class SharedRealtime {
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private staleTimer?: ReturnType<typeof setInterval>
   private retry = 0
-  /** The server sends keepalive events (see STALE_STREAM_MS). */
-  private keepalives = false
+  private openingRetry = 0
+  private restoring = false
   private cursor?: string
-  private readonly initialSince?: string
+  private startCursor?: string
   private generation = 0
   private baselineStarted = false
   private pending: PendingDelivery[] = []
@@ -196,7 +194,7 @@ class SharedRealtime {
       + (options.authzEpoch ? ':epoch:' + encodeURIComponent(options.authzEpoch) : '')
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
-    this.initialSince = options.cursor?.()
+    this.startCursor = options.cursor?.()
   }
 
   start() {
@@ -280,6 +278,7 @@ class SharedRealtime {
     this.options.onStatus(false)
     this.post({ k: 'status', from: this.tabId, connected: false })
     this.retry = 0
+    this.restoring = false
     if (this.heartbeat) this.post({ k: 'beat', from: this.tabId })
     this.connect()
   }
@@ -296,26 +295,51 @@ class SharedRealtime {
 
   // ---- leader stream ---------------------------------------------------
 
+  private scheduleReconnect(longest: number) {
+    // Spread reconnects over the second half of the wait.
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = setTimeout(() => this.connect(), longest * (1 + Math.random()) / 2)
+  }
+
+  private resetRetry() {
+    // A snapshot may finish after the server has already closed the stream.
+    if (this.restoring && this.retry > 1 && this.role === 'leader' && this.reconnectTimer !== undefined) {
+      this.scheduleReconnect(reconnectBaseMs)
+    }
+    this.restoring = false
+    this.openingRetry = 0
+    this.retry = 0
+  }
+
+  private captureStart() {
+    this.advance()
+    // Hold the last applied position until this tab covers the reset.
+    // Retry at that head until a fresh delivery hands the position back
+    // to this tab's journal, including after a restore or promotion.
+    if (this.options.localStore?.issueView && !this.pending.some(item => item.reset)) {
+      this.startCursor = this.cursor ?? this.options.cursor?.()
+    }
+  }
+
   private connect() {
     if (this.disposed || this.role !== 'leader') return
+    this.reconnectTimer = undefined
     this.greetingHead = undefined
-    // Only this tab's committed list checkpoint can advance an Issues wakeup.
-    if (this.options.localStore?.issueView) this.cursor = this.options.cursor?.()
-    const stream = this.env.createStream(this.options.url(this.cursor ?? this.initialSince))
+    this.captureStart()
+    const stream = this.env.createStream(this.options.url(this.cursor ?? this.startCursor))
     this.stream = stream
-    // Stale-stream watchdog, armed by the first keepalive any stream of this
-    // tab received (a server without them is never timed out). A reconnected
-    // stream is watched from the start: one that dies before its first
-    // keepalive (a proxy kept it open while the API went away) is no better.
     let lastSeen = Date.now()
+    let lastCheck = lastSeen
+    let received = false
+    this.openingRetry = this.retry
     stream.onopen = () => {
       if (this.stream !== stream) return
-      lastSeen = Date.now()
+      this.retry = 0
       this.options.onStatus(true)
       this.post({ k: 'status', from: this.tabId, connected: true })
       // Subscribe first, then recover the baseline. A disk cursor alone is
       // never evidence that this tab holds the entities through that cursor.
-      if (!this.cursor && !this.initialSince) this.accept(this.resyncMessage(), this.baselineStarted)
+      if (!this.cursor && !this.startCursor) this.accept(this.resyncMessage(), this.baselineStarted)
     }
     const fail = () => {
       if (this.stream !== stream) return
@@ -324,33 +348,40 @@ class SharedRealtime {
       // retry: it resends a `connected_*` marker as Last-Event-ID (no replay)
       // and gives up for good on a non-2xx response.
       this.closeStream()
+      this.advance()
       this.options.onStatus(false)
       this.post({ k: 'status', from: this.tabId, connected: false })
       this.options.localStore?.onDisconnect()
-      const longest = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** this.retry++)
-      // A server that closes its streams closes all of them at once. Clients
-      // spread over the second half of the wait instead of returning together.
-      this.reconnectTimer = setTimeout(() => this.connect(), longest * (1 + Math.random()) / 2)
+      const ceiling = this.restoring ? restoreRetryMaxMs : reconnectMaxMs
+      this.scheduleReconnect(Math.min(ceiling, reconnectBaseMs * 2 ** this.retry++))
     }
     stream.onerror = fail
     stream.onmessage = event => {
       if (this.stream !== stream) return
+      received = true
       lastSeen = Date.now()
       this.accept({ data: event.data, lastEventId: event.lastEventId }, true)
     }
     stream.addEventListener?.('keepalive', () => {
       if (this.stream !== stream) return
-      this.retry = 0
-      this.keepalives = true
+      received = true
+      this.resetRetry()
       lastSeen = Date.now()
     })
     clearInterval(this.staleTimer)
     this.staleTimer = setInterval(() => {
-      if (this.keepalives && Date.now() - lastSeen > STALE_STREAM_MS) fail()
+      const now = Date.now()
+      const slept = now - lastCheck > STALE_STREAM_MS
+      lastCheck = now
+      if (slept && now - lastSeen > STALE_STREAM_MS && (this.cursor || this.startCursor)) {
+        this.closeStream()
+        this.connect()
+      } else if (now - lastSeen > (received ? STALE_STREAM_MS : openingSilenceMs)) fail()
     }, staleCheckMs)
   }
 
   private closeStream() {
+    this.greetingHead = undefined
     clearInterval(this.staleTimer)
     this.staleTimer = undefined
     const stream = this.stream
@@ -362,17 +393,18 @@ class SharedRealtime {
 
   // ---- delivery --------------------------------------------------------
 
-  private accept(message: RealtimeMessage, broadcast: boolean) {
+  private accept(message: RealtimeMessage, broadcast: boolean, historical = false) {
     const position = appliedMessagePosition(message, this.options.schema)
     const resync = position.type === 'resync' || position.type === 'workspace.resync_required'
-    // Opening and receiving a greeting can still end in an immediate resync.
-    if (broadcast && position.type !== 'connected' && !resync) this.retry = 0
+    // A server-requested reset still backs off until recovery makes progress.
+    if (broadcast && resync) this.retry = this.openingRetry
+    if (broadcast && position.type !== 'connected' && !resync) this.resetRetry()
     if (!this.baselineStarted) {
       this.baselineStarted = true
       // A live broadcast can precede the leader's hello replay. Recover once
       // before acknowledging either, so that a late replay cannot fall behind
       // an already acknowledged live cursor during a subsequent failover.
-      const ownedLeaderBaseline = this.role === 'leader' && (this.cursor || this.initialSince)
+      const ownedLeaderBaseline = this.role === 'leader' && (this.cursor || this.startCursor)
       if (!ownedLeaderBaseline && !resync) this.accept(this.resyncMessage(this.role === 'follower'), false)
     }
     if (presenceMessage.test(message.data)) this.presence = message
@@ -381,48 +413,89 @@ class SharedRealtime {
     const cursor = position?.cursor
     // Sparse numeric sequences are valid: continuity refers to deliveries,
     // including ignored messages, rather than every integer in the journal.
-    const held = this.cursor ?? this.initialSince
-    // The greeting precedes the first list read. A mid-stream resync has no
-    // position of its own, so keep the last applied delivery in that case.
-    const limit = resync ? this.greetingHead : undefined
-    this.greetingHead = position.head
-    if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) return
+    // A restored workspace can send live rows below the old position
+    // while the reset is still being applied.
+    if (!historical && !broadcast && position.type === 'connected') this.captureStart()
+    const held = this.cursor ?? this.startCursor
+    // Replay can pass the opening head. Its reset carries the actual limit.
+    // Older streams supply only a greeting, usable until delivery reaches it.
+    const limit = position.type === 'workspace.resync_required' ? position.head ?? this.greetingHead : undefined
+    if (!historical) {
+      if (position.type === 'connected') this.greetingHead = position.head
+      else if (resync || this.greetingHead && cursor && (!/^\d+$/.test(cursor) || BigInt(cursor) >= BigInt(this.greetingHead))) this.greetingHead = undefined
+    }
+    if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) {
+      const reset = this.pending.findLast(item => item.reset)?.reset
+      if (!reset || BigInt(cursor) <= BigInt(reset.head)) return
+    }
+    if (limit && this.options.localStore?.issueView) {
+      // An earlier, higher head no longer exists after a restore.
+      for (const item of this.pending) {
+        if (item.reset && BigInt(item.reset.head) > BigInt(limit)) item.reset = undefined
+      }
+    }
+    // Compare with the position at receipt. An earlier reset may finish
+    // while this one waits and move the journal past both heads.
+    const restoreFrom = limit && held && /^\d+$/.test(held) && BigInt(held) > BigInt(limit) ? held : undefined
+    if (broadcast && restoreFrom) this.restoring = true
+    let reset: PendingReset | undefined = limit ? { head: limit, restoreFrom } : undefined
     let delivery = message
     if (this.pending.length >= replayMaxEvents) {
+      // The replacement snapshot inherits the last outstanding reset,
+      // even when the frame that fills the queue has no cursor.
+      reset ??= this.pending.findLast(item => item.reset)?.reset
       this.generation++
       this.pending = []
       delivery = this.resyncMessage()
     }
     const generation = this.generation
-    const item: PendingDelivery = { cursor, done: false }
+    const item: PendingDelivery = { fresh: !historical && (position.type === 'connected' || !!cursor), cursor: reset ? undefined : cursor, reset, done: false }
     this.pending.push(item)
     const acknowledge: RealtimeAcknowledge = recoveredCursor => {
       if (this.disposed || generation !== this.generation || item.done) return
-      if (limit && recoveredCursor && /^\d+$/.test(recoveredCursor)) {
-        item.recoveredCursor = BigInt(limit) < BigInt(recoveredCursor) ? limit : recoveredCursor
+      if (!this.options.localStore?.issueView && item.reset && recoveredCursor && /^\d+$/.test(recoveredCursor)) {
+        item.recoveredCursor = BigInt(item.reset.head) < BigInt(recoveredCursor) ? item.reset.head : recoveredCursor
       }
       item.done = true
-      let advanced = false
-      while (this.pending[0]?.done) {
-        const completed = this.pending.shift()!
-        // Retained lists acknowledge journal wakeups before applying rows.
-        // Only the list snapshot supplies a resume point for this subscription.
-        if (this.options.localStore?.issueView) continue
-        // A replacement snapshot can be behind a previous server's position.
-        if (completed.recoveredCursor) {
-          this.cursor = completed.recoveredCursor
-          advanced = true
-        } else if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
-          this.cursor = completed.cursor
-          advanced = true
-        }
-      }
-      if (advanced && this.cursor) this.options.onAppliedCursor?.(this.cursor)
+      this.advance()
     }
     if (delivery === message) acknowledge.cursor = cursor
     acknowledge.pending = () => !this.disposed && generation === this.generation && !item.done
     try { this.options.onMessage(delivery, acknowledge) }
     catch { /* An unacknowledged delivery is replayed or recovered, never skipped. */ }
+  }
+
+  private advance() {
+    let advanced = false
+    while (this.pending[0]?.done) {
+      const completed = this.pending[0]
+      const reset = completed.reset
+      if (reset && this.options.localStore?.issueView) {
+        // Empty journal pages also move the event checkpoint. Until this
+        // tab has applied it, later acknowledgements stay behind the reset.
+        const applied = this.options.cursor?.()
+        if (!applied || !/^\d+$/.test(applied) || BigInt(applied) < BigInt(reset.head)) break
+        // A pre-restore checkpoint cannot confirm a smaller head.
+        if (reset.restoreFrom && BigInt(applied) >= BigInt(reset.restoreFrom)) break
+        completed.recoveredCursor = reset.head
+      }
+      this.pending.shift()
+      // A replacement snapshot can be behind a previous server's position.
+      if (completed.recoveredCursor) {
+        if (completed.recoveredCursor !== (this.cursor ?? this.startCursor)) this.resetRetry()
+        this.cursor = completed.recoveredCursor
+        advanced = true
+      } else if (this.options.localStore?.issueView) {
+        if (completed.fresh && this.cursor) {
+          this.startCursor = this.options.cursor?.() ?? this.cursor
+          this.cursor = undefined
+        }
+      } else if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
+        this.cursor = completed.cursor
+        advanced = true
+      }
+    }
+    if (advanced && this.cursor) this.options.onAppliedCursor?.(this.cursor)
   }
 
   private resyncMessage(followerBaseline = false): RealtimeMessage {
@@ -468,7 +541,7 @@ class SharedRealtime {
         return
       case 'msg':
         if (this.role === 'leader' && !wire.to) return
-        this.accept({ data: wire.data, lastEventId: wire.lastEventId }, false)
+        this.accept({ data: wire.data, lastEventId: wire.lastEventId }, false, !!wire.to)
         return
       case 'status':
         if (this.role !== 'leader') {

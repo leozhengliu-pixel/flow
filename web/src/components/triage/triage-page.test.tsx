@@ -58,6 +58,15 @@ describe('TriagePage', () => {
   })
   afterEach(() => { localStorage.clear(); vi.unstubAllGlobals() })
 
+  it('offers a retry instead of an empty queue after a failed read', async () => {
+    api.listIssueRecords.mockRejectedValueOnce(new Error('failed')).mockResolvedValue({ items: [triageIssue(1)], hasMore: false })
+    renderPage({ data: setup([], { issueCollectionPaged: true }) })
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    fireEvent.click(retry)
+    expect(await screen.findByText('Triage issue 1')).toBeVisible()
+    expect(api.listIssueRecords).toHaveBeenCalledTimes(2)
+  })
+
   it('renders the reference app two-line rows: title and identifier, creator and when it was added', () => {
     renderPage({ data: setup([triageIssue(1, { dueDate: '2026-12-01' }), triageIssue(2)]) })
     const rows = screen.getAllByRole('listitem')

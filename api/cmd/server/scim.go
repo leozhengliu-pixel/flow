@@ -138,6 +138,8 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 // writeSCIMStoreError maps store errors to SCIM status codes and types.
 func writeSCIMStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrLastAdmin):
+		writeSCIMError(w, http.StatusConflict, "", store.ErrLastAdmin.Error())
 	case errors.Is(err, store.ErrSCIMUniqueness):
 		writeSCIMError(w, http.StatusConflict, scimUniqueness, err.Error())
 	case errors.Is(err, store.ErrSCIMNotFound), errors.Is(err, sql.ErrNoRows):
@@ -389,6 +391,7 @@ func (s *server) scimUsers(w http.ResponseWriter, r *http.Request) {
 		writeSCIMStoreError(w, err)
 		return
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	action := "provisioned"
 	if item.Restored {
 		action = "restored"
@@ -397,20 +400,25 @@ func (s *server) scimUsers(w http.ResponseWriter, r *http.Request) {
 	// has an invitation to accept, so the resource reads active=false until
 	// it does, and the account's own settings are left alone.
 	pending := item.LinkedExisting && item.MemberStatus == ""
-	s.recordSCIMAudit(r, workspaceKey, []scimAuditEntry{scimUserAudit(action, item, map[string]any{"role": item.Role, "active": item.Active(), "linkedExistingAccount": item.Linked, "invitationPending": pending})})
-	if item.Invitation != nil && s.mailer != nil {
-		if inviter, err := s.store.UserByID(r.Context(), item.Invitation.InviterID); err == nil {
-			if err := s.mailer.sendInvitation(item.Invitation.Email, item.InvitationWorkspace, inviter, item.Invitation.Token); err != nil {
-				log.Printf("scim: invitation email for a linked account was not sent: %v", err)
-			}
-		}
-	}
+	s.recordSCIMAudit(r, workspaceKey, []scimAuditEntry{scimUserAudit(action, item, map[string]any{"role": item.Role, "active": item.Active(), "linkedExistingAccount": item.Linked, "invitationPending": pending && input.Active})})
+	s.auditSCIMReleasedRoles(r, workspaceKey, workspaceID, item)
+	s.sendSCIMInvitation(r, item)
 	if !pending {
 		s.applySCIMProfileSettings(r.Context(), workspaceKey, item.User.ID, store.SCIMProfile{}, item.Profile)
 	}
 	resource := scimUserResource(base, item)
 	w.Header().Set("Location", base+"/Users/"+item.User.ID)
 	writeSCIMResource(w, http.StatusCreated, readSCIMProjection(r).apply(resource), scimUserVersion(item))
+}
+
+func (s *server) sendSCIMInvitation(r *http.Request, item store.SCIMUser) {
+	if item.Invitation != nil && s.mailer != nil {
+		if inviter, err := s.store.UserByID(context.WithoutCancel(r.Context()), item.Invitation.InviterID); err == nil {
+			if err := s.mailer.sendInvitation(item.Invitation.Email, item.InvitationWorkspace, inviter, item.Invitation.Token, item.Invitation.Role); err != nil {
+				log.Printf("scim: invitation email for a linked account was not sent: %v", err)
+			}
+		}
+	}
 }
 
 func (s *server) scimUser(w http.ResponseWriter, r *http.Request) {
@@ -481,6 +489,9 @@ func (s *server) scimUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMStoreError(w, err)
 		return
 	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	s.sendSCIMInvitation(r, item)
+	s.auditSCIMReleasedRoles(r, workspaceKey, workspaceID, item)
 	entries := []scimAuditEntry{}
 	changed := scimChangedAttributes(scimUserResource(base, current), scimUserResource(base, item))
 	extra := map[string]any{}
@@ -670,6 +681,7 @@ func (s *server) scimGroups(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r = r.WithContext(store.WithSCIMMemberLookup(r.Context(), workspaceID))
 	base := scimBaseURL(r, workspaceKey)
 	if r.Method == http.MethodPost {
 		var input scimGroupPayload
@@ -677,22 +689,18 @@ func (s *server) scimGroups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		role := scimGroupRole(s.scimWorkspaceSettings(workspaceKey), input.DisplayName)
-		group, err := s.store.CreateSCIMGroup(r.Context(), workspaceID, input.ExternalID, input.DisplayName, role)
+		group, changes, err := s.store.CreateSCIMGroupWithMembers(r.Context(), workspaceID, input.ExternalID, input.DisplayName, role, input.memberValues())
+		r = r.WithContext(context.WithoutCancel(r.Context()))
+		if changes.Before.ID == "" {
+			writeSCIMStoreError(w, err)
+			return
+		}
+		s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, "created", changes)
 		if err != nil {
 			writeSCIMStoreError(w, err)
 			return
 		}
-		roleUsers := s.scimRoleAffectedUsers(r.Context(), workspaceID, group, role, input.memberValues())
-		beforeStates := s.scimMemberStates(r.Context(), workspaceID, roleUsers...)
-		empty := group
-		if group, err = s.store.ReplaceSCIMGroupMembers(r.Context(), workspaceID, group.ID, input.memberValues()); err != nil {
-			_ = s.store.DeleteSCIMGroup(r.Context(), workspaceID, group.ID)
-			writeSCIMStoreError(w, err)
-			return
-		}
-		// The group is stored whatever became of its team.
 		err = s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group)
-		s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, "created", &empty, &group, roleUsers, beforeStates)
 		if err != nil {
 			writeSCIMRequestError(w, err)
 			return
@@ -778,10 +786,9 @@ func (s *server) syncSCIMGroupTeamIfLinked(r *http.Request, workspaceKey, worksp
 	return nil
 }
 
-// scimGroupOrTeam resolves a group id. A team that no group is linked to
-// yet resolves to the team; with link set, a SCIM group linked to it is
-// created first.
-func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID, id string, link bool) (store.SCIMGroup, *domain.Team, error) {
+// An unlinked team supplies defaults for its first edit. Only a
+// successful edit creates a group with a persistent ID.
+func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID, id string) (store.SCIMGroup, *domain.Team, error) {
 	group, err := s.store.SCIMGroup(ctx, workspaceID, id)
 	if err == nil || !errors.Is(err, sql.ErrNoRows) {
 		return group, nil, err
@@ -789,9 +796,6 @@ func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID,
 	scope := store.MetadataRecordScope{}
 	if len(id) <= 191 && !strings.ContainsRune(id, '\x00') {
 		scope.Read = append(scope.Read, store.RecordKey{Kind: "teams", ID: id})
-	}
-	if link {
-		scope.Read = append(scope.Read, store.RecordKey{Kind: "workspaceSettings", ID: "scimRoleGroups"})
 	}
 	data, ok, readErr := s.store.WorkspaceMetadataScoped(ctx, workspaceKey, scope)
 	if readErr != nil {
@@ -805,11 +809,7 @@ func (s *server) scimGroupOrTeam(ctx context.Context, workspaceKey, workspaceID,
 		return store.SCIMGroup{}, nil, err
 	}
 	team := data.Teams[index]
-	if !link {
-		return store.SCIMGroup{}, &team, nil
-	}
-	group, err = s.store.CreateSCIMGroup(ctx, workspaceID, team.ID, team.Name, scimGroupRole(data.WorkspaceSettings, team.Name))
-	return group, nil, err
+	return store.SCIMGroup{WorkspaceID: workspaceID, ExternalID: team.ID, DisplayName: team.Name}, &team, nil
 }
 
 func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
@@ -817,15 +817,15 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r = r.WithContext(store.WithSCIMMemberLookup(r.Context(), workspaceID))
 	base := scimBaseURL(r, workspaceKey)
 	projection := readSCIMProjection(r)
 	writes := r.Method == http.MethodPatch || r.Method == http.MethodPut
-	group, team, err := s.scimGroupOrTeam(r.Context(), workspaceKey, workspaceID, r.PathValue("id"), false)
+	group, team, err := s.scimGroupOrTeam(r.Context(), workspaceKey, workspaceID, r.PathValue("id"))
 	if err != nil {
 		writeSCIMStoreError(w, err)
 		return
 	}
-	linkedTeam := false
 	if team != nil {
 		version := scimTeamVersion(*team)
 		switch {
@@ -848,12 +848,6 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 		case scimPreconditionFailed(w, r, version):
 			return
 		}
-		// The first write to a team links a SCIM group to it.
-		if group, _, err = s.scimGroupOrTeam(r.Context(), workspaceKey, workspaceID, team.ID, true); err != nil {
-			writeSCIMStoreError(w, err)
-			return
-		}
-		linkedTeam = true
 	} else {
 		version := scimGroupVersion(group)
 		if r.Method == http.MethodGet {
@@ -867,13 +861,12 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Method == http.MethodDelete {
-		roleUsers := s.scimRoleAffectedUsers(r.Context(), workspaceID, group, group.Role, nil)
-		beforeStates := s.scimMemberStates(r.Context(), workspaceID, roleUsers...)
-		if err := s.store.DeleteSCIMGroup(r.Context(), workspaceID, group.ID); err != nil {
+		changes, err := s.store.DeleteSCIMGroupWithChanges(r.Context(), workspaceID, group.ID)
+		if err != nil {
 			writeSCIMStoreError(w, err)
 			return
 		}
-		s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, "deleted", &group, nil, roleUsers, beforeStates)
+		s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, "deleted", changes)
 		writeSCIM(w, http.StatusNoContent, nil)
 		return
 	}
@@ -895,22 +888,14 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		change = scimGroupChange{displayName: payload.DisplayName, externalID: payload.ExternalID, members: payload.memberValues(), replaceMembers: true}
 	}
-	nextRole := group.Role
-	if strings.TrimSpace(change.displayName) != "" {
-		nextRole = scimGroupRole(s.scimWorkspaceSettings(workspaceKey), strings.TrimSpace(change.displayName))
-	}
-	roleUsers := s.scimRoleAffectedUsers(r.Context(), workspaceID, group, nextRole, append(append(slices.Clone(change.members), change.add...), change.remove...))
-	beforeStates := s.scimMemberStates(r.Context(), workspaceID, roleUsers...)
-	updated, err := s.applySCIMGroupChange(r, workspaceKey, workspaceID, group, change)
-	if updated.ID == "" {
-		writeSCIMStoreError(w, err)
-		return
-	}
+	updated, changes, err := s.applySCIMGroupChange(r, workspaceKey, workspaceID, group, change)
 	action := "updated"
-	if linkedTeam {
+	if team != nil {
 		action = "linked"
 	}
-	s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, action, &group, &updated, roleUsers, beforeStates)
+	if changes.Before.ID != "" {
+		s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, action, changes)
+	}
 	if err != nil {
 		writeSCIMStoreError(w, err)
 		return
@@ -918,39 +903,18 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 	writeSCIMResource(w, http.StatusOK, projection.apply(scimGroupResourceFromStore(base, updated, true)), scimGroupVersion(updated))
 }
 
-// scimRoleAffectedUsers lists the users whose workspace role a write to a
-// role group can change (its current members and the member values the
-// write names), or none for a group that is not a role group before or
-// after the write.
-func (s *server) scimRoleAffectedUsers(ctx context.Context, workspaceID string, group store.SCIMGroup, nextRole string, values []string) []string {
-	if group.Role == "" && nextRole == "" {
-		return nil
-	}
-	ids := scimGroupMemberIDs(group.Members)
-	seen := map[string]bool{}
-	for _, id := range ids {
-		seen[id] = true
-	}
-	for _, value := range values {
-		if item, err := s.store.SCIMUser(ctx, workspaceID, value); err == nil && !seen[item.User.ID] {
-			seen[item.User.ID] = true
-			ids = append(ids, item.User.ID)
-		}
-	}
-	return ids
-}
-
 // auditSCIMGroupWrite audits a group create, link, update or delete: the
 // group entry, its net member change and the role changes it caused.
-func (s *server) auditSCIMGroupWrite(r *http.Request, workspaceKey, workspaceID, action string, before, after *store.SCIMGroup, roleUsers []string, beforeStates map[string]store.SCIMMemberState) {
+func (s *server) auditSCIMGroupWrite(r *http.Request, workspaceKey, workspaceID, action string, changes store.SCIMGroupChanges) {
 	r = r.WithContext(context.WithoutCancel(r.Context()))
 	entries := []scimAuditEntry{}
-	subject := before
-	if after != nil {
-		subject = after
+	before, after := changes.Before, changes.After
+	subject := after
+	if action == "deleted" {
+		subject = before
 	}
-	metadata := scimGroupAuditSubject(*subject)
-	if teamID := s.scimTeamForGroup(workspaceKey, *subject); teamID != "" {
+	metadata := scimGroupAuditSubject(subject)
+	if teamID := s.scimTeamForGroup(workspaceKey, subject); teamID != "" {
 		metadata["teamId"] = teamID
 	}
 	switch action {
@@ -971,19 +935,17 @@ func (s *server) auditSCIMGroupWrite(r *http.Request, workspaceKey, workspaceID,
 			entries = append(entries, scimAuditEntry{action: action, resourceType: scimAuditGroupResource, resourceID: subject.ID, metadata: metadata})
 		}
 	case "deleted":
-		metadata["memberCount"] = len(before.Members)
+		metadata["memberCount"] = changes.MembersBefore
 		entries = append(entries, scimAuditEntry{action: action, resourceType: scimAuditGroupResource, resourceID: subject.ID, metadata: metadata})
 	default: // created, linked
 		entries = append(entries, scimAuditEntry{action: action, resourceType: scimAuditGroupResource, resourceID: subject.ID, metadata: metadata})
 	}
-	if after != nil {
-		if entry, ok := scimGroupMemberAudit(*after, before.Members); ok {
-			entries = append(entries, entry)
-		}
+	if action != "deleted" && len(changes.Added)+len(changes.Removed) > 0 {
+		entries = append(entries, scimGroupMemberAudit(changes))
 	}
-	if len(roleUsers) > 0 {
-		afterStates := s.scimMemberStates(r.Context(), workspaceID, roleUsers...)
-		entries = append(entries, s.scimRoleChangeAudits(r.Context(), workspaceID, beforeStates, afterStates, map[string]any{"scimGroupId": subject.ID, "scimGroupName": subject.DisplayName})...)
+	if len(changes.RolesAfter) > 0 {
+		s.recordTeamMemberAudit(r.Context(), workspaceKey, s.scimTeamMemberActor(r, subject.ID, subject.DisplayName), teamMemberReasonSCIMGroupSync, changes.ParentChanges, nil)
+		entries = append(entries, s.scimRoleChangeAudits(r.Context(), workspaceID, changes.RolesBefore, changes.RolesAfter, map[string]any{"scimGroupId": subject.ID, "scimGroupName": subject.DisplayName})...)
 	}
 	s.recordSCIMAudit(r, workspaceKey, entries)
 }
@@ -999,52 +961,65 @@ type scimGroupChange struct {
 
 // applySCIMGroupChange returns the group with an error of its team's sync: the
 // group itself is stored by then.
-func (s *server) applySCIMGroupChange(r *http.Request, workspaceKey, workspaceID string, group store.SCIMGroup, change scimGroupChange) (store.SCIMGroup, error) {
+func (s *server) applySCIMGroupChange(r *http.Request, workspaceKey, workspaceID string, group store.SCIMGroup, change scimGroupChange) (store.SCIMGroup, store.SCIMGroupChanges, error) {
 	ctx := r.Context()
 	displayName := group.DisplayName
 	if strings.TrimSpace(change.displayName) != "" {
 		displayName = strings.TrimSpace(change.displayName)
 	}
 	role := scimGroupRole(s.scimWorkspaceSettings(workspaceKey), displayName)
-	var err error
+	var changes store.SCIMGroupChanges
+	edit := store.SCIMGroupMemberEdit{Add: change.add, Remove: change.remove}
+	if change.replaceMembers {
+		edit.Replace = true
+		edit.Add = change.members
+	}
+	if group.ID == "" {
+		externalID := group.ExternalID
+		if change.clearExternalID {
+			externalID = ""
+		} else if strings.TrimSpace(change.externalID) != "" {
+			externalID = change.externalID
+		}
+		created, changes, err := s.store.CreateSCIMGroupWithMembers(ctx, workspaceID, externalID, displayName, role, edit.Add)
+		if err != nil {
+			return created, changes, err
+		}
+		return created, changes, s.syncSCIMGroupTeamIfLinked(r.WithContext(context.WithoutCancel(ctx)), workspaceKey, workspaceID, created)
+	}
 	linkedTeam, err := s.scimTeamForGroupContext(ctx, workspaceKey, group)
 	if err != nil {
-		return store.SCIMGroup{}, err
+		return store.SCIMGroup{}, changes, err
 	}
-	if change.clearExternalID && group.ExternalID != "" {
-		if group, err = s.store.ClearSCIMGroupExternalID(ctx, workspaceID, group.ID); err != nil {
-			return store.SCIMGroup{}, err
+	if displayName != group.DisplayName || role != group.Role || change.externalID != "" && change.externalID != group.ExternalID || change.clearExternalID && group.ExternalID != "" {
+		edit.Attributes = &store.SCIMGroup{DisplayName: displayName, ExternalID: change.externalID, Role: role}
+		edit.ClearExternalID = change.clearExternalID
+	}
+	if edit.Attributes != nil || edit.Replace || len(edit.Add) > 0 || len(edit.Remove) > 0 {
+		group, changes, err = s.store.EditSCIMGroup(ctx, workspaceID, group.ID, edit)
+		if err != nil {
+			return group, changes, err
 		}
+	} else {
+		changes.Before, changes.After = group, group
 	}
-	if displayName != group.DisplayName || role != group.Role || (change.externalID != "" && change.externalID != group.ExternalID) {
-		if group, err = s.store.UpdateSCIMGroup(ctx, workspaceID, group.ID, change.externalID, displayName, role); err != nil {
-			return store.SCIMGroup{}, err
-		}
-	}
+	ctx = context.WithoutCancel(ctx)
+	r = r.WithContext(ctx)
 	currentTeam := ""
 	if linkedTeam != "" {
 		currentTeam, err = s.scimTeamForGroupContext(ctx, workspaceKey, group)
 		if err != nil {
-			return store.SCIMGroup{}, err
+			return store.SCIMGroup{}, changes, err
 		}
 	}
 	if linkedTeam != "" && linkedTeam != currentTeam {
 		// No longer linked to that team: its members stay as ordinary
 		// members, as when the group is deleted.
 		if err := s.store.DetachSCIMGroupTeams(ctx, workspaceID, group.ID); err != nil {
-			return store.SCIMGroup{}, err
+			return store.SCIMGroup{}, changes, err
 		}
 	}
-	switch {
-	case change.replaceMembers:
-		group, err = s.store.ReplaceSCIMGroupMembers(ctx, workspaceID, group.ID, change.members)
-	case len(change.add) > 0 || len(change.remove) > 0:
-		group, err = s.store.PatchSCIMGroupMembers(ctx, workspaceID, group.ID, change.add, change.remove)
-	}
-	if err != nil {
-		return store.SCIMGroup{}, err
-	}
-	return group, s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group)
+	return group, changes, s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group)
 }
 
 func (s *server) scimWorkspaceSettings(workspaceKey string) domain.WorkspaceSettings {

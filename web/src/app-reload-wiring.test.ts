@@ -33,7 +33,7 @@ describe('App reload wiring', () => {
       return source.slice(match.index, end + 1)
     })
     expect(props.length).toBeGreaterThan(10)
-    expect(props.filter(prop => /fetchBootstrap|acceptBootstrap|\{load\}/.test(prop))).toEqual([])
+    expect(props.filter(prop => /fetchBootstrap|acceptBootstrap|retryBootstrap|\{load\}/.test(prop))).toEqual([])
   })
 
   it('binds ⌘J to the floating agent chat without shadowing the plain J (triage next) shortcut', async () => {
@@ -50,18 +50,22 @@ describe('App reload wiring', () => {
     const source = await appSource()
     const start = source.indexOf('settleBootstrapRequest(request, load)')
     expect(start).toBeGreaterThan(-1)
-    const recovery = source.slice(source.indexOf('.catch((error) => {', start), source.indexOf('return () => { cancelled = true;', start))
+    const recovery = source.slice(source.indexOf('.catch((error) => {', start), source.indexOf('const cancel = () => {', start))
     const refusal = recovery.slice(recovery.indexOf('if (error instanceof ApiError && error.status >= 400 && error.status < 500'), recovery.indexOf('setError(true); return;'))
     // A 4xx refusal still removes the kept rows.
     expect(refusal).toContain('dropInvalidatedBaseline();')
     // Exhausted retries of a failing server keep them loaded and report through the usual error state.
-    const exhausted = recovery.slice(recovery.lastIndexOf("bootstrapFailures.current = { key: '', count: 0 };"))
+    const exhausted = recovery.slice(recovery.indexOf('const cached = showsUnconfirmed('))
     expect(exhausted).toContain('setError(')
     expect(exhausted).not.toContain('dropInvalidatedBaseline()')
     expect(exhausted).not.toContain('setData(')
     // Retry replaces the kept rows instead of merging them into the new baseline.
-    const accept = source.slice(source.indexOf('const acceptBootstrap = useCallback('), source.indexOf('},[confirmSnapshot, localStoreShadow]);'))
-    expect(accept).toContain('const merged=replacesInvalidated || ')
+    const retry = source.slice(source.indexOf('const retryBootstrap = () => {'), source.indexOf('if (prepared?.current'))
+    expect(retry).toContain('setBootstrapRetry(')
+    expect(retry).not.toContain('fetchRouteBootstrap(')
+    const accept = source.slice(start, source.indexOf('.catch((error) => {', start))
+    expect(accept).toContain('let merged=invalidatedBaseline || ')
+    expect(accept).toContain('const preview = invalidatedBaseline ? null')
   })
 
   it('keeps an open document when its baseline refresh meets a transient outage', async () => {

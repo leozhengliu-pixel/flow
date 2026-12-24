@@ -78,6 +78,9 @@ type MutationScope struct {
 	// Resources own comments, activities and notifications the callback may
 	// read or change, in addition to the loaded issues.
 	Resources []string
+	// ExcludeGuestRecipients filters guests alongside former members
+	// when selecting recipients for integration notices.
+	ExcludeGuestRecipients bool
 	// Resolve extends the scope from the locked metadata snapshot, for scopes
 	// that depend on current state (for example a release's issues).
 	Resolve func(domain.Bootstrap) MutationScope
@@ -116,6 +119,7 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	scope.IssueDataContains = append(slices.Clone(scope.IssueDataContains), extra.IssueDataContains...)
 	scope.Resources = append(slices.Clone(scope.Resources), extra.Resources...)
 	scope.IssueAncestors = scope.IssueAncestors || extra.IssueAncestors
+	scope.ExcludeGuestRecipients = scope.ExcludeGuestRecipients || extra.ExcludeGuestRecipients
 	scope.StatusAutomation = scope.StatusAutomation || extra.StatusAutomation
 	scope.CreateIssues = scope.CreateIssues || extra.CreateIssues
 	scope.AllIssues = scope.AllIssues || extra.AllIssues
@@ -228,11 +232,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		// pools can hold a single connection.
 		actor, hasActor := actorFromContext(ctx)
 		actor = mutationInputActor(actor)
+		var takeViewer bool
 		actorRole := ""
 		var actorTeams []string
 		if hasActor {
 			var err error
-			actorRole, actorTeams, err = s.mutationActorAccess(ctx, current.Workspace.ID, actor.ID)
+			actorRole, actorTeams, err = s.viewerActorAccess(ctx, current.Workspace.ID, actor.ID, stored.Viewer.ID, &takeViewer)
 			if err != nil && !errors.Is(err, ErrAuthForbidden) {
 				return err
 			}
@@ -387,6 +392,10 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		next.Members, next.TeamMembers = storedMembers, storedTeamMembers
 		traceMark(ctx, "mutate")
 		if err != nil {
+			return err
+		}
+		restoreStoredViewer(ctx, takeViewer, stored.Viewer, &next.Viewer)
+		if err := s.recheckViewer(ctx, tx, workspaceKey, stored.Viewer, &next.Viewer, false); err != nil {
 			return err
 		}
 		if narrowPortfolio {

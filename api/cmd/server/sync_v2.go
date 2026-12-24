@@ -526,6 +526,19 @@ func (s *server) collectSyncChanges(r *http.Request, access store.EventAccess, j
 		result.ResyncRequired = true
 		return result, nil
 	}
+	// The stream cursor stays at the start of this replay until the last
+	// page. Check the first journal snapshot before projecting any changes.
+	// Each number represents one workspace transaction, visible or hidden.
+	if stream, ok := ctx.Value(syncV2StreamKey{}).(*syncV2Stream); ok && after == strconv.FormatInt(stream.cursor, 10) {
+		head, err := strconv.ParseInt(page.Head, 10, 64)
+		if err != nil {
+			return result, err
+		}
+		if head-stream.cursor > maxReplayChanges {
+			result.Next, result.ResyncRequired = page.Head, true
+			return result, nil
+		}
+	}
 	// Query windows read history and the inbox separately. Filter before
 	// computing the cache key, record limits and any fallback invalidations.
 	switch r.URL.Query().Get("surface") {

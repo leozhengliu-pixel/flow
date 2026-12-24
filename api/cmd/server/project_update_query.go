@@ -86,7 +86,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 	if !ok {
 		return
 	}
-	head, err := s.store.WorkspaceChangeHead(r.Context(), workspaceKey(r))
+	head, err := s.store.WorkspaceChangeHeadByID(r.Context(), access.WorkspaceID())
 	if err != nil {
 		writeSyncError(w, err)
 		return

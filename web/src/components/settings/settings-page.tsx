@@ -2131,6 +2131,7 @@ export function MembersPage({
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
+                          disabled={!isWorkspaceAdmin(data) && ["admin", "owner"].includes(invitation.role)}
                           onSelect={() =>
                             void change(
                               () =>
@@ -2196,7 +2197,7 @@ export function MembersPage({
               <Select
                 label="Invitation role"
                 value={title(role)}
-                options={["Member", "Admin", "Guest"]}
+                options={isWorkspaceAdmin(data) ? ["Member", "Admin", "Guest"] : ["Member", "Guest"]}
                 onChange={(value) =>
                   setRole(value.toLowerCase() as "admin" | "member" | "guest")
                 }
