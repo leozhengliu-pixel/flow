@@ -13,7 +13,13 @@ import (
 // the documents that reading opens to admins; elsewhere a grant counts at its
 // own role, as a member's does.
 func DocumentRole(data domain.Bootstrap, document domain.Document, key *domain.APIKey) string {
-	return NewDocumentRoleEvaluator(DocumentRolePolicy(data, document), key).Role(document)
+	// A point read only looks up IDs named by this document and its parents.
+	e := DocumentRoleEvaluator{data: DocumentRolePolicy(data, document)}
+	if (&resourceAccessPolicy{key: key}).selected() {
+		e.appKey = key.Actor == "app"
+		e.keyAllows = func(id string) bool { return slices.Contains(key.TeamIDs, id) }
+	}
+	return e.Role(document)
 }
 
 // DocumentRolePolicy narrows the team graph for a single document. Its rows
@@ -30,7 +36,7 @@ type DocumentRoleEvaluator struct {
 	data            domain.Bootstrap
 	scope           bootstrapTeamScope
 	links, keyLinks *DocumentLinkScope
-	keyTeams        map[string]bool
+	keyAllows       func(string) bool
 	appKey          bool
 	grants          *DocumentGrantEvaluator
 }
@@ -49,27 +55,24 @@ func NewDocumentRoleEvaluator(data domain.Bootstrap, key *domain.APIKey) *Docume
 
 // NewSelectedDocumentRoleEvaluator borrows the same allow-list as the rest of the projection.
 func NewSelectedDocumentRoleEvaluator(data domain.Bootstrap, app bool, allowed map[string]bool) *DocumentRoleEvaluator {
-	if allowed == nil {
-		allowed = map[string]bool{}
-	}
-	return &DocumentRoleEvaluator{data: data, keyTeams: allowed, appKey: app}
+	return &DocumentRoleEvaluator{data: data, keyAllows: func(id string) bool { return allowed[id] }, appKey: app}
 }
 
 // WithinKeyTeams is the credential check alone, before checking grants.
 func (e *DocumentRoleEvaluator) WithinKeyTeams(document domain.Document) bool {
-	if e.keyTeams == nil {
+	if e.keyAllows == nil {
 		return true
 	}
 	if e.appKey && len(document.TeamIDs) == 0 && len(document.InheritedTeamIDs) > 0 && e.keyLinks == nil {
-		teams := make([]domain.Team, 0, min(len(e.keyTeams), len(e.data.Teams)))
+		var teams []domain.Team
 		for _, team := range e.data.Teams {
-			if e.keyTeams[team.ID] {
+			if e.keyAllows(team.ID) {
 				teams = append(teams, team)
 			}
 		}
 		e.keyLinks = NewDocumentLinkScope(teams, e.data.TeamSettings)
 	}
-	return documentInSelectedTeams(document, e.appKey, e.keyLinks, func(id string) bool { return e.keyTeams[id] })
+	return documentInSelectedTeams(document, e.appKey, e.keyLinks, e.keyAllows)
 }
 
 func (e *DocumentRoleEvaluator) Role(document domain.Document) string {
@@ -89,10 +92,10 @@ func (e *DocumentRoleEvaluator) ProjectedRole(document domain.Document) (string,
 		}
 		e.data, e.scope, e.links = documentReadingScope(withoutArchivedMemberships(e.data))
 	}
-	if e.keyTeams != nil {
+	if e.keyAllows != nil {
 		// Keep full parent links, but only grants inside the key's teams.
 		document.Permissions = sliceWithoutHiddenDocuments(document.Permissions, func(p domain.DocumentPermission) bool {
-			return p.SubjectType == "team" && !e.keyTeams[p.SubjectID]
+			return p.SubjectType == "team" && !e.keyAllows(p.SubjectID)
 		})
 	}
 	return e.readableRole(document), true
