@@ -24,6 +24,12 @@ import (
 	"flow/api/internal/store"
 )
 
+// The comparison is process-wide. Call once on the sequential parent.
+// Cleanup restores it after all subtests, including parallel children.
+func useProductionAggregateLookups(t testing.TB) {
+	t.Cleanup(store.CheckAggregateRefsForTesting(nil))
+}
+
 func TestMain(m *testing.M) {
 	// Background review syncs never run in tests unless a test asks for them.
 	reviewSyncRunner = func(*server, func(context.Context)) bool { return false }
