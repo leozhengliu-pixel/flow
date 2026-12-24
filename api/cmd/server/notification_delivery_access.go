@@ -176,10 +176,23 @@ func accessRefused(err error) bool {
 // their projection of the workspace holds, read once for all of them.
 func (s *server) recipientDocumentRoles(ctx context.Context, workspace, recipientID string, ids []string) (map[string]string, error) {
 	roles := map[string]string{}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var viewer *store.DocumentRoleEvaluator
 	add := func(data domain.Bootstrap, document domain.Document) {
-		if slices.Contains(ids, document.ID) {
-			roles[document.ID] = documentRole(s, data, document)
+		if !wanted[document.ID] {
+			return
 		}
+		if s.authDisabled || data.DocumentRoles != nil || len(ids) == 1 {
+			roles[document.ID] = documentRole(s, data, document)
+			return
+		}
+		if viewer == nil {
+			viewer = store.NewDocumentRoleEvaluator(data, nil)
+		}
+		roles[document.ID] = viewer.Role(document)
 	}
 	if !s.store.BoundedMetadataEnabled() {
 		data, err := s.store.PagedWorkspaceMetadata(ctx, workspace, recipientID)

@@ -210,34 +210,44 @@ func (directory memberDirectory) user(data *domain.Bootstrap, id string) *domain
 // documentRoleFor evaluates the document role another workspace member has,
 // so notifications never reach someone who cannot open the document.
 func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirectory, document domain.Document, userID string) string {
-	user := directory.user(data, userID)
-	if user == nil {
-		return "none"
-	}
-	view := *data
-	view.Viewer = *user
-	view.DocumentRoles = nil
-	// ViewerTeamIDs are the acting viewer's own memberships, read for the
-	// callback; anyone else is judged by their own memberships, never the
-	// actor's or stale snapshot TeamMembers rows.
-	if userID != data.Viewer.ID {
-		view.ViewerTeamIDs = directory.teams[userID]
-		if directory.loaded {
-			view.TeamMembers = slices.DeleteFunc(slices.Clone(view.TeamMembers), func(member domain.TeamMember) bool {
-				return member.UserID == userID
-			})
+	return documentRecipientRoles(s, data, directory, document)(userID)
+}
+
+// All recipients share the document's teams and ancestors. Each recipient
+// still needs a separate viewer scope and their own user grants.
+func documentRecipientRoles(s *server, data *domain.Bootstrap, directory memberDirectory, document domain.Document) func(string) string {
+	policy := store.DocumentRolePolicy(*data, document)
+	return func(userID string) string {
+		user := directory.user(data, userID)
+		if user == nil {
+			return "none"
 		}
-	}
-	view.ViewerRole = directory.roles[userID]
-	if view.ViewerRole == "" {
-		for _, member := range data.Members {
-			if member.User.ID == userID {
-				view.ViewerRole = member.Role
-				break
+		view := policy
+		view.Viewer = *user
+		view.DocumentRoles = nil
+		// ViewerTeamIDs are the acting viewer's own memberships, read for the
+		// callback; anyone else is judged by their own memberships, never the
+		// actor's or stale snapshot TeamMembers rows.
+		if userID != data.Viewer.ID {
+			view.ViewerTeamIDs = directory.teams[userID]
+			if directory.loaded {
+				view.TeamMembers = nil
 			}
 		}
+		view.ViewerRole = directory.roles[userID]
+		if view.ViewerRole == "" {
+			for _, member := range data.Members {
+				if member.User.ID == userID {
+					view.ViewerRole = member.Role
+					break
+				}
+			}
+		}
+		if s.authDisabled {
+			return "owner"
+		}
+		return store.NewDocumentRoleEvaluator(view, nil).Role(document)
 	}
-	return documentRole(s, view, document)
 }
 
 func redactRealtimeDocumentWith(teamAllowed func(string) bool, document domain.Document) (domain.Document, bool) {
@@ -295,6 +305,7 @@ func appendDocumentNotifications(s *server, data *domain.Bootstrap, document dom
 	if title == "" {
 		title = "Untitled document"
 	}
+	roleFor := documentRecipientRoles(s, data, notice.directory, document)
 	seen := map[string]bool{}
 	for _, recipientID := range notice.recipients {
 		if recipientID == "" || seen[recipientID] || recipientID == actor.ID || formerMember(data, recipientID) {
@@ -305,7 +316,7 @@ func appendDocumentNotifications(s *server, data *domain.Bootstrap, document dom
 		if recipient == nil || recipient.App {
 			continue
 		}
-		if documentRoleFor(s, data, notice.directory, document, recipientID) == "none" {
+		if roleFor(recipientID) == "none" {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]

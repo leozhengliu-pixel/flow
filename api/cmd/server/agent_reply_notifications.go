@@ -243,7 +243,8 @@ func agentReplyThreadFor(s *server, data *domain.Bootstrap, directory memberDire
 		if rootID, ok := threadRootID(comments, commentID); ok && commentID != "" {
 			thread.watchers, thread.muted = documentThreadAudience(data, document.ID, comments, rootID)
 		}
-		thread.canOpen = func(id string) bool { return documentRoleFor(s, data, directory, *document, id) != "none" }
+		roleFor := documentRecipientRoles(s, data, directory, *document)
+		thread.canOpen = func(id string) bool { return roleFor(id) != "none" }
 	case "project":
 		project, err := fullProjectByID(data, resourceID)
 		if err != nil {

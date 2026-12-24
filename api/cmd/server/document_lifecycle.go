@@ -477,12 +477,13 @@ func (s *server) changeDocumentSubscribers(w http.ResponseWriter, r *http.Reques
 		if role == "none" || others && !canCommentDocument(role) {
 			return store.ErrAuthForbidden
 		}
+		roleFor := documentRecipientRoles(s, data, directory, *document)
 		changed := []string{}
 		for _, userID := range userIDs {
 			if directory.user(data, userID) == nil {
 				return errInvalid
 			}
-			if subscribed && documentRoleFor(s, data, directory, *document, userID) == "none" {
+			if subscribed && roleFor(userID) == "none" {
 				return errInvalid
 			}
 			was := slices.Contains(documentSubscribers(data, *document), userID)
