@@ -10,7 +10,7 @@ import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { connectSharedRealtime, type RealtimeAcknowledge, type RealtimeMessage } from '@/lib/shared-realtime'
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
-import { syncClientFor } from '@/lib/sync-client'
+import { compareSyncVersions, syncClientFor } from '@/lib/sync-client'
 import { QUERY_WINDOW_STREAM_SCHEMA, queryWindowStreamSurface, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -142,6 +142,11 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         schedule({ id: message.lastEventId, type: 'resync', createdAt: new Date().toISOString() }, 0, acknowledge)
         return
       }
+      const seq = (event.payload?.transaction as { seq?: string } | undefined)?.seq
+      if (windowClient && event.type === 'sync.delta' && seq && /^\d+$/.test(seq) && compareSyncVersions(seq, windowClient.head) <= 0) {
+        acknowledge()
+        return
+      }
       if (windowClient && !windowClient.disposed && (event.type === 'workspace.resync_required' ||
           event.type === 'sync.delta' && event.payload?.authzEpoch && event.payload.authzEpoch !== authzEpoch)) {
         windowClient.requestReset()
@@ -205,6 +210,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       workspaceId,
       userId: viewerId,
       schema: cursorSchema,
+      authzEpoch,
       localStore: scope && {
         name: localStoreOwnerName(scope),
         // EventSource does not expose an HTTP refusal. Check the journal

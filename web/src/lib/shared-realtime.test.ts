@@ -166,6 +166,43 @@ describe('shared realtime stream', () => {
     })
     afterEach(() => vi.unstubAllGlobals())
 
+    it.each([false, true])('isolates project streams by access stamp with retained store %s', async retained => {
+      const join = (epoch: string) => {
+        const core = makeBootstrap()
+        const client = new SyncClient({ schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
+          authzEpoch: epoch, head: '100', capabilities: ['sync-v2'], collections: {} }, core.workspace.urlKey)
+        client.surface = 'projects-page'
+        const snapshot = client.adapt()
+        const view = renderHook(() => useWorkspaceRealtime({
+          workspaceKey: core.workspace.urlKey, viewerId: core.viewer.id, route: '/projects', snapshot,
+          syncV2: true, syncCursor: '100', localWorkspaceId: retained ? core.workspace.id : undefined,
+          onRemoteSync: async () => {},
+        }))
+        return { view, client }
+      }
+      const old = join('old'), fresh = join('fresh'), peer = join('fresh')
+      try {
+        await act(async () => settle())
+        expect(FakeStream.live()).toHaveLength(2)
+        expect(locks!.holderCount()).toBe(retained ? 3 : 2)
+        const [first, second] = FakeStream.live()
+        await act(async () => {
+          first.open(); second.open()
+          first.emit('reset', { type: 'workspace.resync_required' })
+          second.emit('opaque', { type: 'sync.delta', payload: { schema: 2, authzEpoch: 'old', transaction: { seq: '99' } } })
+          await settle()
+        })
+        expect(old.client.disposed).toBe(true)
+        expect(fresh.client.disposed).toBe(false)
+        expect(peer.client.disposed).toBe(false)
+        await act(async () => { second.emit('reset', { type: 'workspace.resync_required' }); await settle() })
+        expect(fresh.client.disposed).toBe(true)
+        expect(peer.client.disposed).toBe(true)
+      } finally {
+        for (const tab of [old, fresh, peer]) tab.view.unmount()
+      }
+    })
+
     async function reloadWorkspace() {
       let cursor: string | undefined
       await fetchBootstrap('workspace', undefined, undefined, undefined, value => { cursor = value })

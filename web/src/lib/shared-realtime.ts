@@ -67,6 +67,8 @@ export interface SharedRealtimeOptions {
   /** Session owner. Tabs of different users never share a stream. */
   userId?: string
   schema?: number
+  authzEpoch?: string
+  onDisconnect?(): void
   /** Builds the stream URL for an optional resume cursor. */
   url(cursor?: string): string
   /** Caller-owned baseline for the subscribed workspace. */
@@ -191,6 +193,7 @@ class SharedRealtime {
     this.options = options
     this.env = { ...defaultEnv(), ...options.env }
     this.name = options.localStore?.name ?? realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA, options.workspaceId)
+      + (options.authzEpoch ? ':epoch:' + encodeURIComponent(options.authzEpoch) : '')
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
     this.initialSince = options.cursor?.()
@@ -204,9 +207,13 @@ class SharedRealtime {
       return
     }
     this.channel.onmessage = event => this.onWire(event.data)
+    this.elect()
+    this.post({ k: 'hello', from: this.tabId })
+  }
+
+  elect() {
     if (this.env.locks) this.electWithLocks()
     else this.electWithoutLocks()
-    this.post({ k: 'hello', from: this.tabId })
   }
 
   dispose() {
@@ -304,6 +311,7 @@ class SharedRealtime {
     this.role = 'leader'
     this.cancelClaim()
     this.options.onRole?.('leader')
+    if (this.options.localStore && this.options.authzEpoch) return
     this.options.onStatus(false)
     this.post({ k: 'status', from: this.tabId, connected: false })
     this.retry = 0
@@ -364,6 +372,7 @@ class SharedRealtime {
       this.options.onStatus(false)
       this.post({ k: 'status', from: this.tabId, connected: false })
       this.options.localStore?.onDisconnect()
+      this.options.onDisconnect?.()
       const longest = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** this.retry++)
       // A server that closes its streams closes all of them at once. Clients
       // spread over the second half of the wait instead of returning together.
@@ -533,7 +542,11 @@ class SharedRealtime {
 
 /** Joins (or starts) the shared stream. Returns a disposer. */
 export function connectSharedRealtime(options: SharedRealtimeOptions): () => void {
-  const shared = new SharedRealtime(options)
+  // The local store has one writer across all epochs. Its election keeps
+  // the original lock, while each epoch shares its own journal stream.
+  const owner = options.authzEpoch && options.localStore ? new SharedRealtime(options) : undefined
+  owner?.elect()
+  const shared = new SharedRealtime(owner ? { ...options, localStore: undefined, onRole: undefined, onDisconnect: options.localStore?.onDisconnect } : options)
   shared.start()
-  return () => shared.dispose()
+  return () => { shared.dispose(); owner?.dispose() }
 }
