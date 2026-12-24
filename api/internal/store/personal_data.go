@@ -44,6 +44,15 @@ var (
 // (their account was deleted, or a workspace admin erased them).
 const DepartureRoleErased = "erased"
 
+// A workspace-only erasure is complete after both the stored copies and
+// the audit chain have been scrubbed. Account erasure ends at deleted_at.
+const departureRoleWorkspaceErased = "erased_workspace"
+
+func (s *SQLiteStore) CompleteWorkspaceErasure(ctx context.Context, workspaceID, userID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE workspace_departures SET role=? WHERE workspace_id=? AND user_id=? AND role=?`, departureRoleWorkspaceErased, workspaceID, userID, DepartureRoleErased)
+	return err
+}
+
 // Export job states.
 const (
 	PersonalDataExportQueued    = "queued"
@@ -346,20 +355,30 @@ func (s *SQLiteStore) SoleAdminWorkspaces(ctx context.Context, userID string) ([
 // workspace other than workspaceID.
 func (s *SQLiteStore) OtherWorkspaceMemberships(ctx context.Context, workspaceID, userID string) (bool, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT workspace_id FROM workspace_memberships WHERE user_id=? AND workspace_id<>? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=? AND workspace_id<>? AND role<>?) other`, userID, workspaceID, userID, workspaceID, DepartureRoleErased).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT workspace_id FROM workspace_memberships WHERE user_id=? AND workspace_id<>? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=? AND workspace_id<>? AND role NOT IN (?,?)) other`, userID, workspaceID, userID, workspaceID, DepartureRoleErased, departureRoleWorkspaceErased).Scan(&count)
 	return count > 0, err
 }
 
 // ErasedFromWorkspace reports whether userID's personal data was erased from
 // the workspace.
 func (s *SQLiteStore) ErasedFromWorkspace(ctx context.Context, workspaceID, userID string) (bool, error) {
-	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role=?`, workspaceID, userID, DepartureRoleErased).Scan(&count)
-	return count > 0, err
+	erased, _, err := s.WorkspaceErasureStatus(ctx, workspaceID, userID)
+	return erased, err
+}
+
+// WorkspaceErasureStatus distinguishes a committed departure from a finished workspace erasure.
+func (s *SQLiteStore) WorkspaceErasureStatus(ctx context.Context, workspaceID, userID string) (erased, complete bool, err error) {
+	var role string
+	err = s.db.QueryRowContext(ctx, `SELECT role FROM workspace_departures WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	complete = role == departureRoleWorkspaceErased
+	return role == DepartureRoleErased || complete, complete, err
 }
 
 func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, workspaceID, userID string) error {
-	rows, err := q.QueryContext(ctx, `SELECT 1 FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role=?`, workspaceID, userID, DepartureRoleErased)
+	rows, err := q.QueryContext(ctx, `SELECT 1 FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role IN (?,?)`, workspaceID, userID, DepartureRoleErased, departureRoleWorkspaceErased)
 	if err != nil {
 		return err
 	}

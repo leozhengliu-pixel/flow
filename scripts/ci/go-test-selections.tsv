@@ -524,6 +524,7 @@ dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestMemberDirectoryAllocationSample
 dialect	./cmd/server	TestMemberDirectoryDifferential
+dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState

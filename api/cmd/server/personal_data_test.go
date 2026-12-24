@@ -399,3 +399,81 @@ func openPersonalDataStore(t *testing.T) *store.SQLiteStore {
 	stores := favoriteTabTestStores(t)
 	return stores["sqlite"]
 }
+
+func TestMemberErasureResumesAtEachCommit(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		for _, scope := range []string{"workspace", "account"} {
+			t.Run(name+"/"+scope, func(t *testing.T) {
+				f := newPersonalDataFixture(t, repo, "resume")
+				if scope == "workspace" {
+					key := "elsewhere-" + fmt.Sprint(time.Now().UnixNano())
+					authRequest[domain.Bootstrap](t, f.member, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Elsewhere", "urlKey": key}, "", http.StatusCreated)
+					f.db.workspaces = append(f.db.workspaces, key)
+				}
+				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.db.users[0]))
+				data := f.db.bootstrap(t)
+				var sessionID string
+				for _, session := range data.AgentSessions {
+					if session.UserID == f.user.ID {
+						sessionID = session.ID
+					}
+				}
+				if err := repo.SaveAgentSessionState(ctx, store.AgentSessionState{WorkspaceKey: f.db.key, SessionID: sessionID, Data: []byte("private")}); err != nil {
+					t.Fatal(err)
+				}
+				s := &server{store: repo, uploadPath: t.TempDir()}
+				// Stop before each statement, allowing committed work to survive.
+				interrupt := func(statement string) {
+					t.Helper()
+					defer func() {
+						if got := recover(); got != http.ErrAbortHandler {
+							t.Fatalf("expected interruption at %q, got %v", statement, got)
+						}
+					}()
+					observed := store.WithSQLStatementObserver(ctx, func(query string) {
+						if strings.Contains(query, statement) && (statement != "FROM issue_records" || strings.Contains(query, " LIKE ? ESCAPE")) {
+							panic(http.ErrAbortHandler)
+						}
+					})
+					var err error
+					if scope == "workspace" {
+						err = s.erasePersonInWorkspace(observed, f.db.key, f.user.ID)
+					} else {
+						err = s.eraseAccount(observed, f.user.ID)
+					}
+					t.Fatalf("did not reach %q: %v", statement, err)
+				}
+				interrupt("DELETE FROM agent_session_states")
+				interrupt("FROM issue_records")
+				if _, err := repo.AgentSessionStateFor(ctx, f.db.key, sessionID); err != store.ErrAgentRunNotFound {
+					t.Errorf("session state after recovery: %v", err)
+				}
+				if erased, err := repo.ErasedFromWorkspace(ctx, data.Workspace.ID, f.user.ID); err != nil || !erased {
+					t.Fatal("expected a committed departure", err)
+				}
+				if scope == "account" {
+					interrupt(" FROM personal_connections WHERE user_id=? ORDER BY provider")
+					interrupt("DELETE FROM auth_session_security WHERE token_hash IN")
+				}
+				erase := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
+				authRequest[map[string]any](t, f.admin, http.MethodPost, erase, map[string]string{"confirmation": "wrong"}, "test-workspace", http.StatusBadRequest)
+				result := authRequest[map[string]string](t, f.admin, http.MethodPost, erase, map[string]string{"confirmation": f.user.Email}, "test-workspace", http.StatusOK)
+				if result["scope"] != scope {
+					t.Fatal(result)
+				}
+				authRequest[map[string]any](t, f.admin, http.MethodPost, erase, map[string]string{"confirmation": f.user.Email}, "test-workspace", http.StatusNotFound)
+				user, err := repo.UserByID(ctx, f.user.ID)
+				if err != nil || scope == "account" && (!user.Deleted || user.Active || user.Email != "") || scope == "workspace" && (!user.Active || user.Email != f.user.Email) {
+					t.Fatal("account erasure incomplete", err)
+				}
+				if leaks := repo.PersonalDataLeaks(ctx, f.db.key, f.user.Email, f.user.DisplayName); len(leaks) != 0 {
+					t.Fatal(leaks)
+				}
+				if chains := auditMentions(t, repo, f.user.Email, f.user.DisplayName); slices.Contains(chains, data.Workspace.ID) || scope == "account" && len(chains) != 0 {
+					t.Fatal("audit still names member", chains)
+				}
+				requireAuditChainsVerify(t, repo)
+			})
+		}
+	}
+}

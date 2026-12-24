@@ -163,7 +163,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		"../../cmd/server/main.go":               "87fa79e0b360096bd76a03c12d73afae08a9ffd75e65b9f8d3158e5d959daf23",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
-		"../../cmd/server/personal_data.go":      "c52e659da1572243bd182b96fd147074b11ed6ee2785e6aff34a7073230c9b54",
+		"../../cmd/server/personal_data.go":      "9fa90baee7354ac552fe949972a0f4f49df76f4094214474e5d6b4e6c1325b45",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.

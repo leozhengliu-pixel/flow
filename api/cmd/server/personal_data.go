@@ -676,7 +676,7 @@ func (s *server) eraseAccount(ctx context.Context, userID string) error {
 	}
 	// Every audit log chain that names them, the instance log and workspaces
 	// they left included, while the account still has its email.
-	if _, err := s.store.RedactAuditPerson(ctx, nil, userID, s.accountEmail(ctx, userID)); err != nil {
+	if err := s.redactPerson(ctx, nil, userID); err != nil {
 		return fmt.Errorf("audit log: %w", err)
 	}
 	return s.store.EraseAccount(ctx, userID)
@@ -690,20 +690,39 @@ func (s *server) eraseAccount(ctx context.Context, userID string) error {
 // they leave the workspace as an erased former member, and the stored copies
 // of their identity are scrubbed. Content they authored stays.
 func (s *server) erasePersonInWorkspace(ctx context.Context, key, userID string) error {
+	workspaceID, err := s.store.WorkspaceIDForKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	erased, err := s.store.ErasedFromWorkspace(ctx, workspaceID, userID)
+	if err != nil {
+		return err
+	}
+	if erased {
+		return s.finishPersonErasure(ctx, key, workspaceID, userID)
+	}
 	anonymous := domain.DeletedUserIdentity(userID)
+	// Keep session references committed until their runs and files are gone.
+	// Do the I/O outside the callback and check its inputs again on re-entry.
 	var sessionIDs []string
 	var attachments []domain.AgentMessageAttachment
-	err := s.store.MutateWorkspace(ctx, key, "workspace_member.erased", userID, map[string]string{"userId": userID}, func(data *domain.Bootstrap) error {
-		sessionIDs, attachments = nil, nil
+	cleanup := errors.New("clean up agent sessions")
+	mutate := func(data *domain.Bootstrap) error {
+		var ids []string
+		var files []domain.AgentMessageAttachment
+		for _, session := range data.AgentSessions {
+			if session.UserID == userID {
+				ids = append(ids, session.ID)
+				files = append(files, messageAttachments(session.Messages)...)
+			}
+		}
+		if !slices.Equal(ids, sessionIDs) || !slices.EqualFunc(files, attachments, func(a, b domain.AgentMessageAttachment) bool { return a.URL == b.URL }) {
+			sessionIDs, attachments = ids, files
+			return cleanup
+		}
 		cascadeUserIdentity(data, anonymous)
 		delete(data.UserSettings, userID)
 		delete(data.NotificationPreferences, userID)
-		for _, session := range data.AgentSessions {
-			if session.UserID == userID {
-				sessionIDs = append(sessionIDs, session.ID)
-				attachments = append(attachments, messageAttachments(session.Messages)...)
-			}
-		}
 		data.AgentSessions = slices.DeleteFunc(data.AgentSessions, func(item domain.AgentSession) bool { return item.UserID == userID })
 		data.AgentSkills = slices.DeleteFunc(data.AgentSkills, func(item domain.PersonalAgentSkill) bool { return item.UserID == userID })
 		data.AIConversations = slices.DeleteFunc(data.AIConversations, func(item domain.AIConversation) bool { return item.UserID == userID })
@@ -725,41 +744,51 @@ func (s *server) erasePersonInWorkspace(ctx context.Context, key, userID string)
 		data.ExportJobs = slices.DeleteFunc(data.ExportJobs, func(item domain.ExportJob) bool { return item.UserID == userID })
 		appendAudit(data, "erased", "workspace_member", userID, nil)
 		return nil
-	})
+	}
+	apply := func() error {
+		return s.store.MutateWorkspace(ctx, key, "workspace_member.erased", userID, map[string]string{"userId": userID}, mutate)
+	}
+	err = apply()
+	if errors.Is(err, cleanup) {
+		if err := s.store.DeleteAgentSessionRuns(ctx, key, sessionIDs); err != nil {
+			return err
+		}
+		if err := s.deleteAgentAttachments(ctx, attachments); err != nil {
+			return err
+		}
+		err = apply()
+		if errors.Is(err, cleanup) {
+			return store.ErrConcurrentWrite
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if err := s.store.DeleteAgentSessionRuns(ctx, key, sessionIDs); err != nil {
-		return err
-	}
-	s.deleteAgentAttachments(ctx, attachments)
 	if err := s.store.ErasePersonFromWorkspace(ctx, key, userID); err != nil {
 		return err
 	}
-	s.pruneIssueSuggestionTargets(ctx, key, func(item domain.IssueSuggestion) bool {
+	return s.finishPersonErasure(ctx, key, workspaceID, userID)
+}
+
+func (s *server) finishPersonErasure(ctx context.Context, key, workspaceID, userID string) error {
+	if err := s.pruneIssueSuggestionTargets(ctx, key, func(item domain.IssueSuggestion) bool {
 		return item.Type == "assignee" && item.SuggestedUserID == userID
-	})
+	}); err != nil {
+		return err
+	}
 	if _, err := s.store.ScrubPersonCopies(ctx, key, userID); err != nil {
 		return err
 	}
-	// The workspace's audit log keeps what they did, as the pseudonymous
-	// person (store/audit_redaction.go); the chain still verifies.
-	workspaceID, err := s.store.WorkspaceIDForKey(ctx, key)
+	return s.redactPerson(ctx, []string{workspaceID}, userID)
+}
+
+func (s *server) redactPerson(ctx context.Context, workspaceIDs []string, userID string) error {
+	user, err := s.store.UserByID(ctx, userID)
 	if err != nil {
 		return err
 	}
-	_, err = s.store.RedactAuditPerson(ctx, []string{workspaceID}, userID, s.accountEmail(ctx, userID))
+	_, err = s.store.RedactAuditPerson(ctx, workspaceIDs, userID, user.Email)
 	return err
-}
-
-// accountEmail is the account's email while it still has one ("" after the
-// account was erased or when it has none).
-func (s *server) accountEmail(ctx context.Context, userID string) string {
-	user, err := s.store.UserByID(ctx, userID)
-	if err != nil {
-		return ""
-	}
-	return user.Email
 }
 
 // eraseMember handles POST /api/workspaces/{workspaceKey}/members/{userId}/erase:
@@ -808,15 +837,15 @@ func (s *server) eraseMember(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, store.PreWriteDatabaseError(err), http.StatusOK, nil)
 		return
 	}
-	erased, err := s.store.ErasedFromWorkspace(r.Context(), workspaceID, userID)
+	erased, complete, err := s.store.WorkspaceErasureStatus(r.Context(), workspaceID, userID)
 	if writeAuthCheckFailure(w, err) {
 		return
 	}
-	if erased {
+	if complete {
 		writeError(w, http.StatusNotFound, "member not found")
 		return
 	}
-	if !member {
+	if !member && !erased {
 		former, err := s.store.BeginFormerMembersRead(r.Context(), key)
 		if former != nil {
 			defer former.Close()
@@ -878,7 +907,10 @@ func (s *server) eraseMember(w http.ResponseWriter, r *http.Request) {
 		scope = "account"
 		err = s.eraseAccount(r.Context(), userID)
 	} else {
-		err = s.erasePersonInWorkspace(context.WithoutCancel(r.Context()), key, userID)
+		ctx := context.WithoutCancel(r.Context())
+		if err = s.erasePersonInWorkspace(ctx, key, userID); err == nil {
+			err = s.store.CompleteWorkspaceErasure(ctx, workspaceID, userID)
+		}
 	}
 	if err != nil {
 		slog.WarnContext(r.Context(), "member erasure failed", "cause", requestErrorCode(err))

@@ -12,6 +12,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -130,21 +131,25 @@ func agentAttachmentContent(name, contentType, content string) ([]byte, error) {
 }
 
 // deleteAgentAttachments removes stored files of messages that no longer exist (best effort).
-func (s *server) deleteAgentAttachments(ctx context.Context, attachments []domain.AgentMessageAttachment) {
+func (s *server) deleteAgentAttachments(ctx context.Context, attachments []domain.AgentMessageAttachment) error {
 	if len(attachments) == 0 {
-		return
+		return nil
 	}
 	storage, err := s.storage()
 	if err != nil {
-		return
+		return err
 	}
+	var first error
 	for _, attachment := range attachments {
 		for _, prefix := range []string{"agent_attachment_", "agent_upload_"} {
 			if key, ok := strings.CutPrefix(attachment.URL, "/uploads/"+prefix); ok {
-				_ = storage.Delete(context.WithoutCancel(ctx), prefix+key)
+				if err := storage.Delete(context.WithoutCancel(ctx), prefix+key); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
+					first = err
+				}
 			}
 		}
 	}
+	return first
 }
 
 // agentUploads keeps the attachments that are composer uploads (inline images) or, with keep false, the others.

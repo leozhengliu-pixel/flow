@@ -72,7 +72,7 @@ func (s *SQLiteStore) ListDepartedMembers(ctx context.Context, workspaceID, work
 		// installation is listed as a plain former member (the reference app drops the app
 		// flag together with the OAuth client).
 		user.Email, user.Active = email.String, false
-		if role == DepartureRoleErased {
+		if role == DepartureRoleErased || role == departureRoleWorkspaceErased {
 			// Erased here: the account may live on elsewhere under its name,
 			// but this workspace only knows the pseudonymous identity.
 			user = domain.DeletedUserIdentity(user.ID)
