@@ -586,6 +586,7 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 				key, _ := caller.request.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 				original := rows(user, caller.role, joined)
 				batch := store.NewDocumentRoleEvaluator(original, &key)
+				original.Trash = make([]domain.TrashEntry, 2)
 				deleted := deletedDocumentPolicies(original)
 				for _, teams := range links {
 					for _, inherited := range links {

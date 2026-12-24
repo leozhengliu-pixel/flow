@@ -34,6 +34,7 @@ type DocumentRoleEvaluator struct {
 	grants          *DocumentGrantEvaluator
 }
 
+// Use this evaluator and its grant and link caches on one goroutine with unchanged input rows.
 func NewDocumentRoleEvaluator(data domain.Bootstrap, key *domain.APIKey) *DocumentRoleEvaluator {
 	e := &DocumentRoleEvaluator{}
 	if (&resourceAccessPolicy{key: key}).selected() {

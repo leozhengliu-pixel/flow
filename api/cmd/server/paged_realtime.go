@@ -34,14 +34,16 @@ func (s *server) pagedPresence(r *http.Request, values []domain.Presence) ([]dom
 // It never changes values (a roster decoded once is shared by every stream).
 func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query store.IssueRecordQuery, values []domain.Presence) ([]domain.Presence, error) {
 	ids := []string{}
-	documents := false
+	documents := 0
 	for _, presence := range values {
 		if presence.IssueID != "" {
 			ids = append(ids, presence.IssueID)
 		}
-		documents = documents || presence.DocumentID != ""
+		if presence.DocumentID != "" {
+			documents++
+		}
 	}
-	if len(ids) == 0 && !documents {
+	if len(ids) == 0 && documents == 0 {
 		// Nobody is on an issue or a document: everyone may see the whole roster (shared, unchanged).
 		return values, nil
 	}
@@ -59,6 +61,9 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 	// single viewer policy. Keep only that policy between headers.
 	var batch documentRoleBatch
 	visibleDocument := func(doc domain.Document) bool {
+		if documents == 1 {
+			return s.rosterDocumentVisible(r, data, doc)
+		}
 		if batch.viewer == nil {
 			key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
 			batch.viewer = store.NewDocumentRoleEvaluator(data, &key)
@@ -98,7 +103,8 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 }
 
 func (s *server) rosterDocumentVisible(r *http.Request, data domain.Bootstrap, document domain.Document) bool {
-	if apiKeyDocumentOutsideScope(r, data, document) {
+	// A stored role and the development viewer bypass the normal key check.
+	if (s.authDisabled || data.DocumentRolesProjected) && apiKeyDocumentOutsideScope(r, data, document) {
 		return false
 	}
 	return s.requestDocumentRole(r.Context(), data, document) != "none"

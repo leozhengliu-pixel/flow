@@ -61,10 +61,9 @@ func documentReadingScope(data domain.Bootstrap) (domain.Bootstrap, bootstrapTea
 		}
 	}
 	// A write supplies current memberships, including an empty list after the last removal.
+	// Repeated IDs have the same membership and role in both visibility indexes.
 	for _, id := range data.ViewerTeamIDs {
-		if !slices.ContainsFunc(members, func(member domain.TeamMember) bool { return member.TeamID == id }) {
-			members = append(members, domain.TeamMember{TeamID: id, UserID: userID, Role: "member"})
-		}
+		members = append(members, domain.TeamMember{TeamID: id, UserID: userID, Role: "member"})
 	}
 	data.TeamMembers = members
 	allowed := visibleTeamSet(&data, userID, role)
