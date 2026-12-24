@@ -43,8 +43,17 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 // on stored team rows as a point read of the document decides it, and names
 // those of its teams whose content they read.
 func DocumentReading(data domain.Bootstrap, document domain.Document) (bool, []string) {
+	data = DocumentRolePolicy(data, document)
+	data, scope, links := documentReadingScope(data)
+	teams := make([]string, 0, len(scope.Content))
+	for id := range scope.Content {
+		teams = append(teams, id)
+	}
+	return bootstrapDocumentVisible(&data, document, scope, links), teams
+}
+
+func documentReadingScope(data domain.Bootstrap) (domain.Bootstrap, bootstrapTeamScope, *DocumentLinkScope) {
 	userID, role := data.Viewer.ID, data.ViewerRole
-	data.Teams, data.TeamSettings = authorizationTeamPolicy(data, documentPolicyTeamIDs(document))
 	members := make([]domain.TeamMember, 0, len(data.ViewerTeamIDs))
 	for _, member := range data.TeamMembers {
 		if data.ViewerTeamIDs == nil && member.UserID == userID {
@@ -60,12 +69,8 @@ func DocumentReading(data domain.Bootstrap, document domain.Document) (bool, []s
 	data.TeamMembers = members
 	allowed := visibleTeamSet(&data, userID, role)
 	scope := viewerTeamScope(data, allowed, userID, role)
-	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
-	teams := make([]string, 0, len(scope.Content))
-	for id := range scope.Content {
-		teams = append(teams, id)
-	}
-	return bootstrapDocumentVisible(&data, document, scope, NewDocumentLinkScope(data.Teams, data.TeamSettings)), teams
+	teams := sliceWithoutHiddenDocuments(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
+	return data, scope, NewDocumentLinkScope(teams, data.TeamSettings)
 }
 
 // HideRestrictedDocumentLinks removes the denormalized resource entries of

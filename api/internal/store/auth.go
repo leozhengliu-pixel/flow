@@ -2236,11 +2236,11 @@ func viewerTeamScope(data domain.Bootstrap, teams map[string]bool, userID, role 
 	if !isWorkspaceAdminRole(role) {
 		return scope
 	}
-	readable := map[string]bool{}
+	readable := make(map[string]bool, len(teams))
 	for _, id := range visibleIssueTeams(data, userID, role) {
 		readable[id] = true
 	}
-	scope.Content, scope.AdminClosed = map[string]bool{}, map[string]bool{}
+	scope.Content, scope.AdminClosed = make(map[string]bool, len(readable)), map[string]bool{}
 	for _, team := range data.Teams {
 		switch {
 		case !readable[team.ID]:

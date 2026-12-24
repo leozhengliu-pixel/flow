@@ -527,6 +527,8 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 				if user.App && joined != "" {
 					user.AppTeamIDs = []string{joined}
 				}
+				key, _ := caller.request.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+				batch := store.NewDocumentRoleEvaluator(rows(user, caller.role, joined), &key)
 				for _, teams := range links {
 					for _, inherited := range links {
 						for _, permissions := range grants {
@@ -537,6 +539,9 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 								}
 								data := rows(user, caller.role, joined)
 								role := s.requestDocumentRole(caller.request.Context(), data, document)
+								if got := batch.Role(document); got != role {
+									t.Fatalf("member of %q, teams %v, inherited %v, grants %+v, restricted %t: batch %q, single %q", joined, teams, inherited, permissions, restricted, got, role)
+								}
 								allowed := canEditDocument(role) && !apiKeyDocumentOutsideScope(caller.request, data, document)
 								reads := shown(rows(user, caller.role, joined), document, caller.request)
 								problem := ""

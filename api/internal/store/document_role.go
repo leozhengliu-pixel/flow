@@ -13,23 +13,63 @@ import (
 // the documents that reading opens to admins; elsewhere a grant counts at its
 // own role, as a member's does.
 func DocumentRole(data domain.Bootstrap, document domain.Document, key *domain.APIKey) string {
+	return NewDocumentRoleEvaluator(DocumentRolePolicy(data, document), key).Role(document)
+}
+
+// DocumentRolePolicy narrows the team graph for a single document. Its rows
+// and their ancestors are the same for every recipient of a notification.
+func DocumentRolePolicy(data domain.Bootstrap, document domain.Document) domain.Bootstrap {
+	data.Teams, data.TeamSettings = authorizationTeamPolicy(data, documentPolicyTeamIDs(document))
+	data.TeamByID = nil
+	return data
+}
+
+// DocumentRoleEvaluator borrows one viewer's policy for a sequence of
+// documents. Finish evaluating before reducing or redacting the source rows.
+type DocumentRoleEvaluator struct {
+	data            domain.Bootstrap
+	scope           bootstrapTeamScope
+	links, keyLinks *DocumentLinkScope
+	key             *domain.APIKey
+	grants          *DocumentGrantEvaluator
+}
+
+func NewDocumentRoleEvaluator(data domain.Bootstrap, key *domain.APIKey) *DocumentRoleEvaluator {
+	e := &DocumentRoleEvaluator{}
 	if (&resourceAccessPolicy{key: key}).selected() {
-		allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
-		teams := slices.DeleteFunc(slices.Clone(data.Teams), func(t domain.Team) bool { return !allowed(t.ID) })
-		if !documentWithinKeyTeams(document, key, NewDocumentLinkScope(teams, data.TeamSettings)) {
-			return "none"
+		e.key = key
+		teams := make([]domain.Team, 0, len(key.TeamIDs))
+		for _, team := range data.Teams {
+			if slices.Contains(key.TeamIDs, team.ID) {
+				teams = append(teams, team)
+			}
 		}
-		// Check the complete team and parent links. Only the grants are
-		// narrowed here, before computing either reading or the best grant.
-		document.Permissions = slices.DeleteFunc(slices.Clone(document.Permissions), func(p domain.DocumentPermission) bool {
-			return p.SubjectType == "team" && !allowed(p.SubjectID)
-		})
+		e.keyLinks = NewDocumentLinkScope(teams, data.TeamSettings)
 	}
 	if data.ViewerTeamIDs != nil {
 		data.TeamMembers = nil
 	}
-	data = withoutArchivedMemberships(data)
-	readable, teams := DocumentReading(data, document)
+	e.data, e.scope, e.links = documentReadingScope(withoutArchivedMemberships(data))
+	return e
+}
+
+// WithinKeyTeams is the credential check alone, before checking grants.
+func (e *DocumentRoleEvaluator) WithinKeyTeams(document domain.Document) bool {
+	return e.key == nil || documentWithinKeyTeams(document, e.key, e.keyLinks)
+}
+
+func (e *DocumentRoleEvaluator) Role(document domain.Document) string {
+	if !e.WithinKeyTeams(document) {
+		return "none"
+	}
+	if e.key != nil {
+		// Keep full parent links, but only grants inside the key's teams.
+		document.Permissions = sliceWithoutHiddenDocuments(document.Permissions, func(p domain.DocumentPermission) bool {
+			return p.SubjectType == "team" && !slices.Contains(e.key.TeamIDs, p.SubjectID)
+		})
+	}
+	data := &e.data
+	readable := bootstrapDocumentVisible(data, document, e.scope, e.links)
 	if !readable {
 		return "none"
 	}
@@ -39,22 +79,29 @@ func DocumentRole(data domain.Bootstrap, document domain.Document, key *domain.A
 	if isWorkspaceAdminRole(data.ViewerRole) {
 		ungranted := document
 		ungranted.Permissions = nil
-		if readable, _ = DocumentReading(data, ungranted); readable {
+		if bootstrapDocumentVisible(data, ungranted, e.scope, e.links) {
 			return "owner"
 		}
 		if document.Restricted {
 			// A team's grant on a restricted document reaches its members only.
-			document.Permissions = slices.DeleteFunc(slices.Clone(document.Permissions), func(permission domain.DocumentPermission) bool {
-				return permission.SubjectType == "team" && !documentViewerOnTeam(data, permission.SubjectID)
+			document.Permissions = sliceWithoutHiddenDocuments(document.Permissions, func(permission domain.DocumentPermission) bool {
+				return permission.SubjectType == "team" && !slices.ContainsFunc(data.TeamMembers, func(m domain.TeamMember) bool { return m.TeamID == permission.SubjectID })
 			})
 		}
-		data.ViewerRole, data.ViewerTeamIDs = "member", append(slices.Clip(data.ViewerTeamIDs), teams...)
 	}
-	// Reading leaves an archived team out of the rows: its link stays closed.
-	if archived := func(team domain.Team) bool { return team.ArchivedAt != nil }; slices.ContainsFunc(data.Teams, archived) {
-		data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), archived)
+	if e.grants == nil {
+		view := *data
+		if isWorkspaceAdminRole(view.ViewerRole) {
+			view.ViewerRole = "member"
+			view.ViewerTeamIDs = slices.Clip(view.ViewerTeamIDs)
+			for id := range e.scope.Content {
+				view.ViewerTeamIDs = append(view.ViewerTeamIDs, id)
+			}
+		}
+		view.Teams = sliceWithoutHiddenDocuments(view.Teams, func(t domain.Team) bool { return t.ArchivedAt != nil })
+		e.grants = NewDocumentGrantEvaluator(view)
 	}
-	return DocumentGrantedRole(data, document)
+	return e.grants.Role(document)
 }
 
 func withoutArchivedMemberships(data domain.Bootstrap) domain.Bootstrap {
@@ -70,20 +117,38 @@ func withoutArchivedMemberships(data domain.Bootstrap) domain.Bootstrap {
 	return data
 }
 
-func documentViewerOnTeam(data domain.Bootstrap, teamID string) bool {
-	return slices.Contains(data.ViewerTeamIDs, teamID) || slices.ContainsFunc(data.TeamMembers, func(m domain.TeamMember) bool {
-		return m.UserID == data.Viewer.ID && m.TeamID == teamID
-	})
+// DocumentGrantEvaluator checks grants on rows already projected for a viewer.
+type DocumentGrantEvaluator struct {
+	data            domain.Bootstrap
+	links           *DocumentLinkScope
+	member, content map[string]bool
 }
 
-// DocumentGrantedRole is the role that the document's grants and teams give.
+func NewDocumentGrantEvaluator(data domain.Bootstrap) *DocumentGrantEvaluator {
+	g := &DocumentGrantEvaluator{data: data, links: NewDocumentLinkScope(data.Teams, data.TeamSettings), member: make(map[string]bool)}
+	for _, id := range data.ViewerTeamIDs {
+		g.member[id] = true
+	}
+	for _, m := range data.TeamMembers {
+		if m.UserID == data.Viewer.ID {
+			g.member[m.TeamID] = true
+		}
+	}
+	return g
+}
+
 func DocumentGrantedRole(data domain.Bootstrap, document domain.Document) string {
+	return NewDocumentGrantEvaluator(data).Role(document)
+}
+
+func (g *DocumentGrantEvaluator) Role(document domain.Document) string {
+	data := &g.data
 	best := "none"
 	// A document attached to an issue or project of a private team is scoped
 	// to that team: the workspace grant (and legacy workspace visibility)
 	// reaches only people who can read the team. User and team grants, and
 	// the document's own teams, still share it outside.
-	linkOpen := documentLinkScopeOpen(data, document)
+	linkOpen := g.links.Open(document, g.linkReadable)
 	// A non-empty permissions list is an explicit ACL, including the
 	// canonical owner entry added by the permissions endpoint. Documents with
 	// no permissions retain their legacy workspace-visible behavior.
@@ -94,7 +159,7 @@ func DocumentGrantedRole(data domain.Bootstrap, document domain.Document) string
 			matched = permission.SubjectID == "" || permission.SubjectID == data.Workspace.ID || permission.SubjectID == data.Workspace.URLKey
 		}
 		if !matched && permission.SubjectType == "team" {
-			matched = documentViewerOnTeam(data, permission.SubjectID)
+			matched = g.member[permission.SubjectID]
 			matched = matched || data.Viewer.App && slices.Contains(data.Viewer.AppTeamIDs, permission.SubjectID)
 		}
 		if matched && DocumentRoleRank(permission.Role) > DocumentRoleRank(best) {
@@ -111,7 +176,7 @@ func DocumentGrantedRole(data domain.Bootstrap, document domain.Document) string
 		// A team document is listed for its teams' members (the bootstrap
 		// projection shows it), so they can always read it; editing and
 		// commenting follow the document's grants.
-		if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return documentViewerOnTeam(data, teamID) }) {
+		if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return g.member[teamID] }) {
 			return "viewer"
 		}
 		return "none"
@@ -122,34 +187,32 @@ func DocumentGrantedRole(data domain.Bootstrap, document domain.Document) string
 	if len(document.TeamIDs) == 0 && linkOpen {
 		return "viewer"
 	}
-	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return documentViewerOnTeam(data, teamID) }) {
+	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return g.member[teamID] }) {
 		return "viewer"
 	}
 	return "none"
 }
 
-// documentLinkScopeOpen reports whether the viewer passes the scope the
-// document inherits from the private teams of its issue and projects (see
-// DocumentLinkScope): a member of one of those teams (or of a private
-// team above it), or an application installed in one, passes.
-func documentLinkScopeOpen(data domain.Bootstrap, document domain.Document) bool {
-	if len(document.InheritedTeamIDs) == 0 {
+func (g *DocumentGrantEvaluator) linkReadable(teamID string) bool {
+	if g.data.Viewer.App {
+		return g.data.Viewer.Active && slices.Contains(g.data.Viewer.AppTeamIDs, teamID)
+	}
+	if g.member[teamID] {
 		return true
 	}
-	return NewDocumentLinkScope(data.Teams, data.TeamSettings).Open(document, func(teamID string) bool {
-		if data.Viewer.App {
-			return data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID)
+	// Members of a private parent team read its sub-teams.
+	if g.content == nil {
+		view := g.data
+		view.TeamMembers = slices.Clip(view.TeamMembers)
+		for _, id := range view.ViewerTeamIDs {
+			view.TeamMembers = append(view.TeamMembers, domain.TeamMember{TeamID: id, UserID: view.Viewer.ID, Role: "member"})
 		}
-		if documentViewerOnTeam(data, teamID) {
-			return true
+		g.content = make(map[string]bool)
+		for _, id := range visibleIssueTeams(view, view.Viewer.ID, view.ViewerRole) {
+			g.content[id] = true
 		}
-		// Members of a private parent team read its sub-teams.
-		view := data
-		for _, id := range data.ViewerTeamIDs {
-			view.TeamMembers = append(slices.Clip(view.TeamMembers), domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"})
-		}
-		return TeamContentVisible(view, teamID, data.Viewer.ID, data.ViewerRole)
-	})
+	}
+	return g.content[teamID]
 }
 
 func DocumentRoleRank(role string) int {
