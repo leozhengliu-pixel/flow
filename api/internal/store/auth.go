@@ -1863,7 +1863,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return err
 			}
 		}
-		if invited == "guest" && len(allowed) == 0 {
+		// Only directory invitations can be issued to guests without
+		// naming a team. Their groups supply team memberships separately.
+		if invited == "guest" && len(teamIDs) > 0 && len(allowed) == 0 {
 			return invalidValue("No team is available for this guest invitation. Ask a workspace admin to check team access.")
 		}
 		if joining {

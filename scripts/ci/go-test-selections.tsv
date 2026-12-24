@@ -2063,6 +2063,7 @@ dialect	./internal/store	TestSCIMGroupLockedLists
 dialect	./internal/store	TestSCIMGroupReadAfterCommit
 dialect	./internal/store	TestSCIMGroupReadBatches
 dialect	./internal/store	TestSCIMGroupRoleRollback
+dialect	./internal/store	TestSCIMGuestInvitationWithoutTeam
 dialect	./internal/store	TestSCIMInvitationEffectiveRole
 dialect	./internal/store	TestSCIMInvitationLifecycle
 dialect	./internal/store	TestSCIMInvitationWithoutAdministrator

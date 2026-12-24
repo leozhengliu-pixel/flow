@@ -13,7 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The directory waits for activation before inviting an existing account. It saves the account, profile, membership and any invitation together before sending email.
 - Directory group updates now match the same account IDs as directory user lookups. External IDs still require an exact match.
 - Directory group audits show the members and roles each update actually changed, including changes made after a role mapping is edited.
-- When you accept an invitation, you join the workspace and only the teams the sender can still add you to. A guest invitation stays pending if none of its teams are available.
+- When you accept an invitation, you join the workspace and only the teams the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.
 - Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.
 - Live updates and local issue sync keep their place when a workspace changes its address.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.

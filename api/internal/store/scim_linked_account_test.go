@@ -258,3 +258,23 @@ func TestSCIMInvitationEffectiveRole(t *testing.T) {
 		}
 	}
 }
+
+func TestSCIMGuestInvitationWithoutTeam(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	user, _, err := f.Register(ctx, "Guest", ws+"-guest@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: user.Email, Role: "guest", RoleExplicit: true, Active: true})
+	if err != nil || item.Invitation == nil {
+		t.Fatalf("linked guest: %v", err)
+	}
+	if _, err := f.Invite(ctx, ws, f.data.Viewer.ID, user.Email, "guest", nil); err == nil {
+		t.Fatal("expected a team for a personal invitation")
+	}
+	got, err := f.AcceptInvitationWithChanges(ctx, item.Invitation.Token, user.ID)
+	if err != nil || got.Membership.Role != "Guest" || len(got.Changes) != 0 {
+		t.Fatalf("role %s, changes %d: %v", got.Membership.Role, len(got.Changes), err)
+	}
+}
