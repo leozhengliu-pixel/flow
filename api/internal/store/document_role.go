@@ -25,9 +25,28 @@ func DocumentRole(data domain.Bootstrap, document domain.Document, key *domain.A
 // DocumentRolePolicy narrows the team graph for a single document. Its rows
 // and their ancestors are the same for every recipient of a notification.
 func DocumentRolePolicy(data domain.Bootstrap, document domain.Document) domain.Bootstrap {
-	data.Teams, data.TeamSettings = authorizationTeamPolicy(data, documentPolicyTeamIDs(document))
-	data.TeamByID = nil
+	SelectDocumentRoleTeams(&data, document)
 	return data
+}
+
+// SelectDocumentRoleTeams narrows a copy of the policy and returns every ID
+// visited, including parents and grant subjects without a team row.
+func SelectDocumentRoleTeams(data *domain.Bootstrap, document domain.Document) map[string]bool {
+	ids := documentPolicyTeamIDs(document)
+	wanted := make(map[string]bool, len(ids))
+	// An empty ID ends a parent chain but can still occur in a stored grant.
+	if slices.Contains(ids, "") {
+		wanted[""] = true
+	}
+	data.Teams, data.TeamSettings = selectAuthorizationTeams(*data, ids, wanted)
+	data.TeamByID = nil
+	return wanted
+}
+
+// DocumentPolicyRole evaluates one recipient on the document's selected teams.
+func DocumentPolicyRole(policy *domain.Bootstrap, document domain.Document) string {
+	e := DocumentRoleEvaluator{data: *policy}
+	return e.Role(document)
 }
 
 // DocumentRoleEvaluator borrows one viewer's policy for a sequence of
@@ -160,18 +179,29 @@ func withoutArchivedMemberships(data domain.Bootstrap) domain.Bootstrap {
 
 // DocumentGrantEvaluator checks grants on rows already projected for a viewer.
 type DocumentGrantEvaluator struct {
-	data            domain.Bootstrap
-	links           *DocumentLinkScope
-	member, content map[string]bool
+	viewerID, viewerRole      string
+	workspaceID, workspaceKey string
+	app, active               bool
+	appTeamIDs, viewerTeamIDs []string
+	teamMembers               []domain.TeamMember
+	links                     *DocumentLinkScope
+	member, content           map[string]bool
 }
 
 func NewDocumentGrantEvaluator(data domain.Bootstrap) *DocumentGrantEvaluator {
-	g := &DocumentGrantEvaluator{data: data, links: NewDocumentLinkScope(data.Teams, data.TeamSettings), member: make(map[string]bool)}
+	g := &DocumentGrantEvaluator{
+		viewerID: data.Viewer.ID, viewerRole: data.ViewerRole, workspaceID: data.Workspace.ID, workspaceKey: data.Workspace.URLKey,
+		app: data.Viewer.App, active: data.Viewer.Active, appTeamIDs: data.Viewer.AppTeamIDs,
+		viewerTeamIDs: data.ViewerTeamIDs, teamMembers: data.TeamMembers, links: NewDocumentLinkScope(data.Teams, data.TeamSettings),
+		member: make(map[string]bool, max(len(data.ViewerTeamIDs), min(len(data.Teams), len(data.TeamMembers)))),
+	}
 	for _, id := range data.ViewerTeamIDs {
-		g.member[id] = true
+		if !g.member[id] {
+			g.member[id] = true
+		}
 	}
 	for _, m := range data.TeamMembers {
-		if m.UserID == data.Viewer.ID {
+		if m.UserID == g.viewerID && !g.member[m.TeamID] {
 			g.member[m.TeamID] = true
 		}
 	}
@@ -183,7 +213,6 @@ func DocumentGrantedRole(data domain.Bootstrap, document domain.Document) string
 }
 
 func (g *DocumentGrantEvaluator) Role(document domain.Document) string {
-	data := &g.data
 	best := "none"
 	// A document attached to an issue or project of a private team is scoped
 	// to that team: the workspace grant (and legacy workspace visibility)
@@ -195,13 +224,13 @@ func (g *DocumentGrantEvaluator) Role(document domain.Document) string {
 	// no permissions retain their legacy workspace-visible behavior.
 	hasExplicit := len(document.Permissions) > 0
 	for _, permission := range document.Permissions {
-		matched := permission.SubjectType == "user" && permission.SubjectID == data.Viewer.ID
+		matched := permission.SubjectType == "user" && permission.SubjectID == g.viewerID
 		if !matched && permission.SubjectType == "workspace" && linkOpen {
-			matched = permission.SubjectID == "" || permission.SubjectID == data.Workspace.ID || permission.SubjectID == data.Workspace.URLKey
+			matched = permission.SubjectID == "" || permission.SubjectID == g.workspaceID || permission.SubjectID == g.workspaceKey
 		}
 		if !matched && permission.SubjectType == "team" {
 			matched = g.member[permission.SubjectID]
-			matched = matched || data.Viewer.App && slices.Contains(data.Viewer.AppTeamIDs, permission.SubjectID)
+			matched = matched || g.app && slices.Contains(g.appTeamIDs, permission.SubjectID)
 		}
 		if matched && DocumentRoleRank(permission.Role) > DocumentRoleRank(best) {
 			best = permission.Role
@@ -222,7 +251,7 @@ func (g *DocumentGrantEvaluator) Role(document domain.Document) string {
 		}
 		return "none"
 	}
-	if data.Viewer.App && slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(data.Viewer.AppTeamIDs, id) }) {
+	if g.app && slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(g.appTeamIDs, id) }) {
 		return "viewer"
 	}
 	if len(document.TeamIDs) == 0 && linkOpen {
@@ -235,21 +264,20 @@ func (g *DocumentGrantEvaluator) Role(document domain.Document) string {
 }
 
 func (g *DocumentGrantEvaluator) linkReadable(teamID string) bool {
-	if g.data.Viewer.App {
-		return g.data.Viewer.Active && slices.Contains(g.data.Viewer.AppTeamIDs, teamID)
+	if g.app {
+		return g.active && slices.Contains(g.appTeamIDs, teamID)
 	}
 	if g.member[teamID] {
 		return true
 	}
 	// Members of a private parent team read its sub-teams.
 	if g.content == nil {
-		view := g.data
-		view.TeamMembers = slices.Clip(view.TeamMembers)
-		for _, id := range view.ViewerTeamIDs {
-			view.TeamMembers = append(view.TeamMembers, domain.TeamMember{TeamID: id, UserID: view.Viewer.ID, Role: "member"})
+		view := domain.Bootstrap{Teams: g.links.teams, TeamSettings: g.links.settings, TeamMembers: slices.Clip(g.teamMembers)}
+		for _, id := range g.viewerTeamIDs {
+			view.TeamMembers = append(view.TeamMembers, domain.TeamMember{TeamID: id, UserID: g.viewerID, Role: "member"})
 		}
 		g.content = make(map[string]bool)
-		for _, id := range visibleIssueTeams(view, view.Viewer.ID, view.ViewerRole) {
+		for _, id := range visibleIssueTeams(view, g.viewerID, g.viewerRole) {
 			g.content[id] = true
 		}
 	}

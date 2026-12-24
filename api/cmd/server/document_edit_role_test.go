@@ -547,6 +547,59 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("team", "archived", "editor")},
 		{grant("user", viewer, "viewer"), grant("team", "open", "editor")}, {grant("user", viewer, "owner")},
 	}
+	t.Run("recipient memberships", func(t *testing.T) {
+		actor := domain.User{ID: "actor", Active: true}
+		data := rows(actor, "member", "")
+		data.ViewerTeamIDs = []string{"private"}
+		data.TeamSettings["removed"] = domain.TeamSettings{ParentTeamID: "private"}
+		recipientGrants := append(slices.Clone(grants), []domain.DocumentPermission{grant("team", "removed", "editor")})
+		check := func(user domain.User, role, joined string, ids []string, loaded bool) {
+			data.TeamMembers = rows(user, role, joined).TeamMembers
+			directory := memberDirectory{
+				loaded: loaded,
+				users:  map[string]domain.User{viewer: user, actor.ID: actor},
+				roles:  map[string]string{viewer: role, actor.ID: data.ViewerRole},
+				teams:  map[string][]string{viewer: ids},
+			}
+			view := data
+			view.Viewer, view.ViewerRole, view.ViewerTeamIDs = user, role, ids
+			if loaded {
+				view.TeamMembers = nil
+			}
+			for _, teams := range links {
+				for _, inherited := range [][]string{nil, {"below"}, {"removed"}, {"archived private"}} {
+					for _, permissions := range recipientGrants {
+						for _, restricted := range []bool{false, true} {
+							doc := domain.Document{Creator: actor, TeamIDs: teams, InheritedTeamIDs: inherited, Permissions: permissions, Restricted: restricted}
+							roleFor := documentRecipientRoles(s, &data, directory, doc)
+							if got, want := roleFor(viewer), store.DocumentRole(view, doc, nil); got != want {
+								t.Fatalf("%s joined %q ids %#v loaded %t teams %v inherited %v grants %v restricted %t: got %q, want %q", role, joined, ids, loaded, teams, inherited, permissions, restricted, got, want)
+							}
+							data.Notifications = append(data.Notifications[:0], domain.Notification{RecipientID: viewer})
+							if got, want := roleFor(actor.ID), store.DocumentRole(data, doc, nil); got != want {
+								t.Fatalf("actor after %s: got %q, want %q for %+v", role, got, want, doc)
+							}
+						}
+					}
+				}
+			}
+		}
+		for _, role := range []string{"member", "guest", "admin", "owner", "app"} {
+			for _, joined := range []string{"open", "private", "below", "archived", "archived private", "removed"} {
+				user := person
+				if role == "app" {
+					user = application
+					user.AppTeamIDs = []string{joined}
+				}
+				// Only a nil list without a loaded directory uses the snapshot.
+				check(user, role, joined, nil, false)
+				check(user, role, joined, nil, true)
+				check(user, role, joined, []string{}, false)
+				check(user, role, joined, []string{"unrelated"}, false)
+				check(user, role, joined, []string{"unrelated", joined}, true)
+			}
+		}
+	})
 	t.Run("a key keeps the grant on a document with a private link", func(t *testing.T) {
 		data := rows(person, "admin", "open")
 		doc := domain.Document{ID: "test", TeamIDs: []string{"open"}, InheritedTeamIDs: []string{"private"}, Permissions: []domain.DocumentPermission{grant("user", viewer, "viewer")}}
