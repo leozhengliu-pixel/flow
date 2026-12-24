@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { realtimeClientId, updatePresence } from '@/lib/api'
+import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
@@ -150,6 +151,9 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
               if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspaceKey)
               else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 2000)
               window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }))
+            }
+            if (event.type === 'resync' || event.type === 'workspace.resync_required') {
+              window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: { resync: true } }))
             }
             const cursor = await syncRef.current(event)
             if (!disposed) queue.complete(delivery, cursor || undefined)

@@ -41,7 +41,9 @@ export function useDocumentAccess(documentId: string, enabled: boolean) {
   useEffect(() => {
     if (!enabled) return
     const onChange = (event: Event) => {
-      const detail = (event as CustomEvent<{ documentId?: string }>).detail
+      const detail = (event as CustomEvent<{ documentId?: string; resync?: boolean }>).detail
+      // A replacement document carries its own grants even if the access read fails.
+      if (detail?.resync) setBox({ id: documentId, value: LOADING })
       if (!detail?.documentId || detail.documentId === documentId) void refresh()
     }
     window.addEventListener(DOCUMENT_ACCESS_CHANGED_EVENT, onChange)

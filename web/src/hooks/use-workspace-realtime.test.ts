@@ -6,6 +6,9 @@ import { CODING_SESSION_EVENT } from '@/components/coding-sessions/coding-sessio
 import { PROJECT_PROGRESS_CHANGED } from '@/components/project-detail/use-project-progress-history'
 import { loadRealtimeCursor } from '@/lib/realtime-cache'
 import type { BootstrapData } from '@/types/flow'
+import { useDocumentAccess } from '@/components/documents/use-document-access'
+import { documentViewerRole } from '@/components/documents/document-role'
+import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { updatePresence } from '@/lib/api'
 
 vi.mock('@/lib/api', () => ({
@@ -167,6 +170,32 @@ describe('useWorkspaceRealtime', () => {
       window.removeEventListener(AGENT_TASK_ACTIVITY_EVENT, onTask)
       window.removeEventListener(CODING_SESSION_EVENT, onSession)
     }
+  })
+
+  it('refreshes open document access on resync and uses the new grant if that read fails', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ documentId: 'doc', viewerRole: 'viewer' }))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ documentId: 'doc', viewerRole: 'commenter' }))
+    vi.stubGlobal('fetch', fetch)
+    const data = makeBootstrap({ viewerRole: 'member' })
+    const { result } = renderHook(() => {
+      useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: viewer.id, route: '/acme/document/doc', baselineCursor: 'evt_0', onRemoteSync: async () => undefined })
+      return useDocumentAccess('doc', true).state
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(result.current.access?.viewerRole).toBe('viewer')
+    const resync = async (id: string, type: string) => act(async () => {
+      FakeEventSource.all[0].emit(id, { type })
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    await resync('resync_1', 'workspace.resync_required')
+    expect(result.current.status).toBe('error')
+    const grant = { id: 'grant', documentId: 'doc', subjectType: 'user', subjectId: viewer.id, role: 'editor', createdAt: '', updatedAt: '' } as const
+    expect(documentViewerRole(data, { creator: teammate, permissions: [grant], teamIds: [] }, result.current.access?.viewerRole)).toBe('editor')
+    await resync('resync_2', 'resync')
+    expect(result.current.access?.viewerRole).toBe('commenter')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(3).fill('/api/documents/doc/access'))
   })
 
   it('announces an updated project progress history on arrival, although a later project event replaces the queued one', async () => {
