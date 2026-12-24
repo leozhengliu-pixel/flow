@@ -278,3 +278,53 @@ func TestSCIMGuestInvitationWithoutTeam(t *testing.T) {
 		t.Fatalf("role %s, changes %d: %v", got.Membership.Role, len(got.Changes), err)
 	}
 }
+
+func TestSCIMEmailVerificationOnActivation(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	for _, kind := range []string{"activation", "restore", "linked", "linked-restore", "no-address"} {
+		t.Run(kind, func(t *testing.T) {
+			linked := strings.HasPrefix(kind, "linked")
+			in := SCIMUserInput{UserName: ws + "-" + kind + "@example.test", ExternalID: kind}
+			if kind == "no-address" {
+				in.UserName = kind
+			}
+			if linked {
+				if _, _, err := f.Register(ctx, "Existing", in.UserName, "test-password"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			item, err := f.CreateSCIMUser(ctx, ws, in)
+			if err != nil || item.LinkedExisting != linked || item.User.EmailVerified {
+				t.Fatalf("inactive: %v", err)
+			}
+			id := item.User.ID
+			in.Active = true
+			if strings.HasSuffix(kind, "restore") {
+				if _, err := f.DeprovisionSCIMUser(ctx, ws, id); err != nil {
+					t.Fatal(err)
+				}
+				item, err = f.CreateSCIMUser(ctx, ws, in)
+			} else {
+				item, err = f.UpdateSCIMUser(ctx, ws, id, in)
+			}
+			if err != nil || item.User.ID != id || item.LinkedExisting != linked {
+				t.Fatalf("activation: %v", err)
+			}
+			verified := func() string {
+				var stamp string
+				if err := f.db.QueryRowContext(ctx, `SELECT COALESCE(email_verified_at,'') FROM auth_users WHERE id=?`, id).Scan(&stamp); err != nil {
+					t.Fatal(err)
+				}
+				return stamp
+			}
+			stamp := verified()
+			if (stamp != "") != (!linked && kind != "no-address") {
+				t.Fatal("unexpected verification state")
+			}
+			if _, err := f.UpdateSCIMUser(ctx, ws, id, in); err != nil || verified() != stamp {
+				t.Fatalf("repeat changed verification: %v", err)
+			}
+		})
+	}
+}
