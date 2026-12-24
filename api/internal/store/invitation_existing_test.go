@@ -312,3 +312,41 @@ func TestInvitationReturnRules(t *testing.T) {
 		t.Errorf("status %q: %v", status, err)
 	}
 }
+
+func TestInvitationSenderAtAcceptance(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	const team = "sender-check"
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, team)
+	sender := originTestMember(t, f.SQLiteStore, f.data, ws+" sender")
+	for _, role := range []string{"owner", "admin"} {
+		if err := f.UpdateMemberRole(ctx, ws, sender.ID, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		guest := originTestMember(t, f.SQLiteStore, f.data, ws+" guest "+role)
+		if err := f.UpdateMemberRole(ctx, ws, guest.ID, "guest"); err != nil {
+			t.Fatal(err)
+		}
+		user, _, err := f.Register(ctx, "Joining", ws+"-"+role+"@example.test", "test-password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := f.Invite(ctx, ws, sender.ID, guest.Email, role, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := f.Invite(ctx, ws, sender.ID, user.Email, role, []string{team})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.UpdateMemberRole(ctx, ws, sender.ID, "member"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := f.AcceptInvitation(ctx, first.Token, guest.ID); err != nil || got.Role != "Guest" {
+			t.Errorf("guest got %q: %v", got.Role, err)
+		}
+		if got, err := f.AcceptInvitationWithChanges(ctx, second.Token, user.ID); err != nil || got.Membership.Role != "Member" || len(got.Changes) != 0 {
+			t.Errorf("new member got %q, %d teams: %v", got.Membership.Role, len(got.Changes), err)
+		}
+	}
+}

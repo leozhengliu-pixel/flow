@@ -1747,7 +1747,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			}
 		} else {
 			users := []string{userID}
-			if len(teamIDs) > 0 && inviterID != userID {
+			if (len(teamIDs) > 0 || isWorkspaceAdminRole(invited)) && inviterID != userID {
 				users = append(users, inviterID)
 			}
 			clause, args := bindList("id", users)
@@ -1808,14 +1808,28 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return ErrAuthExpired
 			}
 		}
+		var senderRole string
+		if len(teamIDs) > 0 || isWorkspaceAdminRole(invited) {
+			err := tx.QueryRowContext(ctx, "SELECT m.role FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL", workspaceID, inviterID).Scan(&senderRole)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		fallback := isWorkspaceAdminRole(invited) && !isWorkspaceAdminRole(senderRole)
 		role = invited
+		if fallback {
+			role = "member"
+		}
 		if !joining {
-			role = invitationRole(current, state, invited, metadata.WorkspaceSettings.SCIMEnabled && managed != 0)
+			if fallback && state == "active" {
+				role = current
+			}
+			role = invitationRole(current, state, role, metadata.WorkspaceSettings.SCIMEnabled && managed != 0)
 		}
 		var policy domain.Bootstrap
 		var allowed []string
-		if len(teamIDs) > 0 {
-			policy, allowed, err = s.invitationTeams(ctx, tx, metadata.Workspace, inviterID, userID, role, teamIDs, planned)
+		if len(teamIDs) > 0 && senderRole != "" && !fallback {
+			policy, allowed, err = s.invitationTeams(ctx, tx, metadata.Workspace, inviterID, userID, role, senderRole, teamIDs, planned)
 			if err != nil {
 				return err
 			}
