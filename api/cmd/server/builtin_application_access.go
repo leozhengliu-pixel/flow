@@ -15,9 +15,12 @@ func (s *server) builtinApplicationContext(r *http.Request, app domain.Applicati
 	if err != nil || !user.Active || user.App {
 		return r, domain.Bootstrap{}, refusedAccess(store.ErrAuthForbidden, err)
 	}
-	metadata, ok := s.store.WorkspaceMetadata(task.WorkspaceKey)
+	metadata, ok := s.store.WorkspaceSettingsMetadata(task.WorkspaceKey)
 	if !ok {
-		// Not loaded now, or no room to read it.
+		// A replica can be missing a workspace that still exists.
+		if _, err := s.store.WorkspaceIDForKey(r.Context(), task.WorkspaceKey); err != nil {
+			return r, metadata, refusedAccess(store.ErrAuthForbidden, err)
+		}
 		return r, metadata, refusedAccess(store.ErrAuthForbidden, store.ErrBoundedMetadataCoverage)
 	}
 	role, status, err := s.store.WorkspaceRole(r.Context(), metadata.Workspace.ID, user.ID)
