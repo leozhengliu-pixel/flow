@@ -3448,7 +3448,8 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		entry := data.Trash[index]
-		if !workspaceAdminRole(data.ViewerRole) && entry.DeletedBy.ID != data.Viewer.ID || apiKeyTrashOutsideScope(r, *data, entry) {
+		hidden := store.TrashHidden(*data)
+		if hidden(entry) || apiKeyTrashOutsideScope(r, *data, entry) {
 			return store.ErrAuthForbidden
 		}
 		switch entry.ResourceType {
@@ -3533,7 +3534,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			restoreCustomerLinks(data, value.ID, entry.Links)
 			restored = value
 		case "issue":
-			issue, err := restoreTrashedIssue(data, entry)
+			issue, err := restoreTrashedIssue(data, entry, s.familyEditor(r))
 			if err != nil {
 				return err
 			}
@@ -3541,10 +3542,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			// before their children (the trash lists newer entries first).
 			cascaded := []string{}
 			for _, child := range slices.Clone(data.Trash) {
-				if child.ResourceType != "issue" || child.Links == nil || child.Links.DeletedWithIssueID != issue.ID {
+				if child.ResourceType != "issue" || child.Links == nil || child.Links.DeletedWithIssueID != issue.ID || hidden(child) || apiKeyTrashOutsideScope(r, *data, child) {
 					continue
 				}
-				if _, err := restoreTrashedIssue(data, child); err != nil {
+				if _, err := restoreTrashedIssue(data, child, s.familyEditor(r)); err != nil {
 					return err
 				}
 				cascaded = append(cascaded, child.ID)
@@ -3653,17 +3654,8 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 		}
 		purgedLoopIDs, purgedUploads := trashedLoopIDs(data.Trash, inScope), trashedUploads(data.Trash, inScope)
 		before := len(data.Trash)
-		if entryIndex := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id }); entryIndex >= 0 && apiKeyTrashOutsideScope(r, *data, data.Trash[entryIndex]) {
+		if entryIndex := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id }); entryIndex >= 0 && (store.TrashHidden(*data)(data.Trash[entryIndex]) || apiKeyTrashOutsideScope(r, *data, data.Trash[entryIndex])) {
 			return store.ErrAuthForbidden
-		}
-		if !workspaceAdminRole(data.ViewerRole) {
-			entryIndex := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
-			if entryIndex < 0 {
-				return errNotFound
-			}
-			if data.Trash[entryIndex].DeletedBy.ID != data.Viewer.ID {
-				return store.ErrAuthForbidden
-			}
 		}
 		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
 		if before == len(data.Trash) {

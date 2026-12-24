@@ -307,7 +307,7 @@ func restoreIssueReferences(data *domain.Bootstrap, issue *domain.Issue) {
 // restoreIssueLinks re-attaches a restored issue (already in data.Issues) to
 // its parent, sub-issues, relations, releases, requests and documents, and
 // puts back its asks, SLAs, notifications and preferences.
-func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLinks) {
+func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLinks, edit func(domain.Bootstrap, domain.Issue) bool) {
 	index := issueIndexByID(data, id)
 	if index < 0 {
 		return
@@ -327,7 +327,7 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 	subIssues := []string{}
 	for _, childID := range normalizedStrings(children) {
 		child := issueIndexByID(data, childID)
-		if child < 0 {
+		if child < 0 || (links == nil || !slices.Contains(links.ChildIssueIDs, childID)) && !edit(*data, data.Issues[child]) {
 			continue
 		}
 		if data.Issues[child].ParentID == nil {
@@ -433,7 +433,7 @@ func restoreCurrentIssueLabels(data *domain.Bootstrap, issue *domain.Issue) {
 
 // restoreTrashedIssue puts a trashed issue back with its content and
 // re-attaches its links. The caller removes the trash entry.
-func restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry) (domain.Issue, error) {
+func restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry, edit func(domain.Bootstrap, domain.Issue) bool) (domain.Issue, error) {
 	var value deletedIssuePayload
 	if json.Unmarshal(entry.Payload, &value) != nil || value.Issue.ID == "" {
 		return domain.Issue{}, errInvalid
@@ -444,7 +444,7 @@ func restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry) (domai
 	restoreCurrentIssueLabels(data, &value.Issue)
 	data.Issues = append([]domain.Issue{value.Issue}, data.Issues...)
 	data.Comments[value.Issue.ID], data.Activities[value.Issue.ID] = value.Comments, value.Activities
-	restoreIssueLinks(data, value.Issue.ID, entry.Links)
+	restoreIssueLinks(data, value.Issue.ID, entry.Links, edit)
 	return data.Issues[issueIndexByID(data, value.Issue.ID)], nil
 }
 

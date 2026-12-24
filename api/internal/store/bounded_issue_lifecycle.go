@@ -190,8 +190,6 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil, errIssueDeleteFamily
 	}
 	if !p.selection.KeepChildren {
-		// Load the family before checking inherited grants. Follow children
-		// one indexed level at a time, within the same family limit.
 		seen := map[string]bool{}
 		for _, id := range append(slices.Clone(scope.IssueIDs), children...) {
 			seen[id] = true

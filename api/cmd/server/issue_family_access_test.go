@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -215,7 +216,7 @@ func TestIssueDeletePartialUndo(t *testing.T) {
 
 func TestIssueDeleteFamilyWithLimitedKey(t *testing.T) {
 	f := newParentRelationFixture(t)
-	key := authRequest[struct{ Secret string }](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{"name": "Limited", "scopes": []string{"read", "write"}, "teamIds": []string{f.public}}, f.key, http.StatusCreated).Secret
+	key := scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})
 	limited := linkEditor{f.initiativeLinkFixture, http.DefaultClient, key}
 	admin := linkEditor{f.initiativeLinkFixture, f.admin, ""}
 	for _, caller := range []linkEditor{limited, admin} {
@@ -266,5 +267,35 @@ func TestTrashKeepsDirectIssueShare(t *testing.T) {
 	}
 	if status, body := f.person.send(t, http.MethodPost, "/api/trash/"+start.ID+"/restore", nil); status != http.StatusOK {
 		t.Fatalf("restore shared issue: %d %s", status, body)
+	}
+}
+
+func TestTrashUndoUsesRecordedChildren(t *testing.T) {
+	for _, links := range []*domain.TrashLinks{nil, {ChildIssueIDs: []string{"detached"}}} {
+		team := domain.Team{ID: "open"}
+		viewer := domain.User{ID: "viewer"}
+		data := domain.Bootstrap{
+			Viewer: viewer, ViewerRole: "member", Teams: []domain.Team{team},
+			Issues: []domain.Issue{
+				{ID: "restored", SubIssueIDs: []string{"stale", "editable"}},
+				{ID: "detached", Team: team},
+				{ID: "stale", Team: team},
+				{ID: "editable", Team: team, Creator: viewer},
+			},
+		}
+		edit := (&server{}).familyEditor(httptest.NewRequest(http.MethodPost, "/", nil))
+		restoreIssueLinks(&data, "restored", links, edit)
+		want := []string{"editable"}
+		if links != nil {
+			want = append(want, "detached")
+		}
+		for _, issue := range data.Issues[1:] {
+			if (optionalID(issue.ParentID) == "restored") != slices.Contains(want, issue.ID) {
+				t.Errorf("links %v, child %s has parent %q", links, issue.ID, optionalID(issue.ParentID))
+			}
+		}
+		if got := data.Issues[0].SubIssueIDs; len(got) != len(want) || slices.Contains(got, "stale") {
+			t.Errorf("children %v, want %v", got, want)
+		}
 	}
 }

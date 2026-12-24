@@ -320,6 +320,9 @@ func (r *ResourceWindowRead) visitViewerThreads(ctx context.Context, node metada
 }
 
 type resourceWindowTrashHeader struct {
+	Issue *struct {
+		Permissions []domain.IssuePermission `json:"permissions,omitempty"`
+	} `json:"issue,omitempty"`
 	ID              string   `json:"id"`
 	SlugID          string   `json:"slugId"`
 	PreviousSlugIDs []string `json:"previousSlugIds,omitempty"`

@@ -75,6 +75,7 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 		for index := range data.Trash {
 			var payload map[string]json.RawMessage
 			if json.Unmarshal(data.Trash[index].Payload, &payload) == nil && payload != nil {
+				delete(payload, "issue")
 				payload["deletedAt"], _ = json.Marshal(data.Trash[index].DeletedAt)
 				data.Trash[index].Payload, _ = json.Marshal(payload)
 			}

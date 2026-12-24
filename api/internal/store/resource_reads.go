@@ -76,16 +76,7 @@ func (s *SQLiteStore) ResourceWindowMetadata(ctx context.Context, workspace, use
 			entry.Links = nil
 			// The directory needs the saved resource's identity and parent, never
 			// its body. Decode only those fields, even for a very large payload.
-			var header struct {
-				ID              string   `json:"id"`
-				SlugID          string   `json:"slugId"`
-				PreviousSlugIDs []string `json:"previousSlugIds,omitempty"`
-				Title           string   `json:"title"`
-				Icon            string   `json:"icon,omitempty"`
-				Color           string   `json:"color,omitempty"`
-				TeamIDs         []string `json:"teamIds"`
-				ProjectIDs      []string `json:"projectIds"`
-			}
+			var header resourceWindowTrashHeader
 			if json.Unmarshal(entry.Payload, &header) != nil {
 				s.mu.RUnlock()
 				return domain.Bootstrap{}, "", ErrResourceAccessChanged
