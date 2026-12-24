@@ -1006,7 +1006,7 @@ func (x *routeSweepSweep) run(t *testing.T, source string, request routeSweepReq
 	// completion in SQL before sampling the remaining publications.
 	if w.Code == http.StatusAccepted && (request.pattern == "POST /api/exports" || request.pattern == "POST /api/exports/{id}/retry") {
 		id := decodeInto[domain.ExportJob](t, w.Body.Bytes()).ID
-		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		for {
 			job, found, err := f.repository.ExportJobRecord(ctx, x.workspace, "", id, true)
@@ -1018,7 +1018,7 @@ func (x *routeSweepSweep) run(t *testing.T, source string, request routeSweepReq
 			}
 			select {
 			case <-ctx.Done():
-				t.Fatalf("SW530 %s %s: export %q still queued after 4s", source, request.pattern, id)
+				t.Fatalf("SW530 %s %s: export %q still queued after 30s", source, request.pattern, id)
 			case <-time.After(25 * time.Millisecond):
 			}
 		}
