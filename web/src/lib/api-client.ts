@@ -3,6 +3,7 @@ import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
 import { endsSession, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
+import { waitForVisibility } from './wait-for-visibility'
 import { createRoutes } from './api-create-routes.generated'
 const pageRealtimeClientId = crypto.randomUUID()
 const createPath = new RegExp(`^(?:${createRoutes.map(route => route.split('/').map(segment => segment.startsWith('{') ? '[^/]+' : segment).join('/')).join('|')})$`)
@@ -10,6 +11,7 @@ const issuePatchPath = /^\/api\/(?:issue-records|issues)\/[^/]+$/
 
 export class ApiError<T = unknown> extends Error {
   status: number
+  retryAfterMs?: number
   code?: string
   current?: T
   /** Values for the message of the error code (a provider name, a limit). */
@@ -47,9 +49,26 @@ export function jsonRequest(method: string, input: unknown): RequestInit {
   }
 }
 
+// A read with its own backoff counts every HTTP attempt, including 503s with Retry-After.
+const readsWithOwnRetry = new WeakSet<AbortSignal>()
+
+export async function singleReadAttempt<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+  if (document.visibilityState === 'hidden') await waitForVisibility(signal)
+  signal.throwIfAborted()
+  readsWithOwnRetry.add(signal)
+  try {
+    return await read()
+  } finally {
+    readsWithOwnRetry.delete(signal)
+  }
+}
+
 export async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase()
-  if (method === 'GET' || method === 'HEAD') return requestRetryingBusy<T>(url, init ?? {}, 3)
+  if (method === 'GET' || method === 'HEAD') {
+    const attempts = init?.signal && readsWithOwnRetry.has(init.signal) ? 1 : 3
+    return requestRetryingBusy<T>(url, init ?? {}, attempts)
+  }
   if (method === 'POST' && init) return retryPost<T>(url, init)
   if (method === 'PATCH' && typeof init?.body === 'string' && issuePatchPath.test(url.split(/[?#]/, 1)[0])) {
     return retryIssuePatch<T>(url, init)
@@ -147,7 +166,10 @@ export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit =
 async function parseResponse<T>(response: Response): Promise<T> {
 	if (!response.ok) {
 		const payload = await response.json().catch(() => null)
-		throw new ApiError(payload?.error_description || payload?.error || `Request failed: ${response.status}`, response.status, payload?.code ?? payload?.error, payload?.current, payload?.params && typeof payload.params === 'object' ? payload.params : undefined)
+		const error = new ApiError(payload?.error_description || payload?.error || `Request failed: ${response.status}`, response.status, payload?.code ?? payload?.error, payload?.current, payload?.params && typeof payload.params === 'object' ? payload.params : undefined)
+		const retryAfter = Number(response.headers?.get('Retry-After'))
+		if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfterMs = retryAfter * 1000
+		throw error
 	}
 	if (response.status === 204) return undefined as T
 	return response.json()

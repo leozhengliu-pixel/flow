@@ -1,3 +1,5 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
+import { retryRead, transientReadFailure } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useEffect, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -26,7 +28,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean) {
   return refresh
 }
 
-type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision'>
+type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision' | 'sync'>
 
 export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput) {
   return useIssueRecordGroupBatch(data, query && [query])?.[0]
@@ -35,23 +37,33 @@ export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: 
 export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }) {
   const workspaceKey = data?.workspace.urlKey ?? ''
   const queryKey = data?.issueCollectionPaged && queries ? JSON.stringify(queries) : undefined
-  const scope = JSON.stringify([data?.viewer.id, data?.workspace.id, workspaceKey, queryKey])
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
-  const [result, setResult] = useState<{ scope: string; refresh: number; groups: IssueRecordGroup[][] }>()
+  const [result, setResult] = useState<{ scope: string; groups: IssueRecordGroup[][] }>()
+  const generation = useIssueReadGeneration(Boolean(result), [refresh, data?.issueCollectionRevision, queryKey])
+  const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = new AbortController()
     const requests: IssueRecordGroupsInput[] = JSON.parse(queryKey)
-    // Report each refusal immediately, even when another request already failed.
-    void Promise.all(requests.map(async query => {
-      try {
-        if (query.groupBy === 'milestone' && document.visibilityState === 'hidden') await waitForVisibility(abort.signal)
-        return (await listIssueRecordGroups(query, abort.signal, workspaceKey)).groups
-      } catch (error) { if (!abort.signal.aborted) windowRefresh?.onError(error) }
-    })).then(groups => {
-      if (!abort.signal.aborted && groups.every(group => group !== undefined)) setResult({ scope, refresh, groups })
-    })
+    const batch = async () => {
+      const results = await Promise.allSettled(requests.map(async query => {
+        try {
+          if (query.groupBy === 'milestone' && document.visibilityState === 'hidden') await waitForVisibility(abort.signal)
+          return (await listIssueRecordGroups(query, abort.signal, workspaceKey)).groups
+        } catch (error) {
+          // Live project windows own their retry timer and need each refusal immediately.
+          if (!abort.signal.aborted) windowRefresh?.onError(error)
+          throw error
+        }
+      }))
+      const failures = results.filter(result => result.status === 'rejected')
+      if (failures.length) throw (failures.find(failure => !transientReadFailure(failure.reason)) ?? failures[0]).reason
+      return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+    }
+    void (windowRefresh ? batch() : retryRead(abort.signal, batch)).then(groups => {
+      if (!abort.signal.aborted) setResult({ scope, groups })
+    }, () => { if (!abort.signal.aborted && !windowRefresh) setResult(undefined) })
     return () => abort.abort()
   }, [scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh])
-  return queryKey && result?.scope === scope && result.refresh === refresh ? result.groups : undefined
+  return queryKey && result?.scope === scope ? result.groups : undefined
 }

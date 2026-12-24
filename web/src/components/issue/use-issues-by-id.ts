@@ -1,3 +1,5 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
+import { retryRead, transientReadFailure } from '@/lib/read-retry'
 import { useEffect, useMemo, useState } from 'react'
 import { fetchIssueRecord } from '@/lib/api'
 import { useIssueQueryRefresh } from '@/hooks/use-issue-record-groups'
@@ -8,24 +10,42 @@ export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issu
   const idsKey = JSON.stringify([...new Set(ids.filter((id): id is string => Boolean(id)))])
   const workspaceKey = data?.workspace.urlKey ?? ''
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(data?.issueCollectionPaged) && idsKey !== '[]')
-  const scope = JSON.stringify([workspaceKey, data?.viewer?.id, refresh, idsKey, full])
   const [result, setResult] = useState<{ scope: string; issues: Map<string, Issue> }>()
+  const generation = useIssueReadGeneration(Boolean(result?.issues.size), [refresh, idsKey])
+  const scope = JSON.stringify([generation, workspaceKey, data?.viewer?.id, data?.issueCollectionPaged, idsKey, full])
   const local = useMemo(() => new Map(data?.issues.flatMap(issue => full && issue.isSummary ? [] : [[issue.id, issue], [issue.identifier, issue]])), [data?.issues, full])
   const missing = JSON.stringify((JSON.parse(idsKey) as string[]).filter(id => !local.has(id)))
   useEffect(() => {
     if (!workspaceKey || missing === '[]') return
     const controller = new AbortController()
-    const pending: string[] = JSON.parse(missing)
-    void Promise.all(Array.from({ length: Math.min(6, pending.length) }, async () => {
-      let id: string | undefined
-      while (!controller.signal.aborted && (id = pending.shift())) {
-        const key = id
-        const issue = await fetchIssueRecord(key, controller.signal, workspaceKey).catch(() => undefined)
-        if (!controller.signal.aborted && issue) setResult(current => ({ scope, issues: new Map(current?.scope === scope ? current.issues : []).set(key, issue) }))
-      }
-    }))
+    let pending: string[] = JSON.parse(missing)
+    void retryRead(controller.signal, async () => {
+      const failed: string[] = []
+      let failure: unknown
+      await Promise.all(Array.from({ length: Math.min(6, pending.length) }, async () => {
+        let id: string | undefined
+        while (!controller.signal.aborted && (id = pending.shift())) {
+          const key = id
+          let issue: Issue | undefined
+          try {
+            issue = await fetchIssueRecord(key, controller.signal, workspaceKey)
+          } catch (error) {
+            if (transientReadFailure(error)) { failed.push(key); failure = error; continue }
+          }
+          if (controller.signal.aborted) return
+          setResult(current => {
+            const issues = new Map(current?.scope === scope ? current.issues : [])
+            if (issue) issues.set(key, issue)
+            else issues.delete(key)
+            return { scope, issues }
+          })
+        }
+      }))
+      pending = failed
+      if (failed.length) throw failure
+    }).catch(() => undefined)
     return () => controller.abort()
-  }, [missing, scope, workspaceKey])
+  }, [missing, scope, workspaceKey, refresh])
   return useMemo(() => {
     const map = new Map<string, Issue>()
     for (const id of JSON.parse(idsKey) as string[]) {

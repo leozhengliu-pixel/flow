@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
+- When the server shuts down during a realtime connection attempt, it tells the client when to try again.
+- Issue lists and counts keep their current results and retry when the server is temporarily busy.
+- Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
+- Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
+- When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
 - Live updates and local issue sync keep their place when a workspace changes its address.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.

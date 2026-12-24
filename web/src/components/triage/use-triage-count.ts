@@ -1,3 +1,5 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
+import { retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { ApiError, listIssueRecordGroups } from '@/lib/api'
@@ -12,7 +14,6 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
   const workspaceKey = data.workspace.urlKey
   const paged = Boolean(data.issueCollectionPaged)
   const teamKey = useMemo(() => teams.filter(team => teamSettings?.[team.id]?.triageEnabled).map(team => team.id).sort().join(','), [teams, teamSettings])
-  const scope = JSON.stringify([workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
   const { local, signature } = useMemo(() => {
     const local = new Map<string, number>()
     const candidates: string[] = []
@@ -29,13 +30,14 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
   const backlogStates = useMemo(() => paged ? states.filter(state => state.type === 'backlog').map(state => state.id).sort().join(',') : '', [paged, states])
   const [remote, setRemote] = useState<{ scope: string; teamKey: string; counts: ReadonlyMap<string, number> }>()
   const [tick, setTick] = useState(0)
+  const generation = useIssueReadGeneration(Boolean(remote), [tick, issueCollectionRevision])
+  const scope = JSON.stringify([generation, workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
   useEffect(() => {
     if (!teamKey || !paged) return
     const refresh = () => setTick(value => value + 1)
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail?.workspaceKey !== workspaceKey || (!detail.force && detail.labelIds)) return
-      if (detail.force) setRemote(undefined)
       refresh()
     }
     window.addEventListener(CHANGED, refresh)
@@ -53,12 +55,12 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
       const teamId = teamKey.length <= 2000 ? teamKey : undefined
       const count = (excludeSnoozed: boolean) => listIssueRecordGroups({ teamId, groupBy: 'team', archived: 'false', filter: triageIssueFilter({ excludeSnoozed }) }, controller.signal, workspaceKey)
       try {
-        const result = await count(true).catch(error => {
+        const result = await retryRead(controller.signal, () => count(true).catch(error => {
           if (controller.signal.aborted || !(error instanceof ApiError) || error.status !== 400) throw error
           return count(false)
-        })
+        }))
         if (!controller.signal.aborted) setRemote({ scope, teamKey, counts: new Map(result.groups.map(group => [group.value, group.count])) })
-      } catch { /* Keep the last count on a transient read failure. */ }
+      } catch { if (!controller.signal.aborted) setRemote(undefined) }
     }, 150)
     return () => { clearTimeout(timer); controller.abort() }
   }, [workspaceKey, scope, paged, signature, teamKey, backlogStates, issueCollectionRevision, tick])

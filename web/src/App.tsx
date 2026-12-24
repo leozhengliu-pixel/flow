@@ -398,6 +398,7 @@ import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
+import { readRetryDelay, transientReadFailure } from '@/lib/read-retry'
 import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
@@ -838,6 +839,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // A streamed bootstrap can be cut short (a queued request, a transient
   // disconnect). Retry before replacing the cache-backed page with an error.
   const bootstrapFailures = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+  const refusedBootstrap = useRef<{ key: string; location: string } | undefined>(undefined);
+  const retryWorkspace = useRef<(() => void) | undefined>(undefined);
   const [bootstrapRetry, setBootstrapRetry] = useState(0);
   const initialIssueRef = useRef<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [authReady, setAuthReady] = useState(Boolean(localStartup));
@@ -1073,6 +1076,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     });
   };
   const load = async () => {
+    if (retryWorkspace.current) return retryWorkspace.current();
     const key = data?.workspace.urlKey || requestedWorkspaceKey;
     if (!key) return;
     setError(false);
@@ -1346,8 +1350,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setError(true);
       return;
     }
+    // Dropping a refused snapshot changes loadedWorkspaceKey and runs this effect again.
+    const refused = refusedBootstrap.current;
+    refusedBootstrap.current = undefined;
     const baseRequestKey = bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection);
     const requestKey = localIssueRoute ? `${baseRequestKey}:local-store` : syncBootstrapRequestKey(baseRequestKey, useSyncSurface);
+    if (refused?.key === requestKey && refused.location === locationKey.current && !loadedWorkspaceKey) return;
     // An in-workspace detail uses its authorized record and history loaders.
     // Keep the retained directory and issue-list checkpoint for the Back path.
     const checkpoint = localCheckpointRef.current;
@@ -1377,6 +1385,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const count = bootstrapFailures.current.key === requestKey ? bootstrapFailures.current.count : 0;
+    const retry = () => {
+      if (cancelled || retryTimer === undefined) return;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      setSnapshotConfirmationRetry(undefined);
+      setBootstrapRetry(value => value + 1);
+    };
+    // Keep the existing screen mounted during a background attempt. A click
+    // during the request shares it instead of starting another bootstrap.
+    if (count > 2) retryWorkspace.current = retry;
+    const wake = () => {
+      if (retryTimer === undefined) return;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(retry, Math.random() * 500);
+    };
+    const visible = () => { if (document.visibilityState === 'visible') wake(); };
     const replacesLoadedRows = projectListProjection && loadedWorkspaceKey === requestedWorkspaceKey;
     if (loadedWorkspaceKey !== requestedWorkspaceKey || loadedBootstrapRequestKey.current && loadedBootstrapRequestKey.current !== requestKey) {
       // The local-store journal must confirm access before any retained issues enter the UI.
@@ -1392,7 +1417,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (loadedWorkspaceKey !== requestedWorkspaceKey) {
         setData(current => hydrateWorkspaceNavigation({ current, cached: cachedNavigation, requestedWorkspaceKey, viewerId: account.viewer.id, preview: initialIssueRef.current }));
       }
-      setError(false);
+      if (count <= 2) setError(false);
       if (cachedNavigation && loadedWorkspaceKey !== requestedWorkspaceKey) {
         // The cached snapshot is unverified. The inbox must show the server's
         // rows even when the bootstrap stream never finishes.
@@ -1438,7 +1463,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         // A session cache clear retired this read while it was in flight; nothing else would load the route, so read again.
         if (retiredProjectRead(next)) { syncClientFor(next)?.dispose(); setBootstrapRetry(value => value + 1); return; }
         if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) return;
+        retryWorkspace.current = undefined;
         bootstrapFailures.current = { key: '', count: 0 };
+        setError(false);
         rememberWorkspace(account.viewer.id, requestedWorkspaceKey);
         loadedBootstrapRequestKey.current=requestKey;
         const checkpoint = localStoreLoadedWorkspace(next)?.checkpoint;
@@ -1473,6 +1500,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       })
       .catch((error) => {
         if (cancelled || refreshIdentifier && openIssueIdentifier.current !== refreshIdentifier) return;
+        retryWorkspace.current = undefined;
         const dropInvalidatedBaseline = () => {
           if (!invalidatedBaseline || localCheckpointRef.current !== invalidatedBaseline) return;
           localCheckpointRef.current = undefined;
@@ -1486,9 +1514,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           setData(current => current?.workspace.urlKey === requestedWorkspaceKey && current.viewer.id === account.viewer.id ? null : current);
           return true;
         };
-        // A definite refusal is not transient; only retry a cancelled/partial
-        // stream. Exhausting the retries surfaces the usual error state.
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !isConnectivityError(error) && !(error.status === 429 && showsUnconfirmed(account.viewer.id, requestedWorkspaceKey))) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !transientReadFailure(error)) {
+          bootstrapFailures.current = { key: '', count: 0 };
+          if (loadedWorkspaceKey === requestedWorkspaceKey) refusedBootstrap.current = { key: requestKey, location: locationKey.current };
           // A cached view the server refused is dropped with every cache of the workspace, never kept on screen.
           dropInvalidatedBaseline();
           if (showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) {
@@ -1503,35 +1531,34 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }
           setError(true); return;
         }
-        const count = bootstrapFailures.current.key === requestKey ? bootstrapFailures.current.count : 0;
-        if (showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) {
-          // Unreachable, busy or failing server: only a refusal drops a cached view. It stays on screen with its
-          // writes held, and the load is tried again with backoff until the server answers.
+        const cached = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
+        const transient = transientReadFailure(error) || request.controller.signal.aborted;
+        if (cached || transient || count < 2) {
           bootstrapFailures.current = { key: requestKey, count: count + 1 };
-          // Held writes stay bounded (each fails as retryable after its own wait); the person can also ask for
-          // the next attempt now instead of waiting out the backoff.
-          const retry = () => {
-            if (retryTimer) clearTimeout(retryTimer);
-            retryTimer = undefined;
-            setSnapshotConfirmationRetry(undefined);
-            setBootstrapRetry(value => value + 1);
-          };
-          retryTimer = setTimeout(retry, count < 2 ? 400 : startupRetryDelay(count - 2));
-          setSnapshotConfirmationRetry(retry);
-          return;
+          retryTimer = setTimeout(retry, count < 2 ? 400 : readRetryDelay(count - 2));
+          if (transient) {
+            window.addEventListener('online', wake);
+            document.addEventListener('visibilitychange', visible);
+          }
+          if (cached) setSnapshotConfirmationRetry(retry);
+          if (cached || count < 2) return;
+          retryWorkspace.current = retry;
+          // Retain a matching workspace when the existing view can still render it.
+          const current = dataRef.current;
+          if (current?.workspace.id === requestedWorkspace.id && current.viewer.id === account.viewer.id &&
+              !replacesLoadedRows && (!current.sync || current.sync.surface === syncSurface)) return;
+        } else {
+          bootstrapFailures.current = { key: '', count: 0 };
         }
-        if (count < 2) {
-          bootstrapFailures.current = { key: requestKey, count: count + 1 };
-          retryTimer = setTimeout(() => setBootstrapRetry(value => value + 1), 400);
-          return;
-        }
-        bootstrapFailures.current = { key: '', count: 0 };
-        // A failing server is no refusal. The invalidated baseline passed a same-epoch manifest check, so its
-        // rows stay loaded behind the usual error state and Retry replaces them. Only a refusal above drops them.
         setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : true);
       });
-    return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
-  }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
+    return () => { cancelled = true;
+      window.removeEventListener('online', wake);
+      document.removeEventListener('visibilitychange', visible);
+      retryWorkspace.current = undefined;
+      if (retryTimer !== undefined) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); }
+    };
+  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -6033,6 +6060,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }
   if (projectRequestKey && typeof bootstrapError === 'object' && bootstrapError.projectRequestKey === projectRequestKey) {
     return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={() => {
+      if (retryWorkspace.current) return retryWorkspace.current();
       setError(false);
       setBootstrapRetry(value => value + 1);
     }} />);

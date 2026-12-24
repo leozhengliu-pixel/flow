@@ -57,7 +57,7 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		defer cancel()
 		var heads, validations atomic.Int32
 		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-			if strings.Contains(q, "SELECT e.head FROM workspace_states w JOIN workspace_event_seq e") {
+			if strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") {
 				heads.Add(1)
 			}
 			if strings.Contains(q, "FROM auth_sessions s") && strings.Contains(q, "JOIN workspace_memberships m") && strings.Contains(q, "workspace_authz_epochs") {
@@ -69,7 +69,7 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 					atValidation(n)
 				}
 			}
-			if whenHead != nil && strings.Contains(q, "SELECT e.head FROM workspace_states w JOIN workspace_event_seq e") {
+			if whenHead != nil && strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") {
 				op := whenHead
 				whenHead = nil
 				op()

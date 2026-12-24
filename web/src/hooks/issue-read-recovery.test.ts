@@ -1,0 +1,207 @@
+import { clearNavigationCache } from '@/lib/navigation-cache'
+import { useBoardEstimateTotals } from '@/components/issue-explorer/use-board-estimate-totals'
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useIssuesById } from '@/components/issue/use-issues-by-id'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { useInsightSource } from '@/components/issue-explorer/use-insight-source'
+import { useTriageCounts } from '@/components/triage/use-triage-count'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { useIssueRecordGroupBatch } from './use-issue-record-groups'
+import { useScopedIssueRecords } from './use-scoped-issue-records'
+
+const data = makeBootstrap({ issueCollectionPaged: true, issues: [], teamSettings: { 'team-1': { triageEnabled: true, estimateType: 'fibonacci' } } as never })
+const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const invalidate = () => act(() => {
+  window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } }))
+})
+
+let status: number
+const read = vi.fn(async (url: string) => {
+  if (status !== 200) return Response.json({ error: 'unavailable' }, { status })
+  const count = read.mock.calls.length
+  const issue = makeIssue({ title: String(count) })
+  if (url.includes('/groups?')) return Response.json({ groups: [{ value: 'team-1', count, estimatePoints: count }] })
+  return Response.json(url.includes('/issue-records?') ? { items: [issue] } : issue)
+})
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  read.mockClear()
+  status = 200
+  vi.stubGlobal('fetch', read)
+})
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
+
+const hooks = {
+  useScoped: () => useScopedIssueRecords(data, {}).issues[0]?.title,
+  useGroups: () => useIssueRecordGroupBatch(data, [{ groupBy: 'team' }])?.[0][0].count.toString(),
+  useLinked: () => useIssuesById(['issue-1'], data).get('issue-1')?.title,
+  useInsights: () => useInsightSource(data, {}, 0).rows[0]?.title,
+  useTriage: () => useTriageCounts(data, data.teams).get('team-1')?.toString(),
+}
+
+it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with increasing waits', async (_, useRead) => {
+  const { result, unmount } = renderHook(useRead)
+  await advance(150)
+  expect(result.current).toBe('1')
+  status = 503
+  invalidate()
+  await advance(150)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(result.current).toBe('1')
+  await advance(750)
+  expect(read).toHaveBeenCalledTimes(3)
+  await advance(1200)
+  expect(read).toHaveBeenCalledTimes(3)
+  status = 200
+  await advance(300)
+  expect(result.current).toBe('4')
+  status = 503
+  invalidate()
+  await advance(150)
+  unmount()
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+it('shares a single retry across a batch and cancels it on a newer read', async () => {
+  const { result } = renderHook(() => useIssueRecordGroupBatch(data, [{ groupBy: 'team' }, { groupBy: 'project' }]))
+  await advance(0)
+  status = 503
+  invalidate()
+  await advance(0)
+  expect(vi.getTimerCount()).toBe(1)
+  status = 200
+  invalidate()
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(6)
+  expect(result.current?.[0][0].count).toBe(5)
+})
+
+it('stops on a refusal and never carries rows into another query', async () => {
+  const { result, rerender } = renderHook((q: string) => useScopedIssueRecords(data, { q }), { initialProps: 'first' })
+  await advance(0)
+  status = 503
+  rerender('second')
+  await advance(0)
+  expect(result.current.issues).toEqual([])
+  status = 403
+  await advance(60_000)
+  expect(result.current.error).toBe('unavailable')
+  expect(read).toHaveBeenCalledTimes(3)
+})
+
+it('keeps estimate totals through a busy revision', async () => {
+  const { result, rerender } = renderHook(revision => useBoardEstimateTotals({ groupBy: 'team' }, [{ value: 'team-1' }], data, revision), { initialProps: 0 })
+  await advance(0)
+  expect(result.current?.['team-1']).toBe(1)
+  status = 503
+  rerender(1)
+  await advance(0)
+  expect(result.current?.['team-1']).toBe(1)
+  status = 200
+  await advance(1000)
+  expect(result.current?.['team-1']).toBe(3)
+})
+
+it('discards protected rows when access is invalidated before a busy read', async () => {
+  const { result } = renderHook(hooks.useScoped)
+  await advance(0)
+  expect(result.current).toBe('1')
+  status = 503
+  clearNavigationCache(data.viewer.id, data.workspace.urlKey)
+  invalidate()
+  await advance(0)
+  expect(result.current).toBeUndefined()
+})
+
+it.each(['automatic', 'manual', 'hidden'])('reports the third scoped failure and recovers once (%s)', async mode => {
+  status = 503
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(2249)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(result.current).toMatchObject({ loading: true, error: undefined })
+  if (mode === 'hidden') {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await advance(60_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  await advance(1)
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(result.current).toMatchObject({ loading: false, error: 'unavailable' })
+  status = 200
+  if (mode === 'manual') act(() => result.current.retry())
+  await advance(mode === 'manual' ? 0 : 3000)
+  expect(result.current.error).toBeUndefined()
+  expect(result.current.issues[0]?.title).toBe('4')
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(4)
+})
+
+it('counts each busy response with Retry-After once and pauses while hidden', async () => {
+  const busy = vi.fn(async () => Response.json({ error: 'busy' }, { status: 503, headers: { 'Retry-After': '1' } }))
+  vi.stubGlobal('fetch', busy)
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(0)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await advance(5000)
+  expect(busy).toHaveBeenCalledTimes(1)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(2000)
+  expect(busy).toHaveBeenCalledTimes(3)
+  expect(result.current.error).toBe('busy')
+})
+
+it('replaces the initial insights error on recovery', async () => {
+  status = 503
+  const { result } = renderHook(() => useInsightSource(data, {}, 0))
+  await advance(2250)
+  expect(result.current).toMatchObject({ loading: false, error: 'unavailable' })
+  status = 200
+  await advance(3000)
+  expect(result.current.error).toBeUndefined()
+  expect(result.current.rows[0]?.title).toBe('4')
+})
+
+it.each([401, 403, 404])('keeps the scoped rows through three failures and clears them on %i', async refusal => {
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(0)
+  status = 503
+  invalidate()
+  await advance(2250)
+  expect(result.current.error).toBeUndefined()
+  expect(result.current.issues[0]?.title).toBe('1')
+  status = refusal
+  await advance(60_000)
+  expect(result.current.issues).toEqual([])
+  expect(result.current.error).toBe('unavailable')
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+it('drops displayed rows on a cache clear before the next refresh event', async () => {
+  const { result, rerender } = renderHook(hooks.useScoped)
+  await advance(0)
+  expect(result.current).toBe('1')
+  status = 503
+  clearNavigationCache(data.viewer.id, data.workspace.urlKey)
+  rerender()
+  expect(result.current).toBeUndefined()
+})
+
+it.each(Object.entries(hooks))('stops %s on a session refusal during a refresh', async (_, useRead) => {
+  const { result } = renderHook(useRead)
+  await advance(150)
+  expect(result.current).toBe('1')
+  status = 503
+  invalidate()
+  await advance(150)
+  expect(result.current).toBe('1')
+  status = 401
+  await advance(60_000)
+  expect(result.current).toBeUndefined()
+  expect(read).toHaveBeenCalledTimes(3)
+})

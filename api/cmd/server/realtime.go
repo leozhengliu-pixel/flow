@@ -693,6 +693,7 @@ func (h *realtimeHub) subscribeWithHead(workspace, workspaceID, since string, du
 func (s *server) matchStreamWorkspace(w http.ResponseWriter, r *http.Request, key, expected string) bool {
 	id, err := s.store.WorkspaceIDForKey(r.Context(), key)
 	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Workspace is temporarily unavailable")
 		return false
 	}
@@ -709,11 +710,13 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "Streaming is unavailable")
 		return
 	}
-	ctx, cancel := bindLifetime(r.Context(), s.backgroundWork().serving)
+	serving := s.backgroundWork().serving
+	ctx, cancel := bindLifetime(r.Context(), serving)
 	defer cancel()
 	r = r.WithContext(ctx)
 	const openingShare = 4 << 20
 	if err := s.realtime.budget.wait(r.Context(), openingShare); err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		return
 	}
@@ -721,6 +724,16 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	defer boundedWriter.releaseShare()
 	defer boundedWriter.releaseFrames()
 	w = boundedWriter
+	// The request can still accept a response when the server stops serving.
+	// Check the lifetime directly because cancellation propagates asynchronously.
+	stopped := func() bool {
+		if serving.Err() == nil {
+			return false
+		}
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+		return true
+	}
 	workspace := workspaceKey(r)
 	session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
 	var metadata domain.Bootstrap
@@ -730,6 +743,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var err error
 		metadata, _, err = s.pagedRealtimeMetadata(r)
+		if stopped() {
+			return
+		}
 		if err != nil {
 			if !writeStoreReadUnavailable(w, err) {
 				issueRecordsError(w, err)
@@ -743,6 +759,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	presence, err := s.snapshotPresence(r.Context(), workspace)
 	if err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
 		return
 	}
@@ -788,11 +805,15 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if !writeStoreReadUnavailable(w, err) {
+			setRetryAfter(w, busyDeadlineRetryAfter)
 			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		}
 		return
 	}
 	defer unsubscribe()
+	if stopped() {
+		return
+	}
 	if negotiated {
 		cursor := head
 		if durable {
@@ -802,7 +823,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Flow-Sync", "summary")
 	}
 	channel := subscriber.channel
-	presence, ok = s.admitRealtimePresence(w, r, session, presence)
+	presence, ok = s.admitRealtimePresence(w, r, session, presence, stopped)
 	if !ok {
 		return
 	}
@@ -821,6 +842,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		initialPayload["schema"] = 2
 	}
 	initial, _ := json.Marshal(initialPayload)
+	if stopped() {
+		return
+	}
 	if !writeSSE(w, domain.RealtimeEvent{ID: idgen.New("connected_"), Type: "connected", Payload: initial, CreatedAt: time.Now().UTC()}, "") {
 		if !boundedWriter.wrote {
 			w.Header().Set("Retry-After", "1")

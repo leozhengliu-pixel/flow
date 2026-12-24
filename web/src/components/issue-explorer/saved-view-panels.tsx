@@ -1,3 +1,5 @@
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
+import { readRefused, retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Building2, LockKeyhole, Star, X } from 'lucide-react'
 import { NoAssigneeIcon, TeamIcon } from '@/components/issue/issue-icons'
@@ -49,34 +51,38 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
   const queryKey = summaryQuery ? JSON.stringify({ ...summaryQuery, groupBy: tab, groupCases: undefined, labelGroupId: undefined }) : undefined
   const workspaceKey = workspace.urlKey
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
-  const [remote, setRemote] = useState<{ key?: string; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [retry, setRetry] = useState(0)
+  const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
+  const generation = useIssueReadGeneration(Boolean(remote.groups), [refresh, summaryRevision, queryKey, retry])
+  const scope = JSON.stringify([workspace.id, generation, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = new AbortController()
-    void listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey).then(result => {
-      if (!abort.signal.aborted) setRemote({ key: queryKey, groups: result.groups })
-    }).catch(() => { if (!abort.signal.aborted) setRemote({ key: queryKey, error: true }) })
+    void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey), () => {
+      setRemote(current => current.key === scope ? current : { key: scope, error: true })
+    }).then(result => {
+      if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
+    }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
     return () => abort.abort()
-  }, [queryKey, retry, summaryRevision, refresh, workspaceKey])
-  const loading = Boolean(queryKey && (remote.key !== queryKey || (!remote.groups && !remote.error)))
-  const failed = Boolean(queryKey && remote.key === queryKey && remote.error)
-  const items = (queryKey ? (remote.key === queryKey ? remote.groups ?? [] : []).map(group => {
+  }, [queryKey, scope, retry, summaryRevision, refresh, workspaceKey])
+  const loading = Boolean(queryKey && (remote.key !== scope || (!remote.groups && !remote.error)))
+  const failed = Boolean(queryKey && remote.key === scope && remote.error)
+  const items = (queryKey ? (remote.key === scope ? remote.groups ?? [] : []).map(group => {
     const teamOption = tab === 'team' ? teams?.find(item => item.id === group.value) : undefined
     const option = tab === 'team' ? undefined : summaryOptions?.[tab].find(option => option.id === group.value)
     return { id: group.value, label: teamOption?.name ?? option?.label ?? group.value, color: teamOption?.color ?? option?.color, avatarUrl: option?.avatarUrl, count: group.count }
   }) : localItems).map(item => tab === 'assignee' && item.id ? { ...item, ...assigneeIdentity(item, users, rows, t('Unknown user')) } : item)
   const enabledTeams = (teams ?? []).filter(item => teamUsesEstimates(estimateSettingsFor(item.id)))
-  const estimatesKey = queryKey && enabledTeams.length && remote.key === queryKey && remote.groups
-    ? JSON.stringify({ query: JSON.parse(queryKey), revision: summaryRevision, groups: remote.groups, teams: enabledTeams.map(item => ({ id: item.id, settings: estimateSettingsFor(item.id) })) }) : undefined
+  const estimatesKey = queryKey && enabledTeams.length && remote.key === scope && remote.groups
+    ? JSON.stringify({ scope, query: JSON.parse(queryKey), groups: remote.groups, teams: enabledTeams.map(item => ({ id: item.id, settings: estimateSettingsFor(item.id) })) }) : undefined
   const [remotePoints, setRemotePoints] = useState<{ key?: string; values?: Record<string, number> }>({})
   useEffect(() => {
-    if (!estimatesKey) return
+    if (!estimatesKey || remote.refresh !== refresh || remote.revision !== summaryRevision) return
     const abort = new AbortController()
     const { query, groups, teams: estimateTeams } = JSON.parse(estimatesKey) as { query: IssueQueryInput; groups: { value: string; count: number }[]; teams: { id: string; settings: ReturnType<typeof estimateSettingsFor> }[] }
     // Aggregate the server's estimate buckets, not the bounded cache of loaded
     // issues. Sequential reads keep large breakdowns from flooding the API.
-    void (async () => {
+    void retryRead(abort.signal, async () => {
       const values: Record<string, number> = {}
       for (const group of groups) {
         let total: number | undefined
@@ -90,9 +96,11 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
         if (total !== undefined) values[group.value] = total
       }
       if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, values })
-    })().catch(() => undefined)
+    }).catch(error => {
+      if (!abort.signal.aborted && readRefused(error)) setRemotePoints({})
+    })
     return () => abort.abort()
-  }, [estimatesKey, tab, workspaceKey])
+  }, [estimatesKey, refresh, remote.refresh, remote.revision, summaryRevision, tab, workspaceKey])
   const scopeLabel = view.scope === 'personal' ? t('Personal') : view.scope === 'team' ? team?.name ?? t('Team') : workspace.name
   const tabLabel = t(tab === 'assignee' ? 'Assignees' : tab === 'labels' ? 'Labels' : tab === 'project' ? 'Projects' : 'Teams')
   return <aside aria-label={t('View sidebar')} className={inline ? `${styles.panel} ${styles.inline}${belowFilterBar ? ` ${styles.belowFilterBar}` : ''}` : styles.panel}>
