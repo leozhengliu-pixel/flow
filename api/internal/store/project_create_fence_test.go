@@ -416,3 +416,38 @@ func TestPointProjectCreateApplicationHome(t *testing.T) {
 		t.Fatalf("unexpected project rows=%d err=%v", count, err)
 	}
 }
+
+func TestFirstProjectLocksRootBeforeVersion(t *testing.T) {
+	f := journalScaleDatabase(t)
+	if f.dialect == "sqlite" {
+		t.Skip("one writer")
+	}
+	ws := f.data.Workspace.URLKey
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	var raw []byte
+	if err := f.db.QueryRowContext(ctx, "SELECT data FROM workspace_states WHERE workspace_key=?", ws).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	var shapes map[string]string
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(root[metadataCollectionsKey], &shapes); err != nil {
+		t.Fatal(err)
+	}
+	delete(shapes, "projects")
+	root[metadataCollectionsKey], _ = json.Marshal(shapes)
+	root["projects"] = json.RawMessage("[]")
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.ExecContext(ctx, "UPDATE workspace_states SET data=? WHERE workspace_key=?", raw, ws); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	requireLockOrder(t, f, rowLock{"SELECT workspace_id FROM workspace_states WHERE workspace_key=?", []any{ws}},
+		rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}},
+		func() error { return pointProjectCreate(ctx, view, ws, "first-project", nil) })
+}

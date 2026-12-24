@@ -457,7 +457,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "59d21a2813c32105da1323d9f62a25c67646989371cfe2a05100bb761134dba5",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
-		"project_create_fence.go": "bbb6d29dbbdf1f14de196991e6d8d69642b8271e0aa046b90f9b4b85981e06b5",
+		"project_create_fence.go": "69f4fb3bf0bfc3fd9ea44d44ff38e65a59ece8c5652f0abf08956dd9cc20096e",
 		// Summary preparation uses the same pinned reader for three session fields. No new borrowed reader is introduced.
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		// The person an agent run acts for is read through the attempt's own

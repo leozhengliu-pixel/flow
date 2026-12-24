@@ -15,11 +15,12 @@ import (
 // make the next position order-dependent and the new row precedes the first.
 // Validate journal deltas at commit, including new rows absent at preparation.
 type projectCreateFence struct {
-	auth   projectResourceFence
-	fields coldPublishState
-	order  projectCreateOrder
-	point  bool
-	actor  domain.Bootstrap
+	auth       projectResourceFence
+	fields     coldPublishState
+	order      projectCreateOrder
+	point      bool
+	initialize bool
+	actor      domain.Bootstrap
 }
 
 // The fence authorizes the requested team before the callback runs. A callback
@@ -96,6 +97,7 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 		return nil, data, 0, err
 	}
 	source := a.source
+	f.initialize = shape.String != "array"
 	f.point = !keyed && checkpoint.phase == 2 && shape.String == "array" && split == 1
 	if !exact {
 		if !f.point {
@@ -196,7 +198,15 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 		}
 	}
 	return a.tx.measureWriteLock(ctx, func() error {
-		root, err := a.lockRootVersion(ctx, a.shareLock)
+		rootLock := a.shareLock
+		if f.initialize && a.tx.dialect != "sqlite" {
+			// Installing the first array shape also writes the root version.
+			if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
+				return err
+			}
+			rootLock = a.lock
+		}
+		root, err := a.lockRootVersion(ctx, rootLock)
 		if err != nil {
 			return err
 		}

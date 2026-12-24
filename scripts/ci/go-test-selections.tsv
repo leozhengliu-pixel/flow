@@ -1777,6 +1777,7 @@ dialect	./internal/store	TestFacetVisitorCancellationAndRelease
 dialect	./internal/store	TestFailedCommitRecoveryDoesNotCertifyPolicy
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
+dialect	./internal/store	TestFirstProjectLocksRootBeforeVersion
 dialect	./internal/store	TestFormerMemberDecodeAccounting
 dialect	./internal/store	TestFormerMembersHandleLifetime
 dialect	./internal/store	TestFormerMembersInstalledLogicalOutcomes
