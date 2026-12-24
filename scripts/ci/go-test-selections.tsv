@@ -2079,6 +2079,7 @@ dialect	./internal/store	TestSCIMTeamSelectionChanged
 dialect	./internal/store	TestSCIMTeamSyncPages
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
 dialect	./internal/store	TestSCIMUserProvisionRollback
+dialect	./internal/store	TestSCIMViewerBeforeProfile
 dialect	./internal/store	TestSQLStageCancellationAndRollback
 dialect	./internal/store	TestSQLStageCanonicalChargeMatchesLiteral
 dialect	./internal/store	TestSQLStageDialectSQL

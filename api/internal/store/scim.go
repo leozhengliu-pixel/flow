@@ -699,14 +699,6 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		if err != nil {
 			return err
 		}
-		if !input.Active && !input.KeepInvitation {
-			if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
-				return err
-			}
-		}
-		if err := writeProfile(ctx, tx); err != nil {
-			return err
-		}
 		direct := strings.ToLower(strings.TrimSpace(input.Role))
 		if !input.RoleExplicit || !validSCIMRole(direct) {
 			var existing string
@@ -726,44 +718,49 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
 			return err
 		}
+		var address sql.NullString
 		if input.linkedExisting || !input.Active && input.KeepRemoved {
-			var address, membership sql.NullString
+			var membership sql.NullString
 			if err := tx.QueryRowContext(ctx, `SELECT u.email,m.status FROM auth_users u LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=u.id WHERE u.id=? AND u.deleted_at IS NULL`, workspaceID, userID).Scan(&address, &membership); err != nil {
 				return err
 			}
-			if !membership.Valid {
-				pending = true
-				if input.linkedExisting && input.Active && !input.KeepInvitation {
-					effective, roleErr := scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
-					if roleErr != nil {
-						return roleErr
-					}
-					invitation, err = s.inviteSCIMLinkedAccount(ctx, tx, workspaceID, userID, address.String, effective, now)
-				}
-				return err
-			}
+			pending = !membership.Valid
 		}
 		role, err := scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
 		if err != nil {
 			return err
 		}
 		status := "active"
+		retain := false
 		if !input.Active {
 			status = "suspended"
-		} else if !isWorkspaceAdminRole(role) {
+		} else if !pending && !isWorkspaceAdminRole(role) {
 			if err := v.requireOtherAdmin(ctx, tx); err != nil {
-				// Retain the last admin and commit the requested direct role.
-				if errors.Is(err, ErrLastAdmin) {
-					return nil
+				if !errors.Is(err, ErrLastAdmin) {
+					return err
 				}
-				return err
+				retain = true
 			}
 		}
-		if !input.Active || role == "guest" {
+		if !pending && !retain && (!input.Active || role == "guest") {
 			replaced, err = s.replaceLockedViewer(ctx, tx, v)
 			if err != nil {
 				return err
 			}
+		}
+		if !input.Active && !input.KeepInvitation {
+			if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
+				return err
+			}
+		}
+		if err := writeProfile(ctx, tx); err != nil {
+			return err
+		}
+		if pending || retain {
+			if pending && input.linkedExisting && input.Active && !input.KeepInvitation {
+				invitation, err = s.inviteSCIMLinkedAccount(ctx, tx, workspaceID, userID, address.String, role, now)
+			}
+			return err
 		}
 		// Provisioning does not count as activity.
 		_, err = tx.ExecContext(ctx, "INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,NULL) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status=excluded.status", workspaceID, userID, role, status, formatStoredTime(now))
