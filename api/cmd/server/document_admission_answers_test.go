@@ -27,6 +27,18 @@ func TestDocumentAdmissionAnswers(t *testing.T) {
 			t.Errorf("project slug %s: %d %s", method, w.Code, w.Body)
 		}
 	}
+	stale := fmt.Sprintf(`{"expectedVersion":%d,"projectIds":[%q]}`, before.Version+1, project.SlugID)
+	if w := f.serve(t.Context(), f.admin, "", "PATCH", path, stale); w.Code != 409 || !strings.Contains(w.Body.String(), "VERSION_CONFLICT") || !strings.Contains(w.Body.String(), id) {
+		t.Errorf("stale edit with project slug: %d %s", w.Code, w.Body)
+	}
+	outside, admin := f.join(t, "Admin outside", "admin", f.public)
+	private := "/api/documents/" + f.document(t, map[string]any{"title": "Private", "teamIds": []string{f.private}})
+	for _, role := range []string{"viewer", "commenter"} {
+		authRequest[[]domain.DocumentPermission](t, f.admin, "PUT", f.host.URL+private+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": admin.ID, "role": role}}}, f.key, 200)
+		if w := f.serve(t.Context(), outside, "", "PATCH", private, body); w.Code != 403 {
+			t.Errorf("admin with %s grant and project slug: %d %s", role, w.Code, w.Body)
+		}
+	}
 	if after := f.storedDocument(t, id); after.Version != before.Version || after.Title != before.Title {
 		t.Error("changed document with project slug")
 	}

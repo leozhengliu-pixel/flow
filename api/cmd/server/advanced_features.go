@@ -549,7 +549,7 @@ func (s *server) documentCreateCallback(input documentInput, viewer templateAcce
 
 // Use the installed projection in the same order as the update callback.
 // An unresolved reference still needs the writer's lookup.
-func (s *server) documentEditError(r *http.Request, ref string, input documentInput) error {
+func (s *server) documentEditError(r *http.Request, ref string) error {
 	if a := writeAdmissionFrom(r.Context()); a != nil && a.documentReadOnly {
 		return store.ErrAuthForbidden
 	}
@@ -567,9 +567,8 @@ func (s *server) documentEditError(r *http.Request, ref string, input documentIn
 	if !canEditDocument(documentRole(s, data, *document)) {
 		return store.ErrAuthForbidden
 	}
-	if body := requestDocumentBody(r); body != nil && body.invalidProjectID && !validateResourceIDs(&data, "project", documentSaveProjects(input)) {
-		return errInvalid
-	}
+	// The writer validates project IDs after checking the role on private
+	// teams and returning any version conflict with the current document.
 	return nil
 }
 
@@ -591,7 +590,7 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	telemetry.RecordDocumentBody(r.Context())
 	store.TraceMutationStage(ctx, "body")
 	id := r.PathValue("id")
-	if err = s.documentEditError(r, id, input); err != nil {
+	if err = s.documentEditError(r, id); err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
