@@ -225,7 +225,10 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 			if action == "favorite" || action == "snooze" || action == "rereadArchive" {
 				expected = 2
 			}
-			if w.Code != 200 || !read || locks == 0 || cfg.Driver != "sqlite" && locks != expected {
+			// SQLite may restart before taking the late lock when promoting
+			// its snapshot. The repeated read must pass the first comparison.
+			checkLocks := cfg.Driver != "sqlite" || action == "reread" || action == "rereadAll"
+			if w.Code != 200 || !read || locks == 0 || checkLocks && locks != expected {
 				t.Fatalf("status %d, read %t, locks %d", w.Code, read, locks)
 			}
 			got := oneUnreadNotice(t, f, recipient, issue.ID)

@@ -47,65 +47,78 @@ func (p *PostCommitPlan) RecordIssueOccurrence(merged, fresh domain.Notification
 	}
 }
 
+type inboxRead struct {
+	fields [32]byte
+	read   bool
+}
+
 // SQL timestamp patches can reorder JSON keys. Compare all stored fields
 // except these two dates, independently of the callback's display refresh.
-func occurrenceFingerprint(raw []byte, read bool) [32]byte {
-	var zero [32]byte
+func occurrenceFingerprint(raw []byte) (hash [32]byte, readAt *time.Time, updatedAt time.Time) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
-		return zero
+		return
 	}
 	fields := map[string]any{}
 	for d.More() {
 		key, err := d.Token()
 		name, ok := key.(string)
 		if err != nil || !ok {
-			return zero
+			return
 		}
 		if _, duplicate := fields[name]; duplicate {
-			return zero
+			return
 		}
 		var value any
 		if d.Decode(&value) != nil {
-			return zero
+			return
 		}
 		fields[name] = value
 	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') {
-		return zero
+	if end, err := d.Token(); err != nil || end != json.Delim('}') || len(bytes.TrimSpace(raw[d.InputOffset():])) != 0 {
+		return
 	}
-	if value, ok := fields["updatedAt"].(string); !ok {
-		return zero
-	} else if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
-		return zero
+	value, _ := fields["updatedAt"].(string)
+	updatedAt, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return
 	}
-	if read {
-		value, ok := fields["readAt"].(string)
-		if !ok {
-			return zero
+	if fields["readAt"] != nil {
+		value, _ := fields["readAt"].(string)
+		at, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			return
 		}
-		if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
-			return zero
-		}
-	} else if fields["readAt"] != nil {
-		return zero
+		readAt = &at
 	}
 	delete(fields, "readAt")
 	delete(fields, "updatedAt")
 	encoded, err := json.Marshal(fields)
 	if err != nil {
-		return zero
+		return
 	}
-	return sha256.Sum256(encoded)
+	return sha256.Sum256(encoded), readAt, updatedAt
 }
 
-func resolveIssueRead(ctx context.Context, key contentRecordKey, current []byte, n *domain.Notification) bool {
-	p := issueOccurrencePlan(ctx)
-	if p == nil || p.occurrences[key] == ([32]byte{}) || p.unread[key] == ([32]byte{}) {
+func resolveIssueRead(ctx context.Context, key contentRecordKey, before inboxRead, current []byte, n *domain.Notification) bool {
+	fields, readAt, updatedAt := occurrenceFingerprint(current)
+	if readAt == nil || fields == ([32]byte{}) || fields != before.fields {
 		return false
 	}
-	if _, hash, err := contentRecordHash(*n); err != nil || hash != p.occurrences[key] || occurrenceFingerprint(current, true) != p.unread[key] {
+	if before.read {
+		// A repeated read belongs to the old occurrence. Keep its timestamps
+		// when editing that row, and leave a fresh unread occurrence alone.
+		if n.ReadAt != nil {
+			n.ReadAt, n.UpdatedAt = readAt, updatedAt
+		}
+		return true
+	}
+	p := issueOccurrencePlan(ctx)
+	if p == nil || p.occurrences[key] == ([32]byte{}) {
+		return false
+	}
+	if _, hash, err := contentRecordHash(*n); err != nil || hash != p.occurrences[key] {
 		return false
 	}
 	*n = freshOccurrence(*n)
