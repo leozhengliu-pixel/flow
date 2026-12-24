@@ -192,6 +192,9 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 				return err
 			}
 		}
+		if err := checkDeletedIssueTargets(ctx, tx, workspace, &event, nil); err != nil {
+			return err
+		}
 		previous, err := storedEventPreviousValues(ctx, tx, workspace, eventType, aggregate, event.PreviousValues)
 		if err != nil {
 			return err

@@ -52,7 +52,7 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 		metadata.Viewer = actor
 	}
 	var parent struct {
-		ParentID *string `json:"parentId"`
+		ParentID, CycleID, ProjectID, StateID *string
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -63,6 +63,7 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 	}
 	var event domain.DomainEvent
 	var realtime json.RawMessage
+	lockReferences := s.issueReferenceLocks(workspace, parent.CycleID, parent.ProjectID, parent.StateID)
 	metadataWritten := false
 	traceStart(ctx, "issue_create")
 	actor := metadata.Viewer
@@ -103,6 +104,9 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 			return err
 		}
 		defer tx.Rollback()
+		if err := lockReferences(ctx, tx, nil, false); err != nil {
+			return err
+		}
 		verifyFamily, err := lockCreationFamily(ctx, tx, workspace, parent.ParentID)
 		if err != nil {
 			return err

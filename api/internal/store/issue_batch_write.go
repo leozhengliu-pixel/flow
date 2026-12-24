@@ -440,6 +440,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 	defer finishTimestampInputs()
 	var event domain.DomainEvent
 	var realtime json.RawMessage
+	lockReferences := s.issueReferenceLocks(workspace, update.CycleID, update.ProjectID, update.StateID)
 	metadataWritten := false
 	traceStart(ctx, "issue")
 	apply := func(ctx context.Context) error {
@@ -540,7 +541,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				moving = slices.Concat(ids, children)
 			}
 		}
-		if err := s.lockIssueMetadataTargets(ctx, tx, workspace, moving); err != nil {
+		if err := lockReferences(ctx, tx, moving, true); err != nil {
 			return err
 		}
 		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids, needsFamily && issueRenumbering(ctx), update.ParentID)

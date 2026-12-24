@@ -562,11 +562,13 @@ dialect	./cmd/server	TestIssuePriorityPointHTTP
 dialect	./cmd/server	TestIssueReactionRoutesGolden
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
 dialect	./cmd/server	TestIssueRecordAuthorizationDifferential
+dialect	./cmd/server	TestIssueReferenceDeletion
 dialect	./cmd/server	TestIssueRelationRoutesDifferential
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueReleasesConcurrent
 dialect	./cmd/server	TestIssueReleasesDifferential
+dialect	./cmd/server	TestIssueSessionProjectDeletion
 dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP
@@ -2084,6 +2086,7 @@ dialect	./internal/store	TestIssueReadSnapshotsCountedByRoute
 dialect	./internal/store	TestIssueReadersOfManyPeople
 dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
+dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
 dialect	./internal/store	TestIssueRelationBackfillPeer

@@ -1155,7 +1155,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	if tx == nil {
 		var err error
 		var options *sql.TxOptions
-		if deleting {
+		if deleting || event != nil && event.Type == "team.settings_updated" {
 			options = s.recordTxOptions()
 		}
 		if tx, err = s.db.BeginTx(ctx, options); err != nil {
@@ -1210,9 +1210,12 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	}
 	// Fields stored inline (entries without unique IDs) have no rows: write
 	// them whole as the legacy delta writer does, the rest row by row.
-	var fields []string
+	var fields, retiredCycles []string
 	for _, change := range upserts {
 		fields = append(fields, change.field)
+		if !deleting && change.drop && change.field == "cycles" {
+			retiredCycles = append(retiredCycles, change.key)
+		}
 	}
 	if deleting {
 		if err := lockTeamDeletion(ctx, tx, workspaceKey, next.Workspace.ID, event.AggregateID, upserts); err != nil {
@@ -1256,6 +1259,9 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		tx.journalCatalogInputs = make(map[recordJournalDirty]recordJournalCatalogInput, len(rows))
 	}
 	if err := writeMetadataRecordChanges(ctx, tx, workspaceKey, newIssueReferences(domain.Bootstrap{Users: next.Users}), rows); err != nil {
+		return 0, err
+	}
+	if err := checkDeletedIssueTargets(ctx, tx, workspaceKey, event, retiredCycles); err != nil {
 		return 0, err
 	}
 	if parentSettings != nil {
