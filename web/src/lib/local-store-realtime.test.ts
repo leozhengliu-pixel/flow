@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeBootstrap } from '@/test/fixtures'
 import * as store from './local-store-db'
+import { applyLocalIssueView } from './local-store-model'
 import * as resume from './local-store-resume'
 import { createLocalStoreShadow } from './local-store-shadow'
 
@@ -41,6 +42,81 @@ describe('retained issues during a web update', () => {
     const shadow = createLocalStoreShadow(undefined, update)
     return { data, meta, db, update, shadow }
   }
+
+  function list(owner = false) {
+    const result = workspace()
+    const { data, meta, shadow } = result
+    vi.spyOn(resume, 'localStoreLoadedWorkspace').mockReturnValue({ checkpoint: meta, seeded: false })
+    shadow.owner(meta.viewerId, meta.workspaceKey, owner)
+    shadow.confirm(data)
+    const notify = () => shadow.schedule(meta.viewerId, meta.workspaceKey)
+    return { ...result, notify }
+  }
+
+  const removed = (archived = false) => {
+    const record = { key: { kind: 'issues', id: 'new' }, version: '2' }
+    return Response.json({
+      authzEpoch: '2', head: '19', next: '19', hasMore: false, resyncRequired: false, revision: '4:20', eventCursor: '14',
+      transactions: [{
+        seq: '19', txId: 'gone', invalidations: [], removals: archived ? [] : [record],
+        upserts: archived ? [{ ...record, projection: 'summary', data: { id: 'new', archivedAt: '2026-12-23' } }] : [],
+      }],
+    })
+  }
+
+  it('shows changes missed in the background on focus without a pending event', async () => {
+    const { shadow, update } = list()
+    try {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(applyLocalIssueView([], update.mock.calls[0][1].changes)[0].title).toBe('New issue')
+    } finally { shadow.stop() }
+  })
+
+  it.each(['deleted', 'archived'])('drops the %s issue after the earlier wait ended', async reason => {
+    const { shadow, update, notify } = list()
+    try {
+      notify()
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(100)
+      const issues = applyLocalIssueView([], update.mock.calls[0][1].changes)
+      expect(issues).toHaveLength(1)
+      vi.stubGlobal('fetch', async () => removed(reason === 'archived'))
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(update).toHaveBeenCalledTimes(2)
+      expect(applyLocalIssueView(issues, update.mock.calls[1][1].changes)).toEqual([])
+    } finally { shadow.stop() }
+  })
+
+  it('discards an earlier read when an issue is unshared during verification', async () => {
+    const { shadow, update, notify } = list()
+    const old = fetch
+    let finish!: () => void
+    vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { finish = () => resolve(old('/')) }))
+    try {
+      notify()
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(100)
+      vi.stubGlobal('fetch', async () => removed())
+      notify()
+      finish()
+      await vi.advanceTimersByTimeAsync(150)
+      expect(update.mock.calls.map(call => call[1].changes)).toEqual([[{ kind: 'issue', id: 'new' }]])
+    } finally { shadow.stop() }
+  })
+
+  it('verifies an event that arrived while this tab was still the writer', async () => {
+    const { shadow, meta, notify, update, db } = list(true)
+    try {
+      notify()
+      shadow.owner(meta.viewerId, meta.workspaceKey, false)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(update).toHaveBeenCalledTimes(1)
+      expect(db.applyIssues).not.toHaveBeenCalled()
+    } finally { shadow.stop() }
+  })
 
   it('advances the retained rows for an older Issues follower when Projects owns the store', async () => {
     const { data, meta, db, shadow } = workspace()

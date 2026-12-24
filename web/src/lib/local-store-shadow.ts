@@ -250,18 +250,19 @@ class ShadowRun {
     }, 50)
   }
 
-  journalActivity() {
+  journalActivity(verify = false) {
     if (this.meta?.resume && !this.owner) this.awaitingCommit = { head: this.meta.head }
-    this.schedule()
+    this.schedule(verify || this.running && !this.owner)
   }
 
   ownsStore(owned: boolean) {
     if (this.owner === owned) return
     const previous = this.owner
     this.owner = owned
+    this.awaitingCommit = undefined
     if (!owned) this.reader?.abort()
     // The first owner starts from the checkpoint that startup just verified.
-    if (previous !== undefined || !owned && this.db) this.schedule()
+    if (previous !== undefined || !owned && this.db) this.schedule(previous === true)
   }
 
   private fetchBaseline(signal: AbortSignal) {
@@ -296,15 +297,17 @@ class ShadowRun {
       if (this.meta.resume) {
         if (this.owner !== true) {
           const { db, meta } = this
-          // An older projected owner may only verify access. If a delivery
-          // still has no commit at reconciliation, recover the view without
-          // writing or advancing the retained checkpoint.
+          // An earlier owner may only check access. Focus also checks for
+          // changes missed without any delivery. A later wakeup supersedes
+          // a read already in progress, even at the same disk checkpoint.
           const waiting = this.awaitingCommit
-          const delta = verifyAuthority ? await readLocalIssueDelta(meta, this.controller.signal) : undefined
           await this.readOwnerCommit(db, meta)
-          if (delta && waiting?.head === meta.head && db.valid && !this.controller.signal.aborted && this.meta.head === meta.head) {
-            if (this.awaitingCommit === waiting) this.awaitingCommit = undefined
-            if (delta.changes.length) this.onCommit?.(meta, { changes: delta.changes })
+          if (verifyAuthority && !this.owner) {
+            const checkpoint = this.meta
+            const delta = await readLocalIssueDelta(checkpoint, this.controller.signal)
+            if (this.awaitingCommit !== waiting || this.owner || !db.valid || this.controller.signal.aborted) return
+            this.awaitingCommit = undefined
+            if (delta.changes.length) this.onCommit?.(checkpoint, { changes: delta.changes })
           }
         } else await this.drainIssues(this.db, this.meta)
         return
@@ -715,8 +718,8 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
     scope(viewerId?: string, workspaceKey?: string) {
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
-    schedule(viewerId?: string, workspaceKey?: string) {
-      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity()
+    schedule(viewerId?: string, workspaceKey?: string, verify?: boolean) {
+      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity(verify)
     },
     owner(viewerId: string, workspaceKey: string, owned: boolean) {
       ownership = { viewerId, workspaceKey, owned }

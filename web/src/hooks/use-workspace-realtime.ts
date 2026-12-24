@@ -38,7 +38,7 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
-  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string) => void
+  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string, verify?: boolean) => void
   /** A successful resync can return the cursor covered by this tab's reload. */
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
@@ -179,7 +179,8 @@ export function useWorkspaceRealtime({ workspaceKey, viewerId, issueId, route, s
       }
       if (event.type === 'presence.updated') { acknowledge(); return }
       // The journal mirror needs a wakeup for this tab's edits too.
-      journalRef.current?.(viewerId, workspaceKey)
+      if (forcedInvalidation.test(event.type)) journalRef.current?.(viewerId, workspaceKey, true)
+      else journalRef.current?.(viewerId, workspaceKey)
       schedule(checkResourceBaseline ? { ...event, type: 'sync.resource_baseline' } : event, message.data.length, acknowledge)
     }
     const disconnect = connectSharedRealtime({
