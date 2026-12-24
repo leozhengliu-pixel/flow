@@ -247,6 +247,16 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 		return projected, visible, nil
 	}
 	check := func() (store.EventSourceVersion, string, error) {
+		// Personal events use the viewer's identity. Inbox rows also check
+		// ownership in SQL and validate source access under point authorization.
+		// Neither needs the installed workspace's content revisions.
+		if personalRealtimeEvent(event.Type) {
+			id, epoch, _, err := s.store.ReadMemberJournalStamp(r.Context(), workspaceKey(r), authUser(r).ID)
+			if err == nil && (id == "" || id != session.workspaceID) {
+				err = errStreamAccessRefused
+			}
+			return store.EventSourceVersion{WorkspaceID: id}, epoch, err
+		}
 		return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
 	}
 	// A concurrent write can move the revision during projection. Recheck

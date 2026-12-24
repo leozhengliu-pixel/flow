@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Live Inbox updates keep their connection while other notifications change and recheck access before delivery.
 - Moving a document checks the editor’s current role on the destination team.
 - Delegated comment tools check the application’s current teams alongside the requester’s access.
 - Issue creation asks you to retry when the database is unavailable during the session check.
