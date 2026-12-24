@@ -83,7 +83,10 @@ func TestNotificationReadBatchKeepsFirstRead(t *testing.T) {
 func TestIssueInboxUsesLockedRows(t *testing.T) {
 	f := issueRows(t, false, 1)
 	reads, locks := 0, 0
-	ctx := WithSQLStatementObserver(f.context(t), func(q string) {
+	ctx := WithSQLStatementArgsObserverForTesting(f.context(t), func(q string, args []any) {
+		if len(args) < 2 || (args[1] != "notification" && args[1] != "delivery") {
+			return
+		}
 		if strings.Contains(q, "SELECT id,data") && strings.Contains(q, "FROM workspace_content_records") {
 			locks++
 		}

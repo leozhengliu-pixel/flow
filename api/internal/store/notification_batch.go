@@ -123,8 +123,15 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 	selectPage := rows.prefix + "SELECT n.resource_id,n.id," + generation + "," + unread + rows.from + where
 	order := " ORDER BY " + resourceOrder + "," + idOrder + " LIMIT 500"
 	point := s.notificationPoint(generation + "," + unread + "," + s.jsonUnset("n.data", "archivedAt") + "," + s.jsonUnset("n.data", "deletedAt"))
-	// Carry the original read targets across rolled-back attempts.
+	// Remember only unread targets. A retry may revisit a page, but
+	// must not read a new occurrence or a new key in the covered range.
 	observed := map[contentRecordKey]notificationOccurrence{}
+	var through contentRecordKey
+	var work *ResourceRead
+	if markRead && s.BoundedMetadataEnabled() {
+		work = &ResourceRead{store: s}
+		defer work.Close()
+	}
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		updated = 0
 		tx, err := s.lockWorkspaceWritesWithOptions(ctx, s.recordTxOptions())
@@ -182,22 +189,32 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 			if err := errors.Join(selected.Err(), selected.Close()); err != nil {
 				return err
 			}
+			// Retain the whole selection before a point lock can abort this try.
+			if markRead {
+				var cost uint64
+				for _, n := range page {
+					if n.resource < through.resource || n.resource == through.resource && n.id <= through.id {
+						continue
+					}
+					through = n.contentRecordKey
+					if n.unread && !leaveOut[n.id] {
+						observed[through] = n.occurrence
+						cost += 192 + uint64(len(n.resource)+len(n.id)+len(n.occurrence.created)+len(n.occurrence.activity)+len(n.occurrence.count))
+					}
+				}
+				if work != nil && cost > 0 {
+					if err := work.reserve(ctx, cost); err != nil {
+						return err
+					}
+				}
+			}
 			for _, n := range page {
 				if leaveOut[n.id] {
 					continue
 				}
 				updated++
-				if markRead {
-					if first, ok := observed[n.contentRecordKey]; ok {
-						if first != n.occurrence {
-							continue
-						}
-					} else {
-						observed[n.contentRecordKey] = n.occurrence
-					}
-					if !n.unread {
-						continue
-					}
+				if markRead && (!n.unread || observed[n.contentRecordKey] != n.occurrence) {
+					continue
 				}
 				var current notificationOccurrence
 				var unreadNow, active, present bool
