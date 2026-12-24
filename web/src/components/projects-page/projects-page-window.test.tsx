@@ -163,16 +163,18 @@ describe('ProjectsPage integration', () => {
     expect(projectWindowsFellBack(client)).toBe(false)
   })
 
-  it('keeps the requested page when a sync refresh interrupts cursor recovery', async () => {
+  it('finishes the requested page when a sync refresh arrives during cursor recovery', async () => {
     const { data, client } = scope()
     const mounted = render(page(data))
     const next = screen.getByRole<HTMLButtonElement>('button', { name: 'Next page' })
     await waitFor(() => expect(next).toBeEnabled())
     let recoverySignal: AbortSignal | undefined
+    let resume!: () => void
+    const read = api.readQueryWindow.getMockImplementation()!
     api.readQueryWindow.mockRejectedValueOnce(new ApiError('cursor changed', 409))
       .mockImplementationOnce((_workspace, _kind, _query, _cursor, signal: AbortSignal) => {
         recoverySignal = signal
-        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+        return new Promise(resolve => { resume = () => resolve(read(_workspace, _kind, _query, _cursor, signal)) })
       })
     act(() => next.click())
     await waitFor(() => expect(recoverySignal).toBeDefined())
@@ -186,8 +188,10 @@ describe('ProjectsPage integration', () => {
       transactions: [{ txId: 'refresh', seq: '2', upserts: [], removals: [], invalidations: ['project'] }],
     }))
     mounted.rerender(page(client.adapt(data)))
+    expect(recoverySignal?.aborted).toBe(false)
+    await act(async () => resume())
     await waitFor(() => expect(ids()[0]).toBe('p-100'))
-    expect(recoverySignal?.aborted).toBe(true)
+    expect(captured.data!.loadingMore).toBe(false)
     expect(client.disposed).toBe(false)
   })
 
