@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
@@ -472,9 +473,10 @@ func TestUnpublishedFirstLoad(t *testing.T) {
 	assertUnpublishedThenRefreshed(t, f, view, ws)
 }
 
-// Lose one installation, then keep committing policy changes. Count builds
-// separately from successful installations, including a raced preparation.
+// A settings write can displace each prepared refresh on a standalone
+// server. The first refresh with a quiet install window must catch up.
 func TestUnpublishedPolicyWriteStream(t *testing.T) {
+	const totalWrites, peerAttempts = 8, 3
 	for _, mode := range []string{"between writes", "during writes"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
@@ -504,28 +506,50 @@ func TestUnpublishedPolicyWriteStream(t *testing.T) {
 					t.Fatal(err)
 				}
 				writes++
+				// Check each commit before the next write replaces its value.
+				var stored domain.UserSettings
+				if err := json.Unmarshal(storedRecord(t, view, ws, "userSettings", id), &stored); err != nil {
+					t.Fatal(err)
+				}
+				if stored.UserID != id || stored.Language != language {
+					t.Fatalf("settings write %d missing from SQL, want language %q, got %q", writes, language, stored.Language)
+				}
 			}
 			write()
 			if mode == "during writes" {
-				hook := func() {
-					if writes < 6 {
-						write()
-					}
+				// Land the last write inside the last normal peer attempt.
+				for writes < totalWrites-peerAttempts {
+					write()
 				}
-				prior := residentReloadBeforeInstall.Swap(&hook)
-				defer residentReloadBeforeInstall.Store(prior)
-			}
-			for writes < 8 {
-				if view.WorkspaceNeedsRefresh(ws) {
+				func() {
+					prior := residentReloadBeforeInstall.Swap(&write)
+					defer residentReloadBeforeInstall.Store(prior)
 					refreshes++
-					if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil {
-						t.Fatal(err)
+					if err := view.RefreshUnpublishedWorkspace(ctx, ws); !errors.Is(err, errResidentReloadRace) {
+						t.Fatalf("expected a raced refresh, got %v", err)
 					}
+				}()
+				if writes != totalWrites || trace.DeltaAttempts != peerAttempts || trace.DeltaRaces != peerAttempts ||
+					trace.FullAttempts != 0 || residentReloadFulls.Load() != fulls || residentReloadIncrementals.Load() != deltas {
+					t.Fatal("expected each peer attempt to race without an installation or full build")
 				}
-				if view.WorkspaceUnpublished(ws) || refreshes > 1 {
-					t.Fatal("one lost installation needs at most one refresh")
-				}
+			}
+			if !view.WorkspaceUnpublished(ws) || !view.WorkspaceNeedsRefresh(ws) {
+				t.Fatal("missing refresh mark before recovery")
+			}
+			attempts := trace.DeltaAttempts
+			refreshes++
+			if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil {
+				t.Fatal(err)
+			}
+			if trace.DeltaAttempts != attempts+1 || view.WorkspaceUnpublished(ws) || view.WorkspaceNeedsRefresh(ws) {
+				t.Fatal("one incremental attempt must clear the mark")
+			}
+			for writes < totalWrites {
 				write()
+				if view.WorkspaceUnpublished(ws) {
+					t.Fatal("a later settings write needed another refresh")
+				}
 			}
 			if err := view.checkResidentMutationCopy(t.Context(), ws); err != nil || view.WorkspaceUnpublished(ws) {
 				t.Fatal("uncertified after policy writes", err)
