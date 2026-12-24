@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Projects keeps its place and refreshes counts when an issue is deleted.
+- Projects continues to update when creating or editing issues also changes their SLAs or triage suggestions.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
 - Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
 - An issue that a workflow creates on its schedule starts without subscribers, because nobody started that run. A person who runs the workflow still follows the issue it creates.

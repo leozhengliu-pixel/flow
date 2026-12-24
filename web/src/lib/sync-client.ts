@@ -5,7 +5,7 @@ import { RecordLoader, recordKey } from '@/lib/record-loader'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
 import { modelChanges, modelRecordKind, queryWindowStreamSurface, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
 import { queryCoreSupported, initiativeCatalogSupported, queryWindowManifestMatches, queryWindowCoreSupported } from '@/lib/query-window-surfaces'
-import { queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
+import { projectWindowChanges, queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
 import { releaseQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
 import type { BootstrapData, FlowDocument, RecordKey, SyncChanges, SyncManifest, SyncPageRequest, SyncRecord, SyncRecordBatch, SyncRecordPage, SyncTransaction, WorkspaceSyncState } from '@/types/flow'
 
@@ -260,6 +260,7 @@ export class SyncClient {
     this.checkEpoch(page.authzEpoch)
     if (page.resyncRequired) { this.requestReset(); throw new SyncResetRequired('Sync baseline expired') }
     if (compareSyncVersions(page.next, this.cursor) < 0 || compareSyncVersions(page.next, page.head) > 0 || page.hasMore && page.next === this.cursor) throw new Error('Invalid sync cursor')
+    if (this.hasQueryWindows && this.surface === 'projects-page') page = projectWindowChanges(page)
     const transactions = page.transactions
     if (this.hasQueryWindows) {
       if (queryWindowNeedsCore(page) && !this.pendingCore) { this.requestReset(); throw new SyncResetRequired('Core refresh required') }

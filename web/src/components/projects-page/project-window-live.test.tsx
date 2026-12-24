@@ -428,3 +428,64 @@ it.each(['total', 'completed'])('keeps both milestone counts together when the %
   await tick(30000)
   expect(result.current.progress).toBe(100)
 })
+
+it.each([
+  ['deletion', ['trash']],
+  ['SLA', ['issueSlas', 'slaEvents']],
+  ['triage', ['triageAssignments', 'triageResponsibilities', 'issueSuggestions']],
+  ['bulk edit', ['issueSlas', 'slaEvents', 'issueSuggestions']],
+] as const)('keeps issue counts and milestone progress live after %s', async (_, kinds) => {
+  const { client, send, result } = await open()
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 1 }], '2'))
+  api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'm', count: 1 }] })
+  await send({ upserts: [], invalidations: ['issues', ...kinds] })
+  expect(client.head).toBe('1')
+  expect(client.legacyRequired).toBe(false)
+  await tick(1999)
+  expect(result.current.page?.items[0].issueCount).toBe(2)
+  await tick(1)
+  expect(result.current.page?.items[0].issueCount).toBe(1)
+  expect(result.current.progress).toBe(100)
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 0 }], '3'))
+  await send({ upserts: [], invalidations: ['issues', ...kinds] })
+  await tick(29999)
+  expect(result.current.page?.items[0].issueCount).toBe(1)
+  await tick(1)
+  expect(result.current.page?.items[0].issueCount).toBe(0)
+})
+
+it('keeps project invalidations urgent during catch-up and skips unrelated issue metadata alone', async () => {
+  const { client, changes, transaction, result, send } = await open()
+  await send({ upserts: [], invalidations: ['trash', 'issueSuggestions'] })
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+  expect(client.head).toBe('1')
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 1 }], '2'))
+  changes.mockResolvedValueOnce({ head: '2', next: '2', authzEpoch: 'epoch', hasMore: false, resyncRequired: false,
+    transactions: [transaction({ upserts: [], invalidations: ['issues', 'projects', 'trash', 'issueSuggestions'] })] })
+  await act(async () => client.catchUp())
+  expect(client.head).toBe('2')
+  expect(result.current.page?.items[0].issueCount).toBe(1)
+})
+
+it('checks access before accepting issue metadata', async () => {
+  const { client, transaction, result } = await open()
+  await act(async () => {
+    expect(() => client.applyFrame({ schema: 2, authzEpoch: 'changed', transaction: transaction({ invalidations: ['trash'] }) })).toThrow(SyncResetRequired)
+  })
+  expect(client.legacyRequired).toBe(false)
+  expect(result.current.page).toBeUndefined()
+})
+
+it('leaves related deletion records out of the project cache', async () => {
+  const { client, send } = await open()
+  await send({
+    upserts: [{ ...issue, key: { kind: 'trash', id: 'i' } }],
+    removals: [{ key: { kind: 'issueSuggestions', id: 's' }, version: '1' }],
+    invalidations: ['issues', 'asks', 'drafts', 'releases'],
+  })
+  expect(client.get({ kind: 'trash', id: 'i' })).toBeUndefined()
+  expect(client.get({ kind: 'issueSuggestions', id: 's' })).toBeUndefined()
+  await tick(2000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+})
