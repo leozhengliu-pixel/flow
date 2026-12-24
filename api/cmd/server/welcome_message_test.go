@@ -7,6 +7,28 @@ import (
 	"flow/api/internal/domain"
 )
 
+func TestWelcomeNoticeChecksCurrentMembership(t *testing.T) {
+	s, _, db, people := integrationNoticeFixture(t, false)
+	ctx := workspaceFixtureContext(t.Context())
+	if err := db.repo.MutateWorkspace(ctx, db.key, "test.welcome", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.WelcomeMessageEnabled = true
+		data.WorkspaceSettings.WelcomeMessage = "Welcome"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.SuspendMember(ctx, db.workspaceID, people[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, person := range people {
+		s.sendWelcomeMessage(ctx, db.key, person.ID)
+	}
+	got := noticesOf(t, db, db.workspaceID)
+	if _, ok := got[people[0].ID]; !ok || len(got) != 1 {
+		t.Fatalf("expected only the active member to receive a welcome notice, got %v", got)
+	}
+}
+
 func TestAppendWelcomeNotification(t *testing.T) {
 	data := domain.Bootstrap{
 		Workspace: domain.Workspace{ID: "workspace_1"},

@@ -1198,6 +1198,7 @@ dialect	./cmd/server	TestWebhookChildOutputFailure
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
+dialect	./cmd/server	TestWelcomeNoticeChecksCurrentMembership
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
