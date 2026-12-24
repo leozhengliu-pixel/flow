@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
 - Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team.
 - A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.

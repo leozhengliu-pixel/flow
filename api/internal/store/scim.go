@@ -1310,6 +1310,10 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			return changes, err
 		}
 	}
+	chain := []string{teamID}
+	if len(nextMembers) != 0 {
+		chain = teamChain(data.TeamSettings, teamID)
+	}
 	stamp := formatStoredTime(time.Now())
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		changes = changes[:0]
@@ -1342,61 +1346,122 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			}
 			lock = " FOR UPDATE"
 		}
-		members := make(map[string]bool, len(nextMembers))
+		members := make(map[string]string, len(nextMembers))
 		for batch := range slices.Chunk(users, 500) {
 			clause, args := bindList("user_id", batch)
-			ids, err := queryStrings(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id`+lock, append([]any{workspaceID}, args...)...)
+			rows, err := tx.QueryContext(ctx, `SELECT user_id,role FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id`+lock, append([]any{workspaceID}, args...)...)
 			if err != nil {
 				return err
 			}
-			for _, id := range ids {
-				members[id] = true
+			for rows.Next() {
+				var id, role string
+				if err := rows.Scan(&id, &role); err != nil {
+					rows.Close()
+					return err
+				}
+				members[id] = role
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
 			}
 		}
-		roles := make(map[string]string, len(users))
-		// Another sync may have committed since the group was read. Keep
-		// its management decision when refreshing this group's mapping.
+		teams := slices.Clone(chain)
+		slices.Sort(teams)
+		type membership struct{ team, user string }
+		roles := make(map[membership]string, len(users))
+		// Keep team_id first even when users span more than one batch.
+		width := len(teams)
+		if len(users) > 500 {
+			width = 1
+		}
+		// Keep the management decision of a sync committed since we read the group.
 		managedHere := make(map[string]int, len(users))
-		for _, id := range users {
-			var role string
-			var managed int
-			err := tx.QueryRowContext(ctx, `SELECT role,COALESCE((SELECT managed FROM scim_team_memberships sm
-			WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.group_id=?),0)
-			FROM team_memberships m WHERE workspace_id=? AND team_id=? AND user_id=?`+lock, groupID, workspaceID, teamID, id).Scan(&role, &managed)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
+		for teamBatch := range slices.Chunk(teams, width) {
+			filter, ids := bindList("m.team_id", teamBatch)
+			for batch := range slices.Chunk(users, 500) {
+				clause, people := bindList("m.user_id", batch)
+				args := append([]any{groupID, workspaceID}, ids...)
+				rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.user_id,m.role,COALESCE((SELECT managed FROM scim_team_memberships sm
+					WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.group_id=?),0)
+					FROM team_memberships m WHERE m.workspace_id=? AND `+filter+" AND "+clause+" ORDER BY m.team_id,m.user_id"+lock, append(args, people...)...)
+				if err != nil {
+					return err
+				}
+				for rows.Next() {
+					var team, id, role string
+					var managed int
+					if err := rows.Scan(&team, &id, &role, &managed); err != nil {
+						rows.Close()
+						return err
+					}
+					roles[membership{team, id}] = role
+					if team == teamID {
+						managedHere[id] = managed
+					}
+				}
+				if err := rows.Close(); err != nil {
+					return err
+				}
+				if err := rows.Err(); err != nil {
+					return err
+				}
 			}
+		}
+		if len(nextMembers) != 0 {
+			settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain, false)
 			if err != nil {
 				return err
 			}
-			roles[id] = role
-			managedHere[id] = managed
+			if stored := teamChain(settings, teamID); !slices.Equal(stored, chain) {
+				chain = stored
+				return ErrConcurrentWrite
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND group_id=?`, workspaceID, teamID, groupID); err != nil {
 			return err
 		}
+		// Only the linked team is managed by this mapping. Parent rows
+		// inherit the origin and remain when the user leaves the group.
+		for _, team := range teams {
+			key := ""
+			if i := slices.IndexFunc(data.Teams, func(t domain.Team) bool { return t.ID == team }); i >= 0 {
+				key = data.Teams[i].Key
+			}
+			for _, id := range users {
+				if !nextMembers[id] || members[id] == "" || roles[membership{team, id}] != "" || team != teamID && members[id] == "guest" {
+					continue
+				}
+				changes = append(changes, domain.TeamMemberChange{TeamID: team, TeamKey: key, UserID: id, Action: domain.TeamMemberAdded, RoleAfter: "member", Origin: domain.TeamMemberOriginSCIM, Inherited: team != teamID})
+			}
+		}
+		// Insert in the same key order, keeping six parameters per row
+		// within the SQLite parameter budget.
+		for batch := range slices.Chunk(changes, 150) {
+			args := make([]any, 0, 6*len(batch))
+			for _, change := range batch {
+				args = append(args, workspaceID, change.TeamID, change.UserID, change.RoleAfter, stamp, change.Origin)
+			}
+			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES`+
+				strings.Repeat("(?,?,?,?,?,?),", len(batch)-1)+`(?,?,?,?,?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, args...)
+			if err != nil {
+				return err
+			}
+			if n, err := added.RowsAffected(); err != nil {
+				return err
+			} else if n != int64(len(batch)) {
+				return ErrConcurrentWrite
+			}
+		}
 		for _, userID := range users {
-			if !nextMembers[userID] {
+			_, existing := roles[membership{teamID, userID}]
+			if !nextMembers[userID] || !existing && members[userID] == "" {
 				continue
 			}
 			managed := 0
-			if _, exists := roles[userID]; !exists {
-				// A user removed from the workspace (deprovisioning set to remove)
-				// stays in their IdP groups but gets no team membership.
-				if !members[userID] {
-					continue
-				}
-				added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, workspaceID, teamID, userID, "member", stamp, domain.TeamMemberOriginSCIM)
-				if err != nil {
-					return err
-				}
-				if count, err := added.RowsAffected(); err != nil {
-					return err
-				} else if count > 0 {
-					managed = 1
-					changes = append(changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: "member", Origin: domain.TeamMemberOriginSCIM})
-				}
-			} else if managedHere[userID] == 1 {
+			if !existing || managedHere[userID] == 1 {
 				managed = 1
 			} else {
 				var otherManaged int
@@ -1422,7 +1487,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			if otherGroups > 0 {
 				continue
 			}
-			if role := roles[userID]; strings.EqualFold(role, "member") {
+			if role := roles[membership{teamID, userID}]; strings.EqualFold(role, "member") {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=? AND role='member'`, workspaceID, teamID, userID); err != nil {
 					return err
 				}
