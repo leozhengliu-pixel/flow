@@ -774,7 +774,7 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 }
 
 // setPassword commits the password, session revocation and any reset
-// token claim together. API keys and linked chat accounts stay.
+// token claim together. Only a reset also revokes linked chat identities.
 func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -803,6 +803,9 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 			}
 			if rowsAffected(result) != 1 {
 				return ErrAuthExpired
+			}
+			if err := revokeChatIdentities(ctx, tx, userID); err != nil {
+				return err
 			}
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(keptToken))
@@ -839,7 +842,7 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken str
 func (s *SQLiteStore) RevokeOtherSessions(ctx context.Context, userID, currentToken string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?`, userID, tokenHash(currentToken))
 	if err == nil {
-		err = s.revokeChatIdentities(ctx, userID)
+		err = revokeChatIdentities(ctx, s.db, userID)
 		s.accountAccessChanged(userID)
 	}
 	return err
@@ -858,7 +861,7 @@ func (s *SQLiteStore) RevokeSession(ctx context.Context, userID, sessionID, curr
 	if count, _ := result.RowsAffected(); count != 1 {
 		return sql.ErrNoRows
 	}
-	err = s.revokeChatIdentities(ctx, userID)
+	err = revokeChatIdentities(ctx, s.db, userID)
 	s.accountAccessChanged(userID)
 	return err
 }
@@ -963,7 +966,6 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	}
 	err = s.setPassword(ctx, userID, "", password, resetHash)
 	if err == nil {
-		err = s.revokeChatIdentities(ctx, userID)
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)
 		}
@@ -1014,7 +1016,7 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 	}
 	if forceReauth {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID)
-		if err := s.revokeChatIdentities(ctx, user.ID); err != nil {
+		if err := revokeChatIdentities(ctx, s.db, user.ID); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 		s.accountAccessChanged(user.ID)

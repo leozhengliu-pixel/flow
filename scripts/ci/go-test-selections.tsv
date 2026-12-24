@@ -1896,6 +1896,7 @@ dialect	./internal/store	TestParentMapCancellationAndRelease
 dialect	./internal/store	TestParentMapClosedEligibility
 dialect	./internal/store	TestParentNativeNULDifferential
 dialect	./internal/store	TestParentSQLStageDeclaration
+dialect	./internal/store	TestPasswordResetCommitsWithChatRevocation
 dialect	./internal/store	TestPasswordResetCommitsWithToken
 dialect	./internal/store	TestPayloadWorkDenseJSON
 dialect	./internal/store	TestPayloadWorkEncodingBounds
