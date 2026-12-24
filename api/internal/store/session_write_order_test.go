@@ -14,9 +14,15 @@ import (
 
 func TestSummaryFallbackSessionOrder(t *testing.T) {
 	f, _, ws := coldIncrementalFixture(t)
-	actor, _ := rotationMember(t, f, true)
+	actor, token := rotationMember(t, f, true)
 	view := coldIncrementalReloadedView(t, f, ws)
-	ctx := WithProjectResourceSession(summaryEditContext(t.Context(), actor), "absent", allowProjectFixtureMethod)
+	if valid, err := f.SessionValid(t.Context(), token, actor.ID); err != nil || !valid {
+		t.Fatalf("initial session valid=%v err=%v", valid, err)
+	}
+	ctx := WithProjectResourceSession(summaryEditContext(t.Context(), actor), token, allowProjectFixtureMethod)
+	if err := f.Logout(t.Context(), token); err != nil {
+		t.Fatal(err)
+	}
 	ctx = context.WithValue(ctx, summaryFallbackKey{}, summaryFallback{project: summaryProjectID})
 	var order []string
 	ctx = WithSQLStatementObserver(ctx, func(q string) {
@@ -27,15 +33,32 @@ func TestSummaryFallbackSessionOrder(t *testing.T) {
 			order = append(order, "session")
 		case strings.Contains(q, "THEN data ELSE NULL END FROM workspace_states WHERE workspace_key="):
 			order = append(order, "root")
+			return
+		default:
+			return
+		}
+		if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR SHARE") {
+			t.Errorf("missing shared lock on %s", order[len(order)-1])
 		}
 	})
 	summary := "updated summary"
 	err := view.MutateWorkspaceScopedWithAggregate(ctx, ws, "project.updated", domain.ProjectMutationInput{Summary: &summary}, MetadataRecordScope{Write: []RecordKey{{"projects", summaryProjectID}}}, func(data *domain.Bootstrap) (string, error) {
-		t.Fatal("called mutation with missing session")
-		return "", nil
+		// The resident reader may prepare a private copy before the write transaction.
+		if len(order) != 0 || len(data.Projects) != 1 || data.Projects[0].ID != summaryProjectID {
+			t.Fatalf("unexpected summary callback after %v", order)
+		}
+		data.Projects[0].Summary = summary
+		return summaryProjectID, nil
 	})
 	if !errors.Is(err, ErrAuthForbidden) || strings.Join(order, ",") != "account,session" {
 		t.Fatalf("order %v, error %v", order, err)
+	}
+	var events int
+	if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='project.updated' AND aggregate_id=?", f.data.Workspace.ID, summaryProjectID).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 0 || documentPointStoredProject(t, f, summaryProjectID).Summary != "" {
+		t.Fatal("refused summary changed the project or event log")
 	}
 }
 
