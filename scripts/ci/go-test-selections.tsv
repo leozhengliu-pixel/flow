@@ -367,6 +367,7 @@ dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestFinishedErasureStaysFinished
 dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease

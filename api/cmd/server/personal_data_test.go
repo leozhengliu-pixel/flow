@@ -477,3 +477,40 @@ func TestMemberErasureResumesAtEachCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishedErasureStaysFinished(t *testing.T) {
+	stores, configs := configuredTestStores(t)
+	for name, repo := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newPersonalDataFixture(t, repo, "finished")
+			f.db.config = configs[name]
+			if err := repo.RemoveMember(ctx, f.db.workspaceID, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			// A completed departure from an earlier release.
+			query := "UPDATE workspace_departures SET role='erased' WHERE workspace_id=? AND user_id=?"
+			if name == "postgres" || name == "postgresql" {
+				query = "UPDATE workspace_departures SET role='erased' WHERE workspace_id=$1 AND user_id=$2"
+			}
+			if _, err := f.db.sqlDB(t).ExecContext(ctx, query, f.db.workspaceID, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			// A second writer that had already checked the membership finishes late.
+			if err := repo.ErasePersonFromWorkspace(ctx, f.db.key, f.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if erased, done, err := repo.WorkspaceErasureStatus(ctx, f.db.workspaceID, f.user.ID); err != nil || !erased || !done {
+				t.Errorf("completed departure changed: %v %v %v", erased, done, err)
+			}
+			url := f.baseURL + "/api/workspaces/test-workspace/members/" + f.user.ID + "/erase"
+			status, _ := personalDataRequest(t, f.admin, http.MethodPost, url, map[string]string{"confirmation": f.user.Email}, "test-workspace")
+			if status != http.StatusNotFound {
+				t.Errorf("finished erasure returned %d", status)
+			}
+			if user, err := repo.UserByID(ctx, f.user.ID); err != nil || user.Deleted || !user.Active {
+				t.Fatal("account changed", err)
+			}
+		})
+	}
+}

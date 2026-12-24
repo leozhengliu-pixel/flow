@@ -46,10 +46,10 @@ const DepartureRoleErased = "erased"
 
 // A workspace-only erasure is complete after both the stored copies and
 // the audit chain have been scrubbed. Account erasure ends at deleted_at.
-const departureRoleWorkspaceErased = "erased_workspace"
+const departureRoleErasing = "erasing"
 
 func (s *SQLiteStore) CompleteWorkspaceErasure(ctx context.Context, workspaceID, userID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE workspace_departures SET role=? WHERE workspace_id=? AND user_id=? AND role=?`, departureRoleWorkspaceErased, workspaceID, userID, DepartureRoleErased)
+	_, err := s.db.ExecContext(ctx, `UPDATE workspace_departures SET role=? WHERE workspace_id=? AND user_id=? AND role=?`, DepartureRoleErased, workspaceID, userID, departureRoleErasing)
 	return err
 }
 
@@ -355,7 +355,7 @@ func (s *SQLiteStore) SoleAdminWorkspaces(ctx context.Context, userID string) ([
 // workspace other than workspaceID.
 func (s *SQLiteStore) OtherWorkspaceMemberships(ctx context.Context, workspaceID, userID string) (bool, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT workspace_id FROM workspace_memberships WHERE user_id=? AND workspace_id<>? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=? AND workspace_id<>? AND role NOT IN (?,?)) other`, userID, workspaceID, userID, workspaceID, DepartureRoleErased, departureRoleWorkspaceErased).Scan(&count)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT workspace_id FROM workspace_memberships WHERE user_id=? AND workspace_id<>? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=? AND workspace_id<>? AND role NOT IN (?,?)) other`, userID, workspaceID, userID, workspaceID, DepartureRoleErased, departureRoleErasing).Scan(&count)
 	return count > 0, err
 }
 
@@ -373,12 +373,12 @@ func (s *SQLiteStore) WorkspaceErasureStatus(ctx context.Context, workspaceID, u
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
-	complete = role == departureRoleWorkspaceErased
-	return role == DepartureRoleErased || complete, complete, err
+	complete = role == DepartureRoleErased
+	return role == departureRoleErasing || complete, complete, err
 }
 
 func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, workspaceID, userID string) error {
-	rows, err := q.QueryContext(ctx, `SELECT 1 FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role IN (?,?)`, workspaceID, userID, DepartureRoleErased, departureRoleWorkspaceErased)
+	rows, err := q.QueryContext(ctx, `SELECT 1 FROM workspace_departures WHERE workspace_id=? AND user_id=? AND role IN (?,?)`, workspaceID, userID, DepartureRoleErased, departureRoleErasing)
 	if err != nil {
 		return err
 	}
@@ -395,7 +395,7 @@ func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, 
 // ErasePersonFromWorkspace removes userID from the workspace and deletes the
 // personal data the workspace's tables keep about them outside its metadata:
 // the membership and team memberships (kept as a former member with the
-// departure role "erased"), SCIM links, search history, recently viewed,
+// departure role "erasing" until cleanup completes), SCIM links, search history, recently viewed,
 // notifications and their deliveries, and linked chat accounts. The person's
 // pseudonymous identity stays on what they authored. The workspace's
 // metadata (directory, settings, agent chats, keys) is the caller's
@@ -430,8 +430,13 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&member); err != nil {
 			return err
 		}
-		if err := recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, now); err != nil {
-			return err
+		if member > 0 {
+			if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
+				return err
+			}
+			if err := recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, now); err != nil {
+				return err
+			}
 		}
 		stamp := formatStoredTime(now)
 		statements := []struct {
@@ -440,7 +445,8 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		}{
 			// People who were never a member here keep a departure too (with the
 			// person's account still present), so they stay former members.
-			{`INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) SELECT ?,id,?,?,? FROM auth_users WHERE id=? ON CONFLICT(workspace_id,user_id) DO UPDATE SET role='erased'`, []any{workspaceID, DepartureRoleErased, stamp, stamp, userID}},
+			{`INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) SELECT ?,id,?,?,? FROM auth_users WHERE id=? ON CONFLICT(workspace_id,user_id) DO NOTHING`, []any{workspaceID, departureRoleErasing, stamp, stamp, userID}},
+			{`UPDATE workspace_departures SET role=? WHERE workspace_id=? AND user_id=? AND role<>?`, []any{departureRoleErasing, workspaceID, userID, DepartureRoleErased}},
 			{`DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
 			{`DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
 			{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
