@@ -208,9 +208,12 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	t.Run("lagging-inbox-updates", func(t *testing.T) {
 		defer func() { live = nil }()
 		live = &domain.RealtimeEvent{ID: "own-batch", Type: "notifications.batch_updated", ActorID: user.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
-		body := connect(t, http.StatusOK,
-			domain.RealtimeEvent{ID: "foreign-update", Type: "notification.updated", AggregateID: "scope-notification", CreatedAt: time.Now().UTC()},
-			domain.RealtimeEvent{ID: "foreign-batch", Type: live.Type, ActorID: f.data.Viewer.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()})
+		var preceding []domain.RealtimeEvent
+		for _, kind := range []string{"notification.updated", "notification.desktop_acknowledged", "notification.delivery_retried", live.Type,
+			"favorite.added", "favorite_folder.created", "subscription.added", "draft.updated", "drafts.deleted", "ai.conversation_updated", "document.draft_updated"} {
+			preceding = append(preceding, domain.RealtimeEvent{ID: "foreign-" + kind, Type: kind, AggregateID: "scope-notification", ActorID: f.data.Viewer.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()})
+		}
+		body := connect(t, http.StatusOK, preceding...)
 		if strings.Contains(body, "foreign-") || strings.Contains(body, "scope-notification") || strings.Contains(body, "retry:") ||
 			strings.Count(body, `"id":"own-batch"`) != 1 {
 			t.Fatal("expected only the reader's batch on the open stream")
@@ -427,6 +430,7 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 		t.Fatal("missing private notifications")
 	}
 	writer := p.peers.stores[0]
+	const writes = 20
 	for _, race := range []string{"hidden", "visible", "continuous", "source-closed", "removed"} {
 		t.Run(race, func(t *testing.T) {
 			if race == "source-closed" {
@@ -445,12 +449,12 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 				at = 4
 			}
 			var checks atomic.Int32
-			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			ctx = store.WithSQLStatementObserver(ctx, func(string) {
 				if race == "continuous" {
-					if !calledFrom("validatePointRead") || checks.Add(1) > 20 {
+					if !calledFrom("validatePointRead") || checks.Add(1) > writes {
 						return
 					}
-				} else if !strings.Contains(q, "SUM(revision)") || !calledFrom("InstalledEventVersion") || int(checks.Add(1)) != at {
+				} else if !calledFrom("ReadMemberJournalStamp") || int(checks.Add(1)) != at {
 					return
 				}
 				var err error
@@ -482,7 +486,8 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 				case !started:
 					started = true
 					if race == "continuous" {
-						for range 18 {
+						// Include the hidden and visible updates below in the 20.
+						for range writes - 2 {
 							send(idgen.New("private-update-"), hidden)
 						}
 					}
@@ -491,8 +496,8 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 				case strings.Contains(rec.Body.String(), "next-update"):
 					cancel()
 				case !followed && strings.Contains(rec.Body.String(), "open-update"):
-					if race == "continuous" && checks.Load() != 20 {
-						t.Fatalf("visible update after %d projections, want 20", checks.Load())
+					if race == "continuous" && checks.Load() != writes {
+						t.Fatalf("visible update after %d projections, want %d", checks.Load(), writes)
 					}
 					followed = true
 					send("next-update", visible)
