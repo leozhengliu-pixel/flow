@@ -553,3 +553,22 @@ func TestScaleApplicationAccessIndexAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationReadsAllTeams(t *testing.T) {
+	f := journalScaleDatabase(t)
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	workspace := f.data.Workspace.URLKey
+	now := time.Now()
+	journalScalePut(t, tx, workspace, "teams", "private", domain.Team{ID: "private", Private: true})
+	journalScalePut(t, tx, workspace, "teams", "archived", domain.Team{ID: "archived", ArchivedAt: &now})
+	for id, want := range map[string]bool{"private": true, "archived": false, "missing": false} {
+		got, err := applicationReadsTeamTx(t.Context(), tx, workspace, domain.ApplicationInstallation{AllTeams: true}, id)
+		if err != nil || got != want {
+			t.Errorf("%s: readable=%t (%v), want %t", id, got, err, want)
+		}
+	}
+}
