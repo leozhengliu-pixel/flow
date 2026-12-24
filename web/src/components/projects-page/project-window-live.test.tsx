@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project, viewer } from '@/test/fixtures'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { SyncClient, SyncResetRequired } from '@/lib/sync-client'
 import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
 import type { BootstrapData, Project, SyncManifest, SyncTransaction } from '@/types/flow'
@@ -668,6 +668,7 @@ it.each(['first load', 'issue refresh'])('spaces project edits two seconds after
 
 it.each([true, false])('waits for visibility and drops superseded milestone reads (window refresh %s)', async live => {
   const data = makeBootstrap({ issueCollectionPaged: true })
+  vi.useFakeTimers()
   const refresh = live ? { revision: 1, onError: vi.fn() } : undefined
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   api.listIssueRecordGroups.mockResolvedValue({ groups: [] })
@@ -676,5 +677,29 @@ it.each([true, false])('waits for visibility and drops superseded milestone read
   expect(api.listIssueRecordGroups).not.toHaveBeenCalled()
   visibility.mockReturnValue('visible')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await tick(2000)
   expect(api.listIssueRecordGroups.mock.calls.map(([query]) => query.projectId)).toEqual([[second.id], [second.id]])
+})
+
+it.each([true, false])('cancels hidden milestone reads when signing out (window refresh %s)', async live => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const data = makeBootstrap({ issueCollectionPaged: true })
+  const refresh = live ? { revision: 1, onError: vi.fn() } : undefined
+  renderHook(() => useMilestoneIssueProgress(data, [], [first.id], refresh))
+  await act(async () => cancelPendingReads())
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(api.listIssueRecordGroups).not.toHaveBeenCalled()
+  if (refresh) expect(refresh.onError).not.toHaveBeenCalled()
+})
+
+it('drops a pending window refresh when signing out while hidden', async () => {
+  const { send } = await open()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await send({ upserts: [summary(first)] })
+  await tick(3000)
+  await act(async () => cancelPendingReads())
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(api.readQueryWindow).toHaveBeenCalledOnce()
 })

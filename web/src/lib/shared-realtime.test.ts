@@ -1147,6 +1147,7 @@ describe('shared realtime stream', () => {
             stream.fail()
             await settle(500)
           })
+          if (type === 'workspace.resync_required') await act(async () => { await settle(2000) })
           expect(view.result.current).toMatchObject({ loading: false, issues: [], error: 'offline' })
           await act(async () => { await settle(500) })
           const next = FakeStream.live()[0]
@@ -2005,7 +2006,61 @@ describe('shared realtime stream', () => {
     dispose()
   })
 
-  it('never times out a quiet stream from a server that sends no keepalive events', async () => {
+  it.each(['opening', 'open', 'connected'])('replaces a silent %s stream once for all tabs before the first keepalive', async phase => {
+    const tabs = [openTab(), openTab()]
+    await settle()
+    const first = FakeStream.live()[0]
+    if (phase === 'open') first.open()
+    if (phase === 'connected') {
+      first.open()
+      first.emit('connected_1', { type: 'connected' })
+    }
+    await settle(phase === 'connected' ? STALE_STREAM_MS : 90_000)
+    expect(first.closed).toBe(false)
+    await settle(6_000)
+    expect(first.closed).toBe(true)
+    expect(FakeStream.all).toHaveLength(2)
+    expect(FakeStream.live()).toHaveLength(1)
+    FakeStream.live()[0].open()
+    await settle()
+    for (const tab of tabs) {
+      expect(tab.status.at(-1)).toBe(true)
+      tab.dispose()
+    }
+  })
+
+  it('resets a failed opening delay after a successful open', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(1)
+    const tab = openTab({ stored: '42' })
+    try {
+      await settle()
+      FakeStream.live()[0].fail()
+      await settle(1000)
+      FakeStream.live()[0].open()
+      FakeStream.live()[0].fail()
+      await settle(1000)
+      expect(FakeStream.live()).toHaveLength(1)
+    } finally { tab.dispose(); random.mockRestore() }
+  })
+
+  it('resumes immediately once after a clock jump with the applied cursor', async () => {
+    const tab = openTab({ stored: '42' })
+    await settle()
+    const first = FakeStream.live()[0]
+    first.open()
+    first.emit('43', { type: 'issue.updated' })
+    await settle()
+    vi.setSystemTime(Date.now() + 120_000)
+    await settle(5000)
+    expect(FakeStream.live()[0]?.url).toContain('since=43')
+    FakeStream.live()[0].open()
+    await settle(2000)
+    expect(FakeStream.all).toHaveLength(2)
+    expect(types(tab)).not.toContain('resync')
+    tab.dispose()
+  })
+
+  it('keeps an active stream open without named keepalive events', async () => {
     const dispose = connectSharedRealtime({
       workspaceKey: 'acme', userId: 'u',
       url: () => '/api/realtime/events?workspace=acme',
@@ -2013,7 +2068,10 @@ describe('shared realtime stream', () => {
       env: { locks: undefined, createChannel: () => undefined, createStream: url => new FakeStream(url) },
     })
     FakeStream.live()[0].open()
-    await vi.advanceTimersByTimeAsync(10 * STALE_STREAM_MS)
+    for (let i = 0; i < 30; i++) {
+      await vi.advanceTimersByTimeAsync(15_000)
+      FakeStream.all[0].emit(String(i + 1), { type: 'issue.updated' })
+    }
     expect(FakeStream.all).toHaveLength(1)
     expect(FakeStream.all[0].closed).toBe(false)
     dispose()

@@ -325,6 +325,7 @@ dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
+dialect	./cmd/server	TestDocumentEditPersistsOwner
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
 dialect	./cmd/server	TestDocumentLegacyBoundary
@@ -443,6 +444,7 @@ dialect	./cmd/server	TestIssueCreationDifferential
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
+dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssuePatchQueuesCommittedMail
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
@@ -641,6 +643,8 @@ dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestResourceAuthorizationSQL
 dialect	./cmd/server	TestResourceReadDeliveryRechecksAdmittedAPIKey
+dialect	./cmd/server	TestResourceReadWhenEpochMoves
+dialect	./cmd/server	TestResourceRevocationDuringRead
 dialect	./cmd/server	TestResourceWindowCyclesFollowTeamAccess
 dialect	./cmd/server	TestResourceWindowDeliveryRechecksCredential
 dialect	./cmd/server	TestResourceWindowRoutesOutcomes
@@ -1056,6 +1060,7 @@ dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
 dialect	./cmd/server	TestSharedSavedViewRechecksAccessAfterLoading
 dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
+dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
@@ -1076,6 +1081,8 @@ dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
 dialect	./cmd/server	TestStreamEndsWithItsCredential
 dialect	./cmd/server	TestStreamFollowsSignInRules
 dialect	./cmd/server	TestStreamOpeningIsRefusedLikeARequest
+dialect	./cmd/server	TestStreamOpeningRetryDuringReads
+dialect	./cmd/server	TestStreamOpeningRetryDuringShutdown
 dialect	./cmd/server	TestStreamOpensOnItsOwnShare
 dialect	./cmd/server	TestStreamReadsApplicationTokensEachTime
 dialect	./cmd/server	TestStreamRefusesAFirstFrameWithoutRoom
@@ -1090,7 +1097,10 @@ dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
 dialect	./cmd/server	TestSyncManifestWithUnreadyCatalog
 dialect	./cmd/server	TestSyncProjectIssueSummaries
 dialect	./cmd/server	TestSyncReadRetriesChangedAccessMetadata
+dialect	./cmd/server	TestSyncStreamUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
+dialect	./cmd/server	TestSyncUndeliverableChangeAfterRevokedAccess
+dialect	./cmd/server	TestSyncUndeliverableChangeReadsNoIssue
 dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
@@ -1408,6 +1418,7 @@ dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
+dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
@@ -1607,6 +1618,7 @@ dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth
 dialect	./internal/store	TestIssueChildContentRows
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
+dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
 dialect	./internal/store	TestIssueFrameCompareDifferential
 dialect	./internal/store	TestIssueFrameCompareFailureAndRelease
@@ -1640,6 +1652,7 @@ dialect	./internal/store	TestIssueSearchMigrationDifferential
 dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueUpdateConflictRetry
 dialect	./internal/store	TestIssueUpdateContentRows
+dialect	./internal/store	TestIssueViewerStatementCount
 dialect	./internal/store	TestJSONRuns
 dialect	./internal/store	TestJSONStringAllocationBound
 dialect	./internal/store	TestJSONStringCancellationAndFailures
@@ -1979,6 +1992,8 @@ dialect	./internal/store	TestRawMessageFrameJSONOutput
 dialect	./internal/store	TestRawMessageFrameRangeAndBuffer
 dialect	./internal/store	TestRawMessageFrameRoundTrip
 dialect	./internal/store	TestRawMessageNativeOwnership
+dialect	./internal/store	TestRealtimeIssueScopeBytes
+dialect	./internal/store	TestRealtimeIssueScopeRead
 dialect	./internal/store	TestRealtimeRecordFullEncoding
 dialect	./internal/store	TestRealtimeRecordLiteralTable
 dialect	./internal/store	TestRealtimeRecordOwnershipAndCurrentGeneration
@@ -2068,6 +2083,7 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
@@ -2623,6 +2639,8 @@ dialect	./internal/store	TestVisibilityKeysDifferential
 dialect	./internal/store	TestWebhookCredentials
 dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookNeededLegacyBoundary
+dialect	./internal/store	TestWebhookRootTeamStatements
+dialect	./internal/store	TestWebhookScopeSnapshot
 dialect	./internal/store	TestWindowBodyBoundAndCanonical
 dialect	./internal/store	TestWindowCancellationBudgetAndRevision
 dialect	./internal/store	TestWindowCanonicalKeyTransferGuard

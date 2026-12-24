@@ -220,6 +220,9 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	read, readErr := s.documentDetailRead(r, false, false)
 	if readErr != nil {
+		if s.writePolicyMoved(w, r, &readErr) {
+			return
+		}
 		if errors.Is(readErr, store.ErrAuthForbidden) {
 			writeError(w, http.StatusNotFound, "document not found")
 		} else if !writeStoreReadUnavailable(w, readErr) {
@@ -254,7 +257,9 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.withDocumentVersions(r, *document)
 	if err := s.validateDocumentDetailDelivery(r, read); err != nil {
-		writeSyncError(w, err)
+		if !s.writePolicyMoved(w, r, &err) {
+			writeSyncError(w, err)
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

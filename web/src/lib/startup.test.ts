@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
 import { clearNavigationCache, rememberWorkspace, writeNavigationCacheWhenIdle, readNavigationCache } from '@/lib/navigation-cache'
-import { beginStartup, settleBootstrapRequest, startStartup, takeStartup, type StartupDeps } from '@/lib/startup'
+import { beginStartup, createBootstrapRequest, settleBootstrapRequest, startStartup, takeStartup, type StartupDeps } from '@/lib/startup'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { AccountBootstrap, AuthSession } from '@/types/flow'
 
@@ -173,4 +173,65 @@ describe('navigation cache writes', () => {
     const { value } = deps()
     expect(startStartup(value, { requestedWorkspaceKey: 'acme', isRoot: false }).speculative).toBeUndefined()
   })
+})
+
+it('bounds a bootstrap started in a hidden tab to thirty seconds', async () => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const request = createBootstrapRequest('workspace', () => new Promise(() => {}))
+  const result = request.promise.catch(error => error)
+  try {
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(request.controller.signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(request.controller.signal.aborted).toBe(true)
+    await expect(result).resolves.toMatchObject({ name: 'AbortError' })
+  } finally {
+    request.controller.abort()
+    request.release()
+    visibility.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('starts a fresh deadline when a refused speculative bootstrap is repeated', async () => {
+  vi.useFakeTimers()
+  const request = createBootstrapRequest('workspace', async () => { throw new ApiError('no', 403) }, true)
+  try {
+    await expect(request.promise).rejects.toMatchObject({ status: 403 })
+    request.release()
+    await vi.advanceTimersByTimeAsync(15_000)
+    const result = settleBootstrapRequest(request, () => new Promise(() => {})).catch(error => error)
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(request.controller.signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(request.controller.signal.aborted).toBe(true)
+    await expect(result).resolves.toMatchObject({ name: 'AbortError' })
+  } finally {
+    request.controller.abort()
+    request.release()
+    vi.useRealTimers()
+  }
+})
+
+it.each([200, 403, 404])('opens a remembered workspace while hidden (speculative status %i)', async status => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  rememberWorkspace(viewer.id, 'acme')
+  const data = makeBootstrap()
+  const fetchBootstrap = vi.fn(async () => {
+    if (status !== 200) throw new ApiError('no', status)
+    return data
+  })
+  const retry = vi.fn(async () => data)
+  const { speculative, ready } = startStartup(deps({ fetchBootstrap }).value, { requestedWorkspaceKey: 'acme', isRoot: false })
+  try {
+    expect(fetchBootstrap).toHaveBeenCalledOnce()
+    await ready
+    await expect(settleBootstrapRequest(speculative!, retry)).resolves.toBe(data)
+    expect(retry).toHaveBeenCalledTimes(status === 200 ? 0 : 1)
+  } finally {
+    speculative?.controller.abort()
+    visibility.mockRestore()
+    clearNavigationCache()
+  }
 })

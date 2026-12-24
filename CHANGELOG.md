@@ -26,6 +26,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
 - Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
+- Issue views offer Try again when loading fails and show progress while a new read runs.
+- Workspaces and issue lists load in background tabs. After a failure they wait for a visible tab and follow the server’s retry delay. Retry shows loading progress again.
+- During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
+- Signing out cancels pending reads and clears workspace retry counts.
+- Issue lists and totals clear immediately when access changes or the workspace resets.
+- Realtime connections allow 90 seconds for the first event and resume from the last applied change after sleep.
+- Realtime connections send streaming headers only when the first event is ready.
+- Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
+- When the server shuts down during a realtime connection attempt, it tells the client when to try again.
+- Issue lists and counts keep their current results and retry when the server is temporarily busy.
+- Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
+- Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
+- When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
 - Open project lists keep your place as team changes add or remove projects you can see.
 - Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.
@@ -55,6 +68,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Concurrent additions of the same person to a team record one addition. If the second request changes the role, the audit log records that change separately.
 - Team joins, invitations and parent changes now check current memberships and parent teams in the transaction that adds people.
 - Directory role changes now check that another active administrator remains in the workspace.
+- Show the issue identifier, title and state in the Inbox even when notifications refresh while the issue is loading.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
 - Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
 - An issue that a workflow creates on its schedule starts without subscribers, because nobody started that run. A person who runs the workflow still follows the issue it creates.
@@ -146,6 +160,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Show a project's initiatives read-only on the project page to a member who may not edit initiatives, and leave a template's initiatives out of that member's new project.
 - Check the workspace permission for initiatives in the `save_initiative` tool when it is called with a member's own key, as the same request over the API does.
 - Store a link between a project and an initiative on both records, whichever of the two is edited. A link added from the project (also at creation, from a template, by a tool or an import) was stored on the project alone and disappeared at the next edit of the initiative. Links stored on the project only are completed when the server starts and by the hourly maintenance; a link that only the initiative still names stays as it is, because it can be one that was removed from the project. Editing a project's initiatives or an initiative's projects now leaves the links the caller is not shown.
+- Issue and resource reads now return 503 with `Retry-After` when another member’s access changes repeatedly during the read. A confirmed loss of access still returns a denial.
 - Open documents, people and trash pages in workspaces whose summary data is too large for one bounded read. The server answered 503 with "The workspace is busy loading for other people" although it was idle, so the page tried again a few times and then failed. It now answers at once with the compatibility manifest, and the page loads through the workspace bootstrap. A server that really is busy still answers 503 with `Retry-After`.
 - Show a team's cycles again on pages that open from the paged workspace directories (a document opened by direct link, team documents, Recently deleted and Members). The server left the team out of each cycle there and then hid every cycle for having no readable team, so the sidebar lost its Current and Upcoming cycle links and cycle favorites, and documents grouped by cycle all landed under "No cycle". The cycles directory now carries each cycle's team, number and dates, and still leaves out cycles of teams the viewer or API key cannot read.
 - List projects much faster in a workspace with many projects and long progress histories when a replica reads them from the database. Each project is checked in one pass, and the slow request log names the step that took the time.

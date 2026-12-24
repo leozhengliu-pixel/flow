@@ -662,6 +662,7 @@ func (h *realtimeHub) presenceCleanupDue(workspace string, interval time.Duratio
 func (s *server) matchStreamWorkspace(w http.ResponseWriter, r *http.Request, key, expected string) bool {
 	id, err := s.store.WorkspaceIDForKey(r.Context(), key)
 	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Workspace is temporarily unavailable")
 		return false
 	}
@@ -678,11 +679,13 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "Streaming is unavailable")
 		return
 	}
-	ctx, cancel := bindLifetime(r.Context(), s.backgroundWork().serving)
+	serving := s.backgroundWork().serving
+	ctx, cancel := bindLifetime(r.Context(), serving)
 	defer cancel()
 	r = r.WithContext(ctx)
 	const openingShare = 4 << 20
 	if err := s.realtime.budget.wait(r.Context(), openingShare); err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		return
 	}
@@ -690,8 +693,21 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	defer boundedWriter.releaseShare()
 	defer boundedWriter.releaseFrames()
 	w = boundedWriter
+	// The request can still accept a response when the server stops serving.
+	// Check the lifetime directly because cancellation propagates asynchronously.
+	stopped := func() bool {
+		if serving.Err() == nil {
+			return false
+		}
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+		return true
+	}
 	workspace := workspaceKey(r)
 	metadata, _, err := s.pagedRealtimeMetadata(r)
+	if stopped() {
+		return
+	}
 	if err != nil {
 		if !writeStoreReadUnavailable(w, err) {
 			issueRecordsError(w, err)
@@ -704,6 +720,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	presence, err := s.snapshotPresence(r.Context(), workspace)
 	if err != nil {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
 		return
 	}
@@ -730,15 +747,14 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	var head int64
 	if negotiated {
 		journalHead, err := s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
+		if err == nil {
+			head, err = strconv.ParseInt(journalHead, 10, 64)
+		}
 		if err != nil {
 			if !writeStoreReadUnavailable(w, err) {
+				setRetryAfter(w, busyDeadlineRetryAfter)
 				writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 			}
-			return
-		}
-		head, err = strconv.ParseInt(journalHead, 10, 64)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 			return
 		}
 		cursor := head
@@ -746,10 +762,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 			cursor = replaySeq
 		}
 		r = s.attachSyncStream(r, metadata.Workspace.ID, cursor)
-		w.Header().Set("X-Flow-Sync", "summary")
 	} else {
 		head, err = s.store.WorkspaceChangeHeadByID(r.Context(), metadata.Workspace.ID)
-		if writeStoreReadUnavailable(w, err) {
+		if stopped() || writeStoreReadUnavailable(w, err) {
 			return
 		}
 	}
@@ -769,6 +784,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	channel := subscriber.channel
 	defer unsubscribe()
 	presence, err = s.pagedPresence(r, presence)
+	if stopped() {
+		return
+	}
 	if err != nil {
 		if !writeStoreReadUnavailable(w, err) {
 			issueRecordsError(w, err)
@@ -779,9 +797,17 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		writeStreamCredentialError(w, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	// Commit stream headers only after the opening frame is ready to write.
+	boundedWriter.startStream = func() {
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "keep-alive")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
+		if negotiated {
+			w.Header().Set("X-Flow-Sync", "summary")
+		}
+	}
 	// cursor is the workspace's change-log head when the stream opened. A
 	// client advances its own cursor only from event.seq of events it applied.
 	initialPayload := map[string]any{"presence": presence, "cursor": head}
@@ -790,6 +816,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		initialPayload["schema"] = 2
 	}
 	initial, _ := json.Marshal(initialPayload)
+	if stopped() {
+		return
+	}
 	if !writeSSE(w, domain.RealtimeEvent{ID: idgen.New("connected_"), Type: "connected", Payload: initial, CreatedAt: time.Now().UTC()}, "") {
 		if !boundedWriter.wrote {
 			w.Header().Set("Retry-After", "1")
@@ -1111,6 +1140,10 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	bounded, _ := w.(*realtimeBudgetWriter)
 	if bounded != nil {
+		if bounded.startStream != nil {
+			bounded.startStream()
+			bounded.startStream = nil
+		}
 		bounded.wrote = true
 	}
 	if _, err := w.Write([]byte(prefix)); err != nil {

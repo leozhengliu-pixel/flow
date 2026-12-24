@@ -16,10 +16,10 @@ describe('useBoardEstimateTotals', () => {
     const teams = [...base.teams, { ...base.teams[0], id: 'team-2', key: 'TWO' }, { ...base.teams[0], id: 'team-3', key: 'THR' }]
     const teamSettings = Object.fromEntries(teams.map(team => [team.id, { teamId: team.id, estimateType: 'fibonacci' }])) as never
     const query = { groupBy: 'priority', filter: { field: 'priority', operator: 'in', values: ['1'] } }
-    const { result } = renderHook(() => useBoardEstimateTotals(query, [{ value: 'p1' }, { value: 'p2' }, { value: 'p3' }], { states: base.states, teams, teamSettings }, 0))
+    const { result } = renderHook(() => useBoardEstimateTotals(query, [{ value: 'p1' }, { value: 'p2' }, { value: 'p3' }], { ...base, teams, teamSettings }, 0))
     await waitFor(() => expect(result.current).toEqual({ p1: 7, p2: 0 }))
     expect(listIssueRecordGroups).toHaveBeenCalledTimes(1)
-    expect(listIssueRecordGroups).toHaveBeenCalledWith({ ...query, aggregate: 'estimatePoints' }, expect.any(AbortSignal))
+    expect(listIssueRecordGroups).toHaveBeenCalledWith({ ...query, aggregate: 'estimatePoints' }, expect.any(AbortSignal), base.workspace.urlKey)
   })
 
   it('adds up the statuses that one merged status group shows', async () => {
