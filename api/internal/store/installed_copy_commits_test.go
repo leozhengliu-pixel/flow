@@ -13,7 +13,8 @@ import (
 // A copy with an exact stamp holds every commit that the stamp counts. A
 // document save relies on it. Here a peer adds a project link right before
 // each writer commits: the writer's copy must not get the counted revision
-// without the link.
+// without the link. A project writer is not listed: it holds the row of the
+// projects in metadata_catalog_collections until it commits, so the peer waits.
 func TestInstalledCopyHoldsCountedCommits(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
 		t.Skip("requires concurrent SQL writers")
@@ -37,9 +38,6 @@ func TestInstalledCopyHoldsCountedCommits(t *testing.T) {
 		}},
 		{"Pulse summary", func(_ *testing.T, ctx context.Context, f *keptIndexFixture) error {
 			return f.view.CommitPulseSummaries(ctx, f.ws, []PulseSummaryCandidate{{UserID: f.data.Viewer.ID, Schedule: "daily", End: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}}, scalePulseSummaryPrepare)
-		}},
-		{"project", func(_ *testing.T, ctx context.Context, f *keptIndexFixture) error {
-			return editSummary(summaryEditContext(ctx, f.data.Viewer), f.view, f.ws, "another summary", nil)
 		}},
 		{"document save", func(t *testing.T, ctx context.Context, f *keptIndexFixture) error {
 			return f.trySave(t, ctx, f.view, "ci-doc-1", 1, false, nil, nil)
