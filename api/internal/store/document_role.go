@@ -226,7 +226,7 @@ func (g *DocumentGrantEvaluator) Role(document domain.Document) string {
 	// to that team: the workspace grant (and legacy workspace visibility)
 	// reaches only people who can read the team. User and team grants, and
 	// the document's own teams, still share it outside.
-	linkOpen := g.links.Open(document, g.linkReadable)
+	linkOpen := g.links.grantOpen(document, g.linkReadable)
 	// A non-empty permissions list is an explicit ACL, including the
 	// canonical owner entry added by the permissions endpoint. Documents with
 	// no permissions retain their legacy workspace-visible behavior.
