@@ -538,23 +538,28 @@ func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, team
 	// finishes. Bound that set too, after locking all issues in ID order.
 	statement := "DELETE FROM issue_records WHERE workspace_key=? AND team_id=?"
 	if tx.dialect == "mysql" {
+		if !tx.captureApplication() {
+			statement += " ORDER BY id"
+		}
 		statement += " LIMIT 500"
 	}
+	var deleted int64
 	for {
 		result, err := tx.ExecContext(ctx, statement, workspace, teamID)
 		if err != nil {
 			return 0, err
 		}
-		if tx.dialect != "mysql" {
-			break
-		}
 		n, err := result.RowsAffected()
 		if err != nil {
 			return 0, err
 		}
-		if n < 500 {
+		deleted += n
+		if tx.dialect != "mysql" || n < 500 {
 			break
 		}
+	}
+	if deleted != d.count {
+		return 0, ErrConcurrentWrite
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issue_collection_counts SET total=total-? WHERE workspace_key=? AND total>=?`, d.count, workspace, d.count); err != nil {
 		return 0, err

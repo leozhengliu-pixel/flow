@@ -2897,6 +2897,7 @@ dialect	./internal/store	TestSmallRecordWriterBehindPeer
 dialect	./internal/store	TestSummaryFallbackSessionOrder
 dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestTeamCreateDisplayProjection
+dialect	./internal/store	TestTeamPurgeChangedIssueCount
 dialect	./internal/store	TestTeamPurgeCounterOrder
 dialect	./internal/store	TestTeamPurgeLocksBeforePolicy
 dialect	./internal/store	TestTeamPurgePagedStatistics

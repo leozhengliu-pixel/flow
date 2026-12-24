@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -109,6 +110,19 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
 		if strings.HasPrefix(q, "DELETE FROM issue_records WHERE workspace_key=? AND team_id=?") {
 			deletes++
+			if f.dialect == "mysql" && !tx.captureApplication() && deletes == 1 {
+				if !strings.HasSuffix(q, " ORDER BY id LIMIT 500") {
+					t.Error("unordered trigger delete")
+				}
+				var plan string
+				if err := tx.QueryRowContext(t.Context(), "EXPLAIN FORMAT=JSON "+q, ws, src.Team.ID).Scan(&plan); err != nil {
+					t.Fatal(err)
+				}
+				t.Log(plan)
+				if !strings.Contains(strings.Join(strings.Fields(plan), ""), `"access_type":"range"`) {
+					t.Error("expected indexed range for team deletion")
+				}
+			}
 			if f.dialect == "mysql" && !strings.HasSuffix(q, " LIMIT 500") {
 				t.Error("unbounded issue delete during journal capture")
 			}
@@ -248,5 +262,40 @@ func TestTeamPurgeCounterOrder(t *testing.T) {
 	}
 	if !slices.Equal(order, []string{first.ID, second.ID}) {
 		t.Fatalf("counter lock order %q", order)
+	}
+}
+
+// Simulate an issue becoming visible between the scan and DELETE, in
+// the same transaction so SQLite exercises the count check too.
+func TestTeamPurgeChangedIssueCount(t *testing.T) {
+	f, src := scaleIssuePersistenceFixture(t, nil, nil)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	attempts := 0
+	err := mutationAttempts(ctx, 2, func(ctx context.Context) error {
+		attempts++
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		d, err := readTeamIssueDeletion(ctx, tx, f.SQLiteStore, ws, src.Team.ID)
+		if err != nil {
+			return err
+		}
+		defer d.close()
+		if d.count != 1 {
+			t.Fatalf("selected %d issues", d.count)
+		}
+		if attempts == 1 {
+			_, err = tx.ExecContext(ctx, "INSERT INTO issue_records(workspace_key,id,identifier,team_id,state_id,state_type,priority,assignee_id,project_id,creator_id,cycle_id,parent_id,sort_order,title,archived,version,created_at,updated_at,collection_order,data) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ws, "late", "late", src.Team.ID, src.State.ID, "started", 0, "", "", src.Creator.ID, "", "", 0, "late", 0, 1, "", "", 2, []byte(`{}`))
+			if err != nil {
+				return err
+			}
+		}
+		_, err = deleteTeamOwnedIssueRecords(ctx, tx, ws, src.Team.ID, d)
+		return err
+	}, nil)
+	if err != nil || attempts != 2 {
+		t.Fatalf("purge attempts %d, error %v", attempts, err)
 	}
 }
