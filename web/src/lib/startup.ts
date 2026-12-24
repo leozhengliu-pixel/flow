@@ -1,5 +1,5 @@
 import type { BootstrapProjection } from '@/lib/api'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, singleReadAttempt } from '@/lib/api-client'
 import { logoutEpoch, markSignedOut } from '@/lib/api-startup'
 import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { readRememberedWorkspace } from '@/lib/navigation-cache'
@@ -10,7 +10,7 @@ export interface BootstrapRequest {
   key: string
   promise: Promise<BootstrapData>
   controller: AbortController
-  /** Started before account confirmed membership; a 401/403/404 is retried normally. */
+  /** Started before account confirmed membership; a 403/404 is retried normally. */
   speculative?: boolean
   release: () => void
 }
@@ -39,8 +39,18 @@ export function startupRetryDelay(attempt: number): number {
 
 export function createBootstrapRequest(key: string, start: (signal: AbortSignal) => Promise<BootstrapData>, speculative = false): BootstrapRequest {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 30000)
-  return { key, controller, speculative, promise: start(controller.signal), release: () => clearTimeout(timeout) }
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  const promise = singleReadAttempt(controller.signal, () => {
+    // The deadline covers the request, excluding time spent waiting for visibility.
+    return new Promise<BootstrapData>((resolve, reject) => {
+      timeout = setTimeout(() => {
+        controller.abort()
+        reject(controller.signal.reason)
+      }, 30000)
+      start(controller.signal).then(resolve, reject)
+    })
+  })
+  return { key, controller, speculative, promise, release: () => clearTimeout(timeout) }
 }
 
 /**
@@ -105,7 +115,7 @@ export function takeStartup(deps: StartupDeps, input: StartupInput) {
 export function settleBootstrapRequest(request: BootstrapRequest, retry: (signal: AbortSignal) => Promise<BootstrapData>): Promise<BootstrapData> {
   if (!request.speculative) return request.promise
   return request.promise.catch(error => {
-    if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return retry(request.controller.signal)
+    if (error instanceof ApiError && [403, 404].includes(error.status)) return singleReadAttempt(request.controller.signal, () => retry(request.controller.signal))
     throw error
   })
 }

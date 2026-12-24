@@ -63,6 +63,14 @@ export function cancelPendingReads(reason?: ApiError) {
   previous.abort(reason)
 }
 
+// A sync client can add its own cancellation to a caller-managed read.
+export function withReadCancellation(signal: AbortSignal, cancellation: AbortSignal) {
+  const child = AbortSignal.any([signal, cancellation])
+  const session = readsWithOwnRetry.get(signal)
+  if (session) readsWithOwnRetry.set(child, session)
+  return child
+}
+
 export async function singleReadAttempt<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
   const session = currentReadSession()
   if (document.visibilityState === 'hidden') await waitForRead(AbortSignal.any([signal, session]), 0)
@@ -81,8 +89,7 @@ export async function singleReadAttempt<T>(signal: AbortSignal, read: () => Prom
 export async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase()
   if (method === 'GET' || method === 'HEAD') {
-    const attempts = init?.signal && readsWithOwnRetry.has(init.signal) ? 1 : 3
-    return requestRetryingBusy<T>(url, init ?? {}, attempts)
+    return requestRetryingBusy<T>(url, init ?? {}, 3)
   }
   if (method === 'POST' && init) return retryPost<T>(url, init)
   if (method === 'PATCH' && typeof init?.body === 'string' && issuePatchPath.test(url.split(/[?#]/, 1)[0])) {
@@ -168,6 +175,7 @@ export function abortableDelay(ms: number, signal?: AbortSignal | null) {
  */
 export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit = {}, attempts = 5): Promise<T> {
   if (init.method?.toUpperCase() === 'POST') return retryPost<T>(url, init, attempts)
+  if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
   for (let attempt = 1; ; attempt++) {
     if (init.signal && readsWithOwnRetry.has(init.signal) && document.visibilityState === 'hidden') {
       await waitForRead(AbortSignal.any([init.signal, readsWithOwnRetry.get(init.signal)!]), 0)

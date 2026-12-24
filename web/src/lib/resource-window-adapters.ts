@@ -1,5 +1,5 @@
 import { fetchBootstrap, getDocument } from '@/lib/api'
-import { ApiError, request } from '@/lib/api-client'
+import { ApiError, request, withReadCancellation } from '@/lib/api-client'
 import { findTrashedDocument } from '@/components/documents/document-trash'
 import { fetchSurfaceBootstrap, syncClientFor, SyncProtocolUnavailable, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
 import type { AppRoute } from '@/lib/app-routes'
@@ -172,7 +172,7 @@ export function refreshResourceDocument(data: BootstrapData, documentId: string,
   const existing = refreshes.get(documentId)
   if (existing) return existing
   const controller = new AbortController()
-  const pending = loadResourceDocument(data, documentId, AbortSignal.any([signal, controller.signal]), true).finally(() => {
+  const pending = loadResourceDocument(data, documentId, withReadCancellation(signal, controller.signal), true).finally(() => {
     controller.abort()
     refreshes.delete(documentId)
     if (refreshes.size === 0) documentRefreshes.delete(previous)

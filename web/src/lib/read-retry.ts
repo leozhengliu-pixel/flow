@@ -55,12 +55,3 @@ export async function retryRead<T>(signal: AbortSignal, read: (part: ReadPart) =
     }
   })
 }
-// Spread tabs over the second half of each wait, even at the ceiling.
-export function readRetryDelay(attempt: number, error?: unknown) {
-  const after = error instanceof ApiError ? error.retryAfterMs ?? 0 : 0
-  const spread = Math.random()
-  const backoff = Math.min(30_000, 1000 * 2 ** attempt) * (1 + spread) / 2
-  // Leave room for the full 25% spread below the 30 second ceiling.
-  const suggested = Math.min(30_000 / 1.25, after) * (0.75 + spread * 0.5)
-  return Math.max(backoff, suggested)
-}

@@ -1,5 +1,5 @@
 import { fetchSyncBatch, fetchSyncChanges, fetchSyncManifest, fetchSyncRecords, getDocument } from '@/lib/api'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, withReadCancellation } from '@/lib/api-client'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { RecordLoader, recordKey } from '@/lib/record-loader'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
@@ -137,7 +137,7 @@ export class SyncClient {
   get head() { return this.cursor }
   get needsCatchUp() { return compareSyncVersions(this.cursor, this.targetHead) < 0 }
   get disposed() { return this.closed }
-  requestSignal(signal?: AbortSignal) { return signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal }
+  requestSignal(signal?: AbortSignal) { return signal ? withReadCancellation(signal, this.controller.signal) : this.controller.signal }
   get(key: RecordKey) { return this.records.get(recordKey({ ...key, kind: modelRecordKind(key.kind) })) }
   getDetail(key: RecordKey) { return this.get(key)?.loadedDetail?.value }
   releaseSummaries(keys: RecordKey[]) {
