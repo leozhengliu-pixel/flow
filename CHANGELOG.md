@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.
+- Issue and comment edits preserve your Inbox changes and delivery progress on notifications they leave untouched. If you read, archive or delete a notification, a later edit in the same activity can appear as unread again.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
