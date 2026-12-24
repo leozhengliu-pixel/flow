@@ -443,9 +443,8 @@ func (c *saveCommitWindow) Err() error {
 }
 
 // Two servers can both compute the same next revision. This save's snapshot
-// holds the peer's project link and not the local key use. The key use is
-// installed while the save reads. Its copy has the snapshot's revision, but
-// not the link, so the save must search SQL.
+// holds the peer's project link and not the local key use. The key use commits
+// while the save reads. The original copy stays marked until refreshed.
 func TestDocumentSaveProjectIndexShardOrder(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
 		t.Skip("requires concurrent SQL writers")
@@ -520,8 +519,8 @@ func TestDocumentSaveProjectIndexShardOrder(t *testing.T) {
 		}
 		defer source.Release()
 		field, _, _ := metadataLogicalField("projects")
-		if source.Stamp().revision != base.revision+1 || source.fields[field].documentProjectIndex() == nil {
-			t.Errorf("the key use must be installed with an index, stamp %v after %v", source.Stamp(), base)
+		if source.Stamp() != base || !view.WorkspaceUnpublished(ws) || source.fields[field].documentProjectIndex() == nil {
+			t.Errorf("expected a marked original copy with its index, stamp %v after %v", source.Stamp(), base)
 		}
 	})
 	before := ResidentWriteStatsForTesting()

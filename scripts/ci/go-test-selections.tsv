@@ -287,6 +287,7 @@ dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentListDuringPeerLag
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
+dialect	./cmd/server	TestDocumentSaveCatchUpPeerKey
 dialect	./cmd/server	TestDocumentSaveCatchUpWorker
 dialect	./cmd/server	TestDocumentSaveDirectoryEpoch
 dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
@@ -1527,9 +1528,12 @@ dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
 dialect	./internal/store	TestDocumentSaveBehindWithoutInstall
 dialect	./internal/store	TestDocumentSaveCatchUp
+dialect	./internal/store	TestDocumentSaveCatchUpBusyKey
 dialect	./internal/store	TestDocumentSaveCatchUpKeyUse
 dialect	./internal/store	TestDocumentSaveCatchUpLostKeyAnswer
 dialect	./internal/store	TestDocumentSaveCatchUpOrders
+dialect	./internal/store	TestDocumentSaveCatchUpRemoved
+dialect	./internal/store	TestDocumentSaveCatchUpSource
 dialect	./internal/store	TestDocumentSaveCommittedStamp
 dialect	./internal/store	TestDocumentSaveCompactIndependent
 dialect	./internal/store	TestDocumentSaveCompactLinked

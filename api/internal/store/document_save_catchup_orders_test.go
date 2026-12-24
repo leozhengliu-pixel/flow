@@ -142,7 +142,7 @@ func TestDocumentSaveCatchUpLostKeyAnswer(t *testing.T) {
 	defer f.db.commitHooks.Store(old)
 	err := view.writeAPIKeyUse(t.Context(), apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()})
 	f.db.commitHooks.Store(old)
-	if !errors.Is(err, sql.ErrTxDone) || wakes != 1 {
+	if !errors.Is(err, sql.ErrTxDone) || wakes != 0 {
 		t.Fatalf("commit answer %v, catch-up requests %d", err, wakes)
 	}
 	assertUnpublishedThenRefreshed(t, f, view, ws)
@@ -195,10 +195,108 @@ func TestDocumentSaveCatchUpKeyUse(t *testing.T) {
 			var trace WorkspaceReloadTrace
 			ok := run(WithWorkspaceReloadTrace(t.Context(), &trace))
 			mark, marked := view.metadataResidency.unpublished.Load(ws)
-			if trace.FullAttempts != 0 || ok != (mode != "evicted") || marked != (mode != "behind") ||
+			if trace.FullAttempts != 0 || !ok || marked != (mode == "newer mark") ||
 				mode == "newer mark" && (newer == nil || mark != newer) || mode == "evicted" && view.InstalledWorkspaceForTesting(ws) {
 				t.Fatalf("catch-up %t, marked %t, full %d", ok, marked, trace.FullAttempts)
 			}
 		})
+	}
+}
+
+func TestDocumentSaveCatchUpBusyKey(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	run := queuedSaveCatchUp(t, view, ws)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	unlock := view.HoldWriteLockForTesting()
+	defer unlock()
+	sequenced := false
+	defer f.db.commitHooks.Store(f.db.commitHooks.Swap(&commitHooks{afterSequence: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[ws] != nil {
+			sequenced = ctx.Err() == nil && view.WorkspaceUnpublished(ws)
+		}
+	}}))
+	err := view.writeAPIKeyUse(ctx, apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()})
+	if err != nil || !sequenced || run(ctx) {
+		t.Fatalf("busy publication, sequenced %t, err %v", sequenced, err)
+	}
+	unlock()
+	var trace WorkspaceReloadTrace
+	read := WithWorkspaceReloadTrace(t.Context(), &trace)
+	func() {
+		defer coldIncrementalDisabled.Store(coldIncrementalDisabled.Swap(true))
+		if err := view.RefreshUnpublishedWorkspace(read, ws); err == nil || !view.WorkspaceUnpublished(ws) || trace.FullAttempts != 0 {
+			t.Fatalf("refused incremental read, full %d, err %v", trace.FullAttempts, err)
+		}
+	}()
+	if !run(read) || trace.FullAttempts != 0 || view.WorkspaceUnpublished(ws) {
+		t.Fatalf("key refresh failed, full %d", trace.FullAttempts)
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "after busy key use")
+}
+
+func TestDocumentSaveCatchUpRemoved(t *testing.T) {
+	for _, purge := range []bool{false, true} {
+		_, view, ws := coldIncrementalFixture(t)
+		view.markUnpublished(ws)
+		if purge {
+			if err := view.removeWorkspaceFromCatalog(t.Context(), ws, map[string]int64{}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			view.writeMu.Lock()
+			view.dropResidentWorkspace(ws)
+			view.writeMu.Unlock()
+		}
+		if view.WorkspaceUnpublished(ws) {
+			t.Errorf("mark retained after removal, purge %t", purge)
+		}
+		view.SetSaveCatchUpSink(func(string) { t.Error("worker for missing workspace") })
+		if !purge {
+			if err := view.writeAPIKeyUse(t.Context(), apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		view.markUnpublished(ws)
+		if view.WorkspaceUnpublished(ws) {
+			t.Error("mark on missing workspace")
+		}
+	}
+}
+
+func TestDocumentSaveCatchUpSource(t *testing.T) {
+	_, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	base, err := view.retainMetadataLogicalSource(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Release()
+	fork := func() *metadataLogicalSource {
+		candidate, err := base.Transform(ctx, func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+			return metadataAggregateStoredNode{node}, false, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := candidate.setStamp(base.Stamp()); err != nil {
+			t.Fatal(err)
+		}
+		return candidate
+	}
+	winner, late := fork(), fork()
+	swapped := false
+	err = view.checkResidentMutationCopy(WithSQLStatementObserver(ctx, func(string) {
+		if !swapped {
+			swapped = true
+			view.installMetadataLogicalSource(ws, winner)
+		}
+	}), ws)
+	if !swapped || !errors.Is(err, errMutationCopyStale) {
+		t.Errorf("source changed during stamp read, swapped %t err %v", swapped, err)
+	}
+	view.installLogicalCandidate(ws, late, base, nil)
+	if !view.WorkspaceUnpublished(ws) || !winner.behind.Load() {
+		t.Fatal("a writer at the same revision needs a refresh")
 	}
 }

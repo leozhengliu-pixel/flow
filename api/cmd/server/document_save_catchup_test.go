@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/store"
 )
 
@@ -73,10 +74,21 @@ func TestDocumentSaveCatchUpWorker(t *testing.T) {
 					t.Fatal("refused refresh cleared the mark")
 				}
 				unlock()
-				prior := load
-				load, unlock = miss(`{"title":"Another save"}`)
-				if load == prior {
-					t.Fatal("next save did not start a new refresh")
+				s.startSaveCatchUp(ws)
+				v := &s.workspaceVersions
+				v.mu.Lock()
+				restarted := v.loading[ws] != nil
+				v.mu.Unlock()
+				if restarted {
+					t.Fatal("exhausted worker restarted immediately")
+				}
+				waiting := &workspaceReload{reader: make(chan struct{}, 1)}
+				waiting.joinReader()
+				if err := s.catchUpSave(ctx, ws, waiting); err != nil || !repo.WorkspaceUnpublished(ws) {
+					t.Fatalf("optional attempt ran before a waiting reader: %v", err)
+				}
+				if err := s.refreshUnpublishedWorkspace(ctx, ws); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if mode == "reader" {
@@ -113,5 +125,29 @@ func TestDocumentSaveCatchUpWorker(t *testing.T) {
 				t.Fatalf("next save status %d, expected installed copy", w.Code)
 			}
 		})
+	}
+}
+
+func TestDocumentSaveCatchUpPeerKey(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	key := scaleKey(t, f, []string{"read", "write"}, []string{f.data.Teams[0].ID})
+	if err := repo.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	s := f.service
+	s.coordinator = &coordination.Redis{}
+	defer func() { s.coordinator = nil }()
+	if !s.copyFollowsPeers() {
+		t.Fatal("expected peer refresh")
+	}
+	unlock := repo.HoldWriteLockForTesting()
+	defer unlock()
+	scaleWarmCredential(t, repo, ws, key)
+	unlock()
+	if repo.WorkspaceUnpublished(ws) {
+		t.Fatal("key use marked a peer-followed copy")
 	}
 }
