@@ -441,10 +441,14 @@ func (s *SQLiteStore) eraseMySQLInbox(ctx context.Context, tx *sqlTx, workspace,
 			}
 			n := (len(args) - 3) / 2
 			const pair = "(resource_id=? AND id=?)"
-			where := " WHERE workspace_key=? AND kind=? AND owner_id=? AND (" + strings.Repeat(pair+" OR ", n-1) + pair + ")"
+			pairs := "(" + strings.Repeat(pair+" OR ", n-1) + pair + ")"
+			const prefix = " WHERE workspace_key=? AND kind=? AND "
 			const table = "workspace_content_records FORCE INDEX (PRIMARY)"
 			if deleting {
-				result, err := tx.ExecContext(ctx, "DELETE FROM workspace_content_records USING "+table+where, args...)
+				// Ownership was checked under the row locks. Use only the
+				// primary keys for the journal preimage and the delete.
+				args = slices.Delete(args, 2, 3)
+				result, err := tx.ExecContext(ctx, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND "+pairs, args...)
 				if err != nil {
 					return err
 				}
@@ -456,7 +460,7 @@ func (s *SQLiteStore) eraseMySQLInbox(ctx context.Context, tx *sqlTx, workspace,
 					return ErrConcurrentWrite
 				}
 			} else {
-				ids, err := queryStrings(ctx, tx, "SELECT id FROM "+table+where+" ORDER BY "+rowLockOrder(tx.dialect, "resource_id,id")+" FOR UPDATE", args...)
+				ids, err := queryStrings(ctx, tx, "SELECT id FROM "+table+prefix+"owner_id=? AND "+pairs+" ORDER BY "+rowLockOrder(tx.dialect, "resource_id,id")+" FOR UPDATE", args...)
 				if err != nil {
 					return err
 				}

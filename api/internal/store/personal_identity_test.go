@@ -412,15 +412,30 @@ func TestPersonalErasureLargeInbox(t *testing.T) {
 		}
 	}
 	scans, locks, deletes := 0, 0, 0
-	observed := WithSQLStatementObserver(ctx, func(q string) {
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		if !strings.Contains(q, "FROM workspace_content_records") {
 			return
 		}
 		switch {
 		case strings.HasPrefix(q, "DELETE "):
+			if st := parseCaptureStatement(q, args); st.unknown != "" || st.table != "workspace_content_records" || len(args) != 2+2*recordFenceBatch {
+				t.Fatalf("unrecognized key delete: %s", st.unknown)
+			}
+			if locks != total/recordFenceBatch {
+				t.Fatal("deleted before all locks")
+			}
+			for i := range recordFenceBatch {
+				if args[2+i*2] != "inbox" || args[3+i*2] != fmt.Sprintf("notice-%06d", deletes*recordFenceBatch+i) {
+					t.Fatal("unexpected delete key")
+				}
+			}
 			deletes++
 		case strings.HasSuffix(q, " FOR UPDATE"):
-			locks++
+			if strings.HasPrefix(q, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY)") {
+				locks++
+			} else if strings.Contains(q, "owner_id=?") {
+				t.Fatal("journal read used the owner filter")
+			}
 		default:
 			scans++
 		}
@@ -428,7 +443,7 @@ func TestPersonalErasureLargeInbox(t *testing.T) {
 	if err := f.eraseMySQLInbox(observed, tx, ws, "bulk-owner"); err != nil {
 		t.Fatal(err)
 	}
-	if scans > 3 || locks != total/recordFenceBatch || deletes != locks {
+	if scans != 2 || locks != total/recordFenceBatch || deletes != locks {
 		t.Fatalf("owner scans=%d locks=%d deletes=%d", scans, locks, deletes)
 	}
 	var n int
