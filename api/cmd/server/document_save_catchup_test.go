@@ -10,7 +10,7 @@ import (
 )
 
 func TestDocumentSaveCatchUpWorker(t *testing.T) {
-	for _, mode := range []string{"shutdown", "retry", "reader"} {
+	for _, mode := range []string{"shutdown", "retry", "reader", "exhausted"} {
 		t.Run(mode, func(t *testing.T) {
 			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 			f := resourceAccessScaleFixture(t, repo)
@@ -23,27 +23,30 @@ func TestDocumentSaveCatchUpWorker(t *testing.T) {
 			if w := d.save(t.Context(), sign, `{"title":"Warm"}`); w.Code != http.StatusOK {
 				t.Fatalf("warm save status %d", w.Code)
 			}
-			var unlock func()
-			restore := store.SetResidentWriteBeforeCommitForTesting(func() {
-				if unlock == nil {
-					unlock = repo.HoldWriteLockForTesting()
-					t.Cleanup(unlock)
-				}
-			})
-			defer restore()
-			w := d.save(t.Context(), sign, `{"title":"Committed"}`)
-			restore()
-			if w.Code != http.StatusOK || unlock == nil || !repo.WorkspaceUnpublished(ws) {
-				t.Fatalf("save status %d, marked %t", w.Code, repo.WorkspaceUnpublished(ws))
-			}
 			s := f.service
-			v := &s.workspaceVersions
-			v.mu.Lock()
-			load := v.loading[ws]
-			v.mu.Unlock()
-			if load == nil {
-				t.Fatal("save did not start a shared refresh")
+			miss := func(body string) (*workspaceReload, func()) {
+				t.Helper()
+				var unlock func()
+				defer store.SetResidentWriteBeforeCommitForTesting(func() {
+					if unlock == nil {
+						unlock = repo.HoldWriteLockForTesting()
+						t.Cleanup(unlock)
+					}
+				})()
+				w := d.save(t.Context(), sign, body)
+				if w.Code != http.StatusOK || unlock == nil || !repo.WorkspaceUnpublished(ws) {
+					t.Fatalf("save status %d, marked %t", w.Code, repo.WorkspaceUnpublished(ws))
+				}
+				v := &s.workspaceVersions
+				v.mu.Lock()
+				load := v.loading[ws]
+				v.mu.Unlock()
+				if load == nil {
+					t.Fatal("save did not start a shared refresh")
+				}
+				return load, unlock
 			}
+			load, unlock := miss(`{"title":"Committed"}`)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			if mode == "shutdown" {
@@ -59,6 +62,22 @@ func TestDocumentSaveCatchUpWorker(t *testing.T) {
 					t.Fatal("shutdown cleared the mark")
 				}
 				return
+			}
+			if mode == "exhausted" {
+				select {
+				case <-load.done:
+				case <-ctx.Done():
+					t.Fatal("refused refresh did not stop")
+				}
+				if !repo.WorkspaceUnpublished(ws) {
+					t.Fatal("refused refresh cleared the mark")
+				}
+				unlock()
+				prior := load
+				load, unlock = miss(`{"title":"Another save"}`)
+				if load == prior {
+					t.Fatal("next save did not start a new refresh")
+				}
 			}
 			if mode == "reader" {
 				wait := &reloadWaitContext{Context: ctx, waiting: make(chan struct{})}

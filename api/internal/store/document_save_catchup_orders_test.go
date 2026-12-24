@@ -163,7 +163,9 @@ func TestDocumentSaveCatchUpKeyUse(t *testing.T) {
 			residentReloadBeforeInstall.Store(&hook)
 			defer residentReloadBeforeInstall.Store(nil)
 			if mode == "evicted" {
+				view.writeMu.Lock()
 				view.dropResidentWorkspace(ws)
+				view.writeMu.Unlock()
 			}
 			var trace WorkspaceReloadTrace
 			ok := run(WithWorkspaceReloadTrace(t.Context(), &trace))
