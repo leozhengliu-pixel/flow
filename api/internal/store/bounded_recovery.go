@@ -958,6 +958,10 @@ func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace s
 	if err != nil {
 		return errMutationCopyStale
 	}
+	if source.behind.Load() {
+		source.Release()
+		return errMutationCopyStale
+	}
 	stamp := source.Stamp()
 	source.Release()
 	current, err := readMetadataStamp(ctx, s.db, workspace)
@@ -1021,7 +1025,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 	}
 	installedExact := false
 	if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
-		installedExact = current.Stamp() == storedStamp
+		installedExact = current.Stamp() == storedStamp && !current.behind.Load()
 		current.Release()
 		if installedExact && !optimistic {
 			return tx.Commit()
@@ -1128,7 +1132,7 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	residency := s.metadataResidency
 	residency.mu.Lock()
 	current := residency.logical[workspace]
-	if metadataStampPrecedes(stamp, residency.stamps[workspace]) || len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) {
+	if len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) || metadataStampPrecedes(stamp, residency.stamps[workspace]) {
 		if len(sources) == 1 {
 			markDroppedCommit(current)
 		}

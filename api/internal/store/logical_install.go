@@ -73,8 +73,8 @@ func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *
 	}
 	previous := r.logical[workspace]
 	committed := candidate.committedStamp()
-	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) ||
-		preferExactMetadata(previous, candidate, committed) {
+	if preferExactMetadata(previous, candidate, committed) || metadataStampPrecedes(committed, r.stamps[workspace]) ||
+		previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
 		markDroppedCommit(previous)
 		r.mu.Unlock()
 		candidate.Release()
@@ -106,11 +106,15 @@ func markDroppedCommit(installed *metadataLogicalSource) {
 	}
 }
 
-// At equal revisions keep an exact copy over a partial publication.
-// The committed revision orders the candidate even when its stamp is unknown.
+// A tie cannot distinguish a complete reload from a failed revision check.
+// Keep the exact copy and request a refresh even when it is already complete.
 func preferExactMetadata(installed, candidate *metadataLogicalSource, committed copyStamp) bool {
-	return installed != nil && committed.revision >= 0 && installed.Stamp() == committed && !installed.behind.Load() &&
-		(candidate.Stamp().revision < 0 || candidate.behind.Load())
+	if installed != nil && committed.revision >= 0 && installed.Stamp() == committed && !installed.behind.Load() &&
+		(candidate.Stamp().revision < 0 || candidate.behind.Load()) {
+		installed.behind.Store(true)
+		return true
+	}
+	return false
 }
 
 // A lock-free document commit and a workspace reload can finish installing

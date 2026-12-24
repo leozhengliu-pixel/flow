@@ -543,8 +543,8 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 		stamp, exact = previous.committedStamp(), false
 	}
 	prepared.source.stampCommitted(stamp, exact, !exact || prepared.capture.behind)
-	if metadataStampPrecedes(stamp, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(stamp, previous.committedStamp()) ||
-		preferExactMetadata(previous, prepared.source, stamp) {
+	if preferExactMetadata(previous, prepared.source, stamp) || metadataStampPrecedes(stamp, r.stamps[workspace]) ||
+		previous != nil && metadataStampPrecedes(stamp, previous.committedStamp()) {
 		markDroppedCommit(previous)
 		r.mu.Unlock()
 		parent.mu.Unlock()
