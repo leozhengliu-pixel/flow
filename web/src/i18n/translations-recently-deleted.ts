@@ -8,7 +8,6 @@ export const recentlyDeletedZhCN: Record<string, string> = {
   "Applications installed in this workspace will appear here.": "此工作区中安装的应用将显示在这里。",
   "installed": "安装于",
   "Sub-issues you can’t edit will stay without a parent.": "你无权编辑的子议题会保留，但不再有父议题。",
-  "Deletion complete": "删除完成",
   "Deleted issues are available in the \"Recently deleted\" view for {days} days, before they are permanently deleted.": "已删除的议题会在“最近删除”视图中保留 {days} 天，之后将被永久删除。",
   "Delete \"{name}\"?": "删除“{name}”？",
   "Delete \"{name}\" and 1 sub-issue?": "删除“{name}”及 1 个子议题？",

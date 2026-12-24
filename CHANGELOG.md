@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Deleting an issue keeps sub-issues you can’t edit, along with everything below them. The confirmation counts the editable sub-issues loaded on the page. Undo puts detached sub-issues back unless they have a new parent. Recently deleted checks current access when listing, restoring or permanently deleting an item. Document rules stay the same.
+- Deleting an issue keeps sub-issues you can’t edit, along with everything below them. The confirmation excludes only sub-issues known to be read-only and explains when they will stay. Undo puts detached sub-issues back unless they have a new parent. Recently deleted checks current access when listing, restoring or permanently deleting an item. Document rules stay the same.
 
 - Removing a relation between two issues now needs read access to both, as adding one does. For someone who cannot see the other issue the relation is not shown, and removing it answers 404.
 - Security: adding or removing the relation between an issue and its parent now needs edit access to the sub-issue, whichever of the two issues the relation is added to, as changing the parent of an issue already does. **Someone who can edit the parent but only read the sub-issue can no longer add it or take it out; the API answers 403**, and the web app leaves out issues that it knows you cannot edit under "Parent of".
