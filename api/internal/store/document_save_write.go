@@ -30,10 +30,10 @@ func lockDocumentEditorSession(ctx context.Context, tx *sqlTx, token, userID str
 }
 
 func lockEditorSessionExpiry(ctx context.Context, tx *sqlTx, token, userID string) (time.Time, error) {
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR SHARE"
-	}
+	return readLockedSessionExpiry(ctx, tx, token, userID, fenceLock(tx, false))
+}
+
+func readLockedSessionExpiry(ctx context.Context, tx *sqlTx, token, userID, lock string) (time.Time, error) {
 	var expiresRaw string
 	err := tx.QueryRowContext(ctx, `SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`+lock,
 		tokenHash(token), userID).Scan(&expiresRaw)

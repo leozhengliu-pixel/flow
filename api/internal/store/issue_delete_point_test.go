@@ -120,6 +120,10 @@ func TestIssueDeleteSessionCoordinated(t *testing.T) {
 	})
 	defer f.store.db.commitHooks.Store(prior)
 	ctx := WithSQLStatementObserver(f.ctx, func(query string) {
+		if f.store.dialect != "sqlite" && (strings.Contains(query, " FROM auth_users ") || strings.Contains(query, " FROM auth_sessions ")) &&
+			strings.Contains(query, " FOR SHARE") && !strings.HasSuffix(query, " NOWAIT") {
+			t.Error("delete waited on an identity lock")
+		}
 		if strings.Contains(query, "SELECT 1 FROM issue_permission_records WHERE workspace_key=") {
 			checks++
 		}

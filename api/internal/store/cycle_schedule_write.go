@@ -907,7 +907,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return ErrResourceAccessChanged
 			}
 			if !simpleDelete {
-				if err := deletion.session.lockFamily(ctx, point, actor); err != nil {
+				if err := deletion.session.lockDelete(ctx, point, actor, authzEpochExclusive, deleteExpires); err != nil {
 					return err
 				}
 			}
@@ -1135,15 +1135,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		candidate = nil // publication owns it from here
 		defer publication.Close()
-		var deleteCheck func() error
-		if sessionDelete {
-			if simpleDelete {
-				if err := deletion.session.lock(ctx, point, actor, deleteExpires); err != nil {
-					return err
-				}
-			}
-			deleteCheck = func() error { return deletion.session.checkLifetime(ctx, tx, deleteExpires) }
-			if err := deleteCheck(); err != nil {
+		if simpleDelete {
+			if err := deletion.session.lockDelete(ctx, point, actor, authzEpochShared, deleteExpires); err != nil {
 				return err
 			}
 		}
@@ -1200,7 +1193,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return publication.Install()
 		}
 		if sessionDelete {
-			if err := tx.commitChecked(install, deleteCheck); err != nil {
+			if err := tx.commitChecked(install, nil); err != nil {
 				if !tx.commitStarted {
 					return err
 				}

@@ -188,8 +188,8 @@ func TestIssueDeleteRecheckOrder(t *testing.T) {
 			}
 			steps = append(steps, "target")
 		case strings.HasPrefix(q, "SELECT id FROM issue_records WHERE workspace_key=? AND parent_id IN "):
-			if f.store.dialect != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
-				t.Error("unlocked children")
+			if f.store.dialect != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE NOWAIT") {
+				t.Error("child probe must lock without waiting")
 			}
 			steps = append(steps, "children")
 		case strings.Contains(q, "discussion_selection") && strings.Contains(q, "resource_id IN "):

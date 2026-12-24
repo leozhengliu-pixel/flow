@@ -306,14 +306,14 @@ func issueDeleteChildren(ctx context.Context, tx *sqlTx, workspace string, paren
 	ids := []string{}
 	lock := ""
 	if locking && tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
+		lock = " FOR UPDATE NOWAIT"
 	}
 	for start := 0; start < len(parents) && len(ids) < limit; start += 500 {
 		where, args := bindList("parent_id", parents[start:min(start+500, len(parents))])
 		args = append(append([]any{workspace}, args...), limit-len(ids))
 		found, err := issueDeleteIDs(ctx, tx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY parent_id,id LIMIT ?`+lock, args...)
 		if err != nil {
-			return nil, err
+			return nil, deleteLockError(err)
 		}
 		ids = append(ids, found...)
 	}

@@ -72,6 +72,9 @@ func (b issueDeleteSession) verifySession(ctx context.Context, a *smallRecordAtt
 	if a.base.workspaceID != b.workspaceID {
 		return time.Time{}, ErrAuthForbidden
 	}
+	if err := lockDocumentJournalMode(ctx, a.tx); err != nil {
+		return time.Time{}, err
+	}
 	epoch, err := readAuthzEpoch(ctx, a.tx, b.workspaceID)
 	if err != nil {
 		return time.Time{}, beforeCommitReadError(ctx, err)
@@ -148,14 +151,38 @@ func (b issueDeleteSession) commitFailure(ctx context.Context, committed bool, c
 	return nil
 }
 
-func (b issueDeleteSession) lockFamily(ctx context.Context, a *smallRecordAttempt, actor domain.User) error {
-	if err := a.checkSummaryAccount(ctx, actor, a.shareLock); err != nil {
+// A sign-out can complete during the callback. The subsequent identity
+// checks and the standalone child probe must never wait with issue locks held.
+func deleteLockError(err error) error {
+	if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
+		return ErrConcurrentWrite
+	}
+	return err
+}
+
+func (b issueDeleteSession) lockDelete(ctx context.Context, a *smallRecordAttempt, actor domain.User, mode authzEpochLock, expires time.Time) error {
+	lock := a.shareLock
+	if lock != "" {
+		lock += " NOWAIT"
+	}
+	if err := a.checkSummaryAccount(ctx, actor, lock); err != nil {
 		if errors.Is(err, ErrResourceAccessChanged) {
 			return errors.Join(ErrDatabaseWriteBusy, err)
 		}
-		return err
+		return deleteLockError(err)
 	}
-	if err := a.store.lockDocumentBodyEpoch(ctx, a.tx, a.workspace, b.epoch, authzEpochLockClause(a.tx.dialect, authzEpochExclusive)); err != nil {
+	until, err := readLockedSessionExpiry(ctx, a.tx, b.session.token, b.actor, lock)
+	if errors.Is(err, ErrAuthExpired) || !time.Now().Before(expires) {
+		return ErrAuthForbidden
+	}
+	if err != nil {
+		return deleteLockError(err)
+	}
+	if until.Before(expires) {
+		expires = until
+	}
+	a.tx.familyDeadline = expires
+	if err := a.store.lockBodyPolicy(ctx, a.tx, a.workspace, b.epoch, authzEpochLockClause(a.tx.dialect, mode)); err != nil {
 		return err
 	}
 	current, err := readAuthzEpoch(ctx, a.tx, b.workspaceID)

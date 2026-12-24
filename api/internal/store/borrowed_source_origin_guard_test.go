@@ -269,7 +269,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "778ac6d73bca7d9d905b1b89eb6fc71c0b7e49e239c7712524a8761b0592057f",
+		"issue_delete_point.go":                 "733060e1d3aa09d10cb23c7579359333fcab1f2692455415b0ff7eeaa2d717cc",
 		"issue_create_session.go":               "fcd4b5bd1274957e53d1c8e9a00335ef4bea41c9ef247218badf7c9828bfb2ab",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
@@ -290,7 +290,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "a686812e89750a6942f1b8b0c7ec52d77703d47f27523acd7d5200a3eb7cbc72",
 		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "112fe588f23d0defcfa75b65bf91b099c03043f8d818f84ae50b4bd04329be97",
+		"cycle_schedule_write.go":        "7604a94e26ba8b60f7f4d595c06021b0889754dac434dd62a3fb5527976fab29",
 		"delivery_context.go":            "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
 		// Preflight does not borrow callback inputs. Timestamp binding ends before each parser lease is released.
 		"desktop_ack_write.go": "db0b43f428e99d0cd59eaef71b37b76b70624ad8ca1a0ad6da68c2a4eaf0ebd7",
@@ -364,7 +364,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "6995318b14c8bad38ddff6c526fff0ff2d40413094abf6b2b8da65f52ec37b7a",
+		"bounded_issue_lifecycle.go": "b18e66e2465222f097b2b52a78cda59356932ca6df775e2b7d4989fb909ea467",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",
