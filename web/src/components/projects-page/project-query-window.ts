@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { ApplicationStoreContext, EntityStoreContext } from '@/store/application-store-contexts'
 import { queryWindowManifestMatches, projectWindowsEnabled } from '@/lib/query-window-surfaces'
 import { ProjectQueryWindow, type ProjectWindowPage, type ProjectWindowQuery } from '@/lib/project-query-window'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, isConnectivityError } from '@/lib/api-client'
 import { fetchSyncBatch, fetchSyncManifest, listProjectRecords, type ProjectQueryPage } from '@/lib/api'
 import { compareSyncVersions, syncClientFor, SyncResetRequired, type SyncClient } from '@/lib/sync-client'
 import { fallBackFromProjectWindows, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -58,6 +58,9 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     running = false
     // A mark received during this read belongs to the next one.
     if (success) covered = through
+    // The first retry of a project edit bypasses the issue cooldown. Once
+    // the timer fires, subsequent failures use the normal 30-second limit.
+    else if (index === undefined && !fromTimer) due = Math.min(due || Infinity, Date.now() + 2000)
     else if (!due) return mark()
     schedule()
   }
@@ -168,7 +171,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     revision: refreshRevision,
     onError(error: unknown) {
       if (error instanceof ApiError && [401, 403].includes(error.status)) client?.requestReset()
-      else watcher.current?.mark()
+      else if (isConnectivityError(error) || error instanceof ApiError && (error.status === 429 || error.status >= 500 && error.status < 600)) watcher.current?.mark()
     },
   } : undefined, [client, enabled, live, refreshRevision])
   const load = useCallback(async (index: number, background = false): Promise<boolean | undefined> => {

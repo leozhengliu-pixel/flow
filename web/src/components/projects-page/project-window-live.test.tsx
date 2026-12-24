@@ -250,7 +250,7 @@ it('treats unknown projects, removed fields, mixed changes and project removals 
 
 it('keeps a failed milestone read pending and clears on a denied retry', async () => {
   const { result, send } = await open()
-  api.listIssueRecordGroups.mockRejectedValueOnce(new Error('offline'))
+  api.listIssueRecordGroups.mockRejectedValueOnce(new TypeError('offline'))
   await send()
   await tick(2000)
   expect(result.current.progress).toBe(50)
@@ -324,4 +324,13 @@ it('navigates normally while a failed urgent read awaits retry', async () => {
   expect(result.current.page?.items.map(item => item.id)).toEqual([second.id])
   await tick(30000)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+})
+
+it('does not retry malformed milestone responses', async () => {
+  const { send } = await open()
+  api.listIssueRecordGroups.mockRejectedValue(new SyntaxError('invalid response'))
+  await send()
+  await tick(2000)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
 })
