@@ -41,11 +41,31 @@ func (s *SQLiteStore) TryRecordTeamMemberAudit(ctx context.Context, workspace, w
 		return false, nil
 	}
 	defer release()
+	var handled bool
+	remaining := fullMutationAttempts
+	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		remaining--
+		var err error
+		handled, err = s.recordTeamMemberAuditAttempt(ctx, workspace, workspaceID, teamID, entries)
+		// Membership already committed. Retry a rolled-back lock wait here
+		// since the caller cannot repeat the membership change.
+		if remaining > 0 && !errors.Is(err, ErrCommitOutcomeUnknown) && (databaseLockWait(err) || sqliteBusy(err)) {
+			return ErrConcurrentWrite
+		}
+		return err
+	}, nil)
+	return handled, err
+}
+
+func (s *SQLiteStore) recordTeamMemberAuditAttempt(ctx context.Context, workspace, workspaceID, teamID string, entries []domain.AuditLogEntry) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return true, err
 	}
 	defer tx.Rollback()
+	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		return true, err
+	}
 
 	// Pin the mode and the actual workspace identity before reading any
 	// projection. This transaction writes no policy and never upgrades.

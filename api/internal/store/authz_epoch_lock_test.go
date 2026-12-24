@@ -42,7 +42,7 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		// Unverified packed rows and changes to stored policy require exclusive access.
 		"residentDocumentEdit.lockEditorSaveEpoch": {"e.store.lockWriteAuthority(ctx, tx, authority, mode)", "authzEpochShared", "authzEpochExclusive", "e.writesPolicy"},
 		// Membership was committed separately. Audit and event writes are policy neutral.
-		"SQLiteStore.TryRecordTeamMemberAudit": {"authzEpochLockClause(tx.dialect, authzEpochShared)"},
+		"SQLiteStore.recordTeamMemberAuditAttempt": {"authzEpochLockClause(tx.dialect, authzEpochShared)"},
 		// Checkpoints write only their own tables.
 		"SQLiteStore.StageDocumentCheckpoint": {"authzEpochLockClause(s.dialect, authzEpochShared)"},
 		// Body deltas write only receipts (documentBodyReadLock).

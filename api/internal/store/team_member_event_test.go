@@ -9,6 +9,9 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestMemberEventPoint(t *testing.T) {
@@ -84,5 +87,56 @@ func TestMemberEventPoint(t *testing.T) {
 	}
 	if report, err := view.VerifyAuditChain(ctx, wid); err != nil || !report.Valid || report.Entries != 2 {
 		t.Fatalf("audit chain after rollback = %+v err=%v", report, err)
+	}
+}
+
+func TestTeamMemberAuditRetriesRolledBackWrites(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, team, actor := f.data.Workspace, f.data.Teams[0], f.data.Viewer
+	view := coldIncrementalReloadedView(t, f, ws.URLKey)
+	ctx := ContextWithActor(WithColdWork(t.Context(), "team member audit"), actor)
+	ctx = WithMetadataFields(WithAuditRequest(ctx, AuditRequest{UserID: actor.ID}), "auditLog")
+	var live, hooks int
+	view.SetRealtimeSink(func(string, domain.RealtimeEvent) { live++ })
+	view.SetWebhookSink(func(string, domain.DomainEvent) { hooks++ })
+	record := func() (bool, error) {
+		entry := domain.AuditLogEntry{ID: idgen.New("audit_"), Actor: actor, Action: "added", ResourceType: "team_member", ResourceID: actor.ID, CreatedAt: time.Now().UTC()}
+		return view.TryRecordTeamMemberAudit(ctx, ws.URLKey, ws.ID, team.ID, []domain.AuditLogEntry{entry})
+	}
+	attempts := 0
+	prior := view.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.audit == nil {
+			return
+		}
+		attempts++
+		switch attempts {
+		case 1:
+			tx.writeErr = &pgconn.PgError{Code: "40P01"}
+		case 2:
+			tx.writeErr = &mysql.MySQLError{Number: 1205}
+		}
+	}})
+	defer view.db.commitHooks.Store(prior)
+	if ok, err := record(); !ok || err != nil || attempts != 3 || live != 1 || hooks != 1 {
+		t.Fatalf("handled=%v err=%v attempts=%d live=%d hooks=%d", ok, err, attempts, live, hooks)
+	}
+	attempts = 0
+	view.db.commitHooks.Store(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+		if tx.audit == nil {
+			return nil
+		}
+		attempts++
+		return &mysql.MySQLError{Number: 1205}
+	}})
+	if ok, err := record(); !ok || !errors.Is(err, ErrCommitOutcomeUnknown) || attempts != 1 || live != 1 || hooks != 1 {
+		t.Fatalf("commit reply: handled=%v err=%v attempts=%d live=%d hooks=%d", ok, err, attempts, live, hooks)
+	}
+	view.db.commitHooks.Store(prior)
+	var events int
+	if err := view.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='team_member.updated'", ws.ID).Scan(&events); err != nil || events != 2 {
+		t.Fatalf("stored events=%d err=%v", events, err)
+	}
+	if report, err := view.VerifyAuditChain(ctx, ws.ID); err != nil || !report.Valid || report.Entries != 2 {
+		t.Fatalf("audit chain=%+v err=%v", report, err)
 	}
 }
