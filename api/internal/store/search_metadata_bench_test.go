@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -29,9 +28,9 @@ func TestMetadataSearchDocumentListTiming(t *testing.T) {
 	if bodyBytes > len(body) {
 		body = strings.Repeat(body+" ", bodyBytes/(len(body)+1)+1)[:bodyBytes]
 	}
-	repo := openSearchOrderRepo(t)
-	defer repo.Close()
-	data := repo.Bootstrap()
+	fixture := journalScaleDatabase(t)
+	repo := fixture.SQLiteStore
+	data := fixture.data
 	ctx := context.Background()
 	policy, access, err := repo.IssueQueryAccess(ctx, data.Workspace.URLKey, data.Viewer.ID)
 	if err != nil {
@@ -41,9 +40,6 @@ func TestMetadataSearchDocumentListTiming(t *testing.T) {
 		id := fmt.Sprintf("bench-doc-%06d", i)
 		insertSearchMetadata(t, repo, data.Workspace.URLKey, "documents", id, map[string]any{"id": id, "title": fmt.Sprintf("Doc %d", i), "content": body, "icon": "x", "color": "#fff", "teamIds": []string{data.Teams[0].ID}, "updatedAt": fmt.Sprintf("2026-01-01T00:%02d:%02dZ", i/60%60, i%60), "createdAt": "2026-01-01T00:00:00Z"})
 	}
-	t.Cleanup(func() {
-		_, _ = repo.db.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key LIKE 'bench-doc-%'`, data.Workspace.URLKey)
-	})
 	analyze := `ANALYZE`
 	if repo.dialect == "mysql" {
 		analyze = `ANALYZE TABLE workspace_metadata_records`
@@ -76,22 +72,4 @@ func TestMetadataSearchDocumentListTiming(t *testing.T) {
 	}
 	slices.Sort(times)
 	t.Logf("median %s", times[len(times)/2])
-}
-
-// openSearchOrderRepo uses the external database when FLOW_TEST_DATABASE_* is set.
-func openSearchOrderRepo(t *testing.T) *SQLiteStore {
-	t.Helper()
-	driver, url := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL")
-	if driver == "" || url == "" {
-		repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "search.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return repo
-	}
-	repo, err := OpenDatabase(DatabaseConfig{Driver: driver, URL: url, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4, MaxIdleConns: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return repo
 }
