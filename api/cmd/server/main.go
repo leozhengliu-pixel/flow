@@ -5816,17 +5816,13 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 	id, relationID := r.PathValue("id"), r.PathValue("relationId")
 	input := map[string]string{"relationId": relationID}
 	// Only the stored relation tells whether it is the one to the parent.
-	editors, err := s.issueEditors(r)
-	if err != nil {
-		issueRecordsErrorFor(w, r, err)
-		return
-	}
-	err = s.store.MutateWorkspace(store.WithIssueRecordMutations(r.Context(), id), workspaceKey(r), "issue.relation_removed", id, input, func(data *domain.Bootstrap) error {
+	var editors issueEditors
+	mutate := func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
 		}
-		if !toolAccess(r.Context()).issue(s, *issue, "editor") {
+		if !toolAccess(r.Context()).issue(s, *issue, "editor") || !editors.familyEdit(s)(*data, *issue) {
 			return store.ErrAuthForbidden
 		}
 		before := len(issue.Relations)
@@ -5863,6 +5859,10 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 		}
 		appendRelationActivities(data, removed, "issue.relation_removed")
 		return nil
+	}
+	err := s.writeIssueFamily(r, func(ctx context.Context, current issueEditors) error {
+		editors = current
+		return s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, id), workspaceKey(r), "issue.relation_removed", id, input, mutate)
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)

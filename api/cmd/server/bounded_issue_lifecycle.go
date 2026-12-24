@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -97,12 +98,9 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 				selection.Key = &key
 			}
 		}
-		editors, accessErr := s.issueEditors(r)
-		if accessErr != nil {
-			issueRecordsErrorFor(w, r, accessErr)
-			return
-		}
-		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, editors.familyEdit(s), mutate)
+		err = s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
+			return s.store.DeleteIssueScoped(ctx, workspace, selection, payload, editors.familyEdit(s), mutate)
+		})
 	} else {
 		if records && !keep {
 			// The scoped writer loads the whole sub-issue family, not only

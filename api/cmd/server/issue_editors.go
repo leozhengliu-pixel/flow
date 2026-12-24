@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -75,5 +77,26 @@ func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue
 func (e issueEditors) familyEdit(s *server) func(domain.Bootstrap, domain.Issue) bool {
 	return func(data domain.Bootstrap, issue domain.Issue) bool {
 		return e.allow(s, issue, data.Issues, "viewer") && e.allow(s, issue, data.Issues, "editor")
+	}
+}
+
+func (s *server) writeIssueFamily(r *http.Request, write func(context.Context, issueEditors) error) error {
+	for attempt := 1; ; attempt++ {
+		editors, err := s.issueEditors(r)
+		if err != nil {
+			return err
+		}
+		ctx := r.Context()
+		if len(editors.views) > 1 && editors.views[0].AuthzEpoch != editors.views[1].AuthzEpoch {
+			err = store.ErrResourceAccessChanged
+		} else {
+			if len(editors.views) > 0 {
+				ctx = store.WithExpectedAuthzEpoch(ctx, editors.views[0].AuthzEpoch)
+			}
+			err = write(ctx, editors)
+		}
+		if attempt == 3 || !errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAuthForbidden) {
+			return err
+		}
 	}
 }

@@ -746,6 +746,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
+		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+			return err
+		}
 		var deleted []string
 		if deleting {
 			deleted, err = deletion.persistDeleted(ctx, tx, workspace, loaded)
@@ -763,9 +766,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if err := point.current(ctx); err != nil {
 				return err
 			}
-		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
-			return err
 		}
 		var changed []string
 		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
