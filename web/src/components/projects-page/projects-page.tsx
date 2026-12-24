@@ -1,3 +1,4 @@
+import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { ApiError } from '@/lib/api-client'
@@ -36,7 +37,7 @@ import { updatedProject } from '@/lib/confirmed-write'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import { dependencyRelationsWithBlocker, isTimelineZoom, projectDependencyEdges } from './project-timeline-model'
 import { projectTemplateChoices } from '@/lib/project-template-choice'
-import { useProjectWindowFilterCounts, useProjectQueryWindow, waitForProjectVisibility } from './project-query-window'
+import { useProjectWindowFilterCounts, useProjectQueryWindow } from './project-query-window'
 import { ProjectWindowPager } from './project-window-pager'
 import { clearProjectWindowHandoff, readProjectWindowHandoff, writeProjectWindowHandoff } from '@/lib/project-window-handoff'
 import type { ServerWindowQuery } from '@/lib/query-window-api'
@@ -337,7 +338,7 @@ export function ProjectsPage({
         const pages: ProjectQueryPage[] = []
         let after = more ? cursor : undefined
         do {
-          if (hidden()) await waitForProjectVisibility(controller.signal)
+          if (hidden()) await waitForVisibility(controller.signal)
           const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: after }, controller.signal, workspaceKey)
           if (controller.signal.aborted) return
           pages.push(page)

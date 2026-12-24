@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
-import { useProjectQueryWindow } from './project-query-window'
+import { useProjectQueryWindow, useProjectWindowFilterCounts } from './project-query-window'
 import { useProjectUpdateWindow } from './use-project-update-window'
 import type { SyncManifest, ProjectUpdate } from '@/types/flow'
 import { ApiError } from '@/lib/api-client'
@@ -224,4 +224,28 @@ it('coalesces dependency picker reads and defers them while hidden', async () =>
     expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
     hook.unmount()
   } finally { visibility.mockRestore(); vi.useRealTimers() }
+})
+
+it('waits for visibility before filter counts and their final manifest check', async () => {
+  const { wrapper } = scope()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const show = () => act(async () => {
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  try {
+    api.listProjectRecords.mockImplementation(async () => {
+      visibility.mockReturnValue('hidden')
+      return { items: [], total: 3, hasMore: false }
+    })
+    const options = { status: [{ id: 'started', label: 'Started' }] }
+    const hook = renderHook(() => useProjectWindowFilterCounts(true, 'workspace', {}, options), { wrapper })
+    expect(api.listProjectRecords).not.toHaveBeenCalled()
+    await show()
+    expect(api.listProjectRecords).toHaveBeenCalledOnce()
+    expect(api.fetchSyncManifest).not.toHaveBeenCalled()
+    await show()
+    expect(api.fetchSyncManifest).toHaveBeenCalledOnce()
+    expect(hook.result.current.status?.[0].count).toBe(3)
+  } finally { visibility.mockRestore() }
 })

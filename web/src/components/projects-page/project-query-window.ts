@@ -1,3 +1,4 @@
+import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ApplicationStoreContext, EntityStoreContext } from '@/store/application-store-contexts'
 import { queryWindowManifestMatches, projectWindowsEnabled } from '@/lib/query-window-surfaces'
@@ -20,21 +21,6 @@ type VersionedPage = ProjectQueryPage & { [recordsForPage]?: SyncRecord[] }
 // same version or a newer partial summary arrives during the read.
 function directoryRow(project: Project, overlay?: Partial<Project>) {
   return projectWindowSummary({ ...project, ...overlay, issueCount: project.issueCount })
-}
-
-export function waitForProjectVisibility(signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const visible = () => {
-      if (!signal.aborted && document.visibilityState === 'hidden') return
-      document.removeEventListener('visibilitychange', visible)
-      signal.removeEventListener('abort', visible)
-      if (signal.aborted) reject(signal.reason)
-      else resolve()
-    }
-    document.addEventListener('visibilitychange', visible)
-    signal.addEventListener('abort', visible)
-    visible()
-  })
 }
 
 function watchProjectWindow(client: SyncClient, read: (index: number | undefined, refresh: boolean) => Promise<boolean | undefined>) {
@@ -125,13 +111,13 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const window = useMemo(() => {
     const retained = new Map<string, { count: number; release: () => void }>()
     return new ProjectQueryWindow(workspace, async (query, signal, workspace) => {
-      if (document.visibilityState === 'hidden') await waitForProjectVisibility(signal)
+      if (document.visibilityState === 'hidden') await waitForVisibility(signal)
       if (query.window) {
         if (!client?.manifest.capabilities.includes(QUERY_WINDOWS_CAPABILITY)) throw new ApiError('Query windows unavailable', 501)
         const page = await readQueryWindow<ProjectServerWindowPage>(workspace, 'projects', query.window, query.cursor, client.requestSignal(signal))
         if (page.authzEpoch !== client.manifest.authzEpoch) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
         signal.throwIfAborted()
-        if (document.visibilityState === 'hidden') await waitForProjectVisibility(signal)
+        if (document.visibilityState === 'hidden') await waitForVisibility(signal)
         const manifest = await fetchSyncManifest(workspace, client.requestSignal(signal))
         if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
         const result: VersionedPage = { ...page, items: page.items.map(project => {
@@ -147,7 +133,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       if (!client) return page
       const records: SyncRecord[] = []
       for (let offset = 0; offset < page.items.length; offset += 50) {
-        if (document.visibilityState === 'hidden') await waitForProjectVisibility(signal)
+        if (document.visibilityState === 'hidden') await waitForVisibility(signal)
         const batch = await fetchSyncBatch(workspace, page.items.slice(offset, offset + 50).map(item => ({ kind: 'project', id: item.id })), 'summary', client.requestSignal(signal))
         if (batch.authzEpoch !== client.manifest.authzEpoch) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
         signal.throwIfAborted()
@@ -157,7 +143,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
           records.push({ ...item, completeness: 'summary' })
         }
       }
-      if (document.visibilityState === 'hidden') await waitForProjectVisibility(signal)
+      if (document.visibilityState === 'hidden') await waitForVisibility(signal)
       const manifest = await fetchSyncManifest(workspace, client.requestSignal(signal), undefined, 'projects-page')
       if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
       if (!manifest.capabilities.includes('sync-v2')) throw new ApiError('Sync unavailable', 501)
@@ -218,7 +204,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     try {
       let page: ProjectWindowPage
       for (let attempt = 0; ; attempt++) {
-        if (document.visibilityState === 'hidden') await waitForProjectVisibility(signal)
+        if (document.visibilityState === 'hidden') await waitForVisibility(signal)
         if (client) {
           const manifest = await fetchSyncManifest(workspace, signal)
           if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
@@ -333,6 +319,7 @@ export function useProjectWindowFilterCounts(enabled: boolean, workspace: string
     const run = async () => {
       while (!signal.aborted && index < definitions.length) {
         const { field, id } = definitions[index++]
+        if (document.visibilityState === 'hidden') await waitForVisibility(signal)
         const page = await listProjectRecords({ ...query, limit: 1, includeTotal: true, filter: [...query.filter ?? [], { field, operator: 'is', values: [id] }] }, signal, scope)
         if (!Number.isSafeInteger(page.total) || page.total < 0) throw new ApiError('Project counts unavailable', 501)
         counts.set(JSON.stringify([field, id]), page.total)
@@ -341,6 +328,7 @@ export function useProjectWindowFilterCounts(enabled: boolean, workspace: string
     void Promise.all(Array.from({ length: Math.min(4, definitions.length) }, run)).then(async () => {
       if (signal.aborted) return
       if (client) {
+        if (document.visibilityState === 'hidden') await waitForVisibility(signal)
         const manifest = await fetchSyncManifest(scope, signal, undefined, 'projects-page')
         if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
         if (!manifest.capabilities.includes('sync-v2')) { fallBackFromProjectWindows(client); return }
