@@ -965,6 +965,13 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 			return err
 		}
 	}
+	// A viewer change writes the root after the notifications. Lock it
+	// first, in the same order as personal data erasure.
+	if e.viewerChanged && tx.dialect != "sqlite" {
+		if err := lockRows(ctx, tx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE`, e.workspace); err != nil {
+			return err
+		}
+	}
 	baseStamp, err := e.commitStamp(ctx, tx)
 	if err != nil {
 		return err

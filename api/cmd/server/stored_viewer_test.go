@@ -607,3 +607,30 @@ func TestSlackNoticeGoesToTheConnector(t *testing.T) {
 		t.Errorf("notices %v after the connector left, want one to the stored viewer %s", got, viewer.ID)
 	}
 }
+
+func TestStoredViewerErasureOrder(t *testing.T) {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+			person := db.users[1]
+			setStoredViewer(t, repo, db.key, person)
+			var steps []string
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				switch {
+				case strings.Contains(q, "FROM workspace_states WHERE workspace_id=?") && strings.Contains(q, "workspace_key,"):
+					steps = append(steps, "root")
+				case strings.Contains(q, "FROM workspace_content_records WHERE workspace_key=?") && strings.Contains(q, "owner_id=?") && (strings.Contains(q, "FOR UPDATE") || strings.HasPrefix(q, "DELETE")):
+					steps = append(steps, "content")
+				case strings.HasPrefix(q, "DELETE FROM team_memberships"), strings.HasPrefix(q, "DELETE FROM workspace_memberships"):
+					steps = append(steps, "membership")
+				}
+			})
+			if err := repo.ErasePersonFromWorkspace(ctx, db.key, person.ID); err != nil {
+				t.Fatal(err)
+			}
+			if len(steps) < 4 || steps[0] != "root" || steps[1] != "content" || steps[len(steps)-2] != "membership" || steps[len(steps)-1] != "membership" {
+				t.Errorf("erasure order %v", steps)
+			}
+		})
+	}
+}

@@ -392,7 +392,16 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		return err
 	}
 	defer tx.Rollback()
-	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID)
+	v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
+	if err != nil {
+		return err
+	}
+	// Content deletes advance their record versions. Do these before the
+	// root update and before membership changes advance the access epoch.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {
+		return fmt.Errorf("erase workspace member: %w", err)
+	}
+	replaced, err := s.replaceLockedViewer(ctx, tx, v)
 	if err != nil {
 		return err
 	}
@@ -419,7 +428,6 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		{`DELETE FROM auth_identities WHERE user_id=? AND provider IN ('scim',?) AND issuer=?`, []any{userID, scimDeletedProvider, workspaceID}},
 		{`DELETE FROM search_history WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
 		{`DELETE FROM recently_viewed WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, []any{workspaceKey, userID}},
 		{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE workspace_key=? AND user_id=? AND id LIKE 'chat_oauth_%')`, []any{workspaceKey, userID}},
 		{`DELETE FROM chat_actions WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
 		{`DELETE FROM chat_identities WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},

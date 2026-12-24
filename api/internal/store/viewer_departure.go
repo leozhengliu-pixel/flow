@@ -10,31 +10,49 @@ import (
 	"flow/api/internal/domain"
 )
 
-// replaceDepartingViewerTx runs before the membership change. Concurrent
-// departures choose successors in workspace lock order.
-func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (string, error) {
+// A viewer change holds the membership rows and then the workspace row.
+// Erasure also takes the content rows before updating the root version.
+type lockedViewer struct {
+	workspace, workspaceID, userID string
+	viewer                         sql.NullString
+	size                           int64
+}
+
+func (s *SQLiteStore) lockViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (lockedViewer, error) {
+	v := lockedViewer{workspaceID: workspaceID, userID: userID}
 	if err := s.lockMembershipsOf(ctx, tx, workspaceID, userID); err != nil {
-		return "", err
+		return v, err
 	}
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
 	work := &ResourceRead{store: s}
-	defer work.Close()
-	var workspace string
-	var viewer sql.NullString
-	var size int64
-	err := tx.QueryRowContext(ctx, `SELECT workspace_key,`+s.jsonText("data", "viewer.id")+","+work.byteLength("data")+` FROM workspace_states WHERE workspace_id=?`+lock, workspaceID).Scan(&workspace, &viewer, &size)
+	err := tx.QueryRowContext(ctx, `SELECT workspace_key,`+s.jsonText("data", "viewer.id")+","+work.byteLength("data")+` FROM workspace_states WHERE workspace_id=?`+lock, workspaceID).Scan(&v.workspace, &v.viewer, &v.size)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return v, nil
 	}
-	if err != nil || viewer.String != userID {
+	return v, err
+}
+
+func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (string, error) {
+	v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
+	if err != nil {
 		return "", err
 	}
+	return s.replaceLockedViewer(ctx, tx, v)
+}
+
+func (s *SQLiteStore) replaceLockedViewer(ctx context.Context, tx *sqlTx, v lockedViewer) (string, error) {
+	if v.workspace == "" || v.viewer.String != v.userID {
+		return "", nil
+	}
+	workspace, workspaceID, userID, size := v.workspace, v.workspaceID, v.userID, v.size
+	work := &ResourceRead{store: s}
+	defer work.Close()
 	next := domain.User{Active: true}
 	var email, verified sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at
+	err := tx.QueryRowContext(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at
 		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
 		WHERE m.workspace_id=? AND m.user_id<>? AND m.status='active' AND m.role IN ('owner','admin') AND u.active=1 AND u.deleted_at IS NULL
 		ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.joined_at,m.user_id LIMIT 1`, workspaceID, userID).
