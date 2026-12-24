@@ -403,9 +403,17 @@ func (s *SQLiteStore) documentSaveTarget(ctx context.Context, tx *sqlTx, workspa
 	return s.resolveDocumentSaveTarget(ctx, tx, workspace, ref)
 }
 
+func (s *SQLiteStore) documentSlugMatch(column string) string {
+	if s.dialect == "mysql" {
+		// Compare JSON strings by their UTF-8 bytes, including trailing
+		// spaces. The string "null" is a slug distinct from JSON null.
+		return "JSON_CONTAINS(CONVERT(" + column + " USING utf8mb4),JSON_QUOTE(?),'$.slugId')"
+	}
+	return s.jsonText(column, "slugId") + "=?"
+}
+
 func (s *SQLiteStore) resolveDocumentSaveTarget(ctx context.Context, tx *sqlTx, workspace, ref string) (string, error) {
-	slug := s.jsonText("data", "slugId")
-	match := "(record_key=? OR " + slug + "=?)"
+	match := "(record_key=? OR " + s.documentSlugMatch("data") + ")"
 	var id string
 	err := tx.QueryRowContext(ctx, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND ("+
 		match+" OR "+s.searchJSONArrayMember("data", "previousSlugIds")+") ORDER BY CASE WHEN "+match+

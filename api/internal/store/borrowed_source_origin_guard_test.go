@@ -402,7 +402,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "fb582c8b8ba2b82f9a3df04b5fe68a5f551c9c4db6b0447f7e43369e41e45032",
+		"document_save_record_fence.go": "a1585220271eaa433868a8ef32e1a23f00f22645dd1b82c441c0c6eff8bec0ac",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

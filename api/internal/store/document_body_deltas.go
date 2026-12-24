@@ -123,10 +123,10 @@ func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspac
 	if errors.Is(err, sql.ErrNoRows) {
 		// The alias catalog is optional. Only inspect documents with a joined
 		// generation, and let the mutation resolve the canonical ID again.
-		slug := s.jsonText("d.data", "slugId")
+		slug := s.documentSlugMatch("d.data")
 		alias := s.searchJSONArrayMember("d.data", "previousSlugIds")
-		err = s.db.QueryRowContext(ctx, lookup+` AND (`+slug+`=? OR `+alias+`)
-			ORDER BY CASE WHEN `+slug+`=? THEN 0 ELSE 1 END,d.collection_order LIMIT 1`, workspace, ref, ref, ref).
+		err = s.db.QueryRowContext(ctx, lookup+` AND (`+slug+` OR `+alias+`)
+			ORDER BY CASE WHEN `+slug+` THEN 0 ELSE 1 END,d.collection_order LIMIT 1`, workspace, ref, ref, ref).
 			Scan(&generation.RecordID, &generation.CollaborationID, &generation.Seed)
 	}
 	if errors.Is(err, sql.ErrNoRows) {

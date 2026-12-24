@@ -353,3 +353,70 @@ func TestDocumentSaveCallbackRefusal(t *testing.T) {
 		}
 	}
 }
+
+// Current slugs take precedence over earlier aliases in collection order.
+func TestDocumentSaveSlugBytes(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	entries := []struct{ id, slug string }{
+		{"ci-doc-0", "Spec-a"},
+		{"ci-doc-1", "spec-a "},
+		{"ci-doc-2", "spec-a"},
+		{"ci-doc-3", "null"},
+	}
+	tx := projectSplitTx(t, f)
+	for i, entry := range entries {
+		doc := readFencedAttachment(t, f, ws, entry.id)
+		doc.SlugID = entry.slug
+		if i == 0 {
+			doc.PreviousSlugIDs = []string{"spec-a", "prior"}
+		}
+		journalScalePut(t, tx, ws, "documents", doc.ID, doc)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	for _, entry := range entries {
+		if err := view.RegisterDocumentBodyGeneration(ctx, ws, entry.id, entry.id, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source, err := view.retainMetadataLogicalSource(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	field, _, _ := metadataLogicalField("documents")
+	index, err := buildDocumentPointIndex(ctx, source.fields[field], nil, nil)
+	if err != nil || index == nil {
+		t.Fatal("document index", err)
+	}
+	reader, err := view.db.BeginTx(ctx, metadataReadOptions(view.dialect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback()
+	check := func(ref, want string) {
+		t.Helper()
+		var copied string
+		if best, _ := index.resolve(ref); best >= 0 {
+			copied = index.rows[best].id
+		}
+		got, err := view.documentSaveTarget(ctx, reader, ws, ref)
+		if err != nil || got != want || copied != want {
+			t.Errorf("ref %q: copy %q, SQL %q, want %q: %v", ref, copied, got, want, err)
+		}
+		generation, err := view.DocumentBodyGenerationForRef(ctx, ws, ref)
+		if err != nil || generation.RecordID != want {
+			t.Errorf("ref %q: joined document %q, want %q: %v", ref, generation.RecordID, want, err)
+		}
+	}
+	for _, entry := range entries {
+		check(entry.slug, entry.id)
+	}
+	check("prior", "ci-doc-0")
+	check("PRIOR", "")
+	check("SPEC-A", "")
+	check("spec-a  ", "")
+}

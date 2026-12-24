@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document saves now match the full spelling of imported slugs, including trailing spaces.
 - Document edits and mentions consistently exclude applications from inbox notifications.
 - Document saves now check the database once before returning a refusal based on the local copy.
 - Document saves that load the full document from the database now read only its linked project IDs from the installed copy.
