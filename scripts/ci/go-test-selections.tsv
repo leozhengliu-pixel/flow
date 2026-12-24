@@ -475,6 +475,7 @@ dialect	./cmd/server	TestIssueBootstrapFirstByteBound
 dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
 dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
+dialect	./cmd/server	TestIssueCheckpointFollowsWorkspaceRename
 dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential

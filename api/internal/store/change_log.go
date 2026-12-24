@@ -216,6 +216,17 @@ func (s *SQLiteStore) WorkspaceChangeHead(ctx context.Context, workspaceKey stri
 	return head.Int64, err
 }
 
+// WorkspaceChangeHeadByID reads the same event sequence as WorkspaceChanges
+// for callers that already know which workspace they are following.
+func (s *SQLiteStore) WorkspaceChangeHeadByID(ctx context.Context, workspaceID string) (int64, error) {
+	var head int64
+	err := s.db.QueryRowContext(ctx, `SELECT head FROM workspace_event_seq WHERE workspace_id=?`, workspaceID).Scan(&head)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return head, err
+}
+
 // DomainEventSeq returns the cursor of a persisted event, or 0 when the event
 // is not in the change log.
 func (s *SQLiteStore) DomainEventSeq(ctx context.Context, eventID string) int64 {

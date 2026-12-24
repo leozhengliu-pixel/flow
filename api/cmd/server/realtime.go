@@ -748,7 +748,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		r = s.attachSyncStream(r, metadata.Workspace.ID, cursor)
 		w.Header().Set("X-Flow-Sync", "summary")
 	} else {
-		head, err = s.store.WorkspaceChangeHead(r.Context(), workspace)
+		head, err = s.store.WorkspaceChangeHeadByID(r.Context(), metadata.Workspace.ID)
 		if writeStoreReadUnavailable(w, err) {
 			return
 		}
