@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Delegated comment tools check the application’s current teams alongside the requester’s access.
 - Issue creation asks you to retry when the database is unavailable during the session check.
 - External sign-in asks you to retry when the database is busy and leaves the attempt out of the failed sign-in log.
 - The Inbox checks access again before returning notifications and retries once if the policy changes.
