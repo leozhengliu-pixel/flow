@@ -25,7 +25,11 @@ import (
 const agentReplyNotificationType = "agentReply"
 
 func agentReplyWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithoutCancel(ctx), func() {}
+	write := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(write, deadline)
+	}
+	return write, func() {}
 }
 
 // notifyAgentReply is the store's agent reply listener.
