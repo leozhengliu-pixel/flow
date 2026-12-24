@@ -76,22 +76,42 @@ func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 		ids := byResource[resource]
 		slices.Sort(ids)
 		for part := range slices.Chunk(ids, recordFenceBatch) {
-			if err := lockChanged(ctx, tx, workspace, kind, resource, part, base); err != nil {
+			if err := writeInboxPart(ctx, tx, workspace, kind, resource, part, base, changes, items); err != nil {
 				return err
 			}
-			for _, id := range part {
-				key := contentRecordKey{resource, id}
-				if _, missing := base[key]; missing {
-					return ErrConcurrentWrite
-				}
-				if index := changes[key]; index >= 0 {
-					if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index]); err != nil {
-						return err
-					}
-				} else if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, kind, resource, id); err != nil {
-					return err
-				}
+		}
+	}
+	return nil
+}
+
+func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, part []string, base map[contentRecordKey]recordFingerprint, changes map[contentRecordKey]int, items map[string][]T) error {
+	store, _ := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
+	if store == nil {
+		store = issueRecordWriteAdmission(ctx)
+	}
+	var owner *ResourceRead
+	if store != nil {
+		owner = &ResourceRead{store: store}
+		defer owner.Close()
+		if err := owner.reserve(ctx, 64<<10); err != nil {
+			return err
+		}
+	}
+	locked := make(map[string]lockedContentRow, len(part))
+	if err := lockChanged(ctx, tx, workspace, kind, resource, part, base, locked, owner); err != nil {
+		return err
+	}
+	for _, id := range part {
+		key := contentRecordKey{resource, id}
+		if _, missing := base[key]; missing {
+			return ErrConcurrentWrite
+		}
+		if index := changes[key]; index >= 0 {
+			if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index], locked[id]); err != nil {
+				return err
 			}
+		} else if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?`, workspace, kind, resource, id); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -99,7 +119,7 @@ func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 
 const recordFenceBatch = 200
 
-func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource string, ids []string, base map[contentRecordKey]recordFingerprint) error {
+func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource string, ids []string, base map[contentRecordKey]recordFingerprint, locked map[string]lockedContentRow, owner *ResourceRead) error {
 	table, order := "workspace_content_records", "id"
 	switch tx.dialect {
 	case "mysql":
@@ -109,7 +129,7 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 		order += ` COLLATE "C" FOR UPDATE`
 	}
 	where, args := bindList("id", ids)
-	rows, err := tx.QueryContext(ctx, `SELECT id,data FROM `+table+` WHERE workspace_key=? AND kind=? AND resource_id=? AND `+where+` ORDER BY `+order, append([]any{workspace, kind, resource}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT id,data,record_version FROM `+table+` WHERE workspace_key=? AND kind=? AND resource_id=? AND `+where+` ORDER BY `+order, append([]any{workspace, kind, resource}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -117,7 +137,8 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 	for rows.Next() {
 		var id string
 		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
+		var version int
+		if err := rows.Scan(&id, &raw, &version); err != nil {
 			return err
 		}
 		key := contentRecordKey{resource, id}
@@ -126,6 +147,15 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 		if before, ok := base[key]; ok && before.stored != sha256.Sum256(raw) {
 			return ErrConcurrentWrite
 		}
+		if owner != nil {
+			if len(raw) > metadataWorkBytes()/8 {
+				return ErrMetadataWorkBudget
+			}
+			if err := owner.reserve(ctx, uint64(len(raw))*4); err != nil {
+				return err
+			}
+		}
+		locked[id] = lockedContentRow{raw: raw, version: version, exists: true}
 		delete(base, key)
 	}
 	return rows.Err()
