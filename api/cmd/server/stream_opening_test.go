@@ -132,7 +132,7 @@ func TestStreamOpeningRetryDuringShutdown(t *testing.T) {
 						background.stopServing()
 					}
 				}
-				if stage == "head" && strings.Contains(query, "SELECT e.head FROM workspace_states") {
+				if stage == "head" && strings.Contains(query, "SELECT head FROM workspace_event_seq") {
 					background.stopServing()
 				}
 			})
@@ -392,4 +392,36 @@ func TestStreamOpeningCredentialDuringPresence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStreamOpeningLegacyHeadAndSocketShutdown(t *testing.T) {
+	d := newScaleDatabase(t)
+	s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+	cleanupTestServer(t, s)
+	t.Run("legacy head", func(t *testing.T) {
+		r := scaleRequest(d.key, d.users[0])
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		hit := false
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if hit {
+				t.Error("continued opening after failed head read")
+			}
+			if strings.Contains(q, "SELECT head FROM workspace_event_seq") {
+				hit = true
+				cancel()
+			}
+		})
+		checkStreamOpeningRetry(t, r.WithContext(ctx), s.realtimeEvents, "Realtime is temporarily unavailable")
+		if !hit {
+			t.Fatal("missing legacy head read")
+		}
+	})
+	t.Run("socket shutdown", func(t *testing.T) {
+		s.backgroundWork().stopServing()
+		r := httptest.NewRequest(http.MethodGet, "/api/realtime/socket?workspace="+d.key+"&clientId=opening", nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		checkStreamOpeningRetry(t, r, s.realtimeSocket, "Realtime is temporarily unavailable")
+	})
 }

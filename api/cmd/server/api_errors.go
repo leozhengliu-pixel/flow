@@ -143,8 +143,8 @@ func apiErrorEnvelopePath(path string) bool {
 // buffered; successful and streaming responses pass straight through.
 func apiErrorEnvelope(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Realtime events use HTTP streaming even when the caller offers an upgrade.
-		if !apiErrorEnvelopePath(r.URL.Path) || r.Header.Get("Upgrade") != "" && r.URL.Path != "/api/realtime/events" {
+		// Realtime openings can return an HTTP error before streaming or upgrading.
+		if !apiErrorEnvelopePath(r.URL.Path) || r.Header.Get("Upgrade") != "" && r.URL.Path != "/api/realtime/events" && r.URL.Path != "/api/realtime/socket" {
 			next.ServeHTTP(w, r)
 			return
 		}

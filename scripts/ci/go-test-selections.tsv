@@ -1088,6 +1088,7 @@ dialect	./cmd/server	TestStreamEndsWithItsCredential
 dialect	./cmd/server	TestStreamFollowsSignInRules
 dialect	./cmd/server	TestStreamOpeningCredentialDuringPresence
 dialect	./cmd/server	TestStreamOpeningIsRefusedLikeARequest
+dialect	./cmd/server	TestStreamOpeningLegacyHeadAndSocketShutdown
 dialect	./cmd/server	TestStreamOpeningRetryDuringReads
 dialect	./cmd/server	TestStreamOpeningRetryDuringShutdown
 dialect	./cmd/server	TestStreamOpensOnItsOwnShare

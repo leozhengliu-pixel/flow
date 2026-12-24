@@ -746,27 +746,30 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	negotiated := s.negotiatedSummaryRequest(r)
 	var head int64
 	if negotiated {
-		journalHead, err := s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
+		var journalHead string
+		journalHead, err = s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
 		if err == nil {
 			head, err = strconv.ParseInt(journalHead, 10, 64)
 		}
-		if err != nil {
-			if !writeStoreReadUnavailable(w, err) {
-				setRetryAfter(w, busyDeadlineRetryAfter)
-				writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
-			}
-			return
+	} else {
+		head, err = s.store.WorkspaceChangeHeadByID(r.Context(), metadata.Workspace.ID)
+	}
+	if stopped() {
+		return
+	}
+	if err != nil {
+		if !writeStoreReadUnavailable(w, err) {
+			setRetryAfter(w, busyDeadlineRetryAfter)
+			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		}
+		return
+	}
+	if negotiated {
 		cursor := head
 		if durable {
 			cursor = replaySeq
 		}
 		r = s.attachSyncStream(r, metadata.Workspace.ID, cursor)
-	} else {
-		head, err = s.store.WorkspaceChangeHeadByID(r.Context(), metadata.Workspace.ID)
-		if stopped() || writeStoreReadUnavailable(w, err) {
-			return
-		}
 	}
 	if r.URL.Query().Has("workspaceId") && r.URL.Query().Get("workspaceId") != metadata.Workspace.ID {
 		writeError(w, http.StatusNotFound, "workspace not found")

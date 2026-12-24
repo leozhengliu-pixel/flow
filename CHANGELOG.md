@@ -38,7 +38,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue lists and counts keep their current results and retry when the server is temporarily busy.
 - Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
 - Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
-- When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
+- If sign-in expires or access ends while live updates are connecting, the server returns a 401 or 403 error. If the server cannot read the latest change, it returns 503 with a retry delay and a JSON error.
 - Open project lists keep your place as team changes add or remove projects you can see.
 - Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.
