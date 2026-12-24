@@ -1,10 +1,22 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { apiFetch, signUp, startApi } from '../security/harness'
 import type { BootstrapData, Issue } from '../../src/types/flow'
 
 test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
 
 test('two local issue lists recover together and resume live edits after one reset', async ({ browser, context, page }) => {
+  await recover(browser, context, page, 'idle')
+})
+
+test('both local issue badges follow a new notice and a read after a reset', async ({ browser, context, page }) => {
+  await recover(browser, context, page, 'badge')
+})
+
+test('a short break after a reset resumes from the latest local edit', async ({ browser, context, page }) => {
+  await recover(browser, context, page, 'break')
+})
+
+async function recover(browser: Browser, context: BrowserContext, page: Page, scenario: 'idle' | 'badge' | 'break') {
   const api = await startApi({ csp: 'off' })
   const other = await browser.newContext()
   try {
@@ -41,12 +53,16 @@ test('two local issue lists recover together and resume live edits after one res
     const disconnect = () => page.evaluate(() => window.dispatchEvent(new Event('disconnect-stream')))
     const session = await context.newCDPSession(page)
     await session.send('Network.enable')
+    let lastEdit = 0
     const streams: { head: number; resets: number; edits: number }[] = []
     session.on('Network.eventSourceMessageReceived', ({ data }) => {
       const event = JSON.parse(data)
       if (event.type === 'connected') streams.push({ head: event.payload.cursor, resets: 0, edits: 0 })
       if (event.type === 'workspace.resync_required') streams.at(-1)!.resets++
-      if (event.type === 'issue.updated' && event.aggregateId === issue.id) streams.at(-1)!.edits++
+      if (event.type === 'issue.updated' && event.aggregateId === issue.id) {
+        streams.at(-1)!.edits++
+        lastEdit = Number(event.seq)
+      }
     })
     const requests: (string | null)[] = []
     let resetNext = false
@@ -54,10 +70,10 @@ test('two local issue lists recover together and resume live edits after one res
       const url = new URL(route.request().url())
       requests.push(url.searchParams.get('since'))
       if (!resetNext) return route.continue()
-      // A cursor outside the stored range asks the real server for the
-      // same reset as a gap of 10,049 events, without seeding those rows.
+      // An expired event ID requests the real reset on an open stream
+      // without seeding more than 10,000 changes.
       resetNext = false
-      url.searchParams.set('since', String(Number.MAX_SAFE_INTEGER))
+      url.searchParams.set('since', 'expired-event')
       return route.continue({ url: url.href })
     })
 
@@ -102,24 +118,48 @@ test('two local issue lists recover together and resume live edits after one res
     await visible('Edited while offline')
     expect(streams[1].edits).toBe(0)
     expect(await page.evaluate(() => performance.getEntriesByName('flow:local-store:delta-write').length)).toBeGreaterThan(0)
-    await page.waitForTimeout(20_000)
-    expect(requests.slice(before)).toEqual([requests[0]])
-    expect(streams.map(stream => stream.resets)).toEqual([0, 1])
-
-    // A second, deliberate disconnect proves the tab retained the new
-    // position even though it received no replayed issue on the reset.
-    await disconnect()
-    await expect.poll(() => streams.length).toBe(3)
-    expect(requests.at(-1)).toBe(String(streams[1].head))
-    await edit('Edited live')
-    await expect.poll(() => streams[2].edits).toBeGreaterThan(0)
-    await visible('Edited live')
-    expect(requests).toHaveLength(before + 2)
-    expect(streams.map(stream => stream.resets)).toEqual([0, 1, 0])
+    if (scenario === 'badge') {
+      const badge = async (expected: number) => {
+        for (const tab of tabs) {
+          await expect(tab.locator('a[href$="/inbox"]').first()).toBeVisible()
+          await expect(tab.locator('a[href$="/inbox"] .nav-unread')).toHaveText(expected ? [String(expected)] : [], { timeout: 10_000 })
+        }
+      }
+      const { unreadCount } = await send<{ unreadCount: number }>(page, 'GET', 'notifications?limit=1')
+      await badge(unreadCount)
+      const reminder = await send<{ id: string }>(page, 'POST', `issues/${issue.id}/reminders`, {
+        remindAt: new Date(Date.now() + 60_000).toISOString(),
+      }, 201)
+      await send(page, 'PATCH', 'notifications/' + reminder.id, { snoozedUntil: '' })
+      await badge(unreadCount + 1)
+      await send(page, 'PATCH', 'notifications/' + reminder.id, { read: true })
+      await badge(unreadCount)
+      expect(requests).toHaveLength(before + 1)
+      expect(streams.map(stream => stream.resets)).toEqual([0, 1])
+    } else {
+      if (scenario === 'idle') {
+        await page.waitForTimeout(20_000)
+        expect(requests.slice(before)).toEqual([requests[0]])
+        expect(streams.map(stream => stream.resets)).toEqual([0, 1])
+      } else {
+        await edit('Applied after reset')
+        await visible('Applied after reset')
+        await expect.poll(() => lastEdit).toBeGreaterThan(streams[1].head)
+      }
+      const checkpoint = lastEdit || streams[1].head
+      await disconnect()
+      await expect.poll(() => streams.length).toBe(3)
+      expect(requests.at(-1)).toBe(String(checkpoint))
+      await edit('Edited live')
+      await expect.poll(() => streams[2].edits).toBeGreaterThan(0)
+      await visible('Edited live')
+      expect(requests).toHaveLength(before + 2)
+      expect(streams.map(stream => stream.resets)).toEqual([0, 1, 0])
+    }
     expect(reloads).toBe(0)
     await session.detach()
   } finally {
     await other.close()
     await api.stop()
   }
-})
+}
