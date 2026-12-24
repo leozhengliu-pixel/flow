@@ -318,10 +318,9 @@ func (s *SQLiteStore) unchangedTeamParents(ctx context.Context, tx *sqlTx, works
 	return settings, nil
 }
 
-// changeCheckedTeamMembership runs an addition that request.Allow decides. It
-// writes nothing before its commit, so a lost race or a changed parent team is
-// the same request again.
-func (s *SQLiteStore) changeCheckedTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
+// addTeamMembership retries a rolled-back addition with fresh membership
+// rows. Only the final attempt supplies changes for the audit log.
+func (s *SQLiteStore) addTeamMembership(ctx context.Context, request TeamMembershipChangeRequest) (TeamMembershipChangeResult, error) {
 	var result TeamMembershipChangeResult
 	var chain []string
 	attempts := fullMutationAttempts

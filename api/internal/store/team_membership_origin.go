@@ -74,10 +74,8 @@ type TeamMembershipChangeRequest struct {
 	// DryRun computes the result without writing; guards that would fail
 	// are reported in Kept instead of as errors.
 	DryRun bool
-	// RetryConcurrentWrites reruns an addition that lost a write race
-	// (ErrConcurrentWrite: its transaction was rolled back, nothing was
-	// written) instead of returning the conflict. Removals and dry runs
-	// ignore it.
+	// RetryConcurrentWrites uses the background retry budget for a
+	// membership added after the team itself has already committed.
 	RetryConcurrentWrites bool
 	// Allow decides about every team in which an addition makes the user a new
 	// member; ActorID is who asks. Its error refuses to add the user to the
@@ -125,26 +123,13 @@ func (s *SQLiteStore) ChangeTeamMembership(ctx context.Context, request TeamMemb
 		})
 		return result, err
 	}
-	if request.Member && request.Allow != nil {
-		return s.changeCheckedTeamMembership(ctx, request)
+	if request.Member && (!request.DryRun || request.Allow != nil) {
+		return s.addTeamMembership(ctx, request)
 	}
 	if !request.Member && !request.DryRun {
 		return s.removeTeamMembership(ctx, request)
 	}
-	if !request.RetryConcurrentWrites || request.DryRun {
-		return s.changeTeamMembership(ctx, request, nil)
-	}
-	// An addition fails with ErrConcurrentWrite only before its commit (an
-	// SQLite read transaction that cannot become a writer while another
-	// connection writes): it wrote nothing, so a rerun on fresh reads is the
-	// same request.
-	var result TeamMembershipChangeResult
-	err := mutationAttempts(ctx, backgroundWriteAttempts, func(ctx context.Context) error {
-		var err error
-		result, err = s.changeTeamMembership(ctx, request, nil)
-		return err
-	}, nil)
-	return result, err
+	return s.changeTeamMembership(ctx, request, nil)
 }
 
 // removeTeamMembership runs a removal that lost a write race or a deadlock
@@ -329,9 +314,11 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			if err != nil {
 				return result, err
 			}
-			if count, err := added.RowsAffected(); err != nil || count == 0 {
-				// The other addition owns the change and its audit entry.
+			if count, err := added.RowsAffected(); err != nil {
 				return result, err
+			} else if count == 0 {
+				// Read the committed role and apply the existing-member rules.
+				return TeamMembershipChangeResult{}, ErrConcurrentWrite
 			}
 		}
 		result.Changes = append(result.Changes, domain.TeamMemberChange{TeamID: teamID, TeamKey: teamKey, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: role, Origin: origin})

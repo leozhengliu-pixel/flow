@@ -8,7 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Changing a team's parent now loads the workspace if the server hasn't seen it yet.
-- Adding the same person to a team concurrently succeeds for both requests and records one addition in the audit log.
+- Concurrent additions of the same person to a team record one addition. If the second request changes the role, the audit log records that change separately.
 - Joining a team and moving it beneath another team now check workspace membership in the transaction that adds people.
 - Directory role changes now check that another active administrator remains in the workspace.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
