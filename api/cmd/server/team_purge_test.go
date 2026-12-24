@@ -173,6 +173,7 @@ func TestPurgeContinuesAfterWorkRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
 	b := authRequest[domain.Team](t, f.admin, "POST", f.host.URL+"/api/workspaces/"+f.key+"/teams", map[string]any{"name": "Second", "key": "SCD"}, "", 201)
 	f.issueOf(t, f.private)
 	for _, id := range []string{f.private, b.ID} {
@@ -180,7 +181,7 @@ func TestPurgeContinuesAfterWorkRefusal(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 	}
-	now := time.Now().Add(teamRestoreWindow + time.Hour)
+	now := time.Now().Add(teamRestoreWindow + time.Minute)
 	read, found, err := repo.BeginExpiredTeamPolicyRead(t.Context(), f.key, now, teamRestoreWindow)
 	if err != nil || !found || len(read.IDs()) != 2 {
 		t.Fatal("due teams", found, err)
@@ -239,7 +240,14 @@ func TestPurgeContinuesAfterWorkRefusal(t *testing.T) {
 	}
 	read.Close()
 	check([]string{f.private})
-	if err := s.purgeExpiredTeams(t.Context(), f.key, now); err != nil {
+	// Five minutes later even selection must progress under continuous reads.
+	hold, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.purgeExpiredTeams(t.Context(), f.key, now.Add(5*time.Minute))
+	hold()
+	if err != nil {
 		t.Fatal(err)
 	}
 	check(nil)

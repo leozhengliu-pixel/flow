@@ -728,7 +728,15 @@ func (s *SQLiteStore) coldLegacyWrite(ctx context.Context, workspace string, run
 			// write takes the lock, so the publication can apply only what the
 			// write changed (cold_incremental.go).
 			var base *coldPublishBase
+			// The lock callbacks run outside the mutation trace's lock window.
+			// Refresh and publish with holder priority and their own allowance,
+			// independently of the purge's selection and deletion pages.
+			lockedCtx := ctx
+			if ctx.Value(teamPurgeKey{}) != nil {
+				lockedCtx = withCriticalAdmission(context.WithValue(ctx, metadataWorkLeaseKey{}, nil))
+			}
 			facade.writeMu.onLock = func() {
+				ctx := lockedCtx
 				locked = time.Now()
 				refreshFailure.Store(nil)
 				if s.coordinator != nil && logical {
@@ -757,6 +765,7 @@ func (s *SQLiteStore) coldLegacyWrite(ctx context.Context, workspace string, run
 				facade.coldWrite.publishBase = base
 			}
 			facade.writeMu.onUnlock = func() {
+				ctx := lockedCtx
 				published := time.Now()
 				workspace := requested()
 				incremental := s.publishColdLegacyWriteLocked(ctx, workspace, logical, base)

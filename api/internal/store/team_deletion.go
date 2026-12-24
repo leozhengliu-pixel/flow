@@ -1,12 +1,10 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -428,12 +426,6 @@ func (d *teamIssueDeletion) close() {
 	d.stats.close()
 }
 
-// Match applyIssueStats, including the decimal representation of priority.
-func compareTeamPurgeStats(a, b issueStatsKey) int {
-	return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.ID, b.ID), cmp.Compare(a.State, b.State), cmp.Compare(a.Type, b.Type),
-		cmp.Compare(strconv.Itoa(a.Priority), strconv.Itoa(b.Priority)), cmp.Compare(strconv.Itoa(a.Archived), strconv.Itoa(b.Archived)))
-}
-
 func (d *teamIssueDeletion) flush(ctx context.Context, tx *sqlTx) error {
 	// Keep a repeated key together across input pages. Emit each counter
 	// once, in the same order as ordinary issue writers.
@@ -460,7 +452,7 @@ func readTeamIssueDeletion(ctx context.Context, tx *sqlTx, store *SQLiteStore, w
 	d := &teamIssueDeletion{workspace: workspace}
 	d.ids.owner.store, d.stats.owner.store = store, store
 	d.ids.ctx, d.ids.compare = ctx, strings.Compare
-	d.stats.ctx, d.stats.compare = ctx, compareTeamPurgeStats
+	d.stats.ctx, d.stats.compare = ctx, compareIssueStatsKeys
 	defer func() {
 		if err != nil {
 			d.close()
@@ -546,23 +538,28 @@ func deleteTeamOwnedIssueRecords(ctx context.Context, tx *sqlTx, workspace, team
 	// finishes. Bound that set too, after locking all issues in ID order.
 	statement := "DELETE FROM issue_records WHERE workspace_key=? AND team_id=?"
 	if tx.dialect == "mysql" {
+		if !tx.captureApplication() {
+			statement += " ORDER BY id"
+		}
 		statement += " LIMIT 500"
 	}
+	var deleted int64
 	for {
 		result, err := tx.ExecContext(ctx, statement, workspace, teamID)
 		if err != nil {
 			return 0, err
 		}
-		if tx.dialect != "mysql" {
-			break
-		}
 		n, err := result.RowsAffected()
 		if err != nil {
 			return 0, err
 		}
-		if n < 500 {
+		deleted += n
+		if tx.dialect != "mysql" || n < 500 {
 			break
 		}
+	}
+	if deleted != d.count {
+		return 0, ErrConcurrentWrite
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issue_collection_counts SET total=total-? WHERE workspace_key=? AND total>=?`, d.count, workspace, d.count); err != nil {
 		return 0, err

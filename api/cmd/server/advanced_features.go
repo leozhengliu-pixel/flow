@@ -602,6 +602,18 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 			_, err = s.applyDocumentUpdate(w, r, input, nil)
 		}
 	}
+	// The installed writer's commit check already detects a pending
+	// checkpoint. Fold only after that rollback, then recheck the edit once.
+	if errors.Is(err, store.ErrDocumentSavePendingCheckpoint) && installedDocumentTextSave(r) {
+		if err = s.documentCheckpointBarrier(r, workspaceKey(r)); err != nil {
+			writeSyncError(w, err)
+			return
+		}
+		_, err = s.applyDocumentUpdate(w, r, input, nil)
+		if errors.Is(err, store.ErrDocumentSavePendingCheckpoint) {
+			writeVersionConflict(w, nil)
+		}
+	}
 }
 
 type documentCheckpointInstall struct {
@@ -956,6 +968,9 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
+	if errors.Is(err, store.ErrDocumentSavePendingCheckpoint) && installedDocumentTextSave(r) {
+		return domain.Document{}, err
+	}
 	if request.EditorSave && (errors.Is(err, store.ErrDocumentSaveInline) || s.restartWrite(r, err)) {
 		return domain.Document{}, err
 	}

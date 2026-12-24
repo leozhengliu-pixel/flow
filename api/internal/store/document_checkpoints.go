@@ -658,7 +658,12 @@ func (tx *sqlTx) finishDocumentCheckpoint() error {
 	if errors.Is(err, sql.ErrNoRows) && !folding {
 		return nil
 	}
-	if err != nil || !folding || workspace != checkpoint.Workspace || id != checkpoint.DocumentID {
+	if err == nil && !folding {
+		// The commit check found a pending receipt. The transaction rolls
+		// back before its caller can fold that receipt and retry.
+		return errors.Join(ErrDatabaseWriteBusy, ErrDocumentSavePendingCheckpoint)
+	}
+	if err != nil || workspace != checkpoint.Workspace || id != checkpoint.DocumentID {
 		return errors.Join(ErrDatabaseWriteBusy, ErrDocumentCheckpointConflict, err)
 	}
 	return tx.consumeDocumentCheckpoint(checkpoint)

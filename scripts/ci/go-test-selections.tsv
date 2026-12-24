@@ -355,6 +355,7 @@ dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
+dialect	./cmd/server	TestDocumentInlineProjectsPendingCheckpoint
 dialect	./cmd/server	TestDocumentInlineStandaloneSave
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
 dialect	./cmd/server	TestDocumentLegacyBoundary
@@ -3483,8 +3484,12 @@ dialect	./internal/store	TestTeamProjectionLargeIgnoredAndAdmission
 dialect	./internal/store	TestTeamProjectionOrdinaryTyped
 dialect	./internal/store	TestTeamProjectionTypedCorpus
 dialect	./internal/store	TestTeamProjectionTypedProperties
+dialect	./internal/store	TestTeamPurgeChangedIssueCount
+dialect	./internal/store	TestTeamPurgeCounterOrder
 dialect	./internal/store	TestTeamPurgeLocksBeforePolicy
 dialect	./internal/store	TestTeamPurgePagedStatistics
+dialect	./internal/store	TestTeamPurgePublicationUnderReadLoad
+dialect	./internal/store	TestTeamPurgeSQLiteSpillKeyOrder
 dialect	./internal/store	TestTeamPurgeWorkAdmission
 dialect	./internal/store	TestTeamReferenceOrder
 dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup

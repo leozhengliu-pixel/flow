@@ -1,10 +1,14 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -106,6 +110,19 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
 		if strings.HasPrefix(q, "DELETE FROM issue_records WHERE workspace_key=? AND team_id=?") {
 			deletes++
+			if f.dialect == "mysql" && !tx.captureApplication() && deletes == 1 {
+				if !strings.HasSuffix(q, " ORDER BY id LIMIT 500") {
+					t.Error("unordered trigger delete")
+				}
+				var plan string
+				if err := tx.QueryRowContext(t.Context(), "EXPLAIN FORMAT=JSON "+q, ws, src.Team.ID).Scan(&plan); err != nil {
+					t.Fatal(err)
+				}
+				t.Log(plan)
+				if !strings.Contains(strings.Join(strings.Fields(plan), ""), `"access_type":"range"`) {
+					t.Error("expected indexed range for team deletion")
+				}
+			}
 			if f.dialect == "mysql" && !strings.HasSuffix(q, " LIMIT 500") {
 				t.Error("unbounded issue delete during journal capture")
 			}
@@ -137,5 +154,148 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 	}, nil, nil)
 	if !errors.Is(err, stop) || view.MetadataWorkUsedForTesting() != before {
 		t.Fatalf("paged purge: %v, work %d", err, view.MetadataWorkUsedForTesting())
+	}
+}
+
+// The install hook is after COMMIT and before the facade returns the lock.
+func TestTeamPurgePublicationUnderReadLoad(t *testing.T) {
+	f, _, workspace, team := scaleColdTeamFixture(t)
+	at := time.Now().UTC().Truncate(time.Second)
+	ctx := WithColdWork(t.Context(), "team fixture")
+	if err := f.MutateWorkspace(ctx, workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams[domain.TeamIndex(data, team)].ArchivedAt = &at
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	read, ok, err := view.BeginExpiredTeamPolicyRead(ctx, workspace, at.Add(time.Hour), time.Hour)
+	if err != nil || !ok || !slices.Contains(read.IDs(), team) {
+		t.Fatal("team selection", err)
+	}
+	defer read.Close()
+	var release func()
+	SetColdInstallHookForTesting(func() {
+		hold, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		release = hold
+	})
+	defer SetColdInstallHookForTesting(nil)
+	before, full, _ := ColdPublishCountsForTesting()
+	err = view.MutateWorkspace(read.Context(), workspace, "team.deleted", team, nil, func(data *domain.Bootstrap) error {
+		return ApplyTeamDeletion(data, team)
+	})
+	SetColdInstallHookForTesting(nil)
+	if release == nil {
+		t.Fatalf("no install: %v", err)
+	}
+	release()
+	after, reloaded, _ := ColdPublishCountsForTesting()
+	if err != nil || after != before+1 || full != reloaded || view.WorkspaceNeedsRefresh(workspace) {
+		t.Fatalf("publication: %v, incremental %d full %d", err, after-before, reloaded-full)
+	}
+	if data := coldIncrementalAssertExact(t, f, view, workspace, "published purge"); domain.TeamIndex(&data, team) >= 0 {
+		t.Fatal("published team after deletion")
+	}
+}
+
+func TestTeamPurgeSQLiteSpillKeyOrder(t *testing.T) {
+	repo, err := OpenSQLite(filepath.Join(t.TempDir(), "purge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	var a, b string
+	if err := repo.db.QueryRowContext(t.Context(), "SELECT CAST(X'80' AS TEXT), CAST(X'C3A9' AS TEXT)").Scan(&a, &b); err != nil || a != "\x80" || b != "\xc3\xa9" {
+		t.Fatal("SQLite key bytes", err)
+	}
+	rows := teamPurgeRows[string]{ctx: t.Context(), compare: strings.Compare}
+	rows.owner.store = repo
+	defer rows.close()
+	// Two keys per run, enough runs for an intermediate merge.
+	var want []string
+	for range 19 {
+		for _, key := range []string{b, a} {
+			if err := rows.add(key, MetadataRecordPageMaxBytes/2); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, key)
+		}
+	}
+	slices.Sort(want)
+	for range 2 {
+		var got []string
+		if err := rows.batches(3, func(keys []string) error {
+			got = append(got, keys...)
+			return nil
+		}); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("merged keys %q: %v", got, err)
+		}
+	}
+}
+
+func TestTeamPurgeCounterOrder(t *testing.T) {
+	repo, err := OpenSQLite(filepath.Join(t.TempDir(), "counts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	tx, err := repo.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	first := issueStatsKey{Scope: "project", ID: "a", State: "c"}
+	second := issueStatsKey{Scope: "project", ID: "a\x00b", State: "z"}
+	var order []string
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.HasPrefix(q, "INSERT INTO issue_scope_counts(") {
+			for i := 2; i < len(args); i += 8 {
+				order = append(order, args[i].(string))
+			}
+		}
+	})
+	if err := applyIssueStats(ctx, tx, "workspace", map[issueStatsKey]int64{second: 1, first: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(order, []string{first.ID, second.ID}) {
+		t.Fatalf("counter lock order %q", order)
+	}
+}
+
+// Simulate an issue becoming visible between the scan and DELETE, in
+// the same transaction so SQLite exercises the count check too.
+func TestTeamPurgeChangedIssueCount(t *testing.T) {
+	f, src := scaleIssuePersistenceFixture(t, nil, nil)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	attempts := 0
+	err := mutationAttempts(ctx, 2, func(ctx context.Context) error {
+		attempts++
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		d, err := readTeamIssueDeletion(ctx, tx, f.SQLiteStore, ws, src.Team.ID)
+		if err != nil {
+			return err
+		}
+		defer d.close()
+		if d.count != 1 {
+			t.Fatalf("selected %d issues", d.count)
+		}
+		if attempts == 1 {
+			_, err = tx.ExecContext(ctx, "INSERT INTO issue_records(workspace_key,id,identifier,team_id,state_id,state_type,priority,assignee_id,project_id,creator_id,cycle_id,parent_id,sort_order,title,archived,version,created_at,updated_at,collection_order,data) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ws, "late", "late", src.Team.ID, src.State.ID, "started", 0, "", "", src.Creator.ID, "", "", 0, "late", 0, 1, "", "", 2, []byte(`{}`))
+			if err != nil {
+				return err
+			}
+		}
+		_, err = deleteTeamOwnedIssueRecords(ctx, tx, ws, src.Team.ID, d)
+		return err
+	}, nil)
+	if err != nil || attempts != 2 {
+		t.Fatalf("purge attempts %d, error %v", attempts, err)
 	}
 }
