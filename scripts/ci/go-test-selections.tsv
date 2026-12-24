@@ -2078,6 +2078,7 @@ dialect	./internal/store	TestIssueInboxUsesLockedRows
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataRootLockScope
+dialect	./internal/store	TestIssueMigrationProjectDeletion
 dialect	./internal/store	TestIssueMutationRows
 dialect	./internal/store	TestIssueMutationRowsPeerDelete
 dialect	./internal/store	TestIssueNoticesWaitForTheEdit

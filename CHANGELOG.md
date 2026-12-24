@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Rolling back a migration keeps projects that still have issues outside the migration.
 - Issue creation checks that the cycle chosen by automation is still available.
 - Issues created from templates or assigned through triage check that the project still exists when saving.
 - Moving a document checks the editor’s current role on the destination team.

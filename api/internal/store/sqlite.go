@@ -2411,18 +2411,27 @@ func (s *SQLiteStore) persistWorkspaceFrom(ctx context.Context, workspaceKey str
 
 // A bound session creation holds the epoch, not the project. One that committed
 // while the deletion waited there is not in its cascade: run the deletion again.
-func checkDeletedProjectIssues(ctx context.Context, tx *sqlTx, workspace string, event *domain.DomainEvent) error {
-	if tx.dialect == "sqlite" || event == nil || event.Type != "project.deleted" {
+func checkDeletedProjectIssues(ctx context.Context, tx *sqlTx, workspace string, event *domain.DomainEvent, before, after *domain.Bootstrap) error {
+	if tx.dialect == "sqlite" || event == nil {
 		return nil
 	}
-	err := tx.QueryRowContext(ctx, "SELECT 1 FROM issue_records WHERE workspace_key=? AND project_id=? LIMIT 1", workspace, event.AggregateID).Scan(new(int))
-	if err == nil {
-		return errors.Join(ErrConcurrentWrite, ErrDatabaseWriteBusy)
+	var ids []string
+	switch event.Type {
+	case "project.deleted":
+		ids = []string{event.AggregateID}
+	case "migration.rolled_back":
+		ids = removedRecordIDs(before.Projects, after.Projects, func(p *domain.Project) string { return p.ID })
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	for _, id := range ids {
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM issue_records WHERE workspace_key=? AND project_id=? LIMIT 1", workspace, id).Scan(new(int))
+		if err == nil {
+			return errors.Join(ErrConcurrentWrite, ErrDatabaseWriteBusy)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // persistWorkspaceOnto persists data like persistWorkspaceFrom. base, when
@@ -2453,7 +2462,7 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		// commit while it runs (see recordWriteTxOptions).
 		options = s.recordTxOptions()
 	}
-	if event != nil && (event.Type == "webhook.deleted" || event.Type == "project.deleted") {
+	if event != nil && (event.Type == "webhook.deleted" || event.Type == "project.deleted" || event.Type == "migration.rolled_back") {
 		// What commits while the deletion waits for its lock must be visible to
 		// the read that follows (deleteLateWebhookFailures, checkDeletedProjectIssues).
 		options = s.recordTxOptions()
@@ -2638,7 +2647,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		if _, err := s.writeWorkspaceMetadataDelta(ctx, tx, workspaceKey, deltaBefore, &deltaAfter); err != nil {
 			return err
 		}
-		if err := checkDeletedProjectIssues(ctx, tx, workspaceKey, event); err != nil {
+		if err := checkDeletedProjectIssues(ctx, tx, workspaceKey, event, before, &deltaAfter); err != nil {
 			return err
 		}
 		// Records merged with another write's change go back to the caller,
