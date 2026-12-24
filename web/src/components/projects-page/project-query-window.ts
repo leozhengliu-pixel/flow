@@ -49,11 +49,12 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
   async function run(index?: number, fromTimer = false) {
     const attempt = ++generation
     const through = issue
+    const refresh = index === undefined || due !== 0 || covered !== through
     running = true
     clearTimeout(timer)
     due = 0
     if (fromTimer) nextAllowed = Date.now() + 30_000
-    const success = await read(index, index === undefined || covered !== through)
+    const success = await read(index, refresh)
     if (generation !== attempt || client.disposed) return
     running = false
     // A mark received during this read belongs to the next one.
@@ -83,6 +84,7 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
       clearTimeout(timer)
       unsubscribe()
       document.removeEventListener('visibilitychange', schedule)
+      return due !== 0 || covered !== issue
     },
   }
 }
@@ -181,8 +183,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     const operation = request.current = new AbortController()
     const signal = client?.requestSignal(operation.signal) ?? operation.signal
     requestedPage.current = index
-    if (background) setRefreshRevision(value => value + 1)
-    else setState(current => ({ owner: window, key, page: current.owner === window && current.key === key ? current.page : undefined, loading: true }))
+    if (!background) setState(current => ({ owner: window, key, page: current.owner === window && current.key === key ? current.page : undefined, loading: true }))
     try {
       if (client) {
         const manifest = await fetchSyncManifest(workspace, signal)
@@ -228,10 +229,17 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     void load(requestedPage.current)
     if (!live || !client) return
     watcher.current = watchProjectWindow(client, (index, refresh) => {
-      if (refresh) window.refresh()
+      if (refresh) {
+        window.refresh()
+        setRefreshRevision(value => value + 1)
+      }
       return load(index ?? requestedPage.current, index === undefined)
     })
-    return () => { watcher.current?.stop(); watcher.current = undefined }
+    return () => {
+      // The next query loads its own page, but may show the same milestones.
+      if (watcher.current?.stop() && mounted.current) setRefreshRevision(value => value + 1)
+      watcher.current = undefined
+    }
   }, [client, enabled, head, key, live, load, window])
   const navigate = (index: number) => watcher.current?.navigate(index) ?? load(index)
   const favoriteIds = JSON.stringify(context?.data?.favorites?.filter(item => item.resourceType === 'project').map(item => item.resourceId) ?? [])
