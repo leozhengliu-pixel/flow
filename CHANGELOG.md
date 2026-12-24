@@ -7,12 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Carry waiting comments forward once per issue thread, including after a group is linked again, and indicate when a replacement thread is incomplete.
+- Check the current group and issue before sending issue cards and comments. A newly linked group receives no earlier comments.
+- Keep waiting replies in order when a thread is replaced, retry if the new thread disappears, and indicate when comments are missing.
 - Retry personal chat account lookups once a minute for up to an hour and check the other linked account when available.
 - Keep queued personal chat notices when the workspace URL changes.
 - Show personal chat messages as delivered when accepted, even if the card controls could not be attached.
-- Send the latest update to a grouped personal chat notice without waiting for a previous retry and skip superseded messages.
-- Mark personal chat deliveries as unconfirmed when a timed-out send remains unresolved or the final attempt is interrupted. Check for receipt before retrying.
+- Send the latest update to a grouped personal chat notice, skip superseded messages and respect the chat platform’s retry time.
+- Keep a personal chat delivery unconfirmed after a timeout or interrupted send until receipt is confirmed. Check for receipt before retrying.
+- Preserve chat connection health when the server stops during delivery.
 - Update `github.com/yuin/goldmark` to v1.7.17.
 - Show in the Inbox only notifications about what the person can open at that moment: in the list, the unread number, the realtime updates, the MCP tool that lists notifications and the chat command "inbox". The others are neither counted nor changed by "Mark all as read", and are back when the person has access again. A Pulse summary is listed while the person can open everything it names; its link opens a summary of the updates they can see. A notification left over from a deleted issue is no longer listed. An open Inbox follows a change of team membership or permissions without a reload of the page.
 - Check access again when a notification email, email digest or personal chat message is sent. One about an issue, document, review, project, initiative or update thread goes only to active members who can open it at that moment, a Pulse summary only to those who can open everything it names, a notice about a disabled webhook only to administrators who can open the webhook, a request to approve a coding session only to people who can open the session, and a digest lists and counts only what its recipient can open. If access cannot be checked, nothing is sent and the check is retried up to 8 times. A digest entry that cannot be read waits for the next digest. An agent's reply creates a notification only for people who can open the issue or project of its thread. Invitations, sign-in links and password mail are unchanged.
