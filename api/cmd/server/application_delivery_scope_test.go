@@ -1253,7 +1253,9 @@ func TestApplicationTaskDeliveryOwnership(t *testing.T) {
 				id = args[0].(string)
 			} else if id != "" && !checked {
 				checked = true
-				f.s.runWebhookDelivery(ctx, id, time.Now())
+				if _, taken := f.s.runWebhookDelivery(ctx, id, time.Now().Add(2*time.Minute)); taken {
+					t.Error("webhook scheduler took a task delivery")
+				}
 			}
 		})
 		f.s.deliverApplicationTask(observed, task)
@@ -1262,6 +1264,64 @@ func TestApplicationTaskDeliveryOwnership(t *testing.T) {
 			t.Fatalf("attempt %d: checked %t, sends %d, status %s (%v)", i+1, checked, f.received(task.ID), got.Status, err)
 		}
 		task = got
+	}
+}
+
+func TestApplicationTaskDeliveryLog(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Delivery log", "teamId": f.team.ID}, http.StatusCreated)
+	for _, name := range []string{"shutdown", "conflict", "failed"} {
+		t.Run(name, func(t *testing.T) {
+			task := domain.AgentTask{ID: "mention_log_" + name, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: f.installed.UserID, CreatorID: repo.Bootstrap().Viewer.ID, Prompt: "Start", Trigger: "mention", Version: 1, Status: "pending"}
+			if err := repo.CreateMentionTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			want, code := domain.WebhookDeliverySucceeded, http.StatusOK
+			if name == "failed" {
+				want, code = domain.WebhookDeliveryFailed, http.StatusBadGateway
+			}
+			f.receiver.setStatus(code)
+			parent, cancel := context.WithCancel(ctx)
+			defer cancel()
+			id := ""
+			writes := 0
+			observed := store.WithSQLStatementArgsObserverForTesting(parent, func(query string, args []any) {
+				if strings.HasPrefix(query, "UPDATE application_agent_tasks SET") {
+					writes++
+				}
+				if !strings.HasPrefix(query, "INSERT INTO webhook_deliveries(") || args[6] != "AgentSessionEvent" {
+					return
+				}
+				if id != "" || args[9] != want || f.received(task.ID) != 1 {
+					t.Errorf("expected one finished insert after send, got %v", args[9])
+				}
+				id = args[0].(string)
+				if name == "shutdown" {
+					cancel()
+				}
+				if name == "conflict" {
+					if ok, err := repo.EnqueueWebhookDelivery(ctx, domain.WebhookDelivery{ID: id, WebhookID: "existing", WorkspaceKey: f.workspace, Payload: []byte("{}"), Status: domain.WebhookDeliveryCanceled}); err != nil || !ok {
+						t.Fatal(ok, err)
+					}
+				}
+			})
+			f.s.deliverApplicationTask(observed, task)
+			got, err := repo.AgentTask(ctx, f.workspace, task.ID)
+			if err != nil || writes != 1 || (got.DeliveredAt != nil) != (code == 200) || f.received(task.ID) != 1 {
+				t.Errorf("task writes %d, delivered %v, sends %d (%v)", writes, got.DeliveredAt, f.received(task.ID), err)
+			}
+			if name == "conflict" {
+				return
+			}
+			d, err := repo.WebhookDelivery(ctx, f.workspace, id)
+			if err != nil || d.Status != want || d.Attempt != 1 || len(d.Attempts) != 1 || d.Attempts[0].ResponseStatus != code || d.ResponseStatus != code || d.ResponseBody != fmt.Sprintf("receiver says %d", code) || d.CompletedAt == nil || d.NextAttemptAt != nil || !strings.Contains(string(d.Payload), task.ID) {
+				t.Errorf("history status %s, attempt %d, response %d (%v)", d.Status, d.Attempt, d.ResponseStatus, err)
+			}
+		})
 	}
 }
 
@@ -1301,5 +1361,37 @@ func TestApplicationTaskRetryCreated(t *testing.T) {
 	}
 	if !ok || json.Unmarshal(d.Payload, &body) != nil || d.Action != "created" || body.Action != "created" || body.AgentSession.Prompt != task.Prompt || body.Issue.ID != issue.ID {
 		t.Fatalf("retry: stored action %s, sent %s, prompt %q, issue %q", d.Action, body.Action, body.AgentSession.Prompt, body.Issue.ID)
+	}
+
+	for _, followup := range []bool{false, true} {
+		if followup {
+			retried, err = repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, retried.Version, domain.AgentActivity{Type: "prompt", Body: "Continue"})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		stopped, err := repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, retried.Version, domain.AgentActivity{Type: "prompt", Signal: "stop"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		retried, err = repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, stopped.Version, domain.AgentActivity{Type: "retry"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt, ok, err := f.s.latestAgentPrompt(ctx, retried)
+		if err != nil || ok != followup || ok && (prompt.Signal == "stop" || prompt.Body != "Continue") {
+			t.Errorf("follow-up %t, prompt %q, signal %q (%v)", followup, prompt.Body, prompt.Signal, err)
+		}
+	}
+}
+
+func TestApplicationDeliveryReplyDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), webhookDeliveryTimeout)
+	defer cancel()
+	want, _ := ctx.Deadline()
+	write, closeWrite := agentReplyWriteContext(ctx)
+	defer closeWrite()
+	if got, ok := write.Deadline(); !ok || got.After(want) {
+		t.Errorf("reply deadline %v, want no later than %v", got, want)
 	}
 }

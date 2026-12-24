@@ -420,3 +420,95 @@ func TestApplicationDeliveryDuePlan(t *testing.T) {
 		t.Logf("%s due SELECT including scan, mean of five %s, pool wait %s", q.name, time.Since(start)/5, (repo.db.Stats().WaitDuration-before.WaitDuration)/5)
 	}
 }
+
+func TestApplicationDeliveryTurn(t *testing.T) {
+	repo := openPreparationDatabase(t, preparationDatabase(t))
+	defer repo.Close()
+	ctx := t.Context()
+	for _, name := range []string{"before send", "after failure", "canceled"} {
+		t.Run(name, func(t *testing.T) {
+			task := domain.AgentTask{ID: "mention_" + strings.ReplaceAll(name, " ", "_"), WorkspaceKey: "test-workspace", IssueID: "issue_1", AppUserID: "app", Version: 1}
+			if err := repo.CreateMentionTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			add := func(activity domain.AgentActivity) {
+				t.Helper()
+				next, err := repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, task.Version, activity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task = next
+			}
+			claim := func() {
+				t.Helper()
+				if ok, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			patch := func() {
+				t.Helper()
+				if _, err := repo.UpdateAgentTaskSession(ctx, task.WorkspaceKey, task.ID, func(current *domain.AgentTask) error {
+					at := time.Now().UTC()
+					current.Plan = []domain.AgentPlanStep{{Content: "Plan", Status: "pending"}}
+					current.LastActivityAt = &at
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add(domain.AgentActivity{Type: "response", ActorID: "app", Body: "Done"})
+			add(domain.AgentActivity{Type: "prompt", Body: "Continue"})
+			if name == "before send" {
+				if task.StaleAt() != nil {
+					t.Error("follow-up kept previous deadline")
+				}
+				patch()
+			}
+			claim()
+			if name == "canceled" {
+				before := task
+				add(domain.AgentActivity{Type: "deleted", ActorID: "person", Metadata: map[string]any{"activityId": "00000000000000000002"}})
+				// The cancellation used by uninstall and by removing a delegation, including older servers.
+				if _, err := repo.db.ExecContext(ctx, "UPDATE application_agent_tasks SET status='canceled',version=version+1 WHERE id=?", task.ID); err != nil {
+					t.Fatal(err)
+				}
+				updates := 0
+				repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+					if e.Type == "agent_task.updated" {
+						updates++
+					}
+				})
+				defer repo.SetRealtimeSink(nil)
+				if err := repo.MarkAgentTaskDelivered(ctx, before, time.Now()); !errors.Is(err, ErrIssueVersion) {
+					t.Errorf("mark: %v", err)
+				}
+				if err := repo.DeferApplicationDelivery(ctx, before, time.Minute); !errors.Is(err, ErrIssueVersion) {
+					t.Errorf("defer: %v", err)
+				}
+				got, err := repo.AgentTask(ctx, task.WorkspaceKey, task.ID)
+				if err != nil || got.DeliveredAt != nil || updates != 0 {
+					t.Errorf("delivered %v, updates %d (%v)", got.DeliveredAt, updates, err)
+				}
+				return
+			}
+			if err := repo.FinishApplicationDelivery(ctx, task, false); err != nil {
+				t.Fatal(err)
+			}
+			if name == "after failure" {
+				patch()
+			}
+			got, err := repo.storedAgentTask(ctx, task.WorkspaceKey, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var due string
+			if err := repo.db.QueryRowContext(ctx, "SELECT next_attempt FROM application_agent_tasks WHERE id=?", task.ID).Scan(&due); err != nil {
+				t.Fatal(err)
+			}
+			parked := due >= formatStoredTime(time.Now().Add(24*time.Hour))
+			if (name == "after failure") != parked || got.Acknowledged != parked || (got.FailedSends == 1) == parked || len(got.Plan) != 1 {
+				t.Errorf("due %q, acknowledged %t, failures %d, plan %v", due, got.Acknowledged, got.FailedSends, got.Plan)
+			}
+		})
+	}
+}

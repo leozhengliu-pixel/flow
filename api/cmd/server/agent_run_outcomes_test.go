@@ -217,6 +217,27 @@ func TestWorkerRunResponseWaitsForAccessRead(t *testing.T) {
 	call := runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/activities", worker: "w1", bearer: testWorkerSecret,
 		body: map[string]any{"activityId": id, "type": "response", "body": outcomeInventedZH}}
 
+	t.Run("busy payload", func(t *testing.T) {
+		var restore func()
+		busy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+				if restore == nil && strings.Contains(query, "FROM application_agent_tasks") {
+					restore = repo.SetMetadataWorkLimitForTesting(1)
+				}
+			})
+			handler.ServeHTTP(w, r.WithContext(ctx))
+		})
+		payload := runtimeCall{method: http.MethodGet, path: "/internal/agent-runtime/runs/" + run.ID + "/payload", worker: "w1", bearer: testWorkerSecret}
+		status, _, headers := runtimeDo(t, busy, payload)
+		if restore == nil {
+			t.Fatal("session read missing")
+		}
+		restore()
+		if status != http.StatusServiceUnavailable || headers.Get("Retry-After") == "" {
+			t.Errorf("payload status %d, want 503 with Retry-After", status)
+		}
+	})
+
 	// Fail the installation reads at admission and during the outcome check,
 	// then the membership query for the person who delegated the issue.
 	for _, after := range []string{"FROM application_agent_tasks", "FROM agent_run_states", "SELECT role,status FROM workspace_memberships WHERE workspace_id=?"} {

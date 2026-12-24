@@ -126,6 +126,7 @@ dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
 dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
+dialect	./cmd/server	TestApplicationTaskDeliveryLog
 dialect	./cmd/server	TestApplicationTaskDeliveryOwnership
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
@@ -1134,6 +1135,7 @@ dialect	./internal/store	TestApplicationDeliveryDuePlan
 dialect	./internal/store	TestApplicationDeliveryFailedSends
 dialect	./internal/store	TestApplicationDeliveryLeaseTakeover
 dialect	./internal/store	TestApplicationDeliveryTextTask
+dialect	./internal/store	TestApplicationDeliveryTurn
 dialect	./internal/store	TestApplicationIdentityIDsAllocations
 dialect	./internal/store	TestApplicationIdentityIDsBounds
 dialect	./internal/store	TestApplicationIdentityIDsOwnership
