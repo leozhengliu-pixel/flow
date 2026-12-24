@@ -354,6 +354,7 @@ dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentCheckpointMixedPatch
+dialect	./cmd/server	TestDocumentCheckpointUnversionedBody
 dialect	./cmd/server	TestDocumentCheckpointWaiterBase
 dialect	./cmd/server	TestDocumentCheckpointWaiterReceipt
 dialect	./cmd/server	TestDocumentCommentEpochRetry
@@ -539,6 +540,7 @@ dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
 dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueBootstrapSessionBatchSeal
+dialect	./cmd/server	TestIssueCallbackCycleRefresh
 dialect	./cmd/server	TestIssueCallbackProjectDeletion
 dialect	./cmd/server	TestIssueCheckpointFollowsWorkspaceRename
 dialect	./cmd/server	TestIssueChildAuthorization
@@ -811,6 +813,8 @@ dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
 dialect	./cmd/server	TestRealtimeNotificationFollowsKeyTeams
+dialect	./cmd/server	TestRealtimeNotificationReadOrder
+dialect	./cmd/server	TestRealtimePersonalWorkspaceIdentity
 dialect	./cmd/server	TestRealtimeRegistrationProjectJournal
 dialect	./cmd/server	TestRealtimeReplayAboveHead
 dialect	./cmd/server	TestRealtimeReplayFinalPage
@@ -2031,6 +2035,7 @@ dialect	./internal/store	TestIssueBatchEncodingOwnership
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete
 dialect	./internal/store	TestIssueBatchTargetReadOnlyBoundary
+dialect	./internal/store	TestIssueCallbackCycleEdit
 dialect	./internal/store	TestIssueCanonicalDifferential
 dialect	./internal/store	TestIssueCanonicalLargeAndRelease
 dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth
@@ -2041,6 +2046,7 @@ dialect	./internal/store	TestIssueCommentCreationKeepsInstalledMetadata
 dialect	./internal/store	TestIssueCommentCreationPolicySnapshot
 dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
 dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
+dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
 dialect	./internal/store	TestIssueCreateProjectConcurrentChange

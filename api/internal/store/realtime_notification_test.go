@@ -17,6 +17,7 @@ func TestRealtimeNotificationDelivery(t *testing.T) {
 	view := coldIncrementalReloadedView(t, f, ws)
 	ctx := t.Context()
 	workspaceID := f.data.Workspace.ID
+	readable := func(context.Context, string, string, string) (bool, error) { return true, nil }
 	const id = "realtime-notice"
 	now := time.Now().UTC()
 	item := domain.Notification{ID: id, RecipientID: member.ID, Actor: member, Title: "original", CreatedAt: now, UpdatedAt: now}
@@ -60,7 +61,7 @@ func TestRealtimeNotificationDelivery(t *testing.T) {
 				change(statements)
 			}
 		})
-		raw, release, err := view.RealtimeNotificationPayload(read, ws, workspaceID, token, member.ID, id)
+		raw, release, err := view.RealtimeNotificationPayload(read, ws, workspaceID, token, member.ID, id, readable)
 		held := used()
 		defer func() {
 			if release != nil {
@@ -136,13 +137,13 @@ func TestRealtimeNotificationDelivery(t *testing.T) {
 		check(t, nil, 2, item.Title, nil)
 	})
 	for _, args := range [][3]string{{"wrong", token, member.ID}, {workspaceID, token, f.data.Viewer.ID}, {workspaceID, "", member.ID}, {workspaceID, token, "app_user"}} {
-		if raw, release, err := view.RealtimeNotificationPayload(ctx, ws, args[0], args[1], args[2], id); raw != nil || release != nil || !errors.Is(err, ErrAuthForbidden) {
+		if raw, release, err := view.RealtimeNotificationPayload(ctx, ws, args[0], args[1], args[2], id, readable); raw != nil || release != nil || !errors.Is(err, ErrAuthForbidden) {
 			t.Fatal("invalid identity accepted")
 		}
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := view.RealtimeNotificationPayload(cancelled, ws, workspaceID, token, member.ID, id); !errors.Is(err, context.Canceled) {
+	if _, _, err := view.RealtimeNotificationPayload(cancelled, ws, workspaceID, token, member.ID, id, readable); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 	check(t, func(n int) {

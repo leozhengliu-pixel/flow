@@ -501,6 +501,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				return err
 			}
 		}
+		if err := lockCallbackCycles(ctx, tx, workspace, batch.Update.CycleID, loaded, data.Issues); err != nil {
+			return err
+		}
 		remaining := map[string]bool{}
 		for _, issue := range data.Issues {
 			remaining[issue.ID] = true

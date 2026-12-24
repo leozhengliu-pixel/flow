@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,53 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 )
+
+func TestRealtimePersonalWorkspaceIdentity(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	peer := &server{store: openScaleServerTestStore(t, config)}
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	key := normalizeWorkspaceKey(idgen.New("personal-"))
+	create := func() domain.Bootstrap {
+		data := authRequest[domain.Bootstrap](t, f.admin, "POST", f.host.URL+"/api/workspaces",
+			map[string]any{"urlKey": key, "name": "Personal events", "tutorial": false}, "", http.StatusCreated)
+		f.resources.workspaces = append(f.resources.workspaces, data.Workspace.URLKey)
+		return data
+	}
+	f.data = create()
+	check := func(name string, user domain.User, want error) {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), authUserContextKey{}, user)
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/realtime/events", nil)
+		r.Header.Set("X-Workspace-Key", key)
+		event := domain.RealtimeEvent{Type: "notifications.batch_updated", ActorID: user.ID}
+		_, visible, err := peer.sessionEventFallback(r, &realtimeSession{workspaceID: f.data.Workspace.ID}, event)
+		w := httptest.NewRecorder()
+		if !errors.Is(err, want) || visible != (want == nil) || writeRealtimeRetry(w, err) != (want == store.ErrEventAccessStale) {
+			t.Errorf("%s: visible=%t err=%v retry=%q, want %v", name, visible, err, w.Body.String(), want)
+		}
+	}
+	check("not installed", f.data.Viewer, store.ErrEventAccessStale)
+	_, member := resourceAccessScaleJoin(t, f, "Reader", idgen.New("personal-")+"@example.test", "member")
+	if err := writer.RemoveMember(t.Context(), f.data.Workspace.ID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("removed", member, store.ErrAuthForbidden)
+	if err := peer.store.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[domain.Project](t, f.admin, "POST", f.host.URL+"/api/projects",
+		map[string]any{"name": "New project", "teamIds": []string{f.data.Teams[0].ID}}, key, http.StatusCreated)
+	check("behind", f.data.Viewer, nil)
+	moved := authRequest[domain.Bootstrap](t, f.admin, "PATCH", f.host.URL+"/api/workspaces/"+key,
+		map[string]string{"urlKey": normalizeWorkspaceKey(idgen.New("moved-")), "name": "Moved"}, key, http.StatusOK)
+	f.resources.workspaces[len(f.resources.workspaces)-1] = moved.Workspace.URLKey
+	f.data = create()
+	if peer.store.MustWorkspaceID(key) != moved.Workspace.ID || f.data.Workspace.ID == moved.Workspace.ID {
+		t.Fatal("expected the previous workspace at the reused address on the peer")
+	}
+	check("reused", f.data.Viewer, store.ErrEventAccessStale)
+}
 
 func TestRealtimeSessionPeerLag(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
@@ -408,6 +456,67 @@ func TestRealtimeSessionRosterRetry(t *testing.T) {
 			}
 			if strings.Contains(body, "retry:") != (change == "other-role") {
 				t.Fatalf("unexpected retry decision after %s", change)
+			}
+		})
+	}
+}
+
+func TestRealtimeNotificationReadOrder(t *testing.T) {
+	p := newNoticePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Inbox reader", idgen.New("reader-")+"@example.test", "member")
+	issue := p.issue(t, "Private", "private", p.data.Viewer)
+	service := p.peers.servers[0]
+	for _, kind := range []string{"notification.updated", "notification.created"} {
+		t.Run(kind, func(t *testing.T) {
+			id := idgen.New("notice_")
+			now := time.Now().UTC()
+			p.seed(t, func(data *domain.Bootstrap) {
+				data.Notifications = append(data.Notifications, domain.Notification{ID: id, RecipientID: user.ID,
+					Type: "comment", Category: "comments", SourceType: "issue", SourceID: issue.ID, IssueID: issue.ID,
+					Actor: data.Viewer, CreatedAt: now, UpdatedAt: now})
+			})
+			if readable, err := service.notificationReadable(t.Context(), p.workspace, user.ID, id); err != nil || readable {
+				t.Fatal("expected a hidden notification", err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			var removed, fetched bool
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if !removed && calledFrom("HiddenNotifications") {
+					removed = true
+					p.seed(t, func(data *domain.Bootstrap) {
+						data.Notifications = slices.DeleteFunc(data.Notifications, func(n domain.Notification) bool { return n.ID == id })
+					})
+				}
+				if kind == "notification.updated" && calledFrom("NotificationRecord") ||
+					kind == "notification.created" && calledFrom("RealtimeNotificationPayload") && strings.Contains(q, "THEN n.data END") {
+					if !removed {
+						t.Error("notification body read before visibility check")
+					}
+					fetched = true
+				}
+			})
+			host := p.peers.first
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/realtime/events", nil)
+			req.Header.Set("X-Workspace-Key", p.workspace)
+			for _, cookie := range client.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			rec := httptest.NewRecorder()
+			sent := false
+			w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+				if !sent {
+					sent = true
+					service.realtime.publish(p.workspace, domain.RealtimeEvent{ID: "removed-notice", Type: kind, AggregateID: id, CreatedAt: now})
+					service.realtime.publish(p.workspace, domain.RealtimeEvent{ID: "following-batch", Type: "notifications.batch_updated", ActorID: user.ID, Payload: []byte("{}"), CreatedAt: now})
+				} else if strings.Contains(rec.Body.String(), "following-batch") {
+					cancel()
+				}
+			}}
+			host.Config.Handler.ServeHTTP(w, req)
+			body := rec.Body.String()
+			if !removed || !fetched || strings.Contains(body, "removed-notice") || strings.Contains(body, id) || !strings.Contains(body, "following-batch") {
+				t.Fatalf("expected only the following batch, removed=%t fetched=%t", removed, fetched)
 			}
 		})
 	}

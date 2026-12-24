@@ -43,6 +43,68 @@ func TestIssueSessionProjectDeletion(t *testing.T) {
 	issueReferenceDeletion(t, "project", "session", false)
 }
 
+func TestIssueCallbackCycleRefresh(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	state := authRequest[domain.WorkflowState](t, f.admin, "POST", f.host.URL+"/api/teams/"+team+"/states",
+		map[string]string{"name": "Working", "type": "started"}, ws, http.StatusCreated)
+	cycle := domain.Cycle{ID: "current-cycle", TeamID: team, Status: "current"}
+	ctx := workspaceFixtureContext(t.Context())
+	if err := repo.MutateWorkspace(ctx, ws, "cycles.seeded", "", nil, func(data *domain.Bootstrap) error {
+		if data.CycleSettings == nil {
+			data.CycleSettings = map[string]domain.CycleSettings{}
+		}
+		data.CycleSettings[team] = domain.CycleSettings{Enabled: true, AutoAddStarted: true}
+		data.Cycles = append(data.Cycles, cycle)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer := &server{store: openScaleServerTestStore(t, config)}
+	checksOnFirst := 0
+	if config.Driver != "sqlite" {
+		if err := peer.store.ReloadWorkspace(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		checksOnFirst = 1
+	}
+	if err := repo.MutateWorkspace(ctx, ws, "cycles.removed", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = slices.DeleteFunc(data.Cycles, func(c domain.Cycle) bool { return c.ID == cycle.ID })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// SQLite has no callback locks. Exercise both creations on a current copy.
+	if config.Driver == "sqlite" {
+		if err := peer.store.ReloadWorkspace(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for request, want := range []int{checksOnFirst, 0} {
+		checks := 0
+		ctx := store.WithIssueRecordMutations(store.ContextWithActor(t.Context(), f.data.Viewer))
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "field='cycles' AND record_key=?") && strings.Contains(q, "NOWAIT") {
+				checks++
+			}
+		})
+		body := mustJSON(t, map[string]string{"title": "Active", "teamId": team, "stateId": state.ID})
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", bytes.NewReader(body))
+		r.Header.Set("X-Workspace-Key", ws)
+		r.Header.Set("Content-Type", "application/json")
+		r, closeReads := beginRequestResourceReads(r)
+		w := httptest.NewRecorder()
+		peer.createIssue(w, r)
+		closeReads()
+		issue := decodeRecorder[domain.Issue](t, w, http.StatusCreated)
+		if checks != want || issue.CycleID != nil || issue.State.ID != state.ID {
+			t.Fatalf("request %d: cycle checks=%d want %d, cycle assigned=%t state=%q", request+1, checks, want, issue.CycleID != nil, issue.State.ID)
+		}
+	}
+}
+
 func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst bool) {
 	t.Helper()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
@@ -235,7 +297,7 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		t.Fatalf("delete status %d, write status %d", d.Code, w.Code)
 	}
 	if deletingFirst {
-		if w.Code != http.StatusBadRequest && !(callback && w.Code == http.StatusConflict) && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
+		if w.Code != http.StatusBadRequest && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
 			t.Fatalf("expected missing target refusal, got %d", w.Code)
 		}
 	} else if w.Code != writeCode {

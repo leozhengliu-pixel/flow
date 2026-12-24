@@ -66,6 +66,8 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 			attached[p.ID] = true
 		}
 	}
+	var stale []metadataRecordKey
+	missing := false
 	for start := 0; start < len(projects); {
 		end, lock := start+1, ""
 		if attached[projects[start]] {
@@ -82,7 +84,7 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 		if err != nil {
 			return false, err
 		}
-		found := 0
+		found := make(map[string]bool, len(ids))
 		for rows.Next() {
 			var key, id string
 			if err := rows.Scan(&key, &id); err != nil {
@@ -93,14 +95,28 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 				rows.Close()
 				return false, ErrBoundedMetadataCoverage
 			}
-			found++
+			found[key] = true
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return false, err
 		}
-		if found != len(ids) {
-			return false, ErrConcurrentWrite
+		for _, id := range ids {
+			if found[id] {
+				continue
+			}
+			missing = true
+			if known, err := s.issueReferenceInstalled(ctx, workspace, RecordKey{"projects", id}); err != nil {
+				return false, err
+			} else if known {
+				stale = append(stale, metadataRecordKey{"projects", id})
+			}
 		}
+	}
+	if len(stale) != 0 {
+		return false, &metadataConflictError{keys: stale}
+	}
+	if missing {
+		return false, ErrConcurrentWrite
 	}
 	tx.progressJobs = append(tx.progressJobs, projects...)
 	return true, nil

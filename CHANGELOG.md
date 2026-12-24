@@ -9,8 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Unknown issue targets now return a validation error without retrying the write.
 - When you roll back a migration, issues added later stay in the workspace without the imported project, milestone, or cycle.
-- Issue creation checks that the cycle chosen by automation is still available.
-- Issues created from templates or assigned through triage check that the project still exists when saving.
+- You can create issues in workspaces that store workflow states and cycles inline.
+- Creating or editing an issue checks that the cycle chosen by automation is still available.
+- Creating an issue from a template or accepting a triage suggestion reports a validation error if the project was deleted.
 - Live Inbox updates keep their connection while other notifications change and recheck access before delivery.
 - Document saves apply pending changes before a title or text edit and report a conflict if another edit arrives during the retry. Waiting saves check which checkpoint was applied.
 - Moving a document checks the editor’s current role on the destination team.

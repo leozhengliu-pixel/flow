@@ -190,6 +190,32 @@ func checkpointPatchHandler(t *testing.T, f *checkpointHTTPFixture, peer *server
 	}
 }
 
+func TestDocumentCheckpointUnversionedBody(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	doc, receipt := f.seed(t, "Before")
+	peer := documentDetailPeer(t, f.db.config, f.db.key)
+	send := checkpointPatchHandler(t, f, peer)
+	refuse := func(body map[string]any) {
+		t.Helper()
+		w := send(t.Context(), f.owner, doc.ID, body)
+		head, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+		if w.Code != http.StatusConflict || err != nil || head.Receipt != receipt.Receipt {
+			t.Fatalf("PATCH %d, want 409 with the original checkpoint pending, unchanged=%t err=%v", w.Code, head.Receipt == receipt.Receipt, err)
+		}
+	}
+	refuse(map[string]any{"content": checkpointHTTPBase})
+	refuse(map[string]any{"title": "After", "contentData": checkpointHTTPRich(checkpointHTTPBase)})
+	refuse(map[string]any{"contentState": f.state})
+	if err := f.db.repo.RegisterDocumentBodyGeneration(t.Context(), f.db.key, doc.ID, firstNonEmpty(doc.CollaborationID, doc.ID), nil); err != nil {
+		t.Fatal(err)
+	}
+	refuse(map[string]any{"content": checkpointHTTPBase})
+	saved := authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
+	if saved.Version != doc.Version+1 || saved.Content != checkpointHTTPBase+" first" || saved.Title != doc.Title {
+		t.Fatal("expected only the checkpoint to be applied")
+	}
+}
+
 func TestDocumentCheckpointMixedPatch(t *testing.T) {
 	f := newCheckpointHTTPFixture(t)
 	teams, err := f.db.repo.ListTeamMembersForUser(t.Context(), f.db.workspaceID, f.db.users[0].ID)

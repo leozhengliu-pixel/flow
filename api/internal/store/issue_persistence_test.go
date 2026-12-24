@@ -788,12 +788,12 @@ func TestScaleIssuePersistenceCanonicalIdentityBoundary(t *testing.T) {
 
 func TestIssueProgressChecksEveryProject(t *testing.T) {
 	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
-		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"},
+		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"}, {ID: "other", Name: "Other"},
 	}, nil)
 	ws := f.data.Workspace.URLKey
 	view := scaleIssuePersistenceView(t, f, true, false)
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "project.deleted", "destination", nil, func(data *domain.Bootstrap) error {
-		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" })
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" || p.ID == "other" })
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -804,13 +804,19 @@ func TestIssueProgressChecksEveryProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination"}, nil, nil)
+	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination", "other", "unknown"}, nil,
+		[]domain.Issue{{ID: issue.ID, Project: &domain.ProjectSummary{ID: "other"}}})
 	if queued || len(tx.progressJobs) != 0 {
 		t.Fatal("queued progress for a partial project set")
 	}
 	_ = tx.Rollback()
 	if !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("expected concurrent project change, got %v", err)
+	}
+	keys, ok := conflictedMetadataKeys(err)
+	want := []metadataRecordKey{{"projects", "destination"}, {"projects", "other"}}
+	if !ok || !slices.Equal(keys, want) {
+		t.Fatalf("refresh keys=%v, want %v", keys, want)
 	}
 	var project string
 	if err := f.db.QueryRowContext(t.Context(), "SELECT project_id FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID).Scan(&project); err != nil || project != issue.Project.ID {
@@ -913,5 +919,67 @@ func TestIssueExistingProjectProgressRead(t *testing.T) {
 	scaleIssuePersistenceUpdate(t, view, f.data.Workspace.URLKey, issue, false, ctx)
 	if reads != 1 {
 		t.Fatalf("progress reads=%d, want 1", reads)
+	}
+}
+
+func TestIssueCallbackCycleEdit(t *testing.T) {
+	for _, shape := range []string{"edit", "batch"} {
+		t.Run(shape, func(t *testing.T) {
+			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+			ws := f.data.Workspace.URLKey
+			cycle := domain.Cycle{ID: "current-cycle", TeamID: issue.Team.ID, Status: "current"}
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "cycles.seeded", "", nil, func(data *domain.Bootstrap) error {
+				data.Cycles = append(data.Cycles, cycle)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := scaleIssuePersistenceView(t, f, true, false)
+			input := domain.IssueUpdateInput{StateID: new("p21-completed")}
+			assign := func(data *domain.Bootstrap, target *domain.Issue) error {
+				target.State = domain.WorkflowState{ID: *input.StateID, TeamID: issue.Team.ID, Type: "completed", Name: "Completed"}
+				target.CycleID = &cycle.ID
+				return nil
+			}
+			write := func() error {
+				if shape == "batch" {
+					return runIssueBatchTarget(t, view, ws, issue.ID, input, func(data *domain.Bootstrap) error {
+						return assign(data, &data.Issues[0])
+					})
+				}
+				_, err := view.UpdateIssueRecord(t.Context(), ws, issue.ID, &issue.Version, IssueMutationScope{Payload: input}, assign)
+				return err
+			}
+			if f.dialect != "sqlite" {
+				writer := beginFenceTx(t, f.SQLiteStore)
+				var id string
+				if err := writer.QueryRowContext(t.Context(), "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND record_key=? FOR UPDATE", ws, cycle.ID).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				err := write()
+				if releaseErr := writer.Rollback(); releaseErr != nil {
+					t.Fatal(releaseErr)
+				}
+				if !errors.Is(err, ErrConcurrentWrite) || databaseLockWait(err) {
+					t.Fatalf("held cycle: %v", err)
+				}
+			}
+			if err := write(); err != nil {
+				t.Fatal(err)
+			}
+			var stored string
+			if err := f.db.QueryRowContext(t.Context(), "SELECT cycle_id FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID).Scan(&stored); err != nil || stored != cycle.ID {
+				t.Fatalf("stored cycle=%q err=%v", stored, err)
+			}
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "field='cycles' AND record_key=?") {
+					t.Error("unchanged cycle checked again")
+				}
+			})
+			_, err := view.UpdateIssueRecord(ctx, ws, issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: new("Renamed")}}, func(_ *domain.Bootstrap, target *domain.Issue) error { target.Title = "Renamed"; return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

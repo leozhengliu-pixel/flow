@@ -422,11 +422,52 @@ func TestIssueCreateProjectRetiredRoot(t *testing.T) {
 	}
 }
 
+func TestIssueCreateInlineWorkflowTargets(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	ws := p.data.Workspace.URLKey
+	cycle := domain.Cycle{ID: "active-cycle", TeamID: p.input.TeamID, Status: "current"}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.inline_workflow", "", nil, func(data *domain.Bootstrap) error {
+		// A separate overlong key keeps each collection in the root.
+		long := strings.Repeat("x", 192)
+		data.Cycles = append(data.Cycles, cycle, domain.Cycle{ID: long})
+		data.States = append(data.States, domain.WorkflowState{ID: long})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	ctx := p.bind(t)
+	for field, id := range map[string]string{"cycles": cycle.ID, "states": *p.input.StateID} {
+		inline, err := metadataFieldStoredInline(ctx, f.db, f.dialect, ws, field)
+		if err != nil || !inline {
+			t.Fatalf("%s inline=%t err=%v", field, inline, err)
+		}
+		tx := beginFenceTx(t, f.SQLiteStore)
+		if err := lockWorkflowTarget(ctx, tx, ws, field, id); err != nil {
+			t.Errorf("inline %s: %v", field, err)
+		}
+		_ = tx.Rollback()
+	}
+	n, err := p.create(ctx, func(data *domain.Bootstrap) error {
+		data.Issues[0].CycleID = &cycle.ID
+		return projectIssueCallback(data)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, err := p.store.IssueRecord(ctx, ws, fmt.Sprintf("issue_%d", n))
+	if err != nil || issue.State.ID != *p.input.StateID || optionalString(issue.CycleID) != cycle.ID {
+		t.Fatalf("stored state=%q cycle=%q err=%v", issue.State.ID, optionalString(issue.CycleID), err)
+	}
+}
+
 func TestIssueCreateSessionCycleLock(t *testing.T) {
-	for _, shape := range []string{"simple", "project"} {
+	for _, shape := range []string{"simple", "project", "unbound"} {
 		t.Run(shape, func(t *testing.T) {
 			f, p := projectIssueFixture(t)
-			if shape == "simple" {
+			if shape != "project" {
 				p.input.ProjectID, p.input.StateID = nil, nil
 			}
 			ws := p.data.Workspace.URLKey
@@ -440,7 +481,11 @@ func TestIssueCreateSessionCycleLock(t *testing.T) {
 			if err := p.store.ReloadWorkspace(t.Context(), ws); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(p.bind(t), 15*time.Second)
+			ctx := ContextWithActor(t.Context(), p.data.Viewer)
+			if shape != "unbound" {
+				ctx = p.bind(t)
+			}
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
 			callback := func(data *domain.Bootstrap) error {
 				index := slices.IndexFunc(data.Cycles, func(c domain.Cycle) bool {
@@ -476,6 +521,17 @@ func TestIssueCreateSessionCycleLock(t *testing.T) {
 			}
 			if _, err := p.create(ctx, callback); err != nil || p.events.Load() != 1 {
 				t.Fatalf("cycle released: events=%d err=%v", p.events.Load(), err)
+			}
+			if shape == "unbound" {
+				p.input.CycleID = &cycle.ID
+				explicit := WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "field='cycles' AND record_key=?") {
+						t.Error("explicit cycle checked again")
+					}
+				})
+				if _, err := p.create(explicit, callback); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if shape == "simple" {
 				plain := WithSQLStatementObserver(ctx, func(q string) {
