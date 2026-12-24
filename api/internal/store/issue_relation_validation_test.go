@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -55,7 +56,7 @@ func TestRelationProfileValidation(t *testing.T) {
 }
 
 func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
-	for _, mode := range []string{"unowned", "quota", "callback-error", "cancel-after-callback", "title", "epoch", "session"} {
+	for _, mode := range []string{"unowned", "quota", "callback-error", "cancel-after-callback", "title", "epoch", "session", "expired-key"} {
 		t.Run(mode, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Relation admission"}}, nil)
 			workspace := f.data.Workspace.URLKey
@@ -96,6 +97,10 @@ func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
 			if mode == "session" {
 				ctx = WithIssueFamilyAccess(ctx, AccessContext{WorkspaceID: f.data.Workspace.ID, PrincipalID: f.data.Viewer.ID}, "expired", nil)
 			}
+			if mode == "expired-key" {
+				expired := time.Unix(1, 0)
+				ctx = WithIssueFamilyAccess(ctx, AccessContext{WorkspaceID: f.data.Workspace.ID, PrincipalID: f.data.Viewer.ID}, "", &domain.APIKey{ExpiresAt: &expired})
+			}
 			var issueLocks int
 			ctx = WithSQLStatementObserver(ctx, func(query string) {
 				if strings.Contains(query, " FROM issue_records ") && strings.HasSuffix(query, " FOR UPDATE") {
@@ -130,7 +135,7 @@ func TestRelationAdmissionRollbackAndRelease(t *testing.T) {
 			switch mode {
 			case "quota":
 				expected = ErrMetadataWorkBudget
-			case "session":
+			case "session", "expired-key":
 				expected = ErrAuthForbidden
 			case "epoch":
 				expected = ErrResourceAccessChanged

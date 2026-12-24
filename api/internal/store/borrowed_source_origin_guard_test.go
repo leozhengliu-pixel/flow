@@ -238,7 +238,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "db8b4aad7dd95eee501da8a5901d35819a9e58844cba56d74cbcc1b4e8bbe72e",
+		"database.go":               "ae65ece564a8704f91efdc50e865032d88d7a229751ebaae30079f29aaedac98",
 		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",

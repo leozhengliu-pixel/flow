@@ -382,10 +382,6 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 		return err
 	}
-	if !tx.familyDeadline.IsZero() && !time.Now().Before(tx.familyDeadline) {
-		_ = tx.Rollback()
-		return ErrAuthForbidden
-	}
 	if check != nil {
 		if err := check(); err != nil {
 			_ = tx.Rollback()
@@ -412,6 +408,13 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		return err
+	}
+	if !tx.familyDeadline.IsZero() && !time.Now().Before(tx.familyDeadline) {
+		_ = tx.Rollback()
+		if write != nil {
+			write.fail()
+		}
+		return ErrAuthForbidden
 	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
