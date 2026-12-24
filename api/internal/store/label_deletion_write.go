@@ -14,11 +14,13 @@ import (
 // deletion patches the installed source with exactly the records it
 // changed in SQL and publishes the committed event to both sinks.
 func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace, eventType, id string, group bool, mutate func(*domain.Bootstrap) error) error {
-	proof, err := s.labelDeletionProof(ctx, workspace)
-	if err != nil {
+	var proof *labelDeletionProof
+	prepare := func(ctx context.Context) error {
+		var err error
+		proof, err = s.labelDeletionProof(ctx, workspace)
 		return labelAuthorizationError(err)
 	}
-	return s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+	return s.preparedSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), prepare, func(ctx context.Context, a *smallRecordAttempt) error {
 		// Admission can outlive the session and the membership. Recheck both
 		// after the queue and keep them stable until the deletion commits.
 		if err := proof.lock(ctx, a); err != nil {
@@ -81,6 +83,18 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		}
 		if err := a.owner.reserve(ctx, 4*uint64(len(event.Payload))+256); err != nil {
 			return err
+		}
+		// Hold the epochs in workspace ID order from here through commit.
+		if proof != nil {
+			for _, v := range proof.versions {
+				epoch, err := lockAuthzEpochRow(ctx, a.tx, v.id, authzEpochShared)
+				if err != nil {
+					return labelAuthorizationError(err)
+				}
+				if epoch != v.epoch {
+					return ErrConcurrentWrite
+				}
+			}
 		}
 		if err := insertLabelDeletionEvent(ctx, a.tx, event, a.workspace, a.base.workspaceID, job); err != nil {
 			return err

@@ -182,8 +182,7 @@ func (p *labelDeletionProof) checkSession(ctx context.Context, a *smallRecordAtt
 	return nil
 }
 
-// check runs before the commit and locks the policy epochs last. The session
-// is already held, but it may have expired since.
+// Check expiry and workspace identity again with the epochs already held.
 func (p *labelDeletionProof) check(ctx context.Context, a *smallRecordAttempt) error {
 	if p == nil {
 		return nil
@@ -192,9 +191,6 @@ func (p *labelDeletionProof) check(ctx context.Context, a *smallRecordAttempt) e
 		return err
 	}
 	for _, v := range p.versions {
-		if err := a.store.lockBodyPolicy(ctx, a.tx, v.workspace, v.epoch, a.shareLock); err != nil {
-			return labelAuthorizationError(err)
-		}
 		stamp, epoch, err := a.store.accessStampAndEpochFrom(ctx, a.tx, v.workspace)
 		if err != nil {
 			return labelAuthorizationError(err)

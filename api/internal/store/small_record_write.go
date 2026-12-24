@@ -24,6 +24,10 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 // The initial transaction can be a read snapshot for a writer that ends
 // preparation and opens a separate transaction for the commit fence.
 func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
+	return s.preparedSmallRecordAttempts(ctx, workspace, requireCurrentSource, initial, nil, apply)
+}
+
+func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) error, apply func(context.Context, *smallRecordAttempt) error) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	if workspace == "" {
@@ -32,6 +36,12 @@ func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string,
 		s.mu.RUnlock()
 	}
 	attempt := func(ctx context.Context) (err error) {
+		// End any authorization snapshot before borrowing the write connection.
+		if prepare != nil {
+			if err := prepare(ctx); err != nil {
+				return err
+			}
+		}
 		owner := &ResourceRead{store: s}
 		defer owner.Close()
 		var a *smallRecordAttempt

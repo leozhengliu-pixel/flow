@@ -491,3 +491,53 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestLabelDeletionRechecksMovedEpoch(t *testing.T) {
+	for _, mode := range []string{"unchanged", "revoked", "continuous"} {
+		t.Run(mode, func(t *testing.T) {
+			f, labels := labelBurstFixture(t, 1)
+			view := prepareLabelBurstView(t, f)
+			ws, id, actor := f.data.Workspace.URLKey, labels[0].ID, f.data.Viewer
+			checks, events, locks, inserts := 0, 0, 0, 0
+			view.SetRealtimeSink(func(string, domain.RealtimeEvent) { events++ })
+			ctx := WithLabelDeletionAuthorization(ContextWithActor(t.Context(), actor), LabelDeletionAuthorization{
+				WorkspaceID: f.data.Workspace.ID, PrincipalID: actor.ID,
+				Check: func(context.Context, domain.Bootstrap, IssueRecordAccess) error {
+					checks++
+					if checks == 1 || mode == "continuous" {
+						// The proof already holds its snapshot. Change the live epoch.
+						advanceCommentEpoch(t, t.Context(), f)
+					} else if mode == "revoked" {
+						return ErrAuthForbidden
+					}
+					return nil
+				},
+			})
+			ctx = WithSQLStatementObserver(ctx, func(q string) {
+				if strings.HasPrefix(q, "SELECT epoch,") && strings.Contains(q, "FROM workspace_authz_epochs WHERE workspace_id=?") {
+					if view.dialect != "sqlite" && !strings.HasSuffix(q, " FOR SHARE") {
+						t.Error("expected a shared epoch lock")
+					}
+					locks++
+				}
+				if strings.HasPrefix(q, "INSERT INTO domain_events(") {
+					inserts++
+					if locks != checks {
+						t.Error("event inserted before the epoch check")
+					}
+				}
+			})
+			err := view.MutateLabelDeletion(ctx, ws, "label.deleted", id, false, removeTestLabel(id))
+			wantChecks, wantEvents, wantErr := 2, 1, error(nil)
+			switch mode {
+			case "revoked":
+				wantEvents, wantErr = 0, ErrAuthForbidden
+			case "continuous":
+				wantChecks, wantEvents, wantErr = fullMutationAttempts, 0, ErrDatabaseWriteBusy
+			}
+			if !errors.Is(err, wantErr) || checks != wantChecks || inserts != wantEvents || events != wantEvents {
+				t.Fatalf("checks=%d locks=%d inserts=%d events=%d err=%v", checks, locks, inserts, events, err)
+			}
+		})
+	}
+}
