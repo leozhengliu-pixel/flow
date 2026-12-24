@@ -362,6 +362,38 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 			})
 		}
 	}
+	t.Run("live references for related reads", func(t *testing.T) {
+		base := f.host.URL + "/api/documents"
+		first := authRequest[domain.Document](t, f.admin, http.MethodPost, base, map[string]any{"title": "Before rename", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
+		current := authRequest[domain.Document](t, f.admin, http.MethodPatch, base+"/"+first.ID, map[string]any{"title": "After rename"}, f.key, http.StatusOK)
+		if !slices.Contains(current.PreviousSlugIDs, first.SlugID) {
+			t.Fatal("missing previous slug")
+		}
+		private := create(t, f.private, "", "", "")
+		check := func(ref string, want int) {
+			t.Helper()
+			for _, suffix := range []string{"/history", "/comments", "/access", "/permissions", "/subscribers"} {
+				if status, _ := own(outside, ref, suffix)(http.MethodGet, nil); status != want {
+					t.Errorf("GET %s%s returned %d, want %d", ref, suffix, status, want)
+				}
+			}
+		}
+		check(first.ID, http.StatusOK)
+		check(current.SlugID, http.StatusOK)
+		check(first.SlugID, http.StatusForbidden)
+		check(private, http.StatusForbidden)
+		list := func(live bool) {
+			t.Helper()
+			status, body := outside.send(t, http.MethodGet, "/api/documents", nil)
+			if status != http.StatusOK || strings.Contains(body, first.ID) != live || strings.Contains(body, private) {
+				t.Errorf("list returned %d, public listed %t, private listed %t", status, strings.Contains(body, first.ID), strings.Contains(body, private))
+			}
+		}
+		list(true)
+		deleteDocument(t, first.ID)
+		check(first.ID, http.StatusForbidden)
+		list(false)
+	})
 	// Whoever deleted a document brings it back only while they have access.
 	t.Run("an admin who deleted the document and left the team", func(t *testing.T) {
 		leaving, user := join("Leaving admin", "admin", f.public, f.private)
