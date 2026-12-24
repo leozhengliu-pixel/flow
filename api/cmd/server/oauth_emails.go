@@ -80,7 +80,7 @@ func (m *smtpMailer) applicationRevokedMessage(to, appName, workspaceName string
 
 // notifyApplicationInstalled emails installer after an application's first (or renewed) installation in workspace.
 // Delivery failures are logged: the installation itself has succeeded.
-func (s *server) notifyApplicationInstalled(workspace domain.Bootstrap, installer domain.User, appName string, teamIDs []string, allPublicTeams bool) {
+func (s *server) notifyApplicationInstalled(ctx context.Context, workspace domain.Bootstrap, installer domain.User, appName string, teamIDs []string, allPublicTeams bool) {
 	if s.mailer == nil || installer.App || strings.TrimSpace(installer.Email) == "" {
 		return
 	}
@@ -96,7 +96,7 @@ func (s *server) notifyApplicationInstalled(workspace domain.Bootstrap, installe
 	}
 	message, err := s.mailer.applicationInstalledMessage(installer.Email, appName, workspace.Workspace, names, allPublicTeams)
 	if err == nil {
-		err = s.mailer.deliver(message)
+		err = s.mailer.deliver(ctx, message)
 	}
 	if err != nil {
 		log.Printf("Application installed email workspace=%s: %v", workspace.Workspace.URLKey, err)
@@ -114,7 +114,7 @@ func (s *server) notifyApplicationRevoked(ctx context.Context, app domain.OAuthA
 	}
 	message, err := s.mailer.applicationRevokedMessage(creator.Email, app.Name, workspaceName)
 	if err == nil {
-		err = s.mailer.deliver(message)
+		err = s.mailer.deliver(ctx, message)
 	}
 	if err != nil {
 		log.Printf("Application revoked email client=%s: %v", app.ClientID, err)

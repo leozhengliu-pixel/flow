@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -112,10 +113,10 @@ func (m *smtpMailer) notificationMessage(to, key, subject string, items []notifi
 	return mailMessage{To: to, Subject: headerText(subject), Text: text.String(), HTML: html, ListUnsubscribe: settings}, nil
 }
 
-func (m *smtpMailer) sendNotificationEmail(to, key, subject string, items []notificationEmailItem, hidden bool) error {
+func (m *smtpMailer) sendNotificationEmail(ctx context.Context, to, key, subject string, items []notificationEmailItem, hidden bool) error {
 	message, err := m.notificationMessage(to, key, subject, items, hidden)
 	if err != nil {
 		return err
 	}
-	return m.deliver(message)
+	return m.deliver(ctx, message)
 }

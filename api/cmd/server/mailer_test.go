@@ -192,10 +192,10 @@ func TestPlainEmailIsQuotedPrintableText(t *testing.T) {
 
 func TestSMTPMailerRejectsHeaderInjectionBeforeConnecting(t *testing.T) {
 	mailer := &smtpMailer{host: "127.0.0.1", port: "1", from: "flow@example.test"}
-	if err := mailer.send("victim@example.test\r\nBcc: attacker@example.test", "Subject", "Body", "https://example.test"); err == nil || !strings.Contains(err.Error(), "invalid email header") {
+	if err := mailer.send(t.Context(), "victim@example.test\r\nBcc: attacker@example.test", "Subject", "Body", "https://example.test"); err == nil || !strings.Contains(err.Error(), "invalid email header") {
 		t.Fatalf("header injection error=%v", err)
 	}
-	if err := mailer.send("victim@example.test", "Subject\nBcc: attacker@example.test", "Body", "https://example.test"); err == nil {
+	if err := mailer.send(t.Context(), "victim@example.test", "Subject\nBcc: attacker@example.test", "Body", "https://example.test"); err == nil {
 		t.Fatal("subject header injection was accepted")
 	}
 }

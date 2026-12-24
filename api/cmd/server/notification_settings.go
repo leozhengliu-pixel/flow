@@ -155,7 +155,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		if len(sendable) == 0 {
 			continue
 		}
-		err = s.mailer.sendNotificationEmail(recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
+		err = s.mailer.sendNotificationEmail(ctx, recipient.Email, workspace, fmt.Sprintf("Flow: %d notifications", len(sendable)), items, data.WorkspaceSettings.HIPAACompliance)
 		s.finishNotificationDigest(ctx, workspace, sendable, now, err)
 	}
 }

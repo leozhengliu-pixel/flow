@@ -2395,7 +2395,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]any{"user": user, "verificationRequired": true}
 	if s.mailer != nil {
-		if err := s.mailer.sendVerification(user.Email, token); err != nil {
+		if err := s.mailer.sendVerification(r.Context(), user.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Account created, but the verification email could not be sent")
 			return
 		}
@@ -2419,7 +2419,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendVerification(input.Email, token); err != nil {
+		if err := s.mailer.sendVerification(r.Context(), input.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send verification email")
 			return
 		}
@@ -2545,7 +2545,7 @@ func (s *server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]any{"sent": true}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendPasswordReset(input.Email, token); err != nil {
+		if err := s.mailer.sendPasswordReset(r.Context(), input.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send password reset email")
 			return
 		}
@@ -2609,7 +2609,7 @@ func (s *server) magicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendMagicLink(input.Email, token); err != nil {
+		if err := s.mailer.sendMagicLink(r.Context(), input.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send login email")
 			return
 		}
@@ -2692,7 +2692,7 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.mailer != nil {
-			if err := s.mailer.sendInvitation(item.Email, data.Workspace.Name, authUser(r), item.Token); err != nil {
+			if err := s.mailer.sendInvitation(r.Context(), item.Email, data.Workspace.Name, authUser(r), item.Token); err != nil {
 				writeError(w, http.StatusBadGateway, "Invitation created, but the email could not be sent")
 				return
 			}
@@ -2933,7 +2933,7 @@ func (s *server) resendInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.mailer != nil {
 		// The resent email comes from whoever resent it, so replies reach someone who is acting on it now.
-		err = s.mailer.sendInvitation(invitation.Email, data.Workspace.Name, authUser(r), invitation.Token)
+		err = s.mailer.sendInvitation(r.Context(), invitation.Email, data.Workspace.Name, authUser(r), invitation.Token)
 	}
 	if !devAuthTokens() {
 		invitation.Token = ""

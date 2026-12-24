@@ -117,7 +117,7 @@ func (s *server) afterSignIn(w http.ResponseWriter, r *http.Request, session dom
 		decorateAccountSession(&device, r)
 		message, err := s.mailer.newLoginMessage(user.Email, workspaceKey, device.Name, authClientAddress(r), now)
 		if err == nil {
-			err = s.mailer.deliver(message)
+			err = s.mailer.deliver(r.Context(), message)
 		}
 		if err != nil {
 			log.Printf("New login email: %v", err)
@@ -133,7 +133,7 @@ func (s *server) afterSignIn(w http.ResponseWriter, r *http.Request, session dom
 			var message mailMessage
 			message, err = s.mailer.welcomeMessage(user.Email, workspaceKey, unsubscribe)
 			if err == nil {
-				err = s.mailer.deliver(message)
+				err = s.mailer.deliver(r.Context(), message)
 			}
 		}
 		if err != nil {
@@ -167,7 +167,7 @@ func (s *server) sendDueOnboardingEmails(ctx context.Context, now time.Time) {
 			var message mailMessage
 			message, err = s.mailer.mcpOnboardingMessage(user.Email, workspaceKey, unsubscribe)
 			if err == nil {
-				err = s.mailer.deliver(message)
+				err = s.mailer.deliver(ctx, message)
 			}
 		}
 		if err != nil {

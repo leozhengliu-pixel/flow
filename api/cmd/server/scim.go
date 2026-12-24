@@ -414,7 +414,7 @@ func (s *server) scimUsers(w http.ResponseWriter, r *http.Request) {
 func (s *server) sendSCIMInvitation(r *http.Request, item store.SCIMUser) {
 	if item.Invitation != nil && s.mailer != nil {
 		if inviter, err := s.store.UserByID(context.WithoutCancel(r.Context()), item.Invitation.InviterID); err == nil {
-			if err := s.mailer.sendInvitation(item.Invitation.Email, item.InvitationWorkspace, inviter, item.Invitation.Token, item.Invitation.Role); err != nil {
+			if err := s.mailer.sendInvitation(r.Context(), item.Invitation.Email, item.InvitationWorkspace, inviter, item.Invitation.Token, item.Invitation.Role); err != nil {
 				log.Printf("scim: invitation email for a linked account was not sent: %v", err)
 			}
 		}
