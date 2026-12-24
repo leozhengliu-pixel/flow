@@ -173,6 +173,7 @@ func TestPurgeContinuesAfterWorkRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
 	b := authRequest[domain.Team](t, f.admin, "POST", f.host.URL+"/api/workspaces/"+f.key+"/teams", map[string]any{"name": "Second", "key": "SCD"}, "", 201)
 	f.issueOf(t, f.private)
 	for _, id := range []string{f.private, b.ID} {
