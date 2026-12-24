@@ -202,6 +202,17 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		if handled {
 			return handled, err
 		}
+		if optimistic && request.request.InstalledCopy && (reason == residentStampMoved || reason == residentCopyBudget) {
+			// Switching sources once leaves the SQL writer its full retry allowance.
+			request = &documentUpdateImageProfile{request: request.request, scope: request.scope}
+			request.request.InstalledCopy = false
+			if reason == residentStampMoved {
+				countSaveLookup("installed-copy.moved")
+			}
+			traceDocumentFallback(ctx, reason, "retry")
+			attempt--
+			continue
+		}
 		if attempt >= attemptLimit {
 			return finish(reason)
 		}
@@ -212,15 +223,6 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 			deadlineRetries++
 		} else if !residentRaceReason(reason) {
 			return finish(reason)
-		}
-		if reason == residentStampMoved && optimistic {
-			// Any write moves the workspace's stamp. The next attempt
-			// compares the records of this save instead.
-			request = &documentUpdateImageProfile{request: request.request, scope: request.scope}
-			request.request.InstalledCopy = false
-			countSaveLookup("installed-copy.moved")
-			traceDocumentFallback(ctx, reason, "retry")
-			continue
 		}
 		if optimistic {
 			if retryUntil.IsZero() {
@@ -266,6 +268,7 @@ const (
 const (
 	residentBehind                   = "generation behind the stored stamp"
 	residentStampMoved               = "stored stamp moved"
+	residentCopyBudget               = "installed copy work budget"
 	residentSaveBeforeCommitDeadline = "document transaction deadline"
 	residentChunkedBody              = "document body stored in chunks"
 )

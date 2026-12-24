@@ -54,10 +54,16 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	// business connection. Do not carry a revision check across the reads.
 	initial, epoch, err := e.saveAccessStamp(ctx)
 	if err != nil {
+		e.owner.Close()
 		return err
 	}
 	if e.owner.source != nil {
-		if prepared, err := e.prepareInstalled(ctx, initial, epoch, payload, mutate); prepared || err != nil {
+		prepared, err := e.prepareInstalled(ctx, initial, epoch, payload, mutate)
+		if errors.Is(err, ErrMetadataWorkBudget) {
+			// The callback may already have staged changes. Start a fresh edit.
+			return residentFallback(residentCopyBudget)
+		}
+		if prepared || err != nil {
 			return err
 		}
 	}
@@ -137,7 +143,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 		return false, nil
 	}
 	base, err := readDocumentPointBase(ctx, e.owner, source, e.profile.request, false)
-	if errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrBoundedMetadataCoverage) {
+	if errors.Is(err, ErrBoundedMetadataCoverage) {
 		return false, nil // SQL reads less of the workspace.
 	}
 	if err != nil {
@@ -153,8 +159,6 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 		return false, PreWriteDatabaseError(err)
 	}
 	defer tx.Rollback()
-	// Memberships change without moving the stamp.
-	base.data.Members, base.data.TeamMembers = nil, nil
 	if err := e.readSavePrincipal(ctx, tx); err != nil {
 		return false, err
 	}
@@ -176,8 +180,12 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	if err := e.checkSaveAuthority(ctx); err != nil {
 		return false, err
 	}
-	if err := e.profile.request.PrepareEditorSave(ctx, base.data); err != nil {
-		return false, err
+	if prepare := e.profile.request.PrepareEditorSave; prepare != nil {
+		if err := prepare(ctx, base.data); errors.Is(err, ErrBoundedMetadataCoverage) {
+			return false, nil // SQL supplies the notification directory.
+		} else if err != nil {
+			return false, err
+		}
 	}
 	countSaveLookup("installed-copy.used")
 	traceMark(ctx, "point_read")
@@ -256,7 +264,7 @@ func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx)
 	}
 	data := &e.base.data
 	e.actor = mutationInputActor(actor)
-	pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: e.store.db, workspace: e.workspace, reader: tx})
+	pinned := context.WithValue(e.owner.metadataOutputContext(ctx), workspaceReadKey{}, workspaceRead{database: e.store.db, workspace: e.workspace, reader: tx})
 	_, role, teams, err := e.store.resourceAccessPrincipal(pinned, e.saveFence.stamp.workspaceID, actor.ID, func(size uint64) error { return e.owner.reserve(ctx, size) })
 	if err != nil {
 		return err

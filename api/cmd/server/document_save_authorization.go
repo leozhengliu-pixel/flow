@@ -173,7 +173,7 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 			// Prepared from the installed copy, which does not vouch for members.
 			*directory = s.documentMemberDirectory(r.WithContext(ctx))
 			if !directory.loaded {
-				return store.ErrDatabaseWriteBusy
+				return store.ErrBoundedMetadataCoverage
 			}
 			directory.activeOnly = true
 		} else if directory != nil {
