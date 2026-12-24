@@ -15,9 +15,9 @@ func (e issueEditRefusal) Error() string { return string(e) }
 
 const issueParentForbidden issueEditRefusal = "Only people who can edit an issue can change its parent issue"
 
-// issueEditors decides which stored issues the caller of a request may edit. A
-// write that changes another issue than the one its route was authorized for
-// asks it, with the issue that it has just read.
+// issueEditors decides which stored issues the caller of a request may edit or
+// read. A write that changes another issue than the one its route was
+// authorized for asks it, with the issue that it has just read.
 type issueEditors struct {
 	disabled bool
 	// The caller's access and, when an application acts for a person, the
@@ -50,6 +50,19 @@ func (s *server) issueEditors(r *http.Request) (issueEditors, error) {
 // write has loaded give the grants of the issue's ancestors; issues
 // and memberships outside the teams of a limited key give nothing.
 func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue) bool {
+	return e.all(issue, loaded, func(_ store.AccessContext, data domain.Bootstrap) bool {
+		return issuePermissionRank(issueRole(s, data, issue)) >= issuePermissionRank("editor")
+	})
+}
+
+// sees reports whether the caller may read the issue, by its team or a grant.
+func (e issueEditors) sees(issue domain.Issue, loaded []domain.Issue) bool {
+	return e.all(issue, loaded, func(view store.AccessContext, data domain.Bootstrap) bool {
+		return view.TeamContentAllowed(issue.Team.ID) || issueGrantedRole(data, issue) != ""
+	})
+}
+
+func (e issueEditors) all(issue domain.Issue, loaded []domain.Issue, may func(store.AccessContext, domain.Bootstrap) bool) bool {
 	if e.disabled {
 		return true
 	}
@@ -64,6 +77,6 @@ func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue
 				data.Issues = append(data.Issues, item)
 			}
 		}
-		return issuePermissionRank(issueRole(s, data, issue)) < issuePermissionRank("editor")
+		return !may(view, data)
 	})
 }

@@ -319,6 +319,7 @@ dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
+dialect	./cmd/server	TestRemovedRelationNeedsSightOfBothIssues
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks

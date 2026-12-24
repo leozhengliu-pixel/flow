@@ -5815,7 +5815,7 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 	id, relationID := r.PathValue("id"), r.PathValue("relationId")
 	input := map[string]string{"relationId": relationID}
-	// Only the stored relation tells whether it is the one to the parent.
+	// Only the stored relation names the other issue and whether it is the parent.
 	editors, err := s.issueEditors(r)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
@@ -5845,6 +5845,10 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 		if target, err := issueByID(data, removed.RelatedIssueID); err == nil {
 			if !toolAccess(r.Context()).issue(s, *target, "viewer") {
 				return store.ErrAuthForbidden
+			}
+			// Reading leaves out a relation to an issue that the caller cannot see.
+			if !editors.sees(*target, data.Issues) {
+				return errNotFound
 			}
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
 			if removed.Type == "parent_of" || removed.Type == "sub_issue_of" {
