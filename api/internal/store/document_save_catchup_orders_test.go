@@ -225,6 +225,13 @@ func TestDocumentSaveCatchUpBusyKey(t *testing.T) {
 		t.Fatalf("busy publication, sequenced %t, err %v", sequenced, err)
 	}
 	unlock()
+	edit := residentDocumentEdit{store: view, workspace: ws}
+	if source, err := edit.takeSaveCopy(ctx); err != errMutationCopyStale || source != nil {
+		if source != nil {
+			source.Release()
+		}
+		t.Errorf("save must use SQL while the key use is pending, got %v", err)
+	}
 	var trace WorkspaceReloadTrace
 	read := WithWorkspaceReloadTrace(t.Context(), &trace)
 	func() {
@@ -239,6 +246,10 @@ func TestDocumentSaveCatchUpBusyKey(t *testing.T) {
 		t.Fatalf("key refresh failed, full %d", trace.FullAttempts)
 	}
 	coldIncrementalAssertExact(t, f, view, ws, "after busy key use")
+	view.markSaveUnpublished(ws, f.data.Workspace.ID, false)
+	view.markUnpublished(ws)
+	view.markSaveUnpublished(ws, f.data.Workspace.ID, false)
+	assertUnpublishedThenRefreshed(t, f, view, ws)
 }
 
 func TestDocumentSaveCatchUpRemoved(t *testing.T) {
@@ -269,6 +280,11 @@ func TestDocumentSaveCatchUpRemoved(t *testing.T) {
 		view.markUnpublished(ws)
 		if !view.WorkspaceUnpublished(ws) {
 			t.Fatal("general mark missing before first load")
+		}
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := view.RefreshUnpublishedWorkspace(canceled, ws); err == nil || !view.WorkspaceUnpublished(ws) {
+			t.Fatalf("canceled refresh must keep the mark, got %v", err)
 		}
 		err := view.RefreshUnpublishedWorkspace(t.Context(), ws)
 		if purge && !errors.Is(err, sql.ErrNoRows) || !purge && err != nil || view.WorkspaceUnpublished(ws) {
