@@ -240,3 +240,34 @@ func TestAccountWorkspaceChecksAfterPeerRename(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberErasureDeletesInvitationsBeforeMemberships(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	u := originTestMember(t, f.SQLiteStore, f.data, "Erase "+ws)
+	inv, err := f.Invite(ctx, ws, f.data.Viewer.ID, u.Email, "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		for _, table := range []string{"workspace_invitations", "team_memberships", "workspace_memberships"} {
+			if strings.HasPrefix(q, "DELETE FROM "+table+" ") {
+				order = append(order, table)
+			}
+		}
+	})
+	if err := f.ErasePersonFromWorkspace(observed, f.data.Workspace.URLKey, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(order, []string{"workspace_invitations", "team_memberships", "workspace_memberships"}) {
+		t.Errorf("deletion order %v", order)
+	}
+	var count int
+	if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_invitations WHERE id=?", inv.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("invitation remains", count, err)
+	}
+	if err := f.EraseAccount(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+}

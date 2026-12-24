@@ -1856,6 +1856,7 @@ dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
 dialect	./internal/store	TestLoopRunStartReadLifetimes
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
+dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMembershipWriteUnconfirmedCommit
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard

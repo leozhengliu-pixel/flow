@@ -447,6 +447,8 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 			// person's account still present), so they stay former members.
 			{`INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) SELECT ?,id,?,?,? FROM auth_users WHERE id=? ON CONFLICT(workspace_id,user_id) DO NOTHING`, []any{workspaceID, departureRoleErasing, stamp, stamp, userID}},
 			{`UPDATE workspace_departures SET role=? WHERE workspace_id=? AND user_id=? AND role<>?`, []any{departureRoleErasing, workspaceID, userID, DepartureRoleErased}},
+			// Invitations to the person's address name them too.
+			{`DELETE FROM workspace_invitations WHERE workspace_id=? AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
 			{`DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
 			{`DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
 			{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
@@ -458,8 +460,6 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 			{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE workspace_key=? AND user_id=? AND id LIKE 'chat_oauth_%')`, []any{workspaceKey, userID}},
 			{`DELETE FROM chat_actions WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
 			{`DELETE FROM chat_identities WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
-			// Invitations to the person's address name them too.
-			{`DELETE FROM workspace_invitations WHERE workspace_id=? AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
 		}
 		for _, statement := range statements {
 			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
