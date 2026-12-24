@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -180,6 +181,11 @@ func TestInboxFollowsCurrentAccess(t *testing.T) {
 	member(false)
 	check("without access", []string{other})
 
+	// Keep the position before the updates, as a client with this Inbox does.
+	cursor, err := p.peers.stores[0].WorkspaceChangeHead(t.Context(), p.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	streams := map[string]*inboxStream{}
 	for _, mode := range []string{"", "?sync=2"} {
 		streams[mode] = openInboxStream(t, client, p.peers.first.URL, p.workspace, mode)
@@ -199,11 +205,17 @@ func TestInboxFollowsCurrentAccess(t *testing.T) {
 	if _, err := p.peers.stores[0].UpdateNotificationRecord(t.Context(), p.workspace, user.ID, other, "notification.updated", nil, func(item *domain.Notification) { item.OccurrenceCount += 5 }); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(streams[""].String(), other); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the open row is not on the stream")
+	// A concurrent update can advance the issue revision during filtering.
+	// Replay once on an explicit retry and check both connections below.
+	plain := streams[""]
+	retry := fmt.Sprintf("retry: %d\n\n", busyDeadlineRetryAfter.Milliseconds())
+	scopeWait(t, "the open row on both Inbox streams", func() bool {
+		if plain == streams[""] && strings.HasSuffix(plain.String(), retry) {
+			plain = openInboxStream(t, client, p.peers.first.URL, p.workspace, fmt.Sprintf("?issues=paged&since=%d", cursor))
+			streams["replay"] = plain
 		}
-	}
+		return strings.Contains(plain.String(), other) && strings.Contains(streams["?sync=2"].String(), other)
+	})
 	for mode, stream := range streams {
 		for id, name := range sources {
 			if strings.Contains(stream.String(), id) {
