@@ -2100,6 +2100,7 @@ dialect	./internal/store	TestIssueRowWriteHoldsReferences
 dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision
 dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
 dialect	./internal/store	TestIssueRowWriteMissingIssue
+dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
 dialect	./internal/store	TestIssueRowWriteWithoutWorkspaceLock
 dialect	./internal/store	TestIssueSearchCandidateProjectionDifferential
 dialect	./internal/store	TestIssueSearchMigrationDifferential
