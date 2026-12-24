@@ -245,7 +245,7 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	// The projection has judged a live document, but only the trash entry of a deleted one.
 	shown := s.projectedDocumentVisible(data, *document)
 	if lookupErr != nil {
-		shown = documentRole(s, data, *document) != "none"
+		shown = s.requestDocumentRole(r.Context(), data, *document) != "none"
 	}
 	if !shown || apiKeyDocumentOutsideScope(r, data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
@@ -341,7 +341,7 @@ func trashedDocument(data *domain.Bootstrap, id string) (domain.Document, domain
 // adminMayRestoreDocument reports whether a workspace admin may restore the
 // deleted document. Outside its private team they must have created it or have
 // a grant to edit it. A team that was removed for good asks for nothing.
-func adminMayRestoreDocument(s *server, data domain.Bootstrap, document domain.Document) bool {
+func adminMayRestoreDocument(s *server, r *http.Request, data domain.Bootstrap, document domain.Document) bool {
 	if !workspaceAdminRole(data.ViewerRole) {
 		return false
 	}
@@ -350,7 +350,7 @@ func adminMayRestoreDocument(s *server, data domain.Bootstrap, document domain.D
 	}
 	document.TeamIDs = slices.DeleteFunc(slices.Clone(document.TeamIDs), removed)
 	document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), removed)
-	return canEditDocument(documentRole(s, data, document))
+	return canEditDocument(s.requestDocumentRole(r.Context(), data, document))
 }
 
 // restoreDeletedDocument backs "Restore document" on a deleted document and
@@ -368,8 +368,8 @@ func (s *server) restoreDeletedDocument(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return errNotFound
 		}
-		role := documentRole(s, *data, document)
-		if !adminMayRestoreDocument(s, *data, document) && role != "owner" && (role == "none" || entry.DeletedBy.ID != data.Viewer.ID) || apiKeyDocumentOutsideScope(r, *data, document) {
+		role := s.requestDocumentRole(r.Context(), *data, document)
+		if !adminMayRestoreDocument(s, r, *data, document) && role != "owner" && (role == "none" || entry.DeletedBy.ID != data.Viewer.ID) || apiKeyDocumentOutsideScope(r, *data, document) {
 			return store.ErrAuthForbidden
 		}
 		document.DeletedAt = nil
@@ -438,7 +438,7 @@ func (s *server) changeDocumentSubscribers(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		role := documentRole(s, *data, *document)
+		role := s.requestDocumentRole(r.Context(), *data, *document)
 		// Anyone who can open the document may change their own
 		// subscription; changing other people's takes comment access.
 		others := slices.ContainsFunc(userIDs, func(userID string) bool { return userID != data.Viewer.ID })
@@ -545,7 +545,7 @@ func (s *server) setDocumentThreadSubscription(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			return err
 		}
-		if documentRole(s, *data, *document) == "none" {
+		if s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 			return store.ErrAuthForbidden
 		}
 		rootID, ok := threadRootID(data.Comments[document.ID], commentID)
@@ -685,7 +685,7 @@ func (s *server) importDocumentRevision(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		title := document.Title

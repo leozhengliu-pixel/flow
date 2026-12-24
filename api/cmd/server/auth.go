@@ -477,24 +477,6 @@ func apiKeyDocumentOutsideScope(r *http.Request, data domain.Bootstrap, document
 	return apiKeyDocumentOutOfTeams(key, allowed, apiKeyDocumentLinkScope(data, allowed), document)
 }
 
-// documentOutsideTeamList is apiKeyDocumentOutsideScope for the realtime
-// projections, which carry the key's team list in the access query
-// (IssueRecordQuery.AllowedTeamIDs: nil for a session or an unrestricted key).
-func documentOutsideTeamList(data domain.Bootstrap, allowedTeamIDs []string, appKey bool, document domain.Document) bool {
-	if allowedTeamIDs == nil {
-		return false
-	}
-	allowed := make(map[string]bool, len(allowedTeamIDs))
-	for _, id := range allowedTeamIDs {
-		allowed[id] = true
-	}
-	key := domain.APIKey{}
-	if appKey {
-		key.Actor = "app"
-	}
-	return apiKeyDocumentOutOfTeams(key, allowed, apiKeyDocumentLinkScope(data, allowed), document)
-}
-
 // apiKeyTrashOutsideScope is apiKeyDocumentOutsideScope for a deleted
 // resource: a restricted key restores or purges only entries within its teams,
 // whoever deleted them.
@@ -1872,7 +1854,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return releaseAllowed(id)
 		case "document":
 			return slices.ContainsFunc(data.Documents, func(item domain.Document) bool {
-				return (item.ID == id || item.SlugID == id) && documentRole(s, data, item) != "none" && !apiKeyDocumentOutsideScope(r, data, item)
+				return (item.ID == id || item.SlugID == id) && s.requestDocumentRole(r.Context(), data, item) != "none" && !apiKeyDocumentOutsideScope(r, data, item)
 			})
 		case "customer":
 			return customerAllowed(id)
@@ -2223,7 +2205,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				}
 				// The key's team restriction applies over the person-level
 				// grants (creator, admin, user grants) of its owner.
-				return !apiKeyDocumentOutsideScope(r, data, item) && (documentRole(s, data, item) != "none" ||
+				return !apiKeyDocumentOutsideScope(r, data, item) && (s.requestDocumentRole(r.Context(), data, item) != "none" ||
 					!item.Restricted && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, teamAllowed)))
 			})
 		}
@@ -2265,7 +2247,10 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// workspace admin) — the handlers check authorship against the
 		// loaded thread. Viewers are read-only.
 		if len(parts) >= 4 && parts[3] == "comments" {
-			documentRoleRankValue := documentRoleRank(documentRole(s, data, data.Documents[documentIndex]))
+			documentRoleRankValue := documentRoleRank(s.requestDocumentRole(r.Context(), data, data.Documents[documentIndex]))
+			if len(parts) == 6 && parts[5] == "subscription" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+				return documentRoleRankValue >= documentRoleRank("viewer")
+			}
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
 				return true
 			}

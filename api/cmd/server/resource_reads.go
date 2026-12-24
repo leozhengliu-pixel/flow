@@ -339,17 +339,17 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 		return data, domain.Document{}, nil, closeRead, false
 	}
 	filterBootstrapForAPIKey(&data, r)
-	doc, entry, ok := s.selectScaleDocument(w, data, ref, trashOnly)
+	doc, entry, ok := s.selectScaleDocument(w, r, data, ref, trashOnly)
 	return data, doc, entry, closeRead, ok
 }
 
-func (s *server) selectScaleDocument(w http.ResponseWriter, data domain.Bootstrap, ref string, trashOnly bool) (domain.Document, *domain.TrashEntry, bool) {
+func (s *server) selectScaleDocument(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, ref string, trashOnly bool) (domain.Document, *domain.TrashEntry, bool) {
 	if doc, err := scaleDocumentByRef(&data, ref); !trashOnly && err == nil && s.projectedDocumentVisible(data, *doc) {
 		return *doc, nil, true
 	}
 	for _, entry := range data.Trash {
 		var doc domain.Document
-		if json.Unmarshal(entry.Payload, &doc) == nil && documentRole(s, data, doc) != "none" {
+		if json.Unmarshal(entry.Payload, &doc) == nil && s.requestDocumentRole(r.Context(), data, doc) != "none" {
 			at := entry.DeletedAt
 			doc.DeletedAt = &at
 			return doc, &entry, true
@@ -433,7 +433,7 @@ func (s *server) scaleDocumentRead(w http.ResponseWriter, r *http.Request) bool 
 		}
 		data := read.Data
 		filterBootstrapForAPIKey(&data, r)
-		doc, entry, ok := s.selectScaleDocument(w, data, r.PathValue("id"), false)
+		doc, entry, ok := s.selectScaleDocument(w, r, data, r.PathValue("id"), false)
 		if !ok {
 			read.Close()
 			return true
@@ -630,7 +630,7 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 		defer read.Close()
 		data := read.Data
 		filterBootstrapForAPIKey(&data, r)
-		selected, entry, ok := s.selectScaleDocument(w, data, ref, false)
+		selected, entry, ok := s.selectScaleDocument(w, r, data, ref, false)
 		if !ok {
 			return true
 		}

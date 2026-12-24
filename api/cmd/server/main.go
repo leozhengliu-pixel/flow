@@ -1649,6 +1649,23 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	if !apiKeyTeamRestrictionSelected(key) {
 		return
 	}
+	if (len(data.Documents) > 0 || len(data.Trash) > 0) && data.DocumentRoles == nil {
+		data.DocumentRoles = make(map[string]string, len(data.Documents))
+		for _, document := range data.Documents {
+			data.DocumentRoles[document.ID] = store.DocumentRole(*data, document, &key)
+		}
+		for _, entry := range data.Trash {
+			if entry.ResourceType != "document" {
+				continue
+			}
+			var document domain.Document
+			if json.Unmarshal(entry.Payload, &document) == nil && document.ID != "" {
+				if _, live := data.DocumentRoles[document.ID]; !live {
+					data.DocumentRoles[document.ID] = store.DocumentRole(*data, document, &key)
+				}
+			}
+		}
+	}
 	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
 	keyTeams := make(map[string]bool, len(key.TeamIDs))
 	for _, id := range key.TeamIDs {

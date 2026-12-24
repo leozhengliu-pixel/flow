@@ -408,7 +408,7 @@ func (s *server) createDocumentDraft(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(data.DocumentContentDrafts, func(item domain.DocumentContentDraft) bool {
@@ -453,7 +453,7 @@ func (s *server) updateDocumentDraft(w http.ResponseWriter, r *http.Request) {
 		if docErr != nil {
 			return docErr
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(data.DocumentContentDrafts, func(item domain.DocumentContentDraft) bool {
@@ -498,7 +498,7 @@ func (s *server) publishDocumentDraft(w http.ResponseWriter, r *http.Request) {
 		if docErr != nil {
 			return docErr
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(data.DocumentContentDrafts, func(item domain.DocumentContentDraft) bool {
@@ -547,12 +547,12 @@ func (s *server) deleteDocumentDraft(w http.ResponseWriter, r *http.Request) {
 		if docErr != nil {
 			return docErr
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		before := len(data.DocumentContentDrafts)
 		data.DocumentContentDrafts = slices.DeleteFunc(data.DocumentContentDrafts, func(item domain.DocumentContentDraft) bool {
-			return item.ID == r.PathValue("draftId") && item.UserID == data.Viewer.ID
+			return item.ID == r.PathValue("draftId") && item.DocumentID == document.ID && item.UserID == data.Viewer.ID
 		})
 		if before == len(data.DocumentContentDrafts) {
 			return errNotFound
@@ -616,7 +616,7 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 			document = &deleted
 		}
 	}
-	if document == nil || live && !s.projectedDocumentVisible(data, *document) || !live && documentRole(s, data, *document) == "none" {
+	if document == nil || live && !s.projectedDocumentVisible(data, *document) || !live && s.requestDocumentRole(r.Context(), data, *document) == "none" {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}

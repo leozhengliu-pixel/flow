@@ -474,6 +474,27 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("team", "archived", "editor")},
 		{grant("user", viewer, "viewer"), grant("team", "open", "editor")}, {grant("user", viewer, "owner")},
 	}
+	t.Run("a key keeps the grant on a document with a private link", func(t *testing.T) {
+		data := rows(person, "admin", "open")
+		doc := domain.Document{ID: "test", TeamIDs: []string{"open"}, InheritedTeamIDs: []string{"private"}, Permissions: []domain.DocumentPermission{grant("user", viewer, "viewer")}}
+		data.Documents = []domain.Document{doc}
+		r := limited("", "open")
+		filterBootstrapForAPIKey(&data, r)
+		if len(data.Documents) != 1 || s.requestDocumentRole(r.Context(), data, data.Documents[0]) != "viewer" {
+			t.Error("the team filter must preserve the viewer grant")
+		}
+	})
+	t.Run("an application acting for a viewer", func(t *testing.T) {
+		personData := rows(person, "member", "open")
+		app := domain.User{ID: "app", App: true, Active: true, AppTeamIDs: []string{"open"}}
+		data := rows(app, "app", "")
+		doc := domain.Document{TeamIDs: []string{"open"}, Permissions: []domain.DocumentPermission{grant("user", "app", "editor"), grant("user", viewer, "viewer")}}
+		auth := internalRequesterAuthorization{actor: mcpActor{AuthorizationUserID: viewer, requester: &personData}}
+		ctx := context.WithValue(limited("app", "open").Context(), internalRequesterAuthorizationKey{}, auth)
+		if role := s.requestDocumentRole(ctx, data, doc); role != "viewer" {
+			t.Errorf("role %q, want viewer", role)
+		}
+	})
 	for _, caller := range []struct {
 		name, role string
 		user       domain.User
@@ -503,7 +524,7 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 									document.Creator.ID = viewer
 								}
 								data := rows(user, caller.role, joined)
-								role := documentRole(s, data, document)
+								role := s.requestDocumentRole(caller.request.Context(), data, document)
 								allowed := canEditDocument(role) && !apiKeyDocumentOutsideScope(caller.request, data, document)
 								reads := shown(rows(user, caller.role, joined), document, caller.request)
 								problem := ""

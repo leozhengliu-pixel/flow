@@ -78,7 +78,7 @@ func (s *server) replaceDocumentPermissions(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			return err
 		}
-		if documentRole(s, *data, *document) != "owner" {
+		if s.requestDocumentRole(r.Context(), *data, *document) != "owner" {
 			return store.ErrAuthForbidden
 		}
 		before := *document
@@ -152,7 +152,7 @@ func (s *server) updateDocumentPermission(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
-		if documentRole(s, *data, *document) != "owner" {
+		if s.requestDocumentRole(r.Context(), *data, *document) != "owner" {
 			return store.ErrAuthForbidden
 		}
 		before := *document
@@ -192,7 +192,7 @@ func (s *server) deleteDocumentPermission(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
-		if documentRole(s, *data, *document) != "owner" {
+		if s.requestDocumentRole(r.Context(), *data, *document) != "owner" {
 			return store.ErrAuthForbidden
 		}
 		before := *document

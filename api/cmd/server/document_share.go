@@ -50,7 +50,7 @@ func documentGeneralAccess(data domain.Bootstrap, document domain.Document) (str
 
 func (s *server) documentAccessView(r *http.Request, data domain.Bootstrap, document, sharing domain.Document) publicapi.DocumentAccess {
 	level, role := documentGeneralAccess(data, sharing)
-	viewerRole := documentRole(s, data, document)
+	viewerRole := s.requestDocumentRole(r.Context(), data, document)
 	canManage := viewerRole == "owner"
 	if viewerRole == "none" {
 		viewerRole = "viewer" // Only a key's team filter leaves no role here.
@@ -164,7 +164,7 @@ func (s *server) updateDocumentAccess(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return "", err
 		}
-		if documentRole(s, *data, *document) != "owner" || apiKeyDocumentOutsideScope(r, *data, *document) {
+		if s.requestDocumentRole(r.Context(), *data, *document) != "owner" || apiKeyDocumentOutsideScope(r, *data, *document) {
 			return "", store.ErrAuthForbidden
 		}
 		before := *document

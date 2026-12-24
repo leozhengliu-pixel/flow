@@ -32,113 +32,42 @@ type documentInput = domain.DocumentInput
 // a key's team filter has since taken teams out of the rows. It is no answer
 // to whether a request may change the document: documentRole is.
 func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain.Document) bool {
-	return s.authDisabled || workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID || documentGrantedRole(data, document) != "none"
+	return s.authDisabled || workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID || store.DocumentGrantedRole(data, document) != "none"
 }
 
-// documentRole is the viewer's role on a document. The rows can be stored ones
-// that no projection has passed: whoever could not read the document has no
-// role, and an archived team gives none. A workspace admin has their role on
-// the documents that reading opens to admins; elsewhere a grant counts at its
-// own role, as a member's does.
+// documentRole is for a viewer without a request credential.
 func documentRole(s *server, data domain.Bootstrap, document domain.Document) string {
 	if s.authDisabled {
 		return "owner"
 	}
-	if data.ViewerTeamIDs != nil {
-		data.TeamMembers = nil
+	if role, ok := data.DocumentRoles[document.ID]; ok {
+		return role
 	}
-	data = withoutArchivedMemberships(data)
-	readable, teams := store.DocumentReading(data, document)
-	if !readable {
-		return "none"
-	}
-	if document.Creator.ID != "" && document.Creator.ID == data.Viewer.ID {
+	return store.DocumentRole(data, document, nil)
+}
+
+// requestDocumentRole checks the credential and both people involved in a
+// delegated write. The document always comes from the current operation.
+func (s *server) requestDocumentRole(ctx context.Context, data domain.Bootstrap, document domain.Document) string {
+	if s.authDisabled {
 		return "owner"
 	}
-	if workspaceAdminRole(data.ViewerRole) {
-		ungranted := document
-		ungranted.Permissions = nil
-		if readable, _ = store.DocumentReading(data, ungranted); readable {
-			return "owner"
-		}
-		if document.Restricted {
-			// A team's grant on a restricted document reaches its members only.
-			document.Permissions = slices.DeleteFunc(slices.Clone(document.Permissions), func(permission domain.DocumentPermission) bool {
-				return permission.SubjectType == "team" && !viewerOnTeam(data, permission.SubjectID)
-			})
-		}
-		data.ViewerRole, data.ViewerTeamIDs = "member", append(slices.Clip(data.ViewerTeamIDs), teams...)
+	role, projected := data.DocumentRoles[document.ID]
+	if !projected {
+		key, _ := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
+		role = store.DocumentRole(data, document, &key)
 	}
-	// Reading leaves an archived team out of the rows: its link stays closed.
-	if archived := func(team domain.Team) bool { return team.ArchivedAt != nil }; slices.ContainsFunc(data.Teams, archived) {
-		data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), archived)
-	}
-	return documentGrantedRole(data, document)
-}
-
-func withoutArchivedMemberships(data domain.Bootstrap) domain.Bootstrap {
-	if archived := store.ArchivedTeamIDs(data); len(archived) > 0 {
-		gone := func(id string) bool { return slices.Contains(archived, id) }
-		data.ViewerTeamIDs = slices.DeleteFunc(slices.Clone(data.ViewerTeamIDs), gone)
-		data.Viewer.AppTeamIDs = slices.DeleteFunc(slices.Clone(data.Viewer.AppTeamIDs), gone)
-		left := func(member domain.TeamMember) bool { return member.UserID == data.Viewer.ID && gone(member.TeamID) }
-		if slices.ContainsFunc(data.TeamMembers, left) {
-			data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), left)
+	auth, _ := ctx.Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
+	if id := auth.actor.AuthorizationUserID; id != "" && id != data.Viewer.ID {
+		person := auth.actor.requester
+		if person == nil || person.Viewer.ID != id {
+			return "none"
+		}
+		if grant := store.DocumentRole(*person, document, nil); documentRoleRank(grant) < documentRoleRank(role) {
+			return grant
 		}
 	}
-	return data
-}
-
-// documentGrantedRole is the role that the document's grants and teams give.
-func documentGrantedRole(data domain.Bootstrap, document domain.Document) string {
-	best := "none"
-	// A document attached to an issue or project of a private team is scoped
-	// to that team: the workspace grant (and legacy workspace visibility)
-	// reaches only people who can read the team. User and team grants, and
-	// the document's own teams, still share it outside.
-	linkOpen := documentLinkScopeOpen(data, document)
-	// A non-empty permissions list is an explicit ACL, including the
-	// canonical owner entry added by the permissions endpoint. Documents with
-	// no permissions retain their legacy workspace-visible behavior.
-	hasExplicit := len(document.Permissions) > 0
-	for _, permission := range document.Permissions {
-		matched := permission.SubjectType == "user" && permission.SubjectID == data.Viewer.ID
-		if !matched && permission.SubjectType == "workspace" && linkOpen {
-			matched = permission.SubjectID == "" || permission.SubjectID == data.Workspace.ID || permission.SubjectID == data.Workspace.URLKey
-		}
-		if !matched && permission.SubjectType == "team" {
-			matched = viewerOnTeam(data, permission.SubjectID)
-			matched = matched || data.Viewer.App && slices.Contains(data.Viewer.AppTeamIDs, permission.SubjectID)
-		}
-		if matched && documentRoleRank(permission.Role) > documentRoleRank(best) {
-			best = permission.Role
-		}
-	}
-	if best != "none" {
-		return best
-	}
-	if document.Restricted {
-		return "none"
-	}
-	if hasExplicit {
-		// A team document is listed for its teams' members (the bootstrap
-		// projection shows it), so they can always read it; editing and
-		// commenting follow the document's grants.
-		if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return viewerOnTeam(data, teamID) }) {
-			return "viewer"
-		}
-		return "none"
-	}
-	if data.Viewer.App && slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(data.Viewer.AppTeamIDs, id) }) {
-		return "viewer"
-	}
-	if len(document.TeamIDs) == 0 && linkOpen {
-		return "viewer"
-	}
-	if slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return viewerOnTeam(data, teamID) }) {
-		return "viewer"
-	}
-	return "none"
+	return role
 }
 
 // viewerOnTeam reports whether the viewer is a member of the team. Inside a
@@ -150,43 +79,8 @@ func viewerOnTeam(data domain.Bootstrap, teamID string) bool {
 	})
 }
 
-// documentLinkScopeOpen reports whether the viewer passes the scope the
-// document inherits from the private teams of its issue and projects (see
-// store.DocumentLinkScope): a member of one of those teams (or of a private
-// team above it), or an application installed in one, passes.
-func documentLinkScopeOpen(data domain.Bootstrap, document domain.Document) bool {
-	if len(document.InheritedTeamIDs) == 0 {
-		return true
-	}
-	return store.NewDocumentLinkScope(data.Teams, data.TeamSettings).Open(document, func(teamID string) bool {
-		if data.Viewer.App {
-			return data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID)
-		}
-		if viewerOnTeam(data, teamID) {
-			return true
-		}
-		// Members of a private parent team read its sub-teams.
-		view := data
-		for _, id := range data.ViewerTeamIDs {
-			view.TeamMembers = append(slices.Clip(view.TeamMembers), domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"})
-		}
-		return store.TeamContentVisible(view, teamID, data.Viewer.ID, data.ViewerRole)
-	})
-}
-
 func documentRoleRank(role string) int {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "owner":
-		return 4
-	case "editor":
-		return 3
-	case "commenter":
-		return 2
-	case "viewer":
-		return 1
-	default:
-		return 0
-	}
+	return store.DocumentRoleRank(role)
 }
 
 func canEditDocument(role string) bool    { return documentRoleRank(role) >= 3 }
@@ -463,7 +357,7 @@ func syncDocumentProjectResources(data *domain.Bootstrap, document domain.Docume
 
 // inheritDocumentTeams records the teams a document inherits from the issue
 // and projects it is attached to (domain.Document.InheritedTeamIDs; their
-// private teams scope it, see documentLinkScopeOpen). The document's own
+// private teams scope it, see store.DocumentLinkScope). The document's own
 // teams and its grants are left as they are, so attaching a document when it
 // is created or later gives the same access, and the user's team choice is
 // never rewritten. The issue's team is read when the issue is loaded, else
@@ -615,7 +509,7 @@ func (s *server) documentEditRefused(r *http.Request, ref string) bool {
 		return false
 	}
 	document, err := documentByID(&data, ref)
-	return err == nil && !canEditDocument(documentRole(s, data, *document))
+	return err == nil && !canEditDocument(s.requestDocumentRole(r.Context(), data, *document))
 }
 
 func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
@@ -829,7 +723,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		if err != nil {
 			return err
 		}
-		if checkpoint == nil && !foldingBody && !canEditDocument(documentRole(s, *data, *document)) {
+		if checkpoint == nil && !foldingBody && !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		if request.EditorSave && apiKeyDocumentOutsideScope(r, *data, *document) {
@@ -1124,7 +1018,7 @@ func (s *server) restoreDocumentRevision(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		if !canEditDocument(documentRole(s, *data, *document)) {
+		if !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(document.Revisions, func(item domain.DocumentRevision) bool { return item.ID == revisionID })
@@ -1179,7 +1073,7 @@ func (s *server) documentDeleteCallback(ctx context.Context, id string, director
 			return errNotFound
 		}
 		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
-		isOwner := documentRole(s, *data, data.Documents[index]) == "owner"
+		isOwner := s.requestDocumentRole(ctx, *data, data.Documents[index]) == "owner"
 		policy.End()
 		if !isOwner {
 			return store.ErrAuthForbidden
@@ -1234,7 +1128,7 @@ func (s *server) createDocumentComment(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
+		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		comments := data.Comments[document.ID]
@@ -1311,7 +1205,7 @@ func (s *server) updateDocumentComment(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
+		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		comments := data.Comments[document.ID]
@@ -1363,7 +1257,7 @@ func (s *server) deleteDocumentComment(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
+		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		comments := data.Comments[document.ID]
@@ -1400,7 +1294,7 @@ func (s *server) toggleDocumentCommentReaction(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			return err
 		}
-		if !canCommentDocument(documentRole(s, *data, *document)) {
+		if !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
 		}
 		index := slices.IndexFunc(data.Comments[document.ID], func(item domain.Comment) bool { return item.ID == commentID })
@@ -3153,7 +3047,7 @@ func (s *server) addFavorite(w http.ResponseWriter, r *http.Request) {
 		}
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || documentRole(s, *data, *document) == "none" {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3194,7 +3088,7 @@ func (s *server) removeFavorite(w http.ResponseWriter, r *http.Request) {
 	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "favorite.removed", id, favoriteMutationPayload(kind, tab), func(data *domain.Bootstrap) error {
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || documentRole(s, *data, *document) == "none" {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3237,7 +3131,7 @@ func (s *server) updateFavorite(w http.ResponseWriter, r *http.Request) {
 	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "favorite.updated", id, input, func(data *domain.Bootstrap) error {
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || documentRole(s, *data, *document) == "none" {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3379,7 +3273,7 @@ func (s *server) addSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || !canCommentDocument(documentRole(s, *data, *document)) {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3441,7 +3335,7 @@ func (s *server) removeSubscription(w http.ResponseWriter, r *http.Request) {
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "subscription.removed", id, map[string]string{"type": kind}, func(data *domain.Bootstrap) error {
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || !canCommentDocument(documentRole(s, *data, *document)) {
+			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3512,7 +3406,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
-			if !adminMayRestoreDocument(s, *data, value) && value.Creator.ID != data.Viewer.ID {
+			if !adminMayRestoreDocument(s, r, *data, value) && value.Creator.ID != data.Viewer.ID {
 				return store.ErrAuthForbidden
 			}
 			restored = restoreTrashedDocument(data, entry, value)

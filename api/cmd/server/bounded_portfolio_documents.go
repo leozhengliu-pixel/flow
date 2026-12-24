@@ -174,7 +174,7 @@ func (s *server) restoreBoundedTrashDocument(w http.ResponseWriter, r *http.Requ
 	err := s.store.RestorePortfolioDocument(ctx, workspace, id, func(data *domain.Bootstrap, document *domain.Document) error {
 		entry := data.Trash[0]
 		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
-		admin := workspaceAdminRole(data.ViewerRole) && (document == nil || adminMayRestoreDocument(s, *data, *document))
+		admin := workspaceAdminRole(data.ViewerRole) && (document == nil || adminMayRestoreDocument(s, r, *data, *document))
 		denied := !admin && (entry.DeletedBy.ID != data.Viewer.ID || document != nil && document.Creator.ID != data.Viewer.ID) || apiKeyTrashOutsideScope(r, *data, entry)
 		policy.End()
 		if denied {

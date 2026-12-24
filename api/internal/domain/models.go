@@ -3085,7 +3085,9 @@ type Bootstrap struct {
 	// ViewerTeamIDs are the acting viewer's teams read from the membership
 	// records while a mutation's authorization callback runs; the stored
 	// snapshot's TeamMembers can lag those records. Not serialized.
-	ViewerTeamIDs         []string                 `json:"-"`
+	ViewerTeamIDs []string `json:"-"`
+	// DocumentRoles holds decisions made before credential redaction removes team links.
+	DocumentRoles         map[string]string        `json:"-"`
 	ActivityHistoryLoader ActivityHistoryLoader    `json:"-"`
 	ActivityHistoryHeads  map[string]ActivityEvent `json:"-"`
 	ActivityHistoryError  error                    `json:"-"`

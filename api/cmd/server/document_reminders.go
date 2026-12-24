@@ -33,6 +33,9 @@ func (s *server) createDocumentReminder(w http.ResponseWriter, r *http.Request) 
 		if documentErr != nil {
 			return documentErr
 		}
+		if s.requestDocumentRole(r.Context(), *data, *document) == "none" {
+			return errNotFound
+		}
 		now := time.Now().UTC()
 		reminder = domain.Notification{
 			ID: idgen.New("notification_document_reminder_"), RecipientID: data.Viewer.ID,
