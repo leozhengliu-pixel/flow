@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -55,10 +56,33 @@ func TestNotificationMailRefreshIsDue(t *testing.T) {
 			p.queueMailVersion(t, "notice", "Latest", "immediate", time.Now().UTC())
 			mail := p.send(t, 0, "single")
 			got := p.delivery(t, "notice")
-			if len(mail) != 1 || !strings.Contains(mail[0].text, "Latest") || got.Status != "delivered" || got.NextAttemptAt != nil || got.Attempts != before.Attempts+1 {
+			if len(mail) != 1 || !strings.Contains(mail[0].text, "Latest") || got.Status != "delivered" || got.NextAttemptAt != nil || got.Attempts != 1 {
 				t.Fatalf("immediate refresh sent %d messages, delivery = %+v", len(mail), got)
 			}
 		})
+	}
+}
+
+// Updates that arrive while the access check fails do not use up its attempts.
+func TestNotificationMailRefreshKeepsRetrying(t *testing.T) {
+	p := newNoticePeers(t)
+	s := p.peers.servers[0]
+	at := time.Now().UTC().Add(-time.Minute)
+	for i := range notificationAccessAttempts + 1 {
+		p.queueMailVersion(t, "notice", fmt.Sprintf("Version %d", i), "immediate", at.Add(time.Duration(i)*time.Second))
+		var claim domain.NotificationDelivery
+		if err := s.store.MutateNotificationDelivery(t.Context(), p.workspace, p.delivery(t, "notice").ID, func(item *domain.NotificationDelivery) error {
+			item.Status = "delivering"
+			claim = *item
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		failure := &notificationAccessError{errors.New("busy")}
+		s.finishNotificationEmail(p.workspace, claim, "failed", failure.Error(), failure)
+	}
+	if got := p.delivery(t, "notice"); got.Status != "failed" || got.Attempts != 1 || got.NextAttemptAt == nil {
+		t.Fatalf("mail after repeated updates = %+v", got)
 	}
 }
 

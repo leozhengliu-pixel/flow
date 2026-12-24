@@ -2577,6 +2577,10 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 		if index >= 0 {
 			if (channel == "chat" || channel == "email") && status == "pending" {
 				data.NotificationDeliveries[index].NextAttemptAt = nil
+				if channel == "email" {
+					// The new content is sent at once and gets all its attempts.
+					data.NotificationDeliveries[index].Attempts = 0
+				}
 			}
 			data.NotificationDeliveries[index].Status, data.NotificationDeliveries[index].UpdatedAt = status, now
 			return

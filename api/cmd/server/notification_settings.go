@@ -92,8 +92,9 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 					current.Status = "delivering"
 					current.UpdatedAt = now
 					delivery, ok = *current, true
+					return nil
 				}
-				return nil
+				return store.ErrNoMutation
 			})
 			if err == nil && ok {
 				claimed = append(claimed, delivery)
