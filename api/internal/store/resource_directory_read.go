@@ -1067,6 +1067,7 @@ func (r *ResourceDirectoryRead) load(ctx context.Context, token ResourceDirector
 	case "documents":
 		v.Document = value.Interface().(domain.Document)
 		core := r.Data.Documents[coreIndex]
+		v.Document.ProjectedRole = core.ProjectedRole
 		overlays = append(overlays, resourceDirectoryIDs{&v.Document.TeamIDs, core.TeamIDs}, resourceDirectoryIDs{&v.Document.InheritedTeamIDs, core.InheritedTeamIDs}, resourceDirectoryIDs{&v.Document.ProjectIDs, core.ProjectIDs})
 		v.Document.IssueID, v.Document.IssueTeamID, v.Document.Favorite = core.IssueID, core.IssueTeamID, core.Favorite
 		if !output {

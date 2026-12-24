@@ -757,7 +757,9 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 		data.InitiativeUpdates = initiativeUpdates
 		visible := make(map[string]domain.Document, len(data.Documents))
 		for _, item := range data.Documents {
-			visible[item.ID] = item
+			if projectedDocumentRole(item) != "none" {
+				visible[item.ID] = item
+			}
 		}
 		data.Documents = []domain.Document{}
 		for _, item := range documents {

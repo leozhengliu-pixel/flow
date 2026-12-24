@@ -749,3 +749,33 @@ func TestDocumentKeyProjectionOwnsRows(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentVisibilityUsesKeyRole(t *testing.T) {
+	key := domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"open", "child"}}
+	r := httptest.NewRequest(http.MethodGet, "/api/documents/doc", nil)
+	r = r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, key))
+	grant := []domain.DocumentPermission{{SubjectType: "workspace", Role: "editor"}}
+	data := domain.Bootstrap{Viewer: domain.User{ID: "reader"}, ViewerRole: "member",
+		Teams:        []domain.Team{{ID: "open"}, {ID: "child"}, {ID: "parent", Private: true}},
+		TeamSettings: map[string]domain.TeamSettings{"child": {Access: "restricted", ParentTeamID: "parent"}},
+		TeamMembers:  []domain.TeamMember{{TeamID: "parent", UserID: "reader", Role: "member"}},
+		Documents: []domain.Document{
+			{ID: "doc", TeamIDs: []string{"open"}, InheritedTeamIDs: []string{"other"}, Permissions: grant},
+			{ID: "shared", TeamIDs: []string{"open"}, InheritedTeamIDs: []string{"child"}, Permissions: grant},
+		}}
+	filterBootstrapForAPIKey(&data, r)
+	if len(data.Documents) != 2 || data.Documents[0].ProjectedRole != "none" || data.Documents[1].ProjectedRole != "editor" {
+		t.Fatal("expected both decisions on the selected rows")
+	}
+	s := &server{}
+	for i, doc := range data.Documents {
+		want := i == 1
+		if s.projectedDocumentVisible(data, doc) != want {
+			t.Errorf("visibility of %s disagrees with %q", doc.ID, doc.ProjectedRole)
+		}
+		_, _, ok := s.selectScaleDocument(httptest.NewRecorder(), r, data, doc.ID, false)
+		if ok != want {
+			t.Errorf("detail of %s disagrees with %q", doc.ID, doc.ProjectedRole)
+		}
+	}
+}
