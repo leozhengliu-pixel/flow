@@ -305,3 +305,48 @@ func TestWorkspaceUpdateRetryStartsFromOriginalTeam(t *testing.T) {
 		t.Fatalf("restored=%t teams=%v err=%v", restored, got.Teams, err)
 	}
 }
+
+func TestWorkspaceRenameRetryDropsRetiredBlob(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	objects := &memoryObjects{objects: map[string][]byte{}}
+	config.ContentStore = objects
+	f := openJournalScaleDatabase(t, config)
+	ctx := t.Context()
+	old, next := f.data.Workspace.URLKey+"-old", f.data.Workspace.URLKey+"-new"
+	move := &workspaceKeyMove{WorkspaceKeyMove: WorkspaceKeyMove{OldKey: old, NewKey: next},
+		plans: []workspaceKeyTablePlan{{table: "metadata_blobs"}}, copied: map[string]bool{}}
+	defer func() {
+		if _, err := f.db.ExecContext(ctx, "DELETE FROM metadata_blobs WHERE workspace_key IN (?,?)", old, next); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, key := range []string{"live", "retired"} {
+		if _, err := objects.Put(ctx, offloadedObjectKey(old, key), strings.NewReader(key), "application/gzip"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(ctx, "INSERT INTO metadata_blobs(workspace_key,blob_key,size,created_at) VALUES(?,?,?,0)", old, key, len(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := beginFenceTx(t, f.SQLiteStore)
+	if _, err := f.applyWorkspaceKeyMove(ctx, first, move); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Rollback(); err != nil || objects.objects[offloadedObjectKey(next, "retired")] == nil {
+		t.Fatalf("expected a copied object after rollback: %v", err)
+	}
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM metadata_blobs WHERE workspace_key=? AND blob_key='retired'", old); err != nil {
+		t.Fatal(err)
+	}
+	second := beginFenceTx(t, f.SQLiteStore)
+	if _, err := f.applyWorkspaceKeyMove(ctx, second, move); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitWorkspaceKeyMove(ctx, second, move); err != nil {
+		t.Fatal(err)
+	}
+	f.finishWorkspaceKeyMove(ctx, move, true)
+	if objects.objects[offloadedObjectKey(next, "retired")] != nil || string(objects.objects[offloadedObjectKey(next, "live")]) != "live" {
+		t.Error("destination objects differ from the committed rows")
+	}
+}
