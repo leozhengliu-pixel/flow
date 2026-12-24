@@ -521,6 +521,43 @@ func TestTeamJoinUsesCurrentParents(t *testing.T) {
 	}
 }
 
+func TestInvitationDuringTeamMove(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	key := f.data.Workspace.URLKey
+	const team = "moving-invitation"
+	createScopedTeam(t, f.SQLiteStore, key, team)
+	user := originTestMember(t, f.SQLiteStore, f.data, "Invitation "+ws)
+	invite, err := f.Invite(ctx, ws, f.data.Viewer.ID, user.Email, "member", []string{team})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect != "sqlite" {
+		tx, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var id string
+		if err := tx.QueryRowContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND record_key=? FOR UPDATE`, key, team).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.AcceptInvitationWithChanges(ctx, invite.Token, user.ID); !errors.Is(err, ErrDatabaseWriteBusy) {
+			t.Fatalf("busy team move: %v", err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := originOf(t, f.SQLiteStore, ws, team, user.ID); ok {
+			t.Fatal("membership committed while busy")
+		}
+	}
+	accepted, err := f.AcceptInvitationWithChanges(ctx, invite.Token, user.ID)
+	if err != nil || len(accepted.Changes) != 1 {
+		t.Fatalf("accept after move: %d changes, %v", len(accepted.Changes), err)
+	}
+}
+
 func TestTeamJoinParentReadCount(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey

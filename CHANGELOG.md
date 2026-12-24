@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
+
 - Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
 
 - Open project lists keep your place as team changes add or remove projects you can see.

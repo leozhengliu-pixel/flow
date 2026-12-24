@@ -1574,6 +1574,7 @@ dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
 dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
+dialect	./internal/store	TestInvitationDuringTeamMove
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile
 dialect	./internal/store	TestIssueAttachmentWriterOutcomes
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
