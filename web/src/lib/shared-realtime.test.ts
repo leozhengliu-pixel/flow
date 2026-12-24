@@ -891,6 +891,30 @@ describe('shared realtime stream', () => {
       expect(FakeStream.all.map(since)).toEqual(['100', '150'])
     })
 
+    it.each([false, true])('uses the reset head after replay crosses the greeting (syncV2=%s)', async syncV2 => {
+      const schema = syncV2 ? { schema: 2 } : {}
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', syncV2, syncCursor: '100', baselineCursor: '100',
+        onRemoteSync: async event => event.type === 'workspace.resync_required' ? '1001' : undefined,
+      }))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: '500', ...schema } })
+          stream.emit('501', { type: syncV2 ? 'sync.delta' : 'issue.updated', seq: 501 })
+          await settle(200)
+          stream.emit('resync_1', { type: 'workspace.resync_required', payload: { cursor: '1000', ...schema } })
+          await settle(200)
+          stream.fail()
+          await settle(1000)
+        })
+        expect(FakeStream.all.map(since)).toEqual(['100', '1000'])
+      } finally {
+        view.unmount()
+      }
+    })
+
     it('waits for this tab to apply the local journal before retrying from the greeting', async () => {
       const random = vi.spyOn(Math, 'random').mockReturnValue(1)
       let applied = '100'

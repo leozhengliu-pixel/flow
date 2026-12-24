@@ -140,14 +140,14 @@ function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cu
     const event = JSON.parse(message.data)
     if (!event || typeof event !== 'object') return { cursor: fallback }
     const type = typeof event.type === 'string' ? event.type : undefined
-    if (type === 'connected') {
+    if (type === 'connected' || type === 'workspace.resync_required') {
       const head = event.payload?.cursor
       const syncV2 = schema === SYNC_V2_STREAM_SCHEMA || schema === QUERY_WINDOW_STREAM_SCHEMA
       if (syncV2 !== (event.payload?.schema === 2)) return { type }
       if (typeof head === 'string' && /^\d+$/.test(head) || Number.isSafeInteger(head) && head >= 0) return { type, head: String(head) }
       return { type }
     }
-    if (/^(presence\.updated$|resync$|workspace\.resync_required$|coding_session\.|loop_run\.|notification\.created$)/.test(type ?? '') || type?.startsWith('agent_task.') && type !== 'agent_task.replied') return { type }
+    if (/^(presence\.updated$|resync$|coding_session\.|loop_run\.|notification\.created$)/.test(type ?? '') || type?.startsWith('agent_task.') && type !== 'agent_task.replied') return { type }
     if (typeof event.seq === 'string' && /^[1-9]\d*$/.test(event.seq)) return { type, cursor: event.seq }
     if (typeof event.seq === 'number' && Number.isSafeInteger(event.seq) && event.seq > 0) return { type, cursor: String(event.seq) }
     return { type, cursor: fallback }
@@ -414,9 +414,9 @@ class SharedRealtime {
     // while the reset is still being applied.
     if (!historical && !broadcast && position.type === 'connected') this.captureStart()
     const held = this.cursor ?? this.startCursor
-    // A copied greeting is presence only. A gap can end replay after
-    // several pages, but once live delivery starts the greeting is stale.
-    const limit = position.type === 'workspace.resync_required' ? this.greetingHead : undefined
+    // Replay can pass the opening head. Its reset carries the actual limit.
+    // Older streams supply only a greeting, usable until delivery reaches it.
+    const limit = position.type === 'workspace.resync_required' ? position.head ?? this.greetingHead : undefined
     if (!historical) {
       if (position.type === 'connected') this.greetingHead = position.head
       else if (resync || this.greetingHead && cursor && (!/^\d+$/.test(cursor) || BigInt(cursor) >= BigInt(this.greetingHead))) this.greetingHead = undefined
