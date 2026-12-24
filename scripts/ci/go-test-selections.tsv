@@ -1251,6 +1251,7 @@ dialect	./internal/store	TestAccountJoinedDefaultsAndSort
 dialect	./internal/store	TestAccountLiteralCountErrorsAndNativeValues
 dialect	./internal/store	TestAccountOrphanAndBodyGrowth
 dialect	./internal/store	TestAccountOutputTransferAndBorrowedValues
+dialect	./internal/store	TestAccountWorkspaceChecksAfterPeerRename
 dialect	./internal/store	TestAccountWorkspaceChecksLoadPeerCreations
 dialect	./internal/store	TestActorRetryIsolation
 dialect	./internal/store	TestActorRoleReadUnderTheStoreLock

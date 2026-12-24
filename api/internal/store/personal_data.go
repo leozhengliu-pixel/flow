@@ -330,11 +330,11 @@ func (s *SQLiteStore) accountWorkspaceKeys(ctx context.Context, ids string, args
 	}
 	keys := make([]string, 0, len(workspaces))
 	for _, w := range workspaces {
-		if _, key, ok := s.workspaceByID(w.ID); !ok || key != w.Key {
+		if data, ok := s.storedWorkspace(w.Key); !ok || data.Workspace.ID != w.ID {
 			if err := s.ReloadWorkspace(ctx, w.Key); err != nil {
 				return nil, errors.Join(ErrDatabaseWriteBusy, err)
 			}
-			if _, key, ok := s.workspaceByID(w.ID); !ok || key != w.Key {
+			if data, ok := s.storedWorkspace(w.Key); !ok || data.Workspace.ID != w.ID {
 				return nil, ErrDatabaseWriteBusy
 			}
 		}
