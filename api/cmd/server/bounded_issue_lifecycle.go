@@ -98,26 +98,27 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 				selection.Key = &key
 			}
 		}
-		// Only the ordinary session behind this request can use the
-		// retained authorization. Keep all other principals on their
-		// existing paths, including credentials supplied alongside cookies.
-		read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
-		if !s.authDisabled && !keep && selection.Key == nil && read != nil && read.Data.Workspace.ID != "" && read.Data.Workspace.URLKey == workspace {
-			user := authUser(r)
-			credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
-			cookie, cookieErr := r.Cookie(sessionCookieName)
-			_, chat := chatIdentityFromRequest(r)
-			if !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
-				credential.apiKey == nil && credential.userID == user.ID && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
-				credential.sessionToken != "" && credential.sessionToken == cookie.Value {
-				ctx, err = s.store.WithIssueDeleteSession(ctx, workspace, read.Data.Workspace.ID, credential.sessionToken, selection, allowedAuthenticationMethodPolicy)
-				if err != nil {
-					issueRequestAccessError(w, r, err)
-					return
+		err = s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
+			// Bind the session at the same attempt as the editors.
+			// Only the ordinary session behind this request can use the
+			// retained authorization. Keep all other principals on their
+			// existing paths, including credentials supplied alongside cookies.
+			read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+			if !s.authDisabled && !keep && selection.Key == nil && read != nil && read.Data.Workspace.ID != "" && read.Data.Workspace.URLKey == workspace {
+				user := authUser(r)
+				credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+				cookie, cookieErr := r.Cookie(sessionCookieName)
+				_, chat := chatIdentityFromRequest(r)
+				if !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
+					credential.apiKey == nil && credential.userID == user.ID && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
+					credential.sessionToken != "" && credential.sessionToken == cookie.Value {
+					var err error
+					ctx, err = s.store.WithIssueDeleteSession(ctx, workspace, read.Data.Workspace.ID, credential.sessionToken, selection, allowedAuthenticationMethodPolicy)
+					if err != nil {
+						return err
+					}
 				}
 			}
-		}
-		err = s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
 			return s.store.DeleteIssueScoped(ctx, workspace, selection, payload, editors.familyEdit(s), mutate)
 		})
 	} else {

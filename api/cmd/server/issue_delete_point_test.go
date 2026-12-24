@@ -58,3 +58,30 @@ func TestIssueDeleteSessionHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueDeleteSessionEpochRetry(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			other, _ := resourceAccessScaleJoin(t, f, "Other member", "delete-"+ws+"@example.test", "member", team)
+			token := sessionTokenOf(t, other, f.host.URL)
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", domain.IssueCreateInput{Title: "Retry delete", TeamID: team}, ws, http.StatusCreated)
+			attempts := 0
+			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(ctx context.Context, key string, apply func() error) error {
+				attempts++
+				if attempts == 1 {
+					if err := repo.Logout(ctx, token); err != nil {
+						return err
+					}
+				}
+				return apply()
+			}))
+			defer repo.SetWorkspaceCoordinator(nil)
+			w := resourceAccessScaleRead(t, f, f.admin, "", http.MethodDelete, "/api/issues/"+issue.ID, ws)
+			if w.Code != http.StatusNoContent || attempts != 2 {
+				t.Fatalf("delete status=%d attempts=%d", w.Code, attempts)
+			}
+		})
+	}
+}

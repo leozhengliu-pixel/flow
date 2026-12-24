@@ -79,9 +79,6 @@ func (b issueDeleteSession) verifySession(ctx context.Context, a *smallRecordAtt
 	if err != nil {
 		return time.Time{}, beforeCommitReadError(ctx, err)
 	}
-	if epoch != b.epoch {
-		return time.Time{}, ErrAuthForbidden
-	}
 	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
 	var auth projectResourceFence
 	if err := auth.validateSession(ctx, a, b.session, b.actor, role); err != nil {
@@ -89,6 +86,9 @@ func (b issueDeleteSession) verifySession(ctx context.Context, a *smallRecordAtt
 	}
 	if auth.expires == nil {
 		return time.Time{}, ErrAuthForbidden
+	}
+	if epoch != b.epoch {
+		return time.Time{}, ErrResourceAccessChanged
 	}
 	return *auth.expires, nil
 }
@@ -190,7 +190,7 @@ func (b issueDeleteSession) lockDelete(ctx context.Context, a *smallRecordAttemp
 		return beforeCommitReadError(ctx, err)
 	}
 	if current != b.epoch {
-		return ErrAuthForbidden
+		return ErrResourceAccessChanged
 	}
 	return nil
 }

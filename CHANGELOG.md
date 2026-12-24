@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue deletion retries when another session changes workspace access during the request.
 - Document saves now match the full spelling of imported slugs, including trailing spaces.
 - Document edits and mentions consistently exclude applications from inbox notifications.
 - Document saves now check the database once before returning a refusal based on the local copy.
