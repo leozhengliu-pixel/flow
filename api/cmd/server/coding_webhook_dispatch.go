@@ -372,35 +372,69 @@ func (n *codingTriggerNotifier) ApprovalRequested(ctx context.Context, session d
 	return n.notifyApprovers(ctx, session, request, source)
 }
 
+const notificationCodingApproval = "codingApproval"
+
 // notifyApprovers adds an Inbox notification for every member of the
-// issue's team (every workspace member when there is no team). The id is
+// issue's team (every workspace member when there is no team) who can open
+// the issue, or the team's content when the session has no issue. The id is
 // deterministic, so a retry does not notify twice.
 func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session domain.CodingSession, request coding.TriggerStartRequest, source string) error {
 	ctx = store.WithColdWork(ctx, "coding approval notifications")
 	now := time.Now()
 	title := firstNonEmpty(session.DisplayTitle, request.Title, "Coding session")
+	workspaceID, err := n.s.store.WorkspaceIDForKey(ctx, session.WorkspaceKey)
+	if err != nil {
+		return err
+	}
+	read, closeRead := applicationOutputContext(ctx)
+	members, err := n.s.store.ListMembers(read, workspaceID)
+	closeRead()
+	if err != nil {
+		return err
+	}
+	members = slices.DeleteFunc(members, func(member domain.WorkspaceMember) bool { return member.User.App })
+	accounts := len(members) != 0
+	members = slices.DeleteFunc(members, func(member domain.WorkspaceMember) bool {
+		return !member.User.Active || member.User.Deleted
+	})
+	teamMembers, err := n.s.store.ListTeamMembers(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
 	return n.s.store.MutateWorkspace(ctx, session.WorkspaceKey, "coding.approval_requested", session.ID, map[string]any{"sessionId": session.ID}, func(data *domain.Bootstrap) error {
-		recipients := map[string]bool{}
-		teamID := request.TeamID
-		for _, member := range data.TeamMembers {
-			if teamID != "" && member.TeamID == teamID {
-				recipients[member.UserID] = true
+		// The workspace's own copies are kept up to date only without sign-in.
+		members, teamMembers := members, teamMembers
+		if !accounts {
+			members, teamMembers = data.Members, data.TeamMembers
+		}
+		teamID, onTeam := request.TeamID, map[string]bool{}
+		for _, member := range teamMembers {
+			if member.TeamID == teamID {
+				onTeam[member.UserID] = true
 			}
 		}
-		roles := map[string]string{}
-		for _, member := range data.Members {
-			roles[member.User.ID] = member.Role
-			if teamID == "" && codingMemberRole(member.Role) && !member.User.App {
-				recipients[member.User.ID] = true
-			}
-		}
-		ids := make([]string, 0, len(recipients))
-		for id := range recipients {
-			if codingMemberRole(roles[id]) {
-				ids = append(ids, id)
+		// Only a person among the members is asked: a team also lists
+		// applications, and people who no longer belong to the workspace.
+		ids := []string{}
+		for _, member := range members {
+			active := member.Status == "" || member.Status == "active"
+			if active && !member.User.App && codingMemberRole(member.Role) && (teamID == "" || onTeam[member.User.ID]) {
+				ids = append(ids, member.User.ID)
 			}
 		}
 		slices.Sort(ids)
+		if issueID := firstNonEmpty(session.IssueID, request.IssueID); issueID != "" || teamID != "" {
+			subject := domain.Issue{Team: domain.Team{ID: teamID}}
+			if issueID != "" {
+				issue, err := issueByID(data, issueID)
+				if err != nil {
+					return nil // The issue is gone: nobody can open it.
+				}
+				subject = *issue
+			}
+			readers := issueReaders(data, subject, ids)
+			ids = slices.DeleteFunc(ids, func(id string) bool { return !readers[id] })
+		}
 		for _, recipientID := range ids {
 			notificationID := "notification_coding_approval_" + session.ID + "_" + recipientID
 			if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.ID == notificationID }) {
@@ -414,7 +448,7 @@ func (n *codingTriggerNotifier) notifyApprovers(ctx context.Context, session dom
 				continue
 			}
 			notification := domain.Notification{
-				ID: notificationID, RecipientID: recipientID, Type: "codingApproval", Category: "mentions",
+				ID: notificationID, RecipientID: recipientID, Type: notificationCodingApproval, Category: "mentions",
 				SourceType: "agentSession", SourceID: session.AgentSessionID, IssueID: session.IssueID,
 				GroupKey: recipientID + ":coding-approval:" + session.ID, OccurrenceCount: 1, Title: title,
 				Text:      "Approve a coding session requested from " + source,

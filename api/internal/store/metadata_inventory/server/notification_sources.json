@@ -1,0 +1,19 @@
+{
+  "source": "server/notification_sources.go",
+  "unmigrated": 0,
+  "consumers": {
+    "readNotificationSources": {
+      "owner": "P17",
+      "status": "reviewed",
+      "reason": "The projects, initiatives and reviews that the notifications of one message name, for the delivery-time access check. Bounded metadata reads the access headers of each kind at most once per message (BeginRecordsAuthorizationRead) and closes them before the message is rendered; WorkspaceMetadata serves only the flag-off branch. TestNotificationDeliveryFollowsSourceAccess and TestAgentReplyNotifiesOnlyCurrentReaders.",
+      "accessors": [
+        "WorkspaceMetadata"
+      ],
+      "temperature": "hot",
+      "temperatureReason": "Every email or personal chat message about a project, an initiative, an update or a review runs it, and so does every agent reply in a project thread.",
+      "callers": [
+        "server/notification_delivery_access.go:deliverableNotifications"
+      ]
+    }
+  }
+}

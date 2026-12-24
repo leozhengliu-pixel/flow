@@ -31,6 +31,7 @@ import { ProjectStatusGlyph } from './project-property-picker'
 import { confirmAction, promptAction } from '@/components/ui/action-dialog-service'
 import { listProjectRecords, type ProjectCustomerSummary, type ProjectQueryPage } from '@/lib/api'
 import { avatarColor } from '@/lib/avatar-color'
+import { updatedProject } from '@/lib/confirmed-write'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import { dependencyRelationsWithBlocker, isTimelineZoom, projectDependencyEdges } from './project-timeline-model'
 import { projectTemplateChoices } from '@/lib/project-template-choice'
@@ -340,7 +341,7 @@ export function ProjectsPage({
     }
     return map
   }, [projectCollection, currentProjectRelations])
-  const milestoneProgress = useMilestoneIssueProgress(customerData?.workspace ? { ...customerData, workspace: customerData.workspace } : undefined, issues, scopedProjects.filter(project => project.milestones?.length).map(project => project.id))
+  const milestoneProgress = useMilestoneIssueProgress(customerData?.workspace ? { ...customerData, workspace: customerData.workspace } : undefined, issues, scopedProjects.filter(project => project.milestones?.length).map(project => project.id), projectWindow.groupRefresh)
   // Customers known to the page: the bootstrap's plus those the project directory returned.
   const customerSource = useMemo(() => {
     if (!customerData) return undefined
@@ -367,11 +368,11 @@ export function ProjectsPage({
   })), [blockedByIds, customerSource, dateFormats, projectDirectoryCustomers.summaries, issueIdsByProject, itemIndexes, milestoneProgress, projectHref, projectUpdates, scopedProjects, projectWindow.enabled, projectWindow.metadata])
   // With the project-list projection the app store holds no projects, so the directory page
   // (pagedProjects) must absorb timeline edits itself or bars snap back until the next fetch.
-  const syncPagedProject = useCallback((project: Project) => setPagedProjects(current => current.map(item => item.id === project.id ? project : item)), [])
+  const syncPagedProject = useCallback((project: Project, sent: ProjectMutationInput) => setPagedProjects(current => current.map(item => item.id === project.id ? updatedProject(item, project, sent) : item)), [])
   const updateTimelineProject = useCallback(async (projectId: string, input: ProjectMutationInput) => {
     if (!onUpdateProject) return
     const project = await onUpdateProject(projectId, input)
-    if (project) syncPagedProject(project)
+    if (project) syncPagedProject(project, input)
   }, [onUpdateProject, syncPagedProject])
   const updateTimelineMilestone = useCallback(async (projectId: string, milestoneId: string, input: { targetDate: string }) => {
     if (!onUpdateProjectMilestone) return
@@ -445,7 +446,7 @@ export function ProjectsPage({
     targetDate: targetDateOptions(),
   }), [labelGroups, projectLabelGroupNames, projectLabels, statusOptions, users])
   const localFilterOptions = useMemo(() => projectFilterOptions(leadScopedItems, users, availableProjectStatuses, projectLabels, teams, teamSettings, teamParents), [availableProjectStatuses, leadScopedItems, projectLabels, teamParents, teamSettings, teams, users])
-  const filterOptions = useProjectWindowFilterCounts(projectWindow.enabled, workspaceKey, { teamId: windowTeamIds, archived: 'false', filter: projectFilterQuery }, localFilterOptions, windowFilterOpen, projectWindow.metadata?.counts)
+  const filterOptions = useProjectWindowFilterCounts(projectWindow.enabled, workspaceKey, { teamId: windowTeamIds, archived: 'false', filter: projectFilterQuery }, localFilterOptions, windowFilterOpen, projectWindow.metadata?.counts, projectWindow.groupRefresh?.revision)
   // The reference app's Customers filter blocks (Customer name … Customer size), offered while Customer requests is on.
   const customerOptions = useMemo(() => customerSource && featureFlags?.['customer-requests'] !== false ? customerFilterOptions(customerSource) : [], [customerSource, featureFlags])
   const saveTargets = useMemo<SavedViewTarget[]>(() => [

@@ -546,35 +546,42 @@ func (s *server) scimUser(w http.ResponseWriter, r *http.Request) {
 // from the workspace. Either way the account and its work stay, the SCIM
 // identity is kept as deleted (so creating the same externalId again
 // restores the same account) and the user's SCIM group and linked team
-// memberships end.
+// memberships end. Once the groups are forgotten a repeated request finds
+// none, so every step is taken whatever became of the others or of the
+// client; the failures are returned together at the end.
 func (s *server) deprovisionSCIMUser(r *http.Request, workspaceKey, workspaceID string, current store.SCIMUser, mode string) error {
 	groups, err := s.store.DeprovisionSCIMUser(r.Context(), workspaceID, current.User.ID)
 	if err != nil {
 		return err
 	}
-	for _, groupID := range groups {
-		group, err := s.store.SCIMGroup(r.Context(), workspaceID, groupID)
-		if err != nil {
-			continue
-		}
-		if err := s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group); err != nil {
-			return err
-		}
-	}
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	failures := []error{s.syncSCIMGroupTeams(r, workspaceKey, workspaceID, groups)}
 	metadata := map[string]any{"deprovisionAction": mode, "scimGroupsLeft": len(groups)}
 	if mode == scimDeprovisionRemove {
 		removed, err := s.removeSCIMMember(r, workspaceKey, workspaceID, current.User.ID)
-		if err != nil {
-			return err
-		}
+		failures = append(failures, err)
 		metadata["removedFromWorkspace"] = removed
 	} else {
-		if err := s.store.PublishMemberStatus(r.Context(), workspaceID, current.User.ID, "suspended"); err != nil {
-			return err
-		}
+		failures = append(failures, s.store.PublishMemberStatus(r.Context(), workspaceID, current.User.ID, "suspended"))
 	}
 	s.recordSCIMAudit(r, workspaceKey, []scimAuditEntry{scimUserAudit("deprovisioned", current, metadata)})
-	return nil
+	return errors.Join(failures...)
+}
+
+// syncSCIMGroupTeams syncs the teams linked to the groups. One group's
+// failure does not keep the others from being synced.
+func (s *server) syncSCIMGroupTeams(r *http.Request, workspaceKey, workspaceID string, groups []string) error {
+	var failures []error
+	for _, groupID := range groups {
+		group, err := s.store.SCIMGroup(r.Context(), workspaceID, groupID)
+		if err == nil {
+			err = s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group)
+		} else if errors.Is(err, sql.ErrNoRows) {
+			continue // deleted meanwhile
+		}
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
 }
 
 // Groups.
@@ -683,11 +690,13 @@ func (s *server) scimGroups(w http.ResponseWriter, r *http.Request) {
 			writeSCIMStoreError(w, err)
 			return
 		}
-		if err := s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group); err != nil {
+		// The group is stored whatever became of its team.
+		err = s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group)
+		s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, "created", &empty, &group, roleUsers, beforeStates)
+		if err != nil {
 			writeSCIMRequestError(w, err)
 			return
 		}
-		s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, "created", &empty, &group, roleUsers, beforeStates)
 		w.Header().Set("Location", base+"/Groups/"+group.ID)
 		writeSCIMResource(w, http.StatusCreated, readSCIMProjection(r).apply(scimGroupResourceFromStore(base, group, true)), scimGroupVersion(group))
 		return
@@ -893,7 +902,7 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 	roleUsers := s.scimRoleAffectedUsers(r.Context(), workspaceID, group, nextRole, append(append(slices.Clone(change.members), change.add...), change.remove...))
 	beforeStates := s.scimMemberStates(r.Context(), workspaceID, roleUsers...)
 	updated, err := s.applySCIMGroupChange(r, workspaceKey, workspaceID, group, change)
-	if err != nil {
+	if updated.ID == "" {
 		writeSCIMStoreError(w, err)
 		return
 	}
@@ -902,6 +911,10 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 		action = "linked"
 	}
 	s.auditSCIMGroupWrite(r, workspaceKey, workspaceID, action, &group, &updated, roleUsers, beforeStates)
+	if err != nil {
+		writeSCIMStoreError(w, err)
+		return
+	}
 	writeSCIMResource(w, http.StatusOK, projection.apply(scimGroupResourceFromStore(base, updated, true)), scimGroupVersion(updated))
 }
 
@@ -930,6 +943,7 @@ func (s *server) scimRoleAffectedUsers(ctx context.Context, workspaceID string, 
 // auditSCIMGroupWrite audits a group create, link, update or delete: the
 // group entry, its net member change and the role changes it caused.
 func (s *server) auditSCIMGroupWrite(r *http.Request, workspaceKey, workspaceID, action string, before, after *store.SCIMGroup, roleUsers []string, beforeStates map[string]store.SCIMMemberState) {
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	entries := []scimAuditEntry{}
 	subject := before
 	if after != nil {
@@ -983,6 +997,8 @@ type scimGroupChange struct {
 	add, remove             []string
 }
 
+// applySCIMGroupChange returns the group with an error of its team's sync: the
+// group itself is stored by then.
 func (s *server) applySCIMGroupChange(r *http.Request, workspaceKey, workspaceID string, group store.SCIMGroup, change scimGroupChange) (store.SCIMGroup, error) {
 	ctx := r.Context()
 	displayName := group.DisplayName

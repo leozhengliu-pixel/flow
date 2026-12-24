@@ -17,6 +17,10 @@ import (
 const (
 	applicationAccessMaxWork = 64 << 20
 	applicationAccessWebhook = "webhook-reconcile"
+
+	// ApplicationAccessTeams is the projection of a caller that uses only
+	// whether the application is active and which teams it may read.
+	ApplicationAccessTeams = "teams"
 )
 
 // ApplicationAccessRead owns the installation and every value shared with User.
@@ -47,10 +51,12 @@ func (r *ApplicationAccessRead) charge(ctx context.Context, cost int64) error {
 }
 
 // BeginApplicationAccessRead preserves the installation JSON identities and the
-// installed home/global policy generation. Projections are user, delivery, full.
+// installed home/global policy generation. Projections are user, delivery,
+// teams, full. All but teams need every workspace covered, because each can
+// hold a registration that limits the application's scopes or names it.
 // It borrows an enclosing read transaction so a pool-one caller never nests SQL.
 func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, projection string) (_ *ApplicationAccessRead, err error) {
-	if projection != "user" && projection != "delivery" && projection != "full" {
+	if projection != "user" && projection != "delivery" && projection != ApplicationAccessTeams && projection != "full" {
 		return nil, ErrMetadataRecordQuery
 	}
 	r := &ApplicationAccessRead{store: s}
@@ -90,7 +96,7 @@ func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, pr
 	if err != nil {
 		return nil, err
 	}
-	home, sources, err := r.sources(ctx)
+	home, sources, skipped, err := r.sources(ctx, projection == ApplicationAccessTeams)
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +111,10 @@ func (s *SQLiteStore) BeginApplicationAccessRead(ctx context.Context, userID, pr
 	found, err := r.global(ctx, sources)
 	if err != nil {
 		return nil, err
+	}
+	if !found && skipped {
+		// The registration can be in a workspace that was skipped.
+		return nil, ErrBoundedMetadataCoverage
 	}
 	if !found {
 		for _, field := range []string{"Name", "AvatarURL"} {
@@ -229,7 +239,9 @@ func (r *ApplicationAccessRead) stringAt(ctx context.Context, input io.ReaderAt,
 	return json.NewDecoder(io.NewSectionReader(input, part.offset, part.size)).Decode(target.Addr().Interface())
 }
 
-func (r *ApplicationAccessRead) sources(ctx context.Context) (home *metadataLogicalSource, sources []*metadataLogicalSource, err error) {
+// sources retains the installed workspaces. With skip, one that is not covered
+// is left out and reported, unless it is the application's home.
+func (r *ApplicationAccessRead) sources(ctx context.Context, skip bool) (home *metadataLogicalSource, sources []*metadataLogicalSource, skipped bool, err error) {
 	s := r.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -237,7 +249,7 @@ func (r *ApplicationAccessRead) sources(ctx context.Context) (home *metadataLogi
 	resident.mu.Lock()
 	defer resident.mu.Unlock()
 	if err := r.charge(ctx, int64(len(s.workspaces))*256); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	defer func() {
 		if err != nil {
@@ -249,17 +261,21 @@ func (r *ApplicationAccessRead) sources(ctx context.Context) (home *metadataLogi
 	for key := range s.workspaces {
 		source := resident.logical[key]
 		if source == nil {
-			return nil, sources, ErrBoundedMetadataCoverage
+			if skip && key != r.Installation.WorkspaceKey {
+				skipped = true
+				continue
+			}
+			return nil, sources, skipped, ErrBoundedMetadataCoverage
 		}
 		if err := source.Retain(); err != nil {
-			return nil, sources, err
+			return nil, sources, skipped, err
 		}
 		sources = append(sources, source)
 		if key == r.Installation.WorkspaceKey {
 			home = source
 		}
 	}
-	return home, sources, nil
+	return home, sources, skipped, nil
 }
 
 func applicationAccessField(source *metadataLogicalSource, field string) metadataLogicalNode {
@@ -316,7 +332,7 @@ func applicationTeamHeader(ctx context.Context, record metadataLogicalNode, valu
 func applicationTeamPolicy(ctx context.Context, record metadataLogicalNode, valueOf func(metadataLogicalNode) (reflect.Value, error)) (domain.TeamSettings, error) {
 	var policy domain.TeamSettings
 	err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
-		if key.String() != "ParentTeamID" && key.String() != "Access" {
+		if key.String() != "ParentTeamID" && key.String() != "Access" && key.String() != "MembershipRestriction" {
 			return nil
 		}
 		value, err := valueOf(node)
@@ -328,14 +344,53 @@ func applicationTeamPolicy(ctx context.Context, record metadataLogicalNode, valu
 	return policy, err
 }
 
+// ClosedApplicationTeams lists the active teams omitted by all public teams.
+// The caller releases the read after encoding the IDs.
+func (s *SQLiteStore) ClosedApplicationTeams(ctx context.Context, workspace string) ([]string, func(), error) {
+	closed := []string{}
+	collect := func(teams []domain.Team, settings map[string]domain.TeamSettings) {
+		public := domain.PublicTeams(teams, settings)
+		for _, team := range teams {
+			if team.RetiredAt == nil && team.ArchivedAt == nil && !public(team.ID) {
+				closed = append(closed, team.ID)
+			}
+		}
+	}
+	if !s.BoundedMetadataEnabled() {
+		data, found := s.WorkspaceMetadataFields(workspace, "teams", "teamSettings")
+		if !found {
+			return nil, func() {}, ErrBoundedMetadataCoverage
+		}
+		collect(data.Teams, data.TeamSettings)
+		return closed, func() {}, nil
+	}
+	installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
+	if err == nil && !found {
+		err = ErrBoundedMetadataCoverage
+	}
+	if err != nil {
+		return nil, func() {}, err
+	}
+	defer installed.Close()
+	read := &ApplicationAccessRead{store: s, Installation: domain.ApplicationInstallation{AllPublicTeams: true}}
+	err = read.visitTeams(ctx, installed.source, collect)
+	return closed, read.Close, err
+}
+
 func (r *ApplicationAccessRead) teams(ctx context.Context, source *metadataLogicalSource) error {
+	return r.visitTeams(ctx, source, r.Installation.ResolveTeamAccess)
+}
+
+type applicationTeamVisitor func([]domain.Team, map[string]domain.TeamSettings)
+
+func (r *ApplicationAccessRead) visitTeams(ctx context.Context, source *metadataLogicalSource, visit applicationTeamVisitor) error {
 	teams := []domain.Team(nil)
 	settings := map[string]domain.TeamSettings{}
 	if source == nil || !r.Installation.AllTeams && !r.Installation.AllPublicTeams && len(r.Installation.TeamIDs) == 0 {
-		r.Installation.ResolveTeamAccess(teams, settings)
+		visit(teams, settings)
 		return nil
 	}
-	if err := r.indexedTeams(ctx, source); !errors.Is(err, errDirectoryIndexFull) {
+	if err := r.indexedTeams(ctx, source, visit); !errors.Is(err, errDirectoryIndexFull) {
 		return err
 	}
 	valueOf := func(node metadataLogicalNode) (reflect.Value, error) { return r.value(ctx, node) }
@@ -405,7 +460,7 @@ func (r *ApplicationAccessRead) teams(ctx context.Context, source *metadataLogic
 			}
 		}
 	}
-	r.Installation.ResolveTeamAccess(teams, settings)
+	visit(teams, settings)
 	return nil
 }
 

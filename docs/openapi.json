@@ -11723,7 +11723,7 @@
         "x-flow-source": "public_api_routes.go"
       },
       "patch": {
-        "description": "A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification. Naming someone who was removed from or suspended in the workspace as a new assignee, delegate, subscriber, lead, member or owner is refused with 400 (\"This person is no longer a member of the workspace\"); such people the resource already names stay as they are, and they get no new notifications. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 (\"This person is no longer a member of the workspace and can't be mentioned\"); mentions the text already has stay, and a plain-text @name is kept as text.",
+        "description": "A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification. Naming someone who was removed from or suspended in the workspace as a new assignee, delegate, subscriber, lead, member or owner is refused with 400 (\"This person is no longer a member of the workspace\"); such people the resource already names stay as they are, and they get no new notifications. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 (\"This person is no longer a member of the workspace and can't be mentioned\"); mentions the text already has stay, and a plain-text @name is kept as text. The response leaves out contributingTeamIds, projectIds and parentInitiativeIds when they cannot be read again after the change was stored; read the initiative again to get them.",
         "operationId": "patch_initiatives_id",
         "parameters": [
           {
@@ -24622,7 +24622,7 @@
         "x-flow-source": "public_api_routes.go"
       },
       "patch": {
-        "description": "A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification. Naming someone who was removed from or suspended in the workspace as a new assignee, delegate, subscriber, lead, member or owner is refused with 400 (\"This person is no longer a member of the workspace\"); such people the resource already names stay as they are, and they get no new notifications. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 (\"This person is no longer a member of the workspace and can't be mentioned\"); mentions the text already has stay, and a plain-text @name is kept as text.",
+        "description": "A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification. Naming someone who was removed from or suspended in the workspace as a new assignee, delegate, subscriber, lead, member or owner is refused with 400 (\"This person is no longer a member of the workspace\"); such people the resource already names stay as they are, and they get no new notifications. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 (\"This person is no longer a member of the workspace and can't be mentioned\"); mentions the text already has stay, and a plain-text @name is kept as text. The response leaves out teamIds, initiatives and dependencyIds when they cannot be read again after the change was stored; read the project again to get them.",
         "operationId": "patch_projects_id",
         "parameters": [
           {
@@ -27034,6 +27034,16 @@
         ],
         "summary": "GET /api/realtime/events",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "query",
+            "description": "The ID of the loaded workspace. A different workspace at this address returns 404.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "2XX": {
             "description": "Success. The response is not described by this document.",
@@ -51511,7 +51521,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Reason is owner, origin_mismatch, scim_managed, last_owner, sub_team_member, not_a_member or unknown_user.",
+            "description": "Reason is owner, origin_mismatch, scim_managed, last_owner, sub_team_member, not_a_member, unknown_user or not_allowed.",
             "enum": [
               "owner",
               "origin_mismatch",
@@ -51519,7 +51529,8 @@
               "last_owner",
               "sub_team_member",
               "not_a_member",
-              "unknown_user"
+              "unknown_user",
+              "not_allowed"
             ],
             "type": "string"
           },

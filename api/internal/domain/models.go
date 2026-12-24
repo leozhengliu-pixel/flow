@@ -2302,6 +2302,9 @@ type Webhook struct {
 	ManagedBy           string     `json:"managedBy,omitempty"`
 	ApplicationClientID string     `json:"applicationClientId,omitempty"`
 	DisabledAt          *time.Time `json:"disabledAt,omitempty"`
+	// AppUserID is set by WebhookForDelivery only, never stored: the user of
+	// the application's active installation, empty when it has none.
+	AppUserID string `json:"-"`
 }
 
 // TeamScoped reports whether the webhook follows an explicit team set.
@@ -3206,6 +3209,11 @@ type Bootstrap struct {
 	// first use. The users collection keeps them, so references stay
 	// readable. Nil outside a write.
 	FormerMembers func() map[string]bool `json:"-"`
+	// IssueReaders is set by the store only while the callback of a write that
+	// can notify about an issue runs (never stored or serialized): it reports
+	// which of these people can open the issue. A failed read reports nobody,
+	// and the store then refuses the write. Nil outside a write.
+	IssueReaders func(issue Issue, people []User) map[string]bool `json:"-"`
 	// ActiveDocumentSubscribers checks only the IDs passed by a document write
 	// callback, using the write's SQL reader. It is nil outside that callback.
 	ActiveDocumentSubscribers func(ids []string) (map[string]bool, error) `json:"-"`

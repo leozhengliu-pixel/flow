@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -237,10 +238,77 @@ func (s *server) storeApplicationWebhookSecret(r *http.Request, app domain.OAuth
 }
 
 // applicationWebhookLifecycleEvent reports events that can change which
-// applications a workspace has installed or the teams they reach.
-func applicationWebhookLifecycleEvent(eventType string) bool {
+// applications a workspace has installed or the teams they reach. members marks
+// those that come in large numbers when a directory is synchronized.
+func applicationWebhookLifecycleEvent(eventType string) (changes, members bool) {
+	if slices.Contains([]string{"workspace_member.suspended", "workspace_member.resumed", "workspace_member.removed", "workspace_member.joined", "workspace_member.updated", "workspace_member.erased",
+		"team_member.updated", "scim.audited"}, eventType) {
+		return true, true
+	}
 	return strings.HasPrefix(eventType, "application.") || strings.HasPrefix(eventType, "oauth_authorization.") ||
-		slices.Contains([]string{"team.created", "team.updated", "team.archived", "team.unarchived", "team.deleted", "team.settings_updated", "oauth_application.deleted"}, eventType)
+		slices.Contains([]string{"team.created", "team.updated", "team.archived", "team.unarchived", "team.deleted", "team.settings_updated", "oauth_application.deleted"}, eventType), false
+}
+
+// applicationMemberPause is the least time between two reconciles that member
+// changes of one workspace start.
+var applicationMemberPause = 5 * time.Second
+
+var applicationReconcileQueue sync.Mutex
+
+type applicationReconcileKey struct {
+	workspace string
+	members   bool
+}
+
+type applicationReconcile struct {
+	waiting atomic.Bool
+	// started is written and read by the holder of waiting only.
+	started time.Time
+}
+
+// queueApplicationWebhookReconcile reconciles after a committed change of
+// access. Changes that arrive before it starts share it; one that arrives
+// later, when it may have read already, starts another. A reconcile lost in a
+// restart is caught up by the delivery scheduler, which reconciles every
+// workspace at its first tick and each minute.
+func (s *server) queueApplicationWebhookReconcile(workspace string, members bool) {
+	value, _ := s.webhookReconciles.LoadOrStore(applicationReconcileKey{workspace, members}, &applicationReconcile{})
+	next := value.(*applicationReconcile)
+	if next.waiting.Swap(true) {
+		return
+	}
+	if !s.goBackground(func(ctx context.Context) {
+		if members {
+			timer := time.NewTimer(time.Until(next.started.Add(applicationMemberPause)))
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				next.waiting.Store(false)
+				return
+			}
+		}
+		applicationReconcileQueue.Lock()
+		defer applicationReconcileQueue.Unlock()
+		next.started = time.Now()
+		next.waiting.Store(false)
+		s.reconcileApplicationWebhooks(ctx, workspace)
+	}) {
+		next.waiting.Store(false)
+	}
+}
+
+// setMemberRole changes a member's role, and with it the teams that
+// applications authorized by the member read. A role is no metadata event.
+func (s *server) setMemberRole(ctx context.Context, workspaceID, workspace, userID, role string) error {
+	before, _, readErr := s.store.WorkspaceRole(ctx, workspaceID, userID)
+	if err := s.store.UpdateMemberRole(ctx, workspaceID, userID, role); err != nil {
+		return err
+	}
+	if readErr != nil || !strings.EqualFold(before, role) {
+		s.queueApplicationWebhookReconcile(workspace, true)
+	}
+	return nil
 }
 
 // oauthApplicationsByClient indexes every workspace's OAuth applications.
@@ -353,8 +421,8 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	var data domain.Bootstrap
 	var ok bool
 	if bounded {
-		// The managed hooks whole, live grant headers and reachable team IDs:
-		// all the reconcile reads of these fields.
+		// The managed hooks whole and live grant headers: all the reconcile
+		// reads of these fields.
 		read, found, err := s.store.BeginApplicationWebhookReconcileRead(ctx, workspace, registry.configured)
 		if err != nil {
 			if !s.skipUncoveredWorkspace("Application webhooks", workspace, err) {
@@ -368,7 +436,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		defer read.Close()
 		data, ok = read.Data, true
 	} else {
-		data, ok = s.store.WorkspaceMetadataFields(workspace, "webhooks", "oauthAuthorizations", "teams")
+		data, ok = s.store.WorkspaceMetadataFields(workspace, "webhooks", "oauthAuthorizations")
 	}
 	if !ok {
 		return
@@ -418,21 +486,37 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		sort.Strings(teams)
 		authorized[installation.ClientID] = desiredApplicationWebhook{teamIDs: teams, appUserID: installation.UserID, installer: installation.InstalledBy, withoutRealtime: installation.WithoutRealtime}
 	}
+	// A person's own authorization reaches the public teams that person may
+	// read. Several people's add up. One who left no longer counts.
+	var grants []domain.OAuthAuthorization
+	var people []string
 	for _, grant := range data.OAuthAuthorizations {
-		if grant.RevokedAt != nil || grant.ClientID == "" {
+		_, installed := authorized[grant.ClientID]
+		_, hadHook := existing[grant.ClientID]
+		if grant.RevokedAt != nil || grant.ClientID == "" || installed || !hadHook && !applicationWebhookConfigured(apps[grant.ClientID]) {
 			continue
 		}
-		if _, ok := authorized[grant.ClientID]; ok {
+		grants, people = append(grants, grant), append(people, grant.UserID)
+	}
+	slices.Sort(people)
+	readable, err := s.store.ApplicationGrantTeams(ctx, workspace, slices.Compact(people), s.authDisabled)
+	if err != nil {
+		log.Printf("Application webhooks workspace=%s: %v", workspace, err)
+		return
+	}
+	for _, grant := range grants {
+		teams, active := readable[grant.UserID]
+		if !active {
 			continue
 		}
-		teams := []string{}
-		for _, team := range data.Teams {
-			if !team.Private && team.ArchivedAt == nil && team.RetiredAt == nil {
-				teams = append(teams, team.ID)
-			}
+		item, shared := authorized[grant.ClientID]
+		if !shared {
+			item.installer, item.teamIDs = grant.UserID, []string{}
 		}
-		sort.Strings(teams)
-		authorized[grant.ClientID] = desiredApplicationWebhook{teamIDs: teams, installer: grant.UserID}
+		item.teamIDs = append(slices.Clone(item.teamIDs), teams...)
+		slices.Sort(item.teamIDs)
+		item.teamIDs = slices.Compact(item.teamIDs)
+		authorized[grant.ClientID] = item
 	}
 	desired := map[string]desiredApplicationWebhook{}
 	for clientID, item := range authorized {
@@ -555,7 +639,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		})
 		s.queueWebhookDelivery(ctx, workspace, change.hook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(change.hook.ID, eventKey), Kind: domain.WebhookDeliveryKindEvent, EventID: eventKey,
-			EventType: "PermissionChange", Action: "teamAccessChanged", Payload: body,
+			EventType: "PermissionChange", Action: "teamAccessChanged", Payload: body, PublicTeamIDs: []string{},
 		})
 	}
 }
@@ -653,7 +737,7 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 			if action == "" {
 				continue
 			}
-			s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, appUserID, action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
+			s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
 				"id": notification.ID, "type": action, "issueId": notification.IssueID, "commentId": notification.CommentID,
 				"actorId": notification.Actor.ID, "createdAt": notification.CreatedAt, "updatedAt": notification.UpdatedAt,
 			}, notification.IssueID, notification.CommentID)
@@ -661,28 +745,35 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 	}
 }
 
-func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, appUserID, action, eventKey string, notification map[string]any, issueID, commentID string) {
+func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, installation domain.ApplicationInstallation, action, eventKey string, notification map[string]any, issueID, commentID string) {
+	teams := []string{}
 	if issueID != "" {
-		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err == nil {
-			if len(hook.TeamIDs) > 0 && !slices.Contains(hook.TeamIDs, issue.Team.ID) {
+		// The installation's list also names the public teams it may read. The
+		// managed webhook has the teams of the last reconcile.
+		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err != nil {
+			// Without the issue's content; each attempt looks for its team.
+			teams = nil
+		} else {
+			if !slices.Contains(installation.AccessTeamIDs(), issue.Team.ID) {
 				return
 			}
+			teams = append(teams, issue.Team.ID)
 			notification["issue"] = map[string]any{"id": issue.ID, "identifier": issue.Identifier, "title": issue.Title, "teamId": issue.Team.ID, "url": s.appBaseURL() + "/" + url.PathEscape(workspace) + "/issue/" + url.PathEscape(issue.Identifier)}
 		}
 	}
-	if commentID != "" && issueID != "" {
+	if commentID != "" && len(teams) > 0 {
 		if comment, err := s.store.ResourceComment(ctx, workspace, issueID, commentID); err == nil {
 			notification["comment"] = map[string]any{"id": comment.ID, "body": comment.Body, "userId": comment.User.ID, "parentId": comment.ParentID}
 		}
 	}
 	body, _ := json.Marshal(map[string]any{
 		"action": action, "type": "AppUserNotification", "createdAt": time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
-		"oauthClientId": hook.ApplicationClientID, "appUserId": appUserID, "organizationId": organizationID, "webhookId": hook.ID,
+		"oauthClientId": hook.ApplicationClientID, "appUserId": installation.UserID, "organizationId": organizationID, "webhookId": hook.ID,
 		"notification": notification,
 	})
 	s.queueWebhookDelivery(ctx, workspace, hook, domain.WebhookDelivery{
 		ID: webhookDeliveryID(hook.ID, "notification:"+eventKey), Kind: domain.WebhookDeliveryKindEvent, EventID: "notification:" + eventKey,
-		EventType: "AppUserNotification", Action: action, Payload: body,
+		EventType: "AppUserNotification", Action: action, Payload: body, PublicTeamIDs: teams,
 	})
 }
 
@@ -751,7 +842,7 @@ func (s *server) dispatchAppAssignmentNotifications(workspace string, event doma
 				if hook.ApplicationClientID != installations[index].ClientID {
 					continue
 				}
-				s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, change.user, change.action, event.ID+":"+field+":"+change.action, map[string]any{
+				s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], change.action, event.ID+":"+field+":"+change.action, map[string]any{
 					"id": event.ID + ":" + field, "type": change.action, "issueId": event.AggregateID, "actorId": event.ActorID, "createdAt": event.CreatedAt, "field": field,
 				}, event.AggregateID, "")
 			}

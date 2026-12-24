@@ -64,6 +64,8 @@ type mcpActor struct {
 	AuthorizationUserID string
 	// requester holds the person's role and teams for checks on stored records.
 	requester *domain.Bootstrap
+	// Public status of the key's teams before filtering out their parents.
+	mentionPublicTeams map[string]bool
 	// Run is set for an agent run token (agent_run_tokens.go): tool calls then act as the run's principal.
 	Run *agentRunGrant
 }
@@ -79,7 +81,8 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 		}
 		if actor.Run == nil {
 			defer func() {
-				_ = s.store.RecordAPIKeyUse(r.Context(), actor.WorkspaceKey, actor.APIKey.ID, actor.APIKey.AuthorizationID)
+				// The answer is out: the client may have gone.
+				_ = s.store.RecordAPIKeyUse(context.WithoutCancel(r.Context()), actor.WorkspaceKey, actor.APIKey.ID, actor.APIKey.AuthorizationID)
 			}()
 		}
 		// MCP bypasses session middleware but must also see preceding writes

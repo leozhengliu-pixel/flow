@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchInboxNotifications } from '@/lib/api'
-import { inboxRealtimeRelevant, inboxUnread } from './inbox-unread'
+import { inboxAccessChanged, inboxRealtimeRelevant, inboxUnread } from './inbox-unread'
 
 vi.mock('@/lib/api', () => ({ fetchInboxNotifications: vi.fn(async () => ({ notifications: [], unreadCount: 4 })) }))
 
@@ -16,6 +16,16 @@ describe('inbox unread (paged workspaces)', () => {
     expect(inboxRealtimeRelevant({ type: 'presence.updated', actorId: 'other' }, 'me')).toBe(false)
   })
 
+  it('knows the events that can take rows away or bring them back', () => {
+    for (const type of ['team_member.updated', 'team.settings_updated', 'issue.permissions_updated', 'document.permission_deleted', 'resync']) expect(inboxAccessChanged({ type }, 'me')).toBe(true)
+    expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'me' } }, 'me')).toBe(true)
+    expect(inboxAccessChanged({ type: 'workspace_member.updated', payload: { userId: 'other' } }, 'me')).toBe(false)
+    for (const type of ['comment.created', 'team.resource_pinned', 'presence.updated']) expect(inboxAccessChanged({ type }, 'me')).toBe(false)
+    // A new name or icon opens and closes nothing.
+    expect(inboxAccessChanged({ type: 'team.updated', payload: { name: 'Design', icon: 'Pen' } }, 'me')).toBe(false)
+    expect(inboxAccessChanged({ type: 'team.updated', payload: { name: 'Design', private: true } }, 'me')).toBe(true)
+  })
+
   it('a steady event stream costs one count request per window', async () => {
     vi.useFakeTimers()
     for (let index = 0; index < 10; index++) { inboxUnread.schedule('acme', 2000); await vi.advanceTimersByTimeAsync(300) }
@@ -24,5 +34,46 @@ describe('inbox unread (paged workspaces)', () => {
     expect(fetchInboxNotifications).toHaveBeenCalledWith('?limit=1')
     await vi.advanceTimersByTimeAsync(2000)
     expect(inboxUnread.state).toEqual({ count: 4, workspaceKey: 'acme' })
+  })
+
+  it('a thousand access changes in a second cost two count requests', async () => {
+    vi.useFakeTimers()
+    let unreadCount = 7
+    vi.mocked(fetchInboxNotifications).mockClear()
+    vi.mocked(fetchInboxNotifications).mockImplementation(async () => ({ notifications: [], unreadCount }))
+    inboxUnread.accessChanged('storm')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inboxUnread.state).toEqual({ count: 7, workspaceKey: 'storm' })
+    for (let index = 1; index < 1000; index++) { inboxUnread.accessChanged('storm'); await vi.advanceTimersByTimeAsync(1) }
+    unreadCount = 2
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(4010)
+    expect(inboxUnread.state.count).toBe(2)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+  })
+
+  it('the last number is read after the last event', async () => {
+    vi.useFakeTimers()
+    const answers: ((unreadCount: number) => void)[] = []
+    vi.mocked(fetchInboxNotifications).mockImplementation(() => new Promise(resolve => { answers.push(unreadCount => { resolve({ notifications: [], unreadCount }) }) }))
+    inboxUnread.schedule('acme', 0)
+    await vi.advanceTimersByTimeAsync(0)
+    // Access changes while that read waits: the next one starts after it.
+    inboxUnread.schedule('acme', 2000)
+    await vi.advanceTimersByTimeAsync(2000)
+    answers[0](9)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answers).toHaveLength(2)
+    answers[1](1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inboxUnread.state.count).toBe(1)
+    // A number that a list has read meanwhile is newer than the one on its way.
+    inboxUnread.schedule('acme', 0)
+    await vi.advanceTimersByTimeAsync(0)
+    inboxUnread.set(3, 'acme')
+    answers[2](9)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inboxUnread.state.count).toBe(3)
   })
 })

@@ -136,13 +136,29 @@ func (e chatPermanentError) Error() string { return e.message }
 func chatInvalid(message string) error { return chatPermanentError{message: message} }
 
 type chatDeliveryProgressKey struct{}
-type chatDeliveryProgress struct{ sent bool }
+type chatDeliveryProgress struct {
+	jobID           string
+	retryUntil      time.Time
+	sent            bool
+	sentWithoutUUID bool
+}
+
+func (p *chatDeliveryProgress) nextAttempt(delay time.Duration, platform *chatPlatformError) (time.Time, bool) {
+	if platform != nil {
+		delay = max(delay, platform.RetryAfter)
+	}
+	at := time.Now().UTC().Add(delay)
+	return at, p.retryUntil.IsZero() || at.Before(p.retryUntil)
+}
 
 func (s *server) chatWorkflowRequest(ctx context.Context, record domain.ChatIntegrationRecord, method, path string, body, result any) error {
 	err := s.chatPlatformRequest(ctx, record, method, path, body, result)
 	if err == nil && (method == http.MethodPost || method == http.MethodPatch) {
 		if progress, ok := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); ok {
 			progress.sent = true
+			if method == http.MethodPost && strings.Contains(path, "/im/v1/messages") && chatMessageUUID(body) == "" {
+				progress.sentWithoutUUID = true
+			}
 		}
 	}
 	return err
@@ -459,11 +475,23 @@ func chatCreateTitle(text string) (string, bool) {
 	return title, len(title) <= 2048
 }
 
+// Keep time in the workspace tick to persist the result of the last job.
+const chatJobFinishReserve = 3 * time.Second
+
+// Allow at least two seconds of work before the result write reserve.
+func chatTickEnding(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && time.Until(deadline) < chatJobFinishReserve+2*time.Second
+}
+
 func (s *server) processChatJobs(ctx context.Context, workspace string) error {
 	for _, kind := range []string{"inbound", "card", "notification", chatPersonalJobKind} {
 		for range 4 {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if chatTickEnding(ctx) {
+				return nil
 			}
 			jobs, err := s.store.ClaimChatJobs(ctx, workspace, kind, 1, time.Now().UTC())
 			if err != nil {
@@ -486,36 +514,66 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 		ctx, close = beginIndependentMetadataOutputReads(ctx)
 		defer close()
 	}
-	jobCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	progress := &chatDeliveryProgress{}
+	deadline := time.Now().Add(chatWorkspaceTimeout)
+	if outer, ok := ctx.Deadline(); ok && outer.Before(deadline) {
+		deadline = outer
+	}
+	jobCtx, cancel := context.WithDeadline(ctx, deadline.Add(-chatJobFinishReserve))
+	progress := &chatDeliveryProgress{jobID: job.ID}
 	jobCtx = context.WithValue(jobCtx, chatDeliveryProgressKey{}, progress)
 	err := s.processChatJob(jobCtx, job)
+	if err != nil && progress.sentWithoutUUID && errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+		err = &chatPlatformError{SendTimedOut: true}
+	}
 	cancel()
 	status, message, runAt := "completed", "", time.Time{}
+	var platform *chatPlatformError
 	if err != nil {
 		message = "Chat operation failed; check application permissions and connection health."
-		var platform *chatPlatformError
 		errors.As(err, &platform)
+		if platform != nil && (platform.SendTimedOut || platform.WindowExpired) {
+			message = platform.Error()
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			message = "Chat operation timed out."
+		}
 		if chatJobFinal(err, job) {
 			status = "failed"
+			if job.Kind == chatPersonalJobKind {
+				s.endChatPersonalDelivery(ctx, job)
+			}
 		} else {
 			status = "pending"
 			delay := time.Duration(1<<min(job.Attempts, 8))*5*time.Second + time.Duration(job.ID[len(job.ID)-1]%5)*time.Second
-			if platform != nil && platform.RetryAfter > delay {
-				delay = platform.RetryAfter
+			var withinWindow bool
+			runAt, withinWindow = progress.nextAttempt(delay, platform)
+			if !withinWindow {
+				platform = &chatPlatformError{WindowExpired: true}
+				err, status, message, runAt = platform, "failed", platform.Error(), time.Time{}
 			}
-			runAt = time.Now().UTC().Add(delay)
 		}
 	}
-	var platformFailure *chatPlatformError
-	if status == "failed" && errors.As(err, &platformFailure) {
-		if healthErr := s.chatDeliveryHealth(ctx, job, platformFailure, false); healthErr != nil && !errors.Is(healthErr, store.ErrNoMutation) {
+	processing := chatProcessingErrorMessage(err)
+	if status == "failed" && processing != "" {
+		message = processing
+	}
+	// Record the job before updating connection health, which can take
+	// the remaining time in the tick.
+	if err := s.store.FinishChatJob(ctx, job, status, runAt, message); err != nil {
+		return err
+	}
+	if status == "failed" && platform != nil {
+		if platform.WindowExpired && job.Kind == chatPersonalJobKind {
+			var personal chatPersonalJob
+			if json.Unmarshal(job.Payload, &personal) == nil && personal.DeliveryID != "" {
+				s.finishChatPersonalDelivery(ctx, job.WorkspaceKey, personal.DeliveryID, "failed", chatPersonalDeliveryFailure)
+			}
+		}
+		if healthErr := s.chatDeliveryHealth(ctx, job, platform, false); healthErr != nil && !errors.Is(healthErr, store.ErrNoMutation) {
 			return healthErr
 		}
-	} else if processing := chatProcessingErrorMessage(err); status == "failed" && processing != "" {
+	} else if status == "failed" && processing != "" {
 		// Failed inside Flow: the integration page shows it, the job
 		// keeps the reason, the log names the job and the step.
-		message = processing
 		slog.WarnContext(ctx, "chat job failed", "job_id", job.ID, "kind", job.Kind, "connection_id", job.ConnectionID, "attempts", job.Attempts, "error_kind", chatFailureKind(err))
 		if record, recordErr := s.chatJobIntegration(ctx, job); recordErr == nil {
 			if healthErr := s.recordChatDeliveryResultLocked(ctx, record, err); healthErr != nil && !errors.Is(healthErr, store.ErrNoMutation) {
@@ -527,7 +585,7 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 			return healthErr
 		}
 	}
-	return s.store.FinishChatJob(ctx, job, status, runAt, message)
+	return nil
 }
 
 func (s *server) processChatJob(ctx context.Context, job domain.ChatJob) error {

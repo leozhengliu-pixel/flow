@@ -198,3 +198,61 @@ func TestOAuthConsentInstallationAdminOnly(t *testing.T) {
 	authRequest[map[string]any](t, member, "POST", host.URL+"/api/auth/login", map[string]string{"email": "member@example.test", "password": "test-password"}, "", 200)
 	authRequest[map[string]any](t, member, "GET", host.URL+"/api/oauth/installation?workspace="+data.Workspace.URLKey+"&client_id="+app.ClientID, nil, "", 403)
 }
+
+// The consent screen of a first install learns which teams "all public teams"
+// leaves out. Only an administrator does, and only of teams that the screen's
+// team list already shows the same person.
+func TestOAuthConsentClosedTeams(t *testing.T) {
+	s, host, admin, data := applicationHTTPFixture(t)
+	workspace := data.Workspace.URLKey
+	if err := s.store.UpdateMemberRole(t.Context(), data.Workspace.ID, "usr_member", "member"); err != nil {
+		t.Fatal(err)
+	}
+	member := authClient(t)
+	authRequest[map[string]any](t, member, "POST", host.URL+"/api/auth/login", map[string]string{"email": "member@example.test", "password": "test-password"}, "", 200)
+	team := func(client *http.Client, name, key string, private bool, restriction string) string {
+		t.Helper()
+		created := authRequest[domain.Team](t, client, "POST", host.URL+"/api/workspaces/"+workspace+"/teams", map[string]any{"name": name, "key": key, "private": private}, "", 201)
+		if restriction != "" {
+			authRequest[any](t, client, "PATCH", host.URL+"/api/teams/"+created.ID+"/settings", map[string]any{"membershipRestriction": restriction}, workspace, 200)
+		}
+		return created.ID
+	}
+	team(admin, "Open", "OPN", false, "")
+	want := []string{
+		team(admin, "Members", "MBR", false, "members"),
+		team(admin, "Owners", "OWN", false, "owners"),
+		team(admin, "Private", "PRV", true, ""),
+		team(member, "Private of another person", "PRO", true, ""),
+	}
+	slices.Sort(want)
+	app := createConfidentialApp(t, host, admin, workspace, []string{"read"})
+	type answer struct {
+		Installation  *consentInstallation `json:"installation"`
+		ClosedTeamIDs []string             `json:"closedTeamIds"`
+	}
+	installation, teams := host.URL+"/api/oauth/installation?workspace="+workspace+"&client_id="+app.ClientID, host.URL+"/api/oauth/installation-teams?workspace="+workspace
+	got := authRequest[answer](t, admin, "GET", installation, nil, "", 200)
+	slices.Sort(got.ClosedTeamIDs)
+	if got.Installation != nil || !slices.Equal(got.ClosedTeamIDs, want) {
+		t.Errorf("closed teams = %v, want %v", got.ClosedTeamIDs, want)
+	}
+	listed := map[string]bool{}
+	for _, item := range authRequest[[]domain.Team](t, admin, "GET", teams, nil, "", 200) {
+		listed[item.ID] = true
+	}
+	for _, id := range got.ClosedTeamIDs {
+		if !listed[id] {
+			t.Errorf("team %s is not on the screen's team list", id)
+		}
+	}
+	for _, path := range []string{installation, teams} {
+		if refused := authRequest[map[string]any](t, member, "GET", path, nil, "", 403); refused["closedTeamIds"] != nil {
+			t.Errorf("a member learned %v", refused["closedTeamIds"])
+		}
+	}
+	appConsent(t, host, admin, app, workspace, "read", map[string]any{"allPublicTeams": true})
+	if got := authRequest[answer](t, admin, "GET", installation, nil, "", 200); got.Installation == nil || got.ClosedTeamIDs != nil {
+		t.Errorf("after the install: %+v", got)
+	}
+}

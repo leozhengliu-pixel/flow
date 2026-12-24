@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,6 +24,13 @@ func (s *SQLiteStore) jsonPatchExpression(field string) string {
 }
 
 func (s *SQLiteStore) BatchNotificationRecords(ctx context.Context, workspace, user string, input domain.NotificationBatchInput, snooze *time.Time) (int, error) {
+	return s.BatchReadableNotificationRecords(ctx, NotificationQuery{Workspace: workspace, UserID: user}, nil, input, snooze)
+}
+
+// BatchReadableNotificationRecords leaves the rows alone that the query's
+// reader cannot open: those about a closed issue, and the hidden ones.
+func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q NotificationQuery, hidden []string, input domain.NotificationBatchInput, snooze *time.Time) (int, error) {
+	workspace, user := q.Workspace, q.UserID
 	field := ""
 	clear := false
 	switch input.Action {
@@ -46,19 +54,31 @@ func (s *SQLiteStore) BatchNotificationRecords(ctx context.Context, workspace, u
 	default:
 		return 0, ErrIssueQuery
 	}
-	where := "workspace_key=? AND kind='notification' AND owner_id=?"
+	rows := notificationRows{from: " FROM workspace_content_records n WHERE "}
+	if q.Issues != nil {
+		rows = s.notificationRows(q)
+	}
+	where := "n.workspace_key=? AND n.kind='notification' AND n.owner_id=?"
 	args := []any{workspace, user}
 	if len(input.IDs) > 0 {
-		clause, values := bindList("id", input.IDs)
+		clause, values := bindList("n.id", input.IDs)
 		where += " AND " + clause
 		args = append(args, values...)
 	}
 	if strings.HasPrefix(input.Action, "deleteRead") {
-		where += " AND " + s.jsonText("data", "readAt") + " IS NOT NULL"
+		where += " AND " + s.jsonText("n.data", "readAt") + " IS NOT NULL"
 	}
 	if input.Action == "deleteReadCompleted" {
-		where += " AND resource_id IN (SELECT id FROM issue_records WHERE workspace_key=? AND state_type IN ('completed','canceled'))"
+		where += " AND n.resource_id IN (SELECT id FROM issue_records WHERE workspace_key=? AND state_type IN ('completed','canceled'))"
 		args = append(args, workspace)
+	}
+	if q.Issues != nil {
+		where += rows.open()
+	}
+	args = slices.Concat(rows.prefixArgs, args, rows.args)
+	leaveOut := map[string]bool{}
+	for _, id := range hidden {
+		leaveOut[id] = true
 	}
 	var updated int
 	var event domain.DomainEvent
@@ -79,26 +99,31 @@ func (s *SQLiteStore) BatchNotificationRecords(ctx context.Context, workspace, u
 		}
 		last := ""
 		for {
-			rows, err := tx.QueryContext(ctx, "SELECT id FROM workspace_content_records WHERE "+where+" AND id>? ORDER BY id LIMIT 500", append(args, last)...)
+			selected, err := tx.QueryContext(ctx, rows.prefix+"SELECT n.id"+rows.from+where+" AND n.id>? ORDER BY n.id LIMIT 500", append(slices.Clip(args), last)...)
 			if err != nil {
 				return err
 			}
 			ids := []string{}
-			for rows.Next() {
+			for selected.Next() {
 				var id string
-				if err := rows.Scan(&id); err != nil {
-					rows.Close()
+				if err := selected.Scan(&id); err != nil {
+					selected.Close()
 					return err
 				}
 				ids = append(ids, id)
 			}
-			err = rows.Err()
-			rows.Close()
+			err = selected.Err()
+			selected.Close()
 			if err != nil {
 				return err
 			}
 			if len(ids) == 0 {
 				break
+			}
+			last = ids[len(ids)-1]
+			// A person can have more hidden rows than a statement can name.
+			if ids = slices.DeleteFunc(ids, func(id string) bool { return leaveOut[id] }); len(ids) == 0 {
+				continue
 			}
 			clause, values := bindList("id", ids)
 			statement := "UPDATE workspace_content_records SET data=" + s.jsonPatchExpression(field)
@@ -122,7 +147,6 @@ func (s *SQLiteStore) BatchNotificationRecords(ctx context.Context, workspace, u
 				return err
 			}
 			updated += len(ids)
-			last = ids[len(ids)-1]
 		}
 		payload, _ := json.Marshal(input)
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "notifications.batch_updated", AggregateID: user, Payload: payload, CreatedAt: now}

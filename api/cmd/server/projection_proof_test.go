@@ -120,7 +120,7 @@ func TestScaleJournalFramesKeepTransactionsAtomicAndQueuesBounded(t *testing.T) 
 		t.Fatal("work refusal leaked the journal frame lease")
 	}
 	hub := newRealtimeHub()
-	subscriber, stop := hub.subscribeTransport("workspace", "", false, hub.budget.acquire)
+	subscriber, stop := hub.subscribeTransport("workspace", "", "", false, hub.budget.acquire)
 	defer stop()
 	subscriber.setSyncV2QueueLimit()
 	for i := range 16 {

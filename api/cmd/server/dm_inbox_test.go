@@ -50,10 +50,10 @@ func TestDMInboxDifferential(t *testing.T) {
 		wantError  bool
 	}{
 		{name: "empty", want: []string{"Your inbox is empty.", "Open Inbox"}},
-		{name: "mixed", want: []string{"Inbox (5 unread)", issue.Identifier, "First review", "Open Flow to read it."}, omit: []string{"Wrong later review", "Archived title"}},
+		{name: "mixed", want: []string{"Inbox (3 unread)", issue.Identifier, "First review", "Open Flow to read it."}, omit: []string{"Wrong later review", "Archived title"}},
 		{name: "review-order", want: []string{"First review", "Second review"}, omit: []string{"Wrong later review", "Wrong duplicate review"}},
-		{name: "unavailable", want: []string{"Inbox (3 unread)", "Your inbox is empty."}},
-		{name: "limit-before-filter", want: []string{"Inbox (12 unread)", "Visible tenth"}, omit: []string{"Too old"}},
+		{name: "unavailable", want: []string{"Inbox (1 unread)", "Your inbox is empty."}},
+		{name: "filter-before-limit", want: []string{"Inbox (3 unread)", "Visible third", "Hidden rows took no place"}},
 		{name: "chinese", want: []string{"\u6536\u4ef6\u7bb1", "\u6761\u672a\u8bfb", issue.Identifier}},
 		{name: "platform-failure", wantError: true},
 		{name: "missing-workspace", wantError: true},
@@ -77,23 +77,23 @@ func TestDMInboxDifferential(t *testing.T) {
 				switch test.name {
 				case "empty":
 				case "review-order":
-					for _, ref := range []string{"sw56-first", "sw56-second-slug", "sw56-missing", "sw56-collision"} {
-						add(domain.Notification{ReviewID: ref, IssueID: "sw56-missing-issue"})
+					for _, ref := range []string{"sw56-first", "sw56-second", "sw56-missing", "sw56-collision"} {
+						add(domain.Notification{ReviewID: ref})
 					}
 				case "unavailable":
 					add(domain.Notification{IssueID: "sw56-missing-issue"})
 					add(domain.Notification{ReviewID: "sw56-missing-review"})
 					add(domain.Notification{})
-				case "limit-before-filter":
-					add(domain.Notification{Title: "Too old first"})
-					add(domain.Notification{Title: "Too old second"})
-					add(domain.Notification{Title: "Visible tenth"})
+				case "filter-before-limit":
+					add(domain.Notification{Title: "Hidden rows took no place"})
+					add(domain.Notification{Title: "Visible second"})
+					add(domain.Notification{Title: "Visible third"})
 					for range 9 {
 						add(domain.Notification{IssueID: "sw56-missing-issue"})
 					}
 				default:
 					add(domain.Notification{Type: "assignment", IssueID: issue.ID})
-					add(domain.Notification{ReviewID: "sw56-collision", IssueID: "sw56-missing-issue"})
+					add(domain.Notification{ReviewID: "sw56-collision"})
 					add(domain.Notification{Title: "Standalone title"})
 					add(domain.Notification{IssueID: "sw56-missing-issue"})
 					add(domain.Notification{ReviewID: "sw56-missing-review"})

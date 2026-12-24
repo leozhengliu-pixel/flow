@@ -115,7 +115,12 @@ func TestScaleHotDeliveryEmailDifferential(t *testing.T) {
 				if mode == "digest" && phase != "no-mailer" {
 					if phase == "cancel-after-send" {
 						for _, id := range []string{"delivery-email-0", "delivery-email-1", "delivery-email-2", "delivery-email-3", "delivery-email-4", "delivery-email-missing"} {
-							if row := effects[id].([]any); row[3] != "delivered" || row[4] != 1 || row[7] != false {
+							// A notification that is gone, or whose review or issue is, ends without a mail.
+							status := "delivered"
+							if id == "delivery-email-3" || id == "delivery-email-4" || id == "delivery-email-missing" {
+								status = "failed"
+							}
+							if row := effects[id].([]any); row[3] != status || row[4] != 1 || row[7] != false {
 								t.Fatalf("scheduler cancellation lost digest delivery result: %v", row)
 							}
 						}

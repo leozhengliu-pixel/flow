@@ -123,6 +123,22 @@ describe('paged inbox', () => {
     expect(screen.getByText('Daily Pulse')).toBeInTheDocument()
   })
 
+  it('an access change replaces the loaded rows once and keeps the selection', async () => {
+    window.history.replaceState(null, '', '/workspace/inbox?notification=pulse-1')
+    renderInbox(pagedData())
+    await screen.findByText('Paged issue')
+    vi.mocked(fetchInboxNotifications).mockClear()
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list([dailyPulse]))
+    act(() => {
+      for (const id of ['e1', 'e2']) window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { id, type: 'team_member.updated', actorId: viewer.id } }))
+    })
+    await waitFor(() => expect(screen.queryByText('Paged issue')).not.toBeInTheDocument())
+    expect(screen.queryByRole('status', { name: 'Loading notifications' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Daily Pulse' })).toBeInTheDocument()
+    expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+    expect(inboxUnread.state.count).toBe(1)
+  })
+
   it('keeps a ?notification= selection while the first page loads', async () => {
     window.history.replaceState(null, '', '/workspace/inbox?notification=pulse-1')
     renderInbox(pagedData())
@@ -188,6 +204,81 @@ describe('usePagedInbox', () => {
     // A realtime notification patch (app data.notifications) replaces the row.
     rerender({ live: [{ ...dailyPulse, readAt: '2026-10-02T00:00:00.000Z' }] })
     await waitFor(() => expect(result.current.notifications.find(item => item.id === 'pulse-1')?.readAt).toBe('2026-10-02T00:00:00.000Z'))
+  })
+
+  it('reads twice for a thousand access changes and shows the last state', async () => {
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.notifications).toHaveLength(2))
+    vi.mocked(fetchInboxNotifications).mockClear()
+    vi.useFakeTimers()
+    try {
+      let current = list([assignment])
+      vi.mocked(fetchInboxNotifications).mockImplementation(async () => current)
+      const changed = () => window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { id: 'e', type: 'team_member.updated', actorId: teammate.id } }))
+      // The first change counts at once.
+      await act(async () => { changed(); await vi.advanceTimersByTimeAsync(0) })
+      expect(result.current.notifications.map(item => item.id)).toEqual(['n-issue'])
+      await act(async () => {
+        for (let index = 1; index < 1000; index++) { changed(); await vi.advanceTimersByTimeAsync(1) }
+      })
+      current = list([dailyPulse])
+      expect(fetchInboxNotifications).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(4001) })
+      expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1'])
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('goes on past a first page without readable rows', async () => {
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(list([], { unreadCount: 1, nextCursor: 'cursor-1', hasMore: true }))
+      .mockResolvedValueOnce(list([], { unreadCount: 1, nextCursor: 'cursor-2', hasMore: true }))
+      .mockResolvedValueOnce(list([dailyPulse], { hasMore: false }))
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1'])
+    expect(vi.mocked(fetchInboxNotifications).mock.calls.map(call => call[0])).toEqual(['?limit=50', '?limit=50&cursor=cursor-1', '?limit=50&cursor=cursor-2'])
+  })
+
+  it('goes on past a next page without readable rows', async () => {
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'cursor-1', hasMore: true }))
+      .mockResolvedValueOnce(list([], { nextCursor: 'cursor-2', hasMore: true }))
+      .mockResolvedValueOnce(list([assignment], { hasMore: false }))
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    await act(async () => { await result.current.loadMore() })
+    expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1', 'n-issue'])
+    expect(result.current.hasMore).toBe(false)
+  })
+
+  it('drops the answers to reads from before an access change', async () => {
+    const closed = notification({ id: 'n-closed', title: 'Closed' })
+    const answers = new Map<string, (value: NotificationList) => void>()
+    const read = (query = '') => new Promise<NotificationList>(resolve => { answers.set(query, resolve) })
+    const changed = (type: string) => window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { id: type, type, actorId: teammate.id } }))
+    vi.mocked(fetchInboxNotifications).mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'cursor-1', hasMore: true }))
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [], selectedId: 'n-closed' }))
+    // Three reads wait: the selected row, the next page and the first page.
+    vi.mocked(fetchInboxNotifications).mockImplementation(read)
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    act(() => { void result.current.loadMore(); changed('comment.created') })
+    await waitFor(() => expect(answers.size).toBe(3))
+    const older = [...answers.values()]
+    answers.clear()
+    act(() => { changed('team_member.updated') })
+    await waitFor(() => expect(answers.size).toBe(1))
+    await act(async () => { answers.get('?limit=50')!(list([dailyPulse])) })
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list([]))
+    await act(async () => { for (const answer of older) answer(list([closed, assignment], { unreadCount: 9 })) })
+    expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1'])
+    expect(inboxUnread.state.count).toBe(1)
+    // The selected row was asked for again.
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith(expect.stringContaining('id=n-closed'), expect.anything(), 'workspace')
+    // The answer to the person's own change does not bring a row back.
+    act(() => { result.current.replace({ ...assignment, readAt: '2026-10-02T00:00:00.000Z' }) })
+    expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1'])
   })
 
   it('does nothing outside paged mode', () => {

@@ -109,7 +109,8 @@ func issueUpdateSnapshotMovePrepare(t *testing.T, f scaleIssueUpdateFixture) {
 		state := domain.WorkflowState{ID: "sw214-source-todo", TeamID: f.public, Name: "Todo", Type: "unstarted", Position: 2}
 		data.States = append(data.States, state)
 		// The live directory still has the recipient active and the viewer
-		// outside tm-triage. These moves use the stored audience instead.
+		// outside tm-triage. These moves show the callback the stored members,
+		// but whom they tell is decided on the live ones.
 		data.Members = []domain.WorkspaceMember{
 			{User: recipient, Role: "member", Status: "suspended", JoinedAt: at},
 			{User: recipient, Role: "admin", Status: "active", JoinedAt: at},
@@ -240,8 +241,8 @@ func storedMoveDifferential(t *testing.T, reload bool) {
 				!slices.ContainsFunc(result.Teams, func(member domain.TeamMember) bool { return member.UserID == owner.ID && member.TeamID == "tm-triage" }) {
 				t.Fatal("fixture did not preserve stale stored member snapshots", result.Members, result.Teams)
 			}
-			if result.Issue.State.ID == "tmt-triage" || scaleIssueUpdateNotifications(outcomes[0])[recipient.ID] {
-				t.Fatal("move did not use stored triage membership and first suspended-member precedence")
+			if result.Issue.State.ID == "tmt-triage" || !scaleIssueUpdateNotifications(outcomes[0])[recipient.ID] {
+				t.Fatal("move did not use stored triage membership for the state and live membership for the notification")
 			}
 			sequence := scaleTeamMoveInt(t, outcomes[0].State.Sequence[0][0])
 			if !mode.marker && sequence != f.sequence || mode.marker && sequence != int64(result.Issue.Number) {

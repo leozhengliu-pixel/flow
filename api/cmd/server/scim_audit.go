@@ -235,11 +235,9 @@ func (s *server) removeSCIMMember(r *http.Request, workspaceKey, workspaceID, us
 	if err != nil {
 		return false, err
 	}
-	if err := s.store.DetachSCIMUserTeams(r.Context(), workspaceID, userID); err != nil {
-		return true, err
-	}
+	err = s.store.DetachSCIMUserTeams(r.Context(), workspaceID, userID)
 	s.recordTeamMemberAudit(r.Context(), workspaceKey, s.scimTeamMemberActor(r, "", ""), teamMemberReasonWorkspaceMemberRemoved, changes, nil)
-	return true, nil
+	return true, err
 }
 
 // resyncSCIMUserTeams re-adds a restored member to the teams linked to their
@@ -249,16 +247,7 @@ func (s *server) resyncSCIMUserTeams(r *http.Request, workspaceKey, workspaceID,
 	if err != nil {
 		return err
 	}
-	for _, groupID := range groups {
-		group, err := s.store.SCIMGroup(r.Context(), workspaceID, groupID)
-		if err != nil {
-			continue
-		}
-		if err := s.syncSCIMGroupTeamIfLinked(r, workspaceKey, workspaceID, group); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.syncSCIMGroupTeams(r, workspaceKey, workspaceID, groups)
 }
 
 // applySCIMProfileSettings maps SCIM profile attributes onto the member's

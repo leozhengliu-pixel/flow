@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -378,7 +378,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { INBOX_ACTIVITY_EVENT, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -2203,7 +2203,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return next === state ? current : { ...current, teamPinnedResources: next.resources, teamResourceSections: next.sections };
   }))), []);
   const localCheckpoint = localCheckpointRef.current;
-  const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
+  const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceId === data?.workspace.id && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
   const localRealtimeScope = !snapshotUnconfirmed && renderedStartup ? localSliceScope(data) : undefined;
   // Resource-window manifests carry the domain-event head for legacy wakeups.
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;
@@ -2256,9 +2256,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
         if (event.type.startsWith('comment.actions_')) return;
       }
-      if (data.issueCollectionPaged && inboxRealtimeRelevant(event, viewerId)) {
+      if (data.issueCollectionPaged && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
         // Paged inbox rows and the sidebar badge read /api/notifications, not the bootstrap.
-        inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
+        if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspace);
+        else inboxUnread.schedule(workspace, /^notifications?\./.test(event.type) ? 300 : 2000);
         window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }));
       }
       if (isPulseRealtimeEvent(event.type)) {
@@ -2308,6 +2309,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const resync = event.type === 'resync' || event.type === 'workspace.resync_required';
       const activeSync = syncClientFor(dataRef.current);
       if (activeSync) {
+        // The paged inbox and badge already received this delivery above.
+        if (event.type === 'notification.created') return;
         if (activeSync.manifest.capabilities.includes('resource-windows')) {
           if (event.type === 'sync.resource_baseline') {
             // The server compares the confirmed snapshot's epoch and head.
@@ -2389,6 +2392,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
+        if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
+          window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }));
+        }
         setData((current) => {
           if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
           const result = applyRealtimePatch(current, event);
@@ -2508,7 +2514,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (realtime.connected && localBaselineCursor === undefined) localStoreShadow.schedule(data?.viewer.id, data?.workspace.urlKey);
   }, [data?.viewer.id, data?.workspace.urlKey, localBaselineCursor, localStoreShadow, realtime.connected]);
   useDesktopNotifications(data);
+  const connectedSync = useRef<typeof syncClient>(undefined);
   useEffect(() => {
+    const disconnected = syncClient && connectedSync.current === syncClient && !realtime.connected;
+    connectedSync.current = realtime.connected ? syncClient : undefined;
+    // EventSource hides refusals. Check access immediately on a dropped
+    // window stream, even when the next connection cannot open.
+    if (disconnected && (syncClient.surface === 'projects-page' || syncClient.surface === 'initiatives-page')) {
+      void syncClient.catchUp().catch(() => { /* Access errors reset the client. Reconnect retries transport errors. */ });
+    }
     if (!syncClient || !realtime.connected) return;
     let active = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -3577,10 +3591,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData((current) =>
       current
         ? {
-            ...current,
-            projects: current.projects.map((item) =>
-              item.id === id ? project : item,
-            ),
+            ...withUpdatedProject(current, project, input),
             issues: syncIssueProjectSummaries(current.issues, project),
           }
         : current,
@@ -3779,20 +3790,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not update initiative",
     );
     setData((current) =>
-      current
-        ? {
-            ...current,
-            initiatives: current.initiatives.map((item) =>
-              item.id === id ? initiative : item,
-            ),
-            projects: current.projects.map((project) => ({
-              ...project,
-              initiatives: initiative.projectIds.includes(project.id)
-                ? [...new Set([...(project.initiatives ?? []), id])]
-                : (project.initiatives ?? []).filter((item) => item !== id),
-            })),
-          }
-        : current,
+      current ? withUpdatedInitiative(current, initiative, input) : current,
     );
     return initiative;
   };

@@ -653,7 +653,18 @@ func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, ac
 	return user, expires, nil
 }
 
+// EnforceSessionDuration ends a session that is older than days.
 func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, days int) error {
+	err := s.CheckSessionDuration(ctx, token, days)
+	if errors.Is(err, ErrAuthExpired) {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
+	}
+	return err
+}
+
+// CheckSessionDuration returns ErrAuthExpired for a session that is older than
+// days, and leaves it as it is.
+func (s *SQLiteStore) CheckSessionDuration(ctx context.Context, token string, days int) error {
 	if token == "" || days < 1 {
 		return ErrAuthInvalid
 	}
@@ -666,7 +677,6 @@ func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, 
 	}
 	created, err := time.Parse(time.RFC3339Nano, createdRaw)
 	if err != nil || time.Now().UTC().After(created.Add(time.Duration(days)*24*time.Hour)) {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
 		return ErrAuthExpired
 	}
 	return nil
@@ -996,8 +1006,8 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 
 func (s *SQLiteStore) WorkspaceRole(ctx context.Context, workspaceID, userID string) (string, string, error) {
 	var role, status string
-	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole,
-		`SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}, &role, &status)
+	query, args := streamWorkspaceQuery(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID)
+	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationWorkspaceRole, telemetry.PresenceWorkspaceRole, query, args, &role, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrAuthForbidden
 	}
@@ -1657,7 +1667,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			}
 			changes = append(changes, change)
 		}
-		inherited, err := addTeamAncestorMemberships(ctx, tx, metadata, teamID, userID, role, domain.TeamMemberOriginInvitation, false)
+		inherited, err := addTeamAncestorMemberships(ctx, tx, metadata, teamChain(metadata.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false)
 		if err != nil {
 			return InvitationAcceptance{}, err
 		}
@@ -2634,7 +2644,8 @@ func filterAgentActivities(data *domain.Bootstrap, userID string) {
 
 // filterSettingsByVisibility redacts team-scoped setting collections embedded
 // in the bootstrap map. Keeping this projection at the store boundary avoids
-// leaking private posts, meetings, or dashboards through a raw settings blob.
+// leaking private posts, meetings, or dashboards, or their copies in the
+// content feed, through a raw settings blob.
 func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool) {
 	if data.Settings == nil {
 		return
@@ -2648,20 +2659,14 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 			data.Settings["posts.v1"] = posts
 		}
 	}
-	if raw, err := json.Marshal(data.Settings["meetings.v1"]); err == nil {
-		var meetings []domain.Meeting
-		if json.Unmarshal(raw, &meetings) == nil {
-			meetings = slices.DeleteFunc(meetings, func(item domain.Meeting) bool {
-				if slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] }) {
-					return false
-				}
-				return len(item.TeamIDs) > 0 || slices.ContainsFunc(item.IssueIDs, func(issueID string) bool {
-					return !slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == issueID })
-				})
-			})
-			data.Settings["meetings.v1"] = meetings
+	data.Settings[meetingsSetting] = slices.DeleteFunc(DecodeSetting[domain.Meeting](data.Settings, meetingsSetting), func(item domain.Meeting) bool {
+		if slices.ContainsFunc(item.TeamIDs, func(id string) bool { return allowed[id] }) {
+			return false
 		}
-	}
+		return len(item.TeamIDs) > 0 || slices.ContainsFunc(item.IssueIDs, func(issueID string) bool {
+			return !slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == issueID })
+		})
+	})
 	if raw, err := json.Marshal(data.Settings["dashboards.v1"]); err == nil {
 		var dashboards []domain.Dashboard
 		if json.Unmarshal(raw, &dashboards) == nil {
@@ -2681,6 +2686,7 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 			data.Settings["dashboards.v1"] = dashboards
 		}
 	}
+	holdContentFeed(data.Settings)
 }
 
 // issuePermissionAllows reports whether an issue outside the viewer's content

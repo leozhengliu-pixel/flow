@@ -922,7 +922,10 @@ Flow keeps history it no longer serves out of the database, or bounded:
   events carry the persisted payload (the mutation input), not the transient
   `entity` envelope; entities the viewer may read are re-projected, and events
   that SSE turns into `workspace.resync_required` do so here too. Live,
-  replayed and other replicas' events pass the same per-viewer filter: issues,
+  replayed and other replicas' events pass the same per-viewer filter: an issue
+  event carries the projected issue and issue ids only, never the mutation
+  input, and tells a viewer to drop an issue (`removedIssueIds`) only when they
+  could read it before the change;
   documents, projects and initiatives are projected for the viewer; any other
   record (views, labels, statuses, templates, teams, pipelines, SLA and triage
   rules, customers, settings, credentials, ...) reaches only viewers who may
