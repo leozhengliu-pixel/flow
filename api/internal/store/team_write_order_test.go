@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -183,5 +184,40 @@ func TestTeamPurgePublicationUnderReadLoad(t *testing.T) {
 	}
 	if data := coldIncrementalAssertExact(t, f, view, workspace, "published purge"); domain.TeamIndex(&data, team) >= 0 {
 		t.Fatal("published team after deletion")
+	}
+}
+
+func TestTeamPurgeSQLiteSpillKeyOrder(t *testing.T) {
+	repo, err := OpenSQLite(filepath.Join(t.TempDir(), "purge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	var a, b string
+	if err := repo.db.QueryRowContext(t.Context(), "SELECT CAST(X'80' AS TEXT), CAST(X'C3A9' AS TEXT)").Scan(&a, &b); err != nil || a != "\x80" || b != "\xc3\xa9" {
+		t.Fatal("SQLite key bytes", err)
+	}
+	rows := teamPurgeRows[string]{ctx: t.Context(), compare: strings.Compare}
+	rows.owner.store = repo
+	defer rows.close()
+	// Two keys per run, enough runs for an intermediate merge.
+	var want []string
+	for range 19 {
+		for _, key := range []string{b, a} {
+			if err := rows.add(key, MetadataRecordPageMaxBytes/2); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, key)
+		}
+	}
+	slices.Sort(want)
+	for range 2 {
+		var got []string
+		if err := rows.batches(3, func(keys []string) error {
+			got = append(got, keys...)
+			return nil
+		}); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("merged keys %q: %v", got, err)
+		}
 	}
 }
