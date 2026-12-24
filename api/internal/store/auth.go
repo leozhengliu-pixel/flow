@@ -1830,8 +1830,13 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		var policy domain.Bootstrap
 		var asking issueQueryMembership
 		checkTeams := len(teamIDs) > 0 && senderRole != "" && !fallback
-		if checkTeams {
-			policy, asking, err = s.invitationTeamPolicy(ctx, tx, metadata.Workspace, inviterID, userID, senderRole, planned)
+		restore := !joining && domain.InheritsParentTeams(role) && (current == "guest" || state == "suspended")
+		if checkTeams || restore {
+			actor := inviterID
+			if !checkTeams {
+				actor = ""
+			}
+			policy, asking, err = s.invitationTeamPolicy(ctx, tx, metadata.Workspace, actor, userID, senderRole, planned, restore)
 			if err != nil {
 				return err
 			}
@@ -1858,10 +1863,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		}
 		var allowed []string
 		if checkTeams {
-			allowed, err = s.invitationTeams(ctx, tx, policy, asking, inviterID, userID, role, teamIDs, planned)
-			if err != nil {
-				return err
-			}
+			allowed = invitationTeams(policy, asking, inviterID, userID, role, teamIDs)
 		}
 		// Only directory invitations can be issued to guests without
 		// naming a team. Their groups supply team memberships separately.
@@ -1920,6 +1922,13 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return err
 			}
 			changes = append(changes, inherited...)
+		}
+		if restore {
+			added, err := addExistingTeamParents(ctx, tx, policy, userID, role)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, added...)
 		}
 		var deadline string
 		if err := tx.QueryRowContext(ctx, `SELECT expires_at FROM workspace_invitations WHERE id=?`, id).Scan(&deadline); err != nil {
@@ -1992,10 +2001,11 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
 func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string) error {
+	planned := map[string]bool{}
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
-		replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role)
+		replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role, planned)
 		if err != nil {
 			return err
 		}
@@ -2041,6 +2051,7 @@ func revokeMemberInvitations(ctx context.Context, tx *sqlTx, workspaceID, userID
 }
 
 func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userID, status string) error {
+	planned := map[string]bool{}
 	var replaced string
 	var event domain.DomainEvent
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -2055,6 +2066,9 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		}
 		previous := "active"
 		if status == "active" {
+			if err := s.prepareMemberReturn(ctx, tx, workspaceID, userID, "", planned); err != nil {
+				return err
+			}
 			previous = "suspended"
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=? AND status=?`, status, workspaceID, userID, previous)

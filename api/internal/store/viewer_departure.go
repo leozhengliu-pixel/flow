@@ -75,18 +75,11 @@ func (v lockedViewer) requireOtherAdmin(ctx context.Context, tx *sqlTx) error {
 
 // Every active role change that can end an administrator's tenure checks
 // for another administrator while holding the same row as departures.
-func (s *SQLiteStore) prepareMemberRoleTx(ctx context.Context, tx *sqlTx, workspaceID, userID, role string) (string, error) {
-	if isWorkspaceAdminRole(role) {
-		return "", nil
-	}
+func (s *SQLiteStore) prepareMemberRoleTx(ctx context.Context, tx *sqlTx, workspaceID, userID, role string, planned map[string]bool) (string, error) {
 	if role == "guest" || role == "app" {
 		return s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID)
 	}
-	v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
-	if err != nil {
-		return "", err
-	}
-	return "", v.requireOtherAdmin(ctx, tx)
+	return "", s.prepareMemberReturn(ctx, tx, workspaceID, userID, role, planned)
 }
 
 func (s *SQLiteStore) replaceDepartingViewerTx(ctx context.Context, tx *sqlTx, workspaceID, userID string) (string, error) {
