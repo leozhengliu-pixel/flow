@@ -729,10 +729,13 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
-		if status == "suspended" || role == "guest" || role == "app" {
-			if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, false); err != nil {
-				return err
-			}
+		if status == "suspended" {
+			replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, false)
+		} else {
+			replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role)
+		}
+		if err != nil {
+			return err
 		}
 		// Provisioning is not activity: last_seen_at stays unset (or as it was), so a provisioned member is not shown online.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,NULL) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status=excluded.status`, workspaceID, userID, role, status, stamp); err != nil {

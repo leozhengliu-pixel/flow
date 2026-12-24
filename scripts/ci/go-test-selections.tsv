@@ -1931,6 +1931,7 @@ dialect	./internal/store	TestRetainedUploadWarmReloadBound
 dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
+dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSQLStageCancellationAndRollback
 dialect	./internal/store	TestSQLStageCanonicalChargeMatchesLiteral
 dialect	./internal/store	TestSQLStageDialectSQL

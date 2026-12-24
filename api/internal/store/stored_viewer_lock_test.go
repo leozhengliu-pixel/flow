@@ -164,3 +164,34 @@ func TestStoredViewerJoinOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestSCIMRetainsLastAdmin(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	input := SCIMUserInput{UserName: ws + "@example.test", Active: true, RoleExplicit: true, Role: "admin"}
+	person, err := f.CreateSCIMUser(ctx, ws, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := person.User.ID
+	// The directory has selected a new role. The other administrator's
+	// suspension commits before the directory writes the membership.
+	if err := f.setSCIMUserRole(ctx, ws, id, "member", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.recomputeSCIMUserRole(ctx, ws, id); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("group sync: %v", err)
+	}
+	for _, role := range []string{"member", "guest"} {
+		input.Role = role
+		if _, err := f.UpdateSCIMUser(ctx, ws, id, input); !errors.Is(err, ErrLastAdmin) {
+			t.Errorf("directory role %s: %v", role, err)
+		}
+		if got, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || got != "admin" || status != "active" {
+			t.Fatalf("remaining admin: %s, %s, %v", got, status, err)
+		}
+	}
+}

@@ -1757,19 +1757,9 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
-		if role == "guest" || role == "app" {
-			replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, administrative)
-			if err != nil {
-				return err
-			}
-		} else if administrative && !isWorkspaceAdminRole(role) {
-			v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
-			if err != nil {
-				return err
-			}
-			if err := v.requireOtherAdmin(ctx, tx); err != nil {
-				return err
-			}
+		replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role)
+		if err != nil {
+			return err
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
 		if err != nil {
