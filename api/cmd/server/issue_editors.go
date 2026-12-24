@@ -62,10 +62,10 @@ func (e issueEditors) allow(s *server, issue domain.Issue, loaded []domain.Issue
 		data := view.IssueRolePolicy()
 		data.Viewer.AppTeamIDs = slices.DeleteFunc(slices.Clone(data.Viewer.AppTeamIDs), func(id string) bool { return !view.TeamInCredential(id) })
 		data.TeamMembers = slices.DeleteFunc(slices.Clone(data.TeamMembers), func(member domain.TeamMember) bool { return !view.TeamInCredential(member.TeamID) })
-		for _, item := range loaded {
-			if view.TeamInCredential(item.Team.ID) {
-				data.Issues = append(data.Issues, item)
-			}
+		data.Issues = loaded
+		outside := func(item domain.Issue) bool { return !view.TeamInCredential(item.Team.ID) }
+		if slices.ContainsFunc(loaded, outside) {
+			data.Issues = slices.DeleteFunc(slices.Clone(loaded), outside)
 		}
 		if role == "viewer" {
 			return !view.TeamContentAllowed(issue.Team.ID) && issueGrantedRole(data, issue) == ""
