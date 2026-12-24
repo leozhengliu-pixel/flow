@@ -75,6 +75,26 @@ func metadataRootVersionTrigger(dialect, event string) string {
 	if event == "INSERT" {
 		return rewriteSQL(insert+"VALUES(NEW.workspace_key,'"+strings.Join(fenceableFields, "',1),(NEW.workspace_key,'")+"',1)"+bump, dialect) + ";"
 	}
+	if dialect == "sqlite" {
+		// LIMIT keeps the roots out of the field loop. Strict validation
+		// populates SQLite's statement cache for jsonb and excludes JSON5.
+		root := func(row string) string {
+			text := "CAST(" + row + ".data AS TEXT)"
+			return "CASE WHEN json_valid(" + text + ") THEN jsonb(" + text + ") END"
+		}
+		// Keep the raw fallback and pass both extractions straight to
+		// json_array so a JSON array stays distinct from a quoted array.
+		value := func(doc, row string) string {
+			return "CASE WHEN " + doc + " IS NULL THEN CAST(" + row + ".data AS TEXT) ELSE " +
+				"json_array(json_extract(" + doc + ",'$.'||f.value),json_extract(" + doc + ",'$." + metadataCollectionsKey + ".'||f.value)) END"
+		}
+		return insert + "SELECT NEW.workspace_key,f.value,1 FROM (SELECT " +
+			root("OLD") + " AS prior," + root("NEW") + " AS current_doc " +
+			"WHERE CAST(OLD.data AS TEXT) IS NOT CAST(NEW.data AS TEXT) LIMIT 1) AS r " +
+			`CROSS JOIN json_each('["` + strings.Join(fenceableFields, `","`) + `"]') AS f WHERE ` +
+			journalPolicyDistinct(dialect, value("r.prior", "OLD"), value("r.current_doc", "NEW")) +
+			" ORDER BY f.key" + bump + ";"
+	}
 	if dialect == "postgres" {
 		// Do the potentially large bytea conversions once per root.
 		var changes []string

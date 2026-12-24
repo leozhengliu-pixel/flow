@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const recordJournalSeedCursorVersion = 46
 const mysqlJournalInlinePolicyVersion = 47
 const recordJournalDocumentCreationVersion = 48
 const metadataFieldCaptureVersion = 53
+const sqliteRootVersionCaptureVersion = 58
 
 var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permission denied; grant TRIGGER or configure server.database.recordJournalCapture as auto or application")
 
@@ -89,7 +91,13 @@ func (s *SQLiteStore) ensureRecordJournal(ctx context.Context) error {
 		return err
 	}
 	var pendingTriggerMigrations []recordJournalTriggerMigration
-	for _, migration := range recordJournalTriggerMigrations {
+	migrations := recordJournalTriggerMigrations
+	if s.dialect == "sqlite" {
+		migrations = append(slices.Clone(migrations), recordJournalTriggerMigration{
+			version: sqliteRootVersionCaptureVersion, name: "share SQLite root parsing across collection versions",
+		})
+	}
+	for _, migration := range migrations {
 		if migration.mysqlOnly && s.dialect != "mysql" {
 			continue
 		}
