@@ -21,11 +21,14 @@ func withLastPeerBuild(ctx context.Context) context.Context {
 // only through WorkspaceCovers.
 //
 // base is the installed source the attempt started from; the caller has
-// checked under the write lock that it is still installed. A base that lacks
-// a commit of this server stays, because the build may lack it too and would
-// clear the mark that readers rely on.
+// checked under the write lock that it is still installed. A general miss
+// may include a commit newer than the build. Key activity alone can wait
+// while the prefix advances. The worker keeps its outstanding mark.
 func (s *SQLiteStore) canInstallOlderBuild(ctx context.Context, workspace string, base *metadataLogicalSource, baseBehind bool, build *coldPublishState, head int64, current copyStamp) bool {
-	if last, _ := ctx.Value(lastPeerBuildKey{}).(bool); !last || base == nil || baseBehind || base.behind.Load() || s.WorkspaceUnpublished(workspace) {
+	if last, _ := ctx.Value(lastPeerBuildKey{}).(bool); !last || base == nil || baseBehind || base.behind.Load() {
+		return false
+	}
+	if mark, ok := s.metadataResidency.unpublished.Load(workspace); ok && !mark.(*unpublishedWrite).keyOnly {
 		return false
 	}
 	if build.projectPhase >= projectSplitCompact && (build.journal == nil || build.journal.head != head || !build.settledProjectJournal(head)) {

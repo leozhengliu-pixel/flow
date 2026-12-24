@@ -86,8 +86,8 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 	}
 }
 
-// TrySaveCatchUp makes one incremental attempt. A reader can still use
-// RefreshUnpublishedWorkspace if the attempt is refused or loses the swap.
+// TrySaveCatchUp makes one incremental attempt. A journal gap requires
+// normal repair even if key activity triggered the attempt.
 func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool {
 	r := s.metadataResidency
 	if r == nil || !r.requireCoverage || workspaceReadPinned(ctx) {
@@ -98,20 +98,17 @@ func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool
 		return true
 	}
 	ctx = context.WithValue(ctx, documentSaveCatchUpKey{}, workspace)
-	if !s.tryRefreshKnownMetadataSourceNow(ctx, workspace) {
-		return false
+	err := s.tryRefreshKnownMetadataSourceNow(ctx, workspace)
+	if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, errColdPublishInexact) {
+		// Confirm the workspace row itself and the installed source.
+		err = s.checkResidentMutationCopy(ctx, workspace)
 	}
-	// Retain before the live read. Concurrent shard sums alone cannot
-	// certify that the installed copy includes every counted commit.
-	source, err := s.retainMetadataLogicalSource(ctx, workspace)
-	if err != nil {
-		return false
+	if errors.Is(err, ErrRecordJournalCoverage) && mark.(*unpublishedWrite).keyOnly {
+		r.mu.Lock()
+		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{})
+		r.mu.Unlock()
 	}
-	defer source.Release()
-	stamp, err := readMetadataStampWithCoverage(ctx, s.db, workspace)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err != nil || ctx.Err() != nil || r.logical[workspace] != source || source.Stamp() != stamp || source.behind.Load() {
+	if ctx.Err() != nil || err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false
 	}
 	r.unpublished.CompareAndDelete(workspace, mark)
@@ -160,17 +157,46 @@ func (s *SQLiteStore) DefaultWorkspaceKey() string {
 // WorkspaceUnpublished reports whether the installed copy of workspace may
 // lack a write this server committed.
 func (s *SQLiteStore) WorkspaceUnpublished(workspace string) bool {
+	return s.workspaceUnpublished(workspace, false)
+}
+
+// WorkspaceNeedsRefresh wakes the optional worker for key activity.
+// Only other missed commits require the reader to join a refresh.
+func (s *SQLiteStore) WorkspaceNeedsRefresh(workspace string) bool {
+	return s.workspaceUnpublished(workspace, true)
+}
+
+func (s *SQLiteStore) workspaceUnpublished(workspace string, reader bool) bool {
 	r := s.metadataResidency
 	if r == nil {
 		return false
 	}
-	if _, marked := r.unpublished.Load(workspace); marked {
-		return true
+	if mark, ok := r.unpublished.Load(workspace); ok {
+		return !reader || !r.deferKeyUse(workspace, mark.(*unpublishedWrite))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	source := r.logical[workspace]
 	return source != nil && source.lacksOwnCommit()
+}
+
+func (r *metadataResidency) deferKeyUse(workspace string, mark *unpublishedWrite) bool {
+	if !mark.keyOnly {
+		return false
+	}
+	r.mu.Lock()
+	source := r.logical[workspace]
+	optional := source != nil && !source.lacksOwnCommit()
+	if optional && mark.passive {
+		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{keyOnly: true})
+	}
+	r.mu.Unlock()
+	if optional && r.requireCoverage {
+		if sink := r.saveCatchUp.Load(); sink != nil {
+			sink.wake(workspace)
+		}
+	}
+	return optional
 }
 
 // lacksOwnCommit reports that a commit of this server failed to replace an
@@ -182,14 +208,17 @@ func (s *metadataLogicalSource) lacksOwnCommit() bool {
 }
 
 // RefreshUnpublishedWorkspace brings the installed copy of workspace up to SQL
-// after such a write. An error leaves the mark, and the copy must not be
-// served as current.
+// after a missed write. Key activity can wait for the worker. A missing
+// workspace has no remaining copy to refresh.
 func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
 	r := s.metadataResidency
 	if r == nil {
 		return nil
 	}
 	mark, marked := r.unpublished.Load(workspace)
+	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
+		return nil
+	}
 	for range 3 {
 		err := s.checkResidentMutationCopy(ctx, workspace)
 		gap := errors.Is(err, ErrRecordJournalCoverage)
@@ -200,15 +229,6 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) {
-			if marked && mark.(*unpublishedWrite).keyOnly && !gap {
-				// Readers can wait for the incremental slot. Telemetry alone
-				// must never request a full workspace decode.
-				err = s.reloadPublication(context.WithValue(ctx, documentSaveCatchUpKey{}, workspace), workspace, false)
-				if err != nil {
-					return errors.Join(ErrDatabaseWriteBusy, err)
-				}
-				continue
-			}
 			err = s.ReloadWorkspace(ctx, workspace)
 			if marked && errors.Is(err, sql.ErrNoRows) {
 				// A reload reads other rows too. Confirm the workspace itself is gone.

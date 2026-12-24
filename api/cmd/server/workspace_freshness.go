@@ -131,7 +131,7 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 		return nil
 	}
 	peers := s.coordinator != nil && workspace != ""
-	unpublished := s.store != nil && s.store.WorkspaceUnpublished(own)
+	unpublished := s.store != nil && s.store.WorkspaceNeedsRefresh(own)
 	if !peers && !unpublished {
 		return nil
 	}
@@ -222,7 +222,7 @@ func (s *server) awaitCoveringCopy(ctx context.Context, workspace string, first 
 // refreshUnpublishedWorkspace waits until the copy includes the writes this
 // server committed but could not install. Requests share one reload.
 func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
-	for s.store.WorkspaceUnpublished(workspace) {
+	for s.store.WorkspaceNeedsRefresh(workspace) {
 		load := s.startPeerRefresh(workspace, s.store.RefreshUnpublishedWorkspace)
 		select {
 		case <-load.done:

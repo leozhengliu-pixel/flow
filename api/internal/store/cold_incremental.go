@@ -379,17 +379,16 @@ type refreshWithoutWaitKey struct{}
 // writer and no other refresh holds the lock, and installs only if the write
 // lock is still free when its delta is ready. It never queues, so it does not
 // change the order in which queued writers and reloads take the lock.
-func (s *SQLiteStore) tryRefreshKnownMetadataSourceNow(ctx context.Context, workspace string) bool {
+func (s *SQLiteStore) tryRefreshKnownMetadataSourceNow(ctx context.Context, workspace string) error {
 	if s.metadataResidency == nil || !s.metadataResidency.requireCoverage {
-		return false
+		return errMutationCopyStale
 	}
 	// Writers hold the lock: the delta could not be installed now.
 	if !s.writeMu.TryLock() {
-		return false
+		return errMutationCopyStale
 	}
 	s.writeMu.Unlock()
-	installed, _ := s.reloadKnownPublication(context.WithValue(ctx, refreshWithoutWaitKey{}, true), workspace)
-	return installed
+	return s.reloadPublication(context.WithValue(ctx, refreshWithoutWaitKey{}, true), workspace, false)
 }
 
 // reloadKnownPublication prepares the peer's delta without holding writeMu.

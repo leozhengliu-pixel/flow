@@ -500,6 +500,12 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 // the same commits add up to the same revision, even if two servers both
 // computed it. A copy taken later could hold a commit that the read lacks.
 func (e *residentDocumentEdit) takeSaveCopy(ctx context.Context) (*metadataLogicalSource, error) {
+	// Readers can tolerate pending key activity. Saves still use SQL.
+	if r := e.store.metadataResidency; r != nil {
+		if mark, ok := r.unpublished.Load(e.workspace); ok && mark.(*unpublishedWrite).keyOnly {
+			return nil, errMutationCopyStale
+		}
+	}
 	return e.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), e.workspace)
 }
 
