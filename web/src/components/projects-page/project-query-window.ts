@@ -254,9 +254,15 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     const record = client?.get({ kind: 'project', id: project.id })
     if (record?.completeness === 'deleted') return []
     const version = metadata?.versions?.[project.id]
-    if (live && version && (!record || compareSyncVersions(record.version, version) <= 0)) return [project]
     const value = entityStore?.getById('project', project.id) as Project | undefined
-    const overlay = value ?? (record?.value as unknown as Project | undefined)
+    const held = record?.value as unknown as Project | undefined
+    if (live && version && (!record || compareSyncVersions(record.version, version) <= 0)) {
+      // The store normally shares the sync record. Apply only local edits to it.
+      if (!value || !held || value === held) return [project]
+      const edits = Object.fromEntries(Object.entries(value).filter(([key, field]) => field !== held[key as keyof Project]))
+      return [directoryRow(project, edits)]
+    }
+    const overlay = value ?? held
     return [live ? directoryRow(project, overlay) : projectWindowSummary(overlay ?? project)]
   }) } : undefined, [client, current, entityStore, live, metadata, state.page])
   const selectedProjects = client?.disposed ? [] : window.selectedProjects.flatMap(project => {
