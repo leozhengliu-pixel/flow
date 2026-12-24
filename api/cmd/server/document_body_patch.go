@@ -198,11 +198,15 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 	var data domain.Bootstrap
 	snapshot := s.store.DocumentPointSaveEnabled() && key == nil
 	if snapshot {
-		read, err := s.store.BeginIssueReadSnapshot(ctx, workspace)
+		fields := store.WriteCollections{Documents: true}
+		read, err := s.store.BeginIssueReadSnapshot(ctx, workspace, &fields)
 		if err != nil {
 			return documentBodyHead{}, err
 		}
 		defer read.Close()
+		if fields.NeedsInstalledWrite() {
+			return documentBodyHead{}, store.ErrResourceAccessChanged
+		}
 		data, err = read.DocumentSaveAccess(workspace, userID, id, nil)
 		if err != nil {
 			return documentBodyHead{}, err

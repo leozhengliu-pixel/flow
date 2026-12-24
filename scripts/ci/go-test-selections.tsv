@@ -1544,6 +1544,7 @@ dialect	./internal/store	TestDocumentSaveIgnoresOtherDocumentRevision
 dialect	./internal/store	TestDocumentSaveIndexesAfterPeerWrite
 dialect	./internal/store	TestDocumentSaveIndexesAfterUnknownCommitOutcome
 dialect	./internal/store	TestDocumentSaveIndexesWhenRequestEndsAfterCommit
+dialect	./internal/store	TestDocumentSaveInlineInputs
 dialect	./internal/store	TestDocumentSaveInlineProjects
 dialect	./internal/store	TestDocumentSaveInstalledFallback
 dialect	./internal/store	TestDocumentSaveKeepsIndexes

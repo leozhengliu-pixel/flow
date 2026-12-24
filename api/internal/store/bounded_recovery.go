@@ -509,7 +509,15 @@ func residentMetadataRoot(raw []byte) ([]byte, map[string]string, error) {
 	return residentMetadataRootForPolicy(raw, false)
 }
 
+type rootRecordSelection struct {
+	inline, required []string
+}
+
 func residentMetadataRootForPolicy(raw []byte, legacyInlineTeams bool) ([]byte, map[string]string, error) {
+	return selectResidentRoot(raw, legacyInlineTeams, rootRecordSelection{})
+}
+
+func selectResidentRoot(raw []byte, legacyInlineTeams bool, selection rootRecordSelection) ([]byte, map[string]string, error) {
 	if len(raw) > MetadataRecordPageMaxBytes || !metadataRootFieldsBounded(raw) {
 		return nil, nil, ErrMetadataPageBudget
 	}
@@ -520,6 +528,12 @@ func residentMetadataRootForPolicy(raw []byte, legacyInlineTeams bool) ([]byte, 
 	shapes := map[string]string{}
 	if err := json.Unmarshal(root[metadataCollectionsKey], &shapes); err != nil {
 		return nil, nil, fmt.Errorf("%w: split metadata backfill is required", ErrBoundedMetadataCoverage)
+	}
+	for _, name := range selection.required {
+		value := strings.TrimSpace(string(root[name]))
+		if name == "documents" && shapes[name] != "array" || value != "" && value != "null" && value != "[]" {
+			return nil, nil, ErrMetadataFieldInline
+		}
 	}
 	for name, shape := range shapes {
 		mode, ok := metadataResidencyFields()[name]
@@ -566,7 +580,7 @@ func residentMetadataRootForPolicy(raw []byte, legacyInlineTeams bool) ([]byte, 
 				return nil, nil, fmt.Errorf("%w: unsplit field %q", ErrBoundedMetadataCoverage, name)
 			}
 		}
-		if mode != "core" && mode != "policy" {
+		if mode != "core" && mode != "policy" && !(shapes[name] == "" && slices.Contains(selection.inline, name)) {
 			delete(root, name)
 		}
 	}
@@ -613,6 +627,10 @@ func recoveryRecordFields(dialect, workspace string, shapes map[string]string) (
 // When fields are selected for a SQL point read, auxiliary indexes and
 // unrelated collections are outside that read's authority.
 func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx, workspace string, reserve func(uint64) error, legacyInlineTeams bool, fieldsOnly ...string) (domain.Bootstrap, copyStamp, int, error) {
+	return s.readSelectedWorkspacePolicy(ctx, tx, workspace, reserve, legacyInlineTeams, rootRecordSelection{}, fieldsOnly...)
+}
+
+func (s *SQLiteStore) readSelectedWorkspacePolicy(ctx context.Context, tx *sqlTx, workspace string, reserve func(uint64) error, legacyInlineTeams bool, selection rootRecordSelection, fieldsOnly ...string) (domain.Bootstrap, copyStamp, int, error) {
 	var data domain.Bootstrap
 	var stamp copyStamp
 	if err := ctx.Err(); err != nil {
@@ -647,7 +665,7 @@ func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx
 	var shapes map[string]string
 	var err error
 	if size > MetadataRecordPageMaxBytes {
-		root, shapes, err = s.readInlineResidentRoot(ctx, tx, workspace, size, legacyInlineTeams)
+		root, shapes, err = s.readSelectedInlineRoot(ctx, tx, workspace, size, legacyInlineTeams, selection)
 		// Only the projection is decoded; unrelated inline record bodies are
 		// structurally validated using fixed-size SQL reads.
 		raw = root
@@ -669,7 +687,7 @@ func (s *SQLiteStore) readResidentWorkspacePolicy(ctx context.Context, tx *sqlTx
 		}
 	}
 	if root == nil {
-		root, shapes, err = residentMetadataRootForPolicy(raw, legacyInlineTeams)
+		root, shapes, err = selectResidentRoot(raw, legacyInlineTeams, selection)
 		if err != nil {
 			return data, stamp, 0, err
 		}

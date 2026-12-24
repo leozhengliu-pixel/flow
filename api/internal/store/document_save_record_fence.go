@@ -82,6 +82,12 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	e.base = &documentPointBase{best: -1, documentsPresent: true, projectsPresent: true}
 	e.saveFence = &documentSaveFence{versions: make(map[RecordKey]int64)}
 	if err := e.readSaveSnapshot(ctx, tx); err != nil {
+		if errors.Is(err, ErrMetadataFieldInline) {
+			if writeAuthorityFrom(ctx) != nil {
+				return ErrResourceAccessChanged
+			}
+			return ErrConcurrentWrite
+		}
 		return err
 	}
 	if initial.workspaceID != e.saveFence.stamp.workspaceID {
@@ -214,7 +220,15 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 		}
 	}
 	var err error
-	b.data, f.stamp, _, err = s.readResidentWorkspacePolicy(ctx, tx, e.workspace, reserve, true, "teams", "teamSettings", "workspaceSettings", "teamParents")
+	// The root and recipient rows must come from the same snapshot.
+	var selection rootRecordSelection
+	if e.eventType != "document.created" {
+		selection.inline = []string{"users", "subscriptions", "notificationPreferences", "pushSubscriptions"}
+		selection.required = []string{"documents", "projects"}
+	} else if len(e.profile.request.ProjectIDs) > 0 {
+		selection.required = []string{"projects"}
+	}
+	b.data, f.stamp, _, err = s.readSelectedWorkspacePolicy(ctx, tx, e.workspace, reserve, true, selection, "teams", "teamSettings", "workspaceSettings", "teamParents")
 	if err != nil {
 		return err
 	}
@@ -439,6 +453,9 @@ func (e *residentDocumentEdit) readSaveRecipients(ctx context.Context, tx *sqlTx
 			return err
 		}
 	}
+	b.data.Subscriptions = slices.DeleteFunc(b.data.Subscriptions, func(sub domain.Subscription) bool {
+		return sub.ResourceType != "document" || sub.ResourceID != b.selectedID
+	})
 	b.subscriptions = b.data.Subscriptions
 	return rows.Err()
 }

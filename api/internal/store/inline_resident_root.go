@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // Project only resident fields before decoding. A legal inline record collection
 // can exceed a page without making the policy projection exceed a page.
 func (s *SQLiteStore) readInlineResidentRoot(ctx context.Context, tx *sqlTx, workspace string, size int, legacyInlineTeams bool) ([]byte, map[string]string, error) {
+	return s.readSelectedInlineRoot(ctx, tx, workspace, size, legacyInlineTeams, rootRecordSelection{})
+}
+
+func (s *SQLiteStore) readSelectedInlineRoot(ctx context.Context, tx *sqlTx, workspace string, size int, legacyInlineTeams bool, selection rootRecordSelection) ([]byte, map[string]string, error) {
 	if s.maxStateBytes > 0 && size > s.maxStateBytes {
 		return nil, nil, fmt.Errorf("workspace state exceeds %d bytes", s.maxStateBytes)
 	}
@@ -28,7 +33,7 @@ func (s *SQLiteStore) readInlineResidentRoot(ctx context.Context, tx *sqlTx, wor
 	retained := int64(0)
 	for name, part := range read.fields {
 		mode := metadataResidencyFields()[name]
-		if name == metadataCollectionsKey || mode == "core" || mode == "policy" {
+		if name == metadataCollectionsKey || mode == "core" || mode == "policy" || slices.Contains(selection.inline, name) {
 			if part.size > MetadataRecordPageMaxBytes-retained {
 				return nil, nil, ErrMetadataPageBudget
 			}
@@ -43,7 +48,7 @@ func (s *SQLiteStore) readInlineResidentRoot(ctx context.Context, tx *sqlTx, wor
 		// Record fields are omitted from resident policy. Preserve only the
 		// shape test for other unsplit fields so coverage refusals stay exact.
 		root[name] = json.RawMessage("null")
-		if mode != "records" && part.size > 2 {
+		if (mode != "records" || slices.Contains(selection.required, name)) && part.size > 2 {
 			first := [1]byte{}
 			if _, err := read.source.ReadAt(first[:], part.offset); err != nil {
 				return nil, nil, err
@@ -59,5 +64,5 @@ func (s *SQLiteStore) readInlineResidentRoot(ctx context.Context, tx *sqlTx, wor
 	if err != nil {
 		return nil, nil, err
 	}
-	return residentMetadataRootForPolicy(raw, legacyInlineTeams)
+	return selectResidentRoot(raw, legacyInlineTeams, selection)
 }
