@@ -16,7 +16,7 @@ func TestRealtimeRegistrationWindow(t *testing.T) {
 			h := newRealtimeHub()
 			// The head query has selected its result, then a writer commits
 			// and publishes before that result returns to the stream.
-			sub, stop, head, err := h.subscribeWithHead("ws", "", false, tc.summary, h.budget.acquire, func() (int64, error) {
+			sub, stop, head, err := h.subscribeWithHead("ws", "", "", false, tc.summary, h.budget.acquire, func() (int64, error) {
 				h.publish("ws", domain.RealtimeEvent{ID: "only", Type: "project.updated", Seq: 42})
 				return 41, nil
 			})
@@ -43,7 +43,7 @@ func TestRealtimeRegistrationWindow(t *testing.T) {
 func TestRealtimeRegistrationCleanup(t *testing.T) {
 	h := newRealtimeHub()
 	failure := errors.New("head unavailable")
-	_, _, _, err := h.subscribeWithHead("ws", "", false, true, h.budget.acquire, func() (int64, error) {
+	_, _, _, err := h.subscribeWithHead("ws", "", "", false, true, h.budget.acquire, func() (int64, error) {
 		h.publish("ws", domain.RealtimeEvent{ID: "first", Type: "project.updated", Seq: 2})
 		return 0, failure
 	})
@@ -55,7 +55,7 @@ func TestRealtimeRegistrationCleanup(t *testing.T) {
 func TestRealtimeRegistrationFull(t *testing.T) {
 	h := newRealtimeHub()
 	h.budget.limit = 1
-	_, _, _, err := h.subscribeWithHead("ws", "", false, false, h.budget.acquire, func() (int64, error) {
+	_, _, _, err := h.subscribeWithHead("ws", "", "", false, false, h.budget.acquire, func() (int64, error) {
 		t.Fatal("read head without a usable subscription")
 		return 0, nil
 	})
@@ -66,7 +66,7 @@ func TestRealtimeRegistrationFull(t *testing.T) {
 
 func TestRealtimeRegistrationOverflow(t *testing.T) {
 	h := newRealtimeHub()
-	sub, stop, _, err := h.subscribeWithHead("ws", "", false, true, h.budget.acquire, func() (int64, error) {
+	sub, stop, _, err := h.subscribeWithHead("ws", "", "", false, true, h.budget.acquire, func() (int64, error) {
 		h.publish("ws", domain.RealtimeEvent{ID: "large", Type: "project.updated", Payload: make([]byte, 33<<10)})
 		return 1, nil
 	})

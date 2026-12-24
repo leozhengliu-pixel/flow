@@ -61,7 +61,7 @@ func (f *issueDeleteFixture) remove(ctx context.Context, hook func(*domain.Boots
 		func(data domain.Bootstrap, target domain.Issue) bool {
 			return data.ViewerRole == "owner" && target.ID == f.selection.ID
 		},
-		func(data *domain.Bootstrap) error {
+		func(data *domain.Bootstrap, _ []string) error {
 			f.callbacks++
 			if hook != nil {
 				if err := hook(data); err != nil {

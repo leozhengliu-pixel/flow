@@ -16,13 +16,13 @@ func TestProjectDeliveryWaiters(t *testing.T) {
 			h := newRealtimeHub()
 			srv := &server{realtime: h}
 			const ws = "waiters"
-			first, stopFirst := h.subscribeTransport(ws, "", false, h.budget.acquire)
+			first, stopFirst := h.subscribeTransport(ws, "", "", false, h.budget.acquire)
 			defer stopFirst()
 			event := domain.RealtimeEvent{ID: "delivered", Type: "project.updated", AggregateID: "project-waiters"}
 			if tc.name == "joined-late" {
 				h.publish(ws, event)
 			}
-			second, stopSecond := h.subscribeLockedMode(ws, "", true, tc.name == "handshaking", h.budget.acquire)
+			second, stopSecond := h.subscribeLockedMode(ws, "", "", true, tc.name == "handshaking", h.budget.acquire)
 			if tc.name == "closed" {
 				stopSecond()
 			} else {
