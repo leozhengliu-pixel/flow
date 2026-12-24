@@ -274,7 +274,11 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 // changes after the copy comparison and before that query executes.
 func TestDocumentSaveStampSnapshot(t *testing.T) {
 	f := newDocumentNoticeFixture(t)
-	_, reader := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Reader", "stamp-reader@example.test", "member", f.public)
+	client, reader := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Reader", "stamp-reader@example.test", "member", f.public)
+	// A new member can have derived defaults and no preference row. Use
+	// the first-settings writer before the peer edits that row.
+	authRequest[domain.NotificationPreferences](t, client, http.MethodPatch, f.host.URL+"/api/notification-preferences", map[string]any{"emailFormat": "immediate"}, f.key, http.StatusOK)
+	db := scaleDB{f.database.sqlDB(t), f.database.config.Driver}
 	peer := f.peers.stores[1]
 	change := func(edit func(*domain.Bootstrap)) {
 		t.Helper()
@@ -301,6 +305,14 @@ func TestDocumentSaveStampSnapshot(t *testing.T) {
 				prefs.Inbox.Enabled = enabled
 				data.NotificationPreferences[reader.ID] = prefs
 			})
+			var raw []byte
+			if err := db.QueryRow("SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='notificationPreferences' AND record_key=?", f.key, reader.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var stored domain.NotificationPreferences
+			if err := json.Unmarshal(raw, &stored); err != nil || stored.UserID != reader.ID || stored.Inbox.Enabled != enabled {
+				t.Fatalf("%s: stored inbox=%t, want %t, decode=%v", mode, stored.Inbox.Enabled, enabled, err)
+			}
 		}
 		inbox(true)
 		check := f.expect(t, mode == "settings")
