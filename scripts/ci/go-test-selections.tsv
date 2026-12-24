@@ -2565,6 +2565,7 @@ dialect	./internal/store	TestProjectSummaryLatencyDirectory
 dialect	./internal/store	TestProjectSummaryLegacyMarkerValue
 dialect	./internal/store	TestProjectSummaryLiveSession
 dialect	./internal/store	TestProjectSummarySessionPreparation
+dialect	./internal/store	TestProjectSummarySessionRunsOutDuringTheEdit
 dialect	./internal/store	TestProjectSummarySplitCompactHistory
 dialect	./internal/store	TestProjectSummarySplitPhase
 dialect	./internal/store	TestProjectTemplateAdmission

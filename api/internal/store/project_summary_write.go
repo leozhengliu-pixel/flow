@@ -342,7 +342,11 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 				return ErrAuthForbidden
 			}
 			if session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok {
-				return lockDocumentEditorSession(ctx, a.tx, session.token, actor.Viewer.ID)
+				err := lockDocumentEditorSession(ctx, a.tx, session.token, actor.Viewer.ID)
+				if errors.Is(err, ErrAuthExpired) {
+					return ErrAuthForbidden // As before the edit.
+				}
+				return err
 			}
 			return nil
 		})

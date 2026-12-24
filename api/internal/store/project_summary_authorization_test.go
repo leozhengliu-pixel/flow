@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 func TestProjectSummaryLiveSession(t *testing.T) {
@@ -78,4 +80,34 @@ func TestProjectSummaryLiveSession(t *testing.T) {
 	}
 	check(read, token, member.ID, ErrResourceAccessChanged)
 	check(open(), token, member.ID, ErrAuthForbidden)
+}
+
+// A session that runs out while its edit is written is refused like one that
+// ran out before.
+func TestProjectSummarySessionRunsOutDuringTheEdit(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	member, token := rotationMember(t, f, true)
+	expires := time.Now().Add(3 * time.Second)
+	if _, err := f.db.ExecContext(t.Context(), "UPDATE auth_sessions SET expires_at=? WHERE token_hash=?", formatStoredTime(expires), tokenHash(token)); err != nil {
+		t.Fatal(err)
+	}
+	const id = "ci-project-05"
+	edited, locks, summary := false, 0, "Late"
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if !edited || !strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+			return
+		}
+		if locks++; locks == 2 { // The first one locks the session, this one is the last check.
+			time.Sleep(time.Until(expires) + 100*time.Millisecond)
+		}
+	})
+	write := WithProjectResourceSession(summaryEditContext(ctx, member), token, allowProjectFixtureMethod)
+	_, err := view.TryProjectSummary(write, ws, f.data.Workspace.ID, id, domain.ProjectMutationInput{Summary: &summary}, MetadataRecordScope{Write: []RecordKey{{"projects", id}}}, func(data *domain.Bootstrap) error {
+		edited = true
+		data.Projects[0].Summary = summary
+		return nil
+	})
+	if locks != 2 || !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("session read %d times: %v", locks, err)
+	}
 }
