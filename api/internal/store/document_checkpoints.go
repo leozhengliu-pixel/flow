@@ -611,6 +611,11 @@ func WithDocumentCheckpoint(ctx context.Context, checkpoint DocumentCheckpoint) 
 // A canonical write cannot replace or delete an acknowledged base while a
 // patch waits to fold. A fold consumes exactly its receipt in the same commit.
 func (tx *sqlTx) finishDocumentCheckpoint() error {
+	// A refresh can inherit the fold's receipt. Its read snapshot ends
+	// before the document writer starts the transaction that consumes it.
+	if tx.readOnly && tx.journalToken == "" {
+		return nil
+	}
 	ctx := tx.context()
 	checkpoint, folding := ctx.Value(documentCheckpointKey{}).(DocumentCheckpoint)
 	if fold := checkpointDocumentWrite(ctx); folding && fold != nil && fold.hasBase() && !tx.checkpointPacked {
