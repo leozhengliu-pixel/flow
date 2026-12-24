@@ -188,3 +188,60 @@ func TestIssueInboxReadDuringOccurrence(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationReadPhysicalOrder(t *testing.T) {
+	f := issueRows(t, true, 1)
+	ctx := f.context(t)
+	tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var rows []contentRecordRow
+	now := time.Now().UTC()
+	for i := range 502 {
+		resource := "A"
+		id := f.notice(i + 1)
+		read := &now
+		switch i {
+		case 0:
+			resource = "a1"
+			id = "z"
+			read = nil
+		case 1:
+			resource = "Z"
+			id = "z"
+			read = nil
+		case 2:
+			resource = "Z"
+			id = "B"
+			read = nil
+		}
+		row, err := contentRecordRowFor(f.workspace, "notification", resource, domain.Notification{ID: id, IssueID: resource, RecipientID: f.viewer.ID, CreatedAt: now, UpdatedAt: now, ReadAt: read})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	if err := writeContentRecordRows(ctx, tx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var locked []string
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
+			locked = append(locked, args[1].(string)+"/"+args[2].(string))
+		}
+	})
+	count, err := f.edit.BatchReadableNotificationRecords(ctx, NotificationQuery{Workspace: f.workspace, UserID: f.viewer.ID}, []string{f.notice(0)}, domain.NotificationBatchInput{Action: "markAllRead"}, nil)
+	if err != nil || count != 502 || strings.Join(locked, ",") != "Z/B,Z/z,a1/z" {
+		t.Fatalf("matched %d, locked %v, error %v", count, locked, err)
+	}
+	locked = nil
+	got, err := f.edit.UpdateNotificationRecord(ctx, f.workspace, f.viewer.ID, "z", "notification.updated", nil, func(n *domain.Notification) { n.Favorite = true })
+	if err != nil || got.IssueID != "Z" || got.ReadAt == nil || strings.Join(locked, ",") != "Z/z" {
+		t.Fatalf("single record locked %v, error %v", locked, err)
+	}
+}
