@@ -43,11 +43,18 @@ func (tx *sqlTx) writeIssueInbox(ctx context.Context, workspace string, data dom
 func writeInboxKind[T any](ctx context.Context, tx *sqlTx, workspace, kind string, base map[contentRecordKey]recordFingerprint, items map[string][]T) error {
 	changes := map[contentRecordKey]int{}
 	for resource, values := range items {
-		for i, value := range values {
+		// A merged activity can reuse an ID. Only the last value for
+		// this resource and ID may consume the loaded fingerprint.
+		seen := make(map[string]bool, len(values))
+		for i, value := range slices.Backward(values) {
 			id, hash, err := contentRecordHash(value)
 			if err != nil {
 				return err
 			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
 			key := contentRecordKey{resource, id}
 			if base[key].loaded == hash {
 				delete(base, key)
