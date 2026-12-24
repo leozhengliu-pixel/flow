@@ -312,19 +312,32 @@ func (s *server) retryNotificationDelivery(w http.ResponseWriter, r *http.Reques
 }
 
 // The delivery scheduler also sweeps persisted pending rows. Keep at most
-// one immediate dispatch in flight so a slow mailer cannot queue up work
+// one immediate dispatch in flight so a slow mailer cannot start extra workers
 // or delay a mutation response.
 func (s *server) queueNotificationEmails(workspace string) {
 	if s.mailer == nil {
 		// The scheduler marks pending deliveries disabled when email is unconfigured.
 		return
 	}
+	s.deliverySchedulerMu.Lock()
+	defer s.deliverySchedulerMu.Unlock()
 	if !s.notificationEmailPending.CompareAndSwap(false, true) {
+		s.notificationEmailQueue = appendUnique(s.notificationEmailQueue, workspace)
 		return
 	}
 	if !s.goBackground(func(ctx context.Context) {
-		defer s.notificationEmailPending.Store(false)
-		s.dispatchNotificationEmails(s.coldWorkerContext(ctx), workspace)
+		for {
+			s.dispatchNotificationEmails(s.coldWorkerContext(ctx), workspace)
+			s.deliverySchedulerMu.Lock()
+			if len(s.notificationEmailQueue) == 0 {
+				s.notificationEmailQueue = nil
+				s.notificationEmailPending.Store(false)
+				s.deliverySchedulerMu.Unlock()
+				return
+			}
+			workspace, s.notificationEmailQueue = s.notificationEmailQueue[0], s.notificationEmailQueue[1:]
+			s.deliverySchedulerMu.Unlock()
+		}
 	}) {
 		s.notificationEmailPending.Store(false)
 	}

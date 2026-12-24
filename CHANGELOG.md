@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Immediate email requests from other workspaces are picked up as soon as the current mail run finishes.
 - When a notification changes during an email send, the latest update keeps its own delivery result and retry time.
 - A new update set for immediate email no longer waits for an earlier digest or retry.
 - Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.

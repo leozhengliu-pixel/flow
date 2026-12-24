@@ -161,7 +161,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "1636df8abb1ba2d2deffb8274e769add29baf49b3957074ccd13830aa495b2fe",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "e33de28a2e8ad736265e6cd05a376c3a8f9dcda22ec182b071b1d5226b9810c6",
+		"../../cmd/server/main.go":               "ed6ffb17486e1841582851e1da98955f1594e006bd6ae9facc2620dfdc906445",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "c52e659da1572243bd182b96fd147074b11ed6ee2785e6aff34a7073230c9b54",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
