@@ -923,7 +923,7 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 		outcome.written = true
 		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
 			countSaveLookup("save-unpublished." + lost)
-			e.store.markUnpublished(e.workspace)
+			e.store.markSaveUnpublished(e.workspace)
 		}
 		return nil
 	}, func() error {
@@ -938,7 +938,7 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 	if err != nil && tx.commitStarted && !e.profile.request.CopyFollowed {
 		// The database did not answer. The save may be stored.
 		countSaveLookup("save-unpublished.no-answer")
-		e.store.markUnpublished(e.workspace)
+		e.store.markSaveUnpublished(e.workspace)
 	}
 	traceMark(ctx, "commit")
 	return err

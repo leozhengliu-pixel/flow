@@ -369,8 +369,9 @@ func (s *SQLiteStore) TryArchiveCheckpoint(ctx context.Context, workspace string
 
 // A sweep retains its maintenance read. Both the parser and the subsequent
 // normalizer need independent allowances, without waiting for that read.
+// An optional save refresh also gives up the build slot if work is busy.
 func (s *SQLiteStore) admitPublicationWork(ctx context.Context, bytes int) (context.Context, func(), error) {
-	if ctx.Value(archiveCheckpointKey{}) != nil {
+	if ctx.Value(archiveCheckpointKey{}) != nil || ctx.Value(documentSaveCatchUpKey{}) != nil && ctx.Value(refreshWithoutWaitKey{}) != nil {
 		return s.tryMetadataWork(ctx, bytes, true)
 	}
 	return s.admitMetadataWork(ctx, bytes)

@@ -68,7 +68,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	published := false
 	defer func() {
 		if !published && len(written) != 0 {
-			s.markUnpublished(use.workspace)
+			s.markSaveUnpublished(use.workspace)
 		}
 	}()
 	serving := base.workspaceID != ""
