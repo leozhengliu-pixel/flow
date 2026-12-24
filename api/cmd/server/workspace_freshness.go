@@ -222,12 +222,16 @@ func (s *server) awaitCoveringCopy(ctx context.Context, workspace string, first 
 // refreshUnpublishedWorkspace waits until the copy includes the writes this
 // server committed but could not install. Requests share one reload.
 func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace string) error {
-	for s.store.WorkspaceNeedsRefresh(workspace) {
+	// The first load may predate the request. Its successor cannot.
+	for loads := 0; loads < 2 && s.store.WorkspaceNeedsRefresh(workspace); {
 		load := s.startPeerRefresh(workspace, s.store.RefreshUnpublishedWorkspace)
 		select {
 		case <-load.done:
 			if load.err != nil {
 				return load.err
+			}
+			if load.reader == nil { // Joining an optional save can cancel it before it reads.
+				loads++
 			}
 		case <-ctx.Done():
 			return ctx.Err()

@@ -1398,6 +1398,7 @@ dialect	./cmd/server	TestTriageUntouchedPeerWriteSurvivesReload
 dialect	./cmd/server	TestTypedAggregatePublicationsMatchLegacy
 dialect	./cmd/server	TestUncoveredWorkspaceDoesNotStopBackgroundPasses
 dialect	./cmd/server	TestUneditedUserSettingsStayUnstored
+dialect	./cmd/server	TestUnpublishedRefreshUnderWrites
 dialect	./cmd/server	TestUnpublishedWriteIsNotServedAsCurrent
 dialect	./cmd/server	TestUnpublishedWriteRecoversFromJournalGap
 dialect	./cmd/server	TestUnreadableWriteBodyOrder

@@ -248,3 +248,47 @@ func workspaceReloadCount() int64 {
 	metrics := store.ColdMetricsSnapshot()
 	return metrics["reloadIncrementals"] + metrics["reloadFulls"]
 }
+
+func TestUnpublishedRefreshUnderWrites(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	miss := func(n int) error {
+		id := fmt.Sprintf("missed-status-%d", n)
+		const event = "project_status.created"
+		restore := func() {}
+		defer func() { restore() }()
+		return repo.WithColdMetadataMutation(t.Context(), "server/settings_features.go:createProjectStatus", ws, event, nil, func(ctx context.Context, facade *store.SQLiteStore) error {
+			return facade.MutateWorkspace(ctx, ws, event, id, nil, func(data *domain.Bootstrap) error {
+				data.ProjectStatuses = append(data.ProjectStatuses, domain.ProjectStatus{ID: id, Name: id, Type: "planned", Position: 90})
+				restore = repo.SetMetadataWorkLimitForTesting(1)
+				return nil
+			})
+		})
+	}
+	if err := miss(0); err != nil || !repo.WorkspaceNeedsRefresh(ws) {
+		t.Fatal("expected initial mark", err)
+	}
+	// Commit another write after every snapshot, before waiters wake.
+	// Stop after two so a reader taking a third load fails without a timeout.
+	loads := 0
+	previous := diagnoseWorkspaceReload
+	defer func() { diagnoseWorkspaceReload = previous }()
+	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, _ store.WorkspaceReloadTrace, err error) {
+		loads++
+		if err == nil && loads <= 2 {
+			if err := miss(loads); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := f.service.refreshUnpublishedWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if loads != 2 || !repo.WorkspaceNeedsRefresh(ws) || !installedStatus(t, repo, ws, "missed-status-0") {
+		t.Fatalf("loads=%d marked=%t, want two loads and a newer mark", loads, repo.WorkspaceNeedsRefresh(ws))
+	}
+	if err := f.service.refreshUnpublishedWorkspace(t.Context(), ws); err != nil || repo.WorkspaceNeedsRefresh(ws) || !installedStatus(t, repo, ws, "missed-status-2") {
+		t.Fatal("next reader did not install the last write", err)
+	}
+}
