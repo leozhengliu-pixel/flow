@@ -390,7 +390,6 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		defer tx.Rollback()
-		var sessionExpiry time.Time
 		if isSummary {
 			session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
 			if !ok {
@@ -400,7 +399,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err := a.checkSummaryAccount(ctx, actor, a.shareLock); err != nil {
 				return err
 			}
-			sessionExpiry, err = lockEditorSessionExpiry(ctx, tx, session.token, actor.ID)
+			// Use the same final deadline check as issue edits, after the
+			// journal, audit and revision flush and commit stamp reads.
+			tx.familyDeadline, err = lockEditorSessionExpiry(ctx, tx, session.token, actor.ID)
 			if errors.Is(err, ErrAuthExpired) {
 				return ErrAuthForbidden
 			}
@@ -994,9 +995,6 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 		}
 		traceMark(ctx, "policy")
-		if isSummary && !time.Now().Before(sessionExpiry) {
-			return ErrAuthForbidden
-		}
 		if err := candidate.setStamp(baseStamp); err != nil {
 			return err
 		}
