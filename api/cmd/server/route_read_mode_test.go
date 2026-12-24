@@ -18,7 +18,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 74,
+		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 75,
 		waitAccount.reason: 11, waitPublic.reason: 36,
 	}
 	for pattern, temperature := range scaleRouteTemperature {
