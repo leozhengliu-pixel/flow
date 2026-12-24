@@ -721,3 +721,22 @@ it('retries a failed first page alongside busy counts without replaying the fail
     expect(screen.getByText('Second attempt')).toBeVisible()
   } finally { vi.restoreAllMocks(); vi.useRealTimers() }
 })
+
+it('keeps a completed first page while its parent read retries', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  let attempts = 0
+  const rows = vi.mocked(listIssueRecords).mockReset().mockImplementation(async query => {
+    if (query?.archived !== 'all') return { items: [makeIssue({ title: 'Child row', parentId: 'parent' })], hasMore: false, total: 1 }
+    if (++attempts === 1) throw new ApiError('busy', 503)
+    return { items: [makeIssue({ id: 'parent' })], hasMore: false, total: 1 }
+  })
+  try {
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await act(async () => { await vi.advanceTimersByTimeAsync(750) })
+    expect(screen.getByText('Child row')).toBeVisible()
+    expect(attempts).toBe(2)
+    expect(rows).toHaveBeenCalledTimes(3)
+  } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+})
