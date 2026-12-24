@@ -592,3 +592,104 @@ describe('nestedIssuePage', () => {
     expect(cache.start('g', 1)).toBe(6)
   })
 })
+
+it.each(['automatic', 'manual', 'hidden', 'first page'])('reports the third list failure and recovers once (%s)', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  const groups = { groups: [{ value: backlog.id, count: 1 }] }
+  const page = { items: [makeIssue({ title: 'Recovered row' })], hasMore: false, total: 1 }
+  const counts = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue(groups)
+  const rows = vi.mocked(listIssueRecords).mockReset().mockResolvedValue(page)
+  const read = mode === 'first page' ? rows : counts
+  read.mockRejectedValue(new ApiError('busy', 503))
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await advance(2249)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('Could not load issues')).toBeNull()
+    if (mode === 'hidden') {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      await advance(60_000)
+      expect(read).toHaveBeenCalledTimes(2)
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    await advance(1)
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(screen.getByText('Could not load issues')).toBeVisible()
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    counts.mockResolvedValue(groups)
+    rows.mockResolvedValue(page)
+    if (mode === 'manual') fireEvent.click(retry)
+    await advance(mode === 'manual' ? 0 : 3000)
+    expect(screen.getByText('Recovered row')).toBeVisible()
+    expect(screen.queryByText('Could not load issues')).toBeNull()
+    await advance(60_000)
+    expect(read).toHaveBeenCalledTimes(4)
+  } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+})
+
+it.each(['counts', 'page'])('clears rows when a busy %s refresh ends in a refusal', async stage => {
+  const counts = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  const rows = vi.mocked(listIssueRecords).mockReset().mockResolvedValue({ items: [makeIssue({ title: 'Original row' })], hasMore: false, total: 1 })
+  const read = stage === 'counts' ? counts : rows
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+  render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+  await screen.findByText('Original row')
+  vi.useFakeTimers()
+  try {
+    read.mockRejectedValue(new ApiError('busy', 503))
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(80) })
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Original row')).toBeVisible()
+    expect(screen.queryByRole('alert')).toBeNull()
+    read.mockRejectedValue(new ApiError('refused', 403))
+    visibility.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(screen.queryByText('Original row')).toBeNull()
+    expect(read).toHaveBeenCalledTimes(3)
+  } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+})
+
+it('pauses a stale page with Retry-After while hidden', async () => {
+  const api = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+  vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  vi.mocked(listIssueRecords).mockReset().mockResolvedValueOnce({ items: [makeIssue({ title: 'Existing row' })], hasMore: false, total: 1 }).mockImplementation(api.listIssueRecords)
+  render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+  await screen.findByText('Existing row')
+  const read = vi.fn(async () => Response.json({ error: 'busy' }, { status: 503, headers: { 'Retry-After': '1' } }))
+  vi.stubGlobal('fetch', read)
+  vi.useFakeTimers()
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } })) })
+    await advance(80)
+    expect(read).toHaveBeenCalledTimes(1)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await advance(60_000)
+    expect(read).toHaveBeenCalledTimes(1)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advance(0)
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() }
+})
+
+it('stops retrying busy groups when the separate total is refused', async () => {
+  const busy = new ApiError('busy', 503)
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockRejectedValueOnce(busy).mockRejectedValueOnce(busy)
+    .mockImplementation(async query => { throw query?.groupBy === 'none' ? new ApiError('refused', 403) : busy })
+  vi.useFakeTimers()
+  try {
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'labels' }} onOpenIssueRecord={vi.fn()} onTotalChange={vi.fn()}/></I18nProvider>)
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(read).toHaveBeenCalledTimes(4)
+    expect(screen.getByText('Could not load issues')).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
