@@ -3,8 +3,10 @@ package store
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -137,5 +139,49 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 	}, nil)
 	if !errors.Is(err, stop) || view.MetadataWorkUsedForTesting() != before {
 		t.Fatalf("paged purge: %v, work %d", err, view.MetadataWorkUsedForTesting())
+	}
+}
+
+// The install hook is after COMMIT and before the facade returns the lock.
+func TestTeamPurgePublicationUnderReadLoad(t *testing.T) {
+	f, _, workspace, team := scaleColdTeamFixture(t)
+	at := time.Now().UTC().Truncate(time.Second)
+	ctx := WithColdWork(t.Context(), "team fixture")
+	if err := f.MutateWorkspace(ctx, workspace, "application_policy.updated", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams[domain.TeamIndex(data, team)].ArchivedAt = &at
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	read, ok, err := view.BeginExpiredTeamPolicyRead(ctx, workspace, at.Add(time.Hour), time.Hour)
+	if err != nil || !ok || !slices.Contains(read.IDs(), team) {
+		t.Fatal("team selection", err)
+	}
+	defer read.Close()
+	var release func()
+	SetColdInstallHookForTesting(func() {
+		hold, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		release = hold
+	})
+	defer SetColdInstallHookForTesting(nil)
+	before, full, _ := ColdPublishCountsForTesting()
+	err = view.MutateWorkspace(read.Context(), workspace, "team.deleted", team, nil, func(data *domain.Bootstrap) error {
+		return ApplyTeamDeletion(data, team)
+	})
+	SetColdInstallHookForTesting(nil)
+	if release == nil {
+		t.Fatalf("no install: %v", err)
+	}
+	release()
+	after, reloaded, _ := ColdPublishCountsForTesting()
+	if err != nil || after != before+1 || full != reloaded || view.WorkspaceNeedsRefresh(workspace) {
+		t.Fatalf("publication: %v, incremental %d full %d", err, after-before, reloaded-full)
+	}
+	if data := coldIncrementalAssertExact(t, f, view, workspace, "published purge"); domain.TeamIndex(&data, team) >= 0 {
+		t.Fatal("published team after deletion")
 	}
 }

@@ -352,16 +352,21 @@ const (
 	// workHolder: the writer holding the write lock, or the sign-in check:
 	// the whole limit.
 	workHolder
-	// Scheduled purges never borrow the interactive reserve, even alone.
+	// Newly expired teams use only bulk room, even under the write lock.
 	workPurge
 )
 
 type metadataPageWorkKey struct{}
 
 func metadataWorkClassFrom(ctx context.Context) metadataWorkClass {
-	switch {
-	case ctx.Value(teamPurgeKey{}) != nil:
+	if purge, ok := ctx.Value(teamPurgeKey{}).(teamPurgeSelection); ok {
+		at, selected := purge.archived[mutationAggregateID(ctx)]
+		if criticalAdmission(ctx) || purge.priority || selected && purge.cutoff.Sub(at) >= teamPurgePriorityAfter {
+			return workHolder
+		}
 		return workPurge
+	}
+	switch {
 	case metadataWorkPriority(ctx):
 		return workHolder
 	case metadataWorkWrite(ctx):

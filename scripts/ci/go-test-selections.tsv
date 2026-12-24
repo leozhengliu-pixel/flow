@@ -2899,6 +2899,7 @@ dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestTeamCreateDisplayProjection
 dialect	./internal/store	TestTeamPurgeLocksBeforePolicy
 dialect	./internal/store	TestTeamPurgePagedStatistics
+dialect	./internal/store	TestTeamPurgePublicationUnderReadLoad
 dialect	./internal/store	TestTeamPurgeWorkAdmission
 dialect	./internal/store	TestTeamSetupPeerBeforeCreate
 dialect	./internal/store	TestTeamStartupArchiveBurst
