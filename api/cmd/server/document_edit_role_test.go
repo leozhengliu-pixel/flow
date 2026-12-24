@@ -607,11 +607,10 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("team", "archived", "editor")},
 		{grant("user", viewer, "viewer"), grant("team", "open", "editor")}, {grant("user", viewer, "owner")},
 	}
-	// Evaluate the original grants on a separate graph of all unarchived
-	// teams. Administrators and creators had owner.
+	// The original grant check used every team, including archived parents.
+	// Administrators and creators had owner.
 	lower := map[string]int{}
 	compareRole := func(t *testing.T, data domain.Bootstrap) func(domain.Document, string) {
-		data.Teams = slices.DeleteFunc(slices.Clone(data.Teams), func(team domain.Team) bool { return team.ArchivedAt != nil })
 		unprojected := store.NewDocumentGrantEvaluator(data)
 		return func(doc domain.Document, got string) {
 			before := "owner"
@@ -640,6 +639,15 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			domain.Team{ID: "hidden", ExternalSource: "hr:org:node:example"}, domain.Team{ID: "child"})
 		data.TeamSettings["leaf"] = domain.TeamSettings{ParentTeamID: "below"}
 		data.TeamSettings["child"] = domain.TeamSettings{ParentTeamID: "open"}
+		memberships := []string{"open", "private", "below", "archived", "archived private", "removed", "child", "retired", "hidden", ""}
+		linkSets := [][]string{{"open"}, {"retired"}, {"hidden"}, {"child", "private"}}
+		for _, parent := range []string{"archived", "archived private", "invited", "retired"} {
+			child := "child of " + parent
+			data.Teams = append(data.Teams, domain.Team{ID: child})
+			data.TeamSettings[child] = domain.TeamSettings{ParentTeamID: parent}
+			memberships = append(memberships, child)
+			linkSets = append(linkSets, []string{child}, []string{child, "private"})
+		}
 		recipientGrants := append(slices.Clone(grants), []domain.DocumentPermission{grant("team", "removed", "editor")}, []domain.DocumentPermission{grant("team", "", "editor")})
 		check := func(user domain.User, role, joined string, ids []string, loaded bool) {
 			data.TeamMembers = []domain.TeamMember{{TeamID: joined, UserID: user.ID, Role: "member"}}
@@ -664,7 +672,7 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			actorRoles := store.NewDocumentRoleEvaluator(data, nil)
 			compare := compareRole(t, view)
 			compareActor := compareRole(t, data)
-			for _, inherited := range [][]string{{"open"}, {"retired"}, {"hidden"}, {"child", "private"}} {
+			for _, inherited := range linkSets {
 				doc := domain.Document{ID: "linked", Creator: actor, TeamIDs: []string{"open"}, InheritedTeamIDs: inherited,
 					Permissions: []domain.DocumentPermission{grant("workspace", "", "editor"), grant("user", viewer, "viewer")}}
 				want := full.Role(doc)
@@ -719,7 +727,7 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			}
 		}
 		for _, role := range []string{"member", "guest", "admin", "owner", "app"} {
-			for _, joined := range []string{"open", "private", "below", "archived", "archived private", "removed", "child", "retired", "hidden", ""} {
+			for _, joined := range memberships {
 				user := person
 				if role == "app" {
 					user = application

@@ -102,6 +102,12 @@ func (e *DocumentRoleEvaluator) Role(document domain.Document) string {
 // ProjectedRole reports the role and whether the key keeps this row.
 // A retained row can still have no grant.
 func (e *DocumentRoleEvaluator) ProjectedRole(document domain.Document) (string, bool) {
+	return e.ProjectedRoleWithGrants(document, len(document.Permissions) > 0)
+}
+
+// ProjectedRoleWithGrants takes the stored grant status before any key
+// filtering. Only documents stored without grants use legacy access.
+func (e *DocumentRoleEvaluator) ProjectedRoleWithGrants(document domain.Document, hasExplicit bool) (string, bool) {
 	if !e.WithinKeyTeams(document) {
 		return "none", false
 	}
@@ -118,9 +124,6 @@ func (e *DocumentRoleEvaluator) ProjectedRole(document domain.Document) (string,
 			e.data, e.scope, e.links = documentReadingScope(withoutArchivedMemberships(e.data))
 		}
 	}
-	// Only documents stored without grants use legacy access, even when
-	// the key keeps none of the document's team grants.
-	hasExplicit := len(document.Permissions) > 0
 	if e.keyAllows != nil {
 		// Keep full parent links, but only grants inside the key's teams.
 		document.Permissions = sliceWithoutHiddenDocuments(document.Permissions, func(p domain.DocumentPermission) bool {
