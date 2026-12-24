@@ -346,6 +346,53 @@ func TestTeamJoinReadsMembershipInWrite(t *testing.T) {
 	}
 }
 
+func TestTeamMoveAfterRecordLocks(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+	const child, parent = "ordered-child", "ordered-parent"
+	createScopedTeam(t, f.SQLiteStore, key, child)
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	if err := f.SetTeamMembership(t.Context(), ws, child, f.data.Viewer.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	before, ok := f.WorkspaceMetadata(key)
+	if !ok {
+		t.Fatal("workspace missing")
+	}
+	next := cloneBootstrap(before)
+	settings := next.TeamSettings[child]
+	settings.ParentTeamID = parent
+	next.TeamSettings[child] = settings
+	base := newRecordBase()
+	var err error
+	next.Issues, err = f.readIssueRecordsWithBase(t.Context(), key, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.fingerprintLoaded(next); err != nil {
+		t.Fatal(err)
+	}
+	event := domain.DomainEvent{ID: "move-" + ws, Type: "team.settings_updated", AggregateID: child, Payload: []byte(`{"parentTeamId":"ordered-parent"}`), CreatedAt: time.Now().UTC()}
+	records, settingsWritten := false, false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM issue_records WHERE workspace_key=") && strings.Contains(q, "FOR UPDATE") {
+			records = true
+		}
+		if strings.Contains(q, "UPDATE workspace_metadata_records") || strings.Contains(q, "INSERT INTO workspace_metadata_records") {
+			settingsWritten = true
+		}
+		if strings.HasPrefix(q, "INSERT INTO team_memberships") && (!settingsWritten || f.dialect != "sqlite" && !records) {
+			t.Error("ancestor insert before settings and records")
+		}
+	})
+	if err := f.persistWorkspaceOnto(ctx, key, &before, &next, &event, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := originOf(t, f.SQLiteStore, ws, parent, f.data.Viewer.ID); !found {
+		t.Error("missing ancestor membership")
+	}
+}
+
 func TestTeamMoveLocksLateMember(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey

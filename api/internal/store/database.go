@@ -156,6 +156,9 @@ type sqlTx struct {
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
 	issueCounts *pendingIssueCounts
+	// A full workspace move locks members before records and adds ancestor
+	// memberships after the records, when it can advance the access epoch.
+	teamMoveMembers map[string]bool
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata map[metadataRecordKey]bool

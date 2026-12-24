@@ -2107,6 +2107,7 @@ dialect	./internal/store	TestScaleColdFullWriteNativePublication
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
+dialect	./internal/store	TestTeamMoveAfterRecordLocks
 dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock

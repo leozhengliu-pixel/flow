@@ -2265,7 +2265,7 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 	}
 	defer tx.Rollback()
 	if moving {
-		var members map[string]bool
+		members := map[string]bool{}
 		if tx.dialect != "sqlite" {
 			accounts, err := lockTeamMoveAccounts(ctx, tx, *data, event.AggregateID, "")
 			if err != nil {
@@ -2276,9 +2276,7 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 				return err
 			}
 		}
-		if _, err := syncTeamAncestorMembers(ctx, tx, *data, event.AggregateID, members); err != nil {
-			return err
-		}
+		tx.teamMoveMembers = members
 	}
 	if before != nil {
 		if err := s.recheckViewer(ctx, tx, workspaceKey, before.Viewer, &data.Viewer, false); err != nil {
@@ -2423,6 +2421,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	} else if before == nil {
 		if err := writeWorkspaceMetadata(ctx, tx, workspaceKey, data.Workspace.ID, raw); err != nil {
+			return err
+		}
+	}
+	if tx.teamMoveMembers != nil {
+		if _, err := syncTeamAncestorMembers(ctx, tx, *target, event.AggregateID, tx.teamMoveMembers); err != nil {
 			return err
 		}
 	}
