@@ -135,7 +135,7 @@ func (s *SQLiteStore) migrateWorkspaceAgentWebAccessBounded(ctx context.Context,
 	if err := tx.Commit(); err != nil {
 		return false, false, err
 	}
-	if err := s.installResidentPolicy(workspace, policy, stamp, 0, cost); err != nil {
+	if err := s.installResidentPolicy(workspace, policy, stamp, stagedPolicyHead, cost); err != nil {
 		return false, false, err
 	}
 	s.dropMetadataCache(ctx, workspace)

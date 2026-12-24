@@ -1452,6 +1452,10 @@ func (s *SQLiteStore) reloadResidentPolicyWorkspace(ctx context.Context, workspa
 	return s.installResidentPolicy(workspace, data, stamp, head, cost)
 }
 
+// Startup settings are projected inside the migration transaction. Its
+// sampled revision orders the policy but does not certify the committed copy.
+const stagedPolicyHead int64 = -1
+
 func (s *SQLiteStore) installResidentPolicy(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, sources ...*metadataLogicalSource) error {
 	return s.installResidentPolicySource(workspace, data, stamp, head, cost, false, sources...)
 }
@@ -1469,7 +1473,7 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	if metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
 		current != nil && (metadataStampPrecedes(stamp, current.committedStamp()) ||
 			len(sources) == 0 && stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp)) {
-		if len(sources) == 1 && markDroppedCommit(current) {
+		if (len(sources) == 1 || head == stagedPolicyHead) && markDroppedCommit(current) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 		residency.mu.Unlock()
@@ -1497,7 +1501,11 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	// Use the commit for ordering. The policy can only certify the
 	// revision covered by the source from which it was projected.
 	policyStamp := stamp
-	if len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {
+	if head == stagedPolicyHead && current != nil {
+		current.behind.Store(true)
+		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
+	}
+	if head == stagedPolicyHead || len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {
 		policyStamp.revision, head = -1, 0
 	}
 	residency.stamps[workspace], residency.applied[workspace] = policyStamp, head
