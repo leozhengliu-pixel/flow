@@ -87,7 +87,10 @@ func (s *server) readAgentRunLedger(ctx context.Context, run store.AgentRun) (*a
 	ledger := &agentWriteLedger{}
 	raw, found, readErr := s.store.AgentRunKey(ctx, run.ID, agentRunLedgerKey)
 	if readErr == nil && found {
-		readErr = json.Unmarshal(raw, &ledger.outcomes)
+		if err := json.Unmarshal(raw, &ledger.outcomes); err != nil {
+			log.Printf("agent run %s: invalid stored ledger: %v", run.ID, err)
+			ledger.outcomes = nil
+		}
 	}
 	rows, err := s.store.AgentRunToolCalls(ctx, run.ID)
 	if err != nil {
@@ -101,7 +104,7 @@ func (s *server) readAgentRunLedger(ctx context.Context, run store.AgentRun) (*a
 		if err := json.Unmarshal(raw, &outcome); err == nil {
 			ledger.outcomes = append(ledger.outcomes, outcome)
 		} else {
-			readErr = err
+			log.Printf("agent run %s: invalid stored tool outcome: %v", run.ID, err)
 		}
 	}
 	return ledger, readErr

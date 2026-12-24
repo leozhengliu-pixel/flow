@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -152,13 +153,14 @@ func (s *server) workerRunGuardStateOf(ctx context.Context, runID string) (state
 
 func (s *server) readWorkerRunGuardState(ctx context.Context, runID string) (state workerRunGuardState, found bool, err error) {
 	raw, _, found, err := s.agentRunStateOf(ctx, runID, workerRunGuardKey)
-	if err == nil && found {
-		err = json.Unmarshal(raw, &state)
-	}
-	if err != nil {
+	if err != nil || !found {
 		return workerRunGuardState{}, false, err
 	}
-	return state, found, nil
+	if err := json.Unmarshal(raw, &state); err != nil {
+		log.Printf("agent run %s: invalid stored guard: %v", runID, err)
+		return workerRunGuardState{}, false, nil
+	}
+	return state, true, nil
 }
 
 // workerRunGuardOp runs one guard operation. The guard is a versioned state (agent_run_states): the parallel

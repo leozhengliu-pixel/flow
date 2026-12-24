@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -275,5 +276,41 @@ func TestWorkerRunResponseActivityIsChecked(t *testing.T) {
 	runtimeJSON[map[string]any](t, h.handler, runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + idle.ID + "/activities", worker: "w1", body: map[string]any{"type": "response", "body": "I couldn't move ENG-1: you don't have permission."}}, http.StatusOK)
 	if bodies := workerResponses(t, h, idleTask); len(bodies) != 1 || bodies[0] != agentNothingExecutedText(false) {
 		t.Fatalf("a response reporting outcomes no write produced is Flow's statement: %q", bodies)
+	}
+}
+
+func TestWorkerRunStoredJSON(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	ctx := t.Context()
+	run := store.AgentRun{ID: "run-json", WorkspaceKey: "test-workspace"}
+	bad := []byte("{")
+	if err := s.store.ReplaceAgentRunState(ctx, run, workerRunGuardKey, bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := s.readWorkerRunGuardState(ctx, run.ID); err != nil || found {
+		t.Errorf("invalid guard: found %t (%v)", found, err)
+	}
+	if err := s.store.ReplaceAgentRunKey(ctx, run, agentRunLedgerKey, bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.readAgentRunLedger(ctx, run); err != nil {
+		t.Errorf("invalid legacy ledger: %v", err)
+	}
+	if err := s.store.RecordAgentRunToolCall(ctx, run, "first", 1, bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.RecordAgentRunToolCall(ctx, run, "second", 2, []byte(`{"target":"issue"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if ledger, err := s.readAgentRunLedger(ctx, run); err != nil || len(ledger.outcomes) != 1 || ledger.outcomes[0].Target != "issue" {
+		t.Errorf("expected the readable outcome: %+v (%v)", ledger, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := s.readWorkerRunGuardState(canceled, run.ID); err == nil {
+		t.Error("missing guard read error")
+	}
+	if _, err := s.readAgentRunLedger(canceled, run); err == nil {
+		t.Error("missing ledger read error")
 	}
 }
