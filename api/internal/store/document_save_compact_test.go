@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -53,7 +54,7 @@ func documentSaveInstalledProject(t *testing.T, view *SQLiteStore, ws, id string
 }
 
 func TestDocumentSaveCompactLinked(t *testing.T) {
-	for _, mode := range []string{"progress-only", "children", "same-length", "complete"} {
+	for _, mode := range []string{"progress-only", "children", "same-length", "complete", "resources"} {
 		t.Run(mode, func(t *testing.T) {
 			f, _, ws := summaryCompactFixture(t)
 			ctx := t.Context()
@@ -123,16 +124,46 @@ func TestDocumentSaveCompactLinked(t *testing.T) {
 			write := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(ctx, f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
 			profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
 			out := &residentWriteOutcome{}
+			commits := 0
+			if mode == "resources" {
+				defer SetResidentWriteBeforeCommitForTesting(func() { commits++ })()
+				wantCalls = 2
+				profile.request.InstalledCopy = true
+				profile.request.PrepareEditorSave = func(_ context.Context, _ domain.Bootstrap, epoch string) error {
+					if epoch != "" {
+						before.Resources = append(before.Resources, domain.ProjectResource{ID: "peer", Type: "link", ProjectID: p.ID, Title: "Peer", URL: "https://example.test/peer", PinnedTeamIDs: []string{}})
+						writer := projectSplitTx(t, f)
+						defer writer.Rollback()
+						if err := writeMetadataRecordRow(ctx, writer, ws, metadataRecordKey{"projects", p.ID}, splitWriteRecord(t, before), nil); err != nil {
+							t.Fatal(err)
+						}
+						if err := writer.Commit(); err != nil {
+							t.Fatal(err)
+						}
+						if err := view.ReloadWorkspace(ctx, ws); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return nil
+				}
+			}
 			calls := 0
 			handled, err := view.writeResidentDocument(write, ws, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
 				calls++
-				if len(data.Documents) != 1 || data.Documents[0].ID != ref || len(data.Projects) != 1 || data.Projects[0].ID != p.ID || len(data.Projects[0].Resources) != 1 {
+				wantResources := 1
+				if mode == "resources" && calls == 2 {
+					wantResources++
+				}
+				if len(data.Documents) != 1 || data.Documents[0].ID != ref || len(data.Projects) != 1 || data.Projects[0].ID != p.ID || len(data.Projects[0].Resources) != wantResources {
 					t.Fatal("missing document link")
 				}
 				data.Documents[0].Title = title
 				data.Projects[0].Resources[0].Title = title
 				return ref, nil
 			}, false, out)
+			if mode == "resources" && commits != 1 {
+				t.Errorf("reached commit %d times, want 1", commits)
+			}
 			if err != nil || !handled || !out.written || calls != wantCalls {
 				t.Fatalf("handled=%t written=%t calls=%d err=%v", handled, out.written, calls, err)
 			}
@@ -141,7 +172,7 @@ func TestDocumentSaveCompactLinked(t *testing.T) {
 				if !sameSplitProgress(&before, &after) || !reflect.DeepEqual(before.Comments, after.Comments) || !reflect.DeepEqual(before.DescriptionRevisions, after.DescriptionRevisions) || !reflect.DeepEqual(before.Milestones, after.Milestones) {
 					t.Fatalf("%s children changed, progress %d -> %d", label, len(before.ProgressHistory), len(after.ProgressHistory))
 				}
-				if len(after.Resources) != 1 || after.Resources[0].ID != ref || after.Resources[0].Title != title {
+				if len(after.Resources) != len(before.Resources) || after.Resources[0].ID != ref || after.Resources[0].Title != title || !reflect.DeepEqual(after.Resources[1:], before.Resources[1:]) {
 					t.Fatalf("%s missing title", label)
 				}
 			}

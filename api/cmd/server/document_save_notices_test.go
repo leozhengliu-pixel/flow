@@ -269,3 +269,92 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 		}
 	}
 }
+
+// The actor query is the first read of the document snapshot. Make both
+// changes after the copy comparison and before that query executes.
+func TestDocumentSaveStampSnapshot(t *testing.T) {
+	f := newDocumentNoticeFixture(t)
+	_, reader := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Reader", "stamp-reader@example.test", "member", f.public)
+	peer := f.peers.stores[1]
+	change := func(edit func(*domain.Bootstrap)) {
+		t.Helper()
+		if err := peer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.save_inputs", "", nil, func(data *domain.Bootstrap) error {
+			edit(data)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range []string{"SQL", "copy", "settings"} {
+		d := f.document(t, f.public)
+		id := strings.TrimPrefix(d.path, "/api/documents/")
+		sign, _ := d.session(f.admin)
+		if err := peer.ReloadWorkspaceFromSQLForTesting(t.Context(), f.key); err != nil {
+			t.Fatal(err)
+		}
+		inbox := func(enabled bool) {
+			change(func(data *domain.Bootstrap) {
+				if data.NotificationPreferences == nil {
+					data.NotificationPreferences = map[string]domain.NotificationPreferences{}
+				}
+				prefs := defaultPreferences(reader.ID)
+				prefs.Inbox.Enabled = enabled
+				data.NotificationPreferences[reader.ID] = prefs
+			})
+		}
+		inbox(true)
+		check := f.expect(t, mode == "settings")
+		changed := false
+		apply := func() {
+			changed = true
+			if mode == "settings" {
+				change(func(data *domain.Bootstrap) {
+					data.WorkspaceSettings.FeatureFlags = map[string]bool{"documents": false}
+				})
+				return
+			}
+			inbox(false)
+			change(func(data *domain.Bootstrap) {
+				i := slices.IndexFunc(data.Documents, func(doc domain.Document) bool { return doc.ID == id })
+				if i < 0 {
+					t.Fatal("missing document")
+				}
+				data.Documents[i].SubscriberIDs = []string{reader.ID}
+			})
+		}
+		stamp := false
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode") && strings.Contains(q, "record_journal_event_pending") && strings.Contains(q, "workspaceSettings") {
+				stamp = true
+			}
+			if stamp && !changed && strings.Contains(q, "FROM workspace_memberships m JOIN auth_users u") {
+				apply()
+			}
+		})
+		body := `{"title":"Edited"}`
+		if mode == "SQL" {
+			apply()
+			body = `{"title":"Edited","icon":"Document"}`
+		}
+		w := d.save(ctx, sign, body)
+		check(mode)
+		if !changed {
+			t.Fatalf("%s: missed stamp", mode)
+		}
+		if mode == "settings" {
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("switched off: %d %s", w.Code, w.Body)
+			}
+			break
+		}
+		var saved domain.Document
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.Title != "Edited" || !slices.Contains(saved.SubscriberIDs, reader.ID) {
+			t.Fatalf("%s: %d %s", mode, w.Code, w.Body)
+		}
+		for _, n := range f.notices(t, id) {
+			if n.RecipientID == reader.ID && n.Type == notificationDocumentChanges {
+				t.Errorf("%s: notice to reader with inbox off", mode)
+			}
+		}
+	}
+}

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 // A title save prepared from the installed copy stores what one prepared from
@@ -123,11 +125,16 @@ func TestDocumentSaveInlineProjects(t *testing.T) {
 	if inline, err := metadataFieldStoredInline(ctx, f.db, f.dialect, ws, "projects"); err != nil || !inline {
 		t.Fatalf("inline projects %t: %v", inline, err)
 	}
+	checkDocumentSaveSource(t, ctx, view, ws, "ci-doc-2", false)
+}
+
+func checkDocumentSaveSource(t *testing.T, ctx context.Context, view *SQLiteStore, ws, ref string, installed bool) {
+	t.Helper()
 	stop := errors.New("checked preparation")
-	req := DocumentUpdateWriteRequest{Ref: "ci-doc-2", EditorSave: true, InstalledCopy: true}
+	req := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: true}
 	req.PrepareEditorSave = func(_ context.Context, _ domain.Bootstrap, copyEpoch string) error {
-		if copyEpoch != "" {
-			t.Error("prepared a save from the copy with inline projects")
+		if (copyEpoch != "") != installed {
+			t.Errorf("copy preparation %t, want %t", copyEpoch != "", installed)
 		}
 		return stop
 	}
@@ -137,6 +144,22 @@ func TestDocumentSaveInlineProjects(t *testing.T) {
 	if err := edit.prepareSQL(ctx, nil, nil, false); !errors.Is(err, stop) {
 		t.Fatalf("save preparation: %v", err)
 	}
+}
+
+func TestDocumentSavePendingEvent(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	checkDocumentSaveSource(t, ctx, f.view, f.ws, "ci-doc-2", true)
+	event := idgen.New("event")
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES(?,?,?)", idgen.New("tx"), event, f.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := f.db.ExecContext(ctx, "DELETE FROM record_journal_event_pending WHERE event_id=?", event); err != nil {
+			t.Error(err)
+		}
+	}()
+	checkDocumentSaveSource(t, ctx, f.view, f.ws, "ci-doc-2", false)
 }
 
 func TestDocumentSaveInstalledFallback(t *testing.T) {
@@ -186,6 +209,121 @@ func TestDocumentSaveInstalledFallback(t *testing.T) {
 			}
 			if err != nil || !handled || !out.written || copies != 1 || snapshots != want {
 				t.Fatalf("copies %d, snapshots %d (want %d), handled %t, written %t: %v", copies, snapshots, want, handled, out.written, err)
+			}
+		})
+	}
+}
+
+// The selected project matters even when this edit writes only the document.
+// A new current slug also wins over a previous slug on an unchanged document.
+func TestDocumentSaveMovedDependencies(t *testing.T) {
+	for _, mode := range []string{"rename", "unlink", "unrelated", "before row", "slug", "callback"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newKeptIndexFixture(t)
+			const id = "ci-doc-1"
+			ref := id
+			project := "ci-project-04"
+			if mode == "unrelated" || mode == "callback" {
+				project = "ci-project-10"
+			}
+			if mode == "slug" {
+				ref = "previous"
+				doc := readFencedAttachment(t, f.scaleFixture, f.ws, id)
+				doc.PreviousSlugIDs = []string{ref}
+				tx := projectSplitTx(t, f.scaleFixture)
+				journalScalePut(t, tx, f.ws, "documents", id, doc)
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.view.ReloadWorkspace(t.Context(), f.ws); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed := false
+			peer := func() {
+				if changed {
+					return
+				}
+				changed = true
+				p := documentPointStoredProject(t, f.scaleFixture, project)
+				doc := readFencedAttachment(t, f.scaleFixture, f.ws, "ci-doc-2")
+				tx := projectSplitTx(t, f.scaleFixture)
+				defer tx.Rollback()
+				if mode == "slug" {
+					doc.SlugID = ref
+					journalScalePut(t, tx, f.ws, "documents", doc.ID, doc)
+				} else {
+					if mode == "unlink" {
+						p.Resources = slices.DeleteFunc(p.Resources, func(r domain.ProjectResource) bool { return r.ID == id })
+					} else {
+						p.Name = "Peer"
+					}
+					journalScalePut(t, tx, f.ws, "projects", p.ID, p)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
+			attempts, copies, scans := 0, 0, 0
+			ctx = WithSQLStatementObserver(ctx, func(q string) {
+				if mode == "before row" && strings.Contains(q, "FROM workspace_memberships m JOIN auth_users u") {
+					peer()
+				}
+				if strings.Contains(q, "SELECT p.record_key FROM workspace_metadata_records p") {
+					scans++
+				}
+			})
+			req := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: true}
+			req.PrepareEditorSave = func(_ context.Context, _ domain.Bootstrap, epoch string) error {
+				attempts++
+				if epoch != "" {
+					copies++
+				}
+				if mode == "callback" {
+					peer()
+				}
+				return nil
+			}
+			if mode != "before row" && mode != "callback" {
+				defer SetResidentWriteBeforeCommitForTesting(peer)()
+			}
+			out := &residentWriteOutcome{}
+			var saved string
+			handled, err := f.view.writeResidentDocument(ctx, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: req}, func(data *domain.Bootstrap) (string, error) {
+				if mode == "callback" && attempts == 1 {
+					return "", errors.New("decide again")
+				}
+				doc := &data.Documents[0]
+				saved = doc.ID
+				doc.Title = "Edited"
+				if mode == "rename" || mode == "before row" {
+					doc.Title = data.Projects[0].Name
+				}
+				if mode == "unlink" && slices.ContainsFunc(data.Projects[0].Resources, func(r domain.ProjectResource) bool { return r.ID == id }) {
+					doc.Title = "Linked"
+				}
+				return ref, nil
+			}, false, out)
+			wantAttempts, wantCopies, wantID, wantTitle := 2, 1, id, "Edited"
+			switch mode {
+			case "unrelated":
+				wantAttempts = 1
+				if scans != 1 {
+					t.Errorf("reverse scans %d, want 1", scans)
+				}
+			case "before row":
+				wantAttempts, wantCopies, wantTitle = 1, 0, "Peer"
+			case "rename":
+				wantTitle = "Peer"
+			case "slug":
+				wantID = "ci-doc-2"
+			}
+			if err != nil || !handled || !out.written || !changed || attempts != wantAttempts || copies != wantCopies || saved != wantID {
+				t.Fatalf("handled %t written %t changed %t preparations %d copies %d saved %q: %v", handled, out.written, changed, attempts, copies, saved, err)
+			}
+			if doc := readFencedAttachment(t, f.scaleFixture, f.ws, wantID); doc.Title != wantTitle {
+				t.Errorf("title %q, want %q", doc.Title, wantTitle)
 			}
 		})
 	}

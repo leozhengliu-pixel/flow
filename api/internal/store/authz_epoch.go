@@ -236,12 +236,12 @@ func (s *SQLiteStore) accessStampAndEpochFrom(ctx context.Context, reader metada
 // The optional coverage result belongs to this statement's snapshot. Only
 // live delivery consumes it, within the read transaction that requested it.
 func (s *SQLiteStore) readAccessStamp(ctx context.Context, reader metadataRowReader, workspace string, gaps *int) (copyStamp, string, error) {
-	return s.readAccessStampForWrite(ctx, reader, workspace, gaps, nil)
+	return s.readAccessStampForWrite(ctx, reader, workspace, gaps, nil, nil)
 }
 
 // Check collection storage alongside the stamp before granting a row write.
 // Old workspace rows can also lack a documents manifest until the first create.
-func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metadataRowReader, workspace string, gaps *int, fields *WriteCollections) (copyStamp, string, error) {
+func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metadataRowReader, workspace string, gaps *int, fields *WriteCollections, save *documentSaveStamp) (copyStamp, string, error) {
 	var stamp copyStamp
 	if !s.db.journalReady.Load() {
 		err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, []any{workspace, cacheKindMetadata, workspace}, &stamp.workspaceID, &stamp.revision)
@@ -274,7 +274,23 @@ func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metada
 		args = append(args, values...)
 		dest = append(dest, gaps)
 	}
-	query += " FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1"
+	join := ""
+	if save != nil {
+		// Match the settings and document versions to the revision
+		// that certifies the copy's policy and recipient inputs.
+		id := recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id")
+		markers := s.recordJournalMarkersSQL("p.workspace_id="+id, "j.workspace_id="+id)
+		query += `,(SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'),
+			COALESCE((SELECT version FROM record_versions WHERE workspace_key=? AND field='documents' AND record_key=? AND deleted=0),0),
+			projects.total,projects.live,CASE WHEN ` + markers + ` THEN 1 ELSE 0 END`
+		// As in prepareReverseProjects, one range of the record_versions
+		// primary key (workspace_key, field, record_key) supplies both values.
+		join = ` CROSS JOIN (SELECT COALESCE(SUM(version),0) AS total,COUNT(CASE WHEN deleted=0 THEN 1 END) AS live
+			FROM record_versions WHERE workspace_key=? AND field='projects') projects`
+		args = append(args, workspace, workspace, save.id, workspace)
+		dest = append(dest, &save.settings, &save.document, &save.projects, &save.live, &save.markers)
+	}
+	query += " FROM workspace_states CROSS JOIN record_journal_mode m" + join + " WHERE workspace_key=? AND m.id=1"
 	err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, query, append(args, workspace), dest...)
 	if err == nil && enabled == 0 {
 		err = ErrRecordJournalUnavailable

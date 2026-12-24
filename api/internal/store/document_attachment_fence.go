@@ -32,16 +32,21 @@ type documentAttachmentFence struct {
 // Old aliases cannot win against a current ID. Omitted summaries, duplicate
 // identities and incomplete catalogs all require the exact resolver.
 func (a *smallRecordAttempt) attachmentIDUnambiguous(ctx context.Context, id string) (bool, error) {
+	probe, args := documentIDProbe(a.workspace, id)
 	var ok int
-	err := a.tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (
+	err := a.tx.QueryRowContext(ctx, "SELECT "+probe, args...).Scan(&ok)
+	return ok == 1, err
+}
+
+func documentIDProbe(workspace, id string) (string, []any) {
+	hash := metadataFingerprint([]byte(id))
+	return `CASE WHEN EXISTS (
 		SELECT 1 FROM metadata_catalog_collections WHERE workspace_key=? AND field='documents' AND phase=2 AND omissions=0)
 		AND EXISTS (SELECT 1 FROM metadata_catalog_relations WHERE workspace_key=? AND field='documents'
 			AND relation='id' AND value_hash=? AND record_key=?)
 		AND NOT EXISTS (SELECT 1 FROM metadata_catalog_relations WHERE workspace_key=? AND field='documents'
 			AND relation IN ('id','slugId') AND value_hash=? AND record_key<>?)
-		THEN 1 ELSE 0 END`, a.workspace, a.workspace, metadataFingerprint([]byte(id)), id,
-		a.workspace, metadataFingerprint([]byte(id)), id).Scan(&ok)
-	return ok == 1, err
+		THEN 1 ELSE 0 END`, []any{workspace, workspace, hash, id, workspace, hash, id}
 }
 
 // Read only the version on a hit. If another replica replaced this specific

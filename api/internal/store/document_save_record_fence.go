@@ -38,34 +38,53 @@ func (e *residentDocumentEdit) saveStamp() copyStamp {
 	return e.stored.Stamp()
 }
 
-func (e *residentDocumentEdit) saveAccessStamp(ctx context.Context, fields *WriteCollections) (copyStamp, string, error) {
+type documentSaveStamp struct {
+	id                  string
+	settings            sql.NullInt64
+	document, projects  int64
+	live, gaps, markers int
+	fields              WriteCollections
+}
+
+func (e *residentDocumentEdit) saveAccessStamp(ctx context.Context, save *documentSaveStamp) (copyStamp, string, error) {
 	s := e.store
-	stamp, epoch, err := s.readAccessStampForWrite(s.db.withCriticalReads(ctx), s.db, e.workspace, nil, fields)
+	var fields *WriteCollections
+	var gaps *int
+	if save != nil {
+		save.fields.Documents, save.fields.Projects = true, true
+		fields, gaps = &save.fields, &save.gaps
+	}
+	stamp, epoch, err := s.readAccessStampForWrite(s.db.withCriticalReads(ctx), s.db, e.workspace, gaps, fields, save)
 	return stamp, epoch, PreWriteDatabaseError(err)
 }
 
 func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, mutate func(*domain.Bootstrap) (string, error), webhook bool) error {
-	var fields WriteCollections
-	if e.profile.request.InstalledCopy && e.store.RecordJournalReady() {
+	var save *documentSaveStamp
+	if e.profile.request.InstalledCopy && e.eventType != "document.created" && e.store.RecordJournalReady() {
 		if source, err := e.takeSaveCopy(ctx); err == nil {
-			e.owner.source = source
-			// A standalone save has no admission snapshot to check these arrays.
-			fields.Documents, fields.Projects = true, true
+			field, _, _ := metadataLogicalField("documents")
+			index, err := buildDocumentPointIndex(ctx, source.fields[field], nil, nil)
+			if err == nil && index != nil {
+				if best, ordinals := index.resolve(e.profile.request.Ref); best >= 0 && len(ordinals) == 1 {
+					save = &documentSaveStamp{id: index.rows[best].id}
+				}
+			}
+			if save == nil {
+				source.Release()
+			} else {
+				e.owner.source = source
+			}
 		}
 	}
 	// The short authorization pool bounds admission before taking a
 	// business connection. Do not carry a revision check across the reads.
-	initial, epoch, err := e.saveAccessStamp(ctx, &fields)
+	initial, epoch, err := e.saveAccessStamp(ctx, save)
 	if err != nil {
 		e.owner.Close()
 		return err
 	}
-	if fields.NeedsInstalledWrite() {
-		e.owner.source.Release()
-		e.owner.source = nil
-	}
-	if e.owner.source != nil {
-		prepared, err := e.prepareInstalled(ctx, initial, epoch, payload, mutate)
+	if save != nil {
+		prepared, err := e.prepareInstalled(ctx, initial, epoch, save, payload, mutate)
 		if errors.Is(err, ErrMetadataWorkBudget) {
 			// The callback may already have staged changes. Start a fresh edit.
 			return residentFallback(residentCopyBudget)
@@ -148,9 +167,9 @@ func (e *residentDocumentEdit) checkSaveAuthority(ctx context.Context) error {
 
 // prepareInstalled takes everything but the document's row and the actor's
 // access from the installed copy, which holds the stored records while its
-// stamp is the stored one. The transaction compares that stamp again. False:
+// stamp is current. The transaction checks the same inputs as a SQL save. False:
 // nothing is decided, and the records are read with SQL.
-func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyStamp, epoch string, payload any, mutate func(*domain.Bootstrap) (string, error)) (prepared bool, err error) {
+func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyStamp, epoch string, save *documentSaveStamp, payload any, mutate func(*domain.Bootstrap) (string, error)) (prepared bool, err error) {
 	s, source, mark := e.store, e.owner.source, len(e.owner.release)
 	defer func() {
 		if !prepared {
@@ -159,8 +178,12 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 			source.Release()
 		}
 	}()
-	// The base is read with this index and builds none.
-	if index, _ := savedProjectIndex(source, nil, stamp); index == nil || epoch == "" {
+	if epoch == "" || save.document <= 0 || save.fields.NeedsInstalledWrite() || save.gaps != 0 || save.markers != 0 || !s.RecordJournalReady() {
+		return false, nil
+	}
+	// Check coverage before decoding any inputs from the copy.
+	index, _ := savedProjectIndex(source, nil, stamp)
+	if index == nil || len(index.rows) != save.live {
 		return false, nil
 	}
 	base, err := readDocumentPointBase(ctx, e.owner, source, e.profile.request, false)
@@ -170,11 +193,22 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	if err != nil {
 		return false, err
 	}
-	if len(base.documents) != 1 || base.data.Workspace.ID != stamp.workspaceID {
+	if len(base.documents) != 1 || base.selectedID != save.id || base.data.Workspace.ID != stamp.workspaceID {
 		return false, nil
 	}
 	e.base, e.authzEpoch = base, epoch
-	e.saveFence = &documentSaveFence{stamp: stamp, versions: make(map[RecordKey]int64), installed: true}
+	e.saveFence = &documentSaveFence{
+		stamp: stamp, projects: save.projects, installed: true,
+		versions: map[RecordKey]int64{{"documents", save.id}: save.document},
+	}
+	reverse, _, reason, err := e.indexedSaveProjects(ctx, source, nil)
+	if err != nil || reason != "project-index.hit" {
+		return false, err
+	}
+	e.saveFence.reverse = reverse
+	if save.settings.Valid {
+		e.saveFence.settings = map[string]int64{"workspaceSettings": save.settings.Int64}
+	}
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return false, PreWriteDatabaseError(err)
@@ -183,7 +217,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	if err := e.readSavePrincipal(ctx, tx); err != nil {
 		return false, err
 	}
-	if err := e.readSaveDocument(ctx, tx, base.selectedID); errors.Is(err, sql.ErrNoRows) {
+	if err := e.readSaveDocument(ctx, tx, base.selectedID); errors.Is(err, sql.ErrNoRows) || errors.Is(err, errMutationCopyStale) {
 		return false, nil
 	} else if err != nil {
 		return false, err
@@ -351,6 +385,10 @@ func (s *SQLiteStore) documentSaveTarget(ctx context.Context, tx *sqlTx, workspa
 	if direct, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || direct {
 		return ref, err
 	}
+	return s.resolveDocumentSaveTarget(ctx, tx, workspace, ref)
+}
+
+func (s *SQLiteStore) resolveDocumentSaveTarget(ctx context.Context, tx *sqlTx, workspace, ref string) (string, error) {
 	slug := s.jsonText("data", "slugId")
 	match := "(record_key=? OR " + slug + "=?)"
 	var id string
@@ -366,14 +404,50 @@ func (s *SQLiteStore) documentSaveTarget(ctx context.Context, tx *sqlTx, workspa
 func (e *residentDocumentEdit) readSaveRecord(ctx context.Context, tx *sqlTx, field, id string) (metadataCacheRow, error) {
 	row := metadataCacheRow{Field: field, Key: id}
 	var version, size int64
-	var settings sql.NullInt64
 	length := metadataByteLength(tx.dialect, "r.data")
-	err := tx.QueryRowContext(ctx, "SELECT r.collection_order,v.version,"+length+",CASE WHEN "+length+"<=? THEN r.data END,"+
-		"(SELECT f.version FROM metadata_field_versions f WHERE f.workspace_key=r.workspace_key AND f.field='workspaceSettings')"+
-		" FROM workspace_metadata_records r JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key AND v.deleted=0"+
-		" WHERE r.workspace_key=? AND r.field=? AND r.record_key=?", metadataWorkBytes()/3, e.workspace, field, id).Scan(&row.Order, &version, &size, &row.Data, &settings)
-	if err != nil {
-		return row, err
+	query := "SELECT r.collection_order,v.version," + length + ",CASE WHEN " + length + "<=? THEN r.data END"
+	args := []any{metadataWorkBytes() / 3}
+	dest := []any{&row.Order, &version, &size, &row.Data}
+	const from = " FROM workspace_metadata_records r JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key AND v.deleted=0" +
+		" WHERE r.workspace_key=? AND r.field=? AND r.record_key=?"
+	var projects []documentPointRecord[domain.Project]
+	var sum int64
+	if e.saveFence.installed && field == "documents" && len(e.base.projects) != 0 {
+		projects = e.base.projects
+		query += ", (" + projectVersionSumSQL + ")"
+		args = append(args, e.workspace)
+		dest = append(dest, &sum)
+	}
+	// Read linked versions with the document, without repeating its body.
+	// Additional batches stay in this same repeatable snapshot.
+	for {
+		n := min(len(projects), recordFenceBatch)
+		versions := make([]int64, n)
+		query += strings.Repeat(", COALESCE((SELECT version FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=? AND deleted=0),0)", n)
+		for i, p := range projects[:n] {
+			args = append(args, e.workspace, p.value.ID)
+			dest = append(dest, &versions[i])
+		}
+		if err := tx.QueryRowContext(ctx, query+from, append(args, e.workspace, field, id)...).Scan(dest...); err != nil {
+			return row, err
+		}
+		if e.saveFence.installed && version != e.saveFence.versions[RecordKey{field, id}] {
+			return row, errMutationCopyStale
+		}
+		if n != 0 && sum != e.saveFence.projects {
+			return row, errMutationCopyStale
+		}
+		for i, p := range projects[:n] {
+			if versions[i] <= 0 {
+				return row, errMutationCopyStale
+			}
+			e.saveFence.versions[RecordKey{"projects", p.value.ID}] = versions[i]
+		}
+		projects = projects[n:]
+		if len(projects) == 0 {
+			break
+		}
+		query, args, dest = "SELECT v.version", nil, []any{&version}
 	}
 	if version <= 0 {
 		return row, ErrRecordJournalCoverage
@@ -388,10 +462,8 @@ func (e *residentDocumentEdit) readSaveRecord(ctx context.Context, tx *sqlTx, fi
 	if err := e.owner.reserve(ctx, work+uint64(size)*2+4096); err != nil {
 		return row, err
 	}
-	e.saveFence.versions[RecordKey{field, id}] = version
-	if e.saveFence.installed && field == "documents" && settings.Valid {
-		// The switch of a feature moves no epoch. The commit locks this version.
-		e.saveFence.settings = map[string]int64{"workspaceSettings": settings.Int64}
+	if !e.saveFence.installed {
+		e.saveFence.versions[RecordKey{field, id}] = version
 	}
 	return row, nil
 }
@@ -548,13 +620,15 @@ func (e *residentDocumentEdit) readSaveRecipients(ctx context.Context, tx *sqlTx
 	return rows.Err()
 }
 
+const projectVersionSumSQL = "SELECT COALESCE(SUM(version),0) FROM record_versions WHERE workspace_key=? AND field='projects'"
+
 // Project versions increase on every change, including deletion. Only
 // version-zero reservations disappear. An equal sum in the same journal
 // generation rules out a new reverse link without parsing project histories
 // again under the document lock. A changed sum only repeats the lookup.
 func (e *residentDocumentEdit) projectVersionSum(ctx context.Context, tx *sqlTx) (int64, error) {
 	var sum int64
-	err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(version),0) FROM record_versions WHERE workspace_key=? AND field='projects'", e.workspace).Scan(&sum)
+	err := tx.QueryRowContext(ctx, projectVersionSumSQL, e.workspace).Scan(&sum)
 	return sum, err
 }
 
@@ -652,10 +726,11 @@ func (e *residentDocumentEdit) indexedSaveProjects(ctx context.Context, source *
 	if index == nil {
 		return nil, 0, reason, nil
 	}
-	// SQLite orders TEXT before BLOB. The commit check compares that order.
+	// SQL preparation preserves SQLite TEXT-before-BLOB order. Copy
+	// preparation compares both lists in byte order instead.
 	ordinals := index.resources[e.base.selectedID]
 	var records map[string]coldPublishRecord
-	if len(ordinals) > 1 && e.store.dialect == "sqlite" {
+	if !e.saveFence.installed && len(ordinals) > 1 && e.store.dialect == "sqlite" {
 		state := source.fenceState.Load()
 		if state == nil || state.stamp != stamp || !state.fenceableCollection("projects") || len(state.records["projects"]) != len(index.rows) {
 			return nil, 0, "project-index.incomplete", nil
@@ -884,7 +959,10 @@ func (e *residentDocumentEdit) encodeSQLChanges(ctx context.Context) error {
 				defer tx.Rollback()
 			}
 			if f.installed {
-				if _, err := e.readSaveRecord(ctx, tx, c.field, c.id); errors.Is(err, sql.ErrNoRows) {
+				// Rebase only on the project observed with the document.
+				var version int64
+				err := tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=? AND deleted=0", e.workspace, c.id).Scan(&version)
+				if errors.Is(err, sql.ErrNoRows) || err == nil && version != f.versions[RecordKey{c.field, c.id}] {
 					return residentFallback(residentStampMoved)
 				} else if err != nil {
 					return err
@@ -919,27 +997,59 @@ func (e *residentDocumentEdit) encodeSQLChanges(ctx context.Context) error {
 	return nil
 }
 
-func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, base copyStamp) error {
-	f := e.saveFence
-	if f.installed && base != f.stamp {
-		return residentFallback(residentStampMoved)
+type documentSaveCheck struct {
+	stamp    copyStamp
+	direct   int
+	projects int64
+}
+
+// The document is locked. Only a changed revision needs the catalog and
+// project probes. Keeping both in the stamp read leaves the two reference
+// locks in their usual order without another round trip for either probe.
+func (e *residentDocumentEdit) readSaveCheck(ctx context.Context, tx *sqlTx) (documentSaveCheck, error) {
+	var check documentSaveCheck
+	probe, args := documentIDProbe(e.workspace, e.profile.request.Ref)
+	coverage, values := recordJournalCoverageSQL(tx, e.workspace)
+	query := `SELECT workspace_id,rev,gaps,
+		CASE WHEN rev<>? THEN ` + probe + ` ELSE 0 END,
+		CASE WHEN rev<>? THEN (` + projectVersionSumSQL + `) ELSE 0 END
+		FROM (SELECT ` + metadataStampColumns + ` AS rev,(` + coverage + `) AS gaps
+		FROM workspace_states WHERE workspace_key=?) current_stamp`
+	revision := e.saveFence.stamp.revision
+	args = append([]any{revision}, args...)
+	args = append(args, revision, e.workspace, e.workspace, cacheKindMetadata)
+	args = append(args, values...)
+	var gaps int
+	err := tx.QueryRowContext(ctx, query, append(args, e.workspace)...).Scan(&check.stamp.workspaceID, &check.stamp.revision, &gaps, &check.direct, &check.projects)
+	if err == nil && gaps != 0 {
+		err = ErrRecordJournalCoverage
 	}
-	if f.create == nil && base != f.stamp {
-		id, err := e.store.documentSaveTarget(ctx, tx, e.workspace, e.profile.request.Ref)
-		if err != nil {
-			return err
+	return check, err
+}
+
+func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, check documentSaveCheck) error {
+	f := e.saveFence
+	if f.create == nil && check.stamp != f.stamp {
+		id := e.profile.request.Ref
+		if check.direct == 0 {
+			var err error
+			id, err = e.store.resolveDocumentSaveTarget(ctx, tx, e.workspace, id)
+			if err != nil {
+				return err
+			}
 		}
 		if id != e.base.selectedID {
 			return ErrConcurrentWrite
 		}
-		sum, err := e.projectVersionSum(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if sum != f.projects {
+		if check.projects != f.projects {
 			reverse, err := e.reverseProjects(ctx, tx)
 			if err != nil {
 				return err
+			}
+			// Copy lookups compare sets in byte order across collations
+			// and SQLite storage classes. SQL lookups keep database order.
+			if f.installed {
+				slices.Sort(reverse)
 			}
 			if !slices.Equal(reverse, f.reverse) {
 				return ErrConcurrentWrite
@@ -960,7 +1070,7 @@ func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, ba
 			return ErrConcurrentWrite
 		}
 	}
-	if f.installed {
+	if f.installed && check.stamp == f.stamp {
 		// Each change of a team's access moves the epoch that the save locks,
 		// and a save of the title or the text reads no linked issue.
 		return nil

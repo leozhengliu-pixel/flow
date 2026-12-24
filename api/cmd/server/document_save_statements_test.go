@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,13 +10,18 @@ import (
 	"flow/api/internal/store"
 )
 
-// A save of the title or the text on a server without peers takes what it can
-// from the installed copy. Reading the records again costs twice the statements.
+// Count only the request under test, including its first directory load.
+// A second request or a peer can commit between preparation and locking.
 func TestDocumentSaveStatements(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	peer := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Before", "teamIds": []string{team}}, ws, http.StatusCreated)
+	other := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Other", "teamIds": []string{team}}, ws, http.StatusCreated)
+	target := documentSaves{f.admin, f.host, ws, "/api/documents/" + doc.ID}
+	second := documentSaves{f.admin, f.host, ws, "/api/documents/" + other.ID}
+	session, _ := target.session(f.admin)
 	secret := scaleKey(t, f, []string{"read", "write"}, []string{team})
 	sessionTitle, sessionText, keyTitle, keyText := 40, 45, 35, 40
 	switch config.Driver {
@@ -26,38 +30,100 @@ func TestDocumentSaveStatements(t *testing.T) {
 	case "postgres", "postgresql":
 		sessionTitle, sessionText, keyTitle, keyText = 59, 64, 53, 58
 	}
+	memberDirectories.Delete(directoryCacheKey(f.repository, f.data.Workspace.ID))
 	for _, save := range []struct {
 		field string
 		key   bool
-		limit int
+		want  int
 	}{
 		{"title", false, sessionTitle}, {"content", false, sessionText},
 		{"title", true, keyTitle}, {"content", true, keyText},
 	} {
-		// The first saves record the credential's use and fill the member directory.
-		for i := range 4 {
-			statements := []string{}
+		sign := session
+		if save.key {
+			sign = signedByKey(secret)
+		}
+		for i := range 6 {
+			value := strconv.FormatBool(save.key) + strconv.Itoa(i)
+			body := `{"` + save.field + `":"` + value + `"}`
+			var statements []string
 			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 				statements = append(statements, strings.Join(strings.Fields(q), " "))
 			})
-			r := httptest.NewRequestWithContext(ctx, http.MethodPatch, f.host.URL+"/api/documents/"+doc.ID, strings.NewReader(`{"`+save.field+`":"`+strconv.FormatBool(save.key)+strconv.Itoa(i)+`"}`))
-			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("X-Workspace-Key", ws)
-			r.Header.Set("Origin", f.host.URL)
-			if save.key {
-				r.Header.Set("Authorization", "Bearer "+secret)
-			} else {
-				for _, cookie := range f.admin.Jar.Cookies(r.URL) {
-					r.AddCookie(cookie)
+			attempts := 0
+			local, remote := i == 4, i == 5
+			if remote {
+				if err := peer.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+					t.Fatal(err)
 				}
 			}
-			w := httptest.NewRecorder()
-			f.host.Config.Handler.ServeHTTP(w, r)
+			before := store.ResidentWriteStatsForTesting()
+			restore := store.SetResidentWriteBeforeCommitForTesting(func() {
+				attempts++
+				if remote && attempts == 1 {
+					language := "zh"
+					if save.field == "content" {
+						language = "en"
+					}
+					user := f.data.Viewer.ID
+					if err := peer.MutateUserSettings(t.Context(), ws, user, map[string]string{"language": language}, func(data *domain.Bootstrap) error {
+						settings := data.UserSettings[user]
+						settings.UserID, settings.Language = user, language
+						data.UserSettings[user] = settings
+						return nil
+					}); err != nil {
+						t.Error(err)
+					}
+				}
+				if local && attempts == 1 {
+					if w := second.save(t.Context(), session, `{"title":"`+save.field+value+`"}`); w.Code != http.StatusOK {
+						t.Errorf("second save: %d %s", w.Code, w.Body)
+					}
+				}
+			})
+			w := target.save(ctx, sign, body)
+			restore()
 			if w.Code != http.StatusOK {
 				t.Fatalf("%s save, key %t: %d %s", save.field, save.key, w.Code, w.Body)
 			}
-			if i == 3 && len(statements) > save.limit {
-				t.Errorf("%s save, key %t: %d statements, want at most %d:\n%s", save.field, save.key, len(statements), save.limit, strings.Join(statements, "\n"))
+			after := store.ResidentWriteStatsForTesting()
+			want, prepared := save.want, 1
+			if i == 0 && !save.key && save.field == "title" {
+				want += 2 // ListMembers and ListTeamMembers on the first directory load.
+			}
+			if local {
+				prepared++
+			}
+			countOK := len(statements) == want
+			if local || remote {
+				// The SQL writer added a catalog probe and a sum, plus
+				// one resolution for a reference the catalog cannot prove.
+				extra, locks := 2, 0
+				for _, q := range statements {
+					if strings.Contains(q, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND (") {
+						extra = 3
+					}
+					if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") && strings.Contains(q, " AND field=? AND record_key IN (") {
+						locks++
+					}
+				}
+				wantLocks := 1
+				if _, ok := f.data.TeamSettings[team]; ok {
+					wantLocks++
+				}
+				countOK = locks == wantLocks && len(statements) <= want+min(4, extra)
+			}
+			if used := after["installed-copy.used"] - before["installed-copy.used"]; !countOK || attempts != prepared || used != int64(prepared) || after["fellBack"] != before["fellBack"] {
+				t.Errorf("%s save %d, key %t: %d statements (baseline %d), %d preparations, %d from copy:\n%s", save.field, i, save.key, len(statements), want, attempts, used, strings.Join(statements, "\n"))
+			}
+			// Keep peer refresh and queued key activity out of the next save.
+			if remote {
+				if err := f.repository.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.resources.repo.DrainCredentialActivity(t.Context()); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}

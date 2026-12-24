@@ -306,6 +306,7 @@ dialect	./cmd/server	TestDocumentSaveMixedInputs
 dialect	./cmd/server	TestDocumentSaveOnASingleServer
 dialect	./cmd/server	TestDocumentSaveProjectIndexTitle
 dialect	./cmd/server	TestDocumentSaveReachesTheSamePeople
+dialect	./cmd/server	TestDocumentSaveStampSnapshot
 dialect	./cmd/server	TestDocumentSaveStandaloneReadback
 dialect	./cmd/server	TestDocumentSaveStatements
 dialect	./cmd/server	TestDocumentSaveWithAKey
@@ -1562,7 +1563,9 @@ dialect	./internal/store	TestDocumentSaveInstalledFallback
 dialect	./internal/store	TestDocumentSaveKeepsIndexes
 dialect	./internal/store	TestDocumentSaveKeepsIndexesAcrossLinkChanges
 dialect	./internal/store	TestDocumentSaveKeepsIndexesWhenSavesRace
+dialect	./internal/store	TestDocumentSaveMovedDependencies
 dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
+dialect	./internal/store	TestDocumentSavePendingEvent
 dialect	./internal/store	TestDocumentSaveProjectIndex
 dialect	./internal/store	TestDocumentSaveProjectIndexForgotten
 dialect	./internal/store	TestDocumentSaveProjectIndexOrderBudget

@@ -97,7 +97,7 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	read.hold.begin(started, &cost)
 	snapshot := workspaceRead{database: s.db, workspace: workspace, reader: read.tx}
 	pinned := context.WithValue(ctx, workspaceReadKey{}, snapshot)
-	stamp, epoch, err := s.readAccessStampForWrite(pinned, s.db, workspace, nil, fields)
+	stamp, epoch, err := s.readAccessStampForWrite(pinned, s.db, workspace, nil, fields, nil)
 	if err != nil {
 		return nil, err
 	}

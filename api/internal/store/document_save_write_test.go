@@ -541,6 +541,11 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 }
 
 func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
+	t.Run("SQL", func(t *testing.T) { checkSaveMembership(t, false) })
+	t.Run("copy", func(t *testing.T) { checkSaveMembership(t, true) })
+}
+
+func checkSaveMembership(t *testing.T, installed bool) {
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	member, _, err := f.Register(t.Context(), "Editor", workspace+"-point-editor@example.test", "fixture-password")
@@ -559,7 +564,7 @@ func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
 	view := documentPointView(t, f)
 	view.metadataResidency.requireCoverage = true
 	ctx, trace := newMutationTrace(ContextWithActor(t.Context(), member), time.Now())
-	ctx = WithDocumentUpdateWrite(ctx, DocumentUpdateWriteRequest{Ref: ref, EditorSave: true})
+	ctx = WithDocumentUpdateWrite(ctx, DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: installed})
 	ctx = WithMutationScope(ctx, MutationScope{Resources: []string{ref}})
 	var closers []func()
 	ctx = WithMetadataOutputOwner(ctx, func(close func()) bool {
@@ -571,6 +576,7 @@ func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
 			close()
 		}
 	}()
+	before := ResidentWriteStatsForTesting()["installed-copy.used"]
 	commits := 0
 	defer SetResidentWriteBeforeCommitForTesting(func() {
 		commits++
@@ -584,6 +590,9 @@ func TestDocumentSaveRechecksMembershipBeforeCommit(t *testing.T) {
 		data.Documents[0].Title = "Must not persist"
 		return nil
 	})
+	if used := ResidentWriteStatsForTesting()["installed-copy.used"] - before; installed && used != 1 {
+		t.Errorf("prepared from copy %d times", used)
+	}
 	if commits != 1 || !errors.Is(err, ErrAuthForbidden) || trace.lockHeld != 0 {
 		t.Fatalf("commits=%d lock=%s err=%v stages=%v", commits, trace.lockHeld, err, trace.stages)
 	}

@@ -20,8 +20,8 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// Editor requests use a canonical SQL snapshot and a per-document commit
-// fence. The installed source participates only in best-effort publication.
+// Editor requests use a SQL snapshot or the copy at a checked revision.
+// Both use the same per-document commit fence.
 // Other resident mutations still use the legacy display and viewer protocol.
 
 // Resident write counters (load measurement and tests).
@@ -307,6 +307,10 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 			(*hook)()
 		}
 		err = edit.commit(ctx, outcome)
+		if optimistic && !outcome.written && edit.saveFence.installed && errors.Is(err, ErrConcurrentWrite) {
+			// A changed input gets the full SQL retry allowance.
+			err = residentFallback(residentStampMoved)
+		}
 	}
 	if optimistic && !outcome.written && errors.Is(err, ErrConcurrentWrite) {
 		err = residentFallback("concurrent commit")
@@ -809,8 +813,7 @@ func (e *residentDocumentEdit) generation(ctx context.Context) (*metadataLogical
 	return next, nil
 }
 
-// commit writes the prepared edit when the stored metadata are still the
-// pinned generation.
+// commit checks the prepared inputs under lock before writing the edit.
 func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWriteOutcome) error {
 	s := e.store
 	if e.optimistic {
@@ -910,7 +913,8 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	if hook, ok := ctx.Value(documentSaveLockedHookKey{}).(func()); ok && e.optimistic {
 		hook()
 	}
-	baseStamp, err := e.commitStamp(ctx, tx)
+	check, err := e.commitStamp(ctx, tx)
+	baseStamp := check.stamp
 	if err != nil {
 		return err
 	}
@@ -918,7 +922,7 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 		if baseStamp.workspaceID != e.saveFence.stamp.workspaceID {
 			return ErrAuthForbidden
 		}
-		if err := e.checkSaveFence(ctx, tx, baseStamp); err != nil {
+		if err := e.checkSaveFence(ctx, tx, check); err != nil {
 			return err
 		}
 	} else if baseStamp != e.stored.Stamp() {
@@ -990,11 +994,18 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	return nil
 }
 
-func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (copyStamp, error) {
-	if !e.store.metadataResidency.requireCoverage {
-		return readMetadataStamp(ctx, tx, e.workspace)
+func (e *residentDocumentEdit) commitStamp(ctx context.Context, tx *sqlTx) (documentSaveCheck, error) {
+	if e.optimistic && e.saveFence.create == nil {
+		return e.readSaveCheck(ctx, tx)
 	}
-	return readMetadataStampWithCoverage(ctx, tx, e.workspace)
+	var check documentSaveCheck
+	var err error
+	if e.store.metadataResidency.requireCoverage {
+		check.stamp, err = readMetadataStampWithCoverage(ctx, tx, e.workspace)
+	} else {
+		check.stamp, err = readMetadataStamp(ctx, tx, e.workspace)
+	}
+	return check, err
 }
 
 // lockEditorSave keeps a checkpoint or permission change from passing the

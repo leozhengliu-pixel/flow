@@ -177,6 +177,8 @@ func TestDocumentSaveProjectIndexPartial(t *testing.T) {
 	if got := checkSaveProjectIndex(t, f.view, f.ws, doc, "hit"); !slices.Equal(got, want) {
 		t.Fatalf("linked project %q", got)
 	}
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	checkDocumentSaveSource(t, ctx, f.view, f.ws, doc.ID, true)
 	source, err := f.view.retainMetadataLogicalSource(t.Context(), f.ws)
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +203,7 @@ func TestDocumentSaveProjectIndexPartial(t *testing.T) {
 	}
 	storage.documentProjects = partial
 	defer func() { storage.documentProjects = whole }()
+	checkDocumentSaveSource(t, ctx, f.view, f.ws, doc.ID, false)
 	if got := checkSaveProjectIndex(t, f.view, f.ws, doc, "incomplete"); !slices.Equal(got, want) {
 		t.Fatalf("a partial index answered: %q", got)
 	}
@@ -621,6 +624,7 @@ func TestDocumentSaveProjectIndexRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLink("incomplete")
+	checkDocumentSaveSource(t, ContextWithActor(ctx, f.data.Viewer), view, ws, doc.ID, false)
 	repairCaptureWorkspace(t, f.SQLiteStore, f.data.Workspace.ID)
 }
 
