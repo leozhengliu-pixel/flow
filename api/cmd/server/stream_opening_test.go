@@ -345,3 +345,107 @@ func TestStreamsOpenTogether(t *testing.T) {
 		t.Errorf("the budget was exceeded: %d of %d bytes", budget.peak.Load(), budget.limit)
 	}
 }
+
+func TestStreamOpeningCredentialDuringPresence(t *testing.T) {
+	d := newScaleDatabase(t)
+	for _, tc := range []struct {
+		reason  error
+		status  int
+		message string
+	}{
+		{errStreamCredentialEnded, http.StatusUnauthorized, "Your session has expired"},
+		{errStreamAccessRefused, http.StatusForbidden, "You don't have access to this workspace"},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+			cleanupTestServer(t, s)
+			r := scaleRequest(d.key, d.users[0])
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, authenticatedCredentialKey{}, authenticatedCredential{userID: d.users[0].ID, checkedAt: time.Now()})
+			ended := false
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if ended || !strings.Contains(q, "SELECT role,status FROM workspace_memberships") {
+					return
+				}
+				streams := &s.realtime.credentials
+				streams.mu.Lock()
+				var end context.CancelFunc
+				for credential := range streams.open {
+					credential.ended = tc.reason
+					end = credential.end
+				}
+				streams.mu.Unlock()
+				if end != nil {
+					ended = true
+					end()
+				}
+			})
+			w := httptest.NewRecorder()
+			requestLog(nil, apiErrorEnvelope(http.HandlerFunc(s.realtimeEvents))).ServeHTTP(w, r.WithContext(ctx))
+			if !ended || ctx.Err() != nil || w.Code != tc.status {
+				t.Fatalf("ended %v, client %v, status %d", ended, ctx.Err(), w.Code)
+			}
+			body := decodeErrorBody(t, w)
+			if body["error"] != tc.message || body["type"] != apiErrorType(tc.status) || body["code"] != apiErrorType(tc.status) || body["requestId"] == "" || body["requestId"] != w.Header().Get("X-Request-ID") || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") || w.Header().Get("X-Accel-Buffering") != "" {
+				t.Fatal("expected credential refusal before stream headers")
+			}
+		})
+	}
+}
+
+func TestStreamOpeningLegacyHeadAndSocketShutdown(t *testing.T) {
+	d := newScaleDatabase(t)
+	s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+	cleanupTestServer(t, s)
+	t.Run("legacy head", func(t *testing.T) {
+		r := scaleRequest(d.key, d.users[0])
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		hit := false
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if hit {
+				t.Error("continued opening after failed head read")
+			}
+			if strings.Contains(q, "SELECT head FROM workspace_event_seq") {
+				hit = true
+				cancel()
+			}
+		})
+		checkStreamOpeningRetry(t, r.WithContext(ctx), s.realtimeEvents, "Realtime is temporarily unavailable")
+		if !hit {
+			t.Fatal("missing legacy head read")
+		}
+	})
+	t.Run("socket shutdown", func(t *testing.T) {
+		s.backgroundWork().stopServing()
+		r := httptest.NewRequest(http.MethodGet, "/api/realtime/socket?workspace="+d.key+"&clientId=opening", nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		checkStreamOpeningRetry(t, r, s.realtimeSocket, "Realtime is temporarily unavailable")
+	})
+}
+
+func TestStreamOpeningSocketPolicyRetry(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/realtime/socket", nil)
+	r.Header.Set("Connection", "Upgrade")
+	r.Header.Set("Upgrade", "websocket")
+	failure := (&server{}).workspaceAuthenticationFailure(r.Context(), "", domain.Bootstrap{}, "", policyPrincipal{err: context.Canceled}, false)
+	checkStreamOpeningRetry(t, r, func(w http.ResponseWriter, _ *http.Request) { failure.write(w) }, "could not validate authentication policy")
+	for _, delay := range []string{"", "7"} {
+		w := httptest.NewRecorder()
+		apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if delay != "" {
+				w.Header().Set("Retry-After", delay)
+			}
+			failure.write(w)
+		})).ServeHTTP(w, r)
+		want := delay
+		if want == "" {
+			want = fmt.Sprint(int(busyDeadlineRetryAfter / time.Second))
+		}
+		if got := w.Result().Header.Get("Retry-After"); got != want {
+			t.Fatalf("retry delay %q, want %q", got, want)
+		}
+	}
+}

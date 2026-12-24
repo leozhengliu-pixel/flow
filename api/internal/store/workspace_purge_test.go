@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 type schemaColumn struct {
@@ -427,5 +430,90 @@ func TestWorkspaceObjectReferencesSkipsFilesOtherWorkspacesUse(t *testing.T) {
 	}
 	if !slices.Contains(objects.CodingObjects, "coding-artifact_cs1_art1.txt") {
 		t.Fatalf("coding objects = %v", objects.CodingObjects)
+	}
+}
+
+func TestPurgeTargetAfterPeerKeyReuse(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("purge-")
+	old, err := f.CreateWorkspace(ctx, "First", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := WorkspacePurgeTarget{Key: key, ID: old.Workspace.ID}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := f.DeleteWorkspace(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.CreateWorkspace(ctx, "Next", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.DeleteWorkspace(ctx, key)
+	if _, err := peer.WorkspaceObjectReferences(ctx, target); !errors.Is(err, ErrWorkspaceKeyReused) {
+		t.Errorf("objects: %v", err)
+	}
+	if err := peer.PurgeWorkspaceRows(ctx, target, map[string]int64{}); !errors.Is(err, ErrWorkspaceKeyReused) {
+		t.Errorf("rows: %v", err)
+	}
+	peer.coordinator = deletionCoordinator{}
+	if err := peer.RemoveWorkspaceFromCatalog(ctx, target, nil); !errors.Is(err, ErrWorkspaceKeyReused) {
+		t.Errorf("catalog: %v", err)
+	}
+	if id, err := f.WorkspaceIDForKey(ctx, key); err != nil || id != next.Workspace.ID {
+		t.Fatalf("replacement: %s %v", id, err)
+	}
+}
+
+func TestPendingPurgeReservesWorkspaceKey(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	key := idgen.New("pending-")
+	if _, err := f.CreateWorkspace(ctx, "Pending", key, "us"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	receipt, started, err := f.BeginWorkspacePurge(ctx, key, time.Now().Add(time.Minute))
+	if err != nil || !started {
+		t.Fatal("begin purge", err)
+	}
+	defer func() {
+		receipt.Status = WorkspacePurgeCompleted
+		if err := f.SaveWorkspaceDeletionReceipt(ctx, receipt); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := f.DeleteWorkspace(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	rename := f.data.Workspace
+	rename.URLKey = key
+	if _, err := peer.UpdateWorkspace(ctx, f.data.Workspace.URLKey, rename); !errors.Is(err, ErrWorkspaceKeyTaken) {
+		t.Fatalf("rename: %v", err)
+	}
+	receipt.Status = WorkspacePurgeCompleted
+	if err := f.SaveWorkspaceDeletionReceipt(ctx, receipt); err != nil {
+		t.Fatal(err)
+	}
+	_, err = peer.CreateWorkspaceWith(ctx, "New", key, "us", func(*domain.Bootstrap) error {
+		receipt.Status = WorkspacePurgePurging
+		return f.SaveWorkspaceDeletionReceipt(ctx, receipt)
+	})
+	if !errors.Is(err, ErrWorkspaceKeyTaken) {
+		t.Fatalf("create: %v", err)
 	}
 }

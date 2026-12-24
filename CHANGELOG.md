@@ -10,13 +10,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - External sign-in asks you to retry when the database is busy and leaves the attempt out of the failed sign-in log.
 - The Inbox checks access again before returning notifications and retries once if the policy changes.
 - Realtime issue comment events include the comment ID when the viewer can read the issue.
+- A password reset link works until the new password is saved and can be used only once.
+- Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
+- You can retry an interrupted erasure to finish removing personal data.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
 - The directory waits for activation before inviting an existing account. It saves the account, profile, membership and any invitation together before sending email.
 - Directory group updates now match the same account IDs as directory user lookups. External IDs still require an exact match.
 - Directory group audits show the members and roles each update actually changed, including changes made after a role mapping is edited.
-- When you accept an invitation, you join the workspace and only the teams the sender can still add you to. A guest invitation stays pending if none of its teams are available.
+- When you accept an invitation, you join the workspace. Of the invited teams, you join only those the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.
 - Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.
 - Apply inherited workspace permissions to documents using the teams the reader can see. Team-limited API keys use the same document permissions for details, history, lists and links on projects and initiatives.
 - Document edits that notify more than five people save Inbox updates and deliveries in batches within the same transaction.
@@ -25,7 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Live updates and local issue sync keep their place when a workspace changes its address.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
-- Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team.
+- Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team. When a guest becomes a member or a suspended member returns, they also join the current parents of their existing teams.
 - Removing a person from a workspace no longer locks other people's Inbox items on MySQL.
 
 - If a document save stays blocked after retrying, Flow asks you to try again instead of reporting a version conflict.
@@ -48,10 +51,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.
 - Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests can accept a higher role unless the directory manages their role.
+- New members managed by the directory join with their current directory role, including group assignments. Existing managed members keep their role.
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
-- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
+- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role. Once provisioning is off or all directory tokens are revoked, adding or restoring another administrator leaves manually assigned roles in place.
 - Issue views offer Try again when loading fails and show progress while a new read runs.
 - Workspaces and issue lists load in background tabs. After a failure they wait for a visible tab and follow the server’s retry delay. Retry shows loading progress again.
 - During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
@@ -64,9 +68,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue lists and counts keep their current results and retry when the server is temporarily busy.
 - Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
 - Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
-- When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
-- Open project lists keep your place as team changes add or remove projects you can see.
-- Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
+- If sign-in expires or access ends while live updates are connecting, the server returns a 401 or 403 error. If the server cannot read the latest change, it returns 503 with a retry delay and a JSON error.
+- A team’s project list includes projects from its active sub-teams that you can see. It starts over when that set of teams changes. Other team changes keep your place in the list.
+- Projects keeps the current rows after a temporary refresh failure and tries again when another edit arrives. If your session expires, the list clears or the workspace reloads.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.
 - A tab still opening when you sign out elsewhere checks your session again before showing your workspace.
 - After a refresh, live updates resume from the current workspace position even when the page remembers a later one. Open issue history and the inbox badge also refresh on pages that store issues locally.

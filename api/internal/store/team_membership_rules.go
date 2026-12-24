@@ -206,6 +206,28 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "team_id,user_id")+` FOR UPDATE`, args...)
 }
 
+// lockMembershipsOf takes the account, workspace membership and all team
+// memberships before locking the workspace or moving its access epoch.
+func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
+	if s.dialect == "sqlite" {
+		return tx.lockSQLiteOAuthWriter(ctx)
+	}
+	return lockMemberRows(ctx, tx, workspaceID, true, userID)
+}
+
+func lockMembershipAccount(ctx context.Context, tx *sqlTx, userID string) error {
+	lock := " FOR UPDATE"
+	if tx.dialect == "postgres" {
+		// Keep the account writer lock compatible with key references.
+		// Team additions also hold the workspace membership below.
+		lock = " FOR NO KEY UPDATE"
+	}
+	if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=?`+lock, userID); err != nil {
+		return err
+	}
+	return nil
+}
+
 // readAskingRoles reads the roles of request.ActorID in the workspace and the
 // planned teams. Unless request.DryRun, the rows are locked.
 func (s *SQLiteStore) readAskingRoles(ctx context.Context, tx *sqlTx, request TeamMembershipChangeRequest, planned []string) (issueQueryMembership, error) {

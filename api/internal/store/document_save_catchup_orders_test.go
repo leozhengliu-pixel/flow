@@ -254,10 +254,10 @@ func TestDocumentSaveCatchUpBusyKey(t *testing.T) {
 
 func TestDocumentSaveCatchUpRemoved(t *testing.T) {
 	for _, purge := range []bool{false, true} {
-		_, view, ws := coldIncrementalFixture(t)
+		f, view, ws := coldIncrementalFixture(t)
 		view.markUnpublished(ws)
 		if purge {
-			if err := view.removeWorkspaceFromCatalog(t.Context(), ws, map[string]int64{}); err != nil {
+			if err := view.removeWorkspaceFromCatalog(t.Context(), WorkspacePurgeTarget{Key: ws, ID: f.data.Workspace.ID}, map[string]int64{}); err != nil {
 				t.Fatal(err)
 			}
 		} else {

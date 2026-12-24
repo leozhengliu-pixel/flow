@@ -7,7 +7,7 @@ import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
 import { beginProjectEdit, beginProjectRead, confirmProjectReads } from '@/lib/project-journal'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
-import { ApiError, cancelPendingReads } from '@/lib/api-client'
+import { ApiError, cancelPendingReads, request } from '@/lib/api-client'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -37,7 +37,7 @@ function scope() {
   return { data: client.adapt(), client }
 }
 
-function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId'> = {}) {
+function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId' | 'teamParents'> = {}) {
   return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...options}/></WorkspaceStoreProvider></I18nProvider>
 }
 
@@ -955,4 +955,140 @@ it('drops a pending directory refresh when signing out while hidden', async () =
   visibility.mockReturnValue('visible')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   expect(api.listProjectRecords).toHaveBeenCalledOnce()
+})
+
+it.each(['window', 'manifest', 'directory', 'online'])('makes one Projects opening attempt and recovers on wake (%s)', async mode => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(mode === 'online' ? 'visible' : 'hidden')
+  const data = mode === 'window' || mode === 'manifest' ? scope().data : makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const busy = vi.fn(async () => new Response(null, { status: 503, headers: { 'Retry-After': '1' } }))
+  vi.stubGlobal('fetch', busy)
+  if (mode === 'manifest') api.fetchSyncManifest.mockImplementationOnce((_, signal) => request('/api/sync/manifest', { signal }))
+  else if (mode === 'window') api.readQueryWindow.mockImplementationOnce((_, _kind, _query, _cursor, signal) => request('/api/sync/records', { signal }))
+  else api.listProjectRecords.mockImplementationOnce((_, signal) => request('/api/projects', { signal }))
+  render(page(data))
+  await advance(mode === 'online' ? 30 : 5000)
+  expect(busy).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('visible')
+  await act(async () => {
+    if (mode === 'online') window.dispatchEvent(new Event('online'))
+    else document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await advance(2100)
+  expect(ids()).toHaveLength(100)
+  expect(busy).toHaveBeenCalledOnce()
+})
+
+it.each(['loss', 'gain'])('reconciles descendant team access on a parent project list (%s)', async change => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const parent = data.teams[0]
+  const child = { ...parent, id: 'child' }
+  const leaf = { ...parent, id: 'leaf' }
+  const nested = { ...project, teamIds: [leaf.id] }
+  const scoped = (access: boolean) => page({ ...data, teams: access ? [parent, child, leaf] : [parent, child] },
+    access ? [nested] : [], { scopeTeamId: parent.id, teamParents: access ? { child: parent.id, leaf: child.id } : { child: parent.id } })
+  const full = {
+    items: [nested], total: 1, hasMore: false, customers: [{ id: 'customer', name: 'Leaf customer' }],
+    customerSummaries: { [nested.id]: { customers: [{ id: 'customer' }] } },
+  }
+  const empty = { items: [], total: 0, hasMore: false }
+  const losing = change === 'loss'
+  api.listProjectRecords.mockResolvedValueOnce(losing ? full : empty).mockResolvedValueOnce(losing ? empty : full)
+  const mounted = render(scoped(losing))
+  await waitFor(() => expect(captured.data!.loading).toBe(false))
+  const customers = () => JSON.stringify(captured.surface!.customerFilterOptions)
+  if (losing) expect(customers()).toContain('Leaf customer')
+  vi.useFakeTimers()
+  mounted.rerender(scoped(!losing))
+  expect(customers()).not.toContain('Leaf customer')
+  await advance(2000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+  expect(ids()).toEqual(losing ? [] : [nested.id])
+  if (!losing) expect(customers()).toContain('Leaf customer')
+})
+
+async function useDirectoryHttp() {
+  api.listProjectRecords.mockImplementation((await vi.importActual<typeof import('@/lib/api')>('@/lib/api')).listProjectRecords)
+  vi.useFakeTimers()
+}
+
+it.each(['open', 'next'])('clears the fallback directory on an HTTP 401 during %s', async stage => {
+  await useDirectoryHttp()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const fetch = vi.fn(async () => new Response(null, { status: 401 }))
+  if (stage === 'next') fetch.mockResolvedValueOnce(Response.json({
+    items: [project], total: 2, hasMore: true, nextCursor: 'second',
+    customers: [{ id: 'former', name: 'Former customer' }],
+    customerSummaries: { [project.id]: { customers: [{ id: 'former' }] } },
+  }))
+  vi.stubGlobal('fetch', fetch)
+  render(page(data))
+  await advance(30)
+  const customers = () => JSON.stringify(captured.surface!.customerFilterOptions)
+  if (stage === 'next') {
+    expect(ids()).toEqual([project.id])
+    expect(customers()).toContain('Former customer')
+    await act(async () => { await captured.data!.onLoadMore!() })
+  }
+  expect(ids()).toEqual([])
+  expect(customers()).not.toContain('Former customer')
+  expect(captured.data!.loading).toBe(false)
+  expect(captured.data!.loadingMore).toBe(false)
+  expect(captured.data!.hasMore).toBe(false)
+  await advance(60_000)
+  expect(fetch).toHaveBeenCalledTimes(stage === 'open' ? 1 : 2)
+})
+
+it('requests a single comma-separated fallback team scope with active, readable descendants', async () => {
+  await useDirectoryHttp()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const parent = data.teams[0]
+  const teams = [parent, { ...parent, id: 'child' }, { ...parent, id: 'leaf' }, { ...parent, id: 'outside' },
+    { ...parent, id: 'retired', retiredAt: '2026-01-01' }]
+  const teamParents = { child: parent.id, leaf: 'child', retired: parent.id, absent: parent.id }
+  const requests: string[][] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    const values = new URL(url, location.origin).searchParams.getAll('teamId')
+    requests.push(values)
+    const items = values[0].split(',').includes('leaf') ? [{ ...project, teamIds: ['leaf'] }] : []
+    return Response.json({ items, total: items.length, hasMore: false })
+  })
+  const mounted = render(page({ ...data, teams }, [], { scopeTeamId: parent.id, teamParents }))
+  await advance(30)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toHaveLength(1)
+  expect(requests[0][0].split(',').sort()).toEqual(['child', 'leaf', parent.id].sort())
+  expect(ids()).toEqual([project.id])
+  mounted.rerender(page({ ...data, teams: [...teams].reverse() }, [], { scopeTeamId: parent.id, teamParents }))
+  await advance(3000)
+  expect(requests).toHaveLength(1)
+})
+
+it('starts the fallback directory again without the old cursor on a hierarchy-only change', async () => {
+  await useDirectoryHttp()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const parent = data.teams[0]
+  const teams = [parent, { ...parent, id: 'child' }]
+  const scoped = (teamParents: Record<string, string>) => page({ ...data, teams }, [], { scopeTeamId: parent.id, teamParents })
+  const requests: URLSearchParams[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    const params = new URL(url, location.origin).searchParams
+    requests.push(params)
+    const child = params.get('teamId')?.split(',').includes('child')
+    const items = [{ ...project, id: child ? 'nested' : 'parent', teamIds: [child ? 'child' : parent.id] }]
+    return Response.json({ items, total: 2, hasMore: true, nextCursor: child ? 'new' : 'old' })
+  })
+  const mounted = render(scoped({}))
+  await advance(30)
+  expect(ids()).toEqual(['parent'])
+  mounted.rerender(scoped({ child: parent.id }))
+  await advance(30)
+  expect(requests).toHaveLength(2)
+  expect(ids()).toEqual(['nested'])
+  await act(async () => { await captured.data!.onLoadMore!() })
+  mounted.rerender(scoped({}))
+  await advance(30)
+  expect(requests.map(params => params.get('cursor'))).toEqual([null, null, 'new', null])
+  expect(requests[3].get('teamId')).toBe(parent.id)
+  expect(ids()).toEqual(['parent'])
 })

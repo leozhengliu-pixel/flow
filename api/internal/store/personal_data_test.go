@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestScrubPersonJSONReplacesCopiesOfThePerson(t *testing.T) {
@@ -177,5 +179,27 @@ func TestSoleAdminWorkspaces(t *testing.T) {
 	}
 	if (admins == 1) != (len(sole) == 1) {
 		t.Fatalf("sole admin workspaces = %v with %d admins", sole, admins)
+	}
+}
+
+func TestAccountWorkspaceChecksLoadPeerCreations(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	for name, lookup := range map[string]func(context.Context, string) ([]string, error){"account": peer.AccountWorkspaces, "sole admin": peer.SoleAdminWorkspaces} {
+		key := idgen.New("peer-")
+		if _, err := f.CreateWorkspace(ctx, "Other", key, "us"); err != nil {
+			t.Fatal(err)
+		}
+		defer f.DeleteWorkspace(ctx, key)
+		keys, err := lookup(ctx, f.data.Viewer.ID)
+		if err != nil || !slices.Contains(keys, key) || !peer.HasWorkspace(key) {
+			t.Errorf("%s lookup = %v, %v, want loaded %s", name, keys, err, key)
+		}
 	}
 }

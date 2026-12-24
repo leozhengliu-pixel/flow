@@ -76,11 +76,15 @@ func checkSCIMTeamPage(result sql.Result, err error, want int) error {
 // Only changed mappings are written. Retained parents keep their existing
 // mapping even when the person is no longer in the linked group.
 func writeSCIMTeamMappings(ctx context.Context, tx *sqlTx, ws, team, group, stamp string, users []string, previous, desired map[string]bool) error {
-	var remove, add []string
+	var remove, add, release []string
 	for _, id := range users {
 		old, had := previous[id]
 		managed, keep := desired[id]
 		if had == keep && old == managed {
+			continue
+		}
+		if had && keep && !managed {
+			release = append(release, id)
 			continue
 		}
 		if had {
@@ -88,6 +92,13 @@ func writeSCIMTeamMappings(ctx context.Context, tx *sqlTx, ws, team, group, stam
 		}
 		if keep {
 			add = append(add, id)
+		}
+	}
+	for batch := range slices.Chunk(release, 500) {
+		clause, args := bindList("user_id", batch)
+		result, err := tx.ExecContext(ctx, "UPDATE scim_team_memberships SET managed=0,updated_at=? WHERE workspace_id=? AND team_id=? AND group_id=? AND managed=1 AND "+clause, append([]any{stamp, ws, team, group}, args...)...)
+		if err := checkSCIMTeamPage(result, err, len(batch)); err != nil {
+			return err
 		}
 	}
 	for batch := range slices.Chunk(remove, 500) {

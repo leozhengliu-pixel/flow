@@ -793,27 +793,51 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	}
 	var hash string
 	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=?`, userID).Scan(&hash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAuthExpired
+		}
 		return err
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {
 		return ErrAuthInvalid
 	}
-	return s.setPassword(ctx, userID, currentToken, nextPassword)
+	return s.setPassword(ctx, userID, currentToken, nextPassword, "")
 }
 
-// setPassword stores the password and ends the person's sessions except the one
-// of keptToken, both or neither. API keys and linked chat accounts stay.
-func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password string) error {
+// setPassword commits the password, session revocation and any reset
+// token claim together. Only a reset also revokes linked chat identities.
+func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, password, resetHash string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE auth_users SET password_hash=?,updated_at=? WHERE id=?`, string(hash), formatStoredTime(time.Now()), userID)
+		if err != nil {
 			return err
 		}
-		_, err := s.deleteSessionsTx(ctx, tx, userID, tokenHash(keptToken), "")
-		return err
+		if rowsAffected(result) != 1 {
+			return ErrAuthExpired
+		}
+		if _, err := s.deleteSessionsTx(ctx, tx, userID, tokenHash(keptToken), ""); err != nil {
+			return err
+		}
+		if resetHash != "" {
+			// Recheck the link after waiting for the account and sessions on
+			// every attempt. Only the transaction that claims it can commit.
+			now := formatStoredTime(time.Now())
+			result, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=? AND user_id=? AND kind='reset' AND used_at IS NULL AND expires_at>?`, now, resetHash, userID, now)
+			if err != nil {
+				return err
+			}
+			if rowsAffected(result) != 1 {
+				return ErrAuthExpired
+			}
+			if err := revokeChatIdentities(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -871,7 +895,7 @@ func (s *SQLiteStore) RevokeOtherSessions(ctx context.Context, userID, currentTo
 		return err
 	})
 	if err == nil {
-		err = s.revokeChatIdentities(ctx, userID)
+		err = revokeChatIdentities(ctx, s.db, userID)
 		s.accountAccessChanged(userID)
 	}
 	return err
@@ -895,7 +919,7 @@ func (s *SQLiteStore) RevokeSession(ctx context.Context, userID, sessionID, curr
 	if count != 1 {
 		return sql.ErrNoRows
 	}
-	err = s.revokeChatIdentities(ctx, userID)
+	err = revokeChatIdentities(ctx, s.db, userID)
 	s.accountAccessChanged(userID)
 	return err
 }
@@ -993,13 +1017,13 @@ func (s *SQLiteStore) ResetPassword(ctx context.Context, token, password string)
 	if len(password) < 8 {
 		return fmt.Errorf("password must be at least 8 characters")
 	}
-	userID, err := s.consumeAuthToken(ctx, token, "reset")
+	resetHash := tokenHash(token)
+	userID, err := s.unusedAuthTokenOwner(ctx, resetHash, "reset")
 	if err != nil {
 		return err
 	}
-	err = s.setPassword(ctx, userID, "", password)
+	err = s.setPassword(ctx, userID, "", password, resetHash)
 	if err == nil {
-		err = s.revokeChatIdentities(ctx, userID)
 		if auditErr := s.RecordAccountAudit(ctx, userID, "", domain.AuditLogEntry{Action: "password_reset", ResourceType: "account"}); auditErr != nil {
 			slog.Error("password reset not audited", "error", auditErr)
 		}
@@ -1050,7 +1074,7 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 	}
 	if forceReauth {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID)
-		if err := s.revokeChatIdentities(ctx, user.ID); err != nil {
+		if err := revokeChatIdentities(ctx, s.db, user.ID); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 		s.accountAccessChanged(user.ID)
@@ -1875,15 +1899,57 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			role = invitationRole(current, state, role, directoryManaged)
 		}
 		var policy domain.Bootstrap
-		var allowed []string
-		if len(teamIDs) > 0 && senderRole != "" && !fallback {
-			policy, allowed, err = s.invitationTeams(ctx, tx, metadata.Workspace, inviterID, userID, role, senderRole, teamIDs, planned)
+		var asking issueQueryMembership
+		checkTeams := len(teamIDs) > 0 && senderRole != "" && !fallback
+		restore := !joining && domain.InheritsParentTeams(role) && (current == "guest" || state == "suspended")
+		if checkTeams || restore {
+			actor := inviterID
+			if !checkTeams {
+				actor = ""
+			}
+			policy, asking, err = s.invitationTeamPolicy(ctx, tx, metadata.Workspace, actor, userID, senderRole, planned, restore)
 			if err != nil {
 				return err
 			}
 		}
-		if invited == "guest" && len(allowed) == 0 {
+		if joining && metadata.WorkspaceSettings.SCIMEnabled {
+			var direct string
+			err := tx.QueryRowContext(ctx, "SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=? AND m.user_id=? AND "+scimManagedMemberSQL, workspaceID, userID).Scan(&direct)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				// Group role edits take the workspace lock even before the
+				// person joins. Team policy already holds it when needed.
+				if !checkTeams && tx.dialect != "sqlite" {
+					if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_id=? FOR SHARE", workspaceID); err != nil {
+						return err
+					}
+				}
+				role, err = scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		var allowed []string
+		if checkTeams {
+			allowed = invitationTeams(policy, asking, inviterID, userID, role, teamIDs)
+		}
+		// Only directory invitations can be issued to guests without
+		// naming a team. Their groups supply team memberships separately.
+		if invited == "guest" && len(teamIDs) > 0 && len(allowed) == 0 {
 			return invalidValue("No team is available for this guest invitation. Ask a workspace admin to check team access.")
+		}
+		// Claim the invitation before membership writes advance the access epoch.
+		result, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=? AND status='pending'`, formatStoredTime(time.Now()), id)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrAuthExpired
 		}
 		if joining {
 			inserted, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO NOTHING`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
@@ -1928,16 +1994,12 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			}
 			changes = append(changes, inherited...)
 		}
-		// Claim the invitation once. Check the expiry after any wait for
-		// the row lock, while all membership changes can still roll back.
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=? AND status='pending'`, formatStoredTime(time.Now()), id)
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return err
-		} else if n != 1 {
-			return ErrAuthExpired
+		if restore {
+			added, err := addExistingTeamParents(ctx, tx, policy, userID, role)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, added...)
 		}
 		var deadline string
 		if err := tx.QueryRowContext(ctx, `SELECT expires_at FROM workspace_invitations WHERE id=?`, id).Scan(&deadline); err != nil {
@@ -1951,6 +2013,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	})
 	if err != nil {
 		return InvitationAcceptance{}, err
+	}
+	if isWorkspaceAdminRole(role) {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
 	}
 	// After the commit: the directory write takes the workspace lock.
 	s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), metadata.Workspace.URLKey, userID)
@@ -2010,10 +2075,11 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
 func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string) error {
+	planned := map[string]bool{}
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		var err error
-		replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role)
+		replaced, err = s.prepareMemberRoleTx(ctx, tx, workspaceID, userID, role, planned)
 		if err != nil {
 			return err
 		}
@@ -2029,9 +2095,59 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 		return err
 	}
 	s.reloadReplacedViewer(ctx, replaced)
+	if isWorkspaceAdminRole(role) {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
+	}
 	// A member who becomes a guest may lose teams' issues.
 	s.accountAccessChanged(userID)
 	return nil
+}
+
+// Restart at the account lock after the membership commits.
+func (s *SQLiteStore) releaseSCIMAdministrators(ctx context.Context, ws, user string) {
+	ctx = context.WithoutCancel(ctx)
+	var changes SCIMGroupChanges
+	var replaced string
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		v, admins, err := s.lockSCIMUserRoles(ctx, tx, ws, user)
+		if err != nil || len(admins) == 0 {
+			return err
+		}
+		// Check the stored setting under the workspace lock. A peer may
+		// have turned provisioning off since this server loaded the workspace.
+		scope := MetadataRecordScope{Read: []RecordKey{{Kind: "workspaceSettings", ID: "scimEnabled"}}}
+		budget := newMetadataHydrationBudget()
+		rows, err := s.loadScopedMetadataRecordRows(context.WithValue(ctx, scopedMetadataWriteKey{}, true), v.workspace, tx, map[string]string{"workspaceSettings": "map"}, scope, &budget, nil)
+		if err != nil {
+			return err
+		}
+		var enabled bool
+		if len(rows) > 0 {
+			err = json.Unmarshal(rows[0].Data, &enabled)
+		} else {
+			// Legacy workspaces can still have inline settings.
+			var inline sql.NullBool
+			err = tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspaceSettings.scimEnabled")+" FROM workspace_states WHERE workspace_key=?", v.workspace).Scan(&inline)
+			enabled = inline.Bool
+		}
+		if err != nil || !enabled {
+			return err
+		}
+		var live int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM scim_tokens WHERE workspace_id=? AND revoked_at IS NULL", ws).Scan(&live); err != nil || live == 0 {
+			return err
+		}
+		replaced, err = s.applySCIMRoles(ctx, tx, v, admins, &changes)
+		return err
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "directory administrator update deferred", "workspace", ws, "error", err)
+		return
+	}
+	s.reloadReplacedViewer(ctx, replaced)
+	for id := range changes.RolesAfter {
+		s.accountAccessChanged(id)
+	}
 }
 
 func (s *SQLiteStore) SuspendMember(ctx context.Context, workspaceID, userID string) error {
@@ -2046,11 +2162,20 @@ func (s *SQLiteStore) ResumeMember(ctx context.Context, workspaceID, userID stri
 }
 
 func revokeMemberInvitations(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, workspaceID, userID)
-	return err
+	ids, err := queryStrings(ctx, tx, `SELECT id FROM workspace_invitations WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?) ORDER BY `+rowLockOrder(tx.dialect, "id"), workspaceID, userID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE id=? AND status='pending'`, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userID, status string) error {
+	planned := map[string]bool{}
 	var replaced string
 	var event domain.DomainEvent
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -2065,6 +2190,9 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		}
 		previous := "active"
 		if status == "active" {
+			if err := s.prepareMemberReturn(ctx, tx, workspaceID, userID, "", planned); err != nil {
+				return err
+			}
 			previous = "suspended"
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=? AND status=?`, status, workspaceID, userID, previous)
@@ -2080,6 +2208,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		return err
 	}
 	if status == "active" {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	} else {
 		s.accountAccessChanged(userID)
@@ -2305,10 +2434,10 @@ func (s *SQLiteStore) createAuthToken(ctx context.Context, userID, kind string, 
 	return token, err
 }
 
-func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) (string, error) {
+func (s *SQLiteStore) unusedAuthTokenOwner(ctx context.Context, hash, kind string) (string, error) {
 	var userID, expiresRaw string
 	var used sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT user_id,expires_at,used_at FROM auth_tokens WHERE token_hash=? AND kind=?`, tokenHash(token), kind).Scan(&userID, &expiresRaw, &used)
+	err := s.db.QueryRowContext(ctx, `SELECT user_id,expires_at,used_at FROM auth_tokens WHERE token_hash=? AND kind=?`, hash, kind).Scan(&userID, &expiresRaw, &used)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && used.Valid {
 		return "", ErrAuthExpired
 	}
@@ -2319,7 +2448,16 @@ func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) 
 	if time.Now().After(expires) {
 		return "", ErrAuthExpired
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=?`, formatStoredTime(time.Now()), tokenHash(token))
+	return userID, nil
+}
+
+func (s *SQLiteStore) consumeAuthToken(ctx context.Context, token, kind string) (string, error) {
+	hash := tokenHash(token)
+	userID, err := s.unusedAuthTokenOwner(ctx, hash, kind)
+	if err != nil {
+		return "", err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE auth_tokens SET used_at=? WHERE token_hash=?`, formatStoredTime(time.Now()), hash)
 	return userID, err
 }
 
@@ -3206,4 +3344,29 @@ func (s *SQLiteStore) ViewerVisibilityKeys(ctx context.Context, workspace string
 		}
 	}
 	return keys, nil
+}
+
+func (s *SQLiteStore) restoreSCIMParents(ctx context.Context, ws, user string) []domain.TeamMemberChange {
+	planned := map[string]bool{}
+	var changes []domain.TeamMemberChange
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		changes = nil
+		if err := s.lockMembershipsOf(ctx, tx, ws, user); err != nil {
+			return err
+		}
+		var role, status string
+		if err := tx.QueryRowContext(ctx, "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws, user).Scan(&role, &status); err != nil || status != "active" || !domain.InheritsParentTeams(role) {
+			return err
+		}
+		data, _, err := s.invitationTeamPolicy(ctx, tx, domain.Workspace{ID: ws}, "", user, "", planned, true)
+		if err != nil {
+			return err
+		}
+		changes, err = addExistingTeamParents(ctx, tx, data, user, role)
+		return err
+	}); err != nil {
+		slog.WarnContext(ctx, "directory parent membership update failed", "workspace", ws, "error", err)
+		return nil
+	}
+	return changes
 }

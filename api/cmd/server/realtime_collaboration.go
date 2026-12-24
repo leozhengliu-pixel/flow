@@ -335,6 +335,7 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	background := s.backgroundWork()
 	if !background.begin(background.serving) {
+		setRetryAfter(w, busyDeadlineRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		return
 	}

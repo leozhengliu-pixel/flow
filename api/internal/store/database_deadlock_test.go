@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+
+	"flow/api/internal/idgen"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -80,5 +83,93 @@ func TestDocumentSaveDeadlockReturnsBusy(t *testing.T) {
 	err := f.trySave(t, t.Context(), f.view, "ci-doc-2", 1, false, nil, nil)
 	if !errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, ErrConcurrentWrite) || attempts < 2 || attempts > documentSaveAttempts {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+}
+
+func TestCatalogRemovalRetriesOutsideWorkspaceLocks(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("depart-")
+	data, err := f.CreateWorkspace(ctx, "Leaving", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := WorkspacePurgeTarget{Key: key, ID: data.Workspace.ID}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	var attempts int
+	var locks []string
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "memberships WHERE workspace_id=? ORDER BY") && strings.Contains(q, "FOR UPDATE") {
+			locks = append(locks, q)
+		}
+		if strings.HasPrefix(q, "DELETE FROM workspace_states") {
+			if !f.writeMu.TryLock() {
+				t.Error("workspace writer held during SQL")
+			} else {
+				f.writeMu.Unlock()
+			}
+			if !f.mu.TryRLock() {
+				t.Error("catalog locked during SQL")
+			} else {
+				f.mu.RUnlock()
+			}
+		}
+	})
+	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.ctx.Value(sqlStatementObserverKey{}) == nil {
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			tx.writeErr = &pgconn.PgError{Code: "40P01"}
+		}
+	}})
+	defer f.db.commitHooks.Store(nil)
+	counts := map[string]int64{}
+	err = f.RemoveWorkspaceFromCatalog(observed, target, counts)
+	f.db.commitHooks.Store(nil)
+	if err != nil || attempts != 2 || counts["workspace_states"] != 1 {
+		t.Fatal("catalog retry", attempts, counts, err)
+	}
+	if f.dialect != "sqlite" && (len(locks) != 4 || !strings.Contains(locks[0], "workspace_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(f.dialect, "user_id")+" FOR UPDATE") || !strings.Contains(locks[1], "team_memberships WHERE workspace_id=? ORDER BY "+rowLockOrder(f.dialect, "team_id,user_id")+" FOR UPDATE")) {
+		t.Errorf("membership lock order %v", locks)
+	}
+	if err := peer.RemoveWorkspaceFromCatalog(ctx, target, counts); err != nil || peer.HasWorkspace(key) || counts["workspace_states"] != 1 {
+		t.Fatal("peer removal", counts, err)
+	}
+	peer.coordinator = deletionCoordinator{}
+	if err := peer.RemoveWorkspaceFromCatalog(ctx, target, nil); err != nil {
+		t.Fatal("reloaded peer", err)
+	}
+	if err := f.PurgeWorkspaceRows(ctx, target, counts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSCIMUserUnknownCommitOutcome(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.ID
+	input := SCIMUserInput{UserName: ws + "-commit@example.test", Active: true}
+	ctx := WithSQLStatementObserver(t.Context(), func(string) {})
+	commits := 0
+	prior := f.db.commitHooks.Swap(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+		if tx.ctx.Value(sqlStatementObserverKey{}) == nil || tx.readOnly {
+			return nil
+		}
+		commits++
+		return &mysql.MySQLError{Number: 1062}
+	}})
+	defer f.db.commitHooks.Store(prior)
+	_, err := f.CreateSCIMUser(ctx, ws, input)
+	if commits != 1 || !errors.Is(err, ErrCommitOutcomeUnknown) || errors.Is(err, ErrSCIMUniqueness) {
+		t.Fatalf("commits=%d err=%v", commits, err)
+	}
+	if _, err := f.SCIMUser(t.Context(), ws, input.UserName); err != nil {
+		t.Fatalf("read committed user: %v", err)
 	}
 }

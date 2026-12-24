@@ -13,9 +13,9 @@
     "PurgeWorkspaceRows": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Bounded branch reserves work, reads only workspace identity for live/reused-key refusal, pages code-host secret IDs 200 at a time and selects only workspace identity from the legacy singleton. Existing idempotent 1000-row table deletion and 500-key content-object cleanup preserve ordering and visibility. TestPurgeLifecycleDifferential compares canonical row removal, receipts/counts, 405 account secrets, repeated/cancelled purge and unrelated workspace retention with zero full decodes and released work; this trusted maintenance operation has no new viewer authorization boundary.",
+      "reason": "SQL checks live and reused keys. A recovering peer compares only the installed ID and shallow catalog under the write locks before discarding the matching copy. TestWorkspacePurgeResumesOnStalePeer and TestPurgeLifecycleDifferential cover recovery and isolation.",
       "accessors": [
-        "BootstrapFor"
+        "resident-state"
       ]
     },
     "RemoveWorkspaceFromCatalog": {
@@ -30,6 +30,14 @@
       "owner": "P21",
       "status": "reviewed",
       "reason": "Inspects only resident workspace identities/deletion-request timestamps and returns the original URL-key ordering. The catalog is bounded by the process policy byte cap and contains no record bodies. TestScaleCoreMetadataDifferential compares before/after cutoffs and complete returned identities with unrelated oversized metadata.",
+      "accessors": [
+        "resident-state"
+      ]
+    },
+    "forgetCatalogWorkspaceLocked": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Installs the remaining shallow catalog and releases the removed workspace’s policy, source and cache under the existing write locks. No workspace body is read.",
       "accessors": [
         "resident-state"
       ]

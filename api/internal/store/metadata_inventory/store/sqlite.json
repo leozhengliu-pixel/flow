@@ -55,8 +55,7 @@
         "store/SQLiteStore.CancelWorkspaceDeletion",
         "store/SQLiteStore.DeleteWorkspace",
         "store/SQLiteStore.BeginWorkspacePurge",
-        "store/SQLiteStore.RemoveWorkspaceFromCatalog",
-        "store/SQLiteStore.PurgeWorkspaceRows"
+        "store/SQLiteStore.RemoveWorkspaceFromCatalog"
       ]
     },
     "BootstrapForContext": {

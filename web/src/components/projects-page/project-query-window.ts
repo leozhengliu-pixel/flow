@@ -1,10 +1,10 @@
-import { stopWithReadSession } from '@/lib/read-retry'
+import { readRefused, retryAfter, stopWithReadSession } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ApplicationStoreContext, EntityStoreContext } from '@/store/application-store-contexts'
 import { queryWindowManifestMatches, projectWindowsEnabled } from '@/lib/query-window-surfaces'
 import { ProjectQueryWindow, type ProjectWindowPage, type ProjectWindowQuery } from '@/lib/project-query-window'
-import { abortableDelay, ApiError, currentReadSession, isConnectivityError } from '@/lib/api-client'
+import { abortableDelay, ApiError, currentReadSession, isConnectivityError, singleReadAttempt } from '@/lib/api-client'
 import { fetchSyncBatch, fetchSyncManifest, listProjectRecords, type ProjectQueryPage } from '@/lib/api'
 import { compareSyncVersions, syncClientFor, SyncResetRequired, type SyncClient } from '@/lib/sync-client'
 import { fallBackFromProjectWindows, projectWindowRetryDelay, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
@@ -64,7 +64,7 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     const success = await read(index, refresh)
     if (generation !== attempt || client.disposed) return
     running = false
-    nextEdit = Date.now() + 2000
+    nextEdit = Math.max(nextEdit, Date.now() + 2000)
     manualRetry = success === undefined && index !== undefined
     if (success === undefined) return schedule()
     // A mark received during this read belongs to the next one.
@@ -90,6 +90,7 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
   document.addEventListener('visibilitychange', schedule)
   return {
     mark,
+    defer(delay: number) { nextEdit = Math.max(nextEdit, Date.now() + delay) },
     navigate: (index: number) => run(index),
     stop() {
       generation++
@@ -113,7 +114,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const opened = useRef<ProjectQueryWindow | undefined>(undefined)
   const window = useMemo(() => {
     const retained = new Map<string, { count: number; release: () => void }>()
-    return new ProjectQueryWindow(workspace, async (query, signal, workspace, opening) => {
+    return new ProjectQueryWindow(workspace, (query, signal, workspace, opening) => singleReadAttempt(signal, async () => {
       if (!opening && document.visibilityState === 'hidden') await waitForVisibility(signal)
       if (query.window) {
         if (!client?.manifest.capabilities.includes(QUERY_WINDOWS_CAPABILITY)) throw new ApiError('Query windows unavailable', 501)
@@ -159,7 +160,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       }) }
       Object.defineProperty(result, recordsForPage, { value: records })
       return result
-    }, undefined, {
+    }), undefined, {
       commit(page) {
         if (!client) return
         for (const project of page.items) {
@@ -192,6 +193,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const groupRefresh = useMemo(() => live && enabled ? {
     revision: refreshRevision,
     onError(error: unknown) {
+      if (client?.disposed) return
       if (error instanceof ApiError && [401, 403].includes(error.status)) client?.requestReset()
       else if (isConnectivityError(error) || error instanceof ApiError && (error.status === 429 || error.status >= 500 && error.status < 600)) watcher.current?.mark()
     },
@@ -210,7 +212,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
         const opening = attempt === 0 && opened.current !== window
         if (!opening && document.visibilityState === 'hidden') await waitForVisibility(signal)
         if (client) {
-          const manifest = await fetchSyncManifest(workspace, signal)
+          const manifest = await singleReadAttempt(signal, () => fetchSyncManifest(workspace, signal))
           if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
         }
         if (signal.aborted || !mounted.current) return
@@ -230,6 +232,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
         return true
       }
     } catch (error) {
+      if (mounted.current && !client?.disposed && readRefused(operation.signal.reason)) client?.requestReset()
       if (operation.signal.aborted || !mounted.current || error instanceof DOMException && error.name === 'AbortError') return
       // Revoked access reloads the workspace, as does a reset the sync client already started itself.
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
@@ -238,6 +241,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       if (error instanceof ApiError && [404, 405, 501].includes(error.status)) { fallBackFromProjectWindows(client); return }
       if (!background) setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
       if (error instanceof ApiError && error.status === 400) return
+      watcher.current?.defer(retryAfter(error))
       return false
     } finally {
       if (!operation.signal.aborted) opened.current = window
@@ -261,8 +265,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       return load(index ?? requestedPage.current, index === undefined)
     })
     void watcher.current.navigate(requestedPage.current)
-    return stopWithReadSession(sessionEnded => {
-      request.current?.abort()
+    return stopWithReadSession((sessionEnded, reason) => {
+      request.current?.abort(reason)
       window.cancel()
       // The next query loads its own page, but may show the same milestones.
       if (watcher.current?.stop() && mounted.current && !sessionEnded) setRefreshRevision(value => value + 1)

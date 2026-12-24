@@ -167,7 +167,7 @@ func TestPurgeLifecycleDifferential(t *testing.T) {
 				if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_cache_revisions WHERE workspace_key=?`, target.Key).Scan(&cacheRows); err != nil {
 					t.Fatal(err)
 				}
-				if err := source.RemoveWorkspaceFromCatalog(ctx, target.Key, counts); err != nil {
+				if err := source.RemoveWorkspaceFromCatalog(ctx, target, counts); err != nil {
 					t.Fatal(err)
 				}
 				if bounded {

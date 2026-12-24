@@ -213,3 +213,11 @@ func TestSMTPMailerKeepsUntrustedContentInsideMIMEBody(t *testing.T) {
 		}
 	}
 }
+
+func TestSCIMInvitationEmailRole(t *testing.T) {
+	mailer := &smtpMailer{appURL: "https://flow.example.test"}
+	message, err := mailer.invitationMessage("join@example.test", "Work", domain.User{Name: "Sender"}, "token", "admin")
+	if err != nil || !strings.Contains(message.Text, "Your workspace role is admin") || !strings.Contains(string(message.HTML), "Your workspace role is admin") {
+		t.Fatalf("directory role in invitation: %v", err)
+	}
+}

@@ -441,3 +441,120 @@ func TestInvitationGuestNeedsTeam(t *testing.T) {
 		t.Fatalf("guest retry: %v", err)
 	}
 }
+
+func TestInvitationRevocationOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	u := originTestMember(t, f.SQLiteStore, f.data, "Departing "+ws)
+	other, err := f.Invite(ctx, ws, f.data.Viewer.ID, "other@example.test", "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got []string
+	for range 3 {
+		inv, err := f.Invite(ctx, ws, f.data.Viewer.ID, u.Email, "member", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, inv.ID)
+	}
+	slices.Sort(want)
+	read := false
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT id FROM workspace_invitations") {
+			read = true
+			if strings.Contains(q, "FOR UPDATE") || strings.Contains(q, "FOR SHARE") {
+				t.Error("expected a plain invitation read")
+			}
+		}
+		if strings.HasPrefix(q, "UPDATE workspace_invitations SET status='revoked'") {
+			if !read || !strings.Contains(q, "WHERE id=?") || !strings.Contains(q, "status='pending'") {
+				t.Error("expected a pending invitation by id")
+				return
+			}
+			got = append(got, args[0].(string))
+		}
+		if strings.HasPrefix(q, "DELETE FROM team_memberships") && !slices.Equal(got, want) {
+			t.Error("expected invitation updates before team removal")
+		}
+	})
+	if err := f.RemoveMember(observed, ws, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected %d ordered updates, got %d", len(want), len(got))
+	}
+	if _, _, err := f.InvitationPreview(ctx, other.Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvitationExistingTeamParents(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, key := t.Context(), f.data.Workspace.ID, f.data.Workspace.URLKey
+	const parent, root = "return-parent", "return-root"
+	createScopedTeam(t, f.SQLiteStore, key, root)
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	patchTeamParent(t, f.SQLiteStore, key, parent, root)
+	for _, kind := range []string{"invite", "return", "promote", "resume", "guest", "app", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			child := "child-" + kind
+			if kind == "directory" {
+				child = "hr:org:node:child"
+			}
+			createScopedTeam(t, f.SQLiteStore, key, child)
+			u := originTestMember(t, f.SQLiteStore, f.data, kind+" "+ws)
+			if err := f.SetTeamMembership(ctx, ws, child, u.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
+			if kind != "return" && kind != "resume" && kind != "directory" {
+				role := "guest"
+				if kind == "app" {
+					role = "app"
+				}
+				if _, err := f.db.ExecContext(ctx, "UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?", role, ws, u.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind != "invite" && kind != "promote" {
+				if err := f.SuspendMember(ctx, ws, u.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			patchTeamParent(t, f.SQLiteStore, key, child, parent)
+			if _, found := originOf(t, f.SQLiteStore, ws, parent, u.ID); found {
+				t.Fatal("parent before return")
+			}
+			switch kind {
+			case "invite", "return":
+				offer, err := f.Invite(ctx, ws, f.data.Viewer.ID, u.Email, "member", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := f.AcceptInvitationWithChanges(ctx, offer.Token, u.ID)
+				if err != nil || len(got.Changes) != 2 {
+					t.Fatalf("inherited changes %v, %v", got.Changes, err)
+				}
+				for _, change := range got.Changes {
+					if !change.Inherited || change.Origin != domain.TeamMemberOriginManual {
+						t.Fatal("expected inherited manual membership")
+					}
+				}
+			case "promote":
+				if err := f.UpdateMemberRole(ctx, ws, u.ID, "admin"); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := f.ResumeMember(ctx, ws, u.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range []string{parent, root} {
+				m, found := originOf(t, f.SQLiteStore, ws, id, u.ID)
+				if found != (kind != "guest" && kind != "app" && kind != "directory") || found && m.Role != "member" {
+					t.Fatalf("parent %s: %v, %v", id, found, m.Role)
+				}
+			}
+		})
+	}
+}

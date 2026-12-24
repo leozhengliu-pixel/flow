@@ -250,7 +250,9 @@ func TestCatalogRemovalLocksMembershipBeforeRoot(t *testing.T) {
 	counts := map[string]int64{}
 	requireLockOrder(t, f, rowLock{"SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=?", []any{data.Workspace.ID, f.data.Viewer.ID}},
 		rowLock{"SELECT workspace_id FROM workspace_states WHERE workspace_key=?", []any{key}},
-		func() error { return f.RemoveWorkspaceFromCatalog(ctx, key, counts) })
+		func() error {
+			return f.RemoveWorkspaceFromCatalog(ctx, WorkspacePurgeTarget{Key: key, ID: data.Workspace.ID}, counts)
+		})
 	if counts["workspace_states"] != 1 || counts["workspace_memberships"] != 1 {
 		t.Errorf("counts %v", counts)
 	}

@@ -134,6 +134,7 @@ async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T>
 }
 
 async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Promise<T> {
+  if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
   if (init.body instanceof ReadableStream) return parseResponse<T>(await apiFetch(url, init))
   const headers = new Headers(init.headers)
   if (isCreateRequest(url, init.method)) setCreateKey(headers)
@@ -221,7 +222,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     init.signal = AbortSignal.any([init.signal, session])
   }
   const fetchResponse = () => send(url, init, headers, quiet, workspaceKey, onUploadProgress).then(response => {
-    session?.throwIfAborted()
+    if (session) init.signal?.throwIfAborted()
     if (response.status === 401 && session && session === currentReadSession()) cancelPendingReads(new ApiError('Unauthorized', 401))
     onResponse?.(response)
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')

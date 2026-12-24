@@ -78,14 +78,14 @@ func (s *server) initialRealtimePresence(r *http.Request, session *realtimeSessi
 // Keep the original subscription and cursor. A policy change while we
 // registered can invalidate the roster, but registering again could drop
 // events queued since the first head read. No response has started yet.
-func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, session *realtimeSession, values []domain.Presence, stopped func() bool) ([]domain.Presence, bool) {
+func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, session *realtimeSession, values []domain.Presence, stopped, refuseOpening func() bool) ([]domain.Presence, bool) {
 	for attempt := 0; ; attempt++ {
 		visible, err := s.initialRealtimePresence(r, session, values)
 		if stopped() {
 			return nil, false
 		}
 		if err != nil {
-			if !writeStoreReadUnavailable(w, err) {
+			if !refuseOpening() && !writeStoreReadUnavailable(w, err) {
 				issueRecordsError(w, err)
 			}
 			return nil, false

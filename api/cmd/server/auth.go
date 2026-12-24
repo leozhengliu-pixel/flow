@@ -779,6 +779,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeAccountFactorChange(w, r, user) {
 		return false
 	}
+	if r.Method == http.MethodDelete && r.URL.Path == "/api/account" {
+		// Account deletion may already have left the browser's workspace.
+		return true
+	}
 	key := workspaceKey(r)
 	if key == "" && s.authDisabled && r.URL.Path == "/api/workspace/preferences" {
 		if metadata, ok := s.store.WorkspaceSettingsMetadata(""); ok {
@@ -2814,6 +2818,10 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) checkInvitation(w http.ResponseWriter, r *http.Request, data domain.Bootstrap, role string, teamIDs []string) bool {
 	if workspaceAdminRole(role) && !s.authDisabled {
+		if key := documentRecordCredential(r); key != nil && key.Actor != "app" && !apiKeyHasScope(*key, "admin") {
+			writeError(w, http.StatusUnauthorized, "Invalid authorization credentials")
+			return false
+		}
 		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
 		if writeAuthCheckFailure(w, err) {
 			return false

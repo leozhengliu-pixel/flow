@@ -160,3 +160,38 @@ func TestInvitationAccountErasure(t *testing.T) {
 		t.Fatalf("disabled account: %v", err)
 	}
 }
+
+func TestSCIMViewerBeforeProfile(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	input := SCIMUserInput{UserName: ws + "-next@example.test", Active: true, Role: "admin", RoleExplicit: true}
+	next, err := f.CreateSCIMUser(ctx, ws, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	viewer, profile := false, false
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at") && strings.Contains(q, "m.user_id<>?") {
+			viewer = true
+		}
+		if strings.HasPrefix(q, "UPDATE auth_users SET email=") {
+			profile = true
+			if !viewer {
+				t.Error("expected viewer replacement before profile")
+			}
+		}
+	})
+	input.Active = false
+	if _, err := f.UpdateSCIMUser(observed, ws, next.User.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	if !viewer || !profile {
+		t.Fatalf("viewer %v, profile %v", viewer, profile)
+	}
+}

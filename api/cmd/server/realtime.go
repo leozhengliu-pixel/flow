@@ -790,6 +790,15 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	r, releaseCredential := s.trackStreamCredential(r, metadata.Workspace, cancel)
 	defer releaseCredential()
+	// Check the credential at the first write, including failures while
+	// preparing the opening. Ending the credential also cancels presence reads.
+	refused := sync.OnceValue(func() bool {
+		if err := s.streamCredentialError(r.Context()); err != nil {
+			writeStreamCredentialError(w, err)
+			return true
+		}
+		return stopped()
+	})
 	subscriber, unsubscribe, head, err := s.realtime.subscribeWithHead(workspace, metadata.Workspace.ID, since, durable, negotiated, boundedWriter.acquire, func() (int64, error) {
 		if !negotiated {
 			if session != nil {
@@ -804,7 +813,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		return strconv.ParseInt(journalHead, 10, 64)
 	})
 	if err != nil {
-		if stopped() {
+		if refused() {
 			return
 		}
 		if !writeStoreReadUnavailable(w, err) {
@@ -825,16 +834,15 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		r = s.attachSyncStream(r, metadata.Workspace.ID, cursor)
 	}
 	channel := subscriber.channel
-	presence, ok = s.admitRealtimePresence(w, r, session, presence, stopped)
+	presence, ok = s.admitRealtimePresence(w, r, session, presence, stopped, refused)
 	if !ok {
 		return
 	}
-	if err = s.streamCredentialError(r.Context()); err != nil {
-		writeStreamCredentialError(w, err)
-		return
-	}
 	// Commit stream headers only after the opening frame is ready to write.
-	boundedWriter.startStream = func() {
+	boundedWriter.startStream = func() bool {
+		if refused() {
+			return false
+		}
 		w.Header().Set("Cache-Control", "no-cache, no-transform")
 		if r.ProtoMajor == 1 {
 			w.Header().Set("Connection", "keep-alive")
@@ -843,6 +851,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		if negotiated {
 			w.Header().Set("X-Flow-Sync", "summary")
 		}
+		return true
 	}
 	// cursor is the workspace's change-log head when the stream opened. A
 	// client advances its own cursor only from event.seq of events it applied.
@@ -852,11 +861,8 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		initialPayload["schema"] = 2
 	}
 	initial, _ := json.Marshal(initialPayload)
-	if stopped() {
-		return
-	}
 	if !writeSSE(w, domain.RealtimeEvent{ID: idgen.New("connected_"), Type: "connected", Payload: initial, CreatedAt: time.Now().UTC()}, "") {
-		if !boundedWriter.wrote {
+		if !boundedWriter.wrote && !refused() {
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
 		}
@@ -1201,16 +1207,18 @@ func writeSSEParts(w http.ResponseWriter, id string, noCursor bool, transport, k
 		}
 		prefix = "id: " + id + "\ndata: "
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	bounded, _ := w.(*realtimeBudgetWriter)
 	if bounded != nil {
 		if bounded.startStream != nil {
-			bounded.startStream()
+			if !bounded.startStream() {
+				return false
+			}
 			bounded.startStream = nil
 		}
 		bounded.wrote = true
 	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if _, err := w.Write([]byte(prefix)); err != nil {
 		noteSSEExit(w, "write", kind, nil, false)
 		return false

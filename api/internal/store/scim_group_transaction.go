@@ -7,11 +7,14 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 // SCIMGroupChanges describes one committed edit. The group headers omit
 // the member lists. Added and Removed hold the IDs actually written.
 type SCIMGroupChanges struct {
+	ParentChanges           []domain.TeamMemberChange
 	Before, After           SCIMGroup
 	Added, Removed          []string
 	MembersBefore           int
@@ -21,7 +24,7 @@ type SCIMGroupChanges struct {
 // The group row serializes comparisons, including an empty replacement.
 // Only group edits lock this row. Profile writes read roles without a group
 // lock after taking the same membership and workspace locks as this writer.
-func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, remove []string, update *SCIMGroup, replace, drop bool) (SCIMGroupChanges, error) {
+func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, remove []string, update *SCIMGroup, replace, drop bool, create *SCIMGroup) (SCIMGroupChanges, error) {
 	var changes SCIMGroupChanges
 	var replaced string
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -35,12 +38,18 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			lock = " FOR UPDATE"
 		}
 		before := &changes.Before
-		if err := tx.QueryRowContext(ctx, "SELECT role,display_name,external_id FROM scim_groups WHERE workspace_id=? AND id=?"+lock, ws, id).Scan(&before.Role, &before.DisplayName, &before.ExternalID); err != nil {
-			return err
-		}
-		members, err := queryStrings(ctx, tx, "SELECT user_id FROM scim_group_memberships WHERE workspace_id=? AND group_id=? ORDER BY user_id", ws, id)
-		if err != nil {
-			return err
+		var members []string
+		var err error
+		if create != nil {
+			*before = *create
+		} else {
+			if err := tx.QueryRowContext(ctx, "SELECT role,display_name,external_id FROM scim_groups WHERE workspace_id=? AND id=?"+lock, ws, id).Scan(&before.Role, &before.DisplayName, &before.ExternalID); err != nil {
+				return err
+			}
+			members, err = queryStrings(ctx, tx, "SELECT user_id FROM scim_group_memberships WHERE workspace_id=? AND group_id=? ORDER BY user_id", ws, id)
+			if err != nil {
+				return err
+			}
 		}
 		changes.After = changes.Before
 		if update != nil {
@@ -73,7 +82,7 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			}
 		}
 		ids := slices.Sorted(maps.Keys(affected))
-		roles := before.Role != "" || update != nil && update.Role != ""
+		roles := (create == nil || replace) && (before.Role != "" || update != nil && update.Role != "")
 		var viewer lockedViewer
 		var targets []string
 		if roles {
@@ -81,25 +90,26 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			if err != nil {
 				return err
 			}
-			targets = append(slices.Clone(ids), admins...)
-			slices.Sort(targets)
-			targets = slices.Compact(targets)
-			// Only the workspace role changes. Lock these rows together before
-			// checking the viewer or choosing the administrator to retain.
-			if tx.dialect != "sqlite" {
-				for chunk := range slices.Chunk(targets, 500) {
-					clause, args := bindList("user_id", chunk)
-					if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", append([]any{ws}, args...)...); err != nil {
-						return err
-					}
-				}
+			targets, err = lockSCIMRoleTargets(ctx, tx, ws, ids, admins)
+			if err != nil {
+				return err
 			}
+		}
+		if roles || create != nil {
 			viewer, err = s.lockViewerAfterMemberships(ctx, tx, ws, "")
 			if err != nil {
 				return err
 			}
 		}
 		stamp := formatStoredTime(time.Now())
+		if create != nil {
+			if err := s.checkSCIMGroupUnique(ctx, tx, ws, "", before.ExternalID, before.DisplayName); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO scim_groups(id,workspace_id,external_id,display_name,role,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, id, ws, before.ExternalID, before.DisplayName, before.Role, stamp, stamp); err != nil {
+				return err
+			}
+		}
 		modified := false
 		for _, user := range ids {
 			if desired[user] == current[user] {
@@ -134,7 +144,7 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			_, err = tx.ExecContext(ctx, "DELETE FROM scim_groups WHERE workspace_id=? AND id=?", ws, id)
 		case update != nil:
 			_, err = tx.ExecContext(ctx, "UPDATE scim_groups SET external_id=?,display_name=?,role=?,updated_at=? WHERE workspace_id=? AND id=?", update.ExternalID, update.DisplayName, update.Role, stamp, ws, id)
-		case modified:
+		case modified && create == nil:
 			_, err = tx.ExecContext(ctx, "UPDATE scim_groups SET updated_at=? WHERE workspace_id=? AND id=?", stamp, ws, id)
 		}
 		if err != nil || !roles {
@@ -148,6 +158,9 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 	}
 	s.reloadReplacedViewer(context.WithoutCancel(ctx), replaced)
 	for user := range changes.RolesAfter {
+		if changes.RolesBefore[user].Role == "guest" && changes.RolesAfter[user].Status == "active" {
+			changes.ParentChanges = append(changes.ParentChanges, s.restoreSCIMParents(context.WithoutCancel(ctx), ws, user)...)
+		}
 		s.accountAccessChanged(user)
 	}
 	return changes, nil
@@ -226,4 +239,54 @@ func scimRoleChanges(ctx context.Context, tx *sqlTx, ws string, ids []string) (m
 		}
 	}
 	return states, roles, nil
+}
+
+func lockSCIMRoleTargets(ctx context.Context, tx *sqlTx, ws string, ids, admins []string) ([]string, error) {
+	targets := append(slices.Clone(ids), admins...)
+	slices.Sort(targets)
+	targets = slices.Compact(targets)
+	// Lock the memberships together before
+	// checking the viewer or choosing the administrator to retain.
+	if tx.dialect != "sqlite" {
+		for chunk := range slices.Chunk(targets, 500) {
+			clause, args := bindList("user_id", chunk)
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "user_id")+" FOR UPDATE", append([]any{ws}, args...)...); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return targets, nil
+}
+
+// Lock the subject and directory administrators in one membership pass.
+// A concurrent promotion can change the selection before the workspace lock.
+func (s *SQLiteStore) lockSCIMUserRoles(ctx context.Context, tx *sqlTx, ws, user string) (lockedViewer, []string, error) {
+	if tx.dialect == "sqlite" {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return lockedViewer{}, nil, err
+		}
+	} else if err := lockMembershipAccount(ctx, tx, user); err != nil {
+		return lockedViewer{}, nil, err
+	}
+	admins, err := scimAdministrators(ctx, tx, ws)
+	if err != nil {
+		return lockedViewer{}, nil, err
+	}
+	if _, err := lockSCIMRoleTargets(ctx, tx, ws, []string{user}, admins); err != nil {
+		return lockedViewer{}, nil, err
+	}
+	if tx.dialect != "sqlite" {
+		if err := lockMemberTeams(ctx, tx, ws, user); err != nil {
+			return lockedViewer{}, nil, err
+		}
+	}
+	v, err := s.lockViewerAfterMemberships(ctx, tx, ws, user)
+	if err != nil {
+		return v, nil, err
+	}
+	current, err := scimAdministrators(ctx, tx, ws)
+	if err == nil && !slices.Equal(current, admins) {
+		return v, nil, ErrConcurrentWrite
+	}
+	return v, slices.DeleteFunc(admins, func(id string) bool { return id == user }), err
 }

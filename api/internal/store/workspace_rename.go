@@ -294,11 +294,25 @@ func (s *SQLiteStore) workspaceUniqueKeys(ctx context.Context, table string) ([]
 
 // ---------------------------------------------------------------- rows
 
+func checkPurgeReservation(ctx context.Context, db metadataRowReader, key string) error {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_deletion_receipts WHERE workspace_key=? AND status=?`, key, WorkspacePurgePurging).Scan(&n); err != nil {
+		return err
+	}
+	if n != 0 {
+		return ErrWorkspaceKeyTaken
+	}
+	return nil
+}
+
 // workspaceKeyInUse reports whether any table still holds rows under key.
 // A key that does (data of a deleted workspace whose rows were not purged, or
 // rows written under a workspace's previous key) is not given to another
 // workspace: its rows would show up there.
 func (s *SQLiteStore) workspaceKeyInUse(ctx context.Context, key string) (string, error) {
+	if err := checkPurgeReservation(ctx, s.db, key); err != nil {
+		return "", err
+	}
 	for _, table := range append(workspaceRenameTables(), "workspace_metadata_records") {
 		var found int
 		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE workspace_key=? LIMIT 1`, key).Scan(&found)

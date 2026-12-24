@@ -107,6 +107,18 @@ func (f teamRulesFixture) role(t *testing.T, team, user string) string {
 	return ""
 }
 
+// Seed an existing child membership without adding anyone to its parents.
+// Joining as a member or promoting a guest would also add the parents.
+func (f teamRulesFixture) seedChildMembership(t *testing.T, child, user, role string) {
+	t.Helper()
+	db := replayLimitDB(t, &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)})
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?)`,
+		f.data.Workspace.ID, child, user, role, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // leave takes the person out of the teams again, sub-teams first.
 func (f teamRulesFixture) leave(t *testing.T, user string, teams ...string) {
 	t.Helper()
@@ -233,17 +245,16 @@ func teamParentNeedsOwnerOfParent(t *testing.T, f teamRulesFixture) {
 		}
 	})
 	t.Run("the same parent again", func(t *testing.T) {
-		// Guests are in a team without its parents, also after they become members.
+		// Naming the same parent must leave an existing child-only owner alone.
 		child, parent := f.team(t, f.admin, f.private, nil), f.private
-		former, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Former guest", idgen.New("rules-")+"@example.test", "guest", f.public)
-		authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+child+"/members/"+user.ID, map[string]any{"member": true, "role": "owner"}, "", http.StatusNoContent)
-		authRequest[any](t, f.admin, http.MethodPatch, f.host.URL+"/api/workspaces/"+f.key+"/members/"+user.ID, map[string]any{"role": "member"}, "", http.StatusOK)
+		client, user := f.person(t)
+		f.seedChildMembership(t, child, user.ID, "owner")
 		if role := f.role(t, parent, user.ID); role != "" || f.role(t, child, user.ID) != "owner" {
-			t.Fatalf("the former guest is %q of the parent team", role)
+			t.Fatalf("the child owner is %q of the parent team", role)
 		}
 		for _, body := range []string{`{"parentTeamId":%q}`, `{"parentTeamId":%q,"memberPermission":"owners"}`} {
-			status, answer := f.request(t, former, "", http.MethodPatch, f.host.URL+"/api/teams/"+child+"/settings", fmt.Sprintf(body, parent))
-			if role := f.role(t, parent, user.ID); status != http.StatusOK || role != "" || f.reads(t, former, secret) {
+			status, answer := f.request(t, client, "", http.MethodPatch, f.host.URL+"/api/teams/"+child+"/settings", fmt.Sprintf(body, parent))
+			if role := f.role(t, parent, user.ID); status != http.StatusOK || role != "" || f.reads(t, client, secret) {
 				t.Errorf("%s: status %d, the person is %q of the parent team: %.200s", body, status, role, answer)
 			}
 		}
@@ -629,12 +640,7 @@ func changingTeamRoleBelowClosedParent(t *testing.T, f teamRulesFixture) {
 		t.Helper()
 		authRequest[any](t, f.admin, http.MethodPut, f.teams()+"/"+team+"/members/"+person, map[string]any{"member": true, "role": role}, "", http.StatusNoContent)
 	}
-	// Guests are in a team without its parents, also after they become members.
-	_, former := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Former guest", idgen.New("rules-")+"@example.test", "guest", f.public)
-	workspaceRole := func(t *testing.T, role string) {
-		t.Helper()
-		authRequest[any](t, f.admin, http.MethodPatch, f.host.URL+"/api/workspaces/"+f.key+"/members/"+former.ID, map[string]any{"role": role}, "", http.StatusOK)
-	}
+	_, subject := f.person(t)
 	for _, open := range []bool{false, true} {
 		t.Run(fmt.Sprintf("caller may add people to the parent: %t", open), func(t *testing.T) {
 			upper := f.team(t, f.admin, "", map[string]any{"access": "private", "memberPermission": "owners"})
@@ -645,28 +651,26 @@ func changingTeamRoleBelowClosedParent(t *testing.T, f teamRulesFixture) {
 			parent := f.team(t, f.admin, upper, settings)
 			child := f.team(t, f.admin, parent, map[string]any{"memberPermission": "allMembers"})
 			put(t, child, user.ID, "owner")
-			workspaceRole(t, "guest")
-			put(t, child, former.ID, "member")
-			workspaceRole(t, "member")
-			if f.role(t, child, former.ID) != "member" || f.role(t, parent, former.ID) != "" {
-				t.Fatalf("roles before: %q and %q", f.role(t, child, former.ID), f.role(t, parent, former.ID))
+			f.seedChildMembership(t, child, subject.ID, "member")
+			if f.role(t, child, subject.ID) != "member" || f.role(t, parent, subject.ID) != "" {
+				t.Fatalf("roles before: %q and %q", f.role(t, child, subject.ID), f.role(t, parent, subject.ID))
 			}
 			inParent := map[bool]string{true: "member"}[open]
 			check := func(way, role string, ok bool, answer string) {
 				t.Helper()
-				if !ok || f.role(t, child, former.ID) != role || f.role(t, parent, former.ID) != inParent || f.role(t, upper, former.ID) != "" {
-					t.Errorf("%s: ok=%t, child %q, parent %q, upper %q: %.300s", way, ok, f.role(t, child, former.ID), f.role(t, parent, former.ID), f.role(t, upper, former.ID), answer)
+				if !ok || f.role(t, child, subject.ID) != role || f.role(t, parent, subject.ID) != inParent || f.role(t, upper, subject.ID) != "" {
+					t.Errorf("%s: ok=%t, child %q, parent %q, upper %q: %.300s", way, ok, f.role(t, child, subject.ID), f.role(t, parent, subject.ID), f.role(t, upper, subject.ID), answer)
 				}
 			}
-			status, answer := f.request(t, client, "", http.MethodPut, f.teams()+"/"+child+"/members/"+former.ID, `{"member":true,"role":"owner"}`)
+			status, answer := f.request(t, client, "", http.MethodPut, f.teams()+"/"+child+"/members/"+subject.ID, `{"member":true,"role":"owner"}`)
 			check("PUT workspace team member", "owner", status == http.StatusNoContent, fmt.Sprint(status, answer))
-			status, answer = f.request(t, client, "", http.MethodPut, f.host.URL+"/api/teams/"+child+"/members/"+former.ID, `{"role":"member"}`)
+			status, answer = f.request(t, client, "", http.MethodPut, f.host.URL+"/api/teams/"+child+"/members/"+subject.ID, `{"role":"member"}`)
 			check("PUT team member", "member", status == http.StatusOK, fmt.Sprint(status, answer))
-			done, answer := f.tool(t, token, map[string]any{"id": child, "owners": []string{former.ID}})
+			done, answer := f.tool(t, token, map[string]any{"id": child, "owners": []string{subject.ID}})
 			check("team tool", "owner", done && !strings.Contains(answer, "refused"), answer)
-			done, answer = f.tool(t, token, map[string]any{"id": child, "removeOwners": []string{former.ID}})
+			done, answer = f.tool(t, token, map[string]any{"id": child, "removeOwners": []string{subject.ID}})
 			check("team tool takes the owner role away", "member", done, answer)
-			status, answer = f.request(t, client, "", http.MethodPost, f.host.URL+"/api/teams/"+child+"/members/sync", fmt.Sprintf(`{"members":[%q,%q]}`, user.ID, former.ID))
+			status, answer = f.request(t, client, "", http.MethodPost, f.host.URL+"/api/teams/"+child+"/members/sync", fmt.Sprintf(`{"members":[%q,%q]}`, user.ID, subject.ID))
 			check("POST member list", "member", status == http.StatusOK && !strings.Contains(answer, "not_allowed"), fmt.Sprint(status, answer))
 		})
 	}
@@ -857,7 +861,7 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 	}
 	joiner, joining := f.person(t)
 	owner, ownerUser := f.person(t)
-	_, former := f.person(t)
+	_, subject := f.person(t)
 	_, settled := f.person(t)
 	put := func(team, person, role string) {
 		t.Helper()
@@ -877,11 +881,8 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 	settings := func(team string) string { return "/api/teams/" + team + "/settings" }
 	answers := map[string]map[int]int{}
 	for round := range 20 {
-		// A former guest is in the child team only, so a role change of theirs
-		// adds them to its parent.
-		authRequest[any](t, f.admin, http.MethodPatch, f.host.URL+"/api/workspaces/"+f.key+"/members/"+former.ID, map[string]any{"role": "guest"}, "", http.StatusOK)
-		put(child, former.ID, "member")
-		authRequest[any](t, f.admin, http.MethodPatch, f.host.URL+"/api/workspaces/"+f.key+"/members/"+former.ID, map[string]any{"role": "member"}, "", http.StatusOK)
+		// Start each round without the parent so the role change can add it.
+		f.seedChildMembership(t, child, subject.ID, "member")
 		requests := []struct {
 			name, method, path, body string
 			client                   *http.Client
@@ -890,7 +891,7 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 			{"move", http.MethodPatch, settings(moved), fmt.Sprintf(`{"parentTeamId":%q}`, parent), owner},
 			{"add", http.MethodPut, member(moved, settled.ID), `{"member":true,"role":"member"}`, owner},
 			{"join child", http.MethodPut, member(child, joining.ID), `{"member":true,"role":"member"}`, joiner},
-			{"change role", http.MethodPut, member(child, former.ID), `{"member":true,"role":"owner"}`, f.admin},
+			{"change role", http.MethodPut, member(child, subject.ID), `{"member":true,"role":"owner"}`, f.admin},
 			{"close", http.MethodPatch, settings(closing), `{"membershipRestriction":"owners"}`, f.admin},
 		}
 		statuses, texts := make([]int, len(requests)), make([]string, len(requests))
@@ -937,7 +938,7 @@ func TestTeamMembershipsWhileTeamsChange(t *testing.T) {
 		}
 		f.leave(t, joining.ID, moved, parent, child, closing)
 		f.leave(t, settled.ID, moved)
-		f.leave(t, former.ID, child, closing)
+		f.leave(t, subject.ID, child, closing)
 	}
 	t.Logf("answers: %v", answers)
 }
@@ -1299,5 +1300,44 @@ func TestInvitationResendChecks(t *testing.T) {
 	f.patch(t, "/api/workspace/preferences", map[string]any{"guestsAllowed": true, "allowedDomains": []string{}})
 	for _, path := range []string{guest, member} {
 		authRequest[domain.Invitation](t, f.admin, http.MethodPost, path, nil, "", http.StatusOK)
+	}
+}
+
+func TestInvitationPersonalKeyScope(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	f.patch(t, "/api/workspace/preferences", map[string]any{"guestsAllowed": true})
+	url := f.host.URL + "/api/workspaces/" + f.key + "/invitations"
+	key := f.token(t, f.admin)
+	send := func(method, path, body string) (int, string) {
+		return f.request(t, http.DefaultClient, key, method, path, body)
+	}
+	want, message := send(http.MethodDelete, url+"/missing", "")
+	if want != http.StatusUnauthorized {
+		t.Fatalf("delete status %d", want)
+	}
+	for _, role := range []string{"admin", "owner", "member", "guest"} {
+		input := map[string]any{"emails": []string{idgen.New("invite-") + "@example.test"}, "role": role, "teamIds": []string{f.public}}
+		body, _ := json.Marshal(input)
+		status, answer := send(http.MethodPost, url, string(body))
+		var pending []domain.Invitation
+		elevated := role == "admin" || role == "owner"
+		if elevated {
+			if status != want || refusalText(answer) != refusalText(message) {
+				t.Errorf("create %s status %d", role, status)
+			}
+			pending = authRequest[[]domain.Invitation](t, f.admin, http.MethodPost, url, input, "", http.StatusCreated)
+		} else if status != http.StatusCreated || json.Unmarshal([]byte(answer), &pending) != nil || len(pending) != 1 {
+			t.Fatalf("create %s status %d", role, status)
+		}
+		path := url + "/" + pending[0].ID + "/resend"
+		status, answer = send(http.MethodPost, path, "")
+		if elevated {
+			if status != want || refusalText(answer) != refusalText(message) {
+				t.Errorf("resend %s status %d", role, status)
+			}
+			authRequest[domain.Invitation](t, f.admin, http.MethodPost, path, nil, "", http.StatusOK)
+		} else if status != http.StatusOK {
+			t.Errorf("resend %s status %d", role, status)
+		}
 	}
 }
