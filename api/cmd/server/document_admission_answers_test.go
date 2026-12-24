@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -134,7 +135,8 @@ func checkDocumentEditAnswers(t *testing.T, inline string) {
 						code, message = 404, "resource not found"
 					}
 					w := target.save(t.Context(), sign, body)
-					if w.Code != code || strings.TrimSpace(w.Body.String()) != fmt.Sprintf(`{"error":%q}`, message) {
+					var answer struct{ Error string }
+					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != code || answer.Error != message {
 						t.Errorf("first answer %d %s", w.Code, w.Body)
 					}
 					if again := target.save(t.Context(), sign, body); again.Code != repeat {
