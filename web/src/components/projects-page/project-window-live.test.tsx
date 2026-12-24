@@ -171,6 +171,8 @@ it('refreshes project changes immediately and covers only earlier issue marks', 
   expect(result.current.page?.items[0].id).toBe('new')
   api.readQueryWindow.mockResolvedValue(page([]))
   await send({ upserts: [], invalidations: ['issues', 'projects'] })
+  expect(result.current.page?.items[0].id).toBe('new')
+  await tick(2000)
   expect(result.current.page?.items).toHaveLength(0)
 })
 
@@ -233,18 +235,27 @@ it.each(['epoch', 'resync'])('clears a delayed window on %s', async reason => {
   expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
 })
 
-it('treats unknown projects, removed fields, mixed changes and project removals as urgent', async () => {
+it('treats unknown projects, removed fields, mixed changes and project removals as project edits', async () => {
   const { send } = await open()
   await send({ upserts: [issue, summary({ ...first, id: 'unknown' })] })
   expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
   const changed = summary(first)
   delete changed.value.lead
   await send({ upserts: [issue, changed] })
+  await tick(1999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(1)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
   await send({ invalidations: ['projectRelations'] })
+  await tick(1999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  await tick(1)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
   api.readQueryWindow.mockResolvedValue(page([second]))
   await send({ removals: [{ key: summary(first).key, version: '4' }] })
+  await tick(1999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+  await tick(1)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
 })
 
@@ -311,6 +322,7 @@ it('navigates normally while a failed urgent read awaits retry', async () => {
   await send({ upserts: [summary(first)] })
   api.readQueryWindow.mockRejectedValueOnce(new TypeError('offline'))
   await send({ invalidations: ['projects'] })
+  await tick(2000)
   const pending = pendingPage()
   api.readQueryWindow.mockReturnValueOnce(pending.promise)
   let navigation!: Promise<unknown>
@@ -511,6 +523,7 @@ async function conflictingRefresh(conflicts: number) {
   await hook.send({ upserts: [], invalidations: ['projects'] })
   await act(async () => { await hook.result.current.load(1) })
   expect(hook.result.current.page?.index).toBe(1)
+  await tick(2000)
   api.readQueryWindow.mockClear()
   let generation = 0
   api.readQueryWindow.mockImplementation(async (_workspace, _kind, _query, cursor) => {
@@ -563,9 +576,48 @@ it('coalesces twenty project edits while a window read is in flight', async () =
   expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
   await act(async () => pending.resolve(page()))
   api.readQueryWindow.mockResolvedValue(page([{ ...first, name: 'Edit 19', issueCount: 8 }], '21'))
-  await tick(999)
+  await tick(1999)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
   await tick(1)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
   expect(result.current.page?.items[0]).toMatchObject({ name: 'Edit 19', issueCount: 8 })
+})
+
+it('keeps the cursor retry deadline through edits and defers it while hidden', async () => {
+  const { send, result } = await conflictingRefresh(3)
+  await tick(400)
+  await send({ upserts: [], invalidations: ['projectRelations'] })
+  await tick(99)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  await tick(1)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await tick(5000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(7)
+  expect(result.current.page?.index).toBe(1)
+})
+
+it('holds hidden project edits for one visible refresh', async () => {
+  const { send } = await open()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await send({ upserts: [summary(first)] })
+  await send({ upserts: [], invalidations: ['projectRelations'] })
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+})
+
+it('leaves a permanent window error for manual retry', async () => {
+  const { result, send } = await open()
+  api.fetchSyncManifest.mockRejectedValueOnce(new ApiError('Invalid request', 400))
+  await act(async () => { await result.current.retry() })
+  expect(result.current.error).toBe('Invalid request')
+  await send({ upserts: [], invalidations: ['projects'] })
+  await tick(60000)
+  expect(api.fetchSyncManifest).toHaveBeenCalledTimes(3)
 })

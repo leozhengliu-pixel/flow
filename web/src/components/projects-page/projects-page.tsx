@@ -36,7 +36,7 @@ import { updatedProject } from '@/lib/confirmed-write'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import { dependencyRelationsWithBlocker, isTimelineZoom, projectDependencyEdges } from './project-timeline-model'
 import { projectTemplateChoices } from '@/lib/project-template-choice'
-import { useProjectWindowFilterCounts, useProjectQueryWindow } from './project-query-window'
+import { useProjectWindowFilterCounts, useProjectQueryWindow, waitForProjectVisibility } from './project-query-window'
 import { ProjectWindowPager } from './project-window-pager'
 import { clearProjectWindowHandoff, readProjectWindowHandoff, writeProjectWindowHandoff } from '@/lib/project-window-handoff'
 import type { ServerWindowQuery } from '@/lib/query-window-api'
@@ -259,24 +259,42 @@ export function ProjectsPage({
     for (const customer of page.customers ?? []) if (!customers.some(item => item.id === customer.id)) customers.push(customer)
     return { summaries: { ...base.summaries, ...page.customerSummaries }, customers }
   }), [])
+  const directoryKey = JSON.stringify([workspaceKey, viewerId ?? viewer?.id, scopeTeamId, projectFilterQuery])
+  const [directoryScope, setDirectoryScope] = useState(directoryKey)
+  const [directoryDenied, setDirectoryDenied] = useState(false)
   const [seededProjects, setSeededProjects] = useState(projectWindow.enabled ? undefined : seedProjects)
-  if (!projectWindow.enabled && seededProjects !== seedProjects) {
+  if (directoryScope !== directoryKey) {
+    setDirectoryScope(directoryKey)
+    setDirectoryDenied(false)
+    setDirectoryCustomers({ summaries: {}, customers: [] })
+    setDirectoryHasMore(false)
+    setDirectoryLoadingMore(false)
+    setDirectoryError(null)
+    setSeededProjects(seedProjects)
+    setPagedProjects(seedProjects)
+  } else if (!projectWindow.enabled && !directoryDenied && seededProjects !== seedProjects) {
     setSeededProjects(seedProjects)
     setPagedProjects(seedProjects)
   }
   useEffect(() => {
-    if (projectWindow.enabled || !workspaceKey || seedProjects.length > 100) return
+    if (projectWindow.enabled || directoryDenied || !workspaceKey || seedProjects.length > 100) return
     let current: AbortController | undefined
     let cursor: string | undefined
     let depth = 1
+    let loaded = seedProjects.length > 0
+    const hidden = () => document.visibilityState === 'hidden'
+    let started = false
     let pending = false
-    let next = 0
+    let moreRequested = false
+    let finished = 0
+    let retry = 0
     let timer: ReturnType<typeof setTimeout> | undefined
     const clear = () => {
+      if (current) finished = Date.now()
       current?.abort()
       current = undefined
       cursor = undefined
-      depth = 1
+      moreRequested = false
       setPagedProjects(EMPTY_PROJECTS)
       setDirectoryCustomers({ summaries: {}, customers: [] })
       setDirectoryHasMore(false)
@@ -284,16 +302,32 @@ export function ProjectsPage({
     }
     function schedule() {
       clearTimeout(timer)
-      if (!pending || current) return
-      if (next > Date.now()) timer = setTimeout(schedule, next - Date.now())
+      if (current || hidden()) return
+      if (moreRequested && cursor && !retry) return void load(true)
+      if (!pending && started) return
+      const delay = finished + Math.max(retry, 2000) - Date.now()
+      if (delay > 0) timer = setTimeout(schedule, delay)
       else void load(false)
     }
+    function reconnect() {
+      if (retry) {
+        retry = 0
+        schedule()
+      }
+    }
     async function load(more: boolean) {
-      if (current || client?.disposed || more && !cursor) return
+      if (client?.disposed || more && !cursor) return
+      if (current || retry && more || hidden()) {
+        if (more) moreRequested = true
+        return
+      }
+      const background = started && !more
+      started = true
       const controller = current = new AbortController()
-      if (more) setDirectoryLoadingMore(true)
-      else {
-        if (pending) next = Date.now() + 2000
+      if (more) {
+        moreRequested = false
+        setDirectoryLoadingMore(true)
+      } else {
         pending = false
         setDirectoryLoading(true)
         setDirectoryError(null)
@@ -303,12 +337,16 @@ export function ProjectsPage({
         const pages: ProjectQueryPage[] = []
         let after = more ? cursor : undefined
         do {
+          if (hidden()) await waitForProjectVisibility(controller.signal)
           const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: after }, controller.signal, workspaceKey)
           if (controller.signal.aborted) return
           pages.push(page)
           after = page.hasMore ? page.nextCursor : undefined
         } while (!more && after && pages.length < depth)
+        if (!more) retry = 0
+        loaded = true
         cursor = after
+        if (!cursor) moreRequested = false
         depth = more ? depth + 1 : pages.length
         setPagedProjects(previous => {
           const rows = new Map((more ? previous : []).map(item => [item.id, item]))
@@ -321,29 +359,34 @@ export function ProjectsPage({
         if (controller.signal.aborted) return
         if (error instanceof ApiError && [401, 403].includes(error.status)) {
           clear()
-          pending = false
+          setDirectoryDenied(true)
           setDirectoryLoading(false)
+        } else if (more) {
+          toast.error(error instanceof Error ? error.message : 'Could not load projects')
+        } else if (!loaded) {
+          setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
+        } else if (!(error instanceof ApiError && error.status === 400)) {
+          pending = true
+          retry = Math.min(30000, retry * 2 || 2000)
         }
-        if (more) toast.error(error instanceof Error ? error.message : 'Could not load projects')
-        else setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
       } finally {
         if (controller === current && !controller.signal.aborted) {
           current = undefined
+          if (background || pending) finished = Date.now()
           setDirectoryLoading(false)
           setDirectoryLoadingMore(false)
           schedule()
         }
       }
     }
-    const refresh = (force: boolean, immediate = false) => {
+    const refresh = (force: boolean) => {
       if (force) clear()
-      if (immediate) next = 0
       pending = true
       schedule()
     }
     const onEdit = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceKey: string; force: boolean; immediate: boolean }>).detail
-      if (detail.workspaceKey === workspaceKey) refresh(detail.force, detail.immediate)
+      const detail = (event as CustomEvent<{ workspaceKey: string; force: boolean }>).detail
+      if (detail.workspaceKey === workspaceKey) refresh(detail.force)
     }
     const client = projectWindow.client
     let revision = client?.projectWindowRevision
@@ -356,8 +399,12 @@ export function ProjectsPage({
     })
     if (customerData?.issueCollectionPaged) window.addEventListener('flow:project-directory', onEdit)
     loadMoreDirectory.current = () => load(true)
-    const frame = requestAnimationFrame(() => { if (!next) void load(false) })
+    const frame = requestAnimationFrame(() => schedule())
+    document.addEventListener('visibilitychange', schedule)
+    window.addEventListener('online', reconnect)
     return () => {
+      document.removeEventListener('visibilitychange', schedule)
+      window.removeEventListener('online', reconnect)
       window.removeEventListener('flow:project-directory', onEdit)
       unsubscribe?.()
       loadMoreDirectory.current = undefined
@@ -365,12 +412,12 @@ export function ProjectsPage({
       clearTimeout(timer)
       current?.abort()
     }
-  }, [customerData?.issueCollectionPaged, directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
   }, [projectWindow])
-  const projectCollection = projectWindow.enabled ? projectWindow.page?.items ?? EMPTY_PROJECTS : pagedProjects.length || seedProjects.length === 0 ? pagedProjects : seedProjects
+  const projectCollection = projectWindow.enabled ? projectWindow.page?.items ?? EMPTY_PROJECTS : pagedProjects
   const projectDirectoryCustomers = projectWindow.enabled ? { summaries: projectWindow.page?.customerSummaries ?? {}, customers: projectWindow.page?.customers ?? [] } : directoryCustomers
   const currentProjectRelations = useMemo(() => projectWindow.enabled ? projectWindow.metadata?.projectRelations ?? [] : projectRelations, [projectWindow.enabled, projectWindow.metadata, projectRelations])
   const currentViewerId = viewerId ?? viewer?.id

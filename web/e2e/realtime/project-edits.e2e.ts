@@ -132,3 +132,68 @@ test('An offscreen deletion keeps the second directory page in place', async ({ 
     await expect(row(191)).toHaveCount(0)
   } finally { await other.close(); await api.stop() }
 })
+
+test('A tab catching up after an access change leaves a current Projects tab in place', async ({ browser, page }) => {
+  const api = await startApi({ csp: 'off', env: { FLOW_CONNECTOR_SECRET_KEY: randomBytes(32).toString('base64') } })
+  const other = await browser.newContext()
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  try {
+    const editor = await other.newPage()
+    const { key, teamIds, send } = await projectMembers(api.origin, page, editor, false)
+    const destination = await send<Team>(editor, 'POST', `workspaces/${key}/teams`, { name: 'Private group', key: 'PRV', private: true }, 201)
+    const project = await send<Project>(editor, 'POST', 'projects', { name: 'Shared project', teamIds }, 201)
+    const projects = `${api.origin}/${key}/projects`
+    const row = (tab: Page) => tab.getByRole('row', { name: project.name })
+    const journal = (url: URL) => url.pathname === '/api/realtime/events' && url.searchParams.has('authzEpoch')
+    await page.route(journal, async route => { await held; await route.continue() }, { times: 1 })
+    const oldStream = page.waitForRequest(request => journal(new URL(request.url())))
+    await page.goto(projects)
+    await oldStream
+    await expect(row(page)).toBeVisible()
+    const added = await send<Project>(editor, 'POST', 'projects', { name: 'New project', teamIds }, 201)
+    const fresh = await page.context().newPage()
+    const newStream = fresh.waitForRequest(request => journal(new URL(request.url())))
+    await fresh.goto(projects)
+    await newStream
+    await expect(fresh.getByRole('row', { name: added.name })).toBeVisible()
+    const original = await row(fresh).elementHandle()
+    await page.bringToFront()
+    release()
+    await expect(page.getByRole('row', { name: added.name })).toBeVisible()
+    expect(await original.evaluate(el => el.isConnected)).toBe(true)
+    await send(editor, 'PATCH', `projects/${project.id}`, { teamIds: [destination.id] })
+    for (const tab of [page, fresh]) {
+      await tab.bringToFront()
+      await expect(row(tab)).toHaveCount(0)
+      await expect(tab.getByRole('row', { name: added.name })).toBeVisible()
+      await expect(row(tab)).toHaveCount(0)
+    }
+  } finally { release(); await other.close(); await api.stop() }
+})
+
+test('Projects keeps its rows through an offline refresh and catches up on reconnect', async ({ browser, page }) => {
+  const api = await startApi({ csp: 'off' })
+  const other = await browser.newContext()
+  try {
+    const editor = await other.newPage()
+    const { key, teamIds, send } = await projectMembers(api.origin, page, editor, false)
+    const project = await send<Project>(editor, 'POST', 'projects', { name: 'Before reconnect', teamIds }, 201)
+    await page.goto(`${api.origin}/${key}/projects`)
+    const row = page.getByRole('row', { name: project.name })
+    await expect(row).toBeVisible()
+    await page.waitForLoadState('networkidle')
+    const original = await row.elementHandle()
+    const directory = (url: URL) => url.pathname === '/api/projects'
+    // Keep the event stream available while the directory request is offline.
+    await page.route(directory, route => route.abort('internetdisconnected'))
+    const failed = page.waitForEvent('requestfailed', request => directory(new URL(request.url())))
+    await send(editor, 'PATCH', `projects/${project.id}`, { name: 'After reconnect' })
+    await failed
+    await expect(row).toBeVisible()
+    await page.unroute(directory)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(page.getByRole('row', { name: 'After reconnect' })).toBeVisible()
+    expect(await original.evaluate(el => el.isConnected)).toBe(true)
+  } finally { await other.close(); await api.stop() }
+})
