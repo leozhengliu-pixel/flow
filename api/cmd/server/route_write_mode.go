@@ -160,16 +160,21 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	if allowed && err == nil {
 		authority, err = read.WriteAuthority(admitted.actor, admitted.session, workspaceSessionDuration(data.WorkspaceSettings), admitted.key)
 	}
-	answered := allowed && err == nil && admitted.rule.prepare != nil && !admitted.rule.prepare(s, w, r, admitted)
+	// Preparation needs this snapshot. Release any answer only after
+	// rechecking the credential and epoch outside it.
+	var answer *scimBulkRecorder
+	if allowed && err == nil && admitted.rule.prepare != nil {
+		held := &scimBulkRecorder{header: http.Header{}}
+		if !admitted.rule.prepare(s, held, r, admitted) {
+			answer = held
+		}
+	}
 	live, endErr := read.End()
 	read.Close()
 	if authority != nil {
 		live = store.WithWriteAuthority(live, authority)
 	}
 	*r = *r.WithContext(context.WithValue(live, writeAdmissionKey{}, admitted))
-	if answered {
-		return false
-	}
 	if err == nil {
 		err = endErr
 	}
@@ -182,6 +187,14 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 		if err == nil {
 			// The epoch still matches, so the duration setting does too.
 			err = authority.CheckDeadline()
+		}
+		if err == nil && answer != nil {
+			if answer.status != 0 {
+				maps.Copy(w.Header(), answer.header)
+				w.WriteHeader(answer.status)
+				_, _ = answer.body.WriteTo(w)
+			}
+			return false
 		}
 		if err == nil {
 			return true

@@ -366,6 +366,7 @@ dialect	./cmd/server	TestProjectWriteRefusesRunThatLostItsTeam
 dialect	./cmd/server	TestProjectWriteRefusesTokenLostAfterAdmission
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
+dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
