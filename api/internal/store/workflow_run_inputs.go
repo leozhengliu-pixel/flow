@@ -21,6 +21,7 @@ type workflowRunInputs struct {
 
 var workflowRunIssueInputFields = []string{
 	"ID", "Number", "Assignee", "UpdatedAt", "Priority", "PriorityLabel", "Labels",
+	"Team", "ParentID", "Permissions", // Who can open the issue.
 }
 
 var workflowRunIssueWriteFields = []string{

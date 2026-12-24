@@ -20,7 +20,20 @@ func (s *SQLiteStore) OpenRealtimeReplay(ctx context.Context, workspaceID string
 		return window, err
 	}
 	var pruned int64
-	if err := s.db.QueryRowContext(ctx, `SELECT head,pruned FROM workspace_event_seq WHERE workspace_id=?`, workspaceID).Scan(&window.Head, &pruned); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	query, args := `SELECT head,pruned FROM workspace_event_seq WHERE workspace_id=?`, []any{workspaceID}
+	binding, bound := ctx.Value(streamWorkspaceKey{}).(streamWorkspace)
+	if bound {
+		if binding.id != workspaceID {
+			return window, ErrAuthForbidden
+		}
+		// An empty log can still be a valid workspace. Check both before
+		// deciding whether to send a resync in place of a replay.
+		query = `SELECT COALESCE(e.head,0),COALESCE(e.pruned,0) FROM workspace_states w
+            LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id
+            WHERE w.workspace_id=? AND w.workspace_key=?`
+		args = append(args, binding.key)
+	}
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&window.Head, &pruned); err != nil && (bound || !errors.Is(err, sql.ErrNoRows)) {
 		return window, err
 	}
 	window.ResyncRequired = since < 0 || since > window.Head || since < pruned

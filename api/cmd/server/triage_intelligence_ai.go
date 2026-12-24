@@ -245,7 +245,7 @@ func (s *server) scheduleTriageEditRun(ctx context.Context, actor mcpActor, issu
 func (s *server) runTriageIntelligence(ctx context.Context, actor mcpActor, issueID string, options triageRunOptions) (domain.Issue, []domain.IssueSuggestion, error) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "triage")
 	defer timing.End()
-	query, err := s.mcpIssueQuery(ctx, actor)
+	query, err := s.triageIssueQuery(ctx, actor)
 	if err != nil {
 		return domain.Issue{}, nil, err
 	}
@@ -261,7 +261,7 @@ func (s *server) runTriageIntelligence(ctx context.Context, actor mcpActor, issu
 		func(candidates []domain.Issue, now time.Time) ([]domain.IssueSuggestion, error) {
 			scoring := metadata
 			scoring.Issues = candidates
-			return generateIssueSuggestions(&scoring, &issue, now), nil
+			return generateTeamIssueSuggestions(triageOnlyTeam(ctx), &scoring, &issue, now, similarTriageIssues(&scoring, &issue), nil), nil
 		},
 		func(ctx context.Context, scope []string, _ []domain.IssueSuggestion, teamMove bool) (context.Context, func(), error) {
 			if teamMove {
@@ -363,7 +363,7 @@ func (s *server) runTriageIntelligenceWith(ctx context.Context, actor mcpActor, 
 		if !isTriageIssue(data, target) {
 			return fmt.Errorf("%w: issue is not in triage", errInvalid)
 		}
-		if !options.reason.wanted(target) {
+		if team := triageOnlyTeam(ctx); !options.reason.wanted(target) || team != "" && target.Team.ID != team {
 			return store.ErrNoMutation
 		}
 		if recovering && (target.Team.ID != options.recoveryTeam || target.Creator.ID != actor.User.ID || target.ArchivedAt != nil ||
