@@ -34,7 +34,7 @@ describe('issueDeleteConfirmation', () => {
     const inherited = { ...child, parentId: 'b' }
     const summary = { ...child, isSummary: true, permissions: undefined }
     const owner = { ...data.teamMembers[0], role: 'owner' as const }
-    const teamSettings = { other: { parentTeamId: 'mine' } } as BootstrapData['teamSettings']
+    const teamSettings = { other: { parentTeamId: 'mine' } } as unknown as BootstrapData['teamSettings']
     for (const view of [
       { ...data, issues: [data.issues[1], inherited] },
       { ...data, issues: [summary] },
