@@ -80,6 +80,7 @@ it.each(['favorite', 'detail'] as const)('shows the new directory count over a s
 
 it('keeps the count while a newer partial project overtakes a window read', async () => {
   const { result, send } = await open()
+  await tick(2000)
   const pending = pendingPage()
   api.readQueryWindow.mockReturnValueOnce(pending.promise)
   await send({ upserts: [summary({ ...first, name: 'Renamed' })] })
@@ -95,6 +96,7 @@ it('keeps the count while a newer partial project overtakes a window read', asyn
 
 it('keeps the window count when a newer summary is installed before the response', async () => {
   const { result, send, client } = await open()
+  await tick(2000)
   const pending = pendingPage()
   api.readQueryWindow.mockReturnValueOnce(pending.promise)
   await send({ upserts: [summary(first)] })
@@ -154,6 +156,7 @@ it('retries a failed background read without dropping the list', async () => {
 
 it('refreshes project changes immediately and covers only earlier issue marks', async () => {
   const { result, send } = await open()
+  await tick(2000)
   await send()
   const renamed = { ...first, name: 'New name' }
   const pending = pendingPage()
@@ -165,6 +168,7 @@ it('refreshes project changes immediately and covers only earlier issue marks', 
   expect(result.current.page?.items[0].name).toBe('New name')
   await tick(2000)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  await tick(2000)
   const created = { ...first, id: 'new' }
   api.readQueryWindow.mockResolvedValue(page([created]))
   await send({ upserts: [summary(created)] })
@@ -178,6 +182,7 @@ it('refreshes project changes immediately and covers only earlier issue marks', 
 
 it('classifies catch-up by transaction and keeps urgent work across a batch', async () => {
   const { client, changes, transaction } = await open()
+  await tick(2000)
   async function catchUp(...transactions: SyncTransaction[]) {
     const head = transactions.at(-1)!.seq
     changes.mockResolvedValueOnce({ head, next: head, authzEpoch: 'epoch', transactions, hasMore: false, resyncRequired: false })
@@ -237,6 +242,7 @@ it.each(['epoch', 'resync'])('clears a delayed window on %s', async reason => {
 
 it('treats unknown projects, removed fields, mixed changes and project removals as project edits', async () => {
   const { send } = await open()
+  await tick(2000)
   await send({ upserts: [issue, summary({ ...first, id: 'unknown' })] })
   expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
   const changed = summary(first)
@@ -299,6 +305,7 @@ it('retries a failed urgent read within two seconds even during the issue cooldo
   const { result, send } = await open()
   await send()
   await tick(2000)
+  await tick(2000)
   const pending = pendingPage()
   api.readQueryWindow.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new ApiError('unavailable', 503))
   await send({ upserts: [summary(first)] })
@@ -318,6 +325,7 @@ it('retries a failed urgent read within two seconds even during the issue cooldo
 
 it('navigates normally while a failed urgent read awaits retry', async () => {
   const { result, send } = await open()
+  await tick(2000)
   api.readQueryWindow.mockResolvedValueOnce({ ...page(), total: 3, hasMore: true, nextCursor: 'next' })
   await send({ upserts: [summary(first)] })
   api.readQueryWindow.mockRejectedValueOnce(new TypeError('offline'))
@@ -390,6 +398,7 @@ it('keeps the shown records across failure, cursor recovery and cancellation', a
 
 it.each(['filter', 'retry', 'same page', 'next page'])('refreshes pending milestone progress on %s', async action => {
   const { result, send, rerender } = await open()
+  await tick(2000)
   api.readQueryWindow.mockResolvedValue({ ...page(), hasMore: true, nextCursor: 'next', total: 4 })
   await send({ upserts: [summary(first)] })
   expect(result.current.progress).toBe(50)
@@ -410,6 +419,7 @@ it.each(['filter', 'retry', 'same page', 'next page'])('refreshes pending milest
 
 it.each(['favorite', 'detail'] as const)('uses the full directory row over a same-version %s after a project edit', async pin => {
   const { result, send, client } = await open(pin)
+  await tick(2000)
   const old = { ...first, position: 2, startDate: '2026-01-01', targetDate: '2026-03-01' }
   await act(async () => client.install([{ ...summary(old), version: '2', value: old }]))
   const fresh = { ...first, position: 9, labelIds: ['label'], customers: ['c'], milestones: [
@@ -504,6 +514,7 @@ it('leaves related deletion records out of the project cache', async () => {
 
 it('cancels a live read on deactivation even when the response ignores the signal', async () => {
   const { rerender, send, client, result } = await open()
+  await tick(2000)
   const pending = pendingPage()
   api.readQueryWindow.mockReturnValueOnce(pending.promise)
   await send({ upserts: [], invalidations: ['projects'] })
@@ -518,6 +529,7 @@ it('cancels a live read on deactivation even when the response ignores the signa
 
 async function conflictingRefresh(conflicts: number) {
   const hook = await open()
+  await tick(2000)
   const start = { ...page([first]), total: 2, hasMore: true, nextCursor: 'old' }
   api.readQueryWindow.mockResolvedValueOnce(start).mockResolvedValueOnce(page([second]))
   await hook.send({ upserts: [], invalidations: ['projects'] })
@@ -567,6 +579,7 @@ it.each(['leave', 'reset', 'denied'] as const)('cancels cursor recovery on %s', 
 
 it('coalesces twenty project edits while a window read is in flight', async () => {
   const { send, result } = await open()
+  await tick(2000)
   const pending = pendingPage()
   api.readQueryWindow.mockReturnValueOnce(pending.promise)
   for (let i = 0; i < 20; i++) {
@@ -636,4 +649,19 @@ it('keeps rows and accepts the next edit after a background 400', async () => {
   expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
   await tick(1)
   expect(result.current.page?.items.map(item => item.id)).toEqual([second.id])
+})
+
+it.each(['first load', 'issue refresh'])('spaces project edits two seconds after the %s', async source => {
+  const { send } = await open()
+  if (source === 'issue refresh') {
+    await send()
+    await tick(2000)
+  }
+  const reads = source === 'issue refresh' ? 2 : 1
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(reads)
+  await send({ upserts: [], invalidations: ['projects'] })
+  await tick(1999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(reads)
+  await tick(1)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(reads + 1)
 })

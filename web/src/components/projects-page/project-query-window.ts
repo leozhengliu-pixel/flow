@@ -72,13 +72,12 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     running = true
     clearTimeout(timer)
     due = 0
-    const editing = pendingEdit
     pendingEdit = false
     if (fromTimer) nextAllowed = Date.now() + 30_000
     const success = await read(index, refresh)
     if (generation !== attempt || client.disposed) return
     running = false
-    if (editing || pendingEdit) nextEdit = Date.now() + 2000
+    nextEdit = Date.now() + 2000
     manualRetry = success === undefined && index !== undefined
     if (success === undefined) return schedule()
     // A mark received during this read belongs to the next one.

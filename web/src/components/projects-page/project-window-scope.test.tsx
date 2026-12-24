@@ -212,6 +212,7 @@ it('coalesces dependency picker reads and defers them while hidden', async () =>
       hook.rerender()
     })
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
     await edit('1')
     await edit('2')
     expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
