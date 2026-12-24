@@ -8,7 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - When a Pulse summary is due, Flow checks for updates and time zone changes saved on other servers. If the check fails, scheduled loops still run.
-- The API now checks personal settings and workspace preferences consistently regardless of capitalization. A single update can’t use two spellings of the same setting.
+- The API now recognizes personal settings and workspace preferences regardless of capitalization, including nested fields. It rejects updates that use two spellings of the same field.
 - When team permissions change in quick succession, Flow pauses briefly before checking access again so team requests are less likely to fail.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.

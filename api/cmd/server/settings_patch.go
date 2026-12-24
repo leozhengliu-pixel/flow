@@ -8,17 +8,22 @@ import (
 	"strings"
 )
 
-// Both settings structs have explicit JSON names. Match the decoder before
-// choosing the write scope, checking conditions or removing server fields.
+// Normalize struct fields before choosing the writer. Map keys are user data.
 func decodeSettingsPatch[T any](w http.ResponseWriter, r *http.Request, names ...string) (map[string]json.RawMessage, bool) {
 	var raw map[string]json.RawMessage
 	if !decodeJSON(w, r, &raw) {
 		return nil, false
 	}
-	typ := reflect.TypeFor[T]()
+	return settingsPatchKeys(w, reflect.TypeFor[T](), raw, names...)
+}
+
+func settingsPatchKeys(w http.ResponseWriter, typ reflect.Type, raw map[string]json.RawMessage, names ...string) (map[string]json.RawMessage, bool) {
+	fields := make(map[string]reflect.Type, typ.NumField())
 	for i := range typ.NumField() {
-		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		field := typ.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		names = append(names, name)
+		fields[name] = field.Type
 	}
 	patch := make(map[string]json.RawMessage, len(raw))
 	for key, value := range raw {
@@ -31,6 +36,18 @@ func decodeSettingsPatch[T any](w http.ResponseWriter, r *http.Request, names ..
 		if _, exists := patch[key]; exists {
 			writeError(w, http.StatusBadRequest, errInvalid.Error())
 			return nil, false
+		}
+		child := fields[key]
+		if child != nil && child.Kind() == reflect.Pointer {
+			child = child.Elem()
+		}
+		var nested map[string]json.RawMessage
+		if child != nil && child.Kind() == reflect.Struct && json.Unmarshal(value, &nested) == nil && nested != nil {
+			normalized, ok := settingsPatchKeys(w, child, nested)
+			if !ok {
+				return nil, false
+			}
+			value = jsonSnapshot(normalized)
 		}
 		patch[key] = value
 	}
