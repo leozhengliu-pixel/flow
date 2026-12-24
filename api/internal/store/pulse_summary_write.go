@@ -144,7 +144,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		}
 	}()
 	ctx, collector, _ := collectMutationAudit(ctx, workspace, func(*domain.Bootstrap) (string, error) { return "", nil })
-	apply := func(ctx context.Context, prepared PeerWorkspaceState) error {
+	apply := func(ctx context.Context) error {
 		collector.pending = nil
 		if releaseEvent != nil {
 			releaseEvent()
@@ -155,24 +155,16 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return err
 		}
 		defer s.writeMu.Unlock()
+		if s.coordinator != nil {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+				return err
+			}
+		}
 		source, err := s.retainMetadataLogicalSource(ctx, workspace)
 		if err != nil {
 			return err
 		}
 		defer source.Release()
-		var advanced PeerWorkspaceState
-		if s.coordinator != nil {
-			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
-				if !errors.Is(err, errMutationCopyStale) || source.behind.Load() ||
-					source.Stamp() != (copyStamp{prepared.WorkspaceID, prepared.MetadataRevision}) {
-					return err
-				}
-				advanced, err = s.workspacePeerState(ctx, workspace, true)
-				if err != nil {
-					return err
-				}
-			}
-		}
 		owned := &pulseSummaryWork{store: s, ctx: ctx}
 		defer owned.close()
 		// Four channels are the complete output of enqueueNotificationDeliveries.
@@ -184,9 +176,6 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return err
 		}
 		if !enabled {
-			if advanced.WorkspaceID != "" {
-				return errMutationCopyStale
-			}
 			return ErrNoMutation
 		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
@@ -229,9 +218,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		}
 		exactSource := source.Stamp() == baseStamp
 		if s.coordinator != nil && !exactSource {
-			if err := owned.checkSettingsAdvance(tx, prepared, advanced, baseStamp); err != nil {
-				return err
-			}
+			return ErrConcurrentWrite
 		}
 		identityCtx := WithMetadataRecords(ctx, MetadataRecordScope{})
 		storageBefore, err := s.decodeWorkspaceMetadata(identityCtx, workspace, root, tx)
@@ -248,9 +235,6 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		canonicalRaw, canonicalFound, err := owned.canonicalCursor(tx, workspace, lock)
 		if err != nil {
 			return err
-		}
-		if owned.inlineSettings && !exactSource && s.coordinator != nil {
-			return errMutationCopyStale
 		}
 		if nativeFound != canonicalFound || nativeFound && !storedRecordEqual(tx, newIssueReferences(domain.Bootstrap{}), "settings", canonicalRaw, nativeRaw) {
 			// A peer's cursor advance is rechecked by rerunning the complete
@@ -400,13 +384,9 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
 				return PreWriteDatabaseError(err)
 			}
-			prepared, err := s.workspacePeerState(ctx, workspace, true)
-			if err != nil {
-				return PreWriteDatabaseError(err)
-			}
-			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx, prepared) })
+			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
-		return apply(ctx, PeerWorkspaceState{})
+		return apply(ctx)
 	}, s.refreshPulseSummaryCursor(ctx, workspace))
 	if errors.Is(err, ErrNoMutation) {
 		return nil
@@ -421,43 +401,6 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 	release()
 	s.publishMutation(context.WithValue(ctx, metadataWorkLeaseKey{}, nil), workspace, event, realtime)
 	return nil
-}
-
-// The cursor is the only settings record read by Pulse. Accept a complete
-// journal interval of other settings while retaining the cursor row lock.
-// The resulting fork still lacks the peer edits and stays marked behind.
-func (w *pulseSummaryWork) checkSettingsAdvance(tx *sqlTx, before, after PeerWorkspaceState, stamp copyStamp) error {
-	n := after.Head - before.Head
-	if before.unproven || after.unproven || before.generation == "" || before.generation != after.generation ||
-		before.epoch != after.epoch || before.phase != after.phase || before.WorkspaceID != after.WorkspaceID ||
-		stamp != (copyStamp{after.WorkspaceID, after.MetadataRevision}) ||
-		n < 1 || n > projectJournalWindow || n != after.MetadataRevision-before.MetadataRevision {
-		return errMutationCopyStale
-	}
-	if err := w.reserve(2 << 20); err != nil {
-		return err
-	}
-	budget := newMetadataHydrationBudget()
-	err := walkProjectJournal(w.ctx, tx, stamp.workspaceID, before.Head, after.Head, func(id string, seq int64, epoch string, raw []byte) error {
-		var change CommittedChange
-		if !consumeSearchJournalChange(&budget, raw) || json.Unmarshal(raw, &change) != nil ||
-			id == "" || change.TxID != id || change.AuthzEpoch != epoch || epoch != before.generation+":"+before.AuthzEpoch ||
-			change.Seq != "" && change.Seq != strconv.FormatInt(seq, 10) || len(change.Invalidations) != 0 || len(change.Records) == 0 {
-			return errMutationCopyStale
-		}
-		for _, d := range change.Records {
-			version, err := strconv.ParseInt(d.Version, 10, 64)
-			if err != nil || version < 1 || d.Key.Kind != "settings" || d.Key.ID == "" ||
-				d.Key.ID == "pulseDeliveryCursors" || journalPolicyMetadataKey(d.Key.Kind, d.Key.ID) {
-				return errMutationCopyStale
-			}
-		}
-		return nil
-	})
-	if errors.Is(err, errColdPublishInexact) {
-		return errMutationCopyStale
-	}
-	return err
 }
 
 func pulseSummaryValidateDispatch(candidate PulseSummaryCandidate, dispatch PulseSummaryDispatch) error {
