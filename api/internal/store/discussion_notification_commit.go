@@ -353,6 +353,9 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 	if len(raw) != groups+channels || len(r.data.Notifications) != groups || len(r.data.NotificationDeliveries) != channels {
 		return ErrBoundedMetadataCoverage
 	}
+	if len(raw) == 0 {
+		return nil
+	}
 	query := "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?"
 	if tx.dialect != "sqlite" {
 		query += " FOR UPDATE"

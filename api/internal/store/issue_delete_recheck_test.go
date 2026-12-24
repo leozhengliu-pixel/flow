@@ -101,6 +101,7 @@ func TestIssueDeleteRecheckPeer(t *testing.T) {
 			deleteCtx, stopDelete := context.WithTimeout(f.ctx, 10*time.Second)
 			defer stopDelete()
 			observed := WithSQLStatementObserver(deleteCtx, func(q string) {
+				q = strings.Replace(q, " FORCE INDEX (PRIMARY)", "", 1)
 				if committed || !strings.HasPrefix(q, "SELECT CASE WHEN ") || !strings.Contains(q, " FROM issue_records WHERE ") || !strings.HasSuffix(q, " FOR UPDATE") {
 					return
 				}
@@ -181,6 +182,7 @@ func TestIssueDeleteRecheckOrder(t *testing.T) {
 		if f.callbacks != 0 {
 			return
 		}
+		q = strings.Replace(q, " FORCE INDEX (PRIMARY)", "", 1)
 		switch {
 		case strings.HasPrefix(q, "SELECT CASE WHEN ") && strings.Contains(q, ",collection_order,") && strings.Contains(q, " FROM issue_records WHERE workspace_key=? AND id IN "):
 			if f.store.dialect != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
