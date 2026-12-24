@@ -526,6 +526,19 @@ func (s *server) collectSyncChanges(r *http.Request, access store.EventAccess, j
 		result.ResyncRequired = true
 		return result, nil
 	}
+	// Query windows read history and the inbox separately. Filter before
+	// computing the cache key, record limits and any fallback invalidations.
+	switch r.URL.Query().Get("surface") {
+	case "projects-page", "initiatives-page":
+		page.Transactions = slices.Clone(page.Transactions)
+		for i := range page.Transactions {
+			change := &page.Transactions[i]
+			change.Records = slices.DeleteFunc(slices.Clone(change.Records), func(record store.RecordDelta) bool {
+				return localStoreIgnoresIssueKind(record.Key.Kind)
+			})
+			change.Invalidations = slices.DeleteFunc(slices.Clone(change.Invalidations), localStoreIgnoresIssueKind)
+		}
+	}
 	project := func(ctx context.Context) (syncV2ChangesResponse, error) {
 		return s.projectSyncPage(r.WithContext(ctx), access, page, result, encoding)
 	}
@@ -656,6 +669,7 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			ids = append(ids, record.Key.ID)
 		}
 	}
+	var issueSource *store.RealtimeIssueSource
 	entities := map[string]json.RawMessage{}
 	if len(ids) > 0 {
 		payload, err := encoding.marshal(map[string]any{"issueIds": ids})
@@ -673,6 +687,7 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 		if err != nil {
 			return tx, err
 		}
+		issueSource = source.issues
 		frame, err := ProjectEvent(r.Context(), source, access)
 		if errors.Is(err, store.ErrEventSourceBudget) {
 			return invalidateCommittedChange(change), nil
@@ -723,6 +738,9 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			if record.Deleted {
 				return invalidateCommittedChange(change), nil
 			}
+			if record.Key.Kind == "projects" && issueSource != nil && issueSource.ProjectHidden(access, record.Key.ID) {
+				continue
+			}
 			upsert, visible, err := s.projectCommittedMetadata(r, access, change, record, encoding.marshal)
 			if errors.Is(err, store.ErrEventSourceBudget) || errors.Is(err, errEventSourceUnsupported) {
 				return invalidateCommittedChange(change), nil
@@ -753,14 +771,10 @@ func (s *server) projectCommittedChange(r *http.Request, access store.EventAcces
 			return tx, err
 		}
 		if s.store.RecordJournalReady() {
-			var deleted bool
-			version, deleted, err = s.store.RecordVersion(r.Context(), workspaceKey(r), record.Key)
-			if err != nil {
-				return tx, err
-			}
-			if deleted {
+			if issueSource == nil {
 				return invalidateCommittedChange(change), nil
 			}
+			version = issueSource.RecordVersion(record.Key.ID)
 		}
 		if version != record.Version {
 			return invalidateCommittedChange(change), nil

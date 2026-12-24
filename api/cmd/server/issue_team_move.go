@@ -132,7 +132,7 @@ func moveIssueToTeam(data *domain.Bootstrap, issue *domain.Issue, team domain.Te
 		issue.Estimate = nil
 	}
 
-	if issue.Delegate != nil && !issue.Delegate.CanDelegateToTeam(team) {
+	if issue.Delegate != nil && !issue.Delegate.CanDelegateToTeam(team, data.Teams, data.TeamSettings) {
 		changes["previousDelegate"], changes["delegate"] = issue.Delegate.ID, ""
 		issue.Delegate = nil
 		issue.AgentSessionID = ""

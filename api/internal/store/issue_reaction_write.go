@@ -365,7 +365,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		if data.Viewer.Via != nil {
 			beforeCallback.Viewer.Via = cloneSnapshotValue(reflect.ValueOf(data.Viewer.Via)).Interface().(*domain.ActorBot)
 		}
-		data.FormerMembers = attempt.lookups.formerMembers
+		data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
 		data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		if !registerMetadataOutputClose(ctx, attempt.Close) {
 			return ErrBoundedMetadataCoverage
@@ -373,7 +373,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		transferred = true
 		traceMark(ctx, "load")
 		aggregate, callbackErr := mutate(&data)
-		data.FormerMembers, data.CollaborationUpdates = nil, nil
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
 		}

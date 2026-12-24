@@ -65,7 +65,7 @@ func TestTriageAccumulatedCandidateOrder(t *testing.T) {
 		var updated domain.Issue
 		var results []domain.Issue
 		generated := false
-		mutate := generateTriageMutation(ids, sets, &updated, &results, &generated)
+		mutate := generateTriageMutation(ctx, ids, sets, &updated, &results, &generated)
 		if bounded {
 			mutate = generateBoundedTriageMutation(ctx, ids, source, &updated, &results, &generated)
 		}

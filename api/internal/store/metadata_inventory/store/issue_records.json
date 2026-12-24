@@ -34,7 +34,6 @@
         "server/server.resumeMember",
         "server/server.removeMember",
         "server/server.receiveEmailIntake",
-        "server/server.builtinApplicationContext",
         "server/chatDMReply.stopForUnlink",
         "server/server.chatDMInbox",
         "server/server.chatSettingsMetadata",

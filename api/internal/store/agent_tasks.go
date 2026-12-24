@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"flow/api/internal/domain"
 )
+
+const DelegationRefusal = "application cannot access or accept delegation in this team"
 
 type delegationInstructionsKey struct{}
 
@@ -67,7 +70,14 @@ func syncApplicationTask(ctx context.Context, tx *sqlTx, workspace string, issue
 	if err := json.Unmarshal(appRaw, &app); err != nil {
 		return err
 	}
-	if !app.User().CanDelegateToTeam(issue.Team) {
+	readable, err := applicationReadsTeamTx(ctx, tx, workspace, app, issue.Team.ID)
+	if err != nil {
+		return err
+	}
+	if !readable {
+		return invalidValue("invalid input: " + DelegationRefusal)
+	}
+	if agent := app.User(); !agent.Active || issue.Team.RetiredAt != nil || !slices.Contains(agent.AppScopes, "app:assignable") {
 		return ErrAuthForbidden
 	}
 	actor, _ := ctx.Value(actorContextKey{}).(domain.User)
@@ -122,7 +132,8 @@ func scanAgentTask(scan func(...any) error) (domain.AgentTask, error) {
 }
 
 func (s *SQLiteStore) AgentTask(ctx context.Context, workspace, id string) (domain.AgentTask, error) {
-	return scanAgentTask(s.db.QueryRowContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id).Scan)
+	query, args := streamWorkspaceQuery(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE workspace_key=? AND id=?`, workspace, id)
+	return scanAgentTask(s.db.QueryRowContext(ctx, query, args...).Scan)
 }
 
 // ListAgentTasks lists a resource's sessions (or, with appUserID and no

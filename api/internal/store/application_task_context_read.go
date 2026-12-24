@@ -153,6 +153,10 @@ func (s *SQLiteStore) BeginApplicationTaskContextRead(ctx context.Context, works
 	read.Data.Issues = nil
 	if userID != "" {
 		if err = s.ValidateAccess(ctx, access); err != nil {
+			// A changed epoch invalidates this read. Resolve the task's access again on the next attempt.
+			if (request.ResourceType == "document" || request.ResourceType == "project") && errors.Is(err, ErrAuthForbidden) {
+				return nil, errors.Join(err, ErrResourceAccessChanged)
+			}
 			return nil, err
 		}
 	}

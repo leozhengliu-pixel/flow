@@ -1,6 +1,11 @@
 import type { RecordKey, SyncChanges, SyncManifest, SyncRecord, SyncRecordBatch, SyncRecordPage } from '@/types/flow'
 
 export const SYNC_V2_STREAM_SCHEMA = 3
+// Only these tabs share a stream that omits issue history and inbox records.
+export const QUERY_WINDOW_STREAM_SCHEMA = 4
+export function queryWindowStreamSurface(surface?: string) {
+  return surface === 'projects-page' || surface === 'initiatives-page' ? surface : undefined
+}
 export class SyncWireVersionError extends Error {}
 
 export const syncCollections = {

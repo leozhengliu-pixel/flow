@@ -358,6 +358,8 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		traceMark(ctx, "load")
 		next.FormerMembers = s.formerMemberLookup(ctx, tx, &next)
+		readers := s.newIssueReadersLookup(ctx, tx, workspaceKey, stored)
+		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
 		aggregateID, err := s.documentSubscriberCallback(ctx, tx, mutate)(&next)
 		next.CollaborationUpdates = nil
@@ -377,7 +379,10 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			next.IntegrationDeliveries = stored.IntegrationDeliveries
 			next.Trash = stored.Trash
 		}
-		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers = originalViewerRole, nil, nil
+		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.IssueReaders = originalViewerRole, nil, nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		current.Members, current.TeamMembers = storedMembers, storedTeamMembers
 		next.Members, next.TeamMembers = storedMembers, storedTeamMembers
 		traceMark(ctx, "mutate")

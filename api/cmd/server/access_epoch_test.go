@@ -28,10 +28,10 @@ func TestEndingACredentialMovesTheAccessEpoch(t *testing.T) {
 		t.Helper()
 		epochs, err := repo.AccessEpochs(t.Context(), []string{workspaceID})
 		must(t, err)
-		if epochs[workspaceID] == "" {
+		if epochs[workspaceID].Epoch == "" {
 			t.Fatal("the workspace has no access epoch")
 		}
-		return epochs[workspaceID]
+		return epochs[workspaceID].Epoch
 	}
 	token := func(t *testing.T, client *http.Client) string {
 		t.Helper()
