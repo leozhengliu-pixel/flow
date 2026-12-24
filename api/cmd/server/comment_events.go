@@ -161,9 +161,10 @@ func canModerateComment(data *domain.Bootstrap, comment domain.Comment) bool {
 // front of the REST route for it (authorizeCommentTool). The check of the
 // comment itself is made in the write.
 type commentToolWrite struct {
-	// person and role are set when an application acts for a person.
+	// person, role and teams are set when an application acts for a person.
 	person *domain.User
 	role   string
+	teams  []domain.TeamMember
 }
 
 // authorizeCommentTool makes the checks of the REST route that adds a comment to
@@ -203,6 +204,9 @@ func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data 
 			return write, fmt.Errorf("requester access was revoked")
 		}
 		write.person, write.role = &person, role
+		if actor.requester != nil {
+			write.teams = actor.requester.TeamMembers
+		}
 	}
 	path, values := "/api/"+kind+"/"+pathID(resource), map[string]string{"id": resource}
 	if method != http.MethodPost {
@@ -245,6 +249,8 @@ func (write commentToolWrite) allows(s *server, data *domain.Bootstrap, resource
 	if write.person != nil && (adds || !ownComment(data, comment)) {
 		view := *data
 		view.Viewer, view.ViewerRole = *write.person, write.role
+		// The memberships in the write are the application's.
+		view.ViewerTeamIDs, view.TeamMembers = nil, write.teams
 		data = &view
 	}
 	if document, err := documentByID(data, resource); err == nil {
