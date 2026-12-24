@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,10 +47,25 @@ func TestIdentityWritersLockEpochLast(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// An existing manual grant still participates in the invitation.
+		// Check the keys as well as the database-wide wait counter.
+		locked := false
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if strings.Contains(q, "FROM team_memberships") && strings.HasSuffix(q, " FOR UPDATE") {
+				locked = strings.Contains(q, "ORDER BY "+rowLockOrder(f.dialect, "team_id,user_id")) &&
+					slices.Contains(args, any(f.data.Viewer.ID)) && slices.Contains(args, any(user.ID)) && slices.Contains(args, any(id))
+			}
+			if strings.HasPrefix(q, "INSERT INTO team_memberships") && !locked {
+				t.Error("invitation wrote before locking the existing team grant")
+			}
+		})
 		requireLockOrder(t, f, team(f, id, user.ID), epochRow(f), func() error {
-			_, err := f.AcceptInvitation(t.Context(), invitation.Token, user.ID)
+			_, err := f.AcceptInvitation(ctx, invitation.Token, user.ID)
 			return err
 		})
+		if grant, found := originOf(t, f.SQLiteStore, f.data.Workspace.ID, id, user.ID); !locked || !found || grant.Role != "member" || grant.Origin != domain.TeamMemberOriginManual {
+			t.Errorf("existing grant: locked=%v found=%v role=%q origin=%q", locked, found, grant.Role, grant.Origin)
+		}
 	})
 	t.Run("team change", func(t *testing.T) {
 		f, _, _ := lockOrderFixture(t)
