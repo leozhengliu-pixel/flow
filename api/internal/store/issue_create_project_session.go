@@ -155,6 +155,9 @@ func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, field, id str
 	var key string
 	err := tx.QueryRowContext(ctx, "SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='"+field+"' AND record_key=?"+lock, workspace, id).Scan(&key, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
+		if inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, field); err != nil || inline {
+			return err
+		}
 		return errFieldVersionConflict
 	}
 	if err != nil {

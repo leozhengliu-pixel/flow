@@ -422,6 +422,47 @@ func TestIssueCreateProjectRetiredRoot(t *testing.T) {
 	}
 }
 
+func TestIssueCreateInlineWorkflowTargets(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	ws := p.data.Workspace.URLKey
+	cycle := domain.Cycle{ID: "active-cycle", TeamID: p.input.TeamID, Status: "current"}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.inline_workflow", "", nil, func(data *domain.Bootstrap) error {
+		// A separate overlong key keeps each collection in the root.
+		long := strings.Repeat("x", 192)
+		data.Cycles = append(data.Cycles, cycle, domain.Cycle{ID: long})
+		data.States = append(data.States, domain.WorkflowState{ID: long})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	ctx := p.bind(t)
+	for field, id := range map[string]string{"cycles": cycle.ID, "states": *p.input.StateID} {
+		inline, err := metadataFieldStoredInline(ctx, f.db, f.dialect, ws, field)
+		if err != nil || !inline {
+			t.Fatalf("%s inline=%t err=%v", field, inline, err)
+		}
+		tx := beginFenceTx(t, f.SQLiteStore)
+		if err := lockWorkflowTarget(ctx, tx, ws, field, id); err != nil {
+			t.Errorf("inline %s: %v", field, err)
+		}
+		_ = tx.Rollback()
+	}
+	n, err := p.create(ctx, func(data *domain.Bootstrap) error {
+		data.Issues[0].CycleID = &cycle.ID
+		return projectIssueCallback(data)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, err := p.store.IssueRecord(ctx, ws, fmt.Sprintf("issue_%d", n))
+	if err != nil || issue.State.ID != *p.input.StateID || optionalString(issue.CycleID) != cycle.ID {
+		t.Fatalf("stored state=%q cycle=%q err=%v", issue.State.ID, optionalString(issue.CycleID), err)
+	}
+}
+
 func TestIssueCreateSessionCycleLock(t *testing.T) {
 	for _, shape := range []string{"simple", "project"} {
 		t.Run(shape, func(t *testing.T) {
