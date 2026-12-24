@@ -125,7 +125,7 @@ func TestExportRecoveryUnconfirmedCommit(t *testing.T) {
 			}))
 			defer repo.SetWorkspaceCoordinator(nil)
 			ctx := store.WithSQLStatementObserver(t.Context(), func(string) {})
-			f.service.runExport(ctx, item, recovery)
+			f.service.runExport(f.service.coldWorkerContext(ctx), item, recovery)
 			if got := storedExport(t, f, item.ID); !unknown || writes != completion || got.Status != "completed" {
 				t.Fatalf("unconfirmed=%t writes=%d want=%d status=%s", unknown, writes, completion, got.Status)
 			}

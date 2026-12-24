@@ -4292,7 +4292,8 @@ func (s *server) runExport(ctx context.Context, item store.QueuedExport, recover
 	}
 	tryCompletion := func() bool {
 		err := write("completed")
-		return err == nil || errors.Is(err, store.ErrExportInactive) || ctx.Err() != nil
+		// After an unconfirmed commit only the next sweep can decide what remains.
+		return err == nil || errors.Is(err, store.ErrExportInactive) || errors.Is(err, store.ErrCommitOutcomeUnknown) || ctx.Err() != nil
 	}
 	if !recoverJob && tryCompletion() {
 		return
