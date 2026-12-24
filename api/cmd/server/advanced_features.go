@@ -4191,10 +4191,13 @@ func (s *server) runExport(ctx context.Context, item store.QueuedExport, recover
 	id := item.ID
 	scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "exportJobs", ID: id}}}
 	started := time.Now().UTC().Format(time.RFC3339Nano)
+	canRefresh := recoverJob
 	write := func(action string) error {
-		err := s.store.MutateWorkspaceScoped(store.WithExportAttempt(ctx, item.RecoveryAt), item.Workspace, "export."+action, id, nil, scope, func(data *domain.Bootstrap) error {
+		stale := false
+		mutate := func(data *domain.Bootstrap) error {
 			index := slices.IndexFunc(data.ExportJobs, func(job domain.ExportJob) bool { return job.ID == id })
-			if index < 0 || data.Workspace.DeletionRequestedAt != nil || data.ExportJobs[index].Status != "queued" || data.ExportJobs[index].RecoveryAt != item.RecoveryAt {
+			stale = index < 0 || data.ExportJobs[index].Status != "queued" || data.ExportJobs[index].RecoveryAt != item.RecoveryAt
+			if stale || data.Workspace.DeletionRequestedAt != nil {
 				return store.ErrExportInactive
 			}
 			job := &data.ExportJobs[index]
@@ -4203,7 +4206,7 @@ func (s *server) runExport(ctx context.Context, item store.QueuedExport, recover
 				return nil
 			}
 			now := time.Now().UTC()
-			job.Status, job.CompletedAt, job.RecoveryAt = action, &now, ""
+			job.Status, job.CompletedAt, job.RecoveryAt, job.RetriedAt = action, &now, "", ""
 			if action == "completed" {
 				job.Filename = data.Workspace.URLKey + "-export-" + now.Format("2006-01-02") + "." + job.Format
 			} else {
@@ -4211,7 +4214,18 @@ func (s *server) runExport(ctx context.Context, item store.QueuedExport, recover
 			}
 			appendAudit(data, action, "export", id, nil)
 			return nil
-		})
+		}
+		apply := func() error {
+			return s.store.MutateWorkspaceScoped(store.WithExportAttempt(ctx, item.RecoveryAt), item.Workspace, "export."+action, id, nil, scope, mutate)
+		}
+		err := apply()
+		// SQL may have found a job before the peer change reached this server.
+		if canRefresh && stale && errors.Is(err, store.ErrExportInactive) {
+			canRefresh = false
+			if err = s.store.RefreshMetadataRecord(ctx, item.Workspace, "exportJobs", id); err == nil {
+				err = apply()
+			}
+		}
 		if err != nil && !errors.Is(err, store.ErrExportInactive) && ctx.Err() == nil {
 			log.Printf("Export %s: could not record %s: %s", id, action, requestErrorCode(err))
 		}
