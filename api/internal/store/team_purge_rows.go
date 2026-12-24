@@ -3,7 +3,7 @@ package store
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+	"encoding/gob"
 	"errors"
 	"io"
 	"slices"
@@ -11,7 +11,7 @@ import (
 
 // Keep one page per input. Larger purges sort runs on the existing scratch
 // quota. Only the globally merged order may be used for row locks.
-type teamPurgeRows[T any] struct {
+type teamPurgeRows[T string | RecordKey | issueStatsKey] struct {
 	owner   ResourceRead
 	ctx     context.Context
 	compare func(T, T) int
@@ -78,7 +78,8 @@ func (r *teamPurgeRows[T]) spill() error {
 func (r *teamPurgeRows[T]) writeRun(n int) error {
 	run := teamPurgeRun{start: r.file.bytes}
 	buf := bufio.NewWriterSize(r.file, 32<<10)
-	enc := json.NewEncoder(buf)
+	// Gob stores length-prefixed string bytes, including non-UTF-8 keys.
+	enc := gob.NewEncoder(buf)
 	if n == 0 {
 		for _, row := range r.page {
 			if err := enc.Encode(row); err != nil {
@@ -102,10 +103,10 @@ func (r *teamPurgeRows[T]) writeRun(n int) error {
 }
 
 func (r *teamPurgeRows[T]) merge(runs []teamPurgeRun, visit func(T) error) error {
-	readers := make([]*json.Decoder, len(runs))
+	readers := make([]*gob.Decoder, len(runs))
 	heads := make([]T, len(runs))
 	for i, run := range runs {
-		readers[i] = json.NewDecoder(io.NewSectionReader(r.file, run.start, run.end-run.start))
+		readers[i] = gob.NewDecoder(io.NewSectionReader(r.file, run.start, run.end-run.start))
 		if err := readers[i].Decode(&heads[i]); err != nil {
 			return err
 		}

@@ -287,6 +287,7 @@ dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
+dialect	./cmd/server	TestDocumentInlineProjectsPendingCheckpoint
 dialect	./cmd/server	TestDocumentInlineStandaloneSave
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
@@ -2900,8 +2901,12 @@ dialect	./internal/store	TestSmallRecordWriterBehindPeer
 dialect	./internal/store	TestSummaryFallbackSessionOrder
 dialect	./internal/store	TestSyncChangesSnapshotSequencing
 dialect	./internal/store	TestTeamCreateDisplayProjection
+dialect	./internal/store	TestTeamPurgeChangedIssueCount
+dialect	./internal/store	TestTeamPurgeCounterOrder
 dialect	./internal/store	TestTeamPurgeLocksBeforePolicy
 dialect	./internal/store	TestTeamPurgePagedStatistics
+dialect	./internal/store	TestTeamPurgePublicationUnderReadLoad
+dialect	./internal/store	TestTeamPurgeSQLiteSpillKeyOrder
 dialect	./internal/store	TestTeamPurgeWorkAdmission
 dialect	./internal/store	TestTeamSetupPeerBeforeCreate
 dialect	./internal/store	TestTeamStartupArchiveBurst

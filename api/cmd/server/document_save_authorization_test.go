@@ -147,3 +147,22 @@ func TestDocumentSaveDirectoryEpoch(t *testing.T) {
 		check("changed directory")
 	})
 }
+
+func TestDocumentInlineProjectsPendingCheckpoint(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	doc := f.create(t, "Before")
+	fixture := initiativeLinkFixture{key: f.db.key}
+	fixture.repository = f.db.repo
+	inlineCollections(t, fixture, f.db.sqlDB(t), "repeated", "projects")
+	receipt := f.patch(t, f.owner, doc, f.first, http.StatusAccepted)
+	if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || head.Receipt != receipt.Receipt {
+		t.Fatal("expected pending checkpoint", err)
+	}
+	saved := authRequest[domain.Document](t, f.owner, http.MethodPatch, f.path(doc.ID), map[string]any{"title": "After"}, f.db.key, http.StatusOK)
+	if saved.Title != "After" || saved.Content != checkpointHTTPBase+" first" {
+		t.Fatalf("title %q content %q", saved.Title, saved.Content)
+	}
+	if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || head.Receipt != "" {
+		t.Fatal("checkpoint not consumed", err)
+	}
+}
