@@ -397,7 +397,8 @@ import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
-import { isConnectivityError, realtimeClientId } from '@/lib/api-client'
+import { waitToRetry, transientReadFailure } from '@/lib/read-retry'
+import { cancelPendingReads, isConnectivityError, realtimeClientId } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
@@ -489,8 +490,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return () => { cancelAnimationFrame(committed); cancelAnimationFrame(painted); clearTimeout(fallback); };
   }, []);
   const [account, setAccount] = useState<AccountBootstrap | null>(localStartup?.account ?? null),
-    [bootstrapError, setError] = useState<boolean | { projectRequestKey: string }>(false);
-  const error = bootstrapError === true;
+    [bootstrapError, setError] = useState<boolean | { projectRequestKey: string } | "unavailable">(false);
+  const error = bootstrapError === true || bootstrapError === "unavailable";
   const [{ data: baseData, deletedLabels }, setData] = useReducer(workspaceDataReducer, localStartup?.data ?? null, data => ({ data, deletedLabels: new Map() }));
   const [session, setSession] = useState<AuthSession | null>(localStartup?.session ?? null);
   const [pendingEdits, setPendingEdits] = useState<LocalOutboxView>();
@@ -612,7 +613,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }));
   useLayoutEffect(() => localStoreShadow.listen(), [localStoreShadow]);
   const startupRequest = useRef<ReturnType<typeof takeStartup> | undefined>(undefined);
+  const cancelWorkspaceRead = useRef<(() => void) | undefined>(undefined);
+  const resetWorkspaceReads = useCallback(() => {
+    cancelPendingReads();
+    cancelWorkspaceRead.current?.();
+    bootstrapRequest.current?.controller.abort();
+    bootstrapRequest.current?.release();
+    bootstrapRequest.current = null;
+    bootstrapFailures.current = { key: '', count: 0 };
+    refusedBootstrap.current = undefined;
+    retryWorkspace.current = undefined;
+    setSnapshotConfirmationRetry(undefined);
+    setError(false);
+  }, []);
   const endSession = useCallback((previousViewerId?: string) => {
+    resetWorkspaceReads();
     if (!sessionViewerRef.current) {
       if (startupRequest.current) markSignedOut();
       return;
@@ -627,7 +642,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setData(null);
     setAccount(null);
     setSession(null);
-  }, [localStoreShadow]);
+  }, [localStoreShadow, resetWorkspaceReads]);
   useEffect(() => onLocalStoreSessionEnd(endSession, () => sessionViewerRef.current), [endSession]);
   useEffect(() => () => localStoreShadow.stop(), [localStoreShadow]);
   useEffect(() => localStoreShadow.scope(session?.user.id, data?.workspace.urlKey), [localStoreShadow, session?.user.id, data?.workspace.urlKey]);
@@ -824,6 +839,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // A streamed bootstrap can be cut short (a queued request, a transient
   // disconnect). Retry before replacing the cache-backed page with an error.
   const bootstrapFailures = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+  const refusedBootstrap = useRef<{ key: string; location: string } | undefined>(undefined);
+  const retryWorkspace = useRef<(() => void) | undefined>(undefined);
   const [bootstrapRetry, setBootstrapRetry] = useState(0);
   const initialIssueRef = useRef<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [authReady, setAuthReady] = useState(Boolean(localStartup));
@@ -1032,6 +1049,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
   }, []);
   const handleAuthenticated = useCallback((authenticated: AuthSession, returnTo?: string) => {
+    resetWorkspaceReads();
     const viewerId = authenticated.user.id;
     const previousViewerId = sessionViewerRef.current;
     if (previousViewerId && previousViewerId !== viewerId) clearNavigationCache(previousViewerId);
@@ -1045,7 +1063,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setError(false);
     navigateTo(authReturnPath(returnTo), { replace: true });
     refreshAfterConfirmedWrite(loadAccount);
-  }, [loadAccount, navigateTo]);
+  }, [loadAccount, navigateTo, resetWorkspaceReads]);
   const refreshAccountAfterWrite = (viewerId: string) => refreshAfterConfirmedWrite(async () => {
     const next = await fetchAccountBootstrap();
     if (sessionViewerRef.current !== viewerId || next.viewer.id !== viewerId) return;
@@ -1058,7 +1076,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return { ...current, workspaces: [...workspaces, membership], lastWorkspaceKey: membership.workspace.urlKey };
     });
   };
+  const signOut = async () => {
+    resetWorkspaceReads();
+    await logoutAccount();
+    endSession();
+    navigateTo('/login', { replace: true });
+  };
   const load = async () => {
+    if (retryWorkspace.current) return retryWorkspace.current();
     const key = data?.workspace.urlKey || requestedWorkspaceKey;
     if (!key) return;
     setError(false);
@@ -1332,8 +1357,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setError(true);
       return;
     }
+    // Dropping a refused snapshot changes loadedWorkspaceKey and runs this effect again.
+    const refused = refusedBootstrap.current;
+    refusedBootstrap.current = undefined;
     const baseRequestKey = bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection);
     const requestKey = localIssueRoute ? `${baseRequestKey}:local-store` : syncBootstrapRequestKey(baseRequestKey, useSyncSurface);
+    if (refused?.key === requestKey && refused.location === locationKey.current && !loadedWorkspaceKey) return;
     // An in-workspace detail uses its authorized record and history loaders.
     // Keep the retained directory and issue-list checkpoint for the Back path.
     const checkpoint = localCheckpointRef.current;
@@ -1342,11 +1371,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const refreshIssueId = refreshIdentifier ? openIssueDetailId.current : undefined;
     // Navigating between issues can keep the same projection but needs a new record read.
     const inFlightKey = refreshIdentifier ? `${requestKey}:${refreshIdentifier}` : requestKey;
+    const reuse = () => {
+      bootstrapFailures.current = { key: '', count: 0 };
+      setError(false);
+    };
     if (bootstrapProjection === 'issue-detail' && checkpoint?.viewerId === account.viewer.id &&
         checkpoint.workspaceKey === requestedWorkspaceKey && dataRef.current?.workspace.id === requestedWorkspace.id &&
-        loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return;
+        loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return reuse();
     // Reuse keeps the loaded request key so Back can keep the same directory.
-    if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return;
+    if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return reuse();
     const navigation = bootstrapNavigationDecision({
       current: dataRef.current,
       requestedWorkspaceKey,
@@ -1355,14 +1388,28 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       loadedRequestKey: loadedBootstrapRequestKey.current,
       inFlightKey: bootstrapRequest.current?.key,
     });
-    if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return;
+    if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return reuse();
     const resetWait = syncResetWait(syncResets.current, syncResetKey(account.viewer.id, requestedWorkspaceKey, syncSurface), Date.now());
     if (resetWait) {
       const backoff = setTimeout(() => setBootstrapRetry(value => value + 1), resetWait);
       return () => clearTimeout(backoff);
     }
     let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryWait: AbortController | undefined;
+    const count = bootstrapFailures.current.key === inFlightKey ? bootstrapFailures.current.count : 0;
+    const retry = () => {
+      if (cancelled || !retryWait) return;
+      retryWait.abort();
+      retryWait = undefined;
+      setSnapshotConfirmationRetry(undefined);
+      setBootstrapRetry(value => value + 1);
+    };
+    const manualRetry = () => {
+      setError(false);
+      retry();
+    };
+    // A click during a background request joins the active read.
+    if (count > 2) retryWorkspace.current = manualRetry;
     const replacesLoadedRows = projectListProjection && loadedWorkspaceKey === requestedWorkspaceKey;
     if (loadedWorkspaceKey !== requestedWorkspaceKey || loadedBootstrapRequestKey.current && loadedBootstrapRequestKey.current !== requestKey) {
       // The local-store journal must confirm access before any retained issues enter the UI.
@@ -1378,7 +1425,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (loadedWorkspaceKey !== requestedWorkspaceKey) {
         setData(current => hydrateWorkspaceNavigation({ current, cached: cachedNavigation, requestedWorkspaceKey, viewerId: account.viewer.id, preview: initialIssueRef.current }));
       }
-      setError(false);
+      if (count <= 2) setError(false);
       if (cachedNavigation && loadedWorkspaceKey !== requestedWorkspaceKey) {
         // The cached snapshot is unverified. The inbox must show the server's
         // rows even when the bootstrap stream never finishes.
@@ -1394,6 +1441,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const load = async (signal: AbortSignal) => {
       const next = await fetchRouteBootstrap(requestedWorkspaceKey, bootstrapProjection, signal);
+      if (signal.aborted) {
+        syncClientFor(next)?.dispose();
+        signal.throwIfAborted();
+      }
       if (!refreshIdentifier || next.workspace.id !== requestedWorkspace.id || next.viewer.id !== account.viewer.id) return next;
       // A detail bootstrap only includes directory data. Recheck the open issue
       // before replacing the view so its picker stays mounted through the refresh.
@@ -1416,13 +1467,26 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const request = bootstrapRequest.current;
     const clear = () => { request.release(); if (bootstrapRequest.current === request) bootstrapRequest.current = null; };
-    void request.promise.then(clear, clear);
-    settleBootstrapRequest(request, load)
+    const settled = settleBootstrapRequest(request, load);
+    void settled.then(clear, clear);
+    settled
       .then(next => {
         if (cancelled) return;
-        if (request.controller.signal.aborted || next.viewer.id!==sessionViewerRef.current) { syncClientFor(next)?.dispose(); return; }
-        if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) return;
+        if (request.controller.signal.aborted || next.viewer.id !== sessionViewerRef.current) {
+          syncClientFor(next)?.dispose();
+          request.controller.signal.throwIfAborted();
+          retryWorkspace.current = undefined;
+          return;
+        }
+        if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) {
+          syncClientFor(next)?.dispose();
+          retryWorkspace.current = undefined;
+          setBootstrapRetry(value => value + 1);
+          return;
+        }
+        retryWorkspace.current = undefined;
         bootstrapFailures.current = { key: '', count: 0 };
+        setError(false);
         rememberWorkspace(account.viewer.id, requestedWorkspaceKey);
         loadedBootstrapRequestKey.current=requestKey;
         const checkpoint = localStoreLoadedWorkspace(next)?.checkpoint;
@@ -1456,7 +1520,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (replacesSnapshot) confirmSnapshot(requestedWorkspaceKey);
       })
       .catch((error) => {
-        if (cancelled || refreshIdentifier && openIssueIdentifier.current !== refreshIdentifier) return;
+        if (cancelled) return;
+        retryWorkspace.current = undefined;
+        if (refreshIdentifier && openIssueIdentifier.current !== refreshIdentifier) {
+          setBootstrapRetry(value => value + 1);
+          return;
+        }
         const dropInvalidatedBaseline = () => {
           if (!invalidatedBaseline || localCheckpointRef.current !== invalidatedBaseline) return;
           localCheckpointRef.current = undefined;
@@ -1470,16 +1539,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           setData(current => current?.workspace.urlKey === requestedWorkspaceKey && current.viewer.id === account.viewer.id ? null : current);
           return true;
         };
-        // A definite refusal is not transient; only retry a cancelled/partial
-        // stream. Exhausting the retries surfaces the usual error state.
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !isConnectivityError(error) && !(error.status === 429 && showsUnconfirmed(account.viewer.id, requestedWorkspaceKey))) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !transientReadFailure(error)) {
+          bootstrapFailures.current = { key: '', count: 0 };
+          if (loadedWorkspaceKey === requestedWorkspaceKey && (invalidatedBaseline || showsUnconfirmed(account.viewer.id, requestedWorkspaceKey) || [401, 403, 404].includes(error.status))) refusedBootstrap.current = { key: requestKey, location: locationKey.current };
           // A cached view the server refused is dropped with every cache of the workspace, never kept on screen.
           dropInvalidatedBaseline();
           if (showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             dropUnconfirmed();
           }
-          if ([401, 403].includes(error.status)) {
+          if ([401, 403, 404].includes(error.status)) {
             clearNavigationCache(account.viewer.id, requestedWorkspaceKey);
             const rejected = syncClientFor(dataRef.current);
             if (rejected?.manifest.core.workspace.urlKey === requestedWorkspaceKey && rejected.manifest.viewerId === account.viewer.id) rejected.requestReset();
@@ -1487,35 +1556,32 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }
           setError(true); return;
         }
-        const count = bootstrapFailures.current.key === requestKey ? bootstrapFailures.current.count : 0;
-        if (showsUnconfirmed(account.viewer.id, requestedWorkspaceKey)) {
-          // Unreachable, busy or failing server: only a refusal drops a cached view. It stays on screen with its
-          // writes held, and the load is tried again with backoff until the server answers.
-          bootstrapFailures.current = { key: requestKey, count: count + 1 };
-          // Held writes stay bounded (each fails as retryable after its own wait); the person can also ask for
-          // the next attempt now instead of waiting out the backoff.
-          const retry = () => {
-            if (retryTimer) clearTimeout(retryTimer);
-            retryTimer = undefined;
-            setSnapshotConfirmationRetry(undefined);
-            setBootstrapRetry(value => value + 1);
-          };
-          retryTimer = setTimeout(retry, count < 2 ? 400 : startupRetryDelay(count - 2));
-          setSnapshotConfirmationRetry(retry);
-          return;
+        const cached = showsUnconfirmed(account.viewer.id, requestedWorkspaceKey);
+        const transient = transientReadFailure(error) || request.controller.signal.aborted;
+        if (cached || transient || count < 2) {
+          bootstrapFailures.current = { key: inFlightKey, count: count + 1 };
+          retryWait = new AbortController();
+          void waitToRetry(retryWait.signal, count, error, 400).then(retry, () => undefined);
+          if (cached) setSnapshotConfirmationRetry(retry);
+          if (count < 2 || cached && !invalidatedBaseline && (!syncSurface || replacesLoadedRows)) return;
+          retryWorkspace.current = manualRetry;
+          // Retain a matching workspace when the existing view can still render it.
+          const current = dataRef.current;
+          if (current?.workspace.id === requestedWorkspace.id && current.viewer.id === account.viewer.id &&
+              !invalidatedBaseline && !replacesLoadedRows && current.sync?.surface === syncSurface) return;
+        } else {
+          bootstrapFailures.current = { key: '', count: 0 };
         }
-        if (count < 2) {
-          bootstrapFailures.current = { key: requestKey, count: count + 1 };
-          retryTimer = setTimeout(() => setBootstrapRetry(value => value + 1), 400);
-          return;
-        }
-        bootstrapFailures.current = { key: '', count: 0 };
-        // A failing server is no refusal. The invalidated baseline passed a same-epoch manifest check, so its
-        // rows stay loaded behind the usual error state and Retry replaces them. Only a refusal above drops them.
-        setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : true);
+        setError(syncSurface === 'projects-page' ? { projectRequestKey: requestKey } : 'unavailable');
       });
-    return () => { cancelled = true; if (retryTimer) { clearTimeout(retryTimer); setSnapshotConfirmationRetry(undefined); } };
-  }, [account, bootstrapRetry, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
+    const cancel = () => {
+      cancelled = true;
+      retryWorkspace.current = undefined;
+      if (retryWait) { retryWait.abort(); setSnapshotConfirmationRetry(undefined); }
+    };
+    cancelWorkspaceRead.current = cancel;
+    return () => { cancel(); cancelWorkspaceRead.current = undefined; };
+  }, [account, bootstrapRetry, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -5784,14 +5850,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       onOpenSettings={(page = 'workspace') => navigateTo(settingsPath(snapshot.workspace.urlKey, snapshot.viewerRole === 'admin' ? page : 'preferences'))}
       onSwitchWorkspace={switchWorkspace}
       onCreateWorkspace={() => navigateTo(workspaceOnboardingPath())}
-      onLogout={async () => {
-        await logoutAccount();
-        setSession(null);
-        setAccount(null);
-        setData(null);
-        clearNavigationCache();
-        navigateTo('/login', { replace: true });
-      }}
+      onLogout={signOut}
     />
   );
   const workspaceIssuePage = (snapshot: BootstrapData, onOpenIssue?: IssueExplorerPageProps['onOpenIssue']) => {
@@ -5954,14 +6013,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               workspace ? `/${encodeURIComponent(workspace.urlKey)}` : "/",
             );
           }}
-          onLogout={async () => {
-            await logoutAccount();
-            setSession(null);
-            setAccount(null);
-            setData(null);
-            clearNavigationCache();
-            navigateTo("/login", { replace: true });
-          }}
+          onLogout={signOut}
         />
       </Suspense>
     );
@@ -6006,6 +6058,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }
   if (projectRequestKey && typeof bootstrapError === 'object' && bootstrapError.projectRequestKey === projectRequestKey) {
     return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={() => {
+      if (retryWorkspace.current) return retryWorkspace.current();
       setError(false);
       setBootstrapRetry(value => value + 1);
     }} />);
@@ -6046,7 +6099,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     </>);
   }
   if (!data && !error && route.kind !== "issue" && (!previewIssue || previewIssue.isSummary)) return withStore(<AppStartup />);
-  if (!data && error && route.kind === 'document' && account.workspaces.some(({ workspace }) => workspace.urlKey === requestedWorkspaceKey)) {
+  if (!data && error && (route.kind === 'document' || bootstrapError === 'unavailable') && account.workspaces.some(({ workspace }) => workspace.urlKey === requestedWorkspaceKey)) {
     return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={load} />);
   }
   if (!data)
@@ -6056,14 +6109,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           requestedWorkspaceKey ? (
             <OrganizationNotFound
               orgKey={requestedWorkspaceKey}
-              onLogout={async () => {
-                await logoutAccount();
-                setSession(null);
-                setAccount(null);
-                setData(null);
-                clearNavigationCache();
-                navigateTo("/login", { replace: true });
-              }}
+              onLogout={signOut}
             />
           ) : (
             <ErrorState retry={load} />
@@ -6159,14 +6205,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           onEditAPIKey={(key) =>
             navigateTo(apiKeyEditPath(data.workspace.urlKey, key.id))
           }
-          onLogout={async () => {
-            await logoutAccount();
-            setSession(null);
-            setAccount(null);
-            setData(null);
-            clearNavigationCache();
-            navigateTo("/login", { replace: true });
-          }}
+          onLogout={signOut}
           onNavigateAgent={() => navigateTo(agentPath(data.workspace.urlKey))}
           onOpenAgentHistory={() =>
             navigateTo(`${agentPath(data.workspace.urlKey)}?history=1`)
@@ -7009,14 +7048,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         {!workspaceValid && (
           <OrganizationNotFound
             orgKey={requestedWorkspaceKey || data.workspace.urlKey}
-            onLogout={async () => {
-              await logoutAccount();
-              setSession(null);
-              setAccount(null);
-              setData(null);
-              clearNavigationCache();
-              navigateTo("/login", { replace: true });
-            }}
+            onLogout={signOut}
           />
         )}
         {workspaceValid && !teamValid && (

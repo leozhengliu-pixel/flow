@@ -1,3 +1,6 @@
+import { clearStoredNavigation, writeNavigationCache } from '@/lib/navigation-cache'
+import * as surfaces from '@/lib/resource-window-adapters'
+import { ApiError } from '@/lib/api-client'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -20,7 +23,10 @@ vi.mock('@/lib/route-pages', async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  clearStoredNavigation()
   localStorage.clear()
 })
 
@@ -28,14 +34,14 @@ function Location() {
   return <output>{useLocation().pathname}</output>
 }
 
-async function openPage(path: string) {
+async function openPage(path: string, bootstrap?: () => Promise<Response>) {
   const data = makeBootstrap({ userSettings: {} })
   const sessionViewer = vi.fn(() => viewer)
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: sessionViewer() })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url.startsWith('/api/invite-links/preview/')) return Response.json({ token: 'link', workspace: data.workspace })
-    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url === '/api/issue-records/bootstrap') return bootstrap?.() ?? Response.json(data)
     if (url === '/api/auth/logout') return new Response(null, { status: 204 })
     return Response.json([])
   })
@@ -140,4 +146,153 @@ it.each(['before mount', 'during account load', 'during store cleanup'])('rechec
     cleanup.mockRestore()
     window.history.replaceState(null, '', '/')
   }
+})
+
+const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it.each([503, 429, 'offline'])('recovers a workspace after the quick tries (%s)', async status => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap')
+    .mockRejectedValue(typeof status === 'number' ? new ApiError('busy', status) : new TypeError('offline'))
+  await openPage('/workspace/settings/account/preferences')
+  for (const delay of [400, 400, 30_000, 60_000, 60_000, 60_000, 60_000, 60_000]) await advance(delay)
+  expect(read).toHaveBeenCalledTimes(9)
+  await advance(59_999)
+  expect(read).toHaveBeenCalledTimes(9)
+  read.mockResolvedValue(makeBootstrap({ userSettings: {} }))
+  await advance(1)
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(10)
+})
+
+it.each(['online', 'visibilitychange', 'Retry'])('retries the document workspace once on %s', async event => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/document/plan-abc')
+  for (const delay of [400, 400, 1000, 2000, 4000]) await advance(delay)
+  const before = read.mock.calls.length
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  expect(screen.getByText('Unable to load workspace')).toBeVisible()
+  await act(async () => {
+    if (event === 'Retry') fireEvent.click(retry)
+    else {
+      const target = event === 'online' ? window : document
+      target.dispatchEvent(new Event(event))
+      target.dispatchEvent(new Event(event))
+    }
+  })
+  await advance(2000)
+  expect(read).toHaveBeenCalledTimes(before + 1)
+  expect(screen.getByText('Unable to load workspace')).toBeVisible()
+})
+
+it.each([401, 403, 404])('stops workspace recovery on %i', async status => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap')
+    .mockRejectedValueOnce(new ApiError('busy', 503))
+    .mockRejectedValue(new ApiError('refused', status))
+  await openPage('/workspace/settings/account/preferences')
+  await advance(400)
+  expect(read).toHaveBeenCalledTimes(2)
+  window.dispatchEvent(new Event('online'))
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('cancels the cached workspace wait before signing out', async () => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  const before = read.mock.calls.length
+  let finish!: () => void
+  vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { finish = () => resolve(new Response(null, { status: 204 })) }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+  try {
+    window.dispatchEvent(new Event('online'))
+    await advance(3000)
+    expect(read).toHaveBeenCalledTimes(before)
+  } finally { await act(async () => finish()) }
+})
+
+it('pauses bootstrap retries while hidden and wakes once within two seconds', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/document/plan-abc')
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  window.dispatchEvent(new Event('online'))
+  await advance(5000)
+  expect(read).toHaveBeenCalledTimes(1)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(999)
+  expect(read).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('honors the workspace retry deadline without an inner busy loop', async () => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockImplementation((_key, _surface, legacy) => legacy())
+  const busy = vi.fn(async () => Response.json({}, { status: 503, headers: { 'Retry-After': '90' } }))
+  await openPage('/workspace/document/plan-abc', busy)
+  await advance(89_999)
+  expect(busy).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(busy).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('shows loading feedback and recovers when a timed out workspace read resolves late', async () => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/document/plan-abc')
+  await advance(400)
+  await advance(400)
+  let finish!: () => void
+  read.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(makeBootstrap()) }))
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await advance(0)
+  expect(screen.queryByText('Unable to load workspace')).toBeNull()
+  await advance(30_001)
+  await act(async () => finish())
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await advance(0)
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+it('keeps Retry usable if a timed out background read never settles', async () => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/document/plan-abc')
+  await advance(400)
+  await advance(400)
+  read.mockImplementationOnce(() => new Promise(() => {}))
+  await advance(30_000)
+  expect(read).toHaveBeenCalledTimes(4)
+  await advance(30_001)
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await advance(0)
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+it.each([false, true])('opens a workspace in a hidden tab and defers only the retry (busy %s)', async busy => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockResolvedValue(makeBootstrap({ userSettings: {} }))
+  if (busy) read.mockRejectedValueOnce(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(1)
+  if (busy) {
+    expect(screen.queryByText('Sign out')).toBeNull()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advance(2000)
+    expect(read).toHaveBeenCalledTimes(2)
+  }
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
 })

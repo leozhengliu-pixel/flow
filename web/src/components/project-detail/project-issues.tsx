@@ -566,7 +566,7 @@ export function ProjectIssues({
         onContextAction={contextAction} onPropertyChange={changeProperty} onSelectIssue={select}
         onCreateIssue={group => onCreateIssue(project.id, milestoneScope?.id, group.createContext)}
         onGroupCollapsedChange={(id, value) => setCollapsed(current => { const next = new Set(current); if (value) next.add(id); else next.delete(id); return next })}
-      /> : scoped.loading || scoped.error ? <MyIssuesList groups={[]} loading={scoped.loading} error={scoped.error} /> : (display.layout === "board" ? allGroups : groups).length > 0 &&
+      /> : scoped.loading || scoped.error ? <MyIssuesList groups={[]} loading={scoped.loading} error={scoped.error} onClearError={scoped.retry} /> : (display.layout === "board" ? allGroups : groups).length > 0 &&
         (display.layout === "list" ? (
           <MyIssuesList
             collapsedGroupIds={collapsed}

@@ -10,7 +10,7 @@ type Dimension = 'status'|'priority'|'assignee'|'label'
 type SegmentDimension = Dimension|'none'
 type InsightRow = { id: string; label: string; count: number; color: string }
 
-export function ProjectInsights({ issues, labels, users, loading, error }: { issues: Issue[]; labels: IssueLabel[]; users: User[]; loading?: boolean; error?: boolean }) {
+export function ProjectInsights({ issues, labels, users, loading, error, onRetry }: { issues: Issue[]; labels: IssueLabel[]; users: User[]; loading?: boolean; error?: boolean; onRetry?: () => void }) {
   const { t } = useI18n()
   const [slice, setSlice] = useState<Dimension>('status')
   const [segment, setSegment] = useState<SegmentDimension>('none')
@@ -22,7 +22,7 @@ export function ProjectInsights({ issues, labels, users, loading, error }: { iss
   const max = Math.max(1, ...rows.map(row => row.count))
   const csv = ['Group,Issue count', ...rows.map(row => `"${row.label.replaceAll('"', '""')}",${row.count}`)].join('\n')
   if (loading || error) return <aside aria-label={t('Project insights')} className="project-insights">
-    <div role={error ? 'alert' : 'status'}>{t(error ? 'Could not load insights' : 'Loading issues')}</div>
+    <div role={error ? 'alert' : 'status'}>{t(error ? 'Could not load insights' : 'Loading issues')}{error && onRetry && <button type="button" onClick={onRetry}>{t('Try again')}</button>}</div>
   </aside>
   return <aside aria-label="Project insights" className={`project-insights ${fullscreen ? 'is-fullscreen' : ''}`}>
     <header><div><strong>{total}</strong><span>issues</span></div><div><button aria-label={fullscreen ? 'Exit fullscreen' : 'Expand to fullscreen'} onClick={() => setFullscreen(value => !value)} title={fullscreen ? 'Exit fullscreen' : 'Expand to fullscreen'} type="button">{fullscreen ? <Shrink size={14}/> : <Expand size={14}/>}</button><DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Insights display options" type="button"><Settings2 size={14}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="project-detail-page__menu project-insights__display-menu" sideOffset={5}><DropdownMenu.CheckboxItem checked={showEmpty} onCheckedChange={value => setShowEmpty(Boolean(value))}><span>Show empty groups</span>{showEmpty && <Check size={13}/>}</DropdownMenu.CheckboxItem></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root><DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Open menu" type="button"><MoreHorizontal size={14}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="project-detail-page__menu" sideOffset={5}><DropdownMenu.Item onSelect={() => void navigator.clipboard.writeText(csv).then(() => toast.success('Insight copied as CSV'))}><span>Copy as CSV</span></DropdownMenu.Item><DropdownMenu.Item onSelect={() => { setSlice('status'); setSegment('priority'); setShowEmpty(false) }}><span>Reset insight</span></DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root></div></header>

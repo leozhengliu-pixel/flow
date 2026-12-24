@@ -14,6 +14,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
 - Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
+- Issue views offer Try again when loading fails and show progress while a new read runs.
+- Workspaces and issue lists load in background tabs. After a failure they wait for a visible tab and follow the server’s retry delay. Retry shows loading progress again.
+- During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
+- Signing out cancels pending reads and clears workspace retry counts.
+- Issue lists and totals clear immediately when access changes or the workspace resets.
+- Realtime connections allow 90 seconds for the first event and resume from the last applied change after sleep.
+- Realtime connections send streaming headers only when the first event is ready.
+- Issue lists and summaries show the existing error after three failed attempts and keep trying while the tab is visible.
+- When the server shuts down during a realtime connection attempt, it tells the client when to try again.
+- Issue lists and counts keep their current results and retry when the server is temporarily busy.
+- Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
+- Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
+- When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
 - Open project lists keep your place as team changes add or remove projects you can see.
 - Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.
