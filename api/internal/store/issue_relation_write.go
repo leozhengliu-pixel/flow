@@ -84,12 +84,23 @@ func lockDiscoveredIssues(ctx context.Context, rows *issueMutationRows, records 
 	if rows.tx.dialect == "sqlite" {
 		return nil
 	}
-	locked, err := readIssueRows(ctx, rows.tx, rows.workspace, sortedKeys(records), true, rows.owner.reserve)
+	raw := make(map[string][]byte, len(records))
+	for id, record := range records {
+		raw[id] = record.raw
+	}
+	return lockIssuePreimages(ctx, rows.tx, rows.workspace, raw, rows.owner.reserve)
+}
+
+func lockIssuePreimages(ctx context.Context, tx *sqlTx, workspace string, raw map[string][]byte, reserve func(context.Context, uint64) error) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	locked, err := readIssueRows(ctx, tx, workspace, sortedKeys(raw), true, reserve)
 	if err != nil {
 		return err
 	}
-	for id, record := range records {
-		if !bytes.Equal(record.raw, locked[id]) {
+	for id, before := range raw {
+		if !bytes.Equal(before, locked[id]) {
 			return ErrConcurrentWrite
 		}
 	}

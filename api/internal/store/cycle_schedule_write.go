@@ -265,7 +265,7 @@ func scopedImageEditorDocument(profile scopedImageWriteProfile, data domain.Boot
 	return ""
 }
 
-func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string) (map[string]storedIssueRecord, error) {
+func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string, lock bool) (map[string]storedIssueRecord, error) {
 	if err := r.owner.reserve(ctx, uint64(len(ids))*256+64<<10); err != nil {
 		return nil, err
 	}
@@ -279,7 +279,7 @@ func (r *scopedImageAttempt) issueRecords(ctx context.Context, ids []string) (ma
 	}
 	records := map[string]storedIssueRecord{}
 	for start := 0; start < len(pending); start += 1000 {
-		batch, err := r.rows.load(ctx, pending[start:min(start+1000, len(pending))], true)
+		batch, err := r.rows.load(ctx, pending[start:min(start+1000, len(pending))], lock)
 		if err != nil {
 			return nil, err
 		}
@@ -605,9 +605,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		var records map[string]storedIssueRecord
 		if deleting {
-			records, err = deletion.loadRecords(ctx, attempt, tx, workspace, direct, cloned)
+			records, err = deletion.loadRecords(ctx, attempt, tx, workspace, direct, cloned, simpleDelete)
 		} else {
-			records, err = attempt.issueRecords(ctx, ids)
+			records, err = attempt.issueRecords(ctx, ids, true)
 		}
 		if err != nil {
 			return err

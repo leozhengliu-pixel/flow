@@ -127,10 +127,11 @@ func (p *issueDeleteImage) checkAccess(ctx context.Context, s *SQLiteStore, tx *
 	return errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 }
 
-func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImageAttempt, tx *sqlTx, workspace string, scope MutationScope, source *metadataLogicalSource) (map[string]storedIssueRecord, error) {
+func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImageAttempt, tx *sqlTx, workspace string, scope MutationScope, source *metadataLogicalSource, simple bool) (map[string]storedIssueRecord, error) {
 	s := attempt.owner.store
 	p.deleting = map[string]bool{}
-	records, err := attempt.issueRecords(ctx, scope.IssueIDs)
+	p.family, p.policy = nil, domain.Bootstrap{}
+	records, err := attempt.issueRecords(ctx, scope.IssueIDs, simple)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +148,7 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		if len(ids) == 0 {
 			return nil
 		}
-		found, err := attempt.issueRecords(ctx, ids)
+		found, err := attempt.issueRecords(ctx, ids, false)
 		if err != nil {
 			return err
 		}
@@ -179,19 +180,26 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			}
 		}
 	}
+	if simple && len(linked) > 0 {
+		return nil, errIssueDeleteComplex
+	}
 	if err := add(linked, false); err != nil {
 		return nil, err
 	}
 	if len(records) > 1000 {
 		return nil, errIssueDeleteScope
 	}
-	children, err := issueDeleteChildren(ctx, tx, workspace, scope.IssueIDs, 1001)
+	children, err := issueDeleteChildren(ctx, tx, workspace, scope.IssueIDs, 1001, simple)
 	if err != nil {
 		return nil, err
 	}
 	if len(children) > 1000 {
 		return nil, errIssueDeleteFamily
 	}
+	if simple && len(children) > 0 {
+		return nil, errIssueDeleteComplex
+	}
+	parents := slices.Clone(scope.IssueIDs)
 	if err := add(children, true); err != nil {
 		return nil, err
 	}
@@ -204,7 +212,8 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			seen[id] = true
 		}
 		for level := children; len(level) > 0; {
-			found, err := issueDeleteChildren(ctx, tx, workspace, level, 1001)
+			parents = append(parents, level...)
+			found, err := issueDeleteChildren(ctx, tx, workspace, level, 1001, false)
 			if err != nil {
 				return nil, err
 			}
@@ -219,6 +228,16 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 				return nil, errIssueDeleteFamily
 			}
 		}
+	}
+	if !simple && tx.dialect != "sqlite" {
+		if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
+			return nil, err
+		}
+		if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
+			return nil, err
+		}
+	}
+	if !p.selection.KeepChildren {
 		childrenByParent := map[string][]string{}
 		for id, record := range records {
 			if parent := record.issue.ParentID; parent != nil {
@@ -241,13 +260,28 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	return records, nil
 }
 
-func issueDeleteChildren(ctx context.Context, tx *sqlTx, workspace string, parents []string, limit int) ([]string, error) {
+// After locking every discovered issue, repeat the indexed child lookup.
+// A child that arrived during discovery belongs to a fresh attempt.
+func checkDeleteChildren[T any](ctx context.Context, tx *sqlTx, workspace string, parents []string, records map[string]T) error {
+	children, err := issueDeleteChildren(ctx, tx, workspace, parents, 1001, false)
+	if err != nil {
+		return err
+	}
+	for _, id := range children {
+		if _, ok := records[id]; !ok {
+			return ErrConcurrentWrite
+		}
+	}
+	return nil
+}
+
+func issueDeleteChildren(ctx context.Context, tx *sqlTx, workspace string, parents []string, limit int, locking bool) ([]string, error) {
 	parents = slices.Clone(parents)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
 	ids := []string{}
 	lock := ""
-	if tx.dialect != "sqlite" {
+	if locking && tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
 	for start := 0; start < len(parents) && len(ids) < limit; start += 500 {
