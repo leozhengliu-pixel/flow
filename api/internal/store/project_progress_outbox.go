@@ -63,6 +63,7 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 		if err != nil {
 			return false, err
 		}
+		found := 0
 		for rows.Next() {
 			var key, id string
 			if err := rows.Scan(&key, &id); err != nil {
@@ -73,9 +74,13 @@ func (s *SQLiteStore) deferIssueProgress(ctx context.Context, tx *sqlTx, workspa
 				rows.Close()
 				return false, ErrBoundedMetadataCoverage
 			}
+			found++
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return false, err
+		}
+		if found != len(ids) {
+			return false, ErrConcurrentWrite
 		}
 	}
 	tx.progressJobs = append(tx.progressJobs, projects...)
