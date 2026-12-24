@@ -411,6 +411,10 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		response["session"] = task
 		prompt, err := s.renderAgentRunTaskContext(r, task)
 		if err != nil {
+			if status, detail := protocolStoreFailure(w, err); status != 0 {
+				writeError(w, status, detail)
+				return
+			}
 			writeError(w, http.StatusConflict, "the run's application or requester no longer has access to the session")
 			return
 		}
