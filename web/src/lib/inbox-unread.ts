@@ -192,7 +192,7 @@ export const inboxUnread = {
     inflight = response
       .catch((error: unknown) => {
         if (generation === run && countVersion === version && local && !scope && !queued && retries < 2) {
-          inboxUnread.schedule(workspaceKey, 8000 * 2 ** retries++)
+          inboxUnread.schedule(workspaceKey, 8000 * 2 ** retries++, true)
         }
         if (generation !== run || !scope || !error || typeof error !== 'object' || !('status' in error)) return
         if (error.status === 404 || error.status === 405 || error.status === 501) {
@@ -214,9 +214,10 @@ export const inboxUnread = {
    * so a steady stream of events costs one request per window instead of
    * postponing it forever.
    */
-  schedule(workspaceKey: string, delay = 600) {
+  schedule(workspaceKey: string, delay = 600, retry = false) {
     if (configured && configured.workspaceKey !== workspaceKey) return
     if (activeWorkspace !== workspaceKey) resetRequests(workspaceKey)
+    if (!retry) retries = 0
     const at = Date.now() + delay
     if (timer && due <= at) return
     if (timer) clearTimeout(timer)

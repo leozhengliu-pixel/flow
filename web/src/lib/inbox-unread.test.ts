@@ -75,6 +75,26 @@ describe('inbox unread (paged workspaces)', () => {
     }
   })
 
+  it('allows a new notice to retry after an earlier outage exhausted its reads', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(fetchInboxNotifications).mockClear().mockRejectedValue(new Error('unavailable'))
+    try {
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [], baseline: 'one' })
+      inboxUnread.schedule('acme', 300)
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(read).toHaveBeenCalledTimes(3)
+      inboxUnread.schedule('acme', 300)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(read).toHaveBeenCalledTimes(4)
+      read.mockResolvedValueOnce({ notifications: [], unreadCount: 7 })
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(inboxUnread.state.count).toBe(7)
+      expect(read).toHaveBeenCalledTimes(5)
+    } finally {
+      inboxUnread.configure()
+    }
+  })
+
   it('the last number is read after the last event', async () => {
     vi.useFakeTimers()
     const answers: ((unreadCount: number) => void)[] = []
