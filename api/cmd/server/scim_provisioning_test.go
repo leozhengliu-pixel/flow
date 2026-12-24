@@ -835,3 +835,38 @@ func TestSCIMGroupCanceledCreateCleanup(t *testing.T) {
 		t.Fatalf("canceled %v, cleanup: %v", hit, err)
 	}
 }
+
+func TestSCIMPutKeepsActive(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	base := "/scim/v2/" + db.key + "/Users"
+	for _, kind := range []string{"linked", "pending", "owned"} {
+		name := db.key + "-owned@example.test"
+		if kind != "owned" {
+			u := db.register(t, kind)
+			name = u.Email
+			if kind == "linked" {
+				if err := db.repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, u.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		created := f.call(t, http.MethodPost, base, map[string]any{"userName": name, "active": kind == "pending"}, http.StatusCreated)
+		if kind == "owned" {
+			db.trackSCIMUser(t, created)
+		}
+		path := base + "/" + created["id"].(string)
+		if before := f.call(t, http.MethodGet, path, nil, http.StatusOK); before["active"] != false {
+			t.Fatalf("%s active before PUT", kind)
+		}
+		result := f.call(t, http.MethodPut, path, map[string]any{"userName": name, "displayName": "Updated"}, http.StatusOK)
+		if got := f.call(t, http.MethodGet, path, nil, http.StatusOK); got["active"] != false || result["active"] != false {
+			t.Errorf("%s changed activation", kind)
+		}
+		if kind == "pending" {
+			list, err := db.repo.ListInvitations(t.Context(), db.workspaceID)
+			if err != nil || !slices.ContainsFunc(list, func(i domain.Invitation) bool { return i.Email == name && i.Status == "pending" }) {
+				t.Fatalf("pending invitation: %v", err)
+			}
+		}
+	}
+}

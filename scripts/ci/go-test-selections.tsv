@@ -669,6 +669,7 @@ dialect	./cmd/server	TestSCIMLastAdminResponse
 dialect	./cmd/server	TestSCIMMemberRemovalConflict
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
+dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
 dialect	./cmd/server	TestScaleAIConversationGolden

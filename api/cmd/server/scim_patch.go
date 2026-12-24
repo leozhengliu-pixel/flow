@@ -90,7 +90,7 @@ func (p scimUserPayload) input(current *store.SCIMUser) (store.SCIMUserInput, er
 	}
 	if current != nil {
 		input.KeepInvitation = current.LinkedExisting && current.MemberStatus == "" && p.Active == nil
-		input.Active, input.Email, input.AvatarURL = current.User.Active, current.User.Email, current.User.AvatarURL
+		input.Active, input.Email, input.AvatarURL = current.Active(), current.User.Email, current.User.AvatarURL
 		// A PUT that leaves active out keeps it unset.
 		input.Profile.ActiveUnset = p.Active == nil && current.Profile.ActiveUnset
 	}
