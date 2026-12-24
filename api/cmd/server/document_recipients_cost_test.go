@@ -33,7 +33,23 @@ func TestDocumentRecipientsCostMeasured(t *testing.T) {
 		t.Fatal(err)
 	}
 	for sample := 0; sample <= 5; sample++ {
-		doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Plan", "content": "Initial", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
+		var doc domain.Document
+		if !t.Run(fmt.Sprintf("create-%d", sample), func(t *testing.T) {
+			logs := captureServerLogs(t)
+			t.Cleanup(func() {
+				if !t.Failed() {
+					return
+				}
+				for line := range strings.SplitSeq(logs.String(), "\n") {
+					if strings.Contains(line, "level=ERROR") && strings.Contains(line, "path=/api/documents ") {
+						t.Logf("document creation: %.420s", line)
+					}
+				}
+			})
+			doc = authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Plan", "content": "Initial", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
+		}) {
+			t.FailNow()
+		}
 		path := "/api/documents/" + doc.ID
 		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.subscribers", doc.ID, nil, func(data *domain.Bootstrap) error {
 			d, err := documentByID(data, doc.ID)
