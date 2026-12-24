@@ -672,7 +672,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	stopWorkRetry()
 	err = w.mutate(&metadata, target)
-	metadata.CollaborationUpdates, metadata.FormerMembers, metadata.CollaborationWork = nil, nil, nil
+	metadata.CollaborationUpdates, metadata.FormerMembers, metadata.IssueReaders, metadata.CollaborationWork = nil, nil, nil, nil
 	if editor.err != nil {
 		return editor.err
 	}

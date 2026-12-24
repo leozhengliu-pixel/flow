@@ -94,6 +94,9 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 			merges := 0
 			ctx, declared := read.WithNativeCommentNotifications(ctx, token, issue.ID, input, func(data *domain.Bootstrap) {
 				merges++
+				if data.IssueReaders == nil || !data.IssueReaders(issue, []domain.User{actor})[actor.ID] {
+					t.Fatal("the notification merge must be able to check the issue reader")
+				}
 				if deliveryCase {
 					if len(data.NotificationDeliveries) != 1 || data.NotificationDeliveries[0].ID != channel {
 						t.Fatal("missing email delivery")

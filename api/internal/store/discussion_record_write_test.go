@@ -209,6 +209,27 @@ func (f *discussionWriteFixture) run(t *testing.T, ctx context.Context, issue do
 	return f.view.MutateWorkspace(ctx, f.ws, op.event, issue.ID, op.payload, mutate)
 }
 
+func TestDiscussionWriteChecksIssueReaders(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	issue := f.issues[0]
+	op := f.operations(issue)[0]
+	edit := op.edit
+	op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
+		if data.IssueReaders == nil {
+			return errors.New("missing issue readers")
+		}
+		// Only the actor has a membership. The watcher is a directory entry.
+		readers := data.IssueReaders(target, []domain.User{f.actor, {ID: f.watcher}})
+		if !readers[f.actor.ID] || readers[f.watcher] {
+			return fmt.Errorf("unexpected issue readers %v", readers)
+		}
+		return edit(data, target)
+	}
+	if err := f.run(t, scaleResourceOutputContext(t), issue, op, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Rows, events and realtime payloads are those of the ordinary writer.
 func TestDiscussionWriteMatchesOrdinaryWriter(t *testing.T) {
 	f := newDiscussionWriteFixture(t)

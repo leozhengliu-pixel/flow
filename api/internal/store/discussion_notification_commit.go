@@ -275,9 +275,20 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 	stamp := time.Now().UTC()
 	data.Comments[issue][0].CreatedAt = stamp
 	data.Activities[issue][0].CreatedAt = stamp
+	// The snapshot that selected the audience has closed. Check readers
+	// against the transaction holding the issue and delivery rows.
+	lookup, err := newIssueEditorLookups(ctx, r.inputs, tx, workspace, data.Workspace.ID, data.Issues[0])
+	if err != nil {
+		return err
+	}
+	defer lookup.close()
 	data.FormerMembers = func() map[string]bool { return r.lookups.former }
+	data.IssueReaders = lookup.issueReaders
 	merge(data)
-	data.FormerMembers = nil
+	data.FormerMembers, data.IssueReaders = nil, nil
+	if err := lookup.check(); err != nil {
+		return err
+	}
 	if err := r.reserveValue(ctx, data.Notifications); err != nil {
 		return err
 	}

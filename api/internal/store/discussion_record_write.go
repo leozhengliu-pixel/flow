@@ -153,6 +153,17 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		return nil, err
 	}
 	data := attempt.data
+	// The point read contains the issue team. A parent or a grant to
+	// another team needs the rest of the directory from this transaction.
+	readers := s.newIssueReadersLookup(ctx, tx, workspace, *data)
+	readers.admit = func(cost uint64) error { return attempt.owner.reserve(ctx, cost) }
+	local := readers.policy
+	readers.policy = func(ids []string) (domain.Bootstrap, error) {
+		if len(ids) == 1 && len(data.Teams) == 1 && data.Teams[0].ID == ids[0] && data.TeamSettings[ids[0]].ParentTeamID == "" {
+			return local(ids)
+		}
+		return attempt.owner.readAuthorizationTeamDirectory(ctx, tx, workspace)
+	}
 	var formerErr error
 	var former map[string]bool
 	data.FormerMembers = func() map[string]bool {
@@ -178,8 +189,12 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		return nil, ErrDiscussionWriteUnsupported
 	}
 	kept = true
+	data.IssueReaders = readers.readers
 	aggregate, err := mutate(data)
-	data.FormerMembers = nil
+	data.FormerMembers, data.IssueReaders = nil, nil
+	if readers.err != nil {
+		return nil, readers.err
+	}
 	traceMark(ctx, "mutate")
 	if formerErr != nil {
 		return nil, formerErr

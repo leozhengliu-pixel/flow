@@ -1643,6 +1643,7 @@ dialect	./internal/store	TestDiscussionMetadataFailureLeavesCallerTransaction
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
 dialect	./internal/store	TestDiscussionRows
 dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
+dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
 dialect	./internal/store	TestDiscussionWriteHoldsSession
 dialect	./internal/store	TestDiscussionWriteKeepsNotificationProgress
 dialect	./internal/store	TestDiscussionWriteMatchesOrdinaryWriter
