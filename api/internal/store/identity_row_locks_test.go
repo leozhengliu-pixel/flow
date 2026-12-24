@@ -225,3 +225,25 @@ func TestSessionRevocationLocksBeforeDelete(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamSettingsGrantLockOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	var query string
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM team_memberships") {
+			query = q
+		}
+	})
+	if _, err := f.readTeamSettingsMemberships(ctx, tx, f.data.Workspace.ID, f.data.Viewer.ID, []string{f.data.Teams[0].ID, "other"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "ORDER BY team_id FOR UPDATE"
+	if f.dialect == "postgres" {
+		want = `ORDER BY team_id COLLATE "C" FOR UPDATE`
+	}
+	if f.dialect == "sqlite" && strings.Contains(query, "FOR UPDATE") || f.dialect != "sqlite" && !strings.Contains(query, want) {
+		t.Fatalf("grant locks: %s", query)
+	}
+}

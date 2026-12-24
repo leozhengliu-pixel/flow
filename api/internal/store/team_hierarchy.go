@@ -122,7 +122,7 @@ func syncTeamAncestorMembers(ctx context.Context, tx *sqlTx, data domain.Bootstr
 	// and restrict every insert to the exact set we checked.
 	batches := [][]string{nil}
 	if tx.dialect != "sqlite" {
-		members, err := queryStrings(ctx, tx, `SELECT DISTINCT user_id FROM team_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id`, append([]any{data.Workspace.ID}, values...)...)
+		members, err := queryStrings(ctx, tx, `SELECT DISTINCT `+rowLockOrder(tx.dialect, "user_id")+` FROM team_memberships WHERE workspace_id=? AND `+clause+` ORDER BY 1`, append([]any{data.Workspace.ID}, values...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -144,7 +144,7 @@ func syncTeamAncestorMembers(ctx context.Context, tx *sqlTx, data domain.Bootstr
 				where += " AND " + filter
 				args = append(args, ids...)
 			}
-			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) SELECT workspace_id,?,user_id,'member',MIN(joined_at) FROM team_memberships WHERE workspace_id=? AND `+where+` GROUP BY workspace_id,user_id ORDER BY user_id ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, args...)
+			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) SELECT workspace_id,?,user_id,'member',MIN(joined_at) FROM team_memberships WHERE workspace_id=? AND `+where+` GROUP BY workspace_id,user_id ORDER BY `+rowLockOrder(tx.dialect, "user_id")+` ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, args...)
 			if err != nil {
 				return nil, err
 			}

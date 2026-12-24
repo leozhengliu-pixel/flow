@@ -80,7 +80,7 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 		}
 		var raw []byte
 		var resource string
-		if err := tx.QueryRowContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=? AND owner_id=?`+lock, workspace, id, userID).Scan(&resource, &raw); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=? AND owner_id=? ORDER BY `+rowLockOrder(tx.dialect, "resource_id")+lock, workspace, id, userID).Scan(&resource, &raw); err != nil {
 			return err
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
