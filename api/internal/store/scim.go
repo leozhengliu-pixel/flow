@@ -1361,6 +1361,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	stamp := formatStoredTime(time.Now())
 	needCleanup := errors.New("team removal requires issue cleanup")
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		workspaceKey = ""
 		changes = changes[:0]
 		users := sortedKeys(nextMembers)
 		joining := len(users)
@@ -1605,6 +1606,12 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	slices.SortFunc(changes, func(a, b domain.TeamMemberChange) int {
 		return strings.Compare(a.Action+"\x00"+a.UserID, b.Action+"\x00"+b.UserID)
 	})
+	// A peer may have renamed the workspace since the initial lookup.
+	if !s.HasWorkspace(workspaceKey) && slices.ContainsFunc(changes, func(c domain.TeamMemberChange) bool { return c.Action == domain.TeamMemberRemoved }) {
+		if err := s.ReloadWorkspace(ctx, workspaceKey); err != nil {
+			return changes, err
+		}
+	}
 	var failures []error
 	for _, change := range changes {
 		if change.Action != domain.TeamMemberRemoved {
