@@ -402,9 +402,11 @@ func TestTeamMoveAfterRecordLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	event := domain.DomainEvent{ID: "move-" + ws, Type: "team.settings_updated", AggregateID: child, Payload: []byte(`{"parentTeamId":"ordered-parent"}`), CreatedAt: time.Now().UTC()}
+	issueTable, issueOrder := issueLockOrder(f.dialect)
+	recordLock := "SELECT id FROM " + issueTable + " WHERE workspace_key=? ORDER BY " + issueOrder + " FOR UPDATE"
 	records, settingsWritten := false, false
 	ctx := WithSQLStatementObserver(work, func(q string) {
-		if strings.Contains(q, "FROM issue_records WHERE workspace_key=") && strings.Contains(q, "FOR UPDATE") {
+		if q == recordLock {
 			records = true
 		}
 		if strings.Contains(q, "UPDATE workspace_metadata_records") || strings.Contains(q, "INSERT INTO workspace_metadata_records") {
