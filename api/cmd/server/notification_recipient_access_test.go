@@ -315,7 +315,7 @@ func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tc.mode == "digest" {
-			p.peers.servers[0].finishNotificationDigest(t.Context(), p.workspace, []domain.NotificationDelivery{delivery}, time.Now().UTC(), tc.err)
+			p.peers.servers[0].finishNotificationDigest(t.Context(), p.workspace, []domain.NotificationDelivery{delivery}, tc.err)
 		} else {
 			var accessErr error
 			if tc.err == error(failure) {
