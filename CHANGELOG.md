@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Live updates and local issue sync keep their place when a workspace changes its address.
+- Issue edits now start sending immediate notification emails as soon as the edit is saved.
+- Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
+- Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team.
 - Removing a person from a workspace no longer locks other people's Inbox items on MySQL.
 
 - If a document save stays blocked after retrying, Flow asks you to try again instead of reporting a version conflict.

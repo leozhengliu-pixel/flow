@@ -501,6 +501,7 @@ dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
 dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueBootstrapSessionBatchSeal
+dialect	./cmd/server	TestIssueCheckpointFollowsWorkspaceRename
 dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCommentCreationHTTPAuthority
 dialect	./cmd/server	TestIssueCommentCreationHTTPMultiAudience
@@ -523,6 +524,7 @@ dialect	./cmd/server	TestIssueLockHold343InvalidState
 dialect	./cmd/server	TestIssueMoveMarksDocumentsUnpublished
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssueParentChangeLocksOnce
+dialect	./cmd/server	TestIssuePatchQueuesCommittedMail
 dialect	./cmd/server	TestIssuePatchTargetPointLookup
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
 dialect	./cmd/server	TestIssuePermissionListHeadAndGetDifferential
@@ -2978,6 +2980,7 @@ dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMDeprovisionAccountBeforeSuspension
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
+dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
 dialect	./internal/store	TestSQLStageCancellationAndRollback
 dialect	./internal/store	TestSQLStageCanonicalChargeMatchesLiteral
 dialect	./internal/store	TestSQLStageDialectSQL
@@ -3571,6 +3574,7 @@ dialect	./internal/store	TestTeamPurgePublicationUnderReadLoad
 dialect	./internal/store	TestTeamPurgeSQLiteSpillKeyOrder
 dialect	./internal/store	TestTeamPurgeWorkAdmission
 dialect	./internal/store	TestTeamReferenceOrder
+dialect	./internal/store	TestTeamRejoinUsesCurrentParents
 dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
 dialect	./internal/store	TestTeamResourceTypedDefaults
 dialect	./internal/store	TestTeamResourceVisitors

@@ -191,7 +191,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "8086cc5bd9adf93cb89ca023b44496a5b16a308508a495b5b6d0ace02e0208f0",
 		"project_detail_read.go": "b8615d2b7547bf97111a5fbc97913fa5815d928a7145476c1e03640757433749",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "c2653faee8539f720a52add837d98dae07ea89623e8f9848a4e3b77acd622d1e",
+		"auth.go":                               "16d21bda44c04c1f48c605eaa4e23f62b998f06e87532506229a19e797a5561b",
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",

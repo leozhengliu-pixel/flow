@@ -776,9 +776,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	subscriber, unsubscribe, head, err := s.realtime.subscribeWithHead(workspace, metadata.Workspace.ID, since, durable, negotiated, boundedWriter.acquire, func() (int64, error) {
 		if !negotiated {
 			if session != nil {
-				return s.store.RealtimeSubscriptionHead(r.Context(), workspace)
+				return s.store.RealtimeSubscriptionHead(r.Context(), metadata.Workspace.ID)
 			}
-			return s.store.WorkspaceChangeHead(r.Context(), workspace)
+			return s.store.WorkspaceChangeHeadByID(r.Context(), metadata.Workspace.ID)
 		}
 		journalHead, err := s.store.RecordJournalHead(r.Context(), metadata.Workspace.ID)
 		if err != nil {

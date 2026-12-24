@@ -37,6 +37,11 @@ func TestRealtimeSubscriptionHeadPools(t *testing.T) {
 		defer pool.SetMaxOpenConns(pool.Stats().MaxOpenConnections)
 		pool.SetMaxOpenConns(1)
 	}
+	var id string
+	if err := db.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?", ws).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	subscription := func(ctx context.Context, _ string) (int64, error) { return s.RealtimeSubscriptionHead(ctx, id) }
 	want, err := s.WorkspaceChangeHead(ctx, ws)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +69,7 @@ func TestRealtimeSubscriptionHeadPools(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		check(t, ctx, s.RealtimeSubscriptionHead, false)
+		check(t, ctx, subscription, false)
 		check(t, ctx, s.WorkspaceChangeHead, true)
 	})
 	t.Run("short occupied", func(t *testing.T) {
@@ -73,7 +78,7 @@ func TestRealtimeSubscriptionHeadPools(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		check(t, ctx, s.RealtimeSubscriptionHead, true)
+		check(t, ctx, subscription, true)
 		check(t, ctx, s.WorkspaceChangeHead, false)
 		tx, err := db.BeginTx(ctx, metadataReadOptions(db.dialect))
 		if err != nil {
@@ -81,15 +86,15 @@ func TestRealtimeSubscriptionHeadPools(t *testing.T) {
 		}
 		defer tx.Rollback()
 		pinned := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: db, workspace: ws, reader: tx})
-		check(t, pinned, s.RealtimeSubscriptionHead, false)
+		check(t, pinned, subscription, false)
 	})
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := s.RealtimeSubscriptionHead(canceled, ws); !errors.Is(err, context.Canceled) {
+	if _, err := s.RealtimeSubscriptionHead(canceled, id); !errors.Is(err, context.Canceled) {
 		t.Fatal("lost cancellation", err)
 	}
 	db.critical = nil
-	check(t, ctx, s.RealtimeSubscriptionHead, false)
+	check(t, ctx, subscription, false)
 }
 
 func TestRealtimeVersionPools(t *testing.T) {

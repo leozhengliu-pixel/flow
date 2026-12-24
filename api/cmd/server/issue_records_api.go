@@ -906,9 +906,11 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 	if input.ParentID != nil {
 		mutationScope.NewParentID = *input.ParentID
 	}
+	var pendingEmail bool
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.updated")
 	updated, err := s.store.UpdateIssueRecord(ctx, query.Workspace, id, input.ExpectedVersion, mutationScope, func(data *domain.Bootstrap, issue *domain.Issue) error {
 		postCommit.Reset()
+		pendingEmail = false
 		accessData := metadata
 		accessData.Issues = data.Issues
 		if issuePermissionRank(issueRole(s, accessData, *issue)) < issuePermissionRank("editor") {
@@ -943,7 +945,7 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		issue.UpdatedAt = time.Now().UTC()
 		applySLARules(data, issue, issue.UpdatedAt)
 		activity := appendIssueUpdateActivity(data, id, changes)
-		appendIssueNotifications(data, *issue, activity, nil)
+		pendingEmail = appendIssueNotifications(data, *issue, activity, nil)
 		s.stageTriageWork(postCommit, r, data, []domain.Issue{*issue})
 		stageIssueCollaborationWork(postCommit, query.Workspace, *issue, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
@@ -981,6 +983,9 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 	}
 	plan.references.apply(&updated, query)
 	respondMutation(w, err, http.StatusOK, updated)
+	if err == nil && pendingEmail {
+		s.queueNotificationEmails(query.Workspace)
+	}
 	return true
 }
 

@@ -78,7 +78,7 @@ func (s *server) realtimeChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	result := response{Events: []domain.RealtimeEvent{}}
 	if parseErr != nil {
-		head, _ := s.store.WorkspaceChangeHead(r.Context(), data.Workspace.URLKey)
+		head, _ := s.store.WorkspaceChangeHeadByID(r.Context(), data.Workspace.ID)
 		result.Head, result.Next, result.ResyncRequired = head, head, true
 		writeJSON(w, http.StatusOK, result)
 		return

@@ -13,8 +13,8 @@ import (
 
 // RealtimeSubscriptionHead reads the cursor after registration and before
 // session validation. Keep the short pool selection local to this point read.
-func (s *SQLiteStore) RealtimeSubscriptionHead(ctx context.Context, workspace string) (int64, error) {
-	return s.WorkspaceChangeHead(s.db.withCriticalReads(ctx), workspace)
+func (s *SQLiteStore) RealtimeSubscriptionHead(ctx context.Context, workspaceID string) (int64, error) {
+	return s.WorkspaceChangeHeadByID(s.db.withCriticalReads(ctx), workspaceID)
 }
 
 // ValidateRealtimeSession combines SessionValid and ValidateMember for a

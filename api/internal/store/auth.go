@@ -1822,9 +1822,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			}
 			changes = append(changes, inherited...)
 		}
-		// Validate all inserted memberships with one settings read. If a
+		// Check every invited team, including existing memberships. If a
 		// parent moved, discard the tentative rows and use the new chains.
-		if role != "guest" && len(changes) > 0 {
+		if role != "guest" && len(chains) > 0 {
 			var planned []string
 			for _, chain := range chains {
 				planned = append(planned, chain...)
