@@ -114,7 +114,44 @@ function tellViewer(id: string) {
   window.dispatchEvent(new StorageEvent('storage', { key: viewerKey, newValue: id }))
 }
 
-it('checks a late session answer once across both transports without echoing it or ending the current session', async () => {
+it.each(['C', '503', 'explicit end'])('holds writes through a later sign-in while checking B (second check: %s)', async outcome => {
+  let first!: (response: Response) => void
+  let second!: (response: Response) => void
+  vi.mocked(fetch)
+    .mockImplementationOnce(() => new Promise(resolve => { first = resolve }))
+    .mockImplementationOnce(() => new Promise(resolve => { second = resolve }))
+  const end = vi.fn(() => clearSessionCaches())
+  const stop = onLocalStoreSessionEnd(end, () => 'B')
+  const send = vi.fn(async () => {})
+  try {
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'A' })
+    const pending = queueIssueWrite('issue', send).catch(error => error)
+    const earlierAnswer = Response.json({ user: { id: 'B' } })
+    tellViewer('C')
+    tellViewer('C')
+    expect(fetch).toHaveBeenCalledOnce()
+    first(earlierAnswer)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(send).not.toHaveBeenCalled()
+    expect(end).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    if (outcome === 'explicit end') {
+      new Channel().postMessage({ type: 'session-ended' })
+      expect(end).toHaveBeenCalledOnce()
+      expect(vi.mocked(fetch).mock.calls[1][1]?.signal?.aborted).toBe(true)
+    }
+    second(outcome === '503' ? new Response(null, { status: 503 }) : Response.json({ user: { id: 'C' } }))
+    const result = await pending
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(end).toHaveBeenCalledTimes(outcome === '503' ? 0 : 1)
+    expect(send).toHaveBeenCalledTimes(outcome === '503' ? 1 : 0)
+    if (outcome === 'C') expect(end).toHaveBeenCalledWith('B')
+    if (outcome !== '503') expect(result).toMatchObject({ status: 401 })
+  } finally { stop() }
+})
+
+it('checks a burst on both transports twice without echoing it or ending the current session', async () => {
   let answer!: (response: Response) => void
   vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
   const earlier = fetchAuthSession()
@@ -123,6 +160,8 @@ it('checks a late session answer once across both transports without echoing it 
   try {
     answer(Response.json({ user: { id: 'old' } }))
     await earlier
+    expect(fetch).toHaveBeenCalledOnce()
+    vi.mocked(fetch).mockClear()
     const notice = localStorage.getItem(viewerKey)!
     expect(notice).toBe('old')
     messages.length = 0
@@ -137,19 +176,23 @@ it('checks a late session answer once across both transports without echoing it 
   } finally { stop() }
 })
 
-it.each([401, 204, 503, 'offline'] as const)('checks a viewer notice quietly when the session read returns %s', async status => {
-  if (status === 'offline') vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'))
-  else vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status, headers: { 'Retry-After': '1' } }))
+it.each([
+  [401, 1], [204, 1], [503, 1], ['offline', 1],
+  [401, 2], [204, 2], [503, 2], ['offline', 2],
+] as const)('checks quietly on %s with %i viewer notices', async (status, notices) => {
+  if (status === 'offline') vi.mocked(fetch).mockRejectedValue(new TypeError('offline'))
+  else vi.mocked(fetch).mockImplementation(async () => new Response(null, { status, headers: { 'Retry-After': '1' } }))
   const end = vi.fn(() => clearSessionCaches())
   const stop = onLocalStoreSessionEnd(end, () => 'old')
   try {
-    tellViewer('next')
+    if (notices === 2) tellViewer('next')
+    else new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
     const send = vi.fn(async () => {})
     const pending = queueIssueWrite('issue', send).catch(error => error)
     expect(send).not.toHaveBeenCalled()
     expect(end).not.toHaveBeenCalled()
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(fetch).toHaveBeenCalledOnce()
+    expect(fetch).toHaveBeenCalledTimes(notices)
     const expired = status === 401 || status === 204
     expect(end).toHaveBeenCalledTimes(expired ? 1 : 0)
     await pending

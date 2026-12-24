@@ -384,8 +384,16 @@ export function announceSessionChange(viewerId?: string) {
   finally { channel?.close() }
 }
 
+// Keep this read quiet. The normal request path retries busy reads and announces a 401.
+async function sessionViewerChanged(current: string, signal: AbortSignal) {
+  const response = await fetch('/api/auth/session', { cache: 'no-store', signal })
+  if (response.status === 401 || response.status === 204) return true
+  return response.ok && (await response.json())?.user?.id !== current
+}
+
 export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined) {
   let checking: AbortController | undefined
+  let checkAgain = false
   const ended = () => {
     checking?.abort()
     checking = undefined
@@ -393,25 +401,27 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
   }
   const changed = async (viewerId: string) => {
     const current = currentViewer?.()
-    if (!current || current === viewerId || checking) return
+    if (checking) {
+      checkAgain = true
+      return
+    }
+    if (!current || current === viewerId) return
     const release = holdIssueWrites()
     const check = new AbortController()
     checking = check
-    let confirmed: string | undefined
     try {
-      // One quiet check. The normal request path retries busy reads and announces a 401.
-      const response = await fetch('/api/auth/session', { cache: 'no-store', signal: check.signal })
-      if (response.status !== 401 && response.status !== 204) {
-        if (!response.ok) return
-        confirmed = (await response.json())?.user?.id
-      }
-    } catch {
-      return
+      // Notices during a read share one follow-up under the same write hold.
+      let different: boolean
+      do {
+        checkAgain = false
+        different = await sessionViewerChanged(current, check.signal).catch(() => false)
+        if (check.signal.aborted || currentViewer?.() !== current) return
+      } while (checkAgain)
+      if (different) callback(current)
     } finally {
       if (checking === check) checking = undefined
       release()
     }
-    if (!check.signal.aborted && currentViewer?.() === current && confirmed !== current) callback(current)
   }
   const storage = (event: StorageEvent) => {
     if (!event.newValue) return
