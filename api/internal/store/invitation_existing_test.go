@@ -318,6 +318,17 @@ func TestInvitationReturnRules(t *testing.T) {
 	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
 		t.Fatal(err)
 	}
+	enable := func(on bool) {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(ctx, "directory fixture"), f.data.Workspace.URLKey, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error { data.WorkspaceSettings.SCIMEnabled = on; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enable(true)
+	token, err := f.CreateSCIMToken(ctx, ws, "directory")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: user.Email, Email: user.Email, Active: false}); err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +337,20 @@ func TestInvitationReturnRules(t *testing.T) {
 	}
 	if _, status, err := f.WorkspaceRole(ctx, ws, user.ID); err != nil || status != "suspended" {
 		t.Errorf("status %q: %v", status, err)
+	}
+	enable(false)
+	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
+		t.Fatalf("disabled directory: %v", err)
+	}
+	if err := f.SuspendMember(ctx, ws, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	enable(true)
+	if err := f.RevokeSCIMToken(ctx, ws, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
+		t.Fatalf("revoked token: %v", err)
 	}
 }
 

@@ -1793,12 +1793,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		if older(last.String) {
 			return ErrAuthExpired
 		}
+		directoryManaged := metadata.WorkspaceSettings.SCIMEnabled && managed != 0
 		if state == "suspended" {
-			var directory int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM auth_identities WHERE issuer=? AND user_id=? AND provider IN ('scim',?)", workspaceID, userID, scimDeletedProvider).Scan(&directory); err != nil {
-				return err
-			}
-			if directory != 0 {
+			if directoryManaged {
 				return ErrAuthExpired
 			}
 			if err := tx.QueryRowContext(ctx, "SELECT MAX(created_at) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='workspace_member.suspended'", workspaceID, eventAggregateKey(userID)).Scan(&last); err != nil {
@@ -1824,7 +1821,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			if fallback && state == "active" {
 				role = current
 			}
-			role = invitationRole(current, state, role, metadata.WorkspaceSettings.SCIMEnabled && managed != 0)
+			role = invitationRole(current, state, role, directoryManaged)
 		}
 		var policy domain.Bootstrap
 		var allowed []string
