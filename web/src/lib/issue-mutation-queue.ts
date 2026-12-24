@@ -43,11 +43,28 @@ function sessionEnded() {
   return new ApiError('The session ended before the change was sent', 401)
 }
 
+// Each outstanding logout holds new starts until its result is known.
+const logoutHolds = new Set<Promise<void>>()
+
+export function holdIssueWrites() {
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  logoutHolds.add(hold)
+  return () => {
+    logoutHolds.delete(hold)
+    release()
+  }
+}
+
 function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
   const previous = ids.flatMap(id => tails.get(id) ?? [])
   const epoch = sessionEpoch
-  const guarded = () => epoch === sessionEpoch ? run() : Promise.reject(sessionEnded())
-  const task = previous.length
+  const guarded = (): Promise<T> => {
+    if (epoch !== sessionEpoch) return Promise.reject(sessionEnded())
+    if (logoutHolds.size) return Promise.all(logoutHolds).then(guarded)
+    return run()
+  }
+  const task = previous.length || logoutHolds.size
     ? Promise.race([Promise.all(previous).then(guarded), currentSessionEnd.then(() => Promise.reject(sessionEnded()))])
     : guarded()
   const tail: Promise<unknown> = task.then(() => undefined, () => undefined)
@@ -178,11 +195,12 @@ export function resetIssueMutationQueue() {
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
   sessionEpoch++
+  logoutHolds.clear()
   endCurrentSession()
   currentSessionEnd = new Promise<void>(resolve => { endCurrentSession = resolve })
   resetIssueMutationQueue()
 })
 
-registerSessionFlusher(async () => {
-  while (tails.size) await Promise.all([...tails.values()])
-})
+registerSessionFlusher(async signal => {
+  while (!signal.aborted && tails.size) await Promise.all([...tails.values()])
+}, 'issues')

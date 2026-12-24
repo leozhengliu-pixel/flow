@@ -3,6 +3,7 @@ import { registerSessionCacheClearer } from './session-cache-registry'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { selectSlicesToEvict, type LocalSlice, type LocalSliceEntry, type LocalSliceKind } from './local-store-slice-model'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
+import type { LocalStoreScope } from './local-store-notice'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 const schema = 1
@@ -10,6 +11,8 @@ const prefix = 'flow-ls:'
 const indexPrefix = 'flow:local-store:'
 const headPrefix = `${indexPrefix}head:`
 const sessionEndKey = `${indexPrefix}session-ended`
+const sessionViewerKey = `${indexPrefix}viewer`
+const sessionSource = crypto.randomUUID()
 const disabledKey = `${indexPrefix}disabled`
 const sessionChannelName = 'flow:local-store:session-ended'
 const openPrefix = `${indexPrefix}open:`
@@ -154,6 +157,22 @@ export function clearUnlistedLocalStores(viewerId: string, workspaces: readonly 
 
 export function hasLocalStore(viewerId: string, workspaceId: string) {
   return !!readIndex(databaseName(viewerId, workspaceId))
+}
+
+export function retainedLocalStores() {
+  const stores: (LocalStoreScope & { token: string })[] = []
+  if (!localStoreEnabled()) return stores
+  for (const name of indexedNames()) {
+    const index = readIndex(name)
+    if (!index?.workspaceKey || !index.token || index.deleting) continue
+    try {
+      const [viewerId, workspaceId] = name.slice(prefix.length).split(':').map(decodeURIComponent)
+      if (viewerId && workspaceId && name === databaseName(viewerId, workspaceId)) {
+        stores.push({ viewerId, workspaceId, workspaceKey: index.workspaceKey, token: index.token })
+      }
+    } catch { /* Ignore malformed storage keys. */ }
+  }
+  return stores
 }
 
 export async function localStorageBudget() {
@@ -324,14 +343,12 @@ export function onLocalStoreDisabled(callback: () => void) {
 export function invalidateLocalStoreResponse(url: string, response: Response, workspaceKey: string) {
   const { status } = response
   const clearing = response.headers?.get(LOCAL_STORE_HEADER) === LOCAL_STORE_DISABLED ? disableLocalStore() : undefined
-  if (status === 401) return (clearing ?? clearLocalStores('session-ended')).then(() => {
-    if (typeof window === 'undefined') return
-    try { localStorage.setItem(sessionEndKey, crypto.randomUUID()) } catch { /* Other tabs also recheck authority. */ }
-    const channel = openSessionChannel()
-    channel?.postMessage({ type: 'session-ended' })
-    channel?.close()
-    window.dispatchEvent(new Event(sessionEndKey))
-  })
+  if (status === 401 && url !== '/api/auth/logout') {
+    const deleted = clearing ?? clearLocalStores('session-ended')
+    announceSessionChange()
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(sessionEndKey))
+    return deleted
+  }
   if (!localStoreEnabled()) return clearing
   // An unavailable issue capability on a cold start permits the shadow to
   // continue. Only an existing issue baseline or a definite refusal purges it.
@@ -348,15 +365,43 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
   }
 }
 
-export function onLocalStoreSessionEnd(callback: () => void) {
-  const storage = (event: StorageEvent) => { if (event.key === sessionEndKey && event.newValue) callback() }
+/** A sign-in only ends sessions belonging to a different viewer. */
+export function announceSessionChange(viewerId?: string) {
+  if (typeof window === 'undefined') return
+  try {
+    if (viewerId) localStorage.setItem(sessionViewerKey, viewerId)
+    else localStorage.setItem(sessionEndKey, crypto.randomUUID())
+  } catch { /* The channel also carries session changes. */ }
   const channel = openSessionChannel()
-  const message = (event: MessageEvent) => { if (event.data?.type === 'session-ended') callback() }
-  window.addEventListener(sessionEndKey, callback)
+  try {
+    channel?.postMessage({ type: viewerId ? 'session-viewer' : 'session-ended', viewerId, source: sessionSource })
+  } catch { /* The storage event also carries the change. */ }
+  finally { channel?.close() }
+}
+
+export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined) {
+  const changed = (viewerId: string) => {
+    const current = currentViewer?.()
+    if (current && current !== viewerId) callback(current)
+  }
+  const storage = (event: StorageEvent) => {
+    if (!event.newValue) return
+    if (event.key === sessionEndKey) callback()
+    if (event.key === sessionViewerKey) changed(event.newValue)
+  }
+  const channel = openSessionChannel()
+  const message = ({ data }: MessageEvent) => {
+    // The sender opens a separate channel, which also reaches this page.
+    if (data?.source === sessionSource) return
+    if (data?.type === 'session-ended') callback()
+    if (data?.type === 'session-viewer') changed(data.viewerId)
+  }
+  const ended = () => callback()
+  window.addEventListener(sessionEndKey, ended)
   window.addEventListener('storage', storage)
   channel?.addEventListener('message', message)
   return () => {
-    window.removeEventListener(sessionEndKey, callback)
+    window.removeEventListener(sessionEndKey, ended)
     window.removeEventListener('storage', storage)
     channel?.removeEventListener('message', message)
     channel?.close()

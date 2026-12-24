@@ -171,6 +171,40 @@ describe('viewer state is dropped when the session ends', () => {
       vi.unstubAllGlobals()
     })
 
+    it.each([204, 503])('holds waiting writes at the deadline until logout answers %i', async status => {
+      let finishFirst!: () => void
+      let answer!: (response: Response) => void
+      const first = queueIssueWrite('i1', () => new Promise<void>(resolve => { finishFirst = resolve }))
+      const send = vi.fn(async () => ({ id: 'i1', version: 3 }))
+      const queued = queueIssueUpdate('i1', '/api/issues/i1', { title: 'last' }, send as never).catch(error => error)
+      vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { answer = resolve })))
+      try {
+        const logout = logoutAccount().catch(error => error)
+        await vi.advanceTimersByTimeAsync(1499)
+        expect(fetch).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(fetch).toHaveBeenCalledOnce()
+        finishFirst()
+        await first
+        const another = queueIssueWrite('i2', send).catch(error => error)
+        await vi.advanceTimersByTimeAsync(0)
+        const duringLogout = send.mock.calls.length
+        answer(new Response(null, { status }))
+        const result = await logout
+        const outcomes = await Promise.all([queued, another])
+        expect(duringLogout).toBe(0)
+        if (status === 204) {
+          expect(result).toBeUndefined()
+          expect(send).not.toHaveBeenCalled()
+          for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 401 })
+        } else {
+          expect(result).toMatchObject({ status: 503 })
+          expect(send).toHaveBeenCalledTimes(2)
+          for (const outcome of outcomes) expect(outcome).toMatchObject({ version: 3 })
+        }
+      } finally { vi.unstubAllGlobals() }
+    })
+
     it('gives up after the bound and rejects what is still pending instead of sending it', async () => {
       const sent = vi.fn(async () => ({ id: 'i1', version: 3 }))
       void queueIssueWrite('i1', () => new Promise(() => undefined)).catch(() => undefined)
