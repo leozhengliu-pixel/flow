@@ -38,10 +38,10 @@ export const SESSION_FLUSH_BOUND_MS = 1500
  * Sends what is still pending while the session cookie is valid, waiting at most `boundMs`. Whatever is left after the
  * bound is dropped by the session clearers, never sent as the next viewer. Call before the logout request.
  */
-export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS): Promise<void> {
-  if (!flushers.size) return
+export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, onFlushed?: () => void): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const controller = new AbortController()
+  if (onFlushed) controller.signal.addEventListener('abort', onFlushed, { once: true })
   const work = Promise.allSettled([...flushers].map(async flush => flush(controller.signal)))
   await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, boundMs) })])
   if (timer !== undefined) clearTimeout(timer)

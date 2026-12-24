@@ -122,7 +122,7 @@ import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
 import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
-import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
+import { holdIssueWrites, queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
 export { ApiError, realtimeClientId } from "@/lib/api-client";
@@ -210,10 +210,16 @@ export function loginAccount(
 }
 export async function logoutAccount(): Promise<void> {
   // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
-  await flushBeforeSessionEnd();
-  await request("/api/auth/logout", { method: "POST" });
-  announceSessionChange();
-  clearSessionCaches();
+  let release: (() => void) | undefined;
+  await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
+  try {
+    await request("/api/auth/logout", { method: "POST" });
+    announceSessionChange();
+    clearSessionCaches();
+  } finally {
+    // Success already retired this queue. On failure the same viewer continues.
+    release?.();
+  }
   await clearLocalStores('session-ended');
   const { ClientStorage } = await import("@/lib/client-storage");
   ClientStorage.clearAllNonAuthData();
