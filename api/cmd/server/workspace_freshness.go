@@ -39,6 +39,9 @@ type workspaceReload struct {
 	done    chan struct{}
 	started time.Time
 	err     error
+	// A reader joining a save refresh can end its optional retry delay.
+	reader      chan struct{}
+	savePending bool // another save asked for a refresh during this load
 }
 
 var diagnoseWorkspaceRefusal func(*server, *http.Request, string, error, time.Duration)
@@ -139,7 +142,7 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	if !peers {
 		return nil
 	}
-	if s.recordPeerSyncMode() != "off" {
+	if s.copyFollowsPeers() {
 		return s.awaitCoveringCopy(ctx, workspace, store.PeerWorkspaceState{})
 	}
 	shared, err := s.sharedWorkspaceVersion(ctx, workspace)
@@ -177,6 +180,12 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 		return err
 	}
 	return s.awaitCoveringCopy(ctx, workspace, first)
+}
+
+// copyFollowsPeers: ensureCurrentWorkspace compares the copy with SQL for every
+// request. Otherwise it trusts what this server's own writes installed.
+func (s *server) copyFollowsPeers() bool {
+	return s.coordinator != nil && s.recordPeerSyncMode() != "off"
 }
 
 // awaitCoveringCopy waits until the installed copy is current, or includes
@@ -224,12 +233,56 @@ func (s *server) refreshUnpublishedWorkspace(ctx context.Context, workspace stri
 	return nil
 }
 
+func (s *server) startSaveCatchUp(workspace string) {
+	if !s.copyFollowsPeers() {
+		s.startPeerRefresh(workspace, nil)
+	}
+}
+
+// Each attempt releases the build slot before the next delay. Readers
+// recheck the mark after joining and can start the normal recovery then.
+func (s *server) catchUpSave(ctx context.Context, workspace string, load *workspaceReload) error {
+	for _, delay := range [...]time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, 800 * time.Millisecond} {
+		if delay != 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-load.reader:
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+		}
+		s.workspaceVersions.mu.Lock()
+		load.savePending = false
+		s.workspaceVersions.mu.Unlock()
+		if s.store.TrySaveCatchUp(ctx, workspace) {
+			return nil
+		}
+	}
+	return ctx.Err()
+}
+
+// Called under workspaceVersions.mu. The reader still waits for the
+// current attempt, including validation of any completed swap.
+func (load *workspaceReload) joinReader() {
+	if load.reader != nil {
+		select {
+		case load.reader <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // A request's deadline stops its wait, not the shared install. Otherwise a
 // large fallback snapshot can be decoded and discarded on every retry.
 func (s *server) startWorkspacePeerRefresh(workspace string) *workspaceReload {
 	return s.startPeerRefresh(workspace, s.syncPeerWorkspace)
 }
 
+// A nil callback requests only the optional incremental save refresh.
 func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Context, string) error) *workspaceReload {
 	versions := &s.workspaceVersions
 	versions.mu.Lock()
@@ -237,8 +290,18 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 		versions.loading = map[string]*workspaceReload{}
 	}
 	load := versions.loading[workspace]
-	if load == nil {
+	if load != nil {
+		if syncPeer == nil {
+			load.savePending = true
+		} else {
+			load.joinReader()
+		}
+	} else {
 		load = &workspaceReload{done: make(chan struct{}), started: time.Now()}
+		if syncPeer == nil {
+			load.reader = make(chan struct{}, 1)
+			syncPeer = func(ctx context.Context, ws string) error { return s.catchUpSave(ctx, ws, load) }
+		}
 		versions.loading[workspace] = load
 		if !s.goBackground(func(context.Context) {
 			// Like the Redis listener, this worker installs peer commits.
@@ -258,6 +321,9 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 			delete(versions.loading, workspace)
 			close(load.done)
 			versions.mu.Unlock()
+			if load.savePending && workerCtx.Err() == nil && s.store.WorkspaceUnpublished(workspace) {
+				s.startSaveCatchUp(workspace)
+			}
 		}) {
 			load.err = context.Canceled
 			delete(versions.loading, workspace)
@@ -364,9 +430,15 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 			return nil
 		}
 		if inFlight := versions.loading[workspace]; inFlight != nil {
+			inFlight.joinReader()
 			versions.mu.Unlock()
 			select {
 			case <-inFlight.done:
+				if inFlight.reader != nil {
+					// An optional save refresh does not establish a Redis target.
+					joined = true
+					continue
+				}
 				if inFlight.err != nil || target <= 0 || !bounded {
 					return inFlight.err
 				}
@@ -424,6 +496,9 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 				}
 				close(load.done)
 				versions.mu.Unlock()
+				if load.savePending && reloadCtx.Err() == nil && s.store.WorkspaceUnpublished(workspace) {
+					s.startSaveCatchUp(workspace)
+				}
 			}()
 			// Read the version first: the reload then includes every change it
 			// counts (a writer commits before it bumps the version).

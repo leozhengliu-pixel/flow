@@ -64,6 +64,7 @@ func TestDocumentSaveAcrossProjectSummary(t *testing.T) {
 				return
 			}
 			before := read()
+			counts := ResidentWriteStatsForTesting()
 			n := map[string]int{"project": 1, "local": 1, "three": 3, "policy": 1, "allowed": 1, "expired-policy": 1}[mode]
 			if mode == "local" {
 				peer = view
@@ -110,7 +111,7 @@ func TestDocumentSaveAcrossProjectSummary(t *testing.T) {
 			profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, EditorSessionToken: token}}
 			policies := 0
 			if mode == "policy" || mode == "allowed" || mode == "expired-policy" {
-				profile.request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+				profile.request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 					policies++
 					if policies > 1 && mode != "allowed" {
 						return ErrAuthForbidden
@@ -151,6 +152,12 @@ func TestDocumentSaveAcrossProjectSummary(t *testing.T) {
 				t.Fatal("expected point writer with no workspace mutex")
 			}
 			if mode == "reverse" {
+				afterCounts := ResidentWriteStatsForTesting()
+				for _, key := range []string{"project-index.hit", "project-index.other-revision"} {
+					if afterCounts[key]-counts[key] != 1 {
+						t.Fatalf("expected one %s across the original snapshot and retry", key)
+					}
+				}
 				if !errors.Is(err, ErrNoMutation) || calls != 2 || outcome.written || events != 0 || doc.Title == title || after.doc != before.doc {
 					t.Fatal("stale save crossed a new reverse dependency")
 				}

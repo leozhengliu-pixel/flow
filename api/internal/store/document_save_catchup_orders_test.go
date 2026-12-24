@@ -1,0 +1,204 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+// Hold the notified work until both writers have finished their install steps.
+// A store without a listener leaves the installed copy as the writers left it.
+func queuedSaveCatchUp(t *testing.T, view *SQLiteStore, ws string) func(context.Context) bool {
+	t.Helper()
+	var run func(context.Context) bool
+	if store, ok := any(view).(interface {
+		SetSaveCatchUpSink(func(string))
+		TrySaveCatchUp(context.Context, string) bool
+	}); ok {
+		store.SetSaveCatchUpSink(func(workspace string) {
+			if workspace != ws {
+				t.Errorf("unexpected catch-up for %q", workspace)
+			}
+			run = func(ctx context.Context) bool { return store.TrySaveCatchUp(ctx, workspace) }
+		})
+	}
+	return func(ctx context.Context) bool { return run != nil && run(ctx) }
+}
+
+func TestDocumentSaveCatchUpOrders(t *testing.T) {
+	for _, order := range []string{"key first", "save first", "first session", "second session"} {
+		t.Run(order, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			run := queuedSaveCatchUp(t, view, ws)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			sessions := []string{scaleSessionFor(t, f.SQLiteStore, f.data.Viewer), scaleSessionFor(t, f.SQLiteStore, f.data.Viewer)}
+			save := func(ctx context.Context, i int, title string) {
+				t.Helper()
+				ref := []string{"ci-doc-1", "ci-doc-2"}[i]
+				ctx = WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(ctx, f.data.Viewer), ref), func(release func()) bool { t.Cleanup(release); return true })
+				req := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: true, EditorSessionToken: sessions[i]}
+				out := &residentWriteOutcome{}
+				handled, err := view.writeResidentDocument(ctx, ws, "document.updated", nil, &documentUpdateImageProfile{request: req}, func(data *domain.Bootstrap) (string, error) {
+					data.Documents[0].Title = title
+					return ref, nil
+				}, false, out)
+				if err != nil || !handled || !out.written {
+					t.Fatalf("%s: handled %t written %t: %v", title, handled, out.written, err)
+				}
+			}
+			at := time.Now().UTC()
+			use := func(ctx context.Context) {
+				t.Helper()
+				if err := view.writeAPIKeyUse(ctx, apiKeyUse{workspace: ws, keyID: "ci-key-1", at: at}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := func(ctx context.Context) { save(ctx, 0, "One") }
+			second := func(ctx context.Context) { save(ctx, 1, "Two") }
+			key := order == "key first" || order == "save first"
+			if key {
+				second = use
+			}
+			if order == "second session" || order == "key first" {
+				first, second = second, first
+			}
+			met := false
+			between := func() {
+				if !met {
+					met = true
+					second(ctx)
+				}
+			}
+			if key && view.dialect != "sqlite" {
+				// Pause the save after its stamp fence, or the use after its
+				// base read. Neither writer has changed a shared counter yet.
+				prefix := "SELECT field,record_key,version,deleted FROM record_versions WHERE "
+				if order == "key first" {
+					prefix = "UPDATE workspace_metadata_records SET data="
+				}
+				first(WithSQLStatementObserver(ctx, func(q string) {
+					if strings.HasPrefix(q, prefix) && (order == "key first" || strings.Contains(q, "FOR UPDATE")) {
+						between()
+					}
+				}))
+			} else {
+				// SQLite has one writer. Overlap the installs, as for two sessions.
+				old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+					if tx.metadataCommitStamps[ws] != nil {
+						between()
+					}
+				}})
+				defer f.db.commitHooks.Store(old)
+				first(ctx)
+				f.db.commitHooks.Store(old)
+			}
+			if !met {
+				t.Fatal("writers did not meet")
+			}
+			var trace WorkspaceReloadTrace
+			if !run(WithWorkspaceReloadTrace(ctx, &trace)) || view.WorkspaceUnpublished(ws) || trace.DeltaAttempts != 1 || trace.FullAttempts != 0 {
+				t.Fatalf("marked %t, deltas %d, full %d", view.WorkspaceUnpublished(ws), trace.DeltaAttempts, trace.FullAttempts)
+			}
+			got := scaleColdTeamNative(t, view, ws)
+			for i, title := range []string{"One", "Two"} {
+				if i == 1 && key {
+					if !slices.ContainsFunc(got.APIKeys, func(k domain.APIKey) bool { return k.ID == "ci-key-1" && k.LastUsedAt != nil && k.LastUsedAt.Equal(at) }) {
+						t.Fatal("key use missing from copy")
+					}
+				} else if !slices.ContainsFunc(got.Documents, func(d domain.Document) bool { return d.ID == []string{"ci-doc-1", "ci-doc-2"}[i] && d.Title == title }) {
+					t.Fatalf("missing title %q", title)
+				}
+			}
+			before := ResidentWriteStatsForTesting()["installed-copy.used"]
+			save(ctx, 0, "Next")
+			if ResidentWriteStatsForTesting()["installed-copy.used"] != before+1 {
+				t.Fatal("next save did not use the installed copy")
+			}
+		})
+	}
+}
+
+func TestDocumentSaveCatchUpLostKeyAnswer(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	wakes := 0
+	view.SetSaveCatchUpSink(func(workspace string) {
+		wakes++
+		if workspace != ws || !view.WorkspaceUnpublished(ws) {
+			t.Errorf("expected a mark for %q before catch-up", ws)
+		}
+	})
+	old := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[ws] != nil {
+			tx.ctx = &lostCommitAnswer{tx.context(), tx}
+		}
+	}})
+	defer f.db.commitHooks.Store(old)
+	err := view.writeAPIKeyUse(t.Context(), apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()})
+	f.db.commitHooks.Store(old)
+	if !errors.Is(err, sql.ErrTxDone) || wakes != 1 {
+		t.Fatalf("commit answer %v, catch-up requests %d", err, wakes)
+	}
+	assertUnpublishedThenRefreshed(t, f, view, ws)
+}
+
+func TestDocumentSaveCatchUpKeyUse(t *testing.T) {
+	for _, mode := range []string{"published", "behind", "newer mark", "evicted"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			run := queuedSaveCatchUp(t, view, ws)
+			if mode != "published" {
+				writerPeerChange(t, f, ws, 1)
+			}
+			checked := false
+			old := f.db.commitHooks.Swap(&commitHooks{afterSequence: func(tx *sqlTx) {
+				if stamp := tx.metadataCommitStamps[ws]; stamp != nil {
+					checked = true
+					if mode == "published" {
+						if !stamp.ready || view.checkResidentMutationCopy(t.Context(), ws) != nil || view.WorkspaceUnpublished(ws) {
+							t.Error("key use was not installed before sequencing finished")
+						}
+					} else if !view.WorkspaceUnpublished(ws) {
+						t.Error("committed key use was not marked before sequencing finished")
+					}
+				}
+			}})
+			defer f.db.commitHooks.Store(old)
+			err := view.writeAPIKeyUse(t.Context(), apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()})
+			f.db.commitHooks.Store(old)
+			if err != nil || !checked {
+				t.Fatalf("key use checked %t: %v", checked, err)
+			}
+			if mode == "published" {
+				return
+			}
+			var newer any
+			hook := func() {
+				if mode == "newer mark" {
+					view.markUnpublished(ws)
+					newer, _ = view.metadataResidency.unpublished.Load(ws)
+				}
+			}
+			residentReloadBeforeInstall.Store(&hook)
+			defer residentReloadBeforeInstall.Store(nil)
+			if mode == "evicted" {
+				view.writeMu.Lock()
+				view.dropResidentWorkspace(ws)
+				view.writeMu.Unlock()
+			}
+			var trace WorkspaceReloadTrace
+			ok := run(WithWorkspaceReloadTrace(t.Context(), &trace))
+			mark, marked := view.metadataResidency.unpublished.Load(ws)
+			if trace.FullAttempts != 0 || ok != (mode != "evicted") || marked != (mode != "behind") ||
+				mode == "newer mark" && (newer == nil || mark != newer) || mode == "evicted" && view.InstalledWorkspaceForTesting(ws) {
+				t.Fatalf("catch-up %t, marked %t, full %d", ok, marked, trace.FullAttempts)
+			}
+		})
+	}
+}

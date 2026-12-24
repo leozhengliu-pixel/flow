@@ -313,7 +313,7 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 			ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
 			request := DocumentUpdateWriteRequest{Ref: ref, EditorSave: optimistic}
 			if test.before != nil {
-				request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+				request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 					test.before(t)
 					return nil
 				}
@@ -656,7 +656,7 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 		t.Helper()
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		got, version, err := edit.saveAccessStamp(bounded)
+		got, version, err := edit.saveAccessStamp(bounded, nil)
 		if err != nil || got != stamp || version != epoch {
 			t.Fatalf("stamp=%v epoch=%q err=%v", got, version, err)
 		}
@@ -682,7 +682,7 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 		before := short.Stats().WaitCount
 		bounded, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
-		_, _, err = edit.saveAccessStamp(bounded)
+		_, _, err = edit.saveAccessStamp(bounded, nil)
 		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDatabaseUnavailable) || short.Stats().WaitCount != before+1 {
 			t.Fatal("expected one short wait without main fallback", err)
 		}
@@ -696,7 +696,7 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 	})
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := edit.saveAccessStamp(canceled); !errors.Is(err, context.Canceled) || errors.Is(err, ErrDatabaseUnavailable) {
+	if _, _, err := edit.saveAccessStamp(canceled, nil); !errors.Is(err, context.Canceled) || errors.Is(err, ErrDatabaseUnavailable) {
 		t.Fatal("misclassified caller cancellation", err)
 	}
 }

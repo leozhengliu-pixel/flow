@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // inlineCollections adds an entry that cannot be a row of its own to each
@@ -71,6 +72,7 @@ func TestDocumentWritesOfInlineDocuments(t *testing.T) {
 			member, _ := f.join(t, "Member", "member", f.public)
 			outside, _ := f.join(t, "Outside", "admin", f.public)
 			private := f.document(t, map[string]any{"title": "Private", "teamIds": []string{f.private}})
+			before := store.ResidentWriteStatsForTesting()["installed-copy.used"]
 			for _, request := range []struct{ method, path, body string }{
 				{http.MethodPost, "/api/documents", `{"title":"Created","teamIds":["` + f.public + `"]}`},
 				{http.MethodPatch, "/api/documents/" + kept, `{"icon":"Document"}`},
@@ -83,6 +85,9 @@ func TestDocumentWritesOfInlineDocuments(t *testing.T) {
 			}
 			if w := f.serve(t.Context(), outside, "", http.MethodPatch, "/api/documents/"+private, `{"teamIds":[]}`); w.Code != http.StatusForbidden {
 				t.Errorf("an admin outside the team: %d %s", w.Code, w.Body)
+			}
+			if store.ResidentWriteStatsForTesting()["installed-copy.used"] != before {
+				t.Error("prepared a save from the copy with inline documents")
 			}
 			storedInline(t, f, db, "documents")
 			titles := map[string]int{}
@@ -122,6 +127,7 @@ func TestWritesNamingInlineProjectsAndCycles(t *testing.T) {
 			issue := f.issueOf(t, f.public)
 			inlineCollections(t, f, db, id, "projects", "cycles")
 			member, _ := f.join(t, "Member", "member", f.public)
+			before := store.ResidentWriteStatsForTesting()["installed-copy.used"]
 			for _, request := range []struct {
 				method, path, body string
 				allowed            bool
@@ -138,6 +144,9 @@ func TestWritesNamingInlineProjectsAndCycles(t *testing.T) {
 				if w := f.serve(t.Context(), member, "", request.method, request.path, request.body); request.allowed != (w.Code < 300) || !request.allowed && w.Code != http.StatusForbidden {
 					t.Errorf("%s %s: %d %s", request.method, request.body, w.Code, w.Body)
 				}
+			}
+			if store.ResidentWriteStatsForTesting()["installed-copy.used"] != before {
+				t.Error("prepared a save from the copy with inline projects")
 			}
 			storedInline(t, f, db, "projects", "cycles")
 			created := 0

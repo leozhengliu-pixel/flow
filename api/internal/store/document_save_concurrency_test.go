@@ -111,7 +111,7 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 					}
 					request := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, EditorSessionToken: session}}
 					if (mode == "policy" || mode == "expired-policy") && ref == first {
-						request.request.PrepareEditorSave = func(context.Context, domain.Bootstrap) error {
+						request.request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 							policies.Add(1)
 							if policyDenied.Load() {
 								return ErrAuthForbidden
@@ -263,7 +263,10 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 			} else {
 				calls := 1
 				switch mode {
-				case "same", "slug", "previous", "content", "lookup", "shared-project", "new-reference", "epoch":
+				// "content" is not among them. A save can read an unread notice
+				// and therefore write none. If that notice changes before the
+				// commit, the result equals the order save, then read.
+				case "same", "slug", "previous", "lookup", "shared-project", "new-reference", "epoch":
 					calls = 2
 				}
 				if r.err != nil || !r.written || r.callbacks != calls {
@@ -284,7 +287,7 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 						want = "updates=1"
 					}
 					if mode == "content" {
-						want = "notices=1"
+						want = "notices=0"
 					}
 				}
 				if id == first && ref != "" {

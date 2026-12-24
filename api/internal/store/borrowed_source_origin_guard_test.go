@@ -21,6 +21,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Summary preparation scans owned account fields. The transaction
 	// pointer checks identity only and the fence consumes the account
 	// before the callback. A retry builds a fresh fence.
+	// The document restart retains no reader. The stamp query returns
+	// collection storage flags to the current admission or save attempt.
+	// Commit recovery uses workspace keys and the writer's serving store.
 	// The foreign registration check reuses the writer transaction only for the home lookup. The fence holds scalar identifiers and an epoch.
 	// The shared delivery age check compares only creation and claim times.
 	// The integration scheduler checks UpdatedAt in the installed reader's
@@ -178,11 +181,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "37db5bd49cbb006172639383fe43fc15a40e09bb32dd68ecc646d9ac592bf368",
+		"../../cmd/server/advanced_features.go": "f7c9226b3faeba5598a98c2a6105c062a6158160c9b9f0b4c3a7d9abf2082f98",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "ac0bb80986bbfc86efef9e34a29bb9148d25a4acfbee7e8c371a21acd79568b5",
+		"../../cmd/server/main.go":               "d69f64b8b36019f62fd49c02793015163adf6e02d1b34de5c0b6b94ed644b167",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -212,7 +215,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
 		"../../cmd/server/settings_features.go": "c46b42069020c662b765711578dfc25fc3e9db90c86d49c02bf371f79d592166",
-		"authz_epoch.go":                        "414016fab93ed9e12f8c216f4025e32d94bd3c38c19b3136c211231042bd61d6",
+		"authz_epoch.go":                        "e52fddc306cab4011bad3d7ed7bc98c5feebb859bff050d40142548cac812819",
 		"content_records.go":                    "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
 		// The transaction-local project marker contains only four record key strings.
 		// Search startup checks and transaction-local mode flags carry no workspace read handles.
@@ -221,7 +224,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "a5e73c85e81f7d08e3cea1796cbe35ebcb1b54277066e9faf57eecd837e5f348",
+		"database.go":               "6810111f2b4485746588087d4fac1b56d70dacc520d24520a8cf23d02a0d0a26",
 		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
@@ -376,16 +379,25 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Session creation uses the same expected-source swap as summary writes after commit.
 		"logical_publication.go": "acdc6bbe10b3bb8e08e5b272f5392dc0f99e092b63e2eaff2f51d87740f8b4ad",
 		// The editor binds the membership query to its own SQL snapshot.
+		// Its application read belongs to the attempt. Only the epoch
+		// accompanies the policy to check the notification directory.
+		// It takes the installed copy before the snapshot's first read, copies
+		// only project IDs from it and releases it before the callback. A title
+		// or text save prepared from a copy taken before the read of its stamp
+		// keeps that copy until the request's output is closed. The
+		// transaction stays with the attempt. The committed overlay derives its
+		// lookup indexes from the source it retains, and that source is
+		// released with the installation.
+		"document_save_record_fence.go": "a84fd55982db983f351915fa7a4d2ac2bb247330fad6e0db63fa65fd0c2252b2",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
-		"document_save_record_fence.go": "d4a48b7bc7fa5a78c0793ec479f1028a2b0c1a78b7112e4ea4d9cf90dd8a787a",
 		// Authority exports only workspace ID and epoch for the session handoff.
 		// Bind the scalar epoch to the existing reader, workspace and stamp without retaining another source.
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
-		"issue_read_snapshot.go": "b6b0ae7d12a4e87998ff4365cc8cf603e2d0e4d5fb1714698b05d765403b5a20",
+		"issue_read_snapshot.go": "fff6d75f3f67b3eb15ca049a5aae1f399c54dbd7d4caa95c7bfba692586d38f6",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// Only decoded reviews outlive the request.
 		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",
@@ -452,7 +464,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_row_inputs.go": "48c6c0dcff20988f6003a46aba2b5e014396bd52d28b114d24c68e8019fd7bab",
 	}
 	want := map[string]int{
-		"document_save_record_fence.go:readSaveSnapshot:sql":                1,
+		"document_save_record_fence.go:readSavePrincipal:sql":               1,
 		"issue_row_inputs.go:completeProject:sql":                           1,
 		"authz_epoch.go:AuthzEpoch:clear":                                   1,
 		"general_bootstrap_read.go:ValidateDelivery:clear":                  1,

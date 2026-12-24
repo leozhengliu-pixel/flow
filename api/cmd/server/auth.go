@@ -833,6 +833,15 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		return false
 	}
+	editorSave := false
+	if admittedWrite == nil && r.Method == http.MethodPatch && s.canUseDocumentPointSave(r) {
+		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
+			if !s.decodeRequestDocumentBody(w, r) {
+				return false
+			}
+			editorSave = s.recheckedDocumentSave(r, requestDocumentBody(r).input)
+		}
+	}
 	streamRead := s.realtimeSessionRead(r, key)
 	rule := s.readMode(r, key)
 	snapshot := rule.mode == snapshotOnly
@@ -850,7 +859,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
-	} else {
+	} else if !editorSave {
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the workspace's committed state.
 		if !s.requireCurrentWorkspace(w, r, key) {
@@ -1053,6 +1062,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	}
 	if admittedWrite != nil {
 		return s.grantWrite(w, r, admittedWrite, data)
+	}
+	if editorSave {
+		// The write checks the document grant, live credential and checkpoint
+		// fence. A preflight would load an unrelated snapshot on stale replicas.
+		return true
 	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false

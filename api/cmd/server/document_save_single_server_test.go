@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -64,7 +65,8 @@ func (d documentSaves) writesOneRecord(t *testing.T, sign func(*http.Request), r
 		t.Helper()
 		return authRequest[syncV2ChangesResponse](t, reader, http.MethodGet, d.host.URL+"/api/sync/changes?after="+after, nil, d.workspace, http.StatusOK)
 	}
-	for _, body := range []string{`{"title":"After"}`, `{"content":"Text"}`} {
+	for _, field := range []string{"title", "content"} {
+		body := string(mustJSON(t, map[string]string{field: idgen.New("After ")}))
 		head := changes("0").Head
 		if w := d.save(t.Context(), sign, body); w.Code != http.StatusOK {
 			t.Fatalf("save %s: %d %s", body, w.Code, w.Body)
@@ -85,16 +87,22 @@ func (d documentSaves) writesOneRecord(t *testing.T, sign func(*http.Request), r
 }
 
 // refusedAfter runs change between a save's authorization and its write, once
-// before the writer reads the policy and once before it commits. build gives
-// each a new credential and its change.
+// before the writer reads the policy and once before it commits. A change that
+// moves no authorization epoch is also made inside the save's transaction, after
+// it compared the policy. SQLite has one writer. build gives each a new
+// credential and its change.
 func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build func(*testing.T) (sign func(*http.Request), change func()), undo func()) {
-	for _, moment := range []string{"before the writer reads", "before the commit"} {
+	moments := []string{"before the writer reads", "before the commit"}
+	if driver := os.Getenv("FLOW_TEST_DATABASE_DRIVER"); name == "documents switched off" && driver != "" && driver != "sqlite" {
+		moments = append(moments, "inside the commit", "inside the commit as the first change")
+	}
+	for _, moment := range moments {
 		t.Run(name+" "+moment, func(t *testing.T) {
 			sign, apply := build(t)
 			// The writer reads the policy stamp once more, then its snapshot.
 			stamps, snapshot := 0, false
 			count := func(query string) {
-				if strings.Contains(query, "FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'") {
+				if strings.Contains(query, "FROM workspace_metadata_records r JOIN record_versions v") {
 					snapshot = true
 				}
 				if !snapshot && strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode") {
@@ -112,9 +120,27 @@ func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build
 					apply()
 				}
 			}
-			if moment == "before the commit" {
+			switch moment {
+			case "before the commit":
 				defer store.SetResidentWriteBeforeCommitForTesting(change)()
-			} else {
+			case "inside the commit", "inside the commit as the first change":
+				if moment != "inside the commit" {
+					// No settings were stored since their versions are counted.
+					database := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}
+					query := "DELETE FROM metadata_field_versions WHERE field='workspaceSettings' AND workspace_key=?"
+					if strings.HasPrefix(database.config.Driver, "postgres") {
+						query = strings.Replace(query, "?", "$1", 1)
+					}
+					if _, err := database.sqlDB(t).ExecContext(t.Context(), query, d.workspace); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+					if strings.Contains(query, "metadata_field_versions") && (strings.Contains(query, "FOR SHARE") || strings.Contains(query, "INTO metadata_field_versions")) {
+						change()
+					}
+				})
+			default:
 				last := stamps
 				stamps, snapshot = 0, false
 				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
@@ -160,9 +186,26 @@ func TestDocumentSaveOnASingleServer(t *testing.T) {
 	}
 	member := func(change func(user, token string)) func(*testing.T) (func(*http.Request), func()) {
 		return func(t *testing.T) (func(*http.Request), func()) {
-			client, user := resourceAccessScaleJoin(t, f, "Writer", idgen.New("single-save-")+"@example.test", "member", team)
-			sign, token := d.session(client)
-			return sign, func() { change(user.ID, token) }
+			// The login route takes only so many requests from one address.
+			user, verification, err := f.repository.Register(t.Context(), "Writer", idgen.New("single-save-")+"@example.test", streamTestPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.resources.users = append(f.resources.users, user)
+			if err := f.repository.VerifyEmail(t.Context(), verification); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.repository.EnsureWorkspaceMembership(t.Context(), f.data.Workspace.ID, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, team, user.ID, "member", true); err != nil {
+				t.Fatal(err)
+			}
+			_, token, err := f.repository.Login(t.Context(), user.Email, streamTestPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token}) }, func() { change(user.ID, token) }
 		}
 	}
 	d.refusedAfter(t, "member removed", http.StatusForbidden, member(func(user, _ string) {
@@ -193,8 +236,12 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 	type createdKey struct{ ID, Secret string }
 	create := func(t *testing.T) createdKey {
 		t.Helper()
-		return authRequest[createdKey](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{
+		created := authRequest[struct {
+			Key    domain.APIKey
+			Secret string
+		}](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{
 			"name": idgen.New("Save key "), "scopes": []string{"read", "write"}, "teamRestriction": "selected", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
+		return createdKey{created.Key.ID, created.Secret}
 	}
 	// The key is limited to one team of the document. Its own changes name the
 	// document and not the other team.
@@ -213,12 +260,12 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 		status int
 		change func(createdKey)
 	}{
-		{"key revoked", http.StatusUnauthorized, func(key createdKey) {
+		{"key revoked", http.StatusForbidden, func(key createdKey) {
 			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/api-keys/"+key.ID, nil, f.key, http.StatusNoContent)
 		}},
 		{"scopes narrowed", http.StatusForbidden, func(key createdKey) { patch(key, map[string]any{"scopes": []string{"read"}}) }},
 		{"teams changed", http.StatusForbidden, func(key createdKey) { patch(key, map[string]any{"teamIds": []string{f.private}}) }},
-		{"key expired", http.StatusUnauthorized, func(key createdKey) {
+		{"key expired", http.StatusForbidden, func(key createdKey) {
 			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.scope_key", key.ID, nil, func(data *domain.Bootstrap) error {
 				past := time.Now().Add(-time.Minute)
 				for i := range data.APIKeys {
@@ -237,7 +284,7 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 			return signedByKey(key.Secret), func() { test.change(key) }
 		}, nil)
 	}
-	d.refusedAfter(t, "application uninstalled", http.StatusUnauthorized, func(t *testing.T) (func(*http.Request), func()) {
+	d.refusedAfter(t, "application uninstalled", http.StatusForbidden, func(t *testing.T) (func(*http.Request), func()) {
 		secret, key := f.application(t, "read", "write")
 		return signedByKey(secret), func() {
 			installed := authRequest[[]domain.ApplicationInstallation](t, f.admin, http.MethodGet, f.host.URL+"/api/application-installations", nil, f.key, http.StatusOK)
@@ -247,6 +294,8 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 				return
 			}
 			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/application-installations/"+installed[index].ID, nil, f.key, http.StatusNoContent)
+			// This erased the application's account. The fixture need not.
+			f.resources.appUsers = slices.DeleteFunc(f.resources.appUsers, func(app struct{ workspace, id string }) bool { return app.id == key.SubjectUserID })
 		}
 	}, nil)
 }

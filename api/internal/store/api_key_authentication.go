@@ -298,7 +298,7 @@ func (s *SQLiteStore) runAPIKeyUses() {
 }
 
 func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
@@ -320,30 +320,30 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 	var capture *metadataCommitStamp
 	if base.workspaceID != "" && len(written) > 0 {
 		capture = tx.captureMetadataCommitStamp(use.workspace)
+		capture.saveCatchUp = s
 	}
-	if err := s.commitOrMark(tx, use.workspace); err != nil {
-		return err
-	}
-	s.dropMetadataCache(ctx, use.workspace)
-	if s.metadataResidency != nil {
-		// The logical generation holds the credentials for bounded stores.
-		var final copyStamp
-		if capture != nil {
-			final, _ = capture.result()
+	return tx.commit(func() error {
+		defer s.dropMetadataCache(ctx, use.workspace)
+		if s.metadataResidency != nil {
+			// The logical generation holds the credentials for bounded stores.
+			var final copyStamp
+			if capture != nil {
+				final, _ = capture.result()
+			}
+			return s.publishBoundedAPIKeyUse(ctx, use, written, base, final)
 		}
-		return s.publishBoundedAPIKeyUse(ctx, use, written, base, final)
-	}
-	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
-		return err
-	}
-	defer s.unlockWorkspaceWrites()
-	data, ok := s.workspaces[use.workspace]
-	if !ok {
+		if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+			return err
+		}
+		defer s.unlockWorkspaceWrites()
+		data, ok := s.workspaces[use.workspace]
+		if !ok {
+			return nil
+		}
+		data = apiKeyUseMirror(data, use)
+		s.setWorkspaceLocked(use.workspace, data)
 		return nil
-	}
-	data = apiKeyUseMirror(data, use)
-	s.setWorkspaceLocked(use.workspace, data)
-	return nil
+	})
 }
 
 // apiKeyUseMirror stamps the use on the copy's key and grant, as the rows'

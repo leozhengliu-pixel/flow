@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func TestDocumentSaveMixedInputs(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	other := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams",
+		map[string]any{"name": "Other", "key": "OTH"}, "", http.StatusCreated)
+	d := newDocumentSaves(t, f.admin, f.host, ws, other.ID)
+	limited := scaleKey(t, f, []string{"read", "write"}, []string{team})
+	app, _ := (initiativeLinkFixture{scalePlatformFixture: f, key: ws, public: team}).application(t, "read", "write")
+	session, _ := d.session(f.admin)
+	for _, caller := range []struct {
+		name string
+		sign func(*http.Request)
+	}{{"team key", signedByKey(limited)}, {"application", signedByKey(app)}, {"session", session}} {
+		t.Run(caller.name, func(t *testing.T) {
+			target := d
+			if caller.name != "team key" {
+				target.path = "/api/documents/missing"
+			}
+			for _, field := range []string{`"favorite":true`, `"subscriberIds":[]`, `"templateId":"template"`, `"snapshotDelta":{}`} {
+				w := target.save(t.Context(), caller.sign, `{"title":"After",`+field+"}")
+				if w.Code != http.StatusForbidden {
+					t.Errorf("%s answered %d, want 403", field, w.Code)
+				}
+				if caller.name == "application" {
+					if w := d.save(t.Context(), caller.sign, `{"title":"After",`+field+"}"); w.Code != http.StatusForbidden {
+						t.Errorf("%s outside application teams answered %d, want 403", field, w.Code)
+					}
+				}
+			}
+		})
+	}
+	if doc := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK); doc.Title != "Before" {
+		t.Errorf("stored title %q", doc.Title)
+	}
+}
+
+func TestDocumentSaveWithoutAuthentication(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	s := &server{store: f.db.repo, authDisabled: true, realtime: newRealtimeHub()}
+	cleanupTestServer(t, s)
+	save := func(doc domain.Document, viewer domain.User, key string) int {
+		t.Helper()
+		ctx := context.WithValue(store.ContextWithActor(t.Context(), viewer), authUserContextKey{}, viewer)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPatch, f.path(doc.ID), strings.NewReader(`{"title":"Changed"}`))
+		r.Header.Set("X-Workspace-Key", key)
+		r.Header.Set("Content-Type", "application/json")
+		r.SetPathValue("id", doc.ID)
+		w := httptest.NewRecorder()
+		r, closeReads := beginRequestResourceReads(withDocumentRequestBody(s, w, r))
+		defer closeReads()
+		if s.authorizeWorkspaceRequest(w, r, viewer) {
+			s.updateDocument(w, r)
+		}
+		return w.Code
+	}
+	doc, receipt := f.seed(t, "Pending")
+	if got := save(doc, f.db.users[0], f.db.key); got != http.StatusConflict {
+		t.Errorf("pending checkpoint answered %d, want 409", got)
+	}
+	if head, err := s.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || head.Receipt != receipt.Receipt {
+		t.Errorf("checkpoint changed: %v", err)
+	}
+	other := f.create(t, "Default workspace")
+	if got := save(other, domain.User{ID: "local-viewer", Active: true}, ""); got != http.StatusOK {
+		t.Errorf("local viewer answered %d, want 200", got)
+	}
+}
+
+func TestDocumentSaveDirectoryEpoch(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	d := newDocumentSaves(t, f.admin, f.host, f.data.Workspace.URLKey, f.data.Teams[0].ID)
+	db := (&scaleDatabase{config: config}).sqlDB(t)
+	defer db.Close()
+	prepare := func(t *testing.T) func(string) {
+		t.Helper()
+		if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), d.workspace); err != nil {
+			t.Fatal(err)
+		}
+		before := store.ResidentWriteStatsForTesting()["installed-copy.used"]
+		return func(name string) {
+			if store.ResidentWriteStatsForTesting()["installed-copy.used"] != before {
+				t.Errorf("%s used the copy", name)
+			}
+		}
+	}
+	sign, _ := d.session(f.admin)
+	id := f.data.Workspace.ID
+	key := directoryCacheKey(f.repository, id)
+	defer memberDirectories.Delete(key)
+	if !f.service.memberDirectoryForWorkspace(t.Context(), id, true).loaded {
+		t.Fatal("could not warm directory")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if f.service.memberDirectoryForWorkspace(ctx, id, true).loaded {
+		t.Error("used cached directory without a live epoch")
+	}
+	t.Run("unloaded", func(t *testing.T) {
+		check := prepare(t)
+		epoch, err := f.repository.AuthzEpoch(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		memberDirectories.Store(key, cachedMemberDirectory{directory: memberDirectory{epoch: epoch}, loadedAt: time.Now()})
+		if w := d.save(t.Context(), sign, `{"title":"SQL directory"}`); w.Code != http.StatusOK {
+			t.Errorf("save answered %d, want 200", w.Code)
+		}
+		check("unloaded directory")
+	})
+	t.Run("changed", func(t *testing.T) {
+		memberDirectories.Delete(key)
+		check := prepare(t)
+		seen, changed := false, false
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "FROM workspace_metadata_records r JOIN record_versions v") {
+				seen = true
+			}
+			if seen && !changed && strings.Contains(query, "FROM workspace_states w CROSS JOIN record_journal_mode") {
+				changed = true
+				q := "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?"
+				if strings.HasPrefix(config.Driver, "postgres") {
+					q = strings.Replace(q, "?", "$1", 1)
+				}
+				if _, err := db.ExecContext(t.Context(), q, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		if w := d.save(ctx, sign, `{"title":"Current directory"}`); !changed || w.Code != http.StatusOK {
+			t.Errorf("changed %t, save answered %d, want 200", changed, w.Code)
+		}
+		check("changed directory")
+	})
+}

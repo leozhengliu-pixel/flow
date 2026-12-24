@@ -30,14 +30,27 @@ var (
 	residentWritesFellBack atomic.Int64
 	residentOrdinalWalks   atomic.Int64
 	residentWriteReasons   sync.Map // reason -> *atomic.Int64
+	residentSaveLookups    sync.Map // outcome -> *atomic.Int64
 )
 
+func countSaveLookup(outcome string) {
+	count, _ := residentSaveLookups.LoadOrStore(outcome, new(atomic.Int64))
+	count.(*atomic.Int64).Add(1)
+}
+
 // ResidentWriteStatsForTesting reports the resident write counters, with the
-// fallback reasons as "fallback:<reason>".
+// fallback reasons as "fallback:<reason>" and how document saves found their
+// projects as "project-index.<outcome>". "installed-copy.used" and ".moved"
+// count those prepared from the copy, and those that then had to read again.
+// "save-unpublished.<reason>" counts those that left the copy without the save.
 func ResidentWriteStatsForTesting() map[string]int64 {
 	stats := map[string]int64{"made": residentWritesMade.Load(), "fellBack": residentWritesFellBack.Load(), "ordinalWalks": residentOrdinalWalks.Load()}
 	residentWriteReasons.Range(func(key, value any) bool {
 		stats["fallback:"+key.(string)] = value.(*atomic.Int64).Load()
+		return true
+	})
+	residentSaveLookups.Range(func(key, value any) bool {
+		stats[key.(string)] = value.(*atomic.Int64).Load()
 		return true
 	})
 	return stats
@@ -189,6 +202,17 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		if handled {
 			return handled, err
 		}
+		if optimistic && request.request.InstalledCopy && (reason == residentStampMoved || reason == residentCopyBudget) {
+			// Switching sources once leaves the SQL writer its full retry allowance.
+			request = &documentUpdateImageProfile{request: request.request, scope: request.scope}
+			request.request.InstalledCopy = false
+			if reason == residentStampMoved {
+				countSaveLookup("installed-copy.moved")
+			}
+			traceDocumentFallback(ctx, reason, "retry")
+			attempt--
+			continue
+		}
 		if attempt >= attemptLimit {
 			return finish(reason)
 		}
@@ -243,6 +267,8 @@ const (
 
 const (
 	residentBehind                   = "generation behind the stored stamp"
+	residentStampMoved               = "stored stamp moved"
+	residentCopyBudget               = "installed copy work budget"
 	residentSaveBeforeCommitDeadline = "document transaction deadline"
 	residentChunkedBody              = "document body stored in chunks"
 )
@@ -252,7 +278,7 @@ const (
 func residentRaceReason(reason string) bool {
 	switch reason {
 	case residentBehind, "generation stamp unknown", "authorization changed", "generation changed during the callback", "stored stamp moved before the rebase",
-		"generation replaced before the lock", "stored stamp moved", "concurrent commit", "content rows changed", "callback lookups changed",
+		"generation replaced before the lock", residentStampMoved, "concurrent commit", "content rows changed", "callback lookups changed",
 		"record conflicts with its stored row":
 		return true
 	}
@@ -495,12 +521,15 @@ func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mut
 	}
 	if callbackErr != nil {
 		if e.optimistic {
-			stamp, epoch, err := e.saveAccessStamp(ctx)
+			stamp, epoch, err := e.saveAccessStamp(ctx, nil)
 			if err != nil {
 				return err
 			}
 			if epoch != e.authzEpoch || stamp.workspaceID != e.saveFence.stamp.workspaceID {
 				return residentFallback("authorization changed")
+			}
+			if e.saveFence.installed && stamp != e.saveFence.stamp {
+				return residentFallback(residentStampMoved)
 			}
 		} else if current, err := s.residentStampCurrent(ctx, nil, e.workspace, e.stored); err != nil {
 			return err
@@ -888,10 +917,13 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 			return err
 		}
 	} else if baseStamp != e.stored.Stamp() {
-		return residentFallback("stored stamp moved")
+		return residentFallback(residentStampMoved)
 	}
-	if err := e.checkContent(ctx, tx); err != nil {
-		return err
+	// A save writes content rows only for its notices, which compares them.
+	if !e.optimistic {
+		if err := e.checkContent(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := e.checkLookups(ctx, tx); err != nil {
 		return err

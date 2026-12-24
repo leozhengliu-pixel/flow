@@ -25,11 +25,68 @@ func (s *SQLiteStore) markUnpublished(workspace string) {
 	}
 }
 
+// SetSaveCatchUpSink connects missed save and key-use installs to the
+// server that owns the workspace refresh workers.
+func (s *SQLiteStore) SetSaveCatchUpSink(sink func(string)) {
+	if r := s.metadataResidency; r != nil {
+		if sink == nil {
+			r.saveCatchUp.Store(nil)
+		} else {
+			r.saveCatchUp.Store(&sink)
+		}
+	}
+}
+
+func (s *SQLiteStore) markSaveUnpublished(workspace string) {
+	for s.coldParent != nil {
+		s = s.coldParent
+	}
+	s.markUnpublished(workspace)
+	if r := s.metadataResidency; r != nil && r.requireCoverage {
+		if wake := r.saveCatchUp.Load(); wake != nil {
+			(*wake)(workspace)
+		}
+	}
+}
+
+// TrySaveCatchUp makes one incremental attempt. A reader can still use
+// RefreshUnpublishedWorkspace if the attempt is refused or loses the swap.
+func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool {
+	r := s.metadataResidency
+	if r == nil || !r.requireCoverage || workspaceReadPinned(ctx) {
+		return false
+	}
+	mark, marked := r.unpublished.Load(workspace)
+	if !marked {
+		return true
+	}
+	ctx = context.WithValue(ctx, documentSaveCatchUpKey{}, workspace)
+	if !s.tryRefreshKnownMetadataSourceNow(ctx, workspace) {
+		return false
+	}
+	// Retain before the live read. Concurrent shard sums alone cannot
+	// certify that the installed copy includes every counted commit.
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return false
+	}
+	defer source.Release()
+	stamp, err := readMetadataStampWithCoverage(ctx, s.db, workspace)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil || ctx.Err() != nil || r.logical[workspace] != source || source.Stamp() != stamp || source.behind.Load() {
+		return false
+	}
+	r.unpublished.CompareAndDelete(workspace, mark)
+	return true
+}
+
 // commitOrMark commits tx. When the database does not answer, the write may be
 // stored: the error stays, and the next reader refreshes the copy.
 func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 	err := tx.Commit()
-	if err != nil && tx.commitStarted {
+	// commitChecked already marked the owning store for every capture.
+	if err != nil && tx.commitStarted && (tx.metadataCommitStamps[workspace] == nil || tx.database == nil || tx.database.store != s) {
 		s.markUnpublished(workspace)
 	}
 	return err
@@ -38,7 +95,13 @@ func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 // A checked commit can cover several workspaces, including writes without
 // an install callback. Mark each affected serving copy on an unknown outcome.
 func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool) {
-	for workspace := range tx.metadataCommitStamps {
+	for workspace, capture := range tx.metadataCommitStamps {
+		if target := capture.saveCatchUp; target != nil {
+			target.markSaveUnpublished(workspace)
+			if target.metadataResidency == s.metadataResidency {
+				continue
+			}
+		}
 		s.markUnpublished(workspace)
 	}
 	for key := range revisions {
