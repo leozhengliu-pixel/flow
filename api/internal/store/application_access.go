@@ -344,14 +344,53 @@ func applicationTeamPolicy(ctx context.Context, record metadataLogicalNode, valu
 	return policy, err
 }
 
+// ClosedApplicationTeams lists the active teams omitted by all public teams.
+// The caller releases the read after encoding the IDs.
+func (s *SQLiteStore) ClosedApplicationTeams(ctx context.Context, workspace string) ([]string, func(), error) {
+	closed := []string{}
+	collect := func(teams []domain.Team, settings map[string]domain.TeamSettings) {
+		public := domain.PublicTeams(teams, settings)
+		for _, team := range teams {
+			if team.RetiredAt == nil && team.ArchivedAt == nil && !public(team.ID) {
+				closed = append(closed, team.ID)
+			}
+		}
+	}
+	if !s.BoundedMetadataEnabled() {
+		data, found := s.WorkspaceMetadataFields(workspace, "teams", "teamSettings")
+		if !found {
+			return nil, func() {}, ErrBoundedMetadataCoverage
+		}
+		collect(data.Teams, data.TeamSettings)
+		return closed, func() {}, nil
+	}
+	installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
+	if err == nil && !found {
+		err = ErrBoundedMetadataCoverage
+	}
+	if err != nil {
+		return nil, func() {}, err
+	}
+	defer installed.Close()
+	read := &ApplicationAccessRead{store: s, Installation: domain.ApplicationInstallation{AllPublicTeams: true}}
+	err = read.visitTeams(ctx, installed.source, collect)
+	return closed, read.Close, err
+}
+
 func (r *ApplicationAccessRead) teams(ctx context.Context, source *metadataLogicalSource) error {
+	return r.visitTeams(ctx, source, r.Installation.ResolveTeamAccess)
+}
+
+type applicationTeamVisitor func([]domain.Team, map[string]domain.TeamSettings)
+
+func (r *ApplicationAccessRead) visitTeams(ctx context.Context, source *metadataLogicalSource, visit applicationTeamVisitor) error {
 	teams := []domain.Team(nil)
 	settings := map[string]domain.TeamSettings{}
 	if source == nil || !r.Installation.AllTeams && !r.Installation.AllPublicTeams && len(r.Installation.TeamIDs) == 0 {
-		r.Installation.ResolveTeamAccess(teams, settings)
+		visit(teams, settings)
 		return nil
 	}
-	if err := r.indexedTeams(ctx, source); !errors.Is(err, errDirectoryIndexFull) {
+	if err := r.indexedTeams(ctx, source, visit); !errors.Is(err, errDirectoryIndexFull) {
 		return err
 	}
 	valueOf := func(node metadataLogicalNode) (reflect.Value, error) { return r.value(ctx, node) }
@@ -421,7 +460,7 @@ func (r *ApplicationAccessRead) teams(ctx context.Context, source *metadataLogic
 			}
 		}
 	}
-	r.Installation.ResolveTeamAccess(teams, settings)
+	visit(teams, settings)
 	return nil
 }
 

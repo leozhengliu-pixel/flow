@@ -33,6 +33,9 @@ it('offers the teams that all public teams leave out', async () => {
     open: setting(), members: setting({ membershipRestriction: 'members' }), owners: setting({ membershipRestriction: 'owners' }), restricted: setting({ access: 'restricted' }),
     'below private': setting({ parentTeamId: 'private' }), 'below members': setting({ parentTeamId: 'members' }), 'below unknown': setting({ parentTeamId: 'hidden' }),
   })
+  expect(closedTeamIds([team('members'), team('restricted')], {
+    members: setting({ membershipRestriction: 'Members' }), restricted: setting({ access: 'RESTRICTED' }),
+  })).toEqual(['members', 'restricted'])
   expect(closed).toEqual(['members', 'owners', 'restricted', 'private', 'below private', 'below unknown'])
   const onChange = vi.fn()
   render(<I18nProvider><ApplicationTeamAccess teams={withClosedTeams(teams, closed)} value={{ allPublicTeams: true, teamIds: ['members'] }} onChange={onChange}/></I18nProvider>)

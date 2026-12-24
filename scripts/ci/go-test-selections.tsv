@@ -118,6 +118,7 @@ dialect	./cmd/server	TestApplicationDeliveriesUseCurrentTeams
 dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
 dialect	./cmd/server	TestApplicationDeliveryRetriesReadPresentAccess
 dialect	./cmd/server	TestApplicationIdentityDifferential
+dialect	./cmd/server	TestApplicationMentionWithChildTeamKey
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
 dialect	./cmd/server	TestApplicationNotificationsOfAnUnreadIssue
 dialect	./cmd/server	TestApplicationPublicTeamsAreOpenTeams
@@ -127,10 +128,12 @@ dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
 dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
+dialect	./cmd/server	TestApplicationTaskRetriesChangedEpoch
 dialect	./cmd/server	TestApplicationTaskUnresolvableEndpoint
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
+dialect	./cmd/server	TestApplicationsWorkInOpenTeams
 dialect	./cmd/server	TestAttachmentCreationDifferential
 dialect	./cmd/server	TestAttachmentToolsNeedEditAccess
 dialect	./cmd/server	TestAttachmentToolsOfAnApplicationNeedThePersonsAccess
@@ -156,6 +159,7 @@ dialect	./cmd/server	TestBootstrapLoopTextScratchBound
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
 dialect	./cmd/server	TestBorrowedQueryServerFields
 dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
+dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
 dialect	./cmd/server	TestChatBindablePolicyDifferential
 dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
@@ -313,6 +317,7 @@ dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestNotificationDeliveriesFollowCurrentAccess
+dialect	./cmd/server	TestOAuthConsentLargeTeamSettings
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
@@ -1130,6 +1135,7 @@ dialect	./internal/store	TestApplicationIdentityIDsBounds
 dialect	./internal/store	TestApplicationIdentityIDsOwnership
 dialect	./internal/store	TestApplicationIdentityIDsProducer
 dialect	./internal/store	TestApplicationIdentityIDsSource
+dialect	./internal/store	TestApplicationReadsAllTeams
 dialect	./internal/store	TestApplicationWebhookCount
 dialect	./internal/store	TestAttachmentImportedIdentitySourceHold
 dialect	./internal/store	TestAttachmentMigrationDifferential

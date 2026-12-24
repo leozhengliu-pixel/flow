@@ -92,8 +92,16 @@ func (u User) CanDelegateTo(teamID string) bool {
 	return u.App && u.Active && slices.Contains(u.AppScopes, "app:assignable") && slices.Contains(u.AppTeamIDs, teamID)
 }
 
-func (u User) CanDelegateToTeam(team Team) bool {
-	return u.App && u.Active && slices.Contains(u.AppScopes, "app:assignable") && team.RetiredAt == nil && (slices.Contains(u.AppTeamIDs, team.ID) || u.AppAllPublicTeams && !team.Private)
+// CanDelegateToTeam is CanDelegateTo for a stored user, see WorksInTeam.
+func (u User) CanDelegateToTeam(team Team, teams []Team, settings map[string]TeamSettings) bool {
+	return u.App && u.Active && slices.Contains(u.AppScopes, "app:assignable") && team.RetiredAt == nil && u.WorksInTeam(team.ID, teams, settings)
+}
+
+// WorksInTeam reports whether the application may read the team. A stored
+// user lists the teams of the last time its installation was saved; an
+// application with all public teams also has those that are public by now.
+func (u User) WorksInTeam(id string, teams []Team, settings map[string]TeamSettings) bool {
+	return slices.Contains(u.AppTeamIDs, id) || u.AppAllPublicTeams && PublicTeams(teams, settings)(id)
 }
 
 func (u User) IsMentionable() bool {

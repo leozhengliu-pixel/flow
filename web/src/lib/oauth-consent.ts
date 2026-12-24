@@ -45,11 +45,11 @@ export function installedTeamMode(allPublicTeams: boolean, teamIds: string[]): T
 export function closedTeamIds(teams: Team[], settings: Record<string, Pick<TeamSettings, 'access' | 'membershipRestriction' | 'parentTeamId'>> = {}) {
   const byId = new Map(teams.map(team => [team.id, team]))
   return teams.filter(team => {
-    if (['members', 'owners'].includes(settings[team.id]?.membershipRestriction)) return true
+    if (['members', 'owners'].includes(settings[team.id]?.membershipRestriction?.toLowerCase() ?? '')) return true
     const seen = new Set<string>()
     for (let id: string | undefined = team.id; id; id = settings[id]?.parentTeamId) {
       const current = byId.get(id)
-      if (!current || seen.has(id) || current.private || current.retiredAt || current.archivedAt || ['private', 'restricted'].includes(settings[id]?.access)) return true
+      if (!current || seen.has(id) || current.private || current.retiredAt || current.archivedAt || ['private', 'restricted'].includes(settings[id]?.access?.toLowerCase() ?? '')) return true
       seen.add(id)
     }
     return false
