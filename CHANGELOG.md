@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Show a loop’s outputs after you undo an edit made while the editor was reading the instructions.
 - Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
 - Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.
 - When a workspace changed its address and another workspace took the old one, an open page could start showing updates from the other workspace, but now live updates stop on that page.
