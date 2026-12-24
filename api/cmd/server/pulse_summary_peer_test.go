@@ -99,7 +99,9 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 			}
 			writes := 0
 			peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
-				if change == "unrelated writes" {
+				// The writer refreshes outside the workspace lock here, so the
+				// edit costs one more attempt instead of a reload under the lock.
+				if change == "unrelated writes" && writes == 0 {
 					writes++
 					save(func(data *domain.Bootstrap) { data.Settings["display"] = strconv.Itoa(writes) })
 				}
