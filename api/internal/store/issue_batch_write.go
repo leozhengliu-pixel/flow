@@ -509,6 +509,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		if renumber {
 			// Like the legacy writer, lock the sequence before any other row.
 			if data.NextIssueNumber, err = s.issueTeamMoveSequence(ctx, tx, workspace, attempt.owner, cloned); err != nil {

@@ -133,6 +133,9 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 		}
 		defer s.unlockWorkspaceWrites()
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		stamp := now.Format(time.RFC3339Nano)
 		var value any = stamp

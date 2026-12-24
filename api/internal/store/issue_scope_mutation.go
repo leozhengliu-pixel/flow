@@ -115,6 +115,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		if issueRenumbering(ctx) {
 			next, err := s.lockedNextIssueNumber(ctx, tx, workspace)
 			if err != nil {

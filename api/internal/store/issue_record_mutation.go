@@ -136,6 +136,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		if issueRenumbering(ctx) && s.BoundedMetadataEnabled() {
 			// The installed image holds NextIssueNumber (issueTeamMove).
 			if metadata.NextIssueNumber, err = s.issueUpdateSequence(ctx, tx, workspace); err != nil {

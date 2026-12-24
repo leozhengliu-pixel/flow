@@ -78,6 +78,9 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 		}
 		defer s.unlockWorkspaceWrites()
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		generation := s.notificationGeneration()
 		if !selected {
 			order, _ := s.notificationOrder()

@@ -8,10 +8,21 @@ import (
 	"flow/api/internal/domain"
 )
 
+type sqlitePromotionRetryKey struct{}
+
+// After SQLite rejects a read snapshot's promotion, acquire the journal's
+// writer reservation before reading on the next attempt.
+func (tx *sqlTx) reserveInboxRetry(ctx context.Context) error {
+	if tx.dialect == "sqlite" && ctx.Value(sqlitePromotionRetryKey{}) != nil {
+		return tx.beginRecordJournal(ctx)
+	}
+	return nil
+}
+
 // Keep only hashes in this transaction. Readers record the SQL bytes before
 // display refresh, then fingerprintLoaded records what the callback sees.
 func (tx *sqlTx) beginIssueInbox() {
-	if p := issueOccurrencePlan(tx.ctx); p != nil {
+	if p := issueOccurrencePlan(tx.context()); p != nil {
 		p.unread = make(map[contentRecordKey][32]byte)
 	}
 	tx.issueInbox = &recordBase{content: map[string]map[contentRecordKey]recordFingerprint{"delivery": {}, "notification": {}}}
@@ -19,7 +30,7 @@ func (tx *sqlTx) beginIssueInbox() {
 
 func (tx *sqlTx) recordInboxRow(kind, resource, id string, raw []byte) {
 	if records := tx.issueInbox.contentKind(kind); records != nil {
-		if p := issueOccurrencePlan(tx.ctx); kind == "notification" && p != nil && p.unread != nil {
+		if p := issueOccurrencePlan(tx.context()); kind == "notification" && p != nil && p.unread != nil {
 			p.unread[contentRecordKey{resource, id}] = occurrenceFingerprint(raw, false)
 		}
 		records[contentRecordKey{resource, id}] = recordFingerprint{stored: sha256.Sum256(raw)}
