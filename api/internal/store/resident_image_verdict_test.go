@@ -101,6 +101,7 @@ func residentVerdictDelta(before map[string]int64) map[string]int64 {
 // bounded projection. A generation that no longer exceeds it, or another
 // budget, builds again; a disabled cache never builds.
 func TestResidentImageOversizeVerdict(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	f, view, workspace := residentVerdictFixture(t, true)
 	user := f.data.Viewer.ID
 	small := strconv.Itoa(512 << 10)
@@ -336,6 +337,7 @@ func TestResidentImageSharedBuild(t *testing.T) {
 
 // History-heavy projects fit the same decoded image budget as their headers.
 func TestResidentImageProjectHistoryOversize(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	f, view, workspace := residentVerdictFixture(t, false)
 	user := f.data.Viewer.ID
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.Itoa(512<<10))

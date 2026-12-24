@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -120,6 +121,8 @@ func TestScaleProjectReads329(t *testing.T) {
 		}
 	}
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "268435456")
+	// Count one image build without also counting a concurrent source read.
+	store.SetResidentImageWaitCapForTesting(t, time.Minute)
 	view.ForgetResidentImageForTesting(workspace)
 	for pass := range 2 {
 		queries := 0
