@@ -77,6 +77,8 @@ type SCIMUser struct {
 	Invitation *domain.Invitation
 	// InvitationWorkspace is the workspace's name, for the invitation email.
 	InvitationWorkspace string
+
+	ParentChanges []domain.TeamMemberChange `json:"-"`
 }
 
 // Active is the SCIM active attribute: the account is active and is an
@@ -816,6 +818,9 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		for id := range released.RolesAfter {
 			s.accountAccessChanged(id)
 		}
+	}
+	if !newAccount && item.Active() && domain.InheritsParentTeams(item.Role) {
+		item.ParentChanges = s.restoreSCIMParents(ctx, workspaceID, userID)
 	}
 	if input.Active {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)

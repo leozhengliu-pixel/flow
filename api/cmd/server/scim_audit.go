@@ -117,6 +117,9 @@ func scimChangedAttributes(before, after map[string]any) []string {
 
 // Keep the released member as the subject of the audit event.
 func (s *server) auditSCIMReleasedRoles(r *http.Request, key, ws string, item store.SCIMUser) {
+	if len(item.ParentChanges) > 0 {
+		s.recordTeamMemberAudit(r.Context(), key, s.scimTeamMemberActor(r, "", ""), "", item.ParentChanges, nil)
+	}
 	if changes := item.ReleasedRoles; changes != nil {
 		for _, entry := range s.scimRoleChangeAudits(r.Context(), ws, changes.RolesBefore, changes.RolesAfter, nil) {
 			s.recordSCIMAudit(r, key, []scimAuditEntry{entry})

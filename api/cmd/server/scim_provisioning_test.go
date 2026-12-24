@@ -1086,3 +1086,83 @@ func TestSCIMUserAdministratorHandover(t *testing.T) {
 		})
 	}
 }
+
+func TestSCIMExistingTeamParents(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	ctx, ws := t.Context(), db.workspaceID
+	base := "/scim/v2/" + db.key + "/"
+	const parent = "directory-parent"
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "team.created", parent, nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, domain.Team{ID: parent, Key: "DP", Name: "Parent"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"profile", "group", "restore", "guest"} {
+		t.Run(kind, func(t *testing.T) {
+			child := "directory-child-" + kind
+			if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "team.created", child, nil, func(data *domain.Bootstrap) error {
+				data.Teams = append(data.Teams, domain.Team{ID: child, Key: strings.ToUpper(kind), Name: kind})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			role := "guest"
+			if kind == "restore" {
+				role = "member"
+			}
+			u := f.call(t, http.MethodPost, base+"Users", map[string]any{"userName": db.key + "-" + kind + "@example.test", "roles": []string{role}}, http.StatusCreated)
+			db.trackSCIMUser(t, u)
+			id := u["id"].(string)
+			path := base + "Users/" + id
+			if err := db.repo.SetTeamMembership(ctx, ws, child, id, "member", true); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "restore" || kind == "guest" {
+				f.call(t, http.MethodPatch, path, `{"Operations":[{"op":"replace","path":"active","value":false}]}`, http.StatusOK)
+			}
+			if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "team.settings_updated", child, map[string]string{"parentTeamId": parent}, func(data *domain.Bootstrap) error {
+				if data.TeamSettings == nil {
+					data.TeamSettings = map[string]domain.TeamSettings{}
+				}
+				data.TeamSettings[child] = domain.TeamSettings{TeamID: child, ParentTeamID: parent}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := db.repo.TeamMembership(ctx, ws, parent, id); err != nil || found {
+				t.Fatalf("unexpected parent before edit: %v", err)
+			}
+			events := 0
+			db.repo.SetRealtimeSink(func(key string, e domain.RealtimeEvent) {
+				if key == db.key && e.Type == "team_member.updated" && e.AggregateID == parent {
+					events++
+				}
+			})
+			defer db.repo.SetRealtimeSink(nil)
+			switch kind {
+			case "profile":
+				f.call(t, http.MethodPatch, path, `{"Operations":[{"op":"replace","path":"roles","value":["member"]}]}`, http.StatusOK)
+			case "group":
+				f.call(t, http.MethodPost, base+"Groups", map[string]any{"displayName": "flow-admins", "members": []map[string]string{{"value": id}}}, http.StatusCreated)
+			default:
+				f.call(t, http.MethodPatch, path, `{"Operations":[{"op":"replace","path":"active","value":true}]}`, http.StatusOK)
+			}
+			n := 0
+			for _, entry := range auditLogOf(t, db.repo, db.key) {
+				if entry.ResourceType == "team_member" && entry.ResourceID == id && entry.Metadata["teamId"] == parent {
+					n++
+					requireAudit(t, entry, "added", map[string]any{"origin": "manual", "source": "scim", "inherited": true, "roleAfter": "member"})
+				}
+			}
+			want := 1
+			if kind == "guest" {
+				want = 0
+			}
+			m, found, err := db.repo.TeamMembership(ctx, ws, parent, id)
+			if err != nil || found != (want == 1) || found && m.Role != "member" || n != want || events != want {
+				t.Fatalf("parent %v, role %s, audits %d, events %d: %v", found, m.Role, n, events, err)
+			}
+		})
+	}
+}

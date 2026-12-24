@@ -664,6 +664,7 @@ dialect	./cmd/server	TestSCIMAuditCommittedGroup
 dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
 dialect	./cmd/server	TestSCIMCommittedUserDisconnect
 dialect	./cmd/server	TestSCIMCreateUserUniquenessAtCommit
+dialect	./cmd/server	TestSCIMExistingTeamParents
 dialect	./cmd/server	TestSCIMFirstGroupWriteAtomic
 dialect	./cmd/server	TestSCIMFullListResolution
 dialect	./cmd/server	TestSCIMGroupCanceledCreateCleanup

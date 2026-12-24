@@ -3237,3 +3237,28 @@ func (s *SQLiteStore) ViewerVisibilityKeys(ctx context.Context, workspace string
 	}
 	return keys, nil
 }
+
+func (s *SQLiteStore) restoreSCIMParents(ctx context.Context, ws, user string) []domain.TeamMemberChange {
+	planned := map[string]bool{}
+	var changes []domain.TeamMemberChange
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		changes = nil
+		if err := s.lockMembershipsOf(ctx, tx, ws, user); err != nil {
+			return err
+		}
+		var role, status string
+		if err := tx.QueryRowContext(ctx, "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws, user).Scan(&role, &status); err != nil || status != "active" || !domain.InheritsParentTeams(role) {
+			return err
+		}
+		data, _, err := s.invitationTeamPolicy(ctx, tx, domain.Workspace{ID: ws}, "", user, "", planned, true)
+		if err != nil {
+			return err
+		}
+		changes, err = addExistingTeamParents(ctx, tx, data, user, role)
+		return err
+	}); err != nil {
+		slog.WarnContext(ctx, "directory parent membership update failed", "workspace", ws, "error", err)
+		return nil
+	}
+	return changes
+}

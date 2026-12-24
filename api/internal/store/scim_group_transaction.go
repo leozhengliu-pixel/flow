@@ -7,11 +7,14 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 // SCIMGroupChanges describes one committed edit. The group headers omit
 // the member lists. Added and Removed hold the IDs actually written.
 type SCIMGroupChanges struct {
+	ParentChanges           []domain.TeamMemberChange
 	Before, After           SCIMGroup
 	Added, Removed          []string
 	MembersBefore           int
@@ -155,6 +158,9 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 	}
 	s.reloadReplacedViewer(context.WithoutCancel(ctx), replaced)
 	for user := range changes.RolesAfter {
+		if changes.RolesBefore[user].Role == "guest" && changes.RolesAfter[user].Status == "active" {
+			changes.ParentChanges = append(changes.ParentChanges, s.restoreSCIMParents(context.WithoutCancel(ctx), ws, user)...)
+		}
 		s.accountAccessChanged(user)
 	}
 	return changes, nil
