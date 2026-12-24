@@ -3,7 +3,7 @@ import { retryRead, transientReadFailure, type ReadPart } from '@/lib/read-retry
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useEffect, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
-import { ApiError, currentReadSession } from '@/lib/api-client'
+import { ApiError, currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInput } from '@/lib/api'
 import type { BootstrapData } from '@/types/flow'
 
@@ -45,12 +45,16 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
     if (!queryKey) return
     const abort = readController()
     const lifetime = AbortSignal.any([abort.signal, currentReadSession()])
+    // A 401 ends the read session before the response reaches the batch.
+    lifetime.addEventListener('abort', () => {
+      if (lifetime.reason instanceof ApiError && lifetime.reason.status === 401) setResult(undefined)
+    }, { once: true })
     const requests: IssueRecordGroupsInput[] = JSON.parse(queryKey)
     const batch = async (part?: ReadPart) => {
       const results = await Promise.allSettled(requests.map(async (query, index) => {
         try {
           if (query.groupBy === 'milestone' && document.visibilityState === 'hidden') await waitForVisibility(lifetime)
-          const read = () => listIssueRecordGroups(query, abort.signal, workspaceKey)
+          const read = () => listIssueRecordGroups(query, lifetime, workspaceKey)
           return (await (part ? part(String(index), read) : read())).groups
         } catch (error) {
           // Live project windows own their retry timer and need each refusal immediately.
@@ -62,9 +66,10 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
       if (failures.length) throw (failures.find(failure => !transientReadFailure(failure.reason)) ?? failures[0]).reason
       return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
     }
-    void (windowRefresh ? batch() : retryRead(abort.signal, batch)).then(groups => {
-      if (!abort.signal.aborted) setResult({ scope, groups })
-    }, error => { if (!abort.signal.aborted && (!windowRefresh || error instanceof ApiError && [401, 403].includes(error.status))) setResult(undefined) })
+    const attempt = (part?: ReadPart) => singleReadAttempt(lifetime, () => batch(part))
+    void (windowRefresh ? attempt() : retryRead(abort.signal, attempt)).then(groups => {
+      if (!lifetime.aborted) setResult({ scope, groups })
+    }, error => { if (!lifetime.aborted && (!windowRefresh || error instanceof ApiError && [401, 403].includes(error.status))) setResult(undefined) })
     return () => abort.abort()
   }, [readController, scope, workspaceKey, queryKey, refresh, data?.issueCollectionRevision, windowRefresh])
   return queryKey && result?.scope === scope ? result.groups : undefined
