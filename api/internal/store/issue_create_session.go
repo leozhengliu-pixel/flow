@@ -135,7 +135,7 @@ func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, act
 		return beforeCommitReadError(ctx, err)
 	}
 	if epoch != b.epoch {
-		return ErrAuthForbidden
+		return issuePointPolicyChanged(true)
 	}
 	return nil
 }

@@ -345,6 +345,13 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 	if !s.authDisabled && !chat && r.Header.Get("Authorization") == "" && cookieErr == nil &&
 		credential.apiKey == nil && credential.userID == user.ID && user.Active && !user.App && user.Via == nil && user.OAuthClientID == "" &&
 		credential.sessionToken != "" && credential.sessionToken == cookie.Value {
+		if retry, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); retry != nil {
+			if retry.createWorkspaceID != "" && retry.createWorkspaceID != metadata.Workspace.ID {
+				issueRequestAccessError(w, r, store.ErrAuthForbidden)
+				return
+			}
+			retry.createWorkspaceID = metadata.Workspace.ID
+		}
 		ctx, err := s.store.WithIssueCreateSession(r.Context(), query.Workspace, metadata.Workspace.ID, credential.sessionToken, input, allowedAuthenticationMethodPolicy)
 		if err != nil {
 			issueRequestAccessError(w, r, err)

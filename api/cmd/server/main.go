@@ -3665,6 +3665,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	prepare = telemetry.Timing{}
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "issue.created")
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "issue.created", input, func(data *domain.Bootstrap) (string, error) {
+		created = domain.Issue{}
 		postCommit.Reset()
 		if err := issueCreateTemplateUsable(data, templateViewer, input); err != nil {
 			return "", err
@@ -3675,6 +3676,11 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		return id, err
 	})
+	// Only the session epoch check requests a restart, before COMMIT.
+	if errors.Is(err, store.ErrIssueAuthorizationPolicyChanged) && bufferedAuthorizationJSON(r) != nil && deferAuthorizationRetry(r, err) {
+		markCreateReceiptRefused(w)
+		return
+	}
 	defer telemetry.Begin(ctx, telemetry.ResponseGenerate).End()
 	respondMutation(w, err, http.StatusCreated, created)
 }

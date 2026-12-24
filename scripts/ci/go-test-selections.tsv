@@ -533,6 +533,7 @@ dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP
 dialect	./cmd/server	TestIssueCreateSessionHTTP
+dialect	./cmd/server	TestIssueCreateSessionPolicyRetry
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
