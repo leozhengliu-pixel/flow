@@ -1921,6 +1921,7 @@ dialect	./internal/store	TestIssueCreateProjectStateDeletion
 dialect	./internal/store	TestIssueCreateProjectStateIdentity
 dialect	./internal/store	TestIssueCreateProjectWorkflowContention
 dialect	./internal/store	TestIssueCreateSessionAuthority
+dialect	./internal/store	TestIssueCreateSessionBeforeEpoch
 dialect	./internal/store	TestIssueCreateSessionCancelledAfterCommit
 dialect	./internal/store	TestIssueCreateSessionCommitUncertain
 dialect	./internal/store	TestIssueCreateSessionFailureClassification

@@ -124,10 +124,8 @@ func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, act
 		return err
 	}
 	// Session updates take the session row before advancing the epoch.
-	if b.target.project != "" {
-		if err := b.checkLifetime(ctx, a.tx, expires); err != nil {
-			return err
-		}
+	if err := b.checkLifetime(ctx, a.tx, expires); err != nil {
+		return err
 	}
 	if err := a.store.lockDocumentBodyEpoch(ctx, a.tx, a.workspace, b.epoch, authzEpochLockClause(a.tx.dialect, authzEpochShared)); err != nil {
 		return err

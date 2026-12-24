@@ -492,11 +492,6 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 				}
 			}
 			check = func() error { return binding.checkLifetime(ctx, tx, expires) }
-			if binding.target.project == "" {
-				if err := check(); err != nil {
-					return err
-				}
-			}
 		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err

@@ -298,3 +298,14 @@ func TestIssueCreateSessionMissingWorkspace(t *testing.T) {
 		t.Fatalf("wrong identity: n=%d events=%d err=%v", n, p.events.Load(), err)
 	}
 }
+
+func TestIssueCreateSessionBeforeEpoch(t *testing.T) {
+	p := newIssueCreateFixture(t)
+	ctx := p.bind(t)
+	f := scaleFixture{SQLiteStore: p.store, data: p.data}
+	session := rowLock{"SELECT token_hash FROM auth_sessions WHERE token_hash=?", []any{tokenHash(p.token)}}
+	requireLockOrder(t, f, session, epochRow(f), func() error { _, err := p.create(ctx, nil); return err })
+	if p.events.Load() != 1 {
+		t.Fatalf("events = %d", p.events.Load())
+	}
+}
