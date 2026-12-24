@@ -100,8 +100,12 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		writeRealtimeRetry(w, err)
 		return cursor, false, false
 	}
+	next, err := strconv.ParseInt(page.Next, 10, 64)
+	if err != nil || next < cursor || page.HasMore && next == cursor {
+		return cursor, false, false
+	}
 	if page.ResyncRequired {
-		return cursor, false, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+		return next, false, s.writeReplayResync(w)
 	}
 	for _, tx := range page.Transactions {
 		frame, err := syncTransactionFrame(r.Context(), s.realtime.budget, tx, page.AuthzEpoch)
@@ -119,10 +123,6 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 			return cursor, false, false
 		}
 	}
-	next, err := strconv.ParseInt(page.Next, 10, 64)
-	if err != nil || next < cursor || page.HasMore && next == cursor {
-		return cursor, false, false
-	}
 	return next, page.HasMore, true
 }
 
@@ -134,7 +134,7 @@ func (s *server) replaySyncJournal(w http.ResponseWriter, r *http.Request, journ
 			return cursor, ok
 		}
 	}
-	return cursor, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+	return cursor, s.writeReplayResync(w)
 }
 
 func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state *syncV2Stream, batch []domain.RealtimeEvent) bool {
