@@ -216,9 +216,11 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 			}
 			if s.authDisabled {
 				recipients = append([]string{data.Viewer.ID}, recipients...)
-			} else if len(recipients) == 0 {
-				// Only a linked author identifies a recipient when no
-				// requested reviewer matches a workspace account.
+			} else if !slices.ContainsFunc(recipients, func(id string) bool {
+				return id != "" && !formerMember(data, id)
+			}) {
+				// Keep the review history intact even when none of the
+				// requested reviewers can receive the notice.
 				if user, ok := linked[strings.ToLower(strings.TrimSpace(authorLogin))]; ok {
 					recipients = []string{user.ID}
 				}
@@ -305,7 +307,7 @@ func (s *server) slackWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	// Slack deliveries only read and add notifications keyed by the event id.
-	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resources: []string{eventID}})
+	scope := store.WithMutationScope(r.Context(), store.MutationScope{Resources: []string{eventID}, ExcludeGuestRecipients: true})
 	err = s.store.MutateWorkspace(scope, workspaceKey(r), "slack.webhook", eventID, map[string]string{"eventType": event.Event.Type}, func(data *domain.Bootstrap) error {
 		recipient := data.Viewer.ID
 		for i := range data.IntegrationConnections {

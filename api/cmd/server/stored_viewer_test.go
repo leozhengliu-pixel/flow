@@ -559,10 +559,14 @@ func TestReviewNoticeGoesToTheNamedReviewers(t *testing.T) {
 	if got := deliver(t, instance, database, "linked-reviewer", event(6, login(author))); len(got) != 1 || got[reviewer.ID] != author.ID {
 		t.Errorf("linked reviewer notices %v, want only %s", got, reviewer.ID)
 	}
-	for _, person := range people[:2] {
-		if err := instance.store.SuspendMember(t.Context(), database.workspaceID, person.ID); err != nil {
-			t.Fatal(err)
-		}
+	if err := instance.store.SuspendMember(t.Context(), database.workspaceID, reviewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := deliver(t, instance, database, "former-only", event(8, login(reviewer))); len(got) != 1 || got[author.ID] != author.ID {
+		t.Errorf("only reviewer suspended: notices %v, want the linked author", got)
+	}
+	if err := instance.store.SuspendMember(t.Context(), database.workspaceID, author.ID); err != nil {
+		t.Fatal(err)
 	}
 	if got := deliver(t, instance, database, "left", event(4, login(reviewer))); len(got) != 0 {
 		t.Errorf("a reviewer who left was notified: %v", got)
@@ -604,6 +608,15 @@ func TestSlackNoticeGoesToTheConnector(t *testing.T) {
 	}
 	if got := deliver("Ev-connected"); len(got) != 1 || got[connector.ID] != viewer.ID {
 		t.Errorf("notices %v, want one to the connector %s", got, connector.ID)
+	}
+	if err := instance.store.UpdateMemberRole(t.Context(), database.workspaceID, connector.ID, "guest"); err != nil {
+		t.Fatal(err)
+	}
+	if got := deliver("Ev-guest"); len(got) != 1 || got[viewer.ID] != viewer.ID {
+		t.Errorf("guest connector: notices %v, want only the stored viewer", got)
+	}
+	if err := instance.store.UpdateMemberRole(t.Context(), database.workspaceID, connector.ID, "member"); err != nil {
+		t.Fatal(err)
 	}
 	if err := instance.store.SuspendMember(t.Context(), database.workspaceID, connector.ID); err != nil {
 		t.Fatal(err)
