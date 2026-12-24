@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,5 +281,38 @@ func TestSearchPruneWhileMetadataLocked(t *testing.T) {
 	<-done
 	if waited || err != nil {
 		t.Fatalf("prune waited=%t err=%v", waited, err)
+	}
+}
+
+func TestSearchPruneRechecksOrphans(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "mysql" {
+		t.Skip("MySQL paged search prune")
+	}
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	var args []any
+	for i := range 130 {
+		args = append(args, ws, fmt.Sprintf("prune-%03d", i))
+	}
+	values := strings.TrimSuffix(strings.Repeat("(?, 'projects', ?, 'old'),", 130), ",")
+	if _, err := f.db.ExecContext(t.Context(), "INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES "+values, args...); err != nil {
+		t.Fatal(err)
+	}
+	// Restore a project after the first page was selected but before its
+	// search row was locked. Only the remaining orphans should be removed.
+	const id = "prune-001"
+	restored := false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if !restored && strings.Contains(q, "FROM metadata_search_documents") && strings.HasSuffix(q, "FOR UPDATE") {
+			restored = true
+			insertSearchMetadata(t, f.SQLiteStore, ws, "projects", id, domain.Project{ID: id, Name: "Restored"})
+		}
+	})
+	if err := f.pruneMetadataSearchDocuments(ctx, ws, "projects"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := queryStrings(t.Context(), f.db, "SELECT record_key FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND record_key LIKE 'prune-%'", ws)
+	if err != nil || !restored || len(got) != 1 || got[0] != id {
+		t.Fatalf("restored=%t remaining=%v err=%v", restored, got, err)
 	}
 }

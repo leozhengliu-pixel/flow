@@ -3468,6 +3468,7 @@ dialect	./internal/store	TestSearchKeyBoundDifferential
 dialect	./internal/store	TestSearchMetadataCacheCoverage
 dialect	./internal/store	TestSearchMetadataCacheSingleConnection
 dialect	./internal/store	TestSearchMetadataCacheTransientGap
+dialect	./internal/store	TestSearchPruneRechecksOrphans
 dialect	./internal/store	TestSearchPruneWhileMetadataLocked
 dialect	./internal/store	TestSearchStaleDocumentCap
 dialect	./internal/store	TestSearchStaleIssueCandidates
