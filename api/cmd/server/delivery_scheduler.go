@@ -230,7 +230,7 @@ func (s *server) recoverNotificationMail(ctx context.Context, key string, now ti
 	}
 	defer read.Close()
 	for _, claim := range read.Deliveries {
-		err := s.store.MutateNotificationDelivery(ctx, key, claim.ID, func(current *domain.NotificationDelivery) error {
+		err := s.store.MutateNotificationDeliveryWithRetry(ctx, key, claim.ID, func(current *domain.NotificationDelivery) error {
 			if current.Channel != "email" || current.Status != "delivering" || !current.UpdatedAt.Equal(claim.UpdatedAt) ||
 				now.Before(current.UpdatedAt.Add(mailClaimLifetime)) {
 				return store.ErrNoMutation
