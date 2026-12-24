@@ -159,6 +159,7 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 					later := first
 					later.DisplayName = "Wrong later directory name"
 					next.Users = []domain.User{first, later}
+					next.Teams = append(slices.Clone(data.Teams), domain.Team{ID: "sw65-parent", Key: "PAR", Name: "Parent"})
 					next.TeamSettings[issue.Team.ID] = domain.TeamSettings{TeamID: issue.Team.ID, ParentTeamID: "sw65-parent", InheritWorkflowStatuses: true}
 					next.TeamSettings["sw65-parent"] = domain.TeamSettings{TeamID: "sw65-parent", DefaultStateID: "sw65-state"}
 					next.States = []domain.WorkflowState{{ID: "sw65-state", TeamID: "sw65-parent", Name: "Inherited exact workflow", Default: true}}
