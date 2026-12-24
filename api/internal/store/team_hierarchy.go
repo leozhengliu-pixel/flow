@@ -2,11 +2,37 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+
 	"flow/api/internal/domain"
 )
 
 func descendantTeamIDs(data *domain.Bootstrap, root string) []string {
 	return domain.TeamDescendantIDs(data, root)
+}
+
+// Parent changes can copy the memberships of a whole subtree. Take the
+// account locks before checking the session and the editor's membership.
+// Use the database directory even when this server's copy is behind.
+func lockTeamMoveAccounts(ctx context.Context, tx *sqlTx, workspace string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	return lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id IN
+ (SELECT user_id FROM team_memberships WHERE workspace_id=(SELECT workspace_id FROM workspace_states WHERE workspace_key=?))
+ ORDER BY id FOR SHARE`, workspace)
+}
+
+func teamParentChange(event string, payload any) bool {
+	if event != "team.settings_updated" {
+		return false
+	}
+	if input, ok := payload.(domain.TeamSettingsMutationInput); ok {
+		return input.ParentTeamID != nil
+	}
+	raw, err := json.Marshal(payload)
+	var fields map[string]json.RawMessage
+	return err == nil && json.Unmarshal(raw, &fields) == nil && fields["parentTeamId"] != nil
 }
 
 // Memberships propagate upward as ordinary members. Existing owner roles are

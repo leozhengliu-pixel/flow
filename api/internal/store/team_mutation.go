@@ -144,6 +144,11 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				return PreWriteDatabaseError(err)
 			}
 			defer tx.Rollback()
+			if settingsInput.ParentTeamID != nil {
+				if err := lockTeamMoveAccounts(ctx, tx, workspaceKey); err != nil {
+					return err
+				}
+			}
 			if check := patch.authorization.CheckCredential; check != nil {
 				bound := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspaceKey, reader: tx})
 				if err := check(bound); err != nil {
@@ -217,6 +222,17 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 			next.TeamMembers = read
 			memberInputCount = len(read)
+		}
+		if tx == nil && s.dialect != "sqlite" && teamParentChange(eventType, payload) {
+			var err error
+			tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if err := lockTeamMoveAccounts(ctx, tx, workspaceKey); err != nil {
+				return err
+			}
 		}
 		// The issues a settings write may rewrite are loaded (and locked) in
 		// the transaction that writes them back.
@@ -297,7 +313,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		}
 		if len(upserts) > 0 || membersChanged || teamMembersChanged || cascade != nil {
 			payload := payload
-			if tx != nil && settingsInput.ParentTeamID != nil && *settingsInput.ParentTeamID == snap.oldSettings.ParentTeamID {
+			if scopedSettings && !patch.development() && settingsInput.ParentTeamID != nil && *settingsInput.ParentTeamID == snap.oldSettings.ParentTeamID {
 				// The same parent team again moves nobody: its members stay as
 				// they are.
 				unmoved := settingsInput

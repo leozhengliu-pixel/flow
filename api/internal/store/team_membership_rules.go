@@ -130,7 +130,13 @@ func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspac
 	if s.dialect == "sqlite" {
 		return tx.lockSQLiteOAuthWriter(ctx)
 	}
-	if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=? FOR UPDATE`, userID); err != nil {
+	lock := " FOR UPDATE"
+	if tx.dialect == "postgres" {
+		// Keep an exclusive writer lock compatible with key references for
+		// anyone who joined the subtree after its account scan.
+		lock = " FOR NO KEY UPDATE"
+	}
+	if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=?`+lock, userID); err != nil {
 		return err
 	}
 	if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, userID); err != nil {

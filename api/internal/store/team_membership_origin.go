@@ -202,6 +202,21 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	}
 	defer tx.Rollback()
 	if s.dialect != "sqlite" && !request.DryRun {
+		// Both the requested team and any ancestors reference this account.
+		if request.Member {
+			if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=? FOR SHARE`, userID); err != nil {
+				return result, err
+			}
+			// A departure may have finished since the initial role read.
+			var status string
+			err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&workspaceRole, &status)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && status != "active" {
+				return result, ErrAuthForbidden
+			}
+			if err != nil {
+				return result, err
+			}
+		}
 		asking := ""
 		if request.Member && request.Allow != nil {
 			asking = request.ActorID

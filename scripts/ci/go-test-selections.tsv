@@ -2426,6 +2426,7 @@ dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
 dialect	./internal/store	TestStartupRestoresLostFullTextEntries
+dialect	./internal/store	TestStoredViewerJoinOrder
 dialect	./internal/store	TestStoredWorkspaceResidentBoundary
 dialect	./internal/store	TestStreamCounterIsPayloadLength
 dialect	./internal/store	TestStringEncodingBudgetBoundary

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,56 @@ func TestActorRoleReadUnderTheStoreLock(t *testing.T) {
 				}
 			case <-time.After(30 * time.Second):
 				t.Fatal("the write waits for a lock it holds")
+			}
+		})
+	}
+}
+
+func TestStoredViewerJoinOrder(t *testing.T) {
+	for name, open := range loopAppendStoreOpeners(t) {
+		t.Run(name, func(t *testing.T) {
+			f := seedJournalScaleDatabase(t, open())
+			var account, team bool
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR SHARE") {
+					account = true
+				}
+				if strings.Contains(q, "FROM team_memberships") && strings.Contains(q, "FOR UPDATE") {
+					team = true
+					if !account {
+						t.Error("team lock before account")
+					}
+				}
+			})
+			if err := f.SetTeamMembership(ctx, f.data.Workspace.ID, f.data.Teams[0].ID, f.data.Viewer.ID, "owner", true); err != nil {
+				t.Fatal(err)
+			}
+			if f.dialect != "sqlite" && (!team || !account) {
+				t.Error("missing membership locks")
+			}
+			createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, "new-parent")
+			account = false
+			inserted := false
+			move := WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR SHARE") {
+					account = true
+				}
+				if strings.HasPrefix(q, "INSERT INTO team_memberships") {
+					inserted = true
+					if f.dialect != "sqlite" && !account {
+						t.Error("parent membership before its account")
+					}
+				}
+			})
+			child := f.data.Teams[0].ID
+			err := f.MutateWorkspace(WithColdWork(move, "team fixture"), f.data.Workspace.URLKey, "team.settings_updated", child, map[string]string{"parentTeamId": "new-parent"}, func(data *domain.Bootstrap) error {
+				settings := data.TeamSettings[child]
+				settings.ParentTeamID = "new-parent"
+				data.TeamSettings[child] = settings
+				return nil
+			})
+			if err != nil || !inserted {
+				t.Fatalf("parent membership inserted %v: %v", inserted, err)
 			}
 		})
 	}
