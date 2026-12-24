@@ -1,0 +1,70 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { makeBootstrap } from '@/test/fixtures'
+import * as store from './local-store-db'
+import * as resume from './local-store-resume'
+import { createLocalStoreShadow } from './local-store-shadow'
+
+describe('retained issues during a web update', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function workspace() {
+    vi.useFakeTimers()
+    const data = makeBootstrap()
+    const meta: store.LocalMeta = {
+      viewerId: data.viewer.id, workspaceId: data.workspace.id, workspaceKey: data.workspace.urlKey,
+      authzEpoch: '2', head: '17', schema: 2, build: 'fixture', baseline: 'saved',
+      bootstrapAt: 0, lastAccessAt: 0, fullCollections: ['issue'], bytes: 0,
+      resume: { schema: 2, revision: '4:18', eventCursor: '12', issueCount: 0, issueFingerprint: 0 },
+    }
+    const stamp = { revision: '4:19', eventCursor: '13' }
+    const db = {
+      valid: true, close() {}, shareSliceReads() {}, rememberHead() {},
+      readMeta: async () => meta, readIssueChunk: async () => [],
+      writeWithinBudget: async (_growth: number, write: (budget: number) => Promise<store.LocalMeta>) => write(1024),
+      applyIssues: vi.fn(async () => ({ ...meta, head: '18', resume: { ...meta.resume!, ...stamp, issueCount: 1 } })),
+    }
+    vi.spyOn(store, 'hasLocalStore').mockReturnValue(true)
+    vi.spyOn(store.LocalStoreDB, 'openRetained').mockResolvedValue(db as unknown as store.LocalStoreDB)
+    vi.stubGlobal('fetch', async () => Response.json({
+      ...stamp, authzEpoch: '2', head: '18', next: '18', hasMore: false, resyncRequired: false,
+      transactions: [{
+        seq: '18', txId: 'added', invalidations: [], removals: [],
+        upserts: [{ key: { kind: 'issues', id: 'new' }, version: '1', projection: 'summary',
+          data: { id: 'new', title: 'New issue', isSummary: true, team: { id: 'team' }, state: { id: 'state' } } }],
+      }],
+    }))
+    const update = vi.fn()
+    const shadow = createLocalStoreShadow(undefined, update)
+    return { data, meta, db, update, shadow }
+  }
+
+  it('advances the retained rows for an older Issues follower when Projects owns the store', async () => {
+    const { data, meta, db, shadow } = workspace()
+    try {
+      shadow.owner(meta.viewerId, meta.workspaceKey, true)
+      shadow.confirm(data)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(db.applyIssues).toHaveBeenCalledExactlyOnceWith(meta, '18', expect.objectContaining({ eventCursor: '13' }),
+        [expect.objectContaining({ id: 'new' })], 1024)
+    } finally { shadow.stop() }
+  })
+
+  it('recovers a change in memory if the previous owner only checks authority', async () => {
+    const { data, meta, db, update, shadow } = workspace()
+    vi.spyOn(resume, 'localStoreLoadedWorkspace').mockReturnValue({ checkpoint: meta, seeded: false })
+    try {
+      shadow.owner(meta.viewerId, meta.workspaceKey, false)
+      shadow.confirm(data)
+      shadow.schedule(meta.viewerId, meta.workspaceKey)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(update).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(update).toHaveBeenCalledWith(meta, { changes: [expect.objectContaining({ kind: 'issue', id: 'new' })] })
+      expect(db.applyIssues).not.toHaveBeenCalled()
+    } finally { shadow.stop() }
+  })
+})

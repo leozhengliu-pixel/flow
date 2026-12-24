@@ -65,7 +65,8 @@ export function electLocalWriter(env: SharedRealtimeEnv, name: string, id: strin
       if (!issueView) post({ k: 'projected-owner' })
       recover()
       recovery = setInterval(recover, 30_000)
-    } else if (issueView && !previous) post({ k: 'issue-view' })
+    } else if (previous) recover()
+    else if (issueView) post({ k: 'issue-view' })
   }
   const fallback = () => {
     change(false)
@@ -75,8 +76,8 @@ export function electLocalWriter(env: SharedRealtimeEnv, name: string, id: strin
   if (!lock) fallback()
   if (channel) channel.onmessage = ({ data }) => {
     const wire = data as { k?: string; from?: string } | null
-    // A retained Issues list reads commits from the writer. Give its tab
-    // priority over projected views, which only check the retained authority.
+    // Prefer the mounted Issues list. Its stream wakes the writer for
+    // issue edits that a projected stream can omit.
     if (wire?.k === 'projected-owner' && issueView && !owned) post({ k: 'issue-view' })
     if (wire?.k === 'issue-view' && !issueView && owned) (lease ?? lock)?.yield()
     if (wire?.k === 'hello' && owned) {

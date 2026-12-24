@@ -258,7 +258,8 @@ async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal
   } finally { db.close() }
 }
 
-export async function catchUpLocalIssues(db: LocalStoreDB, meta: LocalMeta, signal?: AbortSignal, budget = LOCAL_STORE_BUDGET, firstPage?: Promise<JournalPage | undefined>) {
+/** Validate the whole change set before either displaying or committing it. */
+export async function readLocalIssueDelta(meta: LocalMeta, signal?: AbortSignal, firstPage?: Promise<JournalPage | undefined>) {
   const writes = new Map<string, LocalChange>()
   let checkpoint = meta
   // Each skipped invalidation (a Pulse delivery cursor or a document write)
@@ -288,29 +289,34 @@ export async function catchUpLocalIssues(db: LocalStoreDB, meta: LocalMeta, sign
     if (metadataRevision(page.revision) - metadataRevision(meta.resume!.revision) !== skippedMetadataWrites) {
       throw new LocalStoreRefreshRequired('directory-changed', 'Workspace directory changed')
     }
-    const changes = [...writes.values()]
-    if (!changes.length && page.next === meta.head && page.revision === meta.resume?.revision && page.eventCursor === meta.resume.eventCursor) {
-      db.rememberHead(meta)
-      return db.valid ? { checkpoint: meta, changes } : undefined
-    }
-    const growth = changes.reduce((sum, change) => sum + (change.row ? localRowBytes(change.row) : 0), 0)
-    let started = performance.now()
-    let committed: LocalMeta | undefined
-    try {
-      committed = await db.writeWithinBudget(growth, available => {
-        signal?.throwIfAborted()
-        started = performance.now()
-        return db.applyIssues(meta, page.next, stamp, changes, available)
-      }, budget)
-    } catch (error) {
-      if (!isLocalStoreQuotaError(error)) throw error
-      throw new LocalStoreReset('quota', 'Unable to write the local issue store after eviction')
-    }
-    if (committed) db.rememberHead(committed)
-    if (committed && changes.length) performance.measure('flow:local-store:delta-write', { start: started })
-    return committed ? { checkpoint: committed, changes } : undefined
+    return { changes: [...writes.values()], head: page.next, stamp }
   }
   throw new LocalStoreRefreshRequired('quota', 'Issue catch-up exceeded page limit')
+}
+
+export async function catchUpLocalIssues(db: LocalStoreDB, meta: LocalMeta, signal?: AbortSignal, budget = LOCAL_STORE_BUDGET, firstPage?: Promise<JournalPage | undefined>) {
+  const { changes, head, stamp } = await readLocalIssueDelta(meta, signal, firstPage)
+  signal?.throwIfAborted()
+  if (!changes.length && head === meta.head && stamp.revision === meta.resume?.revision && stamp.eventCursor === meta.resume.eventCursor) {
+    db.rememberHead(meta)
+    return db.valid ? { checkpoint: meta, changes } : undefined
+  }
+  const growth = changes.reduce((sum, change) => sum + (change.row ? localRowBytes(change.row) : 0), 0)
+  let started = performance.now()
+  let committed: LocalMeta | undefined
+  try {
+    committed = await db.writeWithinBudget(growth, available => {
+      signal?.throwIfAborted()
+      started = performance.now()
+      return db.applyIssues(meta, head, stamp, changes, available)
+    }, budget)
+  } catch (error) {
+    if (!isLocalStoreQuotaError(error)) throw error
+    throw new LocalStoreReset('quota', 'Unable to write the local issue store after eviction')
+  }
+  if (committed) db.rememberHead(committed)
+  if (committed && changes.length) performance.measure('flow:local-store:delta-write', { start: started })
+  return committed ? { checkpoint: committed, changes } : undefined
 }
 
 async function resumeWorkspace(scope: Scope, signal?: AbortSignal) {

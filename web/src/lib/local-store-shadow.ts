@@ -9,7 +9,7 @@ import {
   type LocalChange, type LocalStoreAuthority, type LocalStoreEraseReason,
 } from './local-store-model'
 import { modelChanges } from './sync-wire'
-import { catchUpLocalIssues, keepsIssueViewThrough, localStoreLoadedWorkspace, LocalStoreViewRefresh, readLocalIssueChanges, readLocalIssueManifest } from './local-store-resume'
+import { catchUpLocalIssues, keepsIssueViewThrough, localStoreLoadedWorkspace, LocalStoreViewRefresh, readLocalIssueDelta, readLocalIssueManifest } from './local-store-resume'
 import { openLocalStoreNotices, type LocalStoreNotice } from './local-store-notice'
 
 const reconcileInterval = 60_000
@@ -77,6 +77,7 @@ class ShadowRun {
   private queued = false
   private verifyAuthority = false
   private owner: boolean | undefined
+  private awaitingCommit?: { head: string }
   private reader?: AbortController
   private notices?: ReturnType<typeof openLocalStoreNotices>
   private commit?: Extract<LocalStoreNotice, { type: 'commit' }>
@@ -228,7 +229,10 @@ class ShadowRun {
   watch(checkNow = true) {
     const { signal } = this.controller
     if (signal.aborted) return
-    this.checkTimer ??= setInterval(() => this.schedule(), reconcileInterval)
+    this.checkTimer ??= setInterval(() => {
+      const waiting = this.awaitingCommit !== undefined && this.awaitingCommit.head === this.meta?.head
+      this.schedule(waiting)
+    }, reconcileInterval)
     window.addEventListener('online', this.onOnline, { signal })
     window.addEventListener('focus', this.onOnline, { signal })
     window.addEventListener('pageshow', this.onPageShow, { signal })
@@ -246,12 +250,17 @@ class ShadowRun {
     }, 50)
   }
 
-  ownsStream(owned: boolean) {
+  journalActivity() {
+    if (this.meta?.resume && !this.owner) this.awaitingCommit = { head: this.meta.head }
+    this.schedule()
+  }
+
+  ownsStore(owned: boolean) {
     if (this.owner === owned) return
     const previous = this.owner
     this.owner = owned
     if (!owned) this.reader?.abort()
-    // The first stream starts from the checkpoint that startup just verified.
+    // The first owner starts from the checkpoint that startup just verified.
     if (previous !== undefined || !owned && this.db) this.schedule()
   }
 
@@ -287,9 +296,16 @@ class ShadowRun {
       if (this.meta.resume) {
         if (this.owner !== true) {
           const { db, meta } = this
-          // The owner can be suspended when a follower reconnects or regains focus.
-          if (verifyAuthority) await this.verifyIssueAuthority(meta)
+          // An older projected owner may only verify access. If a delivery
+          // still has no commit at reconciliation, recover the view without
+          // writing or advancing the retained checkpoint.
+          const waiting = this.awaitingCommit
+          const delta = verifyAuthority ? await readLocalIssueDelta(meta, this.controller.signal) : undefined
           await this.readOwnerCommit(db, meta)
+          if (delta && waiting?.head === meta.head && db.valid && !this.controller.signal.aborted && this.meta.head === meta.head) {
+            if (this.awaitingCommit === waiting) this.awaitingCommit = undefined
+            if (delta.changes.length) this.onCommit?.(meta, { changes: delta.changes })
+          }
         } else await this.drainIssues(this.db, this.meta)
         return
       }
@@ -445,18 +461,6 @@ class ShadowRun {
     }
   }
 
-  private async verifyIssueAuthority(meta: LocalMeta) {
-    // A move can revoke issue access without changing the workspace epoch.
-    let head = meta.head
-    for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
-      const page = await readLocalIssueChanges(meta, { ...meta, head }, this.controller.signal)
-      planLocalChanges(page, head, meta.authzEpoch, true)
-      if (!page.hasMore) return
-      head = page.next
-    }
-    throw new LocalStoreReset('quota', 'Retained authority could not catch up')
-  }
-
   private async verifyRetainedAuthority() {
     const workspaceId = this.retainedWorkspaceId
     if (!workspaceId) { this.stop(); return }
@@ -467,8 +471,15 @@ class ShadowRun {
     let meta: LocalMeta | undefined
     try {
       meta = await db?.readMeta()
-      if (meta?.resume) {
-        await this.verifyIssueAuthority(meta)
+      if (signal.aborted) return
+      if (db && meta?.resume) {
+        if (this.owner) {
+          // Older Issues followers read this checkpoint on resync.
+          const reader = this.reader = new AbortController()
+          const budget = await localStorageBudget()
+          reader.signal.throwIfAborted()
+          await catchUpLocalIssues(db, meta, reader.signal, budget)
+        } else await readLocalIssueDelta(meta, signal)
         return
       }
       const scope = await readAuthority(this.workspaceKey, signal)
@@ -636,7 +647,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
   let wakePending = false
   let ownership: { viewerId: string; workspaceKey: string; owned: boolean } | undefined
   const coordinate = (candidate: ShadowRun) => {
-    if (ownership && candidate.watches(ownership.viewerId, ownership.workspaceKey)) candidate.ownsStream(ownership.owned)
+    if (ownership && candidate.watches(ownership.viewerId, ownership.workspaceKey)) candidate.ownsStore(ownership.owned)
   }
   const onOnline = () => {
     wakePending = true
@@ -689,6 +700,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
         ready = undefined
         const candidate = new ShadowRun(viewer.id, workspace.urlKey, workspace.id, onReset)
         run = candidate
+        coordinate(candidate)
         candidate.watch()
         settled(candidate, true)
         return
@@ -704,7 +716,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
     schedule(viewerId?: string, workspaceKey?: string) {
-      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.schedule()
+      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity()
     },
     owner(viewerId: string, workspaceKey: string, owned: boolean) {
       ownership = { viewerId, workspaceKey, owned }

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Keep Issues and Projects up to date when they are open in separate tabs.
 - Projects and Initiatives stay open when teammates edit or comment on issues, and the inbox badge updates in place. On Projects, numbers that come from issues (issue counts, milestone progress, customers) follow within 30 seconds; an edit of a project itself shows at once.
 - Update `github.com/yuin/goldmark` to v1.7.17.
 - Show in the Inbox only notifications about what the person can open at that moment: in the list, the unread number, the realtime updates, the MCP tool that lists notifications and the chat command "inbox". The others are neither counted nor changed by "Mark all as read", and are back when the person has access again. A Pulse summary is listed while the person can open everything it names; its link opens a summary of the updates they can see. A notification left over from a deleted issue is no longer listed. An open Inbox follows a change of team membership or permissions without a reload of the page.
