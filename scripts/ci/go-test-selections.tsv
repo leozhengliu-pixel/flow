@@ -1086,6 +1086,7 @@ dialect	./cmd/server	TestStreamCredentialReadsAreShared
 dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
 dialect	./cmd/server	TestStreamEndsWithItsCredential
 dialect	./cmd/server	TestStreamFollowsSignInRules
+dialect	./cmd/server	TestStreamOpeningCredentialDuringPresence
 dialect	./cmd/server	TestStreamOpeningIsRefusedLikeARequest
 dialect	./cmd/server	TestStreamOpeningRetryDuringReads
 dialect	./cmd/server	TestStreamOpeningRetryDuringShutdown
