@@ -96,7 +96,8 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 				}
 			}
 		}
-		if !patch && !issueBootstrap {
+		// The policy moved in every attempt, and none of them refused the caller.
+		if !patch && !issueBootstrap && !directory {
 			writeAPIError(w, http.StatusForbidden, apiErrorForbidden, "Workspace access changed during the read")
 			return
 		}
