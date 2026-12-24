@@ -82,7 +82,9 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 		write = store.ContextWithAgentReplyNotification(write, store.AgentReplyNotification{Kind: resourceType, Resource: resourceID, UserIDs: audience})
 	}
 	directory := memberDirectory{}
-	if resourceType != "issue" {
+	if resourceType == "document" {
+		directory = s.workspaceMemberDirectory(context.WithValue(write, memberDirectoryFreshEpochKey{}, true), task.WorkspaceKey)
+	} else if resourceType != "issue" {
 		directory = s.workspaceMemberDirectory(write, task.WorkspaceKey)
 	}
 	// An issue or a project says nothing about its readers inside the write, so

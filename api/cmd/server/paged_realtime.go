@@ -91,7 +91,7 @@ func (s *server) rosterDocumentVisible(r *http.Request, data domain.Bootstrap, d
 	if apiKeyDocumentOutsideScope(r, data, document) {
 		return false
 	}
-	return documentRole(s, data, document) != "none"
+	return s.requestDocumentRole(r.Context(), data, document) != "none"
 }
 
 func (s *server) pagedRealtimeEvent(r *http.Request, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {

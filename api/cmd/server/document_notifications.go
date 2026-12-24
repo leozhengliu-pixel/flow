@@ -159,7 +159,7 @@ func (s *server) workspaceMemberDirectory(ctx context.Context, workspace string)
 	}
 	if cached, ok := memberDirectories.Load(key); ok {
 		entry := cached.(cachedMemberDirectory)
-		if time.Since(entry.loadedAt) < memberDirectoryTTL && (!checkEpoch || epoch == "" || entry.epoch == epoch) {
+		if time.Since(entry.loadedAt) < memberDirectoryTTL && (!checkEpoch || epoch != "" && entry.epoch == epoch) {
 			return entry.directory
 		}
 	}
@@ -215,6 +215,7 @@ func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirector
 	}
 	view := *data
 	view.Viewer = *user
+	view.DocumentRoles = nil
 	// ViewerTeamIDs are the acting viewer's own memberships, read for the
 	// callback; anyone else is judged by their own memberships, never the
 	// actor's or stale snapshot TeamMembers rows.
@@ -262,15 +263,11 @@ func redactRealtimeDocument(r *http.Request, data domain.Bootstrap, document dom
 		hasSelectedKey = true
 		allowedKeyTeams = key.TeamIDs
 	}
-	isAdmin := workspaceAdminRole(data.ViewerRole)
 	return redactRealtimeDocumentWith(func(teamID string) bool {
 		if hasSelectedKey && !slices.Contains(allowedKeyTeams, teamID) {
 			return false
 		}
-		if isAdmin {
-			return true
-		}
-		return slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID })
+		return store.TeamContentVisible(data, teamID, data.Viewer.ID, data.ViewerRole)
 	}, document)
 }
 
