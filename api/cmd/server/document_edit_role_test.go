@@ -529,8 +529,12 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		}
 		document.Permissions = nil
 		document.Creator = data.Viewer
-		if role := documentRole(s, data, document); role != "none" {
-			t.Errorf("creator without reading has role %q", role)
+		for _, doc := range []domain.Document{document, {Creator: data.Viewer, InheritedTeamIDs: document.TeamIDs}} {
+			live := documentRole(s, data, doc)
+			deleted := documentRole(s, data, deletedDocumentPolicy(data, doc))
+			if live != "none" || deleted != live {
+				t.Errorf("creator without a grant after leaving the team: live %q, deleted %q", live, deleted)
+			}
 		}
 	})
 	session := httptest.NewRequest(http.MethodGet, "/api/documents/document", nil)
