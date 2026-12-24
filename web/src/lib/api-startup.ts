@@ -6,6 +6,6 @@ export function fetchAccountBootstrap(init?: RequestInit): Promise<AccountBootst
   return request<AccountBootstrap>('/api/account/bootstrap', init).then(rememberChatPlatform)
 }
 
-export function fetchAuthSession(): Promise<AuthSession> {
-  return request('/api/auth/session')
+export function fetchAuthSession(init?: RequestInit): Promise<AuthSession> {
+  return request('/api/auth/session', init)
 }

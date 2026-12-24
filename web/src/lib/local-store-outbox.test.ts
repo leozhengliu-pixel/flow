@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { logoutAccount } from './api'
-import { LocalStoreDB } from './local-store-db'
+import { invalidateLocalStoreResponse, LocalStoreDB } from './local-store-db'
 import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
 import type { OutboxEdit } from './local-store-outbox-model'
 import { clearSessionCaches, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
@@ -60,7 +60,7 @@ function fixture() {
     })
     return request
   } })
-  const patch = vi.fn(async (_headers: Headers) => Response.json({}))
+  const patch = vi.fn(async (_headers: Headers, _signal: AbortSignal) => Response.json({}))
   const manifest = vi.fn(async (workspaceId: string) => Response.json({
     viewerId: scope.viewerId, workspaceId, schema: 2, authzEpoch: '2', head: '17', eventCursor: '10', revision: '1:1',
     capabilities: ['local-store-issues-v1', 'local-store-outbox-v1'],
@@ -71,7 +71,7 @@ function fixture() {
     if (init.method === 'PATCH') {
       const headers = new Headers(init.headers)
       events.push(`patch ${headers.get('X-Workspace-Key')}`)
-      return patch(headers)
+      return patch(headers, init.signal!)
     }
     if (url === '/api/auth/logout') events.push('logout')
     return Response.json({})
@@ -119,7 +119,7 @@ it('waits for an edit being staged in a follower and sends the other retained wo
     await vi.advanceTimersByTimeAsync(0)
     const beforeAppend = [...events]
     release()
-    await Promise.allSettled([staged, logout])
+    await Promise.all([staged, logout])
     expect(beforeAppend).toEqual(['patch second'])
     expect(events.slice(0, 3)).toEqual(['patch second', 'patch team', 'logout'])
     expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Store'))).toEqual(['viewer', 'viewer'])
@@ -140,13 +140,16 @@ it('stops the last attempt at the shared deadline and clears the unsent edit', a
   const { tab, enqueue, events, patch } = fixture()
   try {
     await enqueue()
-    patch.mockImplementation(() => new Promise(() => {}))
+    patch.mockImplementation((_headers, signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
     const logout = logoutAccount()
     await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS - 1)
     const beforeDeadline = [...events]
     await vi.advanceTimersByTimeAsync(1)
     await logout
     expect(beforeDeadline).toEqual(['patch team'])
+    expect(patch.mock.calls[0][1].aborted).toBe(true)
     expect(events).toEqual(['patch team', 'logout', `delete ${name(scope)} with 1 pending`])
   } finally { tab.close() }
 })
@@ -173,5 +176,51 @@ it.each([undefined, scope.workspaceKey])('clears immediately without sending on 
     clearSessionCaches(scope.viewerId, workspaceKey)
     await vi.advanceTimersByTimeAsync(0)
     expect(events).toEqual([`delete ${name(scope)} with 1 pending`])
+  } finally { tab.close() }
+})
+
+it.each([401, 403])('deletes the store immediately on a %i during the sign-out access check', async status => {
+  const { tab, enqueue, events, manifest } = fixture()
+  try {
+    await enqueue()
+    manifest.mockResolvedValueOnce(Response.json({}, { status }))
+    await logoutAccount()
+    expect(events).toEqual([`delete ${name(scope)} with 1 pending`, 'logout'])
+  } finally { tab.close() }
+})
+
+it('does not send after a forced sign-out interrupts the last access check', async () => {
+  const { tab, enqueue, events, manifest } = fixture()
+  try {
+    await enqueue()
+    let resume!: () => void
+    const ready = manifest.getMockImplementation()!
+    manifest.mockImplementationOnce(id => new Promise(resolve => { resume = () => resolve(ready(id)) }))
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    await invalidateLocalStoreResponse('/api/auth/session', new Response(null, { status: 401 }), '')
+    expect(events).toEqual([`delete ${name(scope)} with 1 pending`])
+    resume()
+    await logout
+    expect(events).toEqual([`delete ${name(scope)} with 1 pending`, 'logout'])
+  } finally { tab.close() }
+})
+
+it('makes a final attempt while the normal writer is waiting to retry a busy response', async () => {
+  const { tab, enqueue, patch, events } = fixture()
+  try {
+    patch.mockResolvedValueOnce(Response.json({ code: 'authorization_busy' }, {
+      status: 503, headers: { 'Retry-After': '2' },
+    }))
+    tab.owner(true)
+    await enqueue()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(events).toEqual(['patch team'])
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    await logout
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(events).toEqual(['patch team', 'patch team', 'logout', `delete ${name(scope)} with 0 pending`])
+    expect(patch.mock.calls[1][0].get('X-Flow-Local-Mutation')).toBe(patch.mock.calls[0][0].get('X-Flow-Local-Mutation'))
   } finally { tab.close() }
 })

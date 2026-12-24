@@ -1,11 +1,13 @@
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request } from './api-client'
-import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority } from './local-store-db'
+import { fetchAuthSession } from './api-startup'
+import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalStores } from './local-store-db'
 import { LOCAL_STORE_HEADER } from './local-store-model'
 import { openLocalStoreNotices, localStoreOwnerName, type LocalStoreScope } from './local-store-notice'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
 import { readLocalIssueManifest } from './local-store-resume'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
+import { registerSessionFlusher } from './session-cache-registry'
 
 const tabs = new Map<string, ReturnType<typeof createLocalOutbox>>()
 const receiptWindowMs = 7 * 24 * 60 * 60_000
@@ -19,12 +21,32 @@ export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, i
   // server's new issue identifier, which the cross-tab receipt doesn't carry.
   if (input.teamId !== undefined || input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
-  return tab ? tab.enqueue(issueId, input) : Promise.resolve(undefined)
+  if (!tab) return Promise.resolve(undefined)
+  const staged = tab.enqueue(issueId, input)
+  tab.staging.add(staged)
+  return staged.finally(() => tab.staging.delete(staged))
 }
+
+registerSessionFlusher(async signal => {
+  const stores = retainedLocalStores()
+  if (!stores.length) return
+  // Sign-out can also start on a page without a workspace subscription.
+  const viewers = new Set([...tabs.values()].filter(tab => tab.valid()).map(tab => tab.viewerId))
+  const viewerId = viewers.size === 1 ? [...viewers][0] : (await fetchAuthSession({ signal })).user.id
+  await Promise.allSettled(stores.map(async ({ token, ...scope }) => {
+    if (signal.aborted || scope.viewerId !== viewerId ||
+        retainedLocalAuthority(viewerId, scope.workspaceId, scope.workspaceKey)?.token !== token) return
+    const tab = tabs.get(localStoreOwnerName(scope))
+    if (tab?.valid()) return tab.finish(signal)
+    const outbox = createLocalOutbox(scope)
+    try { await outbox.finish(signal) }
+    finally { outbox.close() }
+  }))
+})
 
 export function connectLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected: (error: ApiError) => void, showPending: (view?: LocalOutboxView) => void) {
   const name = localStoreOwnerName(scope)
-  const tab = createLocalOutbox(scope, changed, rejected, showPending)
+  const tab = createLocalOutbox(scope, { changed, rejected, showPending })
   tabs.set(name, tab)
   return {
     owner: tab.owner,
@@ -35,7 +57,11 @@ export function connectLocalOutbox(scope: LocalStoreScope, changed: () => void, 
   }
 }
 
-function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected: (error: ApiError) => void, showPending: (view?: LocalOutboxView) => void) {
+function createLocalOutbox(scope: LocalStoreScope, listeners?: {
+  changed: () => void
+  rejected: (error: ApiError) => void
+  showPending: (view?: LocalOutboxView) => void
+}) {
   const { viewerId, workspaceId, workspaceKey } = scope
   const session = new AbortController()
   const initial = retainedLocalAuthority(viewerId, workspaceId, workspaceKey)
@@ -43,6 +69,8 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
   let owner: AbortController | undefined
   let pending = false
   let running = false
+  let finishing = false
+  const staging = new Set<Promise<unknown>>()
   let waitUntil = 0
   const waits = new Map<string, { issueId: string; resolve(result: EditConfirmation): void; reject(error: unknown): void }>()
   const acknowledging = new Set<string>()
@@ -81,10 +109,10 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
     if (edits.length && !(eligible ?? await eligibility())) return
     if (!valid() || stamp !== pendingRead) return
     displayed = key
-    showPending(edits.length ? { scope, token: initial!.token, edits } : undefined)
+    listeners?.showPending(edits.length ? { scope, token: initial!.token, edits } : undefined)
   }
   const readPending = () => { void refreshPending().catch(() => undefined) }
-  readPending()
+  if (listeners) readPending()
 
   const confirm = (id: string, result: EditConfirmation) => {
     if (!valid()) return
@@ -123,7 +151,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
     } finally { acknowledging.delete(id) }
   }
 
-  const bus = openLocalStoreNotices(scope, notice => {
+  const bus = listeners && openLocalStoreNotices(scope, notice => {
     if (notice.type === 'outbox' || notice.type === 'settled') readPending()
     if (notice.type === 'outbox') wake()
     if (notice.type === 'settled' && typeof notice.id === 'string') void acknowledge(notice.id)
@@ -148,12 +176,14 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
     if (!db) return
     try {
       const edits = await db.pendingEdits()
+      signal.throwIfAborted()
       if (!edits?.length || !await authorized(signal)) return
       for (const { id } of edits) {
         signal.throwIfAborted()
         if (!db.valid || !valid()) return
         const edit = await db.markEditSent(id)
         if (!edit) continue
+        if (signal.aborted || !db.valid || !valid()) return
         let outcome: OutboxOutcome
         try {
           if (Date.now() - edit.createdAt > receiptWindowMs) throw new ApiError('Could not update issue', 409)
@@ -166,12 +196,12 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
           outcome = { ok: false, status: error.status, code: error.code, message: error.message }
         }
         signal.throwIfAborted()
-        if (await db.settleEdit(edit, outcome)) {
-          if (outcome.ok || outcome.status === 403 || outcome.status === 404) refreshAfterConfirmedWrite(changed)
+        if (await db.settleEdit(edit, outcome) && listeners) {
+          if (outcome.ok || outcome.status === 403 || outcome.status === 404) refreshAfterConfirmedWrite(listeners.changed)
           if (!outcome.ok && !waits.has(edit.id)) {
-            rejected(new ApiError(outcome.message, outcome.status, outcome.code))
+            listeners.rejected(new ApiError(outcome.message, outcome.status, outcome.code))
           }
-          bus.post({ type: 'settled', id: edit.id })
+          bus?.post({ type: 'settled', id: edit.id })
           void acknowledge(edit.id)
           readPending()
         }
@@ -181,7 +211,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
   }
 
   function wake() {
-    if (!owner) return
+    if (!owner || finishing) return
     if (running) { pending = true; return }
     if (Date.now() < waitUntil) return
     running = true
@@ -194,14 +224,30 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
       }
     })
   }
-  const timer = setInterval(() => {
+  const timer = listeners && setInterval(() => {
     wake()
     readPending()
     for (const id of waits.keys()) void acknowledge(id)
   }, 2000)
-  window.addEventListener('online', wake)
+  if (listeners) window.addEventListener('online', wake)
 
   return {
+    viewerId,
+    valid,
+    staging,
+    async finish(signal: AbortSignal) {
+      // Replace any writer retry that could outlast sign-out. The stored
+      // mutation ID stays the same even if the first PATCH reached the server.
+      finishing = true
+      signal.addEventListener('abort', () => { finishing = false }, { once: true })
+      if (owner) {
+        owner.abort()
+        owner = new AbortController()
+      }
+      // Wait for local appends, never for a receipt from the writer in another tab.
+      await Promise.allSettled(staging)
+      if (!signal.aborted) await flush(signal)
+    },
     async enqueue(issueId: string, input: IssueUpdateInput) {
       if (!(eligible ?? await eligibility())) return undefined
       const db = await open()
@@ -224,7 +270,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
         waits.set(edit.id, { issueId, resolve, reject })
       })
       readPending()
-      bus.post({ type: 'outbox' })
+      bus?.post({ type: 'outbox' })
       wake()
       return { acknowledged }
     },
@@ -239,8 +285,8 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
       owner = undefined
       clearInterval(timer)
       window.removeEventListener('online', wake)
-      bus.close()
-      if (displayed) showPending(undefined)
+      bus?.close()
+      if (displayed) listeners?.showPending(undefined)
       for (const waiting of waits.values()) waiting.reject(new ApiError('Could not update issue', 503))
       waits.clear()
     },

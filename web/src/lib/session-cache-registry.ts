@@ -24,7 +24,7 @@ export function clearSessionCaches(viewerId?: string, workspaceKey?: string): vo
 }
 
 /** Unsaved work (draft saves, queued writes) registers a flusher that resolves once it has been sent. */
-export type SessionFlusher = () => Promise<unknown>
+export type SessionFlusher = (signal: AbortSignal) => Promise<unknown>
 
 const flushers = new Set<SessionFlusher>()
 
@@ -41,7 +41,9 @@ export const SESSION_FLUSH_BOUND_MS = 1500
 export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS): Promise<void> {
   if (!flushers.size) return
   let timer: ReturnType<typeof setTimeout> | undefined
-  const work = Promise.allSettled([...flushers].map(flush => { try { return flush() } catch (error) { return Promise.reject(error) } }))
+  const controller = new AbortController()
+  const work = Promise.allSettled([...flushers].map(async flush => flush(controller.signal)))
   await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, boundMs) })])
   if (timer !== undefined) clearTimeout(timer)
+  controller.abort()
 }

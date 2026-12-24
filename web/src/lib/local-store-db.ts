@@ -3,6 +3,7 @@ import { registerSessionCacheClearer } from './session-cache-registry'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { selectSlicesToEvict, type LocalSlice, type LocalSliceEntry, type LocalSliceKind } from './local-store-slice-model'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
+import type { LocalStoreScope } from './local-store-notice'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 const schema = 1
@@ -154,6 +155,22 @@ export function clearUnlistedLocalStores(viewerId: string, workspaces: readonly 
 
 export function hasLocalStore(viewerId: string, workspaceId: string) {
   return !!readIndex(databaseName(viewerId, workspaceId))
+}
+
+export function retainedLocalStores() {
+  const stores: (LocalStoreScope & { token: string })[] = []
+  if (!localStoreEnabled()) return stores
+  for (const name of indexedNames()) {
+    const index = readIndex(name)
+    if (!index?.workspaceKey || !index.token || index.deleting) continue
+    try {
+      const [viewerId, workspaceId] = name.slice(prefix.length).split(':').map(decodeURIComponent)
+      if (viewerId && workspaceId && name === databaseName(viewerId, workspaceId)) {
+        stores.push({ viewerId, workspaceId, workspaceKey: index.workspaceKey, token: index.token })
+      }
+    } catch { /* Ignore malformed storage keys. */ }
+  }
+  return stores
 }
 
 export async function localStorageBudget() {
