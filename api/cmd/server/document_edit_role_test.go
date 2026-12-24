@@ -708,3 +708,44 @@ func TestDocumentKeyRolesBelongToEachCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentKeyProjectionOwnsRows(t *testing.T) {
+	key := domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"open"}}
+	r := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+	r = r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, key))
+	for _, drop := range []bool{false, true} {
+		fixture := func() domain.Bootstrap {
+			data := domain.Bootstrap{Viewer: domain.User{ID: "viewer"}, ViewerRole: "admin", Teams: []domain.Team{{ID: "open"}}}
+			if drop {
+				data.Documents = append(data.Documents, domain.Document{ID: "other", TeamIDs: []string{"other"}})
+				data.Trash = append(data.Trash, domain.TrashEntry{ID: "other", TeamIDs: []string{"other"}})
+			}
+			doc := domain.Document{ID: "live", TeamIDs: []string{"open", "other"}, InheritedTeamIDs: []string{"other"},
+				ProjectIDs: []string{"hidden"}, Permissions: []domain.DocumentPermission{{SubjectType: "team", SubjectID: "other", Role: "editor"}}}
+			data.Documents = append(data.Documents, doc)
+			data.Trash = append(data.Trash, domain.TrashEntry{ID: "deleted", ResourceType: "document", TeamIDs: []string{"open"},
+				Payload: json.RawMessage(`{"id":"deleted","teamIds":["open"]}`)})
+			return data
+		}
+		source, want := fixture(), fixture()
+		view := source
+		unchanged := func() bool {
+			return reflect.DeepEqual(source.Documents, want.Documents) && reflect.DeepEqual(source.Trash, want.Trash)
+		}
+		// The metadata handoff can read its original rows during projection.
+		reader := make(chan bool)
+		go func() { reader <- unchanged() }()
+		filterBootstrapForAPIKey(&view, r)
+		if !<-reader || !unchanged() || source.DocumentRolesProjected {
+			t.Errorf("drop=%t: projection changed source documents or trash", drop)
+		}
+		if !view.DocumentRolesProjected || len(view.Documents) != 1 || len(view.Trash) != 1 ||
+			view.Documents[0].ProjectedRole == "" || view.Trash[0].ProjectedDocumentRole != "owner" {
+			t.Fatalf("drop=%t: expected one live and one deleted decision", drop)
+		}
+		doc := view.Documents[0]
+		if !slices.Equal(doc.TeamIDs, key.TeamIDs) || len(doc.InheritedTeamIDs)+len(doc.ProjectIDs)+len(doc.Permissions) != 0 {
+			t.Errorf("drop=%t: expected only references in the selected team", drop)
+		}
+	}
+}
