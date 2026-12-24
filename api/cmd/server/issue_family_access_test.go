@@ -32,11 +32,8 @@ func (f parentRelationFixture) trashed(t *testing.T, caller linkEditor, resource
 			Data domain.TrashEntry `json:"data"`
 		} `json:"items"`
 	}
+	enableConnectorSecrets(t)
 	status, body := caller.send(t, http.MethodGet, "/api/resource-windows/trash", nil)
-	if status == http.StatusNotFound {
-		// This database serves no windows. The page then reads the start answer.
-		return find(data.Trash), find(data.Trash)
-	}
 	if status != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil {
 		t.Fatalf("trash window %d %.300s", status, body)
 	}
@@ -256,18 +253,51 @@ func TestIssueDeleteFamilyWithLimitedKey(t *testing.T) {
 }
 
 func TestTrashKeepsDirectIssueShare(t *testing.T) {
-	f := newParentRelationFixture(t)
-	id := f.issue(t, f.admin, "Shared", map[string]any{"teamId": f.private})
-	f.share(t, id, "editor")
-	if status, body := f.person.send(t, http.MethodDelete, "/api/issue-records/"+id, nil); status != http.StatusNoContent {
-		t.Fatalf("delete shared issue: %d %s", status, body)
-	}
-	start, window := f.trashed(t, f.person, id)
-	if start == nil || window == nil {
-		t.Fatalf("shared issue: start %t, window %t", start != nil, window != nil)
-	}
-	if status, body := f.person.send(t, http.MethodPost, "/api/trash/"+start.ID+"/restore", nil); status != http.StatusOK {
-		t.Fatalf("restore shared issue: %d %s", status, body)
+	for _, role := range []string{"editor", "viewer"} {
+		t.Run(role, func(t *testing.T) {
+			f := newParentRelationFixture(t)
+			author := f.admin
+			membership := func(join bool) {
+				authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/workspaces/"+f.key+"/teams/"+f.private+"/members/"+f.user.ID, map[string]any{"member": join}, "", http.StatusNoContent)
+			}
+			if role == "viewer" {
+				// The creator deletes while still a member. Only the direct share remains after leaving.
+				membership(true)
+				author = f.person.client
+			}
+			trash := func() string {
+				id := f.issue(t, author, "Shared", map[string]any{"teamId": f.private})
+				f.share(t, id, role)
+				if status, body := f.person.send(t, http.MethodDelete, "/api/issue-records/"+id, nil); status != http.StatusNoContent {
+					t.Fatalf("delete shared issue: %d %s", status, body)
+				}
+				return id
+			}
+			restore, purge := trash(), trash()
+			if role == "viewer" {
+				membership(false)
+			}
+			for _, id := range []string{restore, purge} {
+				start, window := f.trashed(t, f.person, id)
+				if start == nil || window == nil || start.ID != window.ID {
+					t.Fatalf("shared issue: start %t, window %t", start != nil, window != nil)
+				}
+				if strings.Contains(string(window.Payload), "permissions") {
+					t.Error("the trash window returned the issue permissions")
+				}
+				path := "/api/trash/" + start.ID
+				if id == restore {
+					if status, body := f.person.send(t, http.MethodPost, path+"/restore", nil); status != http.StatusOK || !f.exists(t, id) {
+						t.Fatalf("restore shared issue: %d %.200s", status, body)
+					}
+				} else if status, body := f.person.send(t, http.MethodDelete, path, nil); status != http.StatusNoContent {
+					t.Fatalf("purge shared issue: %d %.200s", status, body)
+				}
+				if start, window := f.trashed(t, f.person, id); start != nil || window != nil {
+					t.Error("entry still listed after restore or purge")
+				}
+			}
+		})
 	}
 }
 
