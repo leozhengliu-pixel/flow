@@ -324,3 +324,22 @@ it('clears on reconnect before spreading the replacement reads over two seconds'
   await advance(1)
   expect(result.current).toBe('2')
 })
+
+it.each(['scoped', 'insights'])('shows loading during a manual %s retry', async kind => {
+  status = 429
+  const { result, rerender } = renderHook((revision: number) => {
+    const scoped = useScopedIssueRecords(data, {}, undefined, kind === 'scoped')
+    const insights = useInsightSource(data, kind === 'insights' ? {} : undefined, revision)
+    return { current: kind === 'scoped' ? scoped : insights, retry: scoped.retry }
+  }, { initialProps: 0 })
+  await advance(2250)
+  expect(result.current.current.error).toBe('unavailable')
+  status = 200
+  if (kind === 'scoped') act(() => result.current.retry())
+  else rerender(1)
+  expect(result.current.current.loading).toBe(true)
+  expect(result.current.current.error).toBeUndefined()
+  await advance(60_000)
+  expect(result.current.current.loading).toBe(false)
+  expect(read).toHaveBeenCalledTimes(4)
+})

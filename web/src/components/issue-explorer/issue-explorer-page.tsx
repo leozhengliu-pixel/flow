@@ -786,6 +786,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         groups={listGroups}
         loading={scopedDisplayResult.loading}
         error={scopedDisplayResult.error}
+        onClearError={scopedDisplayResult.retry}
         windowed={windowedList}
         onHideGroup={groupId => changeDisplay({ ...display, hiddenGroupIds: [...new Set([...display.hiddenGroupIds, groupId])] })}
         selectedIds={selection.selectedIds}

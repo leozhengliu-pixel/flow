@@ -89,6 +89,16 @@ describe('recurring issues settings', () => {
     await waitFor(() => expect(screen.queryByText('Rotate keys')).not.toBeInTheDocument())
   })
 
+  it('offers a new schedule read in place of an empty state on failure', async () => {
+    api.listRecurringIssues.mockRejectedValueOnce(new ApiError('failed', 403)).mockResolvedValue({ issues: [] })
+    renderPage(bootstrap({ issues: [] }))
+    const error = await screen.findByRole('alert')
+    expect(screen.queryByText('No recurring issues')).toBeNull()
+    fireEvent.click(within(error).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('No recurring issues')).toBeVisible()
+    expect(api.listRecurringIssues).toHaveBeenCalledTimes(2)
+  })
+
   it('reports the third schedule failure, recovers and clears a refused schedule', async () => {
     vi.useFakeTimers()
     vi.spyOn(Math, 'random').mockReturnValue(0.5)

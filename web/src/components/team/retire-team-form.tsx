@@ -57,7 +57,7 @@ export function RetireTeamForm({
     () => teamHierarchy(data.teams, data.teamSettings),
     [data.teams, data.teamSettings],
   );
-  const { issues: openIssues, loading: loadingIssues, error: issuesError } = useScopedIssueRecords(data,
+  const { issues: openIssues, loading: loadingIssues, error: issuesError, retry: retryIssues } = useScopedIssueRecords(data,
     { teamId: team.id, filter: { field: 'statusType', operator: 'notIn', values: ['completed', 'canceled'] } },
     issue => openIssueForTeam(issue, team.id), open);
   const descendantIds = useMemo(() => {
@@ -253,7 +253,7 @@ export function RetireTeamForm({
         </p>
 
         {loadingIssues && <p role="status">{t('Loading issues')}</p>}
-        {issuesError && <p role="alert">{issuesError}</p>}
+        {issuesError && <p role="alert">{issuesError} <button type="button" onClick={retryIssues}>Try again</button></p>}
         {openIssues.length > 0 && (
           <section className="retire-team-section">
             <h3>{t("Handle issues")}</h3>

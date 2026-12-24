@@ -1,3 +1,4 @@
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readParts, retryRead } from '@/lib/read-retry'
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
@@ -31,6 +32,7 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
   const [state, setState] = useState<{ key: string; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
   const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
+  useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useRef(query)
   useInsertionEffect(() => { queryRef.current = query })
   useEffect(() => {

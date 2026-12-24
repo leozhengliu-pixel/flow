@@ -62,7 +62,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const localIssues = data?.issues ?? EMPTY_ISSUES
   const queryKey = paged ? JSON.stringify(query) : ''
   const refresh = useIssueQueryRefresh(workspaceKey, paged)
-  const [attempt, retry] = useReducer((value: number) => value + 1, 0)
+  const [attempt, restart] = useReducer((value: number) => value + 1, 0)
   const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
@@ -93,5 +93,9 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     }).filter(predicate)
   }, [localIssues, enabled, paged, predicate, result])
   const hierarchy = useMemo(() => !paged ? localIssues : [...issues, ...(result?.related ?? [])], [paged, localIssues, issues, result?.related])
+  const retry = () => {
+    setRemote(undefined)
+    restart()
+  }
   return { issues, hierarchy, loading: paged && !result, error: result?.error, retry }
 }

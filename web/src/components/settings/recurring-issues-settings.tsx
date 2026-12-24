@@ -78,7 +78,10 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   const scope = JSON.stringify([generation, data.workspace.urlKey, data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
   const [state, setState] = useState<{ scope: string; issues: Issue[]; loaded: boolean; error?: string }>({ scope, issues: [], loaded: false });
   const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  const refresh = useCallback(() => {
+    setState(current => current.error ? { ...current, loaded: false, error: undefined } : current);
+    setRevision((value) => value + 1);
+  }, []);
   useEffect(() => {
     const abort = readController();
     void retryRead(abort.signal, () => listRecurringIssues(teamId, abort.signal), error => {
@@ -235,11 +238,11 @@ function RecurringIssuesList({ data, team, onBack, onNavigateSubPath }: Props) {
             </SettingsRow>
           );
         })}
-        <SettingsRow className="settings-row--action recurring-issues-empty" title={issues.length ? "" : loaded ? t("No recurring issues") : t("Loading…")}>
+        <SettingsRow className="settings-row--action recurring-issues-empty" title={issues.length || error ? "" : loaded ? t("No recurring issues") : t("Loading…")}>
           {newButton}
         </SettingsRow>
       </SettingsSection>
-      {error && <p className="recurring-issues-error" role="alert">{error}</p>}
+      {error && <p className="recurring-issues-error" role="alert">{error} <button type="button" onClick={refresh}>{t("Try again")}</button></p>}
       <RecurrenceDialog
         open={Boolean(editing)}
         onOpenChange={(open) => !open && setEditingId("")}
