@@ -1,6 +1,6 @@
 import { clearStoredNavigation, writeNavigationCache } from '@/lib/navigation-cache'
 import * as surfaces from '@/lib/resource-window-adapters'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, currentReadSession } from './lib/api-client'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -295,4 +295,36 @@ it.each([false, true])('opens a workspace in a hidden tab and defers only the re
     expect(read).toHaveBeenCalledTimes(2)
   }
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
+})
+
+it.each([403, 500, 'offline'])('keeps the workspace read session and resumes a due retry after logout fails (%s)', async status => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  const session = currentReadSession()
+  const before = read.mock.calls.length
+  let finish!: () => void
+  vi.stubGlobal('fetch', () => new Promise<Response>((resolve, reject) => {
+    finish = () => typeof status === 'number' ? resolve(new Response(null, { status })) : reject(new TypeError('offline'))
+  }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(before)
+  await act(async () => finish())
+  expect(session.aborted).toBe(false)
+  expect(read).toHaveBeenCalledTimes(before + 1)
+  expect(screen.getByText('Sign out')).toBeVisible()
+})
+
+it.each([204, 401])('ends reads as soon as logout confirms the session ended (%i)', async status => {
+  await openPage('/workspace/settings/account/preferences')
+  const session = currentReadSession()
+  let finish!: () => void
+  vi.spyOn(stores, 'clearLocalStores').mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = () => resolve([]) }))
+  vi.stubGlobal('fetch', async () => new Response(null, { status }))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Sign out' })))
+  try { expect(session.aborted).toBe(true) }
+  finally { await act(async () => finish?.()) }
+  expect(screen.getByRole('status')).toHaveTextContent('/login')
 })

@@ -1076,11 +1076,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return { ...current, workspaces: [...workspaces, membership], lastWorkspaceKey: membership.workspace.urlKey };
     });
   };
-  const signOut = async () => {
-    resetWorkspaceReads();
-    await logoutAccount();
-    endSession();
-    navigateTo('/login', { replace: true });
+  const logout = useRef<Promise<void> | undefined>(undefined);
+  const signOut = () => {
+    if (logout.current) return logout.current;
+    const pending = logout.current = logoutAccount(endSession);
+    pending.then(() => {
+      logout.current = undefined;
+      navigateTo('/login', { replace: true });
+    }, () => { logout.current = undefined; });
+    return pending;
   };
   const load = async () => {
     if (retryWorkspace.current) return retryWorkspace.current();
@@ -1399,6 +1403,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const count = bootstrapFailures.current.key === inFlightKey ? bootstrapFailures.current.count : 0;
     const retry = () => {
       if (cancelled || !retryWait) return;
+      // Hold a due retry until logout answers. A failed logout keeps the same subscription.
+      if (logout.current) { void logout.current.catch(retry); return; }
       retryWait.abort();
       retryWait = undefined;
       setSnapshotConfirmationRetry(undefined);
