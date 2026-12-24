@@ -3520,6 +3520,7 @@ dialect	./internal/store	TestSoleOwnerBecomesAdmin
 dialect	./internal/store	TestSourceLeftBehindIsUnpublished
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStagedPolicyMarksInterveningInstall
+dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity

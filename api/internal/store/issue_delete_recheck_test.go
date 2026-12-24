@@ -212,3 +212,52 @@ func TestIssueDeleteRecheckOrder(t *testing.T) {
 	}
 	f.check(t, 1, 1)
 }
+
+func TestStandaloneIssueDeleteContentOrder(t *testing.T) {
+	f := newIssueDeleteFixture(t, func(data *domain.Bootstrap) error {
+		issue := data.Issues[len(data.Issues)-1]
+		data.Notifications = []domain.Notification{{ID: "notice", RecipientID: data.Viewer.ID, IssueID: issue.ID, SourceID: issue.ID, CreatedAt: issue.CreatedAt}}
+		data.NotificationDeliveries = []domain.NotificationDelivery{{ID: "outbound", NotificationID: "notice", RecipientID: data.Viewer.ID, CreatedAt: issue.CreatedAt}}
+		return nil
+	})
+	ws := f.data.Workspace.URLKey
+	var locks []string
+	var standalone, deleted bool
+	ctx := WithSQLStatementArgsObserverForTesting(f.ctx, func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT 1 FROM issue_permission_records WHERE workspace_key=? AND issue_id=? LIMIT 1") {
+			standalone = true
+		}
+		if !deleted && strings.HasPrefix(q, "SELECT id FROM workspace_content_records") && strings.HasSuffix(q, "FOR UPDATE") && len(args) >= 2 {
+			locks = append(locks, args[1].(string))
+		}
+		if strings.HasPrefix(q, "DELETE FROM issue_") || strings.HasPrefix(q, "DELETE FROM workspace_content_records") {
+			deleted = true
+		}
+	})
+	remove := func() error {
+		return f.remove(ctx, func(data *domain.Bootstrap) error {
+			if len(data.Notifications) != 1 || len(data.NotificationDeliveries) != 1 {
+				return errors.New("expected both the notification and its delivery")
+			}
+			data.Notifications, data.NotificationDeliveries = nil, nil
+			return nil
+		})
+	}
+	if f.store.dialect == "sqlite" {
+		if err := remove(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		const row = "SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?"
+		requireLockOrder(t, scaleFixture{SQLiteStore: f.store, data: f.data},
+			rowLock{row, []any{ws, "delivery", "", "outbound"}},
+			rowLock{row, []any{ws, "notification", f.selection.ID, "notice"}}, remove)
+		if !slices.Equal(locks, []string{"activity", "comment", "delivery", "notification"}) {
+			t.Fatalf("content locks before deletion = %v", locks)
+		}
+	}
+	if !standalone || !deleted || f.coordinated != 1 {
+		t.Fatalf("standalone=%t deleted=%t attempts=%d", standalone, deleted, f.coordinated)
+	}
+	f.check(t, 1, 1)
+}

@@ -647,7 +647,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		for _, delivery := range attempt.data.NotificationDeliveries {
 			oldDeliveries[delivery.ID] = true
 		}
-		if deleting && !simpleDelete {
+		if deleting {
 			if err := lockIssueDeleteContent(ctx, tx, workspace, keys, oldDeliveries); err != nil {
 				return err
 			}
