@@ -86,12 +86,48 @@ type chatThreadStart struct {
 	incomplete   bool
 }
 
+// Recheck the stored destination and issue after token and request-slot waits.
+// The caller has already checked the group's platform membership.
+func (s *server) chatIssueSendCheck(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issueID string, comment bool) (context.Context, func()) {
+	progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress)
+	if progress == nil {
+		progress = &chatDeliveryProgress{}
+		ctx = context.WithValue(ctx, chatDeliveryProgressKey{}, progress)
+	}
+	previous := progress.beforeSend
+	progress.beforeSend = func(ctx context.Context) error {
+		bindings, err := s.store.ChatBindings(ctx, record.WorkspaceKey, record.ConnectionID)
+		if err != nil {
+			return err
+		}
+		for _, current := range bindings {
+			if current.ID != binding.ID || !current.Enabled || current.RevokedAt != nil || chatBindingFingerprint(current) != chatBindingFingerprint(binding) || comment && !slices.Contains(current.Events, "comment.created") {
+				continue
+			}
+			issue, err := s.store.IssueRecord(ctx, record.WorkspaceKey, issueID)
+			if err != nil {
+				return err
+			}
+			if chatIssueMatchesBinding(issue, current) {
+				return nil
+			}
+		}
+		return store.ErrAuthForbidden
+	}
+	return ctx, func() { progress.beforeSend = previous }
+}
+
 // chatSendInIssueThread posts a message about an issue to the binding's group,
 // in the issue's thread: as a reply to the thread's root when there is one; to
 // the member's source message when the issue answers it; or as a new message
 // that starts the thread. A root that is gone starts a new thread. message is
 // the platform body without its addressing (msg_type, content).
 func (s *server) chatSendInIssueThread(ctx context.Context, record domain.ChatIntegrationRecord, binding domain.ChatBinding, issueID, key, sourceMessage string, message map[string]any, start chatThreadStart) (string, error) {
+	if progress, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); progress == nil || progress.beforeSend == nil {
+		var restore func()
+		ctx, restore = s.chatIssueSendCheck(ctx, record, binding, issueID, false)
+		defer restore()
+	}
 	// A replacement is a new message. Save its predecessor with the
 	// thread so replaying this job after saving the root uses the same ID.
 	uuid := func(replaced string) string {
@@ -199,6 +235,8 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		ctx, close = beginMetadataOutputReads(ctx)
 		defer close()
 	}
+	ctx, restore := s.chatIssueSendCheck(ctx, record, binding, issue.ID, !payload.Request)
+	defer restore()
 	thread, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, issue.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		if payload.Event != "" && payload.Event != "comment.created" {
