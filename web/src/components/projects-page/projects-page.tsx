@@ -1,3 +1,4 @@
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
@@ -246,12 +247,13 @@ export function ProjectsPage({
   // loads. Only directory rows carry authoritative counts in a paged workspace.
   const seedProjects = workspaceKey && customerData?.issueCollectionPaged ? EMPTY_PROJECTS : projects
   const [pagedProjects, setPagedProjects] = useState<Project[]>(projectWindow.enabled ? EMPTY_PROJECTS : seedProjects)
+  const directoryRows = useLatestRef(pagedProjects)
   const [directoryLoading, setDirectoryLoading] = useState(seedProjects.length === 0)
   const [directoryLoadingMore, setDirectoryLoadingMore] = useState(false)
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryRetry, setDirectoryRetry] = useState(0)
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
-  const reconcileDirectory = useRef<((teams: Team[], projects: Project[], rows: Project[]) => void) | undefined>(undefined)
+  const reconcileDirectory = useRef<((teams: Team[], projects: Project[]) => void) | undefined>(undefined)
   const loadMoreDirectory = useRef<(() => Promise<void>) | undefined>(undefined)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
   const [directoryCustomers, setDirectoryCustomers] = useState<{ summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }>({ summaries: {}, customers: [] })
@@ -276,14 +278,19 @@ export function ProjectsPage({
     setPagedProjects(seedProjects)
   } else if (!projectWindow.enabled && !directoryDenied && seededProjects !== seedProjects) {
     setSeededProjects(seedProjects)
-    setPagedProjects(seedProjects)
+    if (seededProjects && seedProjects === EMPTY_PROJECTS) {
+      // When a workspace list switches to paging, keep the authorized part
+      // of the loaded list until the directory supplies counts and cursors.
+      const visible = new Set(projects.map(project => project.id))
+      setPagedProjects(pagedProjects.filter(project => visible.has(project.id)))
+    } else setPagedProjects(seedProjects)
   }
   useEffect(() => {
     if (projectWindow.enabled || directoryDenied || !workspaceKey || seedProjects.length > 100) return
     let current: AbortController | undefined
     let cursor: string | undefined
-    let depth = 1
-    let loaded = seedProjects.length > 0
+    let depth = Math.max(1, Math.ceil(directoryRows.current.length / 100))
+    let loaded = directoryRows.current.length > 0
     const hidden = () => document.visibilityState === 'hidden'
     let started = false
     let pending = false
@@ -403,7 +410,7 @@ export function ProjectsPage({
     // inherited from a parent. Only a change in readable teams matters here.
     if (customerData?.issueCollectionPaged && !client) {
       let previous: Team[] | undefined
-      reconcileDirectory.current = (teams, projects, rows) => {
+      reconcileDirectory.current = (teams, projects) => {
         const before = previous
         previous = teams
         if (!before || before === teams) return
@@ -414,7 +421,7 @@ export function ProjectsPage({
         for (const team of before) added.delete(team.id)
         const affected = (project: Project, changed: Set<string>) => !project.archivedAt &&
           (!scopeTeamId || project.teamIds?.includes(scopeTeamId)) && project.teamIds?.some(id => changed.has(id))
-        const losing = lost.size && (current || rows.some(row => affected(row, lost)))
+        const losing = lost.size && (current || directoryRows.current.some(row => affected(row, lost)))
         const gaining = added.size && projects.some(project => affected(project, added))
         if (!losing && !gaining) return
         if (losing) {
@@ -472,10 +479,10 @@ export function ProjectsPage({
       clearTimeout(timer)
       current?.abort()
     }
-  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   useEffect(() => {
-    reconcileDirectory.current?.(teams, projects, pagedProjects)
-  }, [teams, projects, pagedProjects, directoryKey, directoryRetry])
+    reconcileDirectory.current?.(teams, projects)
+  }, [teams, projects, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)

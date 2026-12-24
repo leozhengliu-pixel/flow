@@ -368,6 +368,31 @@ it('uses refreshed workspace rows directly when the older list holds all project
   expect(api.listProjectRecords).not.toHaveBeenCalled()
 })
 
+it('keeps authorized workspace rows when a team event switches the older list to paging', async () => {
+  const kept = { ...project, id: 'kept', teamIds: [] }
+  const data = makeBootstrap({ projects: [project, kept], issueCollectionPaged: false })
+  const mounted = render(page(data))
+  let finish!: (page: ProjectQueryPage) => void
+  api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  mounted.rerender(page({ ...data, teams: [], projects: [kept], issueCollectionPaged: true }))
+  expect(ids()).toEqual(['kept'])
+  await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalledTimes(1))
+  await act(async () => finish({ items: [kept], total: 1, hasMore: false }))
+  expect(ids()).toEqual(['kept'])
+})
+
+it('retains the loaded depth when workspace rows become paged after a team change', async () => {
+  const kept = Array.from({ length: 101 }, (_, index) => ({ ...project, id: `kept-${index}`, teamIds: [] }))
+  const data = makeBootstrap({ projects: [project, ...kept], issueCollectionPaged: false })
+  const mounted = render(page(data))
+  api.listProjectRecords.mockResolvedValueOnce({ items: kept.slice(0, 100), total: 101, hasMore: true, nextCursor: '100' })
+    .mockResolvedValueOnce({ items: kept.slice(100), total: 101, hasMore: false })
+  mounted.rerender(page({ ...data, teams: [], projects: kept, issueCollectionPaged: true }))
+  await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalledTimes(2))
+  expect(ids()).toHaveLength(101)
+  expect(ids()).not.toContain(project.id)
+})
+
 it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {
   const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
   const mounted = render(page(data))
