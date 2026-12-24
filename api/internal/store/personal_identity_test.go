@@ -353,9 +353,12 @@ func TestPersonalErasureInboxPages(t *testing.T) {
 	if _, err := peer.ExecContext(ctx, insert+tuple, ws, "a", "earlier", subject.ID); err != nil {
 		t.Fatal(err)
 	}
-	pages, published := 0, 0
+	pages, published, scans := 0, 0, 0
 	f.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { published++ })
 	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.Contains(q, "FORCE INDEX (content_owner_idx)") {
+			scans++
+		}
 		if !strings.Contains(q, "FROM workspace_content_records FORCE INDEX (PRIMARY)") || !strings.HasSuffix(q, "FOR UPDATE") {
 			return
 		}
@@ -375,7 +378,61 @@ func TestPersonalErasureInboxPages(t *testing.T) {
 	}
 	var n int
 	err = f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND owner_id=?", ws, subject.ID).Scan(&n)
+	if scans != 4 {
+		t.Errorf("owner scans=%d, want discovery and final check for each attempt", scans)
+	}
 	if err != nil || n != 0 || pages < 4 || published != 1 {
 		t.Fatalf("remaining=%d pages=%d publications=%d err=%v", n, pages, published, err)
+	}
+}
+
+func TestPersonalErasureLargeInbox(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL Inbox discovery")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	const total = 100000
+	const batch = 1000
+	const tuple = "(?,'notification','inbox',?,?,'','{}')"
+	query := "INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,owner_id,created_at,data) VALUES " + strings.Repeat(tuple+",", batch-1) + tuple
+	for i := 0; i < total; i += batch {
+		args := make([]any, 0, batch*3)
+		for j := 0; j < batch; j++ {
+			args = append(args, ws, fmt.Sprintf("notice-%06d", i+j), "bulk-owner")
+		}
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans, locks, deletes := 0, 0, 0
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if !strings.Contains(q, "FROM workspace_content_records") {
+			return
+		}
+		switch {
+		case strings.HasPrefix(q, "DELETE "):
+			deletes++
+		case strings.HasSuffix(q, " FOR UPDATE"):
+			locks++
+		default:
+			scans++
+		}
+	})
+	if err := f.eraseMySQLInbox(observed, tx, ws, "bulk-owner"); err != nil {
+		t.Fatal(err)
+	}
+	if scans > 3 || locks != total/recordFenceBatch || deletes != locks {
+		t.Fatalf("owner scans=%d locks=%d deletes=%d", scans, locks, deletes)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND owner_id=?", ws, "bulk-owner").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("remaining=%d err=%v", n, err)
 	}
 }

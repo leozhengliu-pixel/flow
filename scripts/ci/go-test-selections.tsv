@@ -2318,6 +2318,7 @@ dialect	./internal/store	TestPeerFixtureSQLitePath
 dialect	./internal/store	TestPeerInstallLastBuildOffLock
 dialect	./internal/store	TestPersistIssueMetadataCallset
 dialect	./internal/store	TestPersonalErasureInboxPages
+dialect	./internal/store	TestPersonalErasureLargeInbox
 dialect	./internal/store	TestPersonalErasureOtherInboxUnlocked
 dialect	./internal/store	TestPersonalErasureUsesResidentIdentity
 dialect	./internal/store	TestPersonalLeakCheckUsesResidentIdentity
