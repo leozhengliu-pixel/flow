@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 func TestInvitationFinalCheck(t *testing.T) {
@@ -60,5 +62,132 @@ func TestInvitationFinalCheck(t *testing.T) {
 				t.Fatalf("role %q, %v", role, err)
 			}
 		})
+	}
+}
+
+func TestInvitationExistingRoles(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, key := t.Context(), f.data.Workspace.ID, f.data.Workspace.URLKey
+	const team = "invitation-existing"
+	createScopedTeam(t, f.SQLiteStore, key, team)
+	check := func(user domain.User, invited, want string) {
+		t.Helper()
+		invitation, err := f.Invite(ctx, ws, f.data.Viewer.ID, user.Email, invited, []string{team})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, _, err := f.WorkspaceRole(ctx, ws, user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		observed := WithSQLStatementObserver(ctx, func(q string) {
+			if before == want && (strings.HasPrefix(q, "INSERT INTO workspace_memberships") || strings.HasPrefix(q, "UPDATE workspace_memberships SET role")) {
+				t.Error("unchanged role rewritten")
+			}
+		})
+		result, err := f.AcceptInvitationWithChanges(observed, invitation.Token, user.ID)
+		if err != nil || result.Membership.Role != titleRole(want) || len(result.Changes) != 1 || result.Changes[0].TeamID != team {
+			t.Fatalf("invited as %s, got role %s and %d changes, %v", invited, result.Membership.Role, len(result.Changes), err)
+		}
+		if role, status, err := f.WorkspaceRole(ctx, ws, user.ID); err != nil || role != want || status != "active" {
+			t.Fatalf("stored %s %s, %v", role, status, err)
+		}
+		if member, ok := originOf(t, f.SQLiteStore, ws, team, user.ID); !ok || member.Role != "member" {
+			t.Error("expected ordinary team membership")
+		}
+	}
+	t.Run("sole owner", func(t *testing.T) {
+		invitation, err := f.Invite(ctx, ws, f.data.Viewer.ID, f.data.Viewer.Email, "guest", []string{team})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if accepted, err := f.AcceptInvitation(ctx, invitation.Token, f.data.Viewer.ID); err != nil || accepted.Role != "Owner" {
+			t.Errorf("owner role %s, %v", accepted.Role, err)
+		}
+		if role, status, err := f.WorkspaceRole(ctx, ws, f.data.Viewer.ID); err != nil || role != "owner" || status != "active" {
+			t.Fatalf("stored owner %s %s, %v", role, status, err)
+		}
+	})
+	for _, tc := range []struct{ current, invited, want string }{
+		{"member", "admin", "member"}, {"member", "member", "member"}, {"member", "guest", "member"}, {"guest", "member", "member"}, {"admin", "member", "admin"},
+	} {
+		user := originTestMember(t, f.SQLiteStore, f.data, ws+" "+tc.current+" "+tc.invited)
+		if err := f.UpdateMemberRole(ctx, ws, user.ID, tc.current); err != nil {
+			t.Fatal(err)
+		}
+		check(user, tc.invited, tc.want)
+	}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "directory fixture"), key, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.SCIMEnabled = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateSCIMToken(ctx, ws, "directory"); err != nil {
+		t.Fatal(err)
+	}
+	person, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "-managed@example.test", Role: "guest", RoleExplicit: true, Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if managed, err := f.IsSCIMManagedMember(ctx, ws, person.User.ID); err != nil || !managed {
+		t.Fatalf("managed %v, %v", managed, err)
+	}
+	check(person.User, "member", "guest")
+}
+
+func TestInvitationSuspensionDate(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	const team = "invitation-suspension"
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, team)
+	person := originTestMember(t, f.SQLiteStore, f.data, "Suspended "+ws)
+	invite := func(user domain.User, role string) domain.Invitation {
+		t.Helper()
+		invitation, err := f.Invite(ctx, ws, f.data.Viewer.ID, user.Email, role, []string{team})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return invitation
+	}
+	old := invite(person, "member")
+	if _, err := f.db.ExecContext(ctx, `UPDATE workspace_invitations SET created_at=? WHERE id=?`, formatStoredTime(time.Now().Add(-time.Hour)), old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SuspendMember(ctx, ws, person.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, old.Token, person.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("older invitation: %v", err)
+	}
+	if _, status, err := f.WorkspaceRole(ctx, ws, person.ID); err != nil || status != "suspended" {
+		t.Fatalf("status %s, %v", status, err)
+	}
+	if _, found := originOf(t, f.SQLiteStore, ws, team, person.ID); found {
+		t.Error("unexpected team membership")
+	}
+	if _, _, err := f.InvitationPreview(ctx, old.Token); err != nil {
+		t.Fatal("old invitation consumed")
+	}
+	newer := invite(person, "admin")
+	if result, err := f.AcceptInvitation(ctx, newer.Token, person.ID); err != nil || result.Role != "Admin" {
+		t.Fatalf("later invitation: %q, %v", result.Role, err)
+	}
+	if err := f.SuspendMember(ctx, ws, person.ID); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.AcceptInvitation(ctx, invite(person, "member").Token, person.ID); err != nil || result.Role != "Admin" {
+		t.Fatalf("returning administrator: %q, %v", result.Role, err)
+	}
+	unknown := originTestMember(t, f.SQLiteStore, f.data, "Undated "+ws)
+	pending := invite(unknown, "member")
+	if _, err := f.db.ExecContext(ctx, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, ws, unknown.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, pending.Token, unknown.ID); err != nil {
+		t.Fatalf("undated suspension: %v", err)
+	}
+	if _, status, err := f.WorkspaceRole(ctx, ws, unknown.ID); err != nil || status != "active" {
+		t.Fatalf("status %s, %v", status, err)
 	}
 }
