@@ -159,7 +159,8 @@ func (s *server) deleteDocumentAttachment(ctx context.Context, workspace, docume
 
 // documentAttachmentVisible reports whether an upload belongs to a document the viewer can see.
 func documentAttachmentVisible(s *server, data domain.Bootstrap, url string) bool {
+	visible := s.projectedDocumentVisibility(data)
 	return slices.ContainsFunc(data.Documents, func(document domain.Document) bool {
-		return slices.ContainsFunc(document.Attachments, func(attachment domain.Attachment) bool { return attachment.URL == url }) && s.projectedDocumentVisible(data, document)
+		return slices.ContainsFunc(document.Attachments, func(attachment domain.Attachment) bool { return attachment.URL == url }) && visible(document)
 	})
 }

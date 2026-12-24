@@ -825,8 +825,9 @@ func (s *server) listDocumentsConnection(w http.ResponseWriter, r *http.Request)
 	archived := includeArchived(r)
 	filterTeams := queryValues(r, "teamId")
 	items := []domain.Document{}
+	visible := s.projectedDocumentVisibility(data)
 	for _, document := range data.Documents {
-		if !s.projectedDocumentVisible(data, document) || !archived && document.ArchivedAt != nil {
+		if !visible(document) || !archived && document.ArchivedAt != nil {
 			continue
 		}
 		if len(filterTeams) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }) {
@@ -1007,6 +1008,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 	}
 	teams := visibleTeamSet(read.Data)
 	names := map[string]string{}
+	visibleDocument := s.projectedDocumentVisibility(read.Data)
 	coarse := func(value *store.ResourceDirectoryValue) bool {
 		archived, filterTeams := includeArchived(r), queryValues(r, "teamId")
 		switch kind {
@@ -1032,7 +1034,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 			return len(filterTeams) == 0 || slices.Contains(filterTeams, label.Scope) || labelScopeIsWorkspace(label.Scope) && r.URL.Query().Get("includeWorkspace") != "false"
 		case "documents":
 			d := value.Document
-			return s.projectedDocumentVisible(read.Data, d) && (archived || d.ArchivedAt == nil) && (len(filterTeams) == 0 || slices.ContainsFunc(d.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }))
+			return visibleDocument(d) && (archived || d.ArchivedAt == nil) && (len(filterTeams) == 0 || slices.ContainsFunc(d.TeamIDs, func(id string) bool { return slices.Contains(filterTeams, id) }))
 		}
 		return true
 	}

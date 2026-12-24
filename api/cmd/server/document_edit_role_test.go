@@ -520,6 +520,31 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			t.Error("a dropped ID must stay outside the projection")
 		}
 	})
+	t.Run("directory rows match the key projection", func(t *testing.T) {
+		for _, actor := range []string{"", "app"} {
+			r := limited(actor, "open")
+			key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+			policy := rows(person, "admin", "open")
+			policy.Projects = []domain.Project{{ID: "visible", TeamIDs: []string{"open"}}}
+			policy.Issues = []domain.Issue{{ID: "issue", Team: domain.Team{ID: "open"}}}
+			filterBootstrapForAPIKey(&policy, r)
+			project := directoryDocumentProjection(policy, key)
+			for _, teams := range links {
+				for _, inherited := range links {
+					doc := domain.Document{ID: "doc", Creator: domain.User{ID: "creator", AppTeamIDs: []string{"private", "open"}},
+						TeamIDs: slices.Clone(teams), InheritedTeamIDs: slices.Clone(inherited), ProjectIDs: []string{"visible", "other"},
+						IssueID: "issue", IssueTeamID: "open", Permissions: []domain.DocumentPermission{grant("team", "private", "editor"), grant("user", viewer, "viewer")}}
+					got, ok := project(doc)
+					view := policy
+					view.Documents = []domain.Document{doc}
+					filterBootstrapForAPIKey(&view, r)
+					if ok != (len(view.Documents) == 1) || ok && !reflect.DeepEqual(got, view.Documents[0]) {
+						t.Fatalf("directory differs for actor %q teams %v inherited %v", actor, teams, inherited)
+					}
+				}
+			}
+		}
+	})
 	t.Run("an application acting for a viewer", func(t *testing.T) {
 		personData := rows(person, "member", "open")
 		app := domain.User{ID: "app", App: true, Active: true, AppTeamIDs: []string{"open"}}
@@ -529,6 +554,13 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		ctx := context.WithValue(limited("app", "open").Context(), internalRequesterAuthorizationKey{}, auth)
 		if role := s.requestDocumentRole(ctx, data, doc); role != "viewer" {
 			t.Errorf("role %q, want viewer", role)
+		}
+		var batch documentRoleBatch
+		for _, teams := range links {
+			doc.InheritedTeamIDs = teams
+			if got, want := s.resolveDocumentRole(ctx, data, doc, &batch), s.requestDocumentRole(ctx, data, doc); got != want {
+				t.Fatalf("delegated role for inherited teams %v = %q, want %q", teams, got, want)
+			}
 		}
 	})
 	for _, caller := range []struct {
@@ -552,7 +584,9 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 					user.AppTeamIDs = []string{joined}
 				}
 				key, _ := caller.request.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-				batch := store.NewDocumentRoleEvaluator(rows(user, caller.role, joined), &key)
+				original := rows(user, caller.role, joined)
+				batch := store.NewDocumentRoleEvaluator(original, &key)
+				deleted := deletedDocumentPolicies(original)
 				for _, teams := range links {
 					for _, inherited := range links {
 						for _, permissions := range grants {
@@ -565,6 +599,12 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 								role := s.requestDocumentRole(caller.request.Context(), data, document)
 								if got := batch.Role(document); got != role {
 									t.Fatalf("member of %q, teams %v, inherited %v, grants %+v, restricted %t: batch %q, single %q", joined, teams, inherited, permissions, restricted, got, role)
+								}
+								if slices.Contains(teams, "removed") || slices.Contains(inherited, "removed") {
+									want := store.DocumentRole(original, deletedDocumentPolicy(original, document), &key)
+									if got := batch.Role(deleted(document)); got != want {
+										t.Fatalf("deleted teams %v, inherited %v: batch %q, single %q", teams, inherited, got, want)
+									}
 								}
 								allowed := canEditDocument(role) && !apiKeyDocumentOutsideScope(caller.request, data, document)
 								reads := shown(rows(user, caller.role, joined), document, caller.request)

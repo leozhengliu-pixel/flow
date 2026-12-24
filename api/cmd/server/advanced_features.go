@@ -32,7 +32,21 @@ type documentInput = domain.DocumentInput
 // a key's team filter has since taken teams out of the rows. It is no answer
 // to whether a request may change the document: documentRole is.
 func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain.Document) bool {
-	return s.authDisabled || workspaceAdminRole(data.ViewerRole) || document.Creator.ID == data.Viewer.ID || store.DocumentGrantedRole(data, document) != "none"
+	return s.projectedDocumentVisibility(data)(document)
+}
+
+func (s *server) projectedDocumentVisibility(data domain.Bootstrap) func(domain.Document) bool {
+	all := s.authDisabled || workspaceAdminRole(data.ViewerRole)
+	var grants *store.DocumentGrantEvaluator
+	return func(document domain.Document) bool {
+		if all || document.Creator.ID == data.Viewer.ID {
+			return true
+		}
+		if grants == nil {
+			grants = store.NewDocumentGrantEvaluator(data)
+		}
+		return grants.Role(document) != "none"
+	}
 }
 
 // A credential projection stores only retained IDs. An absent ID has no
@@ -58,13 +72,30 @@ func documentRole(s *server, data domain.Bootstrap, document domain.Document) st
 // requestDocumentRole checks the credential and both people involved in a
 // delegated write. The document always comes from the current operation.
 func (s *server) requestDocumentRole(ctx context.Context, data domain.Bootstrap, document domain.Document) string {
+	return s.resolveDocumentRole(ctx, data, document, nil)
+}
+
+// A batch lasts for one projection. Delegation needs a separate evaluator
+// because the requester has a different membership and credential.
+type documentRoleBatch struct {
+	viewer, requester *store.DocumentRoleEvaluator
+}
+
+func (s *server) resolveDocumentRole(ctx context.Context, data domain.Bootstrap, document domain.Document, batch *documentRoleBatch) string {
 	if s.authDisabled {
 		return "owner"
 	}
 	role := projectedDocumentRole(data.DocumentRoles, document.ID)
 	if data.DocumentRoles == nil {
 		key, _ := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
-		role = store.DocumentRole(data, document, &key)
+		if batch == nil {
+			role = store.DocumentRole(data, document, &key)
+		} else {
+			if batch.viewer == nil {
+				batch.viewer = store.NewDocumentRoleEvaluator(data, &key)
+			}
+			role = batch.viewer.Role(document)
+		}
 	}
 	auth, _ := ctx.Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
 	if id := auth.actor.AuthorizationUserID; id != "" && id != data.Viewer.ID {
@@ -72,7 +103,16 @@ func (s *server) requestDocumentRole(ctx context.Context, data domain.Bootstrap,
 		if person == nil || person.Viewer.ID != id {
 			return "none"
 		}
-		if grant := store.DocumentRole(*person, document, nil); documentRoleRank(grant) < documentRoleRank(role) {
+		var grant string
+		if batch == nil {
+			grant = store.DocumentRole(*person, document, nil)
+		} else {
+			if batch.requester == nil {
+				batch.requester = store.NewDocumentRoleEvaluator(*person, nil)
+			}
+			grant = batch.requester.Role(document)
+		}
+		if documentRoleRank(grant) < documentRoleRank(role) {
 			return grant
 		}
 	}
@@ -105,8 +145,9 @@ func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
 	result := make([]domain.Document, 0, len(data.Documents))
+	visible := s.projectedDocumentVisibility(data)
 	for _, document := range data.Documents {
-		if !s.projectedDocumentVisible(data, document) {
+		if !visible(document) {
 			continue
 		}
 		if teamID != "" && !slices.Contains(document.TeamIDs, teamID) {
