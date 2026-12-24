@@ -1,0 +1,95 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+// Exercise both requests on a fresh document so that each edit starts
+// a revision and each subscriber receives both notices.
+func TestDocumentRecipientsCostMeasured(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	const people = 200
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	db := seedSmallWriteMembers(t, config, f.data.Workspace.ID, f.public, f.data.Viewer.ID, f.key)
+	reader := scaleDatabase{config: config, reader: db}
+	var ids []string
+	for i := 1; i <= people; i++ {
+		ids = append(ids, fmt.Sprintf("%s-member-%03d", f.key, i))
+	}
+	handler := newTestHandler(t, f.peers.servers[0])
+	origin, err := url.Parse(f.host.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sample := 0; sample <= 5; sample++ {
+		doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Plan", "content": "Initial", "teamIds": []string{f.public}}, f.key, http.StatusCreated)
+		path := "/api/documents/" + doc.ID
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.subscribers", doc.ID, nil, func(data *domain.Bootstrap) error {
+			d, err := documentByID(data, doc.ID)
+			if err != nil {
+				return err
+			}
+			d.SubscriberIDs = ids
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, step := range []struct{ name, method, path, body, kind string }{
+			{"comment", http.MethodPost, path + "/comments", `{"body":"New comment"}`, notificationDocumentNewComment},
+			{"edit", http.MethodPatch, path, `{"content":"Edited"}`, notificationDocumentChanges},
+		} {
+			var count atomic.Int64
+			r := httptest.NewRequest(step.method, step.path, strings.NewReader(step.body))
+			r = r.WithContext(store.WithSQLStatementObserver(t.Context(), func(string) { count.Add(1) }))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Workspace-Key", f.key)
+			for _, cookie := range f.admin.Jar.Cookies(origin) {
+				r.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			start := time.Now()
+			handler.ServeHTTP(w, r)
+			elapsed := time.Since(start)
+			if w.Code < 200 || w.Code >= 300 {
+				t.Fatalf("%s: %d %.160s", step.name, w.Code, w.Body)
+			}
+			recipients := map[string]bool{}
+			rows := reader.query(t, `SELECT data FROM workspace_content_records WHERE kind='notification' AND resource_id=?`, doc.ID)
+			for rows.Next() {
+				var raw []byte
+				var notice domain.Notification
+				if err := rows.Scan(&raw); err != nil {
+					rows.Close()
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &notice); err != nil {
+					rows.Close()
+					t.Fatal(err)
+				}
+				if notice.Type == step.kind && notice.SourceID == doc.ID {
+					recipients[notice.RecipientID] = true
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if len(recipients) != people {
+				t.Fatalf("%s recipients = %d, want %d", step.name, len(recipients), people)
+			}
+			if sample > 0 {
+				t.Logf("SAMPLE %s %d %d", step.name, elapsed.Microseconds(), count.Load())
+			}
+		}
+	}
+}
