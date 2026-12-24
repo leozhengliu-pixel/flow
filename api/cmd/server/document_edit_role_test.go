@@ -426,6 +426,28 @@ func TestDocumentOfArchivedTeamComesBack(t *testing.T) {
 	for index, route := range []string{"document", "trash"} {
 		t.Run(route, func(t *testing.T) {
 			workspace := "/api/workspaces/" + f.key
+			t.Run("public project", func(t *testing.T) {
+				team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+workspace+"/teams", map[string]any{"name": "Public " + route, "key": "PUB" + string(rune('A'+index))}, "", http.StatusCreated)
+				project := f.project(t, "Public project", team.ID)
+				doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Public plan", "projectIds": []string{project}}, f.key, http.StatusCreated)
+				if len(doc.TeamIDs) != 0 || !slices.Contains(doc.InheritedTeamIDs, team.ID) {
+					t.Fatal("expected an inherited team only")
+				}
+				path := "/api/documents/" + doc.ID
+				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
+				entries := f.bootstrap(t).Trash
+				index := slices.IndexFunc(entries, func(entry domain.TrashEntry) bool { return entry.ResourceID == doc.ID })
+				if index < 0 {
+					t.Fatal("expected deleted project document")
+				}
+				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+workspace+"/teams/"+team.ID, nil, "", http.StatusNoContent)
+				restore := path + "/restore"
+				if route == "trash" {
+					restore = "/api/trash/" + entries[index].ID + "/restore"
+				}
+				authRequest[any](t, client, http.MethodPost, f.host.URL+restore, nil, f.key, http.StatusOK)
+				authRequest[domain.Document](t, client, http.MethodGet, f.host.URL+path, nil, f.key, http.StatusOK)
+			})
 			team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+workspace+"/teams", map[string]any{"name": "Archived " + route, "key": "BCK" + string(rune('A'+index)), "private": true}, "", http.StatusCreated).ID
 			id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Deleted", "projectIds": []string{f.project(t, "Project of the team", team)}}, f.key, http.StatusCreated).ID
 			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
@@ -518,6 +540,22 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 	}
 	person, application := domain.User{ID: viewer, Active: true}, domain.User{ID: viewer, Active: true, App: true}
 	t.Run("administrator on retired teams", func(t *testing.T) {
+		for _, test := range []struct {
+			inherited []string
+			want      string
+		}{
+			{[]string{"archived"}, "owner"},
+			{[]string{"archived", "private"}, "none"},
+			{[]string{"archived", "archived private"}, "none"},
+			{[]string{"archived child"}, "none"},
+		} {
+			data := rows(person, "admin", "")
+			doc := domain.Document{InheritedTeamIDs: test.inherited, Permissions: []domain.DocumentPermission{{SubjectType: "workspace", Role: "editor"}}}
+			read, _ := store.DocumentReading(data, doc)
+			if role := store.DocumentRole(data, doc, nil); role != test.want || read != (role != "none") || adminMayRestoreDocument(s, session, data, doc) != read {
+				t.Errorf("inherited %v: read %t, role %q, want %q", test.inherited, read, role, test.want)
+			}
+		}
 		// Main admits all five team shapes. Only a private boundary
 		// outside the administrator's memberships changes that answer.
 		for _, test := range []struct{ team, joined, want string }{
