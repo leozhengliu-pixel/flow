@@ -25,7 +25,7 @@ func newCodingAnchorFixture(t *testing.T) codingAnchorFixture {
 	}
 	t.Cleanup(func() { repo.Close() })
 	// The installation is checked against its workspace's current policy.
-	if _, err := repo.db.ExecContext(t.Context(), `INSERT INTO workspace_states(workspace_key,workspace_id,data,updated_at) VALUES('w','workspace_w',?,?)`, []byte(`{"workspace":{"id":"workspace_w","urlKey":"w"}}`), formatStoredTime(time.Now())); err != nil {
+	if _, err := repo.CreateWorkspace(t.Context(), "Anchor", "w", ""); err != nil {
 		t.Fatal(err)
 	}
 	return codingAnchorFixture{t: t, repo: repo}
