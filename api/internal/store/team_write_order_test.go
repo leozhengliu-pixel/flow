@@ -159,6 +159,17 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 
 // The install hook is after COMMIT and before the facade returns the lock.
 func TestTeamPurgePublicationUnderReadLoad(t *testing.T) {
+	checkTeamPurgePublication(t, 1, 0)
+}
+
+func TestTeamPurgeFullPublicationUnderReadLoad(t *testing.T) {
+	SetColdIncrementalPublicationForTesting(false)
+	defer SetColdIncrementalPublicationForTesting(true)
+	checkTeamPurgePublication(t, 0, 1)
+}
+
+func checkTeamPurgePublication(t *testing.T, wantIncremental, wantFull int64) {
+	t.Helper()
 	f, _, workspace, team := scaleColdTeamFixture(t)
 	at := time.Now().UTC().Truncate(time.Second)
 	ctx := WithColdWork(t.Context(), "team fixture")
@@ -193,7 +204,7 @@ func TestTeamPurgePublicationUnderReadLoad(t *testing.T) {
 	}
 	release()
 	after, reloaded, _ := ColdPublishCountsForTesting()
-	if err != nil || after != before+1 || full != reloaded || view.WorkspaceNeedsRefresh(workspace) {
+	if err != nil || after-before != wantIncremental || reloaded-full != wantFull || view.WorkspaceNeedsRefresh(workspace) {
 		t.Fatalf("publication: %v, incremental %d full %d", err, after-before, reloaded-full)
 	}
 	if data := coldIncrementalAssertExact(t, f, view, workspace, "published purge"); domain.TeamIndex(&data, team) >= 0 {
