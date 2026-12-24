@@ -357,13 +357,19 @@ func (s *SQLiteStore) ClosedApplicationTeams(ctx context.Context, workspace stri
 		}
 	}
 	if !s.BoundedMetadataEnabled() {
-		data, _ := s.WorkspaceMetadataFields(workspace, "teams", "teamSettings")
+		data, found := s.WorkspaceMetadataFields(workspace, "teams", "teamSettings")
+		if !found {
+			return nil, func() {}, ErrBoundedMetadataCoverage
+		}
 		collect(data.Teams, data.TeamSettings)
 		return closed, func() {}, nil
 	}
 	installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
-	if err != nil || !found {
-		return closed, func() {}, err
+	if err == nil && !found {
+		err = ErrBoundedMetadataCoverage
+	}
+	if err != nil {
+		return nil, func() {}, err
 	}
 	defer installed.Close()
 	read := &ApplicationAccessRead{store: s, Installation: domain.ApplicationInstallation{AllPublicTeams: true}}
