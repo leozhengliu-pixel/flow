@@ -253,10 +253,12 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const page = useMemo(() => current && state.page ? { ...state.page, items: state.page.items.flatMap(project => {
     const record = client?.get({ kind: 'project', id: project.id })
     if (record?.completeness === 'deleted') return []
+    const version = metadata?.versions?.[project.id]
+    if (live && version && (!record || compareSyncVersions(record.version, version) <= 0)) return [project]
     const value = entityStore?.getById('project', project.id) as Project | undefined
     const overlay = value ?? (record?.value as unknown as Project | undefined)
     return [live ? directoryRow(project, overlay) : projectWindowSummary(overlay ?? project)]
-  }) } : undefined, [client, current, entityStore, live, state.page])
+  }) } : undefined, [client, current, entityStore, live, metadata, state.page])
   const selectedProjects = client?.disposed ? [] : window.selectedProjects.flatMap(project => {
     const record = client?.get({ kind: 'project', id: project.id })
     if (record?.completeness === 'deleted') return []
