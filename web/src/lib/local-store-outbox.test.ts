@@ -1,0 +1,177 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { logoutAccount } from './api'
+import { LocalStoreDB } from './local-store-db'
+import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
+import type { OutboxEdit } from './local-store-outbox-model'
+import { clearSessionCaches, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
+
+const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'team' }
+const other = { ...scope, workspaceId: 'other', workspaceKey: 'second' }
+const previous = { ...scope, viewerId: 'previous' }
+const name = ({ viewerId, workspaceId }: typeof scope) => `flow-ls:${viewerId}:${workspaceId}`
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  localStorage.clear()
+})
+
+function fixture() {
+  vi.useFakeTimers()
+  const events: string[] = []
+  const stores = new Map<string, OutboxEdit[]>()
+  const retain = (workspace: typeof scope, edits: OutboxEdit[] = []) => {
+    stores.set(name(workspace), edits)
+    localStorage.setItem('flow:local-store:' + name(workspace), JSON.stringify({
+      workspaceKey: workspace.workspaceKey, authzEpoch: '2', token: crypto.randomUUID(),
+    }))
+    return edits
+  }
+  const pending = retain(scope)
+  const append = vi.fn(async (edits: OutboxEdit[], edit: OutboxEdit) => {
+    edits.push(edit)
+    return true
+  })
+  vi.spyOn(LocalStoreDB, 'openRetained').mockImplementation(async (viewerId, workspaceId, workspaceKey) => {
+    const edits = stores.get(name({ viewerId, workspaceId, workspaceKey }))
+    if (!edits) return undefined
+    return {
+      valid: true, close() {}, pendingEdits: async () => [...edits],
+      writeWithinBudget: async (_: number, write: (budget: number) => Promise<boolean>) => write(10240),
+      appendEdit: (edit: OutboxEdit) => append(edits, edit),
+      markEditSent: async (id: string) => edits.find(edit => edit.id === id),
+      settleEdit: async (edit: OutboxEdit) => {
+        const index = edits.indexOf(edit)
+        if (index < 0) return false
+        edits.splice(index, 1)
+        return true
+      },
+      clearSettledEdits: async () => {},
+    } as unknown as LocalStoreDB
+  })
+  vi.stubGlobal('indexedDB', { deleteDatabase(key: string) {
+    const request = {} as IDBOpenDBRequest
+    queueMicrotask(() => {
+      const edits = stores.get(key)!
+      events.push(`delete ${key} with ${edits.length} pending`)
+      edits.length = 0
+      request.onsuccess?.(new Event('success'))
+    })
+    return request
+  } })
+  const patch = vi.fn(async (_headers: Headers) => Response.json({}))
+  const manifest = vi.fn(async (workspaceId: string) => Response.json({
+    viewerId: scope.viewerId, workspaceId, schema: 2, authzEpoch: '2', head: '17', eventCursor: '10', revision: '1:1',
+    capabilities: ['local-store-issues-v1', 'local-store-outbox-v1'],
+  }))
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: { id: scope.viewerId } })
+    if (url.startsWith('/api/sync/manifest')) return manifest(new URL(url, location.origin).searchParams.get('workspaceId')!)
+    if (init.method === 'PATCH') {
+      const headers = new Headers(init.headers)
+      events.push(`patch ${headers.get('X-Workspace-Key')}`)
+      return patch(headers)
+    }
+    if (url === '/api/auth/logout') events.push('logout')
+    return Response.json({})
+  })
+  const tab = connectLocalOutbox(scope, () => {}, () => {}, () => {})
+  const enqueue = async () => {
+    const queued = await queueDurableIssueEdit(scope, 'issue', { title: 'pending', expectedVersion: 1 })
+    void queued!.acknowledged.catch(() => undefined)
+    return queued!
+  }
+  return { events, pending, retain, tab, enqueue, patch, manifest, append }
+}
+
+it.each(['offline', 503, 429])('retries a queued edit after %s with the same mutation ID before logout', async (failure) => {
+  const { tab, patch, enqueue, events, pending } = fixture()
+  try {
+    if (typeof failure === 'number') patch.mockResolvedValueOnce(Response.json({}, { status: failure }))
+    else patch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    tab.owner(true)
+    const edit = await enqueue()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(events).toEqual(['patch team'])
+    expect(pending).toHaveLength(1)
+    const id = pending[0].id
+    await logoutAccount()
+    expect(events).toEqual(['patch team', 'patch team', 'logout', `delete ${name(scope)} with 0 pending`])
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual([id, id])
+    await expect(edit.acknowledged).resolves.toHaveProperty('issue')
+  } finally { tab.close() }
+})
+
+it('waits for an edit being staged in a follower and sends the other retained workspace independently', async () => {
+  const { tab, append, enqueue, retain, patch, events } = fixture()
+  try {
+    const saved = { id: crypto.randomUUID(), issueId: 'saved', createdAt: Date.now(), input: { expectedVersion: 1 } } as OutboxEdit
+    retain(other, [saved])
+    retain(previous, [{ ...saved, id: crypto.randomUUID() }])
+    let release!: () => void
+    append.mockImplementationOnce((edits, edit) => new Promise(resolve => {
+      release = () => { edits.push(edit); resolve(true) }
+    }))
+    const staged = enqueue()
+    await vi.advanceTimersByTimeAsync(0)
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const beforeAppend = [...events]
+    release()
+    await Promise.allSettled([staged, logout])
+    expect(beforeAppend).toEqual(['patch second'])
+    expect(events.slice(0, 3)).toEqual(['patch second', 'patch team', 'logout'])
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Store'))).toEqual(['viewer', 'viewer'])
+  } finally { tab.close() }
+})
+
+it('sends retained edits from a sign-out page with no connected outbox', async () => {
+  const { tab, enqueue, events, manifest, retain } = fixture()
+  try { await enqueue() } finally { tab.close() }
+  retain(other)
+  manifest.mockClear()
+  await logoutAccount()
+  expect(events.slice(0, 2)).toEqual(['patch team', 'logout'])
+  expect(manifest).toHaveBeenCalledExactlyOnceWith(scope.workspaceId)
+})
+
+it('stops the last attempt at the shared deadline and clears the unsent edit', async () => {
+  const { tab, enqueue, events, patch } = fixture()
+  try {
+    await enqueue()
+    patch.mockImplementation(() => new Promise(() => {}))
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS - 1)
+    const beforeDeadline = [...events]
+    await vi.advanceTimersByTimeAsync(1)
+    await logout
+    expect(beforeDeadline).toEqual(['patch team'])
+    expect(events).toEqual(['patch team', 'logout', `delete ${name(scope)} with 1 pending`])
+  } finally { tab.close() }
+})
+
+it('checks the viewer again before sending a retained edit', async () => {
+  const { tab, enqueue, manifest, events } = fixture()
+  try {
+    await enqueue()
+    manifest.mockResolvedValueOnce(Response.json({
+      ...previous, schema: 2, authzEpoch: '2', head: '17', eventCursor: '10', revision: '1:1',
+      capabilities: ['local-store-issues-v1', 'local-store-outbox-v1'],
+    }))
+    manifest.mockClear()
+    await logoutAccount()
+    expect(manifest).toHaveBeenCalledOnce()
+    expect(events).toEqual(['logout', `delete ${name(scope)} with 1 pending`])
+  } finally { tab.close() }
+})
+
+it.each([undefined, scope.workspaceKey])('clears immediately without sending on forced session or workspace loss (%s)', async workspaceKey => {
+  const { tab, enqueue, events } = fixture()
+  try {
+    await enqueue()
+    clearSessionCaches(scope.viewerId, workspaceKey)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events).toEqual([`delete ${name(scope)} with 1 pending`])
+  } finally { tab.close() }
+})
