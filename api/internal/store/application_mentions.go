@@ -15,13 +15,13 @@ import (
 )
 
 // applicationReadsTeamTx reports whether the stored installation may read the
-// team. Only a team that is not selected for an application with all public
-// teams needs a read: its own record and those of its parents.
+// team. An unselected team needs its own record for all teams and its
+// ancestors as well for all public teams.
 func applicationReadsTeamTx(ctx context.Context, tx *sqlTx, workspace string, app domain.ApplicationInstallation, id string) (bool, error) {
 	if slices.Contains(app.TeamIDs, id) {
 		return true, nil
 	}
-	if !app.AllPublicTeams {
+	if !app.AllTeams && !app.AllPublicTeams {
 		return false, nil
 	}
 	teams, settings := []domain.Team{}, map[string]domain.TeamSettings{}
@@ -37,6 +37,9 @@ func applicationReadsTeamTx(ctx context.Context, tx *sqlTx, workspace string, ap
 			break
 		}
 		teams, settings[next] = append(teams, team), policy
+		if app.AllTeams {
+			break
+		}
 	}
 	app.ResolveTeamAccess(teams, settings)
 	return slices.Contains(app.GrantedTeamIDs, id), nil
@@ -44,7 +47,8 @@ func applicationReadsTeamTx(ctx context.Context, tx *sqlTx, workspace string, ap
 
 // teamAccessRecordsTx reads what a team and its settings say about access.
 func teamAccessRecordsTx(ctx context.Context, tx *sqlTx, workspace, id string) (team domain.Team, settings domain.TeamSettings, found bool, err error) {
-	rows, err := tx.QueryContext(ctx, `SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','teamSettings') AND record_key=?`, workspace, id)
+	match := (&SQLiteStore{dialect: tx.dialect}).metadataRecordKeyEquals("record_key", "?")
+	rows, err := tx.QueryContext(ctx, `SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','teamSettings') AND `+match, workspace, id)
 	if err != nil {
 		return team, settings, false, err
 	}
@@ -63,7 +67,13 @@ func teamAccessRecordsTx(ctx context.Context, tx *sqlTx, workspace, id string) (
 			Access                string     `json:"access"`
 			MembershipRestriction string     `json:"membershipRestriction"`
 		}
-		if err := json.Unmarshal(raw, &record); err != nil {
+		release, err := reserveIssueRecordDecoding(ctx, issueRecordWriteAdmission(ctx), raw)
+		if err != nil {
+			return team, settings, false, err
+		}
+		err = json.Unmarshal(raw, &record)
+		release()
+		if err != nil {
 			return team, settings, false, err
 		}
 		if field == "teams" {

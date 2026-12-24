@@ -13,6 +13,8 @@ import (
 	"flow/api/internal/domain"
 )
 
+const DelegationRefusal = "application cannot access or accept delegation in this team"
+
 type delegationInstructionsKey struct{}
 
 // WithDelegationInstructions attaches instructions for an agent that the
@@ -72,7 +74,10 @@ func syncApplicationTask(ctx context.Context, tx *sqlTx, workspace string, issue
 	if err != nil {
 		return err
 	}
-	if agent := app.User(); !readable || !agent.Active || issue.Team.RetiredAt != nil || !slices.Contains(agent.AppScopes, "app:assignable") {
+	if !readable {
+		return invalidValue("invalid input: " + DelegationRefusal)
+	}
+	if agent := app.User(); !agent.Active || issue.Team.RetiredAt != nil || !slices.Contains(agent.AppScopes, "app:assignable") {
 		return ErrAuthForbidden
 	}
 	actor, _ := ctx.Value(actorContextKey{}).(domain.User)
