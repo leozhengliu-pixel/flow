@@ -267,6 +267,11 @@ func serveAtWriterRead(t *testing.T, ctx context.Context, handler http.Handler, 
 	t.Helper()
 	reachedRead, attemptedWrite := false, false
 	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		// SQLite locks the existing sequence with a zero upsert before
+		// checking the creating session. The test also checks its final value.
+		if writer == "createBoundedIssueRecords" && !reachedRead && strings.HasPrefix(query, "INSERT INTO issue_number_sequences(") && outageInWriter("lockIssueCreateSequence") {
+			return
+		}
 		// An issue move locks the sequence row before selecting its audience.
 		if writer == "UpdateIssueRecord" && !reachedRead && strings.HasPrefix(query, "INSERT INTO issue_number_sequences(") {
 			return
