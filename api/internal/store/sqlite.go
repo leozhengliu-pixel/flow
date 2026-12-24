@@ -2339,6 +2339,11 @@ func (s *SQLiteStore) encodeWorkspaceMetadata(data domain.Bootstrap) ([]byte, er
 // written as a delta and raw is unused. A cursor-only Pulse tick clears its
 // event so the caller can skip publication.
 func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspaceKey string, before *domain.Bootstrap, target *domain.Bootstrap, raw []byte, event *domain.DomainEvent, base *recordBase) error {
+	if event != nil && event.Type == "workspace.created" {
+		if err := checkPurgeReservation(ctx, tx, workspaceKey); err != nil {
+			return err
+		}
+	}
 	inputData := *target
 	data := compactImportInputs(inputData)
 	issues := data.Issues
@@ -2700,6 +2705,19 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 	raw, _ := json.Marshal(data)
 	now := time.Now().UTC()
 	if renaming {
+		if err := s.lockPurgeKey(ctx, tx, workspace.ID, workspaceKey); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		var pending int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_deletion_receipts WHERE workspace_id=? AND status=?", workspace.ID, WorkspacePurgePurging).Scan(&pending); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		if pending != 0 {
+			return domain.Bootstrap{}, ErrWorkspacePurging
+		}
+		if err := checkPurgeReservation(ctx, tx, workspace.URLKey); err != nil {
+			return domain.Bootstrap{}, err
+		}
 		if err := renameChatWorkspace(ctx, tx, workspaceKey, workspace.URLKey); err != nil {
 			return domain.Bootstrap{}, err
 		}
@@ -2822,10 +2840,11 @@ func (s *SQLiteStore) DeleteWorkspace(ctx context.Context, workspaceKey string) 
 	if !ok {
 		return fmt.Errorf("workspace not found")
 	}
-	if err := s.RemoveWorkspaceFromCatalog(ctx, workspaceKey, nil); err != nil {
+	target := WorkspacePurgeTarget{Key: workspaceKey, ID: data.Workspace.ID}
+	if err := s.RemoveWorkspaceFromCatalog(ctx, target, nil); err != nil {
 		return err
 	}
-	return s.PurgeWorkspaceRows(ctx, WorkspacePurgeTarget{Key: workspaceKey, ID: data.Workspace.ID}, map[string]int64{})
+	return s.PurgeWorkspaceRows(ctx, target, map[string]int64{})
 }
 
 func (s *SQLiteStore) publishWorkspaceEvent(ctx context.Context, workspaceKey, eventType, aggregateID string, payload any) {

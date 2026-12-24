@@ -243,12 +243,26 @@ func (s *SQLiteStore) RecordPersonalConnectionSyncSuccess(ctx context.Context, c
 // DeletePersonalConnection removes one of the member's connections and its
 // sealed tokens. It reports whether a connection was removed.
 func (s *SQLiteStore) DeletePersonalConnection(ctx context.Context, userID, id string) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM personal_connections WHERE id=? AND user_id=?`, id, userID)
+	return s.deleteConnectionWithSecret(ctx, `DELETE FROM personal_connections WHERE id=? AND user_id=?`, userID, id, PersonalConnectionSecretID(id))
+}
+
+// A connection and the secret named by its ID leave together.
+func (s *SQLiteStore) deleteConnectionWithSecret(ctx context.Context, query, userID, id, secretID string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	if count, _ := result.RowsAffected(); count == 0 {
-		return false, nil
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, query, id, userID)
+	if err != nil {
+		return false, err
 	}
-	return true, s.DeleteConnectorSecret(ctx, PersonalConnectionSecretID(id))
+	if count, err := result.RowsAffected(); err != nil || count == 0 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM connector_secrets WHERE id=?`, secretID); err != nil {
+		return false, err
+	}
+	err = tx.Commit()
+	return err == nil, err
 }

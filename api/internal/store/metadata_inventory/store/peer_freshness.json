@@ -9,6 +9,14 @@
       "accessors": [
         "resident-state"
       ]
+    },
+    "currentWorkspaceByID": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Checks the resident workspace ID under the current catalog key and returns the same snapshot as workspaceByID. TestDirectoryTeamSyncAfterPeerRename checks the parent team with both keys installed.",
+      "accessors": [
+        "storedWorkspace"
+      ]
     }
   }
 }

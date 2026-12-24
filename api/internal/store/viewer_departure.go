@@ -13,7 +13,8 @@ import (
 // membershipWrite retries only the transaction. Each attempt reads the
 // locked rows again. Callers publish the committed result once.
 func (s *SQLiteStore) membershipWrite(ctx context.Context, write func(context.Context, *sqlTx) error) error {
-	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+	var unconfirmed error
+	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
@@ -22,8 +23,18 @@ func (s *SQLiteStore) membershipWrite(ctx context.Context, write func(context.Co
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
-		return tx.Commit()
+		err = tx.Commit()
+		// Only a confirmed rollback may enter the retry loop after COMMIT.
+		if err != nil && tx.commitStarted {
+			unconfirmed = err
+			return nil
+		}
+		return err
 	}, nil)
+	if unconfirmed != nil {
+		return unconfirmed
+	}
+	return err
 }
 
 // A viewer change holds the membership rows and then the workspace row.

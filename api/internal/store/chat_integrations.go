@@ -393,11 +393,11 @@ func (s *SQLiteStore) DeleteChatIdentity(ctx context.Context, workspace, connect
 // revokeChatIdentities removes every chat platform binding of a member, in all
 // workspaces. A binding carries the authentication of the session that
 // consented to it, so revoking sessions or resetting a password must end it too.
-func (s *SQLiteStore) revokeChatIdentities(ctx context.Context, userID string) error {
+func revokeChatIdentities(ctx context.Context, exec chatJobExecer, userID string) error {
 	if userID == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM chat_identities WHERE user_id=?`, userID)
+	_, err := exec.ExecContext(ctx, `DELETE FROM chat_identities WHERE user_id=?`, userID)
 	return err
 }
 
