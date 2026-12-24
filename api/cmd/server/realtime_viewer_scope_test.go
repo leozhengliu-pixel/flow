@@ -828,9 +828,9 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 	}
 }
 
-// The payload of an issue event says nothing beside the projected issue.
+// Only known fields accompany the projected issue.
 func TestProjectedIssuePayloadKeepsKnownFields(t *testing.T) {
-	event := domain.RealtimeEvent{Type: "issue.updated", AggregateID: "issue", Payload: json.RawMessage(`{"parentId":"hidden","title":"Title","issueIds":["hidden"],"issueAccess":[{"id":"hidden"}],"issue":{"id":"stored"},"commentActionsChanged":true}`)}
+	event := domain.RealtimeEvent{Type: "issue.updated", AggregateID: "issue", Payload: json.RawMessage(`{"parentId":"hidden","title":"Title","issueIds":["hidden"],"issueAccess":[{"id":"hidden"}],"issue":{"id":"stored"},"commentActionsChanged":true,"commentId":"other"}`)}
 	raw, _ := json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
 	if want := `{"commentActionsChanged":true,"entity":{"id":"issue"},"issue":{"id":"issue"}}`; string(raw) != want {
 		t.Errorf("payload = %s, want %s", raw, want)
@@ -839,6 +839,16 @@ func TestProjectedIssuePayloadKeepsKnownFields(t *testing.T) {
 	raw, _ = json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
 	if want := `{"entity":{"id":"issue"}}`; string(raw) != want {
 		t.Errorf("payload = %s, want %s", raw, want)
+	}
+	event.Type = "comment.actions_updated"
+	event.Payload = json.RawMessage(`{"commentId":"comment","parentId":"parent","body":"text"}`)
+	raw, _ = json.Marshal(projectedIssuePayload(event, map[string]string{"id": "issue"}))
+	if want := `{"commentId":"comment","entity":{"id":"issue"}}`; string(raw) != want {
+		t.Errorf("payload = %s, want %s", raw, want)
+	}
+	event.Payload = json.RawMessage(`{"commentId":{"id":"other"}}`)
+	if _, ok := projectedIssuePayload(event, nil)["commentId"]; ok {
+		t.Error("expected only a string comment ID")
 	}
 }
 

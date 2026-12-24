@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The Inbox checks access again before returning notifications and retries once if the policy changes.
+- Realtime issue comment events include the comment ID when the viewer can read the issue.
 - Directory suspensions, removals and account deletion now check that each workspace keeps an active owner or admin.
 - Invitations respect directory suspensions and expire when a member is removed.
 - When you accept an invitation, you join the workspace and only the teams the sender can still add you to.
