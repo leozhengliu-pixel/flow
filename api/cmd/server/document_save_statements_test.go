@@ -23,7 +23,7 @@ func TestDocumentSaveStatements(t *testing.T) {
 	second := documentSaves{f.admin, f.host, ws, "/api/documents/" + other.ID}
 	session, _ := target.session(f.admin)
 	secret := scaleKey(t, f, []string{"read", "write"}, []string{team})
-	sessionTitle, sessionText, keyTitle, keyText := 40, 45, 35, 40
+	sessionTitle, sessionText, keyTitle, keyText := 40, 45, 34, 39
 	switch config.Driver {
 	case "mysql":
 		sessionTitle, sessionText, keyTitle, keyText = 69, 74, 63, 68
