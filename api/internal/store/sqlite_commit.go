@@ -105,7 +105,8 @@ func (s *SQLiteStore) ensureSQLiteRecordJournalCommit(ctx context.Context) error
 }
 
 func (tx *sqlTx) flushSQLRecordJournal() (bool, error) {
-	if tx.dialect != "sqlite" || tx.labelDeletionWorkspace != "" || tx.labelCascadeWorkspace != "" || tx.journalRepair || tx.database.journalCommitHook.Load() != nil {
+	// Key moves filter revisions derived from dirty rows in queueCacheRevision.
+	if tx.dialect != "sqlite" || tx.retiredWorkspaceKey != "" || tx.labelDeletionWorkspace != "" || tx.labelCascadeWorkspace != "" || tx.journalRepair || tx.database.journalCommitHook.Load() != nil {
 		return false, nil
 	}
 	if tx.maxTransactionBytes > 0 && tx.maxTransactionBytes-tx.writtenBytes < recordJournalSmallWriteBudget+65536 {

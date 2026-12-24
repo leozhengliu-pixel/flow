@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -146,11 +147,20 @@ func (s *server) agentRunGuard(w http.ResponseWriter, r *http.Request, _ agentRu
 
 // workerRunGuardStateOf is a run's stored guard; found is false when the run never started one.
 func (s *server) workerRunGuardStateOf(ctx context.Context, runID string) (state workerRunGuardState, found bool) {
+	state, found, _ = s.readWorkerRunGuardState(ctx, runID)
+	return state, found
+}
+
+func (s *server) readWorkerRunGuardState(ctx context.Context, runID string) (state workerRunGuardState, found bool, err error) {
 	raw, _, found, err := s.agentRunStateOf(ctx, runID, workerRunGuardKey)
-	if err != nil || !found || json.Unmarshal(raw, &state) != nil {
-		return workerRunGuardState{}, false
+	if err != nil || !found {
+		return workerRunGuardState{}, false, err
 	}
-	return state, true
+	if err := json.Unmarshal(raw, &state); err != nil {
+		log.Printf("agent run %s: invalid stored guard: %v", runID, err)
+		return workerRunGuardState{}, false, nil
+	}
+	return state, true, nil
 }
 
 // workerRunGuardOp runs one guard operation. The guard is a versioned state (agent_run_states): the parallel

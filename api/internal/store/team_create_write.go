@@ -214,7 +214,7 @@ func (s *SQLiteStore) CreateTeamRecords(ctx context.Context, workspace string, p
 			}
 			return err
 		}
-		if _, err := s.persistTeamMetadata(ctx, nil, workspace, data, &event, upserts, membersChanged, teamMembersChanged, prepare, nil); err != nil {
+		if _, err := s.persistTeamMetadata(ctx, nil, workspace, data, &event, upserts, membersChanged, teamMembersChanged, prepare, nil, nil); err != nil {
 			return err
 		}
 		return publication.Install()

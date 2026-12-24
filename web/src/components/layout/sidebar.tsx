@@ -9,6 +9,7 @@ import { SettingsNavGlyph } from '@/components/settings/settings-nav-glyphs';
 import { refreshResourcePreferences } from '@/lib/resource-preferences';
 import { teamHierarchy, teamIndentPx, teamRowTree, type TeamRowNode } from '@/lib/team-hierarchy';
 import { roleAllowed } from '@/lib/settings-access';
+import { teamJoinRefused } from '@/lib/team-access';
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Select from "@radix-ui/react-select";
 import {
@@ -184,6 +185,7 @@ export type PageId =
 const SidebarRouteContext = createContext<string | undefined>(undefined);
 
 export function Sidebar({
+  localIssues,
   account,
   data,
   page,
@@ -199,6 +201,7 @@ export function Sidebar({
   onReload,
 }: {
   account: AccountBootstrap;
+  localIssues?: boolean;
   data: BootstrapData;
   page: PageId | "not-found";
   sourcePath?: string;
@@ -261,7 +264,7 @@ export function Sidebar({
   const visibleTeams = useMemo(() => sidebarTeams.map(row => row.team), [sidebarTeams]);
   const triageCounts = useTriageCounts(data, visibleTeams);
   const canCreateTeam = roleAllowed(data.viewerRole, data.workspaceSettings?.teamCreatePermission);
-  const canJoinTeam = data.viewerRole !== 'guest' && data.teams.some(team => !team.retiredAt && !team.private && !data.teamMembers.some(member => member.teamId === team.id && member.userId === data.viewer.id) && data.teamSettings[team.id]?.access !== 'private' && (!data.teamSettings[team.id]?.membershipRestriction || data.teamSettings[team.id]?.membershipRestriction === 'open'));
+  const canJoinTeam = data.viewerRole !== 'guest' && data.teams.some(team => !team.retiredAt && !team.private && !data.teamMembers.some(member => member.teamId === team.id && member.userId === data.viewer.id) && data.teamSettings[team.id]?.access !== 'private' && (!data.teamSettings[team.id]?.membershipRestriction || data.teamSettings[team.id]?.membershipRestriction === 'open') && !teamJoinRefused(data, team));
   const emptyTeamsLabel = canCreateTeam && canJoinTeam ? 'Join or create a team' : canCreateTeam ? 'Create a team' : canJoinTeam ? 'Join a team' : undefined;
   const currentCycleTeamIds = useMemo(() => new Set(data.cycles.filter(cycle => cycle.status === "current").map(cycle => cycle.teamId)), [data.cycles]);
   const upcomingCycleTeamIds = useMemo(() => new Set(data.cycles.filter(cycle => cycle.status === "upcoming").map(cycle => cycle.teamId)), [data.cycles]);
@@ -293,9 +296,9 @@ export function Sidebar({
     return () => window.removeEventListener("keydown", openShortcuts);
   }, []);
   const now = useCurrentTime();
-  // Paged workspaces hold no notification list: the badge is the server's unread count.
-  const pagedInboxUnread = useInboxUnread(workspaceSlug, Boolean(data.issueCollectionPaged));
-  const inboxUnread = data.inboxUnreadCount ?? pagedInboxUnread ?? data.notifications.filter(
+  // Paged and local issue lists have no complete notification list.
+  const serverUnread = useInboxUnread(workspaceSlug, Boolean(data.issueCollectionPaged || localIssues));
+  const inboxUnread = serverUnread ?? data.inboxUnreadCount ?? data.notifications.filter(
     (item) =>
       item.recipientId === data.viewer.id &&
       !item.readAt &&

@@ -3,6 +3,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu'
 import { useNavigate } from 'react-router-dom'
 import { toast } from '@/lib/toast'
 import { confirmAction } from '@/components/ui/action-dialog-service'
+import { issueEditRefusals } from '@/lib/issue-edit-access'
 import { createIssue, createIssueLink, createIssueReminder, createRelation, deleteRelation, fetchIssueRecord } from '@/lib/api'
 import { settingsPath } from '@/lib/app-routes'
 import { enabledCodingTools, renderCodingPrompt } from '@/lib/coding-tools'
@@ -160,7 +161,15 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
   const relatedIssueId = (relation: IssueRelation) => relation.issueId === row.id ? relation.relatedIssueId : relation.issueId
   const relatives = useIssuesById([row.parentId, ...relations.map(relatedIssueId)], data)
   const parent = relatives.get(row.parentId ?? '')
-  const removeRelation = (relation: IssueRelation) => void deleteRelation(relation.issueId, relation.id).then(() => toast.success('Relation removed')).catch(() => toast.error('Could not remove relation'))
+  const removeRelation = (relation: IssueRelation) => void deleteRelation(relation.issueId, relation.id).then(() => toast.success('Relation removed')).catch(error => toast.error('Could not remove relation', { description: error instanceof Error ? error.message : undefined }))
+  // The parent belongs to the sub-issue: no removal where editing that one is certain to be refused.
+  const editRefused = issueEditRefusals(data)
+  const removableRelations = relations.filter(relation => {
+    if (relation.type !== 'parent_of' && relation.type !== 'sub_issue_of') return true
+    const childId = relation.type === 'parent_of' ? relation.relatedIssueId : relation.issueId
+    const child = childId === row.id ? issue : relatives.get(childId)
+    return !child || !editRefused(child)
+  })
   const relationName = (relation: IssueRelation) => {
     const outgoing = relation.issueId === row.id
     const other = relatives.get(relatedIssueId(relation))
@@ -191,9 +200,9 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
       <Item label="Blocking issue…" onSelect={() => createRelated({ related: { issueId: row.id, kind: 'blocking' } })}/>
     </Sub>}
     <Sub label="Mark as">{MARK_AS.map(mark => <Sub key={mark.id} label={mark.label} shortcut={mark.shortcut} issueSearch><IssueSearch data={data} exclude={row.id} onPick={target => markAs(mark, target)}/></Sub>)}</Sub>
-    {(parent || row.parentId || relations.length > 0) && <Sub label="Remove">
+    {(parent || row.parentId || removableRelations.length > 0) && <Sub label="Remove">
       {row.parentId && <Item label={`Parent issue${parent ? ` ${parent.identifier}` : ''}`} onSelect={() => void update({ parentId: '' }, 'Parent removed')}/>}
-      {relations.map(relation => <Item key={relation.id} label={relationName(relation)} onSelect={() => removeRelation(relation)}/>)}
+      {removableRelations.map(relation => <Item key={relation.id} label={relationName(relation)} onSelect={() => removeRelation(relation)}/>)}
     </Sub>}
     <Separator/>
     <Sub label="Copy">

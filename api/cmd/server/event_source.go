@@ -915,6 +915,9 @@ func (s *server) sharedEventFrameOnceTraced(r *http.Request, event domain.Realti
 	if err != nil {
 		return EventFrame{}, true, err
 	}
+	if c, ok := r.Context().Value(streamCredentialKey{}).(*streamCredential); ok && c.workspaceID != authority.version.WorkspaceID {
+		return EventFrame{}, true, errStreamAccessRefused
+	}
 	if session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession); session != nil && session.workspaceID != authority.version.WorkspaceID {
 		if traceSSEExits && trace != nil {
 			trace.projectionStep("session")

@@ -745,7 +745,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		transferred = true
 		aggregate, callbackErr := s.documentSubscriberCallback(ctx, tx, mutate)(&attempt.data)
-		attempt.data.FormerMembers, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil
+		attempt.data.FormerMembers, attempt.data.IssueReaders, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil, nil
 		if !deleting {
 			if err := attempt.lookups.check(); err != nil {
 				return err
@@ -894,12 +894,20 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			}
 		}
-		// The complete deletion may itself change policy by removing grants
-		// or document links. Verify and lock before touching those rows.
-		if sessionDelete && !simpleDelete {
-			if err := deletion.session.lockFamily(ctx, point, actor); err != nil {
-				return err
+		// A retained session already fences its epoch, exclusively for a
+		// family that may remove grants. The editors must name that same
+		// epoch. Do not upgrade a standalone deletion's shared lock.
+		if sessionDelete {
+			if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && expected != deletion.session.epoch {
+				return ErrResourceAccessChanged
 			}
+			if !simpleDelete {
+				if err := deletion.session.lockFamily(ctx, point, actor); err != nil {
+					return err
+				}
+			}
+		} else if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
+			return err
 		}
 		var deleted []string
 		if deleting {
@@ -990,9 +998,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			if err != nil {
 				return err
 			}
-		}
-		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
-			return err
 		}
 		var changed []string
 		if pointDocument && portfolioDocument.documentContentChangesOnly(attempt.before, attempt.data) {
@@ -1511,7 +1516,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		transferred = true
 		aggregate, callbackErr := s.documentSubscriberCallback(ctx, s.db, mutate)(&attempt.data)
-		attempt.data.FormerMembers, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil
+		attempt.data.FormerMembers, attempt.data.IssueReaders, attempt.data.CollaborationUpdates, attempt.data.CollaborationWork = nil, nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
 		}

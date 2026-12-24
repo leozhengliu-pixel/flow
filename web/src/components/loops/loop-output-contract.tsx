@@ -264,36 +264,41 @@ export function LoopOutputContractPanel({
 }) {
   const { t } = useI18n();
   const contract = loop.outputContract;
-  const [analyzing, setAnalyzing] = useState(false);
+  const [manualRead, setManualRead] = useState(false);
   const [editing, setEditing] = useState<LoopOutputContract | undefined>(undefined);
   const [saving, setSaving] = useState(false);
   const [reviewing, setReviewing] = useState(false);
-  const requested = useRef("");
+  // Undoing an edit returns to the same saved text, even if its read finished during the edit.
+  const key = JSON.stringify([data.workspace.id, data.workspace.urlKey, data.viewer.id, loop.id, loop.updatedAt]);
+  const requested = useRef<{ key: string; result: Promise<Loop> } | undefined>(undefined);
+  const [pending, setPending] = useState<string>();
   const hasInstructions = Boolean(loop.instructions.trim());
   const suggestion = loop.suggestedOutputContract;
   const needsRead = hasInstructions && !unsaved && (!contract || contract.stale && (contract.source !== "person" || !suggestion));
 
+  const analyzing = manualRead || (needsRead && pending === key);
+
   useEffect(() => {
-    // One read per saved text (the server caches it by instructions hash), once the text has settled: a draft
-    // saves as it is typed.
-    const key = `${loop.id}:${loop.updatedAt}`;
-    if (!needsRead || requested.current === key) return;
+    if (requested.current?.key !== key) requested.current = undefined;
+    if (!needsRead) return;
     let active = true;
     const timer = window.setTimeout(() => {
-      requested.current = key;
-      setAnalyzing(true);
-      analyzeLoopOutputs(loop.id)
+      setPending(key);
+      requested.current ??= { key, result: analyzeLoopOutputs(loop.id) };
+      requested.current.result
         .then((next) => {
           if (active) onLoopChange(next);
         })
         .catch(() => undefined)
-        .finally(() => setAnalyzing(false));
-    }, readDelayMs);
+        .finally(() => {
+          if (active) setPending(undefined);
+        });
+    }, requested.current ? 0 : readDelayMs);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [loop.id, loop.updatedAt, needsRead, onLoopChange, readDelayMs]);
+  }, [key, loop.id, needsRead, onLoopChange, readDelayMs]);
 
   const save = async (next: LoopOutputContract | null) => {
     setSaving(true);
@@ -303,8 +308,8 @@ export function LoopOutputContractPanel({
       setEditing(undefined);
       setReviewing(false);
       if (!next) {
-        setAnalyzing(true);
-        onLoopChange(await analyzeLoopOutputs(loop.id).finally(() => setAnalyzing(false)));
+        setManualRead(true);
+        onLoopChange(await analyzeLoopOutputs(loop.id).finally(() => setManualRead(false)));
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not save outputs"));
@@ -314,13 +319,13 @@ export function LoopOutputContractPanel({
   };
 
   const reread = async () => {
-    setAnalyzing(true);
+    setManualRead(true);
     try {
       onLoopChange(await analyzeLoopOutputs(loop.id, true));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not read the outputs"));
     } finally {
-      setAnalyzing(false);
+      setManualRead(false);
     }
   };
 

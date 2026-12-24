@@ -690,7 +690,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if data.Viewer.Via != nil {
 			beforeCallback.Viewer.Via = cloneSnapshotValue(reflect.ValueOf(data.Viewer.Via)).Interface().(*domain.ActorBot)
 		}
-		data.FormerMembers = attempt.lookups.formerMembers
+		data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
 		data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		var history *issueSuggestionHistoryHeads
 		if input.HistoryHeads {
@@ -705,7 +705,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		transferred = true
 		traceMark(ctx, "load")
 		aggregate, callbackErr := mutate(&data)
-		data.FormerMembers, data.CollaborationUpdates = nil, nil
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		historyErr := data.ActivityHistoryError
 		data.ActivityHistoryLoader, data.ActivityHistoryError = nil, nil
 		if err := attempt.lookups.check(); err != nil {

@@ -1,8 +1,21 @@
 import { modelRecordKind } from '@/lib/sync-wire'
 import type { SyncChanges } from '@/types/flow'
 
-const coreKinds = new Set(['userSettings', 'workspaceSettings', 'settings', 'teamSettings', 'cycleSettings', 'user', 'team', 'label', 'labelGroups', 'state', 'cycle', 'favorite', 'favoriteFolders', 'savedView', 'subscriptions', 'projectStatuses', 'projectTemplates', 'customers', 'customerStatuses', 'customerTiers', 'agentSkills'])
+const coreKinds = new Set(['@core', 'userSettings', 'workspaceSettings', 'settings', 'teamSettings', 'cycleSettings', 'user', 'team', 'label', 'labelGroups', 'state', 'cycle', 'favorite', 'favoriteFolders', 'savedView', 'subscriptions', 'projectStatuses', 'projectTemplates', 'customers', 'customerStatuses', 'customerTiers', 'agentSkills'])
 const windowKinds: Record<string, string> = { projectUpdates: 'project', initiativeUpdates: 'initiative', projectRelations: 'project', initiativeRelations: 'initiative' }
+
+// Issue writes can also change these collections outside the Projects view.
+// Keep the rest of each transaction for both refresh scheduling and installation.
+const outsideProjects = new Set(['trash', 'ask', 'drafts', 'releases', 'issueSlas', 'slaEvents', 'issueSuggestions', 'triageAssignments', 'triageResponsibilities'])
+
+export function projectWindowChanges(page: SyncChanges): SyncChanges {
+  return { ...page, transactions: page.transactions.map(tx => ({
+    ...tx,
+    upserts: tx.upserts.filter(row => !outsideProjects.has(modelRecordKind(row.key.kind))),
+    removals: tx.removals.filter(row => !outsideProjects.has(modelRecordKind(row.key.kind))),
+    invalidations: tx.invalidations.filter(kind => !outsideProjects.has(modelRecordKind(kind))),
+  })) }
+}
 
 export function queryWindowNeedsCore(page: SyncChanges) {
   return page.transactions.some(transaction => [...transaction.upserts, ...transaction.removals].some(row => coreKinds.has(modelRecordKind(row.key.kind)) || modelRecordKind(row.key.kind) === 'initiative') || transaction.invalidations.some(kind => coreKinds.has(modelRecordKind(kind)) || modelRecordKind(kind) === 'initiative'))

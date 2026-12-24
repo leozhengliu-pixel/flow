@@ -1,5 +1,7 @@
 import type { BootstrapProjection } from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
+import { logoutEpoch, markSignedOut } from '@/lib/api-startup'
+import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
 import { readRememberedWorkspace } from '@/lib/navigation-cache'
 import type { AccountBootstrap, AuthSession, BootstrapData } from '@/types/flow'
 
@@ -47,6 +49,7 @@ export function createBootstrapRequest(key: string, start: (signal: AbortSignal)
  * once account confirms the same viewer is still a member.
  */
 export function startStartup(deps: StartupDeps, input: StartupInput) {
+  const epoch = logoutEpoch
   const remembered = readRememberedWorkspace()
   const workspaceKey = input.isRoot ? remembered?.workspaceKey : input.requestedWorkspaceKey === remembered?.workspaceKey ? remembered.workspaceKey : undefined
   const projection = input.isRoot ? undefined : input.projection
@@ -67,22 +70,28 @@ export function startStartup(deps: StartupDeps, input: StartupInput) {
     }
     return { session, account }
   }, error => { discard(); throw error })
-  return { speculative, ready }
+  return { speculative, ready, epoch }
 }
 
-let early: { input: StartupInput; startup: ReturnType<typeof startStartup> } | undefined
+let early: { input: StartupInput; startup: ReturnType<typeof startStartup>; stop: () => void } | undefined
 
 /** Starts the session, account and remembered-workspace requests before the first render. */
 export function beginStartup(deps: StartupDeps, input: StartupInput) {
-  early = { input, startup: startStartup(deps, input) }
+  early?.stop()
+  early = { input, startup: startStartup(deps, input), stop: onLocalStoreSessionEnd(markSignedOut) }
   void early.startup.ready.catch(() => undefined)
   return early.startup
+}
+
+export function releaseEarlyStartup() {
+  early?.stop()
+  early = undefined
 }
 
 /** The startup begun before the first render when it was begun for the same page; otherwise a new one. */
 export function takeStartup(deps: StartupDeps, input: StartupInput) {
   const begun = early
-  early = undefined
+  releaseEarlyStartup()
   if (begun && begun.input.requestedWorkspaceKey === input.requestedWorkspaceKey && begun.input.isRoot === input.isRoot && begun.input.routeKey === input.routeKey && begun.input.projection === input.projection && begun.input.skipSpeculative === input.skipSpeculative) return begun.startup
   if (begun) {
     begun.startup.speculative?.controller.abort()

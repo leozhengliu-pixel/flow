@@ -198,13 +198,13 @@ func (s *SQLiteStore) loadLegacyDiscussionInputs(ctx context.Context, source *me
 		return nil, err
 	}
 
-	// Existing delivery callbacks inspect only ID, then assign these fields:
-	// Status, UpdatedAt and (digest only) NextAttemptAt. Keep every occurrence
+	// Include the previous schedule so the merge records both clearing
+	// a chat retry and setting a digest time. Keep every occurrence
 	// so a future generated ID can collide with any first native ID. Merge
 	// only those assigned fields onto the original occurrence, never this
 	// intentionally partial header as a complete delivery.
 	if err := r.field("notificationDeliveries").Children(ctx, func(index reflect.Value, delivery metadataLogicalNode) error {
-		value, err := r.value(ctx, delivery, "ID")
+		value, err := r.value(ctx, delivery, "ID", "NextAttemptAt")
 		if err != nil {
 			return err
 		}

@@ -1,8 +1,10 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
-import { flushBeforeSessionEnd } from "@/lib/session-cache-registry";
+import { clearNavigationCache } from "./navigation-cache";
+import { flushBeforeSessionEnd, holdIssueWrites } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
-import { clearLocalStores } from '@/lib/local-store-db'
+import { confirmAuthSession, markSignedOut } from './api-startup'
+import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -206,15 +208,28 @@ export function loginAccount(
   email: string,
   password: string,
 ): Promise<AuthSession> {
-  return request("/api/auth/login", jsonRequest("POST", { email, password }));
+  return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
 export async function logoutAccount(): Promise<void> {
   // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
-  await flushBeforeSessionEnd();
-  await request("/api/auth/logout", { method: "POST" });
-  await clearLocalStores('session-ended');
-  const { ClientStorage } = await import("@/lib/client-storage");
-  ClientStorage.clearAllNonAuthData();
+  let release: (() => void) | undefined;
+  await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
+  try {
+    await request("/api/auth/logout", { method: "POST" });
+    markSignedOut();
+  } finally {
+    // The request hold ends here. A successful logout still requires a fresh session.
+    release?.();
+  }
+  announceSessionChange();
+  try {
+    clearNavigationCache();
+    await clearLocalStores('session-ended');
+    const { ClientStorage } = await import("@/lib/client-storage");
+    ClientStorage.clearAllNonAuthData();
+  } catch {
+    // The server confirmed sign-out. The page must finish leaving even if local cleanup failed.
+  }
 }
 export function forgotPassword(
   email: string,
@@ -238,7 +253,7 @@ export function tokenAuthLogin(input: {
   inviteLink?: string
   forceReauth?: boolean
 }): Promise<AuthSession> {
-  return request('/api/auth/token-login', jsonRequest('POST', input))
+  return confirmAuthSession(request<AuthSession>('/api/auth/token-login', jsonRequest('POST', input)))
 }
 
 export function requestMagicLink(email: string): Promise<{ sent: boolean; loginToken?: string }> {
@@ -437,8 +452,9 @@ export function fetchSyncBatch(workspaceKey: string, keys: import('@/types/flow'
   return request<Omit<import('@/types/flow').SyncRecordBatch, 'items'> & { items: SyncWireRecord[] }>('/api/sync/batch', { ...init, headers: { 'X-Workspace-Key': workspaceKey, 'Content-Type': 'application/json' }, signal }).then(batch => modelRecordBatch(batch, projection))
 }
 
-export function fetchSyncChanges(workspaceKey: string, after: string, signal?: AbortSignal): Promise<import('@/types/flow').SyncChanges> {
+export function fetchSyncChanges(workspaceKey: string, after: string, signal?: AbortSignal, surface?: 'projects-page' | 'initiatives-page'): Promise<import('@/types/flow').SyncChanges> {
   const params = new URLSearchParams({ after, limit: '100', maxBytes: String(256 * 1024) })
+  if (surface) params.set('surface', surface)
   return request<import('@/types/flow').SyncChanges>(`/api/sync/changes?${params}`, { headers: { 'X-Workspace-Key': workspaceKey }, signal }).then(modelChanges)
 }
 

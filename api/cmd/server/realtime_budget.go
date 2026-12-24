@@ -345,11 +345,11 @@ func (s *realtimeSubscriber) beginLiveDelivery() {
 	s.mu.Unlock()
 }
 
-func (h *realtimeHub) subscribeTransport(workspace, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, since, true, false, acquire)
+	return h.subscribeLockedMode(workspace, workspaceID, since, true, false, acquire)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps
@@ -566,14 +566,25 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 		noteSSEExit(w, "replay", "", err, retry)
 		return cursor, false
 	}
-	for range (maxReplayPages*maxChangesLimit + 63) / 64 {
+	// The event sequencer numbers each workspace consecutively. Replay
+	// requires every number through this fixed head, even for hidden events.
+	const pageSize = 64
+	const pages = (maxReplayChanges + pageSize - 1) / pageSize
+	if window.ResyncRequired || window.Head-since > maxReplayChanges {
+		return window.Head, s.writeReplayResync(w)
+	}
+	for range pages {
 		next, more, ok := s.replayBudgetedPage(w, r, window, cursor)
 		cursor = next
 		if !ok || !more {
 			return cursor, ok
 		}
 	}
-	return cursor, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+	return window.Head, s.writeReplayResync(w)
+}
+
+func (s *server) writeReplayResync(w http.ResponseWriter) bool {
+	return writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
 }
 
 func (s *server) replayBudgetedRecord(w http.ResponseWriter, r *http.Request, workspaceID string, cursor int64) (int64, bool, bool) {
@@ -616,7 +627,7 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 		return cursor, false, false
 	}
 	if page.ResyncRequired {
-		return max(cursor, page.Head), false, writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+		return page.Head, false, s.writeReplayResync(w)
 	}
 	for _, record := range page.Records {
 		cursor = record.Seq

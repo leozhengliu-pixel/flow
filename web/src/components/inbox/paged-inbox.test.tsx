@@ -6,6 +6,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
 import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
+import { mergeIssueRecords } from '@/lib/issue-detail-cache'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, Notification, NotificationList } from '@/types/flow'
 
@@ -111,6 +112,41 @@ describe('paged inbox', () => {
     await screen.findByText('Paged issue')
     await userEvent.setup().click(row('Paged issue'))
     await waitFor(() => expect(onLoadIssueContext).toHaveBeenCalledWith('issue-9'))
+  })
+
+  it.each([1, 2])('shows the full issue when a newer summary arrives before context version %i', async firstVersion => {
+    const initial = { ...pagedIssue, version: 1 }
+    const latest = { ...initial, title: 'Updated issue', version: 2 }
+    let data = pagedData({ issues: [initial] })
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const load = vi.fn(async () => {
+      const summary = data.issues[0]
+      if (summary.version === 1) await pending
+      const answer = summary.version === 1 && firstVersion === 1 ? initial : latest
+      data = { ...data, issues: mergeIssueRecords(data.issues, [{ ...answer, isSummary: false }]) }
+      rerenderInbox(data)
+      return undefined
+    })
+    const { rerenderInbox } = renderInbox(data, load)
+    await screen.findByText('Paged issue')
+    await userEvent.setup().click(row('Paged issue'))
+    expect(screen.getByTestId('issue-detail')).toHaveTextContent('Loading issue')
+    data = { ...data, issues: mergeIssueRecords(data.issues, [latest]) }
+    rerenderInbox(data)
+    await act(async () => finish())
+    expect(screen.getByTestId('issue-detail')).toHaveTextContent('Updated issue')
+    expect(load).toHaveBeenCalledTimes(firstVersion === 1 ? 2 : 1)
+  })
+
+  it('does not keep reading an unchanged summary when the detail is absent', async () => {
+    const data = pagedData({ issues: [pagedIssue] })
+    const { rerenderInbox, onLoadIssueContext } = renderInbox(data)
+    await screen.findByText('Paged issue')
+    await userEvent.setup().click(row('Paged issue'))
+    rerenderInbox({ ...data, issues: [{ ...pagedIssue }] })
+    expect(screen.getByTestId('issue-detail')).toHaveTextContent('Loading issue')
+    expect(onLoadIssueContext).toHaveBeenCalledTimes(1)
   })
 
   it('realtime activity re-reads the first page and adds new notifications on top', async () => {

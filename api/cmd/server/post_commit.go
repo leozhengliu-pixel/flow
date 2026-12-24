@@ -267,6 +267,8 @@ func (s *server) committedTriageActor(ctx context.Context, job store.PostCommitJ
 		}
 		actor.User = user
 	} else if s.store.BoundedMetadataEnabled() {
+		// Only without sign-in does a request leave no user; the workspace
+		// then has a single one. See runCommittedTriage for jobs of nobody.
 		viewer, found, err := s.store.BeginInstalledViewerRead(ctx, job.Workspace)
 		if err != nil || !found {
 			return actor, err
@@ -291,13 +293,22 @@ func (s *server) runCommittedTriage(ctx context.Context, job store.PostCommitJob
 	}
 	ctx, release := beginIndependentMetadataOutputReads(ctx)
 	defer release()
-	actor, err := s.committedTriageActor(ctx, job)
+	var actor mcpActor
+	var err error
+	team := job.RecoveryTeamID
+	if job.UserID == "" && job.CredentialID == "" && !s.authDisabled {
+		// Nobody signed in for this issue, so nobody's access applies.
+		actor, team, err = s.unattendedTriageActor(ctx, job)
+	} else {
+		actor, err = s.committedTriageActor(ctx, job)
+	}
 	if err != nil {
 		if postCommitTriageObsolete(err) {
 			return s.store.FinishPostCommitJob(ctx, job)
 		}
 		return err
 	}
+	ctx = context.WithValue(ctx, triageTeamContextKey{}, team)
 	if job.RecoveryTeamID != "" {
 		// Recovery has no original request credential. Use the live creator
 		// with a scope limited to the issue's team.
@@ -326,7 +337,7 @@ func (s *server) runCommittedTriage(ctx context.Context, job store.PostCommitJob
 }
 
 func (s *server) runCommittedTriageModel(ctx context.Context, actor mcpActor, job store.PostCommitJob) error {
-	query, err := s.mcpIssueQuery(ctx, actor)
+	query, err := s.triageIssueQuery(ctx, actor)
 	if err != nil {
 		if postCommitTriageObsolete(err) {
 			return s.store.FinishPostCommitJob(ctx, job)
@@ -381,7 +392,8 @@ func (s *server) runCommittedTriageModel(ctx context.Context, actor mcpActor, jo
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	updated, _, err := s.runTriageIntelligence(ctx, actor, issue.ID, triageRunOptions{useAI: true, reason: reason, eventType: "issue.suggestions_generated", recoveryTeam: job.RecoveryTeamID})
+	// Nobody asks the model for an unattended job without the application.
+	updated, _, err := s.runTriageIntelligence(ctx, actor, issue.ID, triageRunOptions{useAI: actor.User.ID != "", reason: reason, eventType: "issue.suggestions_generated", recoveryTeam: job.RecoveryTeamID})
 	if err == nil && updated.ID != "" {
 		clearFailure = true
 		return nil

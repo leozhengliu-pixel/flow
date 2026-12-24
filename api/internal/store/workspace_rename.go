@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -808,6 +809,20 @@ func (s *SQLiteStore) applyWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move
 	return moved + credentials, err
 }
 
+// Only the destination retains revisions. Exclude the old key from both
+// the pending queue and any additions during journal flush.
+func commitWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move *workspaceKeyMove) error {
+	if move == nil {
+		return tx.Commit()
+	}
+	tx.retiredWorkspaceKey = move.OldKey
+	maps.DeleteFunc(tx.cacheRevisions, func(key cacheRevisionKey, _ bool) bool { return key.workspace == move.OldKey })
+	return tx.commitChecked(nil, func() error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM workspace_cache_revisions WHERE workspace_key=?`, move.OldKey)
+		return err
+	})
+}
+
 // finish runs after the transaction: on success the old copies of the
 // objects go; on failure the new copies of a rename do (an adopt keeps them:
 // the new key may have had them already).
@@ -829,11 +844,6 @@ func (s *SQLiteStore) finishWorkspaceKeyMove(ctx context.Context, move *workspac
 		if err := move.objects.DeleteWorkspaceKeyObjects(ctx, move.OldKey, move.CodingSessionIDs); err != nil {
 			slog.Warn("workspace objects under a previous key could not be deleted", "workspace_id", move.WorkspaceID, "error", err)
 		}
-	}
-	// The commit queued a metadata revision for the old key (its catalog row
-	// was deleted); the key holds nothing else now.
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM workspace_cache_revisions WHERE workspace_key=?`, move.OldKey); err != nil {
-		slog.Warn("cache revisions of a previous workspace key could not be deleted", "workspace_id", move.WorkspaceID, "error", err)
 	}
 	// Shared caches are named by key: none keeps serving the workspace's data
 	// under the old key (which a new workspace may take).
@@ -1024,7 +1034,7 @@ func (s *SQLiteStore) adoptWorkspaceRows(ctx context.Context, workspaceID, oldKe
 	if err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
 		return 0, err
 	}
 	committed = true

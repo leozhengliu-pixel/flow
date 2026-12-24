@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"regexp"
@@ -1132,6 +1133,13 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 			if !s.authDisabled && !canManageTeamHierarchy(data, teamID, data.Viewer.ID) {
 				return store.ErrAuthForbidden
 			}
+			// Its members become members of the new parent team, so that team
+			// has to be managed too, as for creating a team below it.
+			if parentID := *input.ParentTeamID; access != nil && parentID != "" && parentID != previousParentTeamID {
+				if !canManageTeamHierarchy(data, parentID, data.Viewer.ID) || access.Key != nil && apiKeyTeamRestrictionSelected(*access.Key) && !slices.Contains(access.Key.TeamIDs, parentID) {
+					return store.ErrAuthForbidden
+				}
+			}
 			if err := domain.ValidateTeamParent(data, teamID, *input.ParentTeamID); err != nil {
 				return fmt.Errorf("%w: %s", errInvalid, err)
 			}
@@ -1836,8 +1844,20 @@ func teamRoleForUser(data *domain.Bootstrap, teamID, userID string) string {
 	return ""
 }
 
+// canManageTeamHierarchy: workspace admins and owners of the team or of one of
+// its parent teams, as for the team's own settings (effectiveTeamRole).
 func canManageTeamHierarchy(data *domain.Bootstrap, teamID, userID string) bool {
-	return workspaceAdminRole(data.ViewerRole) || teamRoleForUser(data, teamID, userID) == "owner"
+	if workspaceAdminRole(data.ViewerRole) {
+		return true
+	}
+	directRoles := map[string]string{}
+	for _, member := range data.TeamMembers {
+		// The first membership of a team counts, as in teamRoleForUser.
+		if member.UserID == userID && directRoles[member.TeamID] == "" {
+			directRoles[member.TeamID] = member.Role
+		}
+	}
+	return effectiveTeamRole(data, teamID, directRoles) == "owner"
 }
 
 func inheritParentTeamConfiguration(data *domain.Bootstrap, teamID, parentID string) {
@@ -2419,14 +2439,12 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 	for _, userID := range mentionIDs {
 		recipients[userID] = "mentions"
 	}
-	// A move to another team can take the issue away from its subscribers:
-	// only those who can open it in its new team hear about it.
-	moved := activity.Metadata["teamBefore"] != "" && activity.Metadata["team"] != activity.Metadata["teamBefore"]
+	// Following an issue, having created it or being mentioned in it is not
+	// access to it: people can leave its team, and it can move to another one.
+	delete(recipients, activity.Actor.ID)
+	readers := issueReaders(data, issue, slices.Sorted(maps.Keys(recipients)))
 	for recipientID, category := range recipients {
-		if recipientID == "" || recipientID == activity.Actor.ID || userByID(data, recipientID) == nil || formerMember(data, recipientID) {
-			continue
-		}
-		if moved && !issueVisibleToMember(data, issue, recipientID) {
+		if !readers[recipientID] {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]
@@ -2459,37 +2477,29 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 	}
 }
 
-// issueVisibleToMember reports whether workspace member userID can open
-// issue: its team's content is visible to them (team access, membership and
-// workspace role, as the store projects issues), they created it, or they
-// hold a grant on it or an ancestor.
-func issueVisibleToMember(data *domain.Bootstrap, issue domain.Issue, userID string) bool {
-	if issue.Creator.ID == userID {
-		return true
-	}
-	role := ""
-	for _, member := range data.Members {
-		if member.User.ID == userID {
-			if member.Status != "" && member.Status != "active" {
-				return false
-			}
-			role = member.Role
-			break
+// issueReaders reports which of the people named by ids are current members
+// who can open issue, as the write's database holds them. Outside a store
+// write nobody can be checked, so nobody is reported.
+func issueReaders(data *domain.Bootstrap, issue domain.Issue, ids []string) map[string]bool {
+	people := make([]domain.User, 0, len(ids))
+	for _, id := range ids {
+		if user := userByID(data, id); id != "" && user != nil && !formerMember(data, id) {
+			people = append(people, *user)
 		}
 	}
-	if role == "" {
-		if len(data.Members) > 0 {
-			return false
-		}
-		// No member directory in this write: team access alone decides.
-		role = "member"
+	if len(people) == 0 {
+		return nil
 	}
-	if store.TeamContentVisible(*data, issue.Team.ID, userID, role) {
-		return true
+	if data.IssueReaders == nil {
+		slog.Warn("issue recipients cannot be checked in this write", "issue", issue.ID)
+		return nil
 	}
-	view := *data
-	view.Viewer, view.ViewerRole = domain.User{ID: userID}, role
-	return issueGrantedRole(view, issue) != ""
+	if issue.Team.ID == "" {
+		// Its shares decide alone. Only an import into a workspace without
+		// teams stores such an issue; otherwise a writer left out its team.
+		slog.Warn("issue recipients are checked without a team", "issue", issue.ID)
+	}
+	return data.IssueReaders(issue, people)
 }
 
 func notificationType(category string) string {
@@ -2524,6 +2534,9 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 		id := "delivery_" + notification.ID + "_" + channel
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id })
 		if index >= 0 {
+			if channel == "chat" && status == "pending" {
+				data.NotificationDeliveries[index].NextAttemptAt = nil
+			}
 			data.NotificationDeliveries[index].Status, data.NotificationDeliveries[index].UpdatedAt = status, now
 			return
 		}

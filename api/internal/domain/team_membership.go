@@ -88,6 +88,9 @@ const (
 	// TeamMemberSkippedUnknownUser: a sync listed someone who is not an
 	// active workspace member, so they were not added.
 	TeamMemberSkippedUnknownUser = "unknown_user"
+	// TeamMemberSkippedNotAllowed: a sync listed someone who would also become
+	// a member of a parent team that the caller may not add people to.
+	TeamMemberSkippedNotAllowed = "not_allowed"
 )
 
 // TeamMemberKept is a member a removal or sync left in place (or did not
@@ -99,8 +102,8 @@ type TeamMemberKept struct {
 	Role     string `json:"role,omitempty"`
 	Origin   string `json:"origin,omitempty"`
 	// Reason is owner, origin_mismatch, scim_managed, last_owner,
-	// sub_team_member, not_a_member or unknown_user.
-	Reason string `json:"reason" enum:"owner,origin_mismatch,scim_managed,last_owner,sub_team_member,not_a_member,unknown_user"`
+	// sub_team_member, not_a_member, unknown_user or not_allowed.
+	Reason string `json:"reason" enum:"owner,origin_mismatch,scim_managed,last_owner,sub_team_member,not_a_member,unknown_user,not_allowed"`
 }
 
 // TeamMemberInput adds a member to a team or changes their role. Origin is

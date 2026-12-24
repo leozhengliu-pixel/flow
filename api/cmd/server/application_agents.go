@@ -241,7 +241,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	if task.ResourceType == "" || task.ResourceType == "issue" {
 		data, err := s.agentIssueContext(r, []string{task.IssueID})
 		if err != nil || len(data.Issues) != 1 {
-			return data, errNotFound
+			return data, refusedAccess(errNotFound, err)
 		}
 		if editing && !data.Viewer.App && issuePermissionRank(issueRole(s, data, data.Issues[0])) < issuePermissionRank("editor") {
 			return data, store.ErrAuthForbidden
@@ -253,7 +253,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 		// external) uses the viewer policy and, for loops, the loop's team.
 		metadata, _, err := s.pagedRealtimeMetadata(r)
 		if err != nil {
-			return metadata, errNotFound
+			return metadata, refusedAccess(errNotFound, err)
 		}
 		if err := s.codingTaskAccess(r, metadata, task, editing); err != nil {
 			return metadata, err
@@ -280,7 +280,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			var err error
 			data, _, err = s.pagedRealtimeMetadata(r)
 			if err != nil {
-				return data, errNotFound
+				return data, refusedAccess(errNotFound, err)
 			}
 			supplied = true
 			filterCredential = false
@@ -299,6 +299,9 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			})
 			if errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) {
 				return data, err
+			}
+			if accessReadFailed(err) {
+				return data, refusedAccess(errNotFound, err)
 			}
 			if err == nil {
 				if err := resourceRead.TransferOutput(r.Context()); err != nil {
@@ -550,7 +553,7 @@ func (s *server) runApplicationAgentWorker(ctx context.Context) {
 				default:
 					continue
 				}
-				claimed, err := s.store.ClaimApplicationTask(ctx, &task)
+				claimed, err := s.store.ClaimDueApplicationTask(ctx, &task)
 				if err != nil || !claimed {
 					<-slots
 					continue
@@ -566,6 +569,15 @@ func (s *server) runApplicationAgentWorker(ctx context.Context) {
 	}
 }
 
+// Releasing the claim is still necessary when delivery used up its deadline.
+func (s *server) deferApplicationTask(ctx context.Context, task domain.AgentTask, delay time.Duration) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryTimeout)
+	defer cancel()
+	if err := s.store.DeferApplicationDelivery(ctx, task, delay); err != nil {
+		log.Printf("Reschedule application task %s: %v", task.ID, err)
+	}
+}
+
 func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTask) {
 	if s.store.BoundedMetadataEnabled() {
 		var closeOutputs func()
@@ -574,11 +586,17 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	}
 	// coding sessions (track B): a coding anchor is driven by its session, never by the application worker.
 	if s.codingAnchorTask(ctx, task) {
-		_ = s.store.FinishApplicationDelivery(ctx, task, true)
+		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
 		return
 	}
 	app, closeApp, err := s.applicationAccessRead(ctx, task.AppUserID, "delivery")
 	defer closeApp()
+	// A failed read does not end the task: the next attempt asks again.
+	later := func() { s.deferApplicationTask(ctx, task, time.Minute) }
+	if accessReadFailed(err) {
+		later()
+		return
+	}
 	if err != nil || !app.Active || !slices.Contains(app.AccessTeamIDs(), task.TeamID) {
 		_, _ = s.store.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, task.Version, domain.AgentActivity{Type: "canceled", Body: "Application access was revoked."})
 		return
@@ -605,7 +623,9 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 						cancel()
 						return
 					}
-					if !s.applicationTaskAccessActive(ctx, task) {
+					// Every step of the run checks its access again, so a
+					// failed read here can wait for the next one.
+					if active, err := s.applicationTaskAccess(ctx, task); err == nil && !active {
 						cancel()
 						return
 					}
@@ -624,6 +644,10 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	ctx = context.WithValue(ctx, agentBaseURLKey{}, s.loopAppURL())
 	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://flow.internal/api/agent-tasks/"+task.ID, nil)
 	data, err := s.applicationTaskContext(r, task, false)
+	if accessReadFailed(err) {
+		later()
+		return
+	}
 	if err != nil {
 		_, _ = s.store.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, task.Version, domain.AgentActivity{Type: "canceled", Body: "The application does not have access to this resource. Grant access before retrying."})
 		return
@@ -639,6 +663,10 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	if app.Builtin {
 		var err error
 		r, data, err = s.builtinApplicationContext(r, app, task)
+		if accessReadFailed(err) {
+			later()
+			return
+		}
 		if err != nil {
 			_, _ = s.store.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, task.Version, domain.AgentActivity{Type: "canceled", Body: "The requesting user no longer has access to this resource."})
 			return
@@ -663,24 +691,29 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		return
 	}
 	if task.Status == "active" {
-		_ = s.store.FinishApplicationDelivery(ctx, task, true)
+		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
 		return
 	}
 	target, err := s.agentSessionTarget(ctx, app)
 	if err != nil {
+		later()
 		return
 	}
 	if target.url == "" {
-		_ = s.store.FinishApplicationDelivery(ctx, task, true)
+		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
 		return
 	}
-	success := s.sendAgentSessionEvent(ctx, app, task, data, target)
-	if success {
-		// The agent now has 10 seconds to acknowledge (an activity or an
-		// external URL) before the session shows as unresponsive.
-		_ = s.store.MarkAgentTaskDelivered(ctx, task, time.Now())
+	result := s.sendAgentSessionEvent(ctx, app, task, data, target)
+	success := result == domain.WebhookDeliverySucceeded
+	if result == "" || !success && ctx.Err() != nil {
+		later()
+		return
 	}
-	_ = s.store.FinishApplicationDelivery(ctx, task, success)
+	save, release := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryTimeout)
+	defer release()
+	if err := s.store.FinishApplicationDelivery(save, task, success); err != nil {
+		log.Printf("Finish delivery of application task %s: %v", task.ID, err)
+	}
 }
 
 // appendBuiltinActivity appends the built-in agent's activity at the version
@@ -1217,7 +1250,7 @@ func delegationStartedState(data *domain.Bootstrap, issue domain.Issue, input do
 	if target == "" || issue.Delegate != nil && issue.Delegate.ID == target {
 		return nil, ""
 	}
-	if delegate := userByID(data, target); delegate == nil || !delegate.CanDelegateToTeam(issue.Team) {
+	if delegate := userByID(data, target); delegate == nil || !delegate.CanDelegateToTeam(issue.Team, data.Teams, data.TeamSettings) {
 		return nil, ""
 	}
 	switch issue.State.Type {

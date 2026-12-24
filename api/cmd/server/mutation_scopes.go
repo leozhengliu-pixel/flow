@@ -254,7 +254,7 @@ func trashRestoreScope(ctx context.Context, entryID string) context.Context {
 				if json.Unmarshal(entry.Payload, &value) != nil || value.Issue.ID == "" {
 					return store.MutationScope{}
 				}
-				scope := store.MutationScope{IssueIDs: trashedIssueScopeIDs(value.Issue, entry.Links), Resources: []string{value.Issue.ID}, CreateIssues: true}
+				scope := store.MutationScope{IssueAncestors: true, IssueIDs: trashedIssueScopeIDs(value.Issue, entry.Links), Resources: []string{value.Issue.ID}, CreateIssues: true}
 				// Sub-issues deleted with it are restored with it.
 				for _, child := range data.Trash {
 					var cascaded deletedIssuePayload

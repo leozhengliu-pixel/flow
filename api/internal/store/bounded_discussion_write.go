@@ -444,7 +444,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if err != nil {
 				return err
 			}
-			data.FormerMembers = attempt.lookups.formerMembers
+			data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
 			data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		}
 		// Match the discussion writer's read-only parent inputs. Only the
@@ -494,7 +494,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			}
 			merge(&data)
 		}
-		data.FormerMembers, data.CollaborationUpdates = nil, nil
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if attempt.lookups != nil {
 			if err := attempt.lookups.check(); err != nil {
 				return err

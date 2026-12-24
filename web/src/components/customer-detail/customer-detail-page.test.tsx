@@ -64,8 +64,9 @@ function fixture(overrides: Partial<BootstrapData> = {}) {
 function renderPage(data = fixture()) {
   const onReload = vi.fn().mockResolvedValue(undefined)
   const onBack = vi.fn()
-  render(<MentionShell data={data}><TooltipProvider><CustomerDetailPage data={data} customer={data.customers.find(item => item.id === customer.id)!} onBack={onBack} onReload={onReload}/></TooltipProvider></MentionShell>)
-  return { onReload, onBack }
+  const page = (next: BootstrapData, selected = customer) => <MentionShell data={next}><TooltipProvider><CustomerDetailPage data={next} customer={next.customers.find(item => item.id === selected.id)!} onBack={onBack} onReload={onReload}/></TooltipProvider></MentionShell>
+  const view = render(page(data))
+  return { onReload, onBack, rerenderPage: (next: BootstrapData, selected?: Customer) => view.rerender(page(next, selected)) }
 }
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -232,6 +233,48 @@ describe('CustomerDetailPage (the reference app customer page)', () => {
     renderPage()
     act(() => { fireEvent.keyDown(window, { key: 'r', code: 'KeyR', ctrlKey: true, altKey: !/Mac/.test(navigator.platform) }) })
     expect(document.querySelector('form.customer-need-composer')).not.toBeNull()
+  })
+
+  it('shows a pending issue when another request’s issue loads first', async () => {
+    const data = fixture({ issueCollectionPaged: true, issues: [] })
+    let finish!: () => void
+    api.listIssueRecords.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [makeIssue(), { ...doneIssue, title: 'Earlier title' }] })
+    }))
+    const { rerenderPage } = renderPage(data)
+    rerenderPage({ ...data, issues: [doneIssue] })
+    await act(async () => finish())
+    expect(screen.getByText('Test issue')).toBeVisible()
+    expect(screen.getByText('Shipped thing')).toBeVisible()
+    expect(api.listIssueRecords).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not repeat a lookup for a missing issue when another issue loads', async () => {
+    const data = fixture({ issueCollectionPaged: true, issues: [] })
+    const { rerenderPage } = renderPage(data)
+    await act(async () => {})
+    rerenderPage({ ...data, issues: [doneIssue] })
+    expect(screen.getByText('Shipped thing')).toBeVisible()
+    expect(api.listIssueRecords).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['customer', 'viewer', 'workspace'])('loads the same issue for a new %s and ignores the previous answer', async change => {
+    const data = fixture({ issues: [], customerRequests: [need({ issueId: 'issue-1' }), need({ id: 'other', customerId: 'customer-2', issueId: 'issue-1' })] })
+    let finish!: () => void
+    api.listIssueRecords.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [makeIssue({ title: 'Earlier title' })] })
+    })).mockResolvedValue({ items: [makeIssue()] })
+    const { rerenderPage } = renderPage(data)
+    const next = change === 'viewer' ? { ...data, viewer: { ...data.viewer, id: 'other' } }
+      : change === 'workspace' ? { ...data, workspace: { ...data.workspace, id: 'other' } } : data
+    rerenderPage(next, change === 'customer' ? data.customers[1] : customer)
+    await act(async () => finish())
+    expect(screen.getByText('Test issue')).toBeVisible()
+    expect(screen.queryByText('Earlier title')).toBeNull()
+    expect(api.listIssueRecords).toHaveBeenCalledTimes(2)
+    api.listIssueRecords.mockResolvedValue({ items: [] })
+    await act(async () => rerenderPage(data))
+    expect(screen.queryByText('Test issue')).toBeNull()
   })
 
   it('fetches issues the paged bootstrap does not hold, by id', async () => {

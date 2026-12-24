@@ -18,7 +18,7 @@ type IssueDeleteSelection struct {
 	Key          *domain.APIKey
 }
 
-func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, selection IssueDeleteSelection, payload any, authorize func(domain.Bootstrap, domain.Issue) bool, mutate func(*domain.Bootstrap) error) error {
+func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, selection IssueDeleteSelection, payload any, authorize func(domain.Bootstrap, domain.Issue) bool, mutate func(*domain.Bootstrap, []string) error) error {
 	recordIDs, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	profile := &issueDeleteImage{
 		selection: selection, authorize: authorize, recordIDs: recordIDs,
@@ -34,7 +34,7 @@ func (s *SQLiteStore) DeleteIssueScoped(ctx context.Context, workspace string, s
 	ctx = WithoutIssueRecordMutations(ctx)
 	ctx = withMutationAggregateID(ctx, selection.ID)
 	ctx, _, callback := collectMutationAudit(ctx, workspace, func(data *domain.Bootstrap) (string, error) {
-		return selection.ID, mutate(data)
+		return selection.ID, mutate(data, profile.family)
 	})
 	return s.mutateBoundedScopedImage(ctx, workspace, "issue.deleted", payload, profile, callback)
 }
@@ -52,6 +52,8 @@ type issueDeleteImage struct {
 	recordIDs []string
 	deleting  map[string]bool
 	ordinals  map[string][]int
+	policy    domain.Bootstrap
+	family    []string
 }
 
 func (*issueDeleteImage) kind() scopedImageWriteKind { return scopedImageIssueDelete }
@@ -118,6 +120,7 @@ func (p *issueDeleteImage) checkAccess(ctx context.Context, s *SQLiteStore, tx *
 	}
 	for _, issue := range policy.Data.Issues {
 		if issue.ID == p.selection.ID && p.authorize != nil && p.authorize(policy.Data, issue) {
+			p.policy = policy.Data
 			return nil
 		}
 	}
@@ -196,8 +199,6 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		return nil, errIssueDeleteFamily
 	}
 	if !p.selection.KeepChildren {
-		// A deletion trashes the whole family: follow the sub-issues down
-		// one indexed level at a time, within the same family limit.
 		seen := map[string]bool{}
 		for _, id := range append(slices.Clone(scope.IssueIDs), children...) {
 			seen[id] = true
@@ -226,13 +227,16 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		}
 		queue := []string{p.selection.ID}
 		for i := 0; i < len(queue); i++ {
+			slices.Sort(childrenByParent[queue[i]])
 			for _, child := range childrenByParent[queue[i]] {
-				if !p.deleting[child] {
+				if !p.deleting[child] && (p.selection.Principal == "" || p.authorize(p.policy, records[child].issue)) {
 					p.deleting[child] = true
+					p.policy.Issues = append(p.policy.Issues, records[child].issue)
 					queue = append(queue, child)
 				}
 			}
 		}
+		p.family = queue[1:]
 	}
 	return records, nil
 }

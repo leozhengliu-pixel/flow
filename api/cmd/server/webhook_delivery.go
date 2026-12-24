@@ -47,11 +47,7 @@ const (
 	webhookUserAgent       = "Flow-Webhook"
 )
 
-// webhookRetrySchedule is the delay before each retry; a delivery makes
-// len(webhookRetrySchedule)+1 attempts.
-var webhookRetrySchedule = []time.Duration{time.Minute, time.Hour, 6 * time.Hour}
-
-func webhookMaxAttempts() int { return len(webhookRetrySchedule) + 1 }
+func webhookMaxAttempts() int { return len(domain.WebhookRetrySchedule) + 1 }
 
 // Immediate first attempts run on a bounded pool; deliveries that do not get
 // a slot are picked up by the delivery scheduler a few seconds later.
@@ -1304,26 +1300,30 @@ func (s *server) runWebhookDelivery(ctx context.Context, id string, now time.Tim
 
 // attemptWebhookDelivery sends a claimed delivery once and records the result.
 func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, now time.Time) (domain.WebhookDelivery, error) {
+	return s.sendWebhookAttempt(ctx, delivery, now, s.store.CompleteWebhookDeliveryAttempt)
+}
+
+func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.WebhookDelivery, now time.Time, record func(context.Context, domain.WebhookDelivery, store.WebhookDeliveryOutcome) (domain.WebhookDelivery, error)) (domain.WebhookDelivery, error) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "webhook")
 	defer timing.End()
 	var webhook *domain.Webhook
 	if delivery.Kind != domain.WebhookDeliveryKindLifecycle {
 		item, err := s.store.WebhookForDelivery(ctx, delivery.WorkspaceKey, delivery.WebhookID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
+			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}
 		if err != nil {
 			return delivery, err
 		}
 		if !item.Enabled && delivery.Kind != domain.WebhookDeliveryKindTest {
-			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
+			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}
 		reason, err := s.webhookDeliveryRejection(ctx, item, delivery)
 		if err != nil {
 			return delivery, err
 		}
 		if reason != "" {
-			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now, Error: reason})
+			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now, Error: reason})
 		}
 		webhook = &item
 		// A webhook's URL can change while a retry waits.
@@ -1333,17 +1333,17 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 		return delivery, err
 	}
 	started := time.Now()
-	status, body, sendErr := s.sendWebhookRequest(ctx, delivery, now)
+	status, body, sendErr := s.sendWebhookRequest(ctx, &delivery, now)
 	outcome := store.WebhookDeliveryOutcome{Succeeded: sendErr == nil, ResponseStatus: status, ResponseBody: body, Duration: time.Since(started), At: now}
 	if sendErr != nil {
 		outcome.Error = sendErr.Error()
 		if delivery.Attempt+1 < delivery.MaxAttempts {
-			index := min(delivery.Attempt, len(webhookRetrySchedule)-1)
-			next := now.Add(webhookRetrySchedule[index])
+			index := min(delivery.Attempt, len(domain.WebhookRetrySchedule)-1)
+			next := now.Add(domain.WebhookRetrySchedule[index])
 			outcome.NextAttemptAt = &next
 		}
 	}
-	completed, err := s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, outcome)
+	completed, err := record(ctx, delivery, outcome)
 	if err != nil {
 		return completed, err
 	}
@@ -1354,23 +1354,25 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 }
 
 // sendWebhookRequest posts the delivery with a fresh timestamp and signature.
-func (s *server) sendWebhookRequest(ctx context.Context, delivery domain.WebhookDelivery, now time.Time) (int, string, error) {
+func (s *server) sendWebhookRequest(ctx context.Context, delivery *domain.WebhookDelivery, now time.Time) (int, string, error) {
 	timestamp := now.UnixMilli()
 	body := webhookBodyWithTimestamp(delivery.Payload, timestamp)
 	if err := integrationEndpointError(ctx, delivery.URL, s.authDisabled, outboundTrustedPrivate); err != nil {
+		delivery.SendResult = domain.WebhookDeliveryFailed
 		return 0, "", errors.New("endpoint not allowed: " + err.Error())
 	}
 	secret, _, err := s.store.WebhookSigningSecret(ctx, delivery.SecretRef)
 	if err != nil {
 		return 0, "", fmt.Errorf("signing secret unavailable: %w", err)
 	}
+	delivery.SendResult = domain.WebhookDeliveryFailed
 	ctx, cancel := context.WithTimeout(ctx, webhookDeliveryTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, delivery.URL, bytes.NewReader(body))
 	if err != nil {
 		return 0, "", err
 	}
-	setWebhookHeaders(request.Header, delivery, timestamp, secret, body)
+	setWebhookHeaders(request.Header, *delivery, timestamp, secret, body)
 	client := secureOutboundClient(webhookDeliveryTimeout, outboundTrustedPrivate)
 	if s.authDisabled && safeLocalDevelopmentURL(delivery.URL) {
 		client = &http.Client{Timeout: webhookDeliveryTimeout}
@@ -1391,6 +1393,7 @@ func (s *server) sendWebhookRequest(ctx context.Context, delivery domain.Webhook
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return response.StatusCode, text, fmt.Errorf("HTTP %d", response.StatusCode)
 	}
+	delivery.SendResult = domain.WebhookDeliverySucceeded
 	return response.StatusCode, text, nil
 }
 

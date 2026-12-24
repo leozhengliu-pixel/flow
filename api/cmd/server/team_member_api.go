@@ -266,6 +266,8 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 	if len(changes) == 0 || workspace == "" {
 		return
 	}
+	// The change is committed, so it is recorded even when the request has ended.
+	ctx = context.WithoutCancel(ctx)
 	names := s.teamMemberNames(ctx, workspace)
 	defer names.closeUnscoped()
 	if names.err != nil {
@@ -273,7 +275,7 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 		return
 	}
 	names.decorate(changes)
-	ctx = store.WithMetadataFields(context.WithoutCancel(ctx), "auditLog")
+	ctx = store.WithMetadataFields(ctx, "auditLog")
 	if actor.committedWorkspaceID != "" && s.store.BoundedMetadataEnabled() {
 		var staged domain.Bootstrap
 		appendTeamMemberAudit(&staged, actor, names, reason, changes, extra)
@@ -315,6 +317,7 @@ func developmentTeamMemberAudit(data *domain.Bootstrap, r *http.Request, reason 
 // origin to an origin mismatch.
 func writeTeamMemberError(w http.ResponseWriter, err error, kept *domain.TeamMemberKept) {
 	var mismatch store.TeamMemberOriginMismatchError
+	var refusal teamMembershipRefusal
 	switch {
 	case errors.As(err, &mismatch):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "TEAM_MEMBER_ORIGIN_MISMATCH", "origin": mismatch.Origin})
@@ -324,6 +327,8 @@ func writeTeamMemberError(w http.ResponseWriter, err error, kept *domain.TeamMem
 			body["origin"] = kept.Origin
 		}
 		writeJSON(w, http.StatusConflict, body)
+	case errors.As(err, &refusal):
+		writeError(w, http.StatusForbidden, refusal.Error())
 	case errors.Is(err, store.ErrInvalidTeamMemberOrigin):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, errLastActiveTeam):
@@ -381,6 +386,9 @@ func (s *server) changeTeamMember(r *http.Request, workspace, workspaceID string
 				return store.TeamMembershipChangeResult{}, errLastActiveTeam
 			}
 		}
+	}
+	if request.Member {
+		checkTeamMembershipGains(r, &request)
 	}
 	result, err := s.store.ChangeTeamMembership(r.Context(), request)
 	if err == nil && !request.DryRun {
@@ -775,7 +783,14 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(addIDs)
 	for _, userID := range addIDs {
-		changed, err := s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: team.ID, UserID: userID, Member: true, Role: "member", Origin: origin, DryRun: input.DryRun})
+		request := store.TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: team.ID, UserID: userID, Member: true, Role: "member", Origin: origin, DryRun: input.DryRun}
+		checkTeamMembershipGains(r, &request)
+		changed, err := s.store.ChangeTeamMembership(r.Context(), request)
+		var refusal teamMembershipRefusal
+		if errors.As(err, &refusal) {
+			result.Skipped = append(result.Skipped, domain.TeamMemberKept{TeamID: team.ID, UserID: userID, Reason: domain.TeamMemberSkippedNotAllowed})
+			continue
+		}
 		if err != nil {
 			audit(append(slices.Clone(result.Added), result.Removed...))
 			writeTeamMemberError(w, err, nil)
@@ -870,7 +885,7 @@ func (s *server) scimTeamMemberActor(r *http.Request, groupID, groupName string)
 	actor := teamMemberAuditActor{actor: domain.User{ID: "scim", Name: "SCIM", DisplayName: "SCIM provisioning"}, source: teamMemberSourceSCIM, meta: map[string]any{}}
 	header := strings.Fields(r.Header.Get("Authorization"))
 	if len(header) == 2 && strings.EqualFold(header[0], "Bearer") {
-		if token, err := s.store.SCIMTokenIdentity(r.Context(), header[1]); err == nil {
+		if token, err := s.store.SCIMTokenIdentity(context.WithoutCancel(r.Context()), header[1]); err == nil {
 			actor.meta["scimTokenId"] = token.ID
 			actor.meta["scimTokenName"] = token.Name
 			actor.bot = &domain.ActorBot{ID: token.ID, Type: "scim", Name: token.Name}
@@ -889,7 +904,7 @@ func (s *server) scimTeamMemberActor(r *http.Request, groupID, groupName string)
 // the memberships SCIM added or removed.
 func (s *server) syncSCIMGroupTeam(r *http.Request, workspace, workspaceID string, group store.SCIMGroup, teamID string) error {
 	changes, err := s.store.SyncSCIMGroupTeamChanges(r.Context(), workspaceID, group.ID, teamID)
-	if err == nil {
+	if err == nil || len(changes) != 0 {
 		s.recordTeamMemberAudit(r.Context(), workspace, s.scimTeamMemberActor(r, group.ID, group.DisplayName), teamMemberReasonSCIMGroupSync, changes, nil)
 	}
 	return err

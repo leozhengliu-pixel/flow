@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,15 +16,21 @@ import (
 )
 
 func TestInlineDocumentEditorSnapshot(t *testing.T) {
-	// Network databases normally enable checkpoints. Exercise inline reads
-	// with the same explicit mode on the writer and its peer.
 	config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
 	config.DocumentCheckpoints = new(false)
-	repo, err := store.OpenDatabase(config)
-	if err != nil {
-		t.Fatal(err)
+	repo := openScaleServerTestStore(t, config)
+	// Recovery also covers outstanding receipts from other workspaces.
+	// Only that database-wide state requires a separate database.
+	if repo.DocumentCheckpointRecoveryEnabled() {
+		if config.Driver == "sqlite" {
+			config.Path = filepath.Join(t.TempDir(), "inline.db")
+		} else {
+			config = metadataPrepareDatabase(t)
+			config.DocumentCheckpoints = new(false)
+		}
+		repo = openScaleServerTestStore(t, config)
 	}
-	db := newScaleDatabaseForStore(t, repo, config, true)
+	db := newScaleDatabaseForStore(t, repo, config, false)
 	reader, err := store.OpenDatabase(db.config)
 	if err != nil {
 		t.Fatal(err)

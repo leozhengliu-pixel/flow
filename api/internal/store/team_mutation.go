@@ -165,13 +165,15 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspaceKey, base, baseKnown)
 		actor, hasActor := actorFromContext(ctx)
 		var settingsMembership issueQueryMembership
+		var allowMoved movedTeamMembers
 		if tx != nil {
 			tx.ctx = ctx
 			var err error
-			settingsMembership, err = s.authorizeTeamSettingsWrite(ctx, tx, &current, mutationAggregateID(ctx), actor, patch.authorization)
+			settingsMembership, err = s.authorizeTeamSettingsWrite(ctx, tx, &current, mutationAggregateID(ctx), settingsInput, actor, patch.authorization)
 			if err != nil {
 				return err
 			}
+			allowMoved = patch.authorization.movedMembers(actor.ID, settingsMembership)
 		}
 		domain.EnsureTeamDirectory(&current)
 		next := current
@@ -294,6 +296,14 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 		}
 		if len(upserts) > 0 || membersChanged || teamMembersChanged || cascade != nil {
+			payload := payload
+			if tx != nil && settingsInput.ParentTeamID != nil && *settingsInput.ParentTeamID == snap.oldSettings.ParentTeamID {
+				// The same parent team again moves nobody: its members stay as
+				// they are.
+				unmoved := settingsInput
+				unmoved.ParentTeamID = nil
+				payload = unmoved
+			}
 			payloadRaw, err := json.Marshal(payload)
 			if err != nil {
 				rollbackTeamMutation(&next, &snap, aggregateID)
@@ -301,7 +311,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 			event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregateID, Payload: payloadRaw, PreviousValues: previousValues, CreatedAt: time.Now().UTC()}
 			realtimePayload = enrichRealtimePayload(payloadRaw, teamMutationEntity(&next, aggregateID, snap.teamsLen), eventType)
-			removedIssues, err := s.persistTeamMetadata(ctx, tx, workspaceKey, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade)
+			removedIssues, err := s.persistTeamMetadata(ctx, tx, workspaceKey, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade, allowMoved)
 			if snap.deletion != nil {
 				snap.deletion.removedIssues = removedIssues
 			}
@@ -1098,8 +1108,9 @@ func (s *SQLiteStore) prepareColdTeamWrite(ctx context.Context, tx *sqlTx, works
 
 // persistTeamMetadata writes a team write's records. cascade (a settings
 // write's) also writes back, in the transaction that loaded them, the issue
-// records its cascades changed.
-func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, workspaceKey string, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade) (int64, error) {
+// records its cascades changed. allowMoved decides about the parent teams that
+// the members of a moved team join; nil lets them join.
+func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, workspaceKey string, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade, allowMoved movedTeamMembers) (int64, error) {
 	if cascade != nil {
 		tx = cascade.tx
 	}
@@ -1134,9 +1145,27 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			if err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID); err != nil {
+			gained, err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID)
+			if err != nil {
 				return 0, err
 			}
+			if parentID := next.TeamSettings[event.AggregateID].ParentTeamID; parentID != "" {
+				settings, err := s.unchangedTeamParents(ctx, tx, workspaceKey, &next, parentID)
+				if err != nil {
+					return 0, err
+				}
+				if allowMoved != nil {
+					// A refusal rolls back the move and the memberships.
+					if err := allowMoved(settings, gained); err != nil {
+						return 0, err
+					}
+				}
+			}
+		}
+	}
+	if event != nil && event.Type == "team.created" {
+		if err := s.checkTeamCreator(ctx, tx, workspaceKey, &next, event.AggregateID); err != nil {
+			return 0, err
 		}
 	}
 	var owner *ResourceRead

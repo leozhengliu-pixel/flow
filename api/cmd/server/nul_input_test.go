@@ -67,10 +67,11 @@ func TestNULInputIsStoredWithoutNUL(t *testing.T) {
 }
 
 func testNULInput(t *testing.T, repo *store.SQLiteStore) {
-	service := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+	service := &server{store: repo, uploadPath: t.TempDir()}
 	service.agent.ToolsEnabled, service.agent.WriteTools = true, true
-	handler := newHandler(service)
-	data := repo.Bootstrap()
+	handler := db.handlerFor(t, service, true)
+	data := db.bootstrap(t)
 	workspace := data.Workspace.URLKey
 	team := data.Teams[0].ID
 	suffix := fmt.Sprint(time.Now().UnixNano())
@@ -117,7 +118,7 @@ func testNULInput(t *testing.T, repo *store.SQLiteStore) {
 	ctx := context.WithValue(context.Background(), authUserContextKey{}, data.Viewer)
 	ctx = store.ContextWithActor(ctx, data.Viewer)
 	request := httptest.NewRequest(http.MethodPost, "/api/agent?workspace="+workspace, nil).WithContext(ctx)
-	saved, err := service.executeAgentTool(request, repo.Bootstrap(), domain.AgentToolCall{Name: "save_issue", Arguments: json.RawMessage(`{"title":"Agent\u0000 issue ` + suffix + `","team":"` + team + `","description":"agent\u0000text"}`)})
+	saved, err := service.executeAgentTool(request, db.bootstrap(t), domain.AgentToolCall{Name: "save_issue", Arguments: json.RawMessage(`{"title":"Agent\u0000 issue ` + suffix + `","team":"` + team + `","description":"agent\u0000text"}`)})
 	if err != nil || bytes.Contains(saved, []byte(`\u0000`)) {
 		t.Fatalf("save_issue = %s %v", saved, err)
 	}
@@ -126,6 +127,7 @@ func testNULInput(t *testing.T, repo *store.SQLiteStore) {
 	token := requestJSON[store.SCIMToken](t, handler, http.MethodPost, "/api/scim/tokens?workspace="+workspace, map[string]any{"name": "idp"}, http.StatusCreated)
 	status, body = limitCall(t, handler, http.MethodPost, "/scim/v2/"+workspace+"/Users", map[string]any{"schemas": []string{scimSchemaUser}, "userName": "nul\x00user-" + suffix, "displayName": "Nul\x00 Person"}, map[string]string{"Authorization": "Bearer " + token.Secret})
 	ok("SCIM user", status, body)
+	db.trackSCIMUser(t, body)
 	if body["userName"] != "nuluser-"+suffix {
 		t.Fatalf("SCIM userName stored as %q", body["userName"])
 	}
@@ -139,7 +141,7 @@ func testNULInput(t *testing.T, repo *store.SQLiteStore) {
 
 	// Reads that parse the stored issue JSON in SQL (descriptions in MCP
 	// list_issues) still work with all of the above stored.
-	listed, err := service.executeAgentTool(request, repo.Bootstrap(), domain.AgentToolCall{Name: "list_issues", Arguments: json.RawMessage(`{"limit":250}`)})
+	listed, err := service.executeAgentTool(request, db.bootstrap(t), domain.AgentToolCall{Name: "list_issues", Arguments: json.RawMessage(`{"limit":250}`)})
 	if err != nil {
 		t.Fatalf("list_issues = %v", err)
 	}

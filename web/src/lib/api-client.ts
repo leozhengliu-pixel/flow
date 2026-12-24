@@ -119,7 +119,7 @@ async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Pr
   }
 }
 
-function abortableDelay(ms: number, signal?: AbortSignal | null) {
+export function abortableDelay(ms: number, signal?: AbortSignal | null) {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
