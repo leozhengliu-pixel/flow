@@ -183,9 +183,24 @@ func TestDeliverySchedulerIdleClonesAndEmailDigests(t *testing.T) {
 			s := &server{store: source, mailer: mailer}
 			tick := func(at time.Time) int64 {
 				t.Helper()
+				var recoveryReads atomic.Int32
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+					// Bounded reads also bind a size limit before the workspace.
+					n := len(args)
+					if strings.Contains(query, "kind='delivery'") && n >= 4 && args[n-4] == key && args[n-3] == "delivering" && args[n-1] == "email" {
+						recoveryReads.Add(1)
+					}
+				})
 				before := store.WorkspaceMetadataClonesForTesting()
-				if err := s.processDueDeliveries(t.Context(), at); err != nil {
+				if err := s.processDueDeliveries(ctx, at); err != nil {
 					t.Fatal(err)
+				}
+				var want int32
+				if at.Equal(now) || at.Equal(later) {
+					want = 1
+				}
+				if got := recoveryReads.Load(); got != want {
+					t.Errorf("mail recovery reads at %v = %d, want %d", at, got, want)
 				}
 				return store.WorkspaceMetadataClonesForTesting() - before
 			}
