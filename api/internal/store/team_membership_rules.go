@@ -189,7 +189,7 @@ func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChang
 			continue
 		}
 		lock := ""
-		if locking && request.Member {
+		if locking {
 			lock = " FOR SHARE"
 			if asking == user {
 				lock = " FOR UPDATE"
