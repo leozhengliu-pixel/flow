@@ -12,6 +12,7 @@ func TestScalePolicyCommitStamp(t *testing.T) {
 			f := journalScaleDatabase(t)
 			ctx, ws := t.Context(), f.data.Workspace.URLKey
 			view := coldIncrementalReloadedView(t, f, ws)
+			old, cost := view.workspaces[ws], view.metadataResidency.policy[ws]
 			peer := coldIncrementalReloadedView(t, f, ws)
 			team := f.data.Teams[0].ID
 			scope := MetadataRecordScope{Write: []RecordKey{{Kind: "teams", ID: team}}}
@@ -60,6 +61,14 @@ func TestScalePolicyCommitStamp(t *testing.T) {
 			policy, head, ok := view.residentStamp(ws)
 			if !ok || head != 0 || policy != source.Stamp() || policy.revision != -1 || source.committedStamp() != final {
 				t.Errorf("policy %v head %d source %v committed %v SQL %v", policy, head, source.Stamp(), source.committedStamp(), final)
+			}
+			for _, delayed := range []copyStamp{base, final} {
+				if err := view.installResidentPolicy(ws, old, delayed, 42, cost); err != nil {
+					t.Fatal(err)
+				}
+				if got, head, _ := view.residentStamp(ws); got != policy || head != 0 {
+					t.Fatalf("delayed policy %v certified partial source at %v head %d", delayed, got, head)
+				}
 			}
 			state, err := view.WorkspacePeerState(ctx, ws)
 			if err != nil || state.Current {

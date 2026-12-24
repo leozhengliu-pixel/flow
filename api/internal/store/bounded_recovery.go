@@ -1467,9 +1467,10 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	// Keep the policy and logical swaps together if a newer logical
 	// commit won while its policy stamp was still unknown.
 	if metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
-		len(sources) == 1 && current != nil && metadataStampPrecedes(stamp, current.committedStamp()) {
-		if len(sources) == 1 {
-			markDroppedCommit(current)
+		current != nil && (metadataStampPrecedes(stamp, current.committedStamp()) ||
+			len(sources) == 0 && stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp)) {
+		if len(sources) == 1 && markDroppedCommit(current) {
+			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 		residency.mu.Unlock()
 		s.mu.Unlock()
