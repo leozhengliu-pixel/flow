@@ -218,3 +218,18 @@ func TestExclusiveReservationsQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceRenameLocksMetadataBeforeVersions(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	next := f.data.Workspace
+	next.URLKey = ws + "-moved"
+	ctx := t.Context()
+	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", []any{ws, "ci-project-00"}},
+		rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=?", []any{ws, "ci-project-00"}}, func() error {
+			_, err := f.UpdateWorkspace(ctx, ws, next)
+			return err
+		})
+	if _, err := f.UpdateWorkspace(ctx, next.URLKey, f.data.Workspace); err != nil {
+		t.Fatal(err)
+	}
+}

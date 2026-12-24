@@ -2884,74 +2884,94 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 			data.Teams[index].Name = workspace.Name
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+	prepared := data
+	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		data = prepared
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		// Never let the delta's missing-root fallback recreate a moved key.
+		// SQLite serializes writes. The other databases also need to hold this
+		// workspace identity through the move and any inline project changes.
+		var currentID string
+		err = tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+s.lockClause(), workspaceKey).Scan(&currentID)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && currentID != workspace.ID {
+			return ErrConcurrentWrite
+		}
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if renaming {
+			// Search entries have to move before the metadata update. Hold
+			// the source rows before moving issue records or their versions.
+			if tx.dialect != "sqlite" {
+				table, order := metadataRowLockOrder(tx.dialect)
+				field := "field"
+				if tx.dialect == "postgres" {
+					field += ` COLLATE "C"`
+				}
+				if err := lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? ORDER BY "+field+","+order+" FOR UPDATE", workspaceKey); err != nil {
+					return err
+				}
+			}
+			if err := lockProgressJobsForMove(ctx, tx, workspaceKey); err != nil {
+				return err
+			}
+			if err := renameChatWorkspace(ctx, tx, workspaceKey, workspace.URLKey); err != nil {
+				return err
+			}
+			// Every other workspace_key table, JSON naming the workspace,
+			// credential IDs and token references derived from the key. The
+			// search documents move before the records: on PostgreSQL and MySQL
+			// a trigger writes the moved records' documents under the new key.
+			if _, err := s.applyWorkspaceKeyMove(ctx, tx, move); err != nil {
+				return err
+			}
+			// An issue edit can commit without the coordinator. Once its issue
+			// row has moved, the old key cannot be used to edit it again. Under
+			// read committed, detect jobs inserted after the queue was moved.
+			var late int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM post_commit_jobs WHERE workspace_key=? AND kind=? LIMIT 1`, workspaceKey, PostCommitProjectProgress).Scan(&late)
+			if err == nil {
+				return ErrConcurrentWrite
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET workspace_key=? WHERE workspace_key=?`, workspace.URLKey, workspaceKey); err != nil {
+				return err
+			}
+			if err := recordWorkspaceRename(ctx, tx, workspace.ID, workspaceKey, workspace.URLKey, now); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE workspace_states SET workspace_key=? WHERE workspace_key=?`, workspace.URLKey, workspaceKey); err != nil {
+				return err
+			}
+		}
+		// Only workspace settings and the matching default team can change.
+		// The facade can omit histories and a progress worker can commit while
+		// external objects are being copied. Keep both row and inline projects
+		// as stored, including any publication whose job has already been removed.
+		if err := s.persistMetadataTx(ctx, tx, workspace.URLKey, before, &data); err != nil {
+			return err
+		}
+		viewerRaw, _ := json.Marshal(s.viewer)
+		if err := writeAccountMetadata(ctx, tx, workspace.URLKey, viewerRaw); err != nil {
+			return err
+		}
+		payload, _ := json.Marshal(workspace)
+		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: idgen.New("evt_"), Type: "workspace.updated", AggregateID: workspace.ID, Payload: payload, CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspace.ID}); err != nil {
+			return err
+		}
+		if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
+			return err
+		}
+		return nil
+	}, nil)
 	if err != nil {
-		return domain.Bootstrap{}, err
-	}
-	defer tx.Rollback()
-	// Never let the delta's missing-root fallback recreate a moved key.
-	// SQLite serializes writes. The other databases also need to hold this
-	// workspace identity through the move and any inline project changes.
-	var currentID string
-	err = tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+s.lockClause(), workspaceKey).Scan(&currentID)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && currentID != workspace.ID {
-		return domain.Bootstrap{}, ErrConcurrentWrite
-	}
-	if err != nil {
-		return domain.Bootstrap{}, err
-	}
-	now := time.Now().UTC()
-	if renaming {
-		if err := lockProgressJobsForMove(ctx, tx, workspaceKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if err := renameChatWorkspace(ctx, tx, workspaceKey, workspace.URLKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		// Every other workspace_key table, JSON naming the workspace,
-		// credential IDs and token references derived from the key. The
-		// search documents move before the records: on PostgreSQL and MySQL
-		// a trigger writes the moved records' documents under the new key.
-		if _, err := s.applyWorkspaceKeyMove(ctx, tx, move); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		// An issue edit can commit without the coordinator. Once its issue
-		// row has moved, the old key cannot be used to edit it again. Under
-		// read committed, detect jobs inserted after the queue was moved.
-		var late int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM post_commit_jobs WHERE workspace_key=? AND kind=? LIMIT 1`, workspaceKey, PostCommitProjectProgress).Scan(&late)
-		if err == nil {
-			return domain.Bootstrap{}, ErrConcurrentWrite
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return domain.Bootstrap{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET workspace_key=? WHERE workspace_key=?`, workspace.URLKey, workspaceKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if err := recordWorkspaceRename(ctx, tx, workspace.ID, workspaceKey, workspace.URLKey, now); err != nil {
-			return domain.Bootstrap{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE workspace_states SET workspace_key=? WHERE workspace_key=?`, workspace.URLKey, workspaceKey); err != nil {
-			return domain.Bootstrap{}, err
-		}
-	}
-	// Only workspace settings and the matching default team can change.
-	// The facade can omit histories and a progress worker can commit while
-	// external objects are being copied. Keep both row and inline projects
-	// as stored, including any publication whose job has already been removed.
-	if err := s.persistMetadataTx(ctx, tx, workspace.URLKey, before, &data); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	viewerRaw, _ := json.Marshal(s.viewer)
-	if err := writeAccountMetadata(ctx, tx, workspace.URLKey, viewerRaw); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	payload, _ := json.Marshal(workspace)
-	if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: idgen.New("evt_"), Type: "workspace.updated", AggregateID: workspace.ID, Payload: payload, CreatedAt: now.Format(time.RFC3339Nano), WorkspaceID: workspace.ID}); err != nil {
-		return domain.Bootstrap{}, err
-	}
-	if err := commitWorkspaceKeyMove(ctx, tx, move); err != nil {
 		return domain.Bootstrap{}, err
 	}
 	if renaming {

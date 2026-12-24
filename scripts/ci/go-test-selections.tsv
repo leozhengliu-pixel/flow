@@ -3668,6 +3668,7 @@ dialect	./internal/store	TestWorkspaceReloadQueueCancellation
 dialect	./internal/store	TestWorkspaceReloadQueueMissingBase
 dialect	./internal/store	TestWorkspaceReloadWinner
 dialect	./internal/store	TestWorkspaceRenameCleanupKeepsCurrentRevisions
+dialect	./internal/store	TestWorkspaceRenameLocksMetadataBeforeVersions
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Renaming a workspace retries briefly when an edit is saving at the same time.
 - Updating several Inbox notifications retries briefly when another change is saving the same notifications.
 - Signing in and signing out now retry when a workspace change briefly blocks them.
 - The Projects list keeps a saved summary when a directory refresh overlaps the edit.
