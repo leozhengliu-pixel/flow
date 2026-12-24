@@ -82,13 +82,26 @@ func TestDocumentSaveCatchUpWorker(t *testing.T) {
 				if restarted {
 					t.Fatal("exhausted worker restarted immediately")
 				}
-				waiting := &workspaceReload{reader: make(chan struct{}, 1)}
+				attempt, stop := context.WithCancel(ctx)
+				defer stop()
+				waiting := &workspaceReload{reader: make(chan struct{}, 1), cancelSave: stop}
 				waiting.joinReader()
+				if attempt.Err() == nil {
+					t.Fatal("reader did not interrupt optional work")
+				}
 				if err := s.catchUpSave(ctx, ws, waiting); err != nil || !repo.WorkspaceUnpublished(ws) {
 					t.Fatalf("optional attempt ran before a waiting reader: %v", err)
 				}
 				if err := s.refreshUnpublishedWorkspace(ctx, ws); err != nil {
 					t.Fatal(err)
+				}
+				v.mu.Lock()
+				v.saveRetry[ws] = time.Now().Add(-time.Second)
+				v.mu.Unlock()
+				prior := load
+				load, unlock = miss(`{"title":"Another save"}`)
+				if load == prior {
+					t.Fatal("expected a fresh cycle after the pause")
 				}
 			}
 			if mode == "reader" {

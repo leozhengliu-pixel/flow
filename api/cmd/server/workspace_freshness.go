@@ -30,16 +30,19 @@ import (
 // handling and shared background reload lifetime.
 
 type workspaceVersions struct {
-	mu      sync.Mutex
-	applied map[string]int64
-	loading map[string]*workspaceReload
+	mu        sync.Mutex
+	applied   map[string]int64
+	loading   map[string]*workspaceReload
+	saveRetry map[string]time.Time // next optional refresh after exhaustion
 }
 
 type workspaceReload struct {
 	done    chan struct{}
 	started time.Time
 	err     error
-	// A reader joining a save refresh can end its optional retry delay.
+	// A reader can interrupt the optional attempt and its retry delay.
+	cancelSave  context.CancelFunc
+	exhausted   bool
 	reader      chan struct{}
 	savePending bool // another save asked for a refresh during this load
 }
@@ -256,22 +259,40 @@ func (s *server) catchUpSave(ctx context.Context, workspace string, load *worksp
 			}
 		}
 		s.workspaceVersions.mu.Lock()
+		// The timer and reader can become ready together. Give the reader
+		// priority before entering the build slot, including on attempt one.
+		select {
+		case <-load.reader:
+			s.workspaceVersions.mu.Unlock()
+			return nil
+		default:
+		}
+		attempt, cancel := context.WithCancel(ctx)
+		load.cancelSave = cancel
 		load.savePending = false
 		s.workspaceVersions.mu.Unlock()
-		if s.store.TrySaveCatchUp(ctx, workspace) {
-			return nil
+		done := s.store.TrySaveCatchUp(attempt, workspace)
+		interrupted := attempt.Err() != nil
+		cancel()
+		if done || interrupted {
+			return ctx.Err()
 		}
 	}
+	load.exhausted = true
 	return ctx.Err()
 }
 
-// Called under workspaceVersions.mu. The reader still waits for the
-// current attempt, including validation of any completed swap.
+// Called under workspaceVersions.mu. Only optional work is interruptible.
+// The reader waits for cleanup before it can own the shared slot.
 func (load *workspaceReload) joinReader() {
 	if load.reader != nil {
+		if load.cancelSave != nil {
+			load.cancelSave()
+		}
 		select {
-		case load.reader <- struct{}{}:
+		case <-load.reader:
 		default:
+			close(load.reader)
 		}
 	}
 }
@@ -286,6 +307,10 @@ func (s *server) startWorkspacePeerRefresh(workspace string) *workspaceReload {
 func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Context, string) error) *workspaceReload {
 	versions := &s.workspaceVersions
 	versions.mu.Lock()
+	if syncPeer == nil && time.Now().Before(versions.saveRetry[workspace]) {
+		versions.mu.Unlock()
+		return nil
+	}
 	if versions.loading == nil {
 		versions.loading = map[string]*workspaceReload{}
 	}
@@ -317,6 +342,24 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 				diagnoseWorkspaceReload(load.started, 0, trace, err)
 			}
 			versions.mu.Lock()
+			if load.exhausted {
+				now := time.Now()
+				if versions.saveRetry == nil {
+					versions.saveRetry = make(map[string]time.Time)
+				}
+				for ws, until := range versions.saveRetry {
+					if !now.Before(until) {
+						delete(versions.saveRetry, ws)
+					}
+				}
+				versions.saveRetry[workspace] = now.Add(time.Second)
+				load.savePending = false
+			}
+			select {
+			case <-load.reader:
+				load.savePending = false // The joining reader takes over.
+			default:
+			}
 			load.err = err
 			delete(versions.loading, workspace)
 			close(load.done)
@@ -405,12 +448,13 @@ func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request,
 // reloadWorkspaceTo reloads the workspace unless a reload in flight or done
 // meanwhile already brought it to version target.
 func (s *server) reloadWorkspaceTo(ctx context.Context, workspace string, target int64) error {
-	return s.reloadWorkspaceTarget(ctx, workspace, target, true)
+	return s.reloadWorkspaceTarget(ctx, workspace, target, nil)
 }
 
 // A request waiting for an older install can prove the newer target
 // without rebuilding. A Redis batch has separate event coverage rules.
-func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, target int64, request bool) error {
+func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, target int64, batch []domain.RealtimeEvent) error {
+	request := batch == nil
 	joined := false
 	versions := &s.workspaceVersions
 	bounded := s.store != nil && s.store.BoundedMetadataEnabled()
@@ -435,7 +479,11 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 			select {
 			case <-inFlight.done:
 				if inFlight.reader != nil {
-					// An optional save refresh does not establish a Redis target.
+					// The batch version was sampled before joining. Recheck
+					// its event head against the newly installed snapshot.
+					if batch != nil && s.installedLegacyProjectBatch(ctx, workspace, batch) {
+						return nil
+					}
 					joined = true
 					continue
 				}

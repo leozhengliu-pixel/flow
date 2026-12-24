@@ -386,7 +386,7 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 		} else if one {
 			if s.store.BoundedMetadataEnabled() && versionErr == nil && version > 0 {
 				if !s.installedLegacyProjectBatch(ctx, workspace, batch) {
-					err = s.reloadWorkspaceTarget(ctx, workspace, version, false)
+					err = s.reloadWorkspaceTarget(ctx, workspace, version, batch)
 				}
 			} else {
 				err = s.store.ReloadWorkspace(ctx, workspace)
