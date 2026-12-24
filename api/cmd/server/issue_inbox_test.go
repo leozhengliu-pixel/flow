@@ -156,14 +156,17 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 	recipient, user := f.join(t, "Subscriber", "member", team)
 	peer := open()
 	api := f.host.URL + "/api/"
-	for _, action := range []string{"single", "markRead", "markAllRead", "favorite"} {
+	for _, action := range []string{"single", "markRead", "markAllRead", "favorite", "snooze"} {
 		t.Run(action, func(t *testing.T) {
 			issue := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"teamId": team, "title": action}, workspace, 201)
 			path := api + "issue-records/" + issue.ID
 			authRequest[domain.Issue](t, f.admin, "PATCH", path, map[string]string{"title": "First"}, workspace, 200)
 			first := oneUnreadNotice(t, f, recipient, issue.ID)
-			if action == "favorite" {
+			switch action {
+			case "favorite":
 				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
+			case "snooze":
+				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]time.Time{"snoozedUntil": time.Now().UTC().Add(time.Hour)}, workspace, 200)
 			}
 			method, body := "PATCH", `{"title":"Second"}`
 			if action == "markAllRead" {
@@ -195,7 +198,8 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 					return
 				}
 				input := domain.NotificationBatchInput{Action: action}
-				if action == "markRead" {
+				if action == "markRead" || action == "snooze" {
+					input.Action = "markRead"
 					input.IDs = []string{first.ID}
 				}
 				if count, err := peer.BatchNotificationRecords(t.Context(), workspace, user.ID, input, nil); err != nil || count < 1 {
@@ -205,7 +209,7 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 			w := httptest.NewRecorder()
 			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
 			expected := 1
-			if action == "favorite" {
+			if action == "favorite" || action == "snooze" {
 				expected = 2
 			}
 			if w.Code != 200 || !read || locks == 0 || cfg.Driver != "sqlite" && locks != expected {
