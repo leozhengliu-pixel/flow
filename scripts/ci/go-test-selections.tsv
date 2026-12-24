@@ -3819,6 +3819,7 @@ dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
 dialect	./internal/store	TestWorkspacePurgeAndRenameOrder
 dialect	./internal/store	TestWorkspacePurgeOverlappingPostgresBatches
 dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows
+dialect	./internal/store	TestWorkspacePurgePostgresUpdatedRow
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestWorkspaceReloadFullRetry
 dialect	./internal/store	TestWorkspaceReloadGenerationTrace

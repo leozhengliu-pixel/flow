@@ -1458,6 +1458,16 @@ func (s *SQLiteStore) deleteWorkspaceRows(ctx context.Context, target WorkspaceP
 		deleted := rowsAffected(result)
 		total += deleted
 		if deleted < workspacePurgeBatch {
+			if s.dialect == "postgres" {
+				// A locked row can have a newer ctid than the DELETE snapshot.
+				var more bool
+				if err := s.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+table+" WHERE "+column+"=?)", value).Scan(&more); err != nil {
+					return total, err
+				}
+				if more {
+					continue
+				}
+			}
 			return total, nil
 		}
 	}

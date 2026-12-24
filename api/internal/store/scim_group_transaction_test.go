@@ -289,7 +289,7 @@ func TestDirectoryTeamSyncAfterPeerRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.DeleteWorkspace(ctx, renamed.URLKey)
-	// First sync with only the old copy, then remove with both copies installed.
+	// Both the first add and the first removal start with only the old copy.
 	observed := WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
 		parent := strings.Contains(query, "field='teamSettings' AND record_key")
 		tree := strings.Contains(query, "field IN ('teamSettings','teams')")
@@ -301,17 +301,55 @@ func TestDirectoryTeamSyncAfterPeerRename(t *testing.T) {
 	if err != nil || len(changes) != 1 || changes[0].UserID != user {
 		t.Fatalf("add after rename: %v, %v", changes, err)
 	}
-	if err := peer.ReloadWorkspace(ctx, renamed.URLKey); err != nil {
-		t.Fatal(err)
+	if peer.HasWorkspace(renamed.URLKey) {
+		t.Fatal("expected only the old key before cleanup")
 	}
+	remove := func(wantEvents int) {
+		t.Helper()
+		if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, nil); err != nil {
+			t.Fatal(err)
+		}
+		removed, err := peer.SyncSCIMGroupTeamChanges(observed, ws, group, team)
+		if err != nil || len(removed) != 1 || removed[0].UserID != user {
+			t.Fatalf("remove after rename: %v, %v", removed, err)
+		}
+		var events int
+		if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='team_member.cleaned_up' AND aggregate_id=?", ws, eventAggregateKey(team)).Scan(&events); err != nil || events != wantEvents {
+			t.Fatalf("cleanup events for renamed workspace: %d, want %d: %v", events, wantEvents, err)
+		}
+	}
+	remove(1)
 	if !peer.HasWorkspace(old) || !peer.HasWorkspace(renamed.URLKey) {
 		t.Fatal("expected both keys on the peer")
 	}
-	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, nil); err != nil {
+
+	// Only the renamed copy has the parent. Repeated lookups must agree
+	// regardless of the order in which the two keys appear in the map.
+	const parent = "renamed-parent"
+	createScopedTeam(t, f.SQLiteStore, renamed.URLKey, parent)
+	patchTeamParent(t, f.SQLiteStore, renamed.URLKey, team, parent)
+	peer.SetWorkspaceCoordinator(deletionCoordinator{})
+	for range 64 {
+		current, key, ok := peer.currentWorkspaceByID(ctx, ws)
+		if !ok || key != renamed.URLKey || current.TeamSettings[team].ParentTeamID != parent {
+			t.Fatalf("current workspace %q, parent %q", key, current.TeamSettings[team].ParentTeamID)
+		}
+	}
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, []string{user}); err != nil {
 		t.Fatal(err)
 	}
 	changes, err = peer.SyncSCIMGroupTeamChanges(observed, ws, group, team)
-	if err != nil || len(changes) != 1 || changes[0].UserID != user {
-		t.Fatalf("remove after rename: %v, %v", changes, err)
+	if err != nil || len(changes) != 2 {
+		t.Fatalf("add with parent after rename: %+v, %v", changes, err)
 	}
+	want := map[string]bool{team: false, parent: true}
+	for _, change := range changes {
+		inherited, ok := want[change.TeamID]
+		if !ok || change.UserID != user || change.TeamKey != change.TeamID || change.Inherited != inherited {
+			t.Fatalf("unexpected team change after rename: %+v", change)
+		}
+		delete(want, change.TeamID)
+	}
+	peer.SetWorkspaceCoordinator(nil)
+	remove(2)
 }

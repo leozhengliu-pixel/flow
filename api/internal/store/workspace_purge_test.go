@@ -878,3 +878,51 @@ func TestWorkspacePurgeAndRenameOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspacePurgePostgresUpdatedRow(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if normalizeDatabaseDriver(config.Driver) != "postgres" {
+		t.Skip("PostgreSQL ctid batches")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ctx := t.Context()
+	target := WorkspacePurgeTarget{Key: f.data.Workspace.URLKey, ID: f.data.Workspace.ID}
+	upload := FileUpload{ID: idgen.New("row-"), WorkspaceKey: target.Key, UserID: f.data.Viewer.ID, ObjectKey: idgen.New("file-")}
+	if err := f.RecordStoredUpload(ctx, upload, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM file_uploads WHERE id=? FOR UPDATE", upload.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Change the tuple after the delete has selected it and is waiting for its lock.
+	done := make(chan struct{})
+	var deleted int64
+	var purgeErr error
+	go func() {
+		defer close(done)
+		deleted, purgeErr = f.deleteWorkspaceRows(ctx, target, "file_uploads", "workspace_key", target.Key)
+	}()
+	if !awaitRowLockWait(t, f.SQLiteStore, done) {
+		t.Fatal("delete did not wait for the upload", purgeErr)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE file_uploads SET title='updated' WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if purgeErr != nil || deleted != 1 {
+		t.Fatalf("deleted %d uploads: %v", deleted, purgeErr)
+	}
+	if _, err := f.FileUpload(ctx, id); !errors.Is(err, ErrFileUploadNotFound) {
+		t.Fatal("updated upload still present", err)
+	}
+}
