@@ -102,8 +102,11 @@ func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
 		reader, scope, links := documentReadingScope(data)
 		check := func(want string) {
 			read, _ := DocumentReading(data, doc)
-			if full := bootstrapDocumentVisible(&reader, doc, scope, links); read != full || read != (want != "none") {
-				t.Errorf("%s links %v: point read %t, full read %t, want role %q", tc.role, tc.links, read, full, want)
+			// A direct public team can keep the row in the projection even
+			// when none of the document's grants match the viewer.
+			wantRead := tc.role == "member" || want != "none"
+			if full := bootstrapDocumentVisible(&reader, doc, scope, links); read != full || read != wantRead {
+				t.Errorf("%s links %v: point read %t, full read %t, want %t", tc.role, tc.links, read, full, wantRead)
 			}
 			if single, many := DocumentRole(data, doc, nil), batch.Role(doc); single != want || many != want {
 				t.Errorf("%s links %v: point %q, batch %q, want %q", tc.role, tc.links, single, many, want)

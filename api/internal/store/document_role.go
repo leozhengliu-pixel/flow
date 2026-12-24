@@ -158,8 +158,10 @@ func (e *DocumentRoleEvaluator) readableRole(document domain.Document) string {
 				view.ViewerTeamIDs = append(view.ViewerTeamIDs, id)
 			}
 		}
-		view.Teams = sliceWithoutHiddenDocuments(view.Teams, func(t domain.Team) bool { return t.ArchivedAt != nil })
-		e.grants = NewDocumentGrantEvaluator(view)
+		// Inherited workspace grants use the same directory and content
+		// decisions as the read, including the parents of linked teams.
+		e.grants = newDocumentGrantEvaluator(&view)
+		e.grants.links, e.grants.content = e.links, e.scope.Content
 	}
 	return e.grants.Role(document)
 }
@@ -189,10 +191,16 @@ type DocumentGrantEvaluator struct {
 }
 
 func NewDocumentGrantEvaluator(data domain.Bootstrap) *DocumentGrantEvaluator {
+	g := newDocumentGrantEvaluator(&data)
+	g.links = NewDocumentLinkScope(data.Teams, data.TeamSettings)
+	return g
+}
+
+func newDocumentGrantEvaluator(data *domain.Bootstrap) *DocumentGrantEvaluator {
 	g := &DocumentGrantEvaluator{
 		viewerID: data.Viewer.ID, viewerRole: data.ViewerRole, workspaceID: data.Workspace.ID, workspaceKey: data.Workspace.URLKey,
 		app: data.Viewer.App, active: data.Viewer.Active, appTeamIDs: data.Viewer.AppTeamIDs,
-		viewerTeamIDs: data.ViewerTeamIDs, teamMembers: data.TeamMembers, links: NewDocumentLinkScope(data.Teams, data.TeamSettings),
+		viewerTeamIDs: data.ViewerTeamIDs, teamMembers: data.TeamMembers,
 		member: make(map[string]bool, max(len(data.ViewerTeamIDs), min(len(data.Teams), len(data.TeamMembers)))),
 	}
 	for _, id := range data.ViewerTeamIDs {

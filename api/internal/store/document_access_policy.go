@@ -74,8 +74,13 @@ func documentReadingScope(data domain.Bootstrap) (domain.Bootstrap, bootstrapTea
 	data.TeamMembers = members
 	allowed := visibleTeamSet(&data, userID, role)
 	scope := viewerTeamScope(data, allowed, userID, role)
-	teams := sliceWithoutHiddenDocuments(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
-	return data, scope, NewDocumentLinkScope(teams, data.TeamSettings)
+	return data, scope, scope.documentLinks(&data)
+}
+
+func (scope bootstrapTeamScope) documentLinks(data *domain.Bootstrap) *DocumentLinkScope {
+	links := NewDocumentLinkScope(data.Teams, data.TeamSettings)
+	links.visible = scope.Teams
+	return links
 }
 
 // HideRestrictedDocumentLinks removes the denormalized resource entries of
