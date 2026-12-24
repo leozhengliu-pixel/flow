@@ -177,7 +177,7 @@ func TestInvitationSuspensionDate(t *testing.T) {
 	if err := f.SuspendMember(ctx, ws, person.ID); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := f.AcceptInvitation(ctx, invite(person, "member").Token, person.ID); err != nil || result.Role != "Admin" {
+	if result, err := f.AcceptInvitation(ctx, invite(person, "member").Token, person.ID); err != nil || result.Role != "Member" {
 		t.Fatalf("returning administrator: %q, %v", result.Role, err)
 	}
 	unknown := originTestMember(t, f.SQLiteStore, f.data, "Undated "+ws)

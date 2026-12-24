@@ -1684,7 +1684,7 @@ func (s *SQLiteStore) AcceptInvitation(ctx context.Context, token, userID string
 	return accepted.Membership, err
 }
 
-// A returning member may regain a higher role. Active members keep their
+// Suspended members return at the invited role. Active members keep their
 // role unless they are guests accepting a higher role.
 func invitationRole(current, status, invited string, managed bool) string {
 	if managed {
@@ -1696,8 +1696,7 @@ func invitationRole(current, status, invited string, managed bool) string {
 		}
 		return current
 	}
-	order := []string{"guest", "member", "admin", "owner"}
-	if status == "suspended" && slices.Index(order, invited) > slices.Index(order, current) {
+	if status == "suspended" && validWorkspaceRole(invited) {
 		return invited
 	}
 	return current
