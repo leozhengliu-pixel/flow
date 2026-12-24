@@ -254,7 +254,7 @@ export function ProjectsPage({
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryRetry, setDirectoryRetry] = useState(0)
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
-  const reconcileDirectory = useRef<((teams: Team[], projects: Project[]) => void) | undefined>(undefined)
+  const reconcileDirectory = useRef<((teams: Team[], projects: Project[], matches: (project: Project) => boolean) => void) | undefined>(undefined)
   const loadMoreDirectory = useRef<(() => Promise<void>) | undefined>(undefined)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
   const [directoryCustomers, setDirectoryCustomers] = useState<{ summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }>({ summaries: {}, customers: [] })
@@ -411,7 +411,7 @@ export function ProjectsPage({
     // inherited from a parent and projects that have lost their last team.
     if (customerData?.issueCollectionPaged && !client) {
       let previous: { teams: Team[]; projects: Project[] } | undefined
-      reconcileDirectory.current = (teams, projects) => {
+      reconcileDirectory.current = (teams, projects, matches) => {
         const before = previous
         previous = { teams, projects }
         if (!before || before.teams === teams) return
@@ -422,10 +422,10 @@ export function ProjectsPage({
           (!scopeTeamId || project.teamIds?.includes(scopeTeamId)) && project.teamIds?.some(id => changed.has(id))
         const rows = directoryRows.current
         const losing = lost.size > 0 && (current !== undefined || rows.some(row => affected(row, lost)))
-        const gaining = added.size > 0 && projects.some(project => affected(project, added))
+        const gaining = added.size > 0 && projects.some(project => affected(project, added) && matches(project))
         if (!losing && !gaining) {
           const limit = cursor && !projectFilterQuery.length ? depth * DIRECTORY_PAGE_SIZE : Infinity
-          if (scopeTeamId || !newWorkspaceProject(before.projects, projects, rows, limit)) return
+          if (scopeTeamId || !newWorkspaceProject(before.projects, projects, rows, limit, matches)) return
         }
         if (losing) {
           // Keep shared projects and the existing scroll container. An older
@@ -483,9 +483,6 @@ export function ProjectsPage({
       current?.abort()
     }
   }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
-  useEffect(() => {
-    reconcileDirectory.current?.(teams, projects)
-  }, [teams, projects, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
@@ -543,6 +540,20 @@ export function ProjectsPage({
     month: new Intl.DateTimeFormat(dateLocale, { month: 'short', year: 'numeric' }),
     day: new Intl.DateTimeFormat(dateLocale, { month: 'short', day: 'numeric' }),
   }), [dateLocale])
+  useEffect(() => {
+    reconcileDirectory.current?.(teams, projects, project => {
+      if (!activeFilters.length) return true
+      const item = toPageItem(project, undefined, itemIndexes, undefined, milestoneProgress, dateFormats)
+      return activeFilters.every(filter => {
+        // Only the directory has customer summaries. Its milestone filter
+        // checks all milestones, including ones the row does not display.
+        if (filter.field === 'customers') return true
+        if (filter.field !== 'milestones') return matchesProjectFilter(item, filter)
+        const matched = filter.values.some(({ id }) => project.milestones?.some(m => m.id === id || m.name === id))
+        return filter.operator === 'is' ? matched : !matched
+      })
+    })
+  }, [teams, projects, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
   const items = useMemo(() => scopedProjects.map(project => ({
     ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id]?.[0], milestoneProgress, dateFormats),
     ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
@@ -1019,7 +1030,7 @@ export function ProjectsPage({
 
 // A purge can make a project workspace-wide even for someone who never saw
 // the team. The first lookup can contain only favorites, so check loaded rows too.
-function newWorkspaceProject(before: Project[], after: Project[], rows: Project[], limit: number) {
+function newWorkspaceProject(before: Project[], after: Project[], rows: Project[], limit: number, matches: (project: Project) => boolean) {
   if (before === after) return false
   const unassigned = (project: Project) => !project.archivedAt && !project.teamIds?.length
   const known = new Set(before.filter(unassigned).map(project => project.id))
@@ -1028,7 +1039,7 @@ function newWorkspaceProject(before: Project[], after: Project[], rows: Project[
   for (const project of after) {
     if (project.archivedAt) continue
     if (++active > limit) break
-    if (unassigned(project) && !known.has(project.id)) return true
+    if (unassigned(project) && !known.has(project.id) && matches(project)) return true
   }
   return false
 }

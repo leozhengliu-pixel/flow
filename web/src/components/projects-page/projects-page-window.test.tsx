@@ -35,8 +35,8 @@ function scope() {
   return { data: client.adapt(), client }
 }
 
-function page(data: BootstrapData, projects = data.projects) {
-  return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data.issueCollectionPaged ? data : undefined}/></WorkspaceStoreProvider></I18nProvider>
+function page(data: BootstrapData, projects = data.projects, options: Pick<ComponentProps<typeof ProjectsPage>, 'savedView' | 'scopeTeamId'> = {}) {
+  return <I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}><ProjectsPage projects={projects} projectStatuses={data.projectStatuses} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data.issueCollectionPaged ? data : undefined} {...options}/></WorkspaceStoreProvider></I18nProvider>
 }
 
 const ids = () => captured.data!.groups.flatMap(group => group.projects.map(project => project.id))
@@ -456,6 +456,28 @@ it('coalesces successive authorized directory changes from anonymous team events
   await advance(30000)
   expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
   expect(ids().sort()).toEqual(data.projects.map(item => item.id).sort())
+})
+
+it.each(['saved', 'team', 'milestone'])('skips gains outside a %s project list', async kind => {
+  const data = makeBootstrap({ projects: [project], issueCollectionPaged: true })
+  const field = kind === 'milestone' ? 'milestones' : 'teams'
+  const savedView = { id: 'one-team', name: 'One team', filters: [{ id: field, field, operator: 'is', values: [{ id: 'team-1' }] }] } as unknown as NonNullable<ComponentProps<typeof ProjectsPage>['savedView']>
+  const options = kind === 'team' ? { scopeTeamId: 'team-1' } : { savedView }
+  const items = kind === 'milestone' ? [] : [project]
+  api.listProjectRecords.mockResolvedValueOnce({ items, total: items.length, hasMore: false })
+  const mounted = render(page(data, data.projects, options))
+  await waitFor(() => expect(captured.data!.loading).toBe(false))
+  vi.useFakeTimers()
+  const other = { ...data.teams[0], id: 'other' }
+  const next = { ...data, teams: [...data.teams, other], projects: [project, { ...project, id: 'elsewhere', teamIds: ['other'] }] }
+  mounted.rerender(page(next, next.projects, options))
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+  const unassigned = [...next.projects, { ...project, id: 'unassigned', teamIds: [] }]
+  mounted.rerender(page({ ...next, teams: [...next.teams] }, unassigned, options))
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+  expect(ids()).toEqual(items.map(item => item.id))
 })
 
 it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {
