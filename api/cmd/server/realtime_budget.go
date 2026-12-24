@@ -69,6 +69,11 @@ func (b *realtimeBudget) retainEvent(event domain.RealtimeEvent) bool {
 // retainEventWithReservation transfers an owned work reservation to the frame.
 // On failure it leaves the reservation intact and returns the required bytes.
 func (b *realtimeBudget) retainEventWithReservation(event domain.RealtimeEvent, reserved int64) int64 {
+	return b.retainEventFrom(event, reserved, b.acquire)
+}
+
+// retainEventFrom takes what the reservation does not cover from acquire.
+func (b *realtimeBudget) retainEventFrom(event domain.RealtimeEvent, reserved int64, acquire func(int64) bool) int64 {
 	if b == nil {
 		return 0
 	}
@@ -81,7 +86,7 @@ func (b *realtimeBudget) retainEventWithReservation(event domain.RealtimeEvent, 
 		size += int64(realtimeEventBytes(event)) + 512
 	}
 	delta := size - reserved
-	if delta > 0 && !b.acquire(delta) {
+	if delta > 0 && !acquire(delta) {
 		return size
 	}
 	if entry == nil {
@@ -255,6 +260,12 @@ func (s *realtimeSubscriber) releaseLocked(key realtimeEventKey, size int) {
 }
 
 func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
+	return s.pushFrom(event, s.budget.acquire)
+}
+
+// pushFrom queues an event and pays for it with acquire. An opening stream
+// uses its own share: the openings can hold the whole budget between them.
+func (s *realtimeSubscriber) pushFrom(event domain.RealtimeEvent, acquire func(int64) bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reconcileLocked()
@@ -263,7 +274,7 @@ func (s *realtimeSubscriber) push(event domain.RealtimeEvent) bool {
 	if s.maxBytes > 0 {
 		limit = s.maxBytes
 	}
-	if s.closed || s.retained+size > limit || !s.budget.retainEvent(event) {
+	if s.closed || s.retained+size > limit || s.budget.retainEventFrom(event, 0, acquire) != 0 {
 		return false
 	}
 	select {
@@ -293,6 +304,10 @@ func (s *realtimeSubscriber) releaseEvent(event domain.RealtimeEvent) {
 }
 
 func (s *realtimeSubscriber) collapse(event domain.RealtimeEvent) {
+	s.collapseFrom(event, s.budget.acquire)
+}
+
+func (s *realtimeSubscriber) collapseFrom(event domain.RealtimeEvent, acquire func(int64) bool) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -310,7 +325,7 @@ drain:
 	}
 	s.pending = nil
 	s.mu.Unlock()
-	if !s.push(domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: event.CreatedAt}) {
+	if !s.pushFrom(domain.RealtimeEvent{ID: event.ID, Type: "workspace.resync_required", CreatedAt: event.CreatedAt}, acquire) {
 		s.mu.Lock()
 		if !s.closed {
 			s.closed = true
