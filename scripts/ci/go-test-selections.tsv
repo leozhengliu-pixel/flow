@@ -1656,6 +1656,7 @@ dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
 dialect	./internal/store	TestIssueInboxPayloadChangedAfterHeader
 dialect	./internal/store	TestIssueInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
+dialect	./internal/store	TestIssueInboxRepeatedRead
 dialect	./internal/store	TestIssueInboxUsesLockedRows
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
