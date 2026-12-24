@@ -456,6 +456,19 @@ func (s *SQLiteStore) withDeletionLock(ctx context.Context, workspaceKey string,
 	return s.coordinator.WithWorkspaceLock(ctx, "__workspace_deletion__:"+workspaceKey, action)
 }
 
+// Serialize a rename and the first receipt on the workspace row.
+func (s *SQLiteStore) lockPurgeKey(ctx context.Context, tx *sqlTx, id, key string) error {
+	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		return err
+	}
+	var current string
+	err := tx.QueryRowContext(ctx, "SELECT workspace_key FROM workspace_states WHERE workspace_id=?"+s.lockClause(), id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && current != key {
+		return ErrWorkspaceKeyReused
+	}
+	return err
+}
+
 // BeginWorkspacePurge records that the purge of a workspace whose deletion
 // was requested at or before cutoff starts now. It returns false when the
 // deletion was canceled (or requested later) meanwhile. A receipt that
@@ -498,12 +511,20 @@ func (s *SQLiteStore) BeginWorkspacePurge(ctx context.Context, workspaceKey stri
 			return nil
 		}
 		now := time.Now().UTC()
-		receipt = WorkspaceDeletionReceipt{WorkspaceID: workspace.ID, WorkspaceKey: workspace.URLKey, RequestRef: s.deletionRequestRef(ctx, workspace.ID), RequestedAt: requested.UTC(), StartedAt: now, Status: WorkspacePurgePurging, Counts: map[string]int64{}}
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO workspace_deletion_receipts(`+workspaceReceiptColumns+`) VALUES(?,?,?,?,?,'',?,'{}',NULL) ON CONFLICT DO NOTHING`, receipt.WorkspaceID, receipt.WorkspaceKey, receipt.RequestRef, formatStoredTime(receipt.RequestedAt), formatStoredTime(now), receipt.Status); err != nil {
+		receipt = WorkspaceDeletionReceipt{WorkspaceID: workspace.ID, WorkspaceKey: workspaceKey, RequestRef: s.deletionRequestRef(ctx, workspace.ID), RequestedAt: requested.UTC(), StartedAt: now, Status: WorkspacePurgePurging, Counts: map[string]int64{}}
+		err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+			if err := s.lockPurgeKey(ctx, tx, workspace.ID, workspaceKey); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO workspace_deletion_receipts(`+workspaceReceiptColumns+`) VALUES(?,?,?,?,?,'',?,'{}',NULL) ON CONFLICT DO NOTHING`, receipt.WorkspaceID, receipt.WorkspaceKey, receipt.RequestRef, formatStoredTime(receipt.RequestedAt), formatStoredTime(now), receipt.Status)
 			return err
+		})
+		if errors.Is(err, ErrWorkspaceKeyReused) {
+			receipt = WorkspaceDeletionReceipt{}
+			return nil
 		}
-		started = true
-		return nil
+		started = err == nil
+		return err
 	})
 	return receipt, started, err
 }
@@ -1013,11 +1034,12 @@ func (s *SQLiteStore) purgeTargetInCatalog(ctx context.Context, target Workspace
 	if target.Key == "" || target.ID == "" {
 		return false, fmt.Errorf("purge needs the workspace URL key and ID")
 	}
-	id, err := s.WorkspaceIDForKey(ctx, target.Key)
-	if errors.Is(err, ErrAuthForbidden) {
+	var id, key string
+	err := s.db.QueryRowContext(ctx, `SELECT workspace_id,workspace_key FROM workspace_states WHERE workspace_key=? OR workspace_id=?`, target.Key, target.ID).Scan(&id, &key)
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	if err == nil && id != target.ID {
+	if err == nil && (id != target.ID || key != target.Key) {
 		return false, ErrWorkspaceKeyReused
 	}
 	return err == nil, err

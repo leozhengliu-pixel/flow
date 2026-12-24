@@ -2701,6 +2701,16 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 	raw, _ := json.Marshal(data)
 	now := time.Now().UTC()
 	if renaming {
+		if err := s.lockPurgeKey(ctx, tx, workspace.ID, workspaceKey); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		var pending int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_deletion_receipts WHERE workspace_id=? AND status=?", workspace.ID, WorkspacePurgePurging).Scan(&pending); err != nil {
+			return domain.Bootstrap{}, err
+		}
+		if pending != 0 {
+			return domain.Bootstrap{}, ErrWorkspacePurging
+		}
 		if err := checkPurgeReservation(ctx, tx, workspace.URLKey); err != nil {
 			return domain.Bootstrap{}, err
 		}
