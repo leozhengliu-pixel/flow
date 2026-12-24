@@ -371,6 +371,77 @@ func (s *SQLiteStore) refuseErasedMember(ctx context.Context, q metadataReader, 
 	return nil
 }
 
+// Discover by owner without locking. Lock only the resulting primary keys,
+// in order, before any delete advances a version. Walk the keys again for
+// deletion so even a large Inbox needs only one page of keys in memory.
+func eraseMySQLInbox(ctx context.Context, tx *sqlTx, workspace, userID string) error {
+	const source = " FROM workspace_content_records FORCE INDEX (content_owner_idx) WHERE workspace_key=? AND kind=? AND owner_id=?"
+	const target = " WHERE workspace_key=? AND kind=? AND owner_id=? AND "
+	var locked int
+	for _, deleting := range []bool{false, true} {
+		for _, kind := range []string{"delivery", "notification"} {
+			var last contentRecordKey
+			for first := true; ; first = false {
+				query := "SELECT resource_id,id" + source
+				args := []any{workspace, kind, userID}
+				if !first {
+					query += " AND (resource_id,id)>(?,?)"
+					args = append(args, last.resource, last.id)
+				}
+				rows, err := tx.QueryContext(ctx, query+" ORDER BY resource_id,id LIMIT ?", append(args, recordFenceBatch)...)
+				if err != nil {
+					return err
+				}
+				keys := []any{workspace, kind, userID}
+				for rows.Next() {
+					if err := rows.Scan(&last.resource, &last.id); err != nil {
+						rows.Close()
+						return err
+					}
+					keys = append(keys, last.resource, last.id)
+				}
+				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+					return err
+				}
+				n := (len(keys) - 3) / 2
+				if n == 0 {
+					break
+				}
+				const pair = "(resource_id=? AND id=?)"
+				where := target + "(" + strings.Repeat(pair+" OR ", n-1) + pair + ")"
+				if deleting {
+					if n > locked {
+						return ErrConcurrentWrite
+					}
+					if _, err := tx.ExecContext(ctx, "DELETE FROM workspace_content_records"+where, keys...); err != nil {
+						return err
+					}
+					locked -= n
+				} else {
+					ids, err := queryStrings(ctx, tx, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY)"+where+" ORDER BY resource_id,id FOR UPDATE", keys...)
+					if err != nil {
+						return err
+					}
+					locked += len(ids)
+				}
+				if n < recordFenceBatch {
+					break
+				}
+			}
+		}
+		// A locked row cannot leave the selection. Check for arrivals
+		// behind the cursor after locking and again after deleting.
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records FORCE INDEX (content_owner_idx) WHERE workspace_key=? AND kind IN ('delivery','notification') AND owner_id=?", workspace, userID).Scan(&count); err != nil {
+			return err
+		}
+		if count != locked || deleting && count != 0 {
+			return ErrConcurrentWrite
+		}
+	}
+	return nil
+}
+
 // ErasePersonFromWorkspace removes userID from the workspace and deletes the
 // personal data the workspace's tables keep about them outside its metadata:
 // the membership and team memberships (kept as a former member with the
@@ -397,23 +468,22 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		if err := v.requireOtherAdmin(ctx, tx); err != nil {
 			return err
 		}
-		// Membership deletes advance the epoch. Lock the person's inbox in
-		// primary key order first, after the membership locks above.
-		if tx.dialect != "sqlite" {
-			table := "workspace_content_records"
-			if tx.dialect == "mysql" {
-				table += " FORCE INDEX (PRIMARY)"
+		// Delete Inbox rows before the root and membership changes.
+		if tx.dialect == "mysql" {
+			if err := eraseMySQLInbox(ctx, tx, workspaceKey, userID); err != nil {
+				return fmt.Errorf("erase workspace member: %w", err)
 			}
-			for _, kind := range []string{"delivery", "notification"} {
-				if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY resource_id,id FOR UPDATE", workspaceKey, kind, userID); err != nil {
-					return err
+		} else {
+			if tx.dialect == "postgres" {
+				for _, kind := range []string{"delivery", "notification"} {
+					if err := lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY resource_id COLLATE "C",id COLLATE "C" FOR UPDATE`, workspaceKey, kind, userID); err != nil {
+						return err
+					}
 				}
 			}
-		}
-		// Content deletes advance their record versions. Do these before the
-		// root update and before membership changes advance the access epoch.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {
-			return fmt.Errorf("erase workspace member: %w", err)
+			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {
+				return fmt.Errorf("erase workspace member: %w", err)
+			}
 		}
 		replaced, err = s.replaceLockedViewer(ctx, tx, v)
 		if err != nil {

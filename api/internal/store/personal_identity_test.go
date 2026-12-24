@@ -283,3 +283,99 @@ func TestPersonalLeakCheckUsesResidentIdentity(t *testing.T) {
 		t.Fatal("leak check changed canonical data, decoded metadata or leaked work")
 	}
 }
+
+func TestPersonalErasureOtherInboxUnlocked(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL primary key scan")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ws := f.data.Workspace.URLKey
+	subject := originTestMember(t, f.SQLiteStore, f.data, "Inbox "+f.data.Workspace.ID)
+	t.Cleanup(func() {
+		if err := f.EraseAccount(context.Background(), subject.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := t.Context()
+	for _, owner := range []string{subject.ID, f.data.Viewer.ID} {
+		if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,owner_id,created_at,data)
+			VALUES(?,'notification','shared',?,?,?,?)`, ws, owner, owner, formatStoredTime(time.Now()), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer := beginFenceTx(t, f.SQLiteStore)
+	defer peer.Rollback()
+	if err := lockRows(ctx, peer, "SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id='shared' AND id=? FOR UPDATE", ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		err = f.ErasePersonFromWorkspace(ctx, ws, subject.ID)
+	}()
+	waited := awaitRowLockWait(t, f.SQLiteStore, done)
+	peer.Rollback()
+	<-done
+	if waited || err != nil {
+		t.Fatalf("erasure waited for another Inbox = %v, error = %v", waited, err)
+	}
+}
+
+func TestPersonalErasureInboxPages(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	if config.Driver != "mysql" {
+		t.Skip("MySQL Inbox discovery")
+	}
+	f := openJournalScaleDatabase(t, config)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	subject := originTestMember(t, f.SQLiteStore, f.data, "Pages "+f.data.Workspace.ID)
+	t.Cleanup(func() {
+		if err := f.EraseAccount(context.Background(), subject.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	const insert = "INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,owner_id,created_at,data) VALUES "
+	const tuple = "(?,'notification',?,?,?,'','{}')"
+	var args []any
+	for i := recordFenceBatch; i >= 0; i-- {
+		args = append(args, ws, fmt.Sprintf("r-%03d", i), fmt.Sprintf("item-%03d", recordFenceBatch-i), subject.ID)
+	}
+	if _, err := f.db.ExecContext(ctx, insert+strings.Repeat(tuple+",", recordFenceBatch)+tuple, args...); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Rollback()
+	if _, err := peer.ExecContext(ctx, insert+tuple, ws, "a", "earlier", subject.ID); err != nil {
+		t.Fatal(err)
+	}
+	pages, published := 0, 0
+	f.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { published++ })
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if !strings.Contains(q, "FROM workspace_content_records FORCE INDEX (PRIMARY)") || !strings.HasSuffix(q, "FOR UPDATE") {
+			return
+		}
+		pages++
+		if !strings.Contains(q, "resource_id=? AND id=?") || len(args) > 3+2*recordFenceBatch {
+			t.Errorf("unexpected Inbox lock with %d parameters", len(args))
+		}
+		if pages == 1 {
+			// A key before the cursor requires a fresh ordered pass.
+			if err := peer.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err := f.ErasePersonFromWorkspace(observed, ws, subject.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	err = f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND owner_id=?", ws, subject.ID).Scan(&n)
+	if err != nil || n != 0 || pages < 4 || published != 1 {
+		t.Fatalf("remaining=%d pages=%d publications=%d err=%v", n, pages, published, err)
+	}
+}

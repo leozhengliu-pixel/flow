@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Removing a person from a workspace no longer locks other people's Inbox items on MySQL.
+
 - If a document save stays blocked after retrying, Flow asks you to try again instead of reporting a version conflict.
 - Document saves can retry from the database when the local copy needs more working memory than is available.
 - Saving a document at an invalid address now returns the same response as an unknown document.
