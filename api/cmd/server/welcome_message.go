@@ -10,7 +10,6 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
-	"flow/api/internal/store"
 )
 
 // appendWelcomeNotification puts the workspace welcome message in a member's
@@ -53,16 +52,6 @@ func (s *server) sendWelcomeMessage(ctx context.Context, workspaceKey, userID st
 	if !welcomeEnabled && !announcementEnabled {
 		return
 	}
-	// Joining and sending are separate writes. Check access for this write.
-	if !s.authDisabled {
-		_, epoch, _, err := s.store.ReadMemberJournalStamp(ctx, workspaceKey, userID)
-		if err != nil {
-			log.Printf("Welcome message membership check: %v", err)
-			return
-		}
-		ctx = store.WithExpectedAuthzEpoch(ctx, epoch)
-	}
-	ctx = store.WithMutationScope(ctx, store.MutationScope{})
 	err := s.store.MutateWorkspace(ctx, workspaceKey, "notification.welcome_sent", userID, nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		if data.WorkspaceSettings.WelcomeMessageEnabled {
