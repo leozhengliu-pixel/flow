@@ -33,7 +33,7 @@ func (s *SQLiteStore) UpdateAgentTaskSession(ctx context.Context, workspace, id 
 	return s.updateAgentTaskSession(ctx, workspace, id, nil, mutate)
 }
 
-func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id string, lease *string, mutate func(*domain.AgentTask) error) (domain.AgentTask, error) {
+func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id string, claim *domain.AgentTask, mutate func(*domain.AgentTask) error) (domain.AgentTask, error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		stored, err := s.storedAgentTask(ctx, workspace, id)
 		task := stored.AgentTask
@@ -45,17 +45,17 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 			// change (and publish no update that would refresh it into view).
 			return task, ErrAgentTaskArchived
 		}
-		if lease != nil && stored.lease != *lease {
+		if claim != nil && (stored.lease != claim.DeliveryLease || !stored.deliveryVersion(claim.Version)) {
 			return task, ErrIssueVersion
 		}
 		if err := mutate(&task); err != nil {
 			return task, err
 		}
-		if lease == nil && (!slices.Equal(task.Plan, stored.Plan) || !slices.Equal(task.ExternalURLs, stored.ExternalURLs)) {
+		if claim == nil && (!slices.Equal(task.Plan, stored.Plan) || !slices.Equal(task.ExternalURLs, stored.ExternalURLs)) {
 			stored.Acknowledged = true
 		}
 		stored.AgentTask = task
-		if lease != nil || stored.Acknowledged {
+		if claim != nil || stored.Acknowledged {
 			stored.FailedSends = 0
 		}
 		raw, err := json.Marshal(stored)
@@ -64,9 +64,9 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		}
 		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND ` + s.agentTaskDataMatch()
 		args := []any{raw, agentTaskStaleAt(task), workspace, id, task.Version, stored.raw}
-		if lease != nil {
+		if claim != nil {
 			query += " AND lease_until=?"
-			args = append(args, *lease)
+			args = append(args, claim.DeliveryLease)
 		}
 		result, err := s.db.ExecContext(ctx, query, args...)
 		if err != nil {
@@ -98,17 +98,11 @@ func (s *SQLiteStore) publishAgentTaskUpdate(workspace string, task domain.Agent
 // MarkAgentTaskDelivered records when the latest event reached the agent;
 // the agent then has domain.AgentAcknowledgementWindow to respond.
 func (s *SQLiteStore) MarkAgentTaskDelivered(ctx context.Context, claim domain.AgentTask, at time.Time) error {
-	_, err := s.updateAgentTaskSession(ctx, claim.WorkspaceKey, claim.ID, &claim.DeliveryLease, func(task *domain.AgentTask) error {
-		if task.Version != claim.Version {
-			return ErrNoMutation
-		}
+	_, err := s.updateAgentTaskSession(ctx, claim.WorkspaceKey, claim.ID, &claim, func(task *domain.AgentTask) error {
 		at := at.UTC()
 		task.DeliveredAt = &at
 		return nil
 	})
-	if err == ErrNoMutation {
-		return nil
-	}
 	return err
 }
 

@@ -117,10 +117,17 @@ func scanAgentTask(scan func(...any) error) (domain.AgentTask, error) {
 // attempts and can drop this field when replacing the task.
 type storedAgentTask struct {
 	domain.AgentTask
-	FailedSends  uint8 `json:"failedSends,omitempty"`
-	Acknowledged bool  `json:"acknowledged,omitempty"`
-	lease        string
-	raw          []byte
+	FailedSends   uint8 `json:"failedSends,omitempty"`
+	BeforeDeletes int64 `json:"beforeDeletes,omitempty"`
+	Acknowledged  bool  `json:"acknowledged,omitempty"`
+	lease         string
+	raw           []byte
+}
+
+// Deleting earlier replies advances the activity version but leaves the
+// current prompt and its delivery in place. Other activities clear this range.
+func (t storedAgentTask) deliveryVersion(version int64) bool {
+	return t.Version == version || t.BeforeDeletes > 0 && t.BeforeDeletes <= version && version < t.Version
 }
 
 func scanStoredAgentTask(scan func(...any) error) (storedAgentTask, error) {
@@ -385,7 +392,15 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 		task.PendingTool = nil
 	}
 	replacedEphemeral := applyAgentActivityTiming(&task, &activity)
-	taskRaw, err := json.Marshal(task)
+	next := storedAgentTask{AgentTask: task}
+	if activity.Type == "deleted" {
+		next = stored
+		next.AgentTask = task
+		if next.BeforeDeletes == 0 {
+			next.BeforeDeletes = expected
+		}
+	}
+	taskRaw, err := json.Marshal(next)
 	if err != nil {
 		return task, err
 	}
@@ -404,6 +419,10 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 	}
 	query := `UPDATE application_agent_tasks SET status=?,version=?,data=?,next_attempt='',lease_until=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND ` + s.agentTaskDataMatch()
 	args := []any{task.Status, task.Version, taskRaw, lease, agentTaskStaleAt(task), workspace, id, expected, stored.raw}
+	if activity.Type == "deleted" {
+		query = `UPDATE application_agent_tasks SET version=?,data=? WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND ` + s.agentTaskDataMatch()
+		args = []any{task.Version, taskRaw, workspace, id, expected, stored.raw}
+	}
 	if deliveryLease != "" {
 		query += " AND status='pending' AND lease_until=? AND lease_until>?"
 		args = append(args, deliveryLease, formatStoredTime(time.Now()))
@@ -540,7 +559,7 @@ func (s *SQLiteStore) recordFailedApplicationSend(ctx context.Context, task doma
 	if err != nil {
 		return err
 	}
-	if task.DeliveryLease == "" || current.lease != task.DeliveryLease || current.Version != task.Version || current.Status != "pending" {
+	if task.DeliveryLease == "" || current.lease != task.DeliveryLease || !current.deliveryVersion(task.Version) || current.Status != "pending" {
 		return ErrIssueVersion
 	}
 	// A plan or link can acknowledge this prompt without changing its version.
@@ -560,7 +579,7 @@ func (s *SQLiteStore) recordFailedApplicationSend(ctx context.Context, task doma
 		return err
 	}
 	err = agentTaskWriteResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=?,data=? WHERE id=? AND version=? AND lease_until=? AND lease_until>? AND archived_at='' AND `+s.agentTaskDataMatch(),
-		formatStoredTime(when), raw, task.ID, task.Version, task.DeliveryLease, formatStoredTime(time.Now()), current.raw))
+		formatStoredTime(when), raw, task.ID, current.Version, task.DeliveryLease, formatStoredTime(time.Now()), current.raw))
 	if err == ErrIssueVersion {
 		return errAgentTaskChanged
 	}
@@ -569,7 +588,21 @@ func (s *SQLiteStore) recordFailedApplicationSend(ctx context.Context, task doma
 
 // DeferApplicationDelivery releases the lease without counting a send.
 func (s *SQLiteStore) DeferApplicationDelivery(ctx context.Context, task domain.AgentTask, delay time.Duration) error {
-	return agentTaskWriteResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=? AND lease_until=? AND archived_at=''`, formatStoredTime(time.Now().Add(delay)), task.ID, task.Version, task.DeliveryLease))
+	for range 5 {
+		err := agentTaskWriteResult(s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET lease_until='',next_attempt=? WHERE id=? AND version=? AND lease_until=? AND archived_at=''`, formatStoredTime(time.Now().Add(delay)), task.ID, task.Version, task.DeliveryLease))
+		if err != ErrIssueVersion {
+			return err
+		}
+		current, err := s.storedAgentTask(ctx, task.WorkspaceKey, task.ID)
+		if err != nil {
+			return err
+		}
+		if task.DeliveryLease == "" || current.lease != task.DeliveryLease || current.Version == task.Version || !current.deliveryVersion(task.Version) {
+			return ErrIssueVersion
+		}
+		task.Version = current.Version
+	}
+	return ErrIssueVersion
 }
 
 func agentTaskWriteResult(result sql.Result, err error) error {
