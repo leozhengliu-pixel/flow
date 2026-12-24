@@ -1274,6 +1274,7 @@ dialect	./internal/store	TestApplicationIdentityIDsOwnership
 dialect	./internal/store	TestApplicationIdentityIDsProducer
 dialect	./internal/store	TestApplicationIdentityIDsSource
 dialect	./internal/store	TestApplicationReadsAllTeams
+dialect	./internal/store	TestApplicationTeamParents
 dialect	./internal/store	TestApplicationWebhookCount
 dialect	./internal/store	TestAttachmentImportedIdentitySourceHold
 dialect	./internal/store	TestAttachmentMigrationDifferential

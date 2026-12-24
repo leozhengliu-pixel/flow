@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -189,7 +190,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	var currentRole, currentOrigin string
 	var currentErr error
 	var parent sql.NullString
-	if request.Member && !request.DryRun && workspaceRole != "guest" && len(chain) == 1 {
+	if request.Member && !request.DryRun && domain.InheritsParentTeams(workspaceRole) && len(chain) == 1 {
 		// The child row is already locked. Check a planned root alongside
 		// the existing membership so a role-only edit needs no extra read.
 		currentErr = tx.QueryRowContext(ctx, `SELECT m.role,m.origin,`+s.jsonText("t.data", "parentTeamId")+`
@@ -203,6 +204,25 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		return result, currentErr
 	}
 	exists := currentErr == nil
+	if request.Member && !exists && workspaceRole == "app" {
+		// Installation grants define direct memberships. Public access alone
+		// does not enroll the application in a team.
+		var raw []byte
+		err := tx.QueryRowContext(ctx, "SELECT data FROM application_installations WHERE workspace_key=? AND user_id=?", workspaceKey, userID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return result, ErrAuthForbidden
+		}
+		if err != nil {
+			return result, err
+		}
+		var app domain.ApplicationInstallation
+		if err := json.Unmarshal(raw, &app); err != nil {
+			return result, err
+		}
+		if !app.Active || !app.AllTeams && !slices.Contains(app.TeamIDs, teamID) {
+			return result, ErrAuthForbidden
+		}
+	}
 	var managed int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scim_team_memberships WHERE workspace_id=? AND team_id=? AND user_id=? AND managed=1`, workspaceID, teamID, userID).Scan(&managed); err != nil {
 		return result, err
@@ -242,7 +262,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			return keep(domain.TeamMemberKeptOwner, ErrTeamOwnerProtected)
 		}
 		for _, descendant := range domain.TeamSubtreeIDs(&data, []string{teamID}) {
-			if workspaceRole == "guest" || descendant == teamID {
+			if !domain.InheritsParentTeams(workspaceRole) || descendant == teamID {
 				continue
 			}
 			var descendantRole string
@@ -294,7 +314,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	// confirm every link, even when all planned parents already have
 	// this member. An existing root was checked with the child row.
 	checksGains := request.Allow != nil && (!inTeam || len(missing) > 0)
-	if !checksGains && !request.DryRun && workspaceRole != "guest" && (!exists || len(chain) > 1 || parent.String != "") {
+	if !checksGains && !request.DryRun && domain.InheritsParentTeams(workspaceRole) && (!exists || len(chain) > 1 || parent.String != "") {
 		settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain)
 		if err != nil {
 			return result, err
@@ -384,9 +404,9 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 // addTeamAncestorMemberships is syncTeamAncestorMembers for one user who
 // just joined the first team of chain: they become an ordinary member of every
 // other one (its parent teams) they are not on yet, with the same origin.
-// Guests do not propagate.
+// Guests and applications have direct memberships only.
 func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstrap, chain []string, userID, workspaceRole, origin string, dryRun bool) ([]domain.TeamMemberChange, error) {
-	if workspaceRole == "guest" {
+	if !domain.InheritsParentTeams(workspaceRole) {
 		return nil, nil
 	}
 	changes := []domain.TeamMemberChange{}

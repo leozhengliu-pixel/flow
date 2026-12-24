@@ -155,7 +155,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "aee1743ac2beef0d96f07d26bd898236a30e8b49170f70b25a53f10b60e23ee7",
+		"auth.go":                                "9e575734c4cc609d8f974f8ca7b5693a7b21add9225e8ec71510631a6744f907",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",

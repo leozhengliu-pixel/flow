@@ -2403,17 +2403,17 @@ func teamVisible(data *domain.Bootstrap, index *teamVisibilityIndex, teamID, use
 	if team == nil || team.ArchivedAt != nil {
 		return false
 	}
+	if workspaceRole == "app" && (data.Viewer.ID != userID || !data.Viewer.App || !data.Viewer.Active || !slices.Contains(data.Viewer.AppTeamIDs, teamID)) {
+		return false
+	}
 	if memberRole, _ := index.memberRole(data, teamID, userID); memberRole != "" {
 		return true
 	}
 	if directoryExcludedTeam(*team) {
 		return false
 	}
-	if isWorkspaceAdminRole(workspaceRole) {
+	if isWorkspaceAdminRole(workspaceRole) || workspaceRole == "app" {
 		return true
-	}
-	if workspaceRole == "app" {
-		return data.Viewer.ID == userID && data.Viewer.App && data.Viewer.Active && slices.Contains(data.Viewer.AppTeamIDs, teamID)
 	}
 	settings := data.TeamSettings[teamID]
 	access := strings.ToLower(strings.TrimSpace(settings.Access))

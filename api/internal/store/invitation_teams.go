@@ -73,7 +73,7 @@ func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.
 				return data, nil, ErrConcurrentWrite
 			}
 		}
-		if role == "guest" {
+		if !domain.InheritsParentTeams(role) {
 			chain = chain[:1]
 		}
 		if !slices.ContainsFunc(chain, func(team string) bool {

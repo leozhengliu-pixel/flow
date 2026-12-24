@@ -1437,7 +1437,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				key = data.Teams[i].Key
 			}
 			for _, id := range users {
-				if !nextMembers[id] || members[id] == "" || roles[membership{team, id}] != "" || team != teamID && members[id] == "guest" {
+				if !nextMembers[id] || members[id] == "" || members[id] == "app" || roles[membership{team, id}] != "" || team != teamID && !domain.InheritsParentTeams(members[id]) {
 					continue
 				}
 				changes = append(changes, domain.TeamMemberChange{TeamID: team, TeamKey: key, UserID: id, Action: domain.TeamMemberAdded, RoleAfter: "member", Origin: domain.TeamMemberOriginSCIM, Inherited: team != teamID})
@@ -1463,7 +1463,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		}
 		for _, userID := range users {
 			_, existing := roles[membership{teamID, userID}]
-			if !nextMembers[userID] || !existing && members[userID] == "" {
+			if members[userID] == "app" || !nextMembers[userID] || !existing && members[userID] == "" {
 				continue
 			}
 			managed := 0
@@ -1483,7 +1483,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			}
 		}
 		for _, userID := range users {
-			if nextMembers[userID] {
+			if members[userID] == "app" || nextMembers[userID] {
 				continue
 			}
 			var otherGroups int
