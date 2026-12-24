@@ -1,5 +1,6 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
-import { clearSessionCaches, flushBeforeSessionEnd } from "@/lib/session-cache-registry";
+import { clearNavigationCache } from "./navigation-cache";
+import { flushBeforeSessionEnd } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { confirmAuthSession, markSignedOut } from './api-startup'
 import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
@@ -216,7 +217,7 @@ export async function logoutAccount(): Promise<void> {
     await request("/api/auth/logout", { method: "POST" });
     markSignedOut();
     announceSessionChange();
-    clearSessionCaches();
+    clearNavigationCache();
   } finally {
     // The request hold ends here. A successful logout still requires a fresh session.
     release?.();

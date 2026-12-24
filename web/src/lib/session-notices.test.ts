@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
 import { clearSessionCaches } from './session-cache-registry'
+import { makeBootstrap, viewer } from '@/test/fixtures'
+import { readNavigationCache, writeNavigationCache } from './navigation-cache'
 import { queueIssueWrite } from './issue-mutation-queue'
 
 const messages: unknown[] = []
@@ -33,7 +35,9 @@ it('announces successful logout to peers over either transport and leaves this t
   const stop = onLocalStoreSessionEnd(local)
   const storage = vi.spyOn(Storage.prototype, 'setItem')
   try {
+    writeNavigationCache(viewer.id, 'workspace', makeBootstrap())
     await logoutAccount()
+    expect(readNavigationCache(viewer.id, 'workspace')).toBeUndefined()
     expect(messages).toEqual([expect.objectContaining({ type: 'session-ended' })])
     expect(local).not.toHaveBeenCalled()
     const notice = storage.mock.calls.find(([key]) => key === 'flow:local-store:session-ended')

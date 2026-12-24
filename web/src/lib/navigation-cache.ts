@@ -225,13 +225,19 @@ export function rememberWorkspace(viewerId: string, workspaceKey: string): void 
 }
 
 export function clearNavigationCache(viewerId?: string, workspaceKey?: string): void {
-  invalidationGeneration++
+  clearStoredNavigation(viewerId, workspaceKey)
   clearSessionCaches(viewerId, workspaceKey)
+}
+
+export function clearStoredNavigation(viewerId?: string, workspaceKey?: string): void {
+  invalidationGeneration++
   const prefix = viewerId ? workspaceKey ? storageKey(viewerId, workspaceKey) : `${storagePrefix}${viewerId}:` : storagePrefix
   const exact = Boolean(viewerId && workspaceKey)
   cancelPendingWrites(prefix, exact)
   for (const key of boundedMemory.keys()) if (exact ? key === prefix : key.startsWith(prefix)) boundedMemory.delete(key)
-  if (!viewerId) { try { localStorage.removeItem(lastWorkspaceKey) } catch { /* ignore */ } }
+  if (!viewerId || (!workspaceKey && readRememberedWorkspace()?.viewerId === viewerId)) {
+    try { localStorage.removeItem(lastWorkspaceKey) } catch { /* ignore */ }
+  }
   if (typeof localStorage === 'undefined') return
   try {
     if (exact) { localStorage.removeItem(prefix); return }

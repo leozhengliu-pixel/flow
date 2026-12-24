@@ -1,4 +1,5 @@
 import { compareLocalStoreSeq, createLocalIssueView, decimal, lazyLocalKinds, localKinds, localRowFingerprint, localStoreEnabled, localStoreEraseReason, LocalStoreReset, markLocalStoreDisabled, markLocalStoreErase, LOCAL_STORE_DISABLED, LOCAL_STORE_HEADER, type LocalChange, type LocalKind, type LocalRow, type LocalStoreAuthority, type LocalStoreEraseReason } from './local-store-model'
+import { clearStoredNavigation } from './navigation-cache'
 import { registerSessionCacheClearer } from './session-cache-registry'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { selectSlicesToEvict, type LocalSlice, type LocalSliceEntry, type LocalSliceKind } from './local-store-slice-model'
@@ -344,6 +345,7 @@ export function invalidateLocalStoreResponse(url: string, response: Response, wo
   const { status } = response
   const clearing = response.headers?.get(LOCAL_STORE_HEADER) === LOCAL_STORE_DISABLED ? disableLocalStore() : undefined
   if (status === 401 && url !== '/api/auth/logout') {
+    clearStoredNavigation()
     const deleted = clearing ?? clearLocalStores('session-ended')
     announceSessionChange()
     if (typeof window !== 'undefined') window.dispatchEvent(new Event(sessionEndKey))
