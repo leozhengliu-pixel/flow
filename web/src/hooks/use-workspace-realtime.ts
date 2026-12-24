@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { realtimeClientId, updatePresence } from '@/lib/api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
@@ -59,13 +59,23 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
 
+  // Pending edits belong to the workspace across list and stream refreshes.
+  const outboxRef = useRef<ReturnType<typeof connectLocalOutbox> | undefined>(undefined)
+  useEffect(() => {
+    if (!viewerId || !workspaceKey || !localWorkspaceId) return
+    const scope = { viewerId, workspaceKey, workspaceId: localWorkspaceId }
+    const outbox = connectLocalOutbox(scope,
+      () => journalRef.current?.(viewerId, workspaceKey), error => errorRef.current?.(error), view => pendingRef.current?.(view))
+    outboxRef.current = outbox
+    return () => { outboxRef.current = undefined; outbox.close() }
+  }, [workspaceKey, viewerId, localWorkspaceId, journalRef, errorRef, pendingRef])
+
   // Presence starts empty and the previous subscription's cleanup empties it again, so there is nothing to
   // reset here before subscribing.
   useEffect(() => {
     if (!workspaceKey) return
     const scope = viewerId && localWorkspaceId ? { viewerId, workspaceKey, workspaceId: localWorkspaceId } : undefined
-    const outbox = scope && connectLocalOutbox(scope,
-      () => journalRef.current?.(scope.viewerId, scope.workspaceKey), error => errorRef.current?.(error), view => pendingRef.current?.(view))
+    const outbox = outboxRef.current
     let disposed = false
     let timer: number | undefined
     let syncing = false
@@ -220,13 +230,12 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     return () => {
       disposed = true
       disconnect()
-      outbox?.close()
       window.clearTimeout(timer)
       window.clearTimeout(cursorTimer)
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

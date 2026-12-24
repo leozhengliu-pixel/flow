@@ -7,6 +7,7 @@ import { makeBootstrap } from '@/test/fixtures'
 import { APPLIED_CURSOR_SCHEMA } from './realtime-cache-limits'
 import { QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA } from './sync-wire'
 import * as store from './local-store-db'
+import { queueDurableIssueEdit } from './local-store-outbox'
 import { localStoreOwnerName } from './local-store-notice'
 import { connectSharedRealtime as connectPrevious } from '@/test/previous-realtime/shared-realtime'
 import { SyncClient } from './sync-client'
@@ -324,15 +325,18 @@ describe('shared realtime stream', () => {
       } finally { view.unmount() }
     })
 
-    function projectsOutbox(beforeResponse?: (signal: AbortSignal) => Promise<void>) {
+    function projectsOutbox(beforeResponse?: (signal: AbortSignal) => Promise<void>, empty = false) {
       const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'acme' }
       const snapshot = makeBootstrap({ sync: { schema: 2, surface: 'projects-page', head: '100', revision: 0, capabilities: ['sync-v2'], collections: {}, authzEpoch: 'epoch' } })
       const edit = (id: string) => ({ id, issueId: 'issue', input: { title: id, expectedVersion: 1 }, createdAt: Date.now() })
-      let pending = [edit('first')]
+      let pending = empty ? [] : [edit('first')]
       const db = {
         valid: true, close() {}, pendingEdits: async () => pending,
+        appendEdit: async (row: ReturnType<typeof edit>) => { pending.push(row); return true },
+        writeWithinBudget: async (_bytes: number, write: (budget: number) => Promise<boolean>) => write(1024),
+        editOutcome: async () => undefined,
         markEditSent: async () => pending[0], clearSettledEdits: async () => {},
-        settleEdit: vi.fn(async () => { pending = []; return true }),
+        settleEdit: vi.fn(async () => { pending.shift(); return true }),
       }
       const authority = vi.spyOn(store, 'retainedLocalAuthority').mockReturnValue({ workspaceKey: 'acme', authzEpoch: 'epoch', token: 'retained' })
       const open = vi.spyOn(store.LocalStoreDB, 'openRetained').mockResolvedValue(db as unknown as store.LocalStoreDB)
@@ -353,11 +357,54 @@ describe('shared realtime stream', () => {
         syncV2: true, syncCursor: '100', onRemoteSync: async () => {},
       }))
       return {
-        db, sent, tab, open,
-        anotherEdit() { pending = [edit('second')] },
+        db, sent, tab, open, scope,
+        anotherEdit() { pending.push(edit('second')) },
         restore() { open.mockRestore(); authority.mockRestore() },
       }
     }
+
+    it('preserves a pending confirmation while the issue baseline refreshes', async () => {
+      let finish!: () => void
+      const { db, sent, scope, restore } = projectsOutbox(() => new Promise<void>(resolve => { finish = resolve }), true)
+      const toast = vi.fn()
+      const confirmed = vi.fn()
+      const view = renderHook(({ cursor }: { cursor?: string }) => useWorkspaceRealtime({
+        ...retained, baselineCursor: cursor, onReplayError: toast, onRemoteSync: vi.fn(),
+      }), { initialProps: { cursor: '10' } })
+      try {
+        const edit = await queueDurableIssueEdit(scope, 'issue', { title: 'Pending', expectedVersion: 1 })
+        void edit!.acknowledged.then(confirmed, toast)
+        await act(async () => { await settle(100) })
+        expect(sent).toHaveLength(1)
+        view.rerender({ cursor: undefined })
+        await act(async () => { await settle(100) })
+        view.rerender({ cursor: '11' })
+        await act(async () => { await settle(100); finish(); await settle(2100) })
+        expect({ errors: toast.mock.calls.length, sends: sent.length, confirmed: confirmed.mock.calls.length }).toEqual({ errors: 0, sends: 1, confirmed: 1 })
+        expect(db.settleEdit).toHaveBeenCalledTimes(1)
+      } finally { view.unmount(); restore() }
+    })
+
+    it('retries a stalled edit with its own ID and sends the next edit after resume', async () => {
+      const { db, sent, tab, anotherEdit, restore } = projectsOutbox(async signal => {
+        if (sent.length === 1) await new Promise<void>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      })
+      const view = tab()
+      try {
+        await act(async () => {
+          await settle(100)
+          document.dispatchEvent(new Event('freeze'))
+          await settle(100)
+          document.dispatchEvent(new Event('resume'))
+          anotherEdit()
+          await settle(34_000)
+        })
+        expect(sent).toEqual(['first', 'first', 'second'])
+        expect(db.settleEdit).toHaveBeenCalledTimes(2)
+      } finally { view.unmount(); restore() }
+    })
 
     it.each(['freeze', 'pagehide'])('finishes a pending PATCH across %s without sending it again', async event => {
       let finish!: () => void

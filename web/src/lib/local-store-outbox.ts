@@ -132,14 +132,16 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
   const send = async (edit: OutboxEdit) => {
     const init = jsonRequest('PATCH', edit.input)
     let rebaseVersion: number | undefined
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(), 30_000)
     const issue = await request<Issue>(path(edit.issueId), {
-      ...init, signal: session.signal,
+      ...init, signal: AbortSignal.any([session.signal, timeout.signal]),
       onResponse(response) {
         const version = Number(response.headers.get('X-Flow-Local-Rebase-Version'))
         if (edit.input.expectedVersion !== undefined && version === edit.input.expectedVersion + 1) rebaseVersion = version
       },
       headers: { ...init.headers, ...headers(), 'X-Flow-Local-Mutation': edit.id, 'X-Flow-Local-Authz-Epoch': initial!.authzEpoch },
-    })
+    }).finally(() => clearTimeout(timer))
     return { issue, rebaseVersion }
   }
 
