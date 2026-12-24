@@ -55,8 +55,9 @@ func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, h
 	}()
 	streamWait(t, "the opening that waits for room", func() bool { return budget.waiters.Load() > waiting })
 	time.Sleep(streamCredentialAge + 100*time.Millisecond)
-	waits()
+	// The change can itself start the read this waits for.
 	armed.Store(true)
+	waits()
 	budget.release(held)
 	select {
 	case response := <-answered:
