@@ -100,6 +100,7 @@ const beatIntervalMs = 700
 const leaderTimeoutMs = 1_800
 const reconnectBaseMs = 1_000
 const reconnectMaxMs = 15_000
+const restoreRetryMaxMs = 5 * 60_000
 /**
  * The server sends a `keepalive` event every 15 seconds. A stream that has sent
  * them and then goes quiet this long is dead without an error (a proxy that
@@ -169,6 +170,7 @@ class SharedRealtime {
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private staleTimer?: ReturnType<typeof setInterval>
   private retry = 0
+  private restoring = false
   /** The server sends keepalive events (see STALE_STREAM_MS). */
   private keepalives = false
   private cursor?: string
@@ -281,6 +283,7 @@ class SharedRealtime {
     this.options.onStatus(false)
     this.post({ k: 'status', from: this.tabId, connected: false })
     this.retry = 0
+    this.restoring = false
     if (this.heartbeat) this.post({ k: 'beat', from: this.tabId })
     this.connect()
   }
@@ -297,6 +300,21 @@ class SharedRealtime {
 
   // ---- leader stream ---------------------------------------------------
 
+  private scheduleReconnect(longest: number) {
+    // Spread reconnects over the second half of the wait.
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = setTimeout(() => this.connect(), longest * (1 + Math.random()) / 2)
+  }
+
+  private resetRetry() {
+    // A snapshot may finish after the server has already closed the stream.
+    if (this.restoring && this.retry > 1 && this.role === 'leader' && this.reconnectTimer !== undefined) {
+      this.scheduleReconnect(reconnectBaseMs)
+    }
+    this.restoring = false
+    this.retry = 0
+  }
+
   private captureStart() {
     this.advance()
     // Hold the last applied position until this tab covers the reset.
@@ -309,6 +327,7 @@ class SharedRealtime {
 
   private connect() {
     if (this.disposed || this.role !== 'leader') return
+    this.reconnectTimer = undefined
     this.greetingHead = undefined
     this.captureStart()
     const stream = this.env.createStream(this.options.url(this.cursor ?? this.startCursor))
@@ -338,10 +357,8 @@ class SharedRealtime {
       this.options.onStatus(false)
       this.post({ k: 'status', from: this.tabId, connected: false })
       this.options.localStore?.onDisconnect()
-      const longest = Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** this.retry++)
-      // A server that closes its streams closes all of them at once. Clients
-      // spread over the second half of the wait instead of returning together.
-      this.reconnectTimer = setTimeout(() => this.connect(), longest * (1 + Math.random()) / 2)
+      const ceiling = this.restoring ? restoreRetryMaxMs : reconnectMaxMs
+      this.scheduleReconnect(Math.min(ceiling, reconnectBaseMs * 2 ** this.retry++))
     }
     stream.onerror = fail
     stream.onmessage = event => {
@@ -351,7 +368,7 @@ class SharedRealtime {
     }
     stream.addEventListener?.('keepalive', () => {
       if (this.stream !== stream) return
-      this.retry = 0
+      this.resetRetry()
       this.keepalives = true
       lastSeen = Date.now()
     })
@@ -378,7 +395,7 @@ class SharedRealtime {
     const position = appliedMessagePosition(message, this.options.schema)
     const resync = position.type === 'resync' || position.type === 'workspace.resync_required'
     // Opening and receiving a greeting can still end in an immediate resync.
-    if (broadcast && position.type !== 'connected' && !resync) this.retry = 0
+    if (broadcast && position.type !== 'connected' && !resync) this.resetRetry()
     if (!this.baselineStarted) {
       this.baselineStarted = true
       // A live broadcast can precede the leader's hello replay. Recover once
@@ -417,6 +434,7 @@ class SharedRealtime {
     // Compare with the position at receipt. An earlier reset may finish
     // while this one waits and move the journal past both heads.
     const restoreFrom = limit && held && /^\d+$/.test(held) && BigInt(held) > BigInt(limit) ? held : undefined
+    if (broadcast && restoreFrom) this.restoring = true
     let reset: PendingReset | undefined = limit ? { head: limit, restoreFrom } : undefined
     let delivery = message
     if (this.pending.length >= replayMaxEvents) {
@@ -461,7 +479,7 @@ class SharedRealtime {
       this.pending.shift()
       // A replacement snapshot can be behind a previous server's position.
       if (completed.recoveredCursor) {
-        if (completed.recoveredCursor !== (this.cursor ?? this.startCursor)) this.retry = 0
+        if (completed.recoveredCursor !== (this.cursor ?? this.startCursor)) this.resetRetry()
         this.cursor = completed.recoveredCursor
         advanced = true
       } else if (this.options.localStore?.issueView) {

@@ -1198,6 +1198,61 @@ describe('shared realtime stream', () => {
       expect(FakeStream.all.map(since)).toEqual(['100', '100', '150'])
     })
 
+    it('spaces out retries of a restored journal until this tab catches up', async () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1)
+      let applied = '5000'
+      const tab = openTab({ stored: applied, localCursor: applied, committedCursor: () => applied })
+      try {
+        for (const seconds of [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]) {
+          const stream = FakeStream.live()[0]
+          expect(since(stream)).toBe('5000')
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          stream.fail()
+          await settle(seconds * 1000 - 1)
+          expect(FakeStream.live()).toHaveLength(0)
+          await settle(1)
+        }
+        applied = '10'
+        FakeStream.live()[0].fail()
+        await settle(1000)
+        expect(FakeStream.live().map(since)).toEqual(['10'])
+      } finally {
+        tab.dispose()
+        random.mockRestore()
+      }
+    })
+
+    it('ends a long restore pause when the snapshot arrives after disconnect', async () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1)
+      let recovered: string | undefined
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', baselineCursor: '5000', onRemoteSync: async () => recovered,
+      }))
+      try {
+        await act(async () => {
+          for (const seconds of [1, 2, 4, 8, 16, 32]) {
+            const stream = FakeStream.live()[0]
+            stream.open()
+            stream.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+            stream.emit('resync_1', { type: 'workspace.resync_required' })
+            stream.fail()
+            if (seconds === 32) {
+              recovered = '11'
+              await settle(1200)
+              break
+            }
+            await settle(seconds * 1000)
+          }
+        })
+        expect(FakeStream.live().map(since)).toEqual(['10'])
+      } finally {
+        view.unmount()
+        random.mockRestore()
+      }
+    })
+
     it('backs off when each stream only sends a resync and closes', async () => {
       // The longest waits: each one is spread over its second half.
       const random = vi.spyOn(Math, 'random').mockReturnValue(1)
