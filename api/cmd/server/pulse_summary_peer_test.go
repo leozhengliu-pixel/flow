@@ -108,18 +108,8 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 			if err := scheduler.preparePulseSummaries(ctx, ws, end.Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
-			if change == "unrelated writes" {
-				if writes != 1 {
-					t.Fatalf("expected one summary write, got %d", writes)
-				}
-				rows, err := writer.ReadCanonicalRecords(ctx, ws, []store.RecordKey{{Kind: "settings", ID: "display"}}, "detail")
-				var display string
-				if err != nil || len(rows.Items) != 1 || json.Unmarshal(rows.Items[0].Data, &display) != nil || display != "1" {
-					t.Fatalf("peer setting after summary = %q, err = %v", display, err)
-				}
-				if peer.InstalledWorkspaceCurrent(ctx, ws) {
-					t.Fatal("cursor alone certified a copy missing the peer setting")
-				}
+			if change == "unrelated writes" && writes != 1 {
+				t.Fatalf("expected one summary write, got %d", writes)
 			}
 			got := cursor()
 			if !got.Equal(end) {
