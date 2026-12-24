@@ -2089,6 +2089,14 @@ func (s *SQLiteStore) RevokeInvitation(ctx context.Context, workspaceID, invitat
 }
 
 func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitationID, actorID string) (domain.Invitation, error) {
+	pending, err := s.PendingInvitation(ctx, workspaceID, invitationID)
+	if err != nil {
+		return domain.Invitation{}, err
+	}
+	return s.ReissueInvitation(ctx, pending, actorID)
+}
+
+func (s *SQLiteStore) PendingInvitation(ctx context.Context, workspaceID, invitationID string) (domain.Invitation, error) {
 	var email, role, teamRaw string
 	err := s.db.QueryRowContext(ctx, "SELECT email,role,team_ids FROM workspace_invitations WHERE id=? AND workspace_id=? AND status='pending'", invitationID, workspaceID).Scan(&email, &role, &teamRaw)
 	if err != nil {
@@ -2096,7 +2104,12 @@ func (s *SQLiteStore) ResendInvitation(ctx context.Context, workspaceID, invitat
 	}
 	var teamIDs []string
 	_ = json.Unmarshal([]byte(teamRaw), &teamIDs)
-	return s.issueInvitation(ctx, workspaceID, actorID, email, role, teamIDs, invitationID)
+	return domain.Invitation{ID: invitationID, WorkspaceID: workspaceID, Email: email, Role: role, TeamIDs: teamIDs}, nil
+}
+
+// ReissueInvitation replaces the invitation checked by the caller only if it is still pending.
+func (s *SQLiteStore) ReissueInvitation(ctx context.Context, pending domain.Invitation, actorID string) (domain.Invitation, error) {
+	return s.issueInvitation(ctx, pending.WorkspaceID, actorID, pending.Email, pending.Role, pending.TeamIDs, pending.ID)
 }
 
 // SetTeamMembership adds (origin manual), updates or removes a team

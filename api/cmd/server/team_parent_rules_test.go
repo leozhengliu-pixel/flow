@@ -1268,3 +1268,36 @@ func concurrentTeamAdd(t *testing.T, role string) {
 		t.Fatalf("got %d additions and %d role changes, want one addition and %d role changes", added, changed, wantChanges)
 	}
 }
+
+func TestInvitationResendChecks(t *testing.T) {
+	f := newTeamRulesFixture(t)
+	client, _ := f.person(t)
+	f.patch(t, "/api/workspace/preferences", map[string]any{"invitePermission": "members", "guestsAllowed": true})
+	url := f.host.URL + "/api/workspaces/" + f.key + "/invitations"
+	create := func(role, team string) string {
+		item := authRequest[[]domain.Invitation](t, f.admin, http.MethodPost, url, map[string]any{"role": role, "emails": []string{idgen.New("new-") + "@example.test"}, "teamIds": []string{team}}, "", http.StatusCreated)[0]
+		return url + "/" + item.ID + "/resend"
+	}
+	private := create("member", f.private)
+	limited := f.token(t, f.admin, f.public)
+	refuse := func(client *http.Client, key, path, role, team string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"role": role, "emails": []string{"another@example.test"}, "teamIds": []string{team}})
+		want, text := f.request(t, client, key, http.MethodPost, url, string(raw))
+		got, answer := f.request(t, client, key, http.MethodPost, path, "")
+		if want < 400 || want >= 500 || got != want || refusalText(text) != refusalText(answer) {
+			t.Errorf("create %d %q, resend %d %q", want, refusalText(text), got, refusalText(answer))
+		}
+	}
+	refuse(client, "", private, "member", f.private)
+	refuse(http.DefaultClient, limited, private, "member", f.private)
+	authRequest[domain.Invitation](t, f.admin, http.MethodPost, private, nil, "", http.StatusOK)
+	guest, member := create("guest", f.public), create("member", f.public)
+	f.patch(t, "/api/workspace/preferences", map[string]any{"guestsAllowed": false, "allowedDomains": []string{"other.test"}})
+	refuse(f.admin, "", guest, "guest", f.public)
+	refuse(f.admin, "", member, "member", f.public)
+	f.patch(t, "/api/workspace/preferences", map[string]any{"guestsAllowed": true, "allowedDomains": []string{}})
+	for _, path := range []string{guest, member} {
+		authRequest[domain.Invitation](t, f.admin, http.MethodPost, path, nil, "", http.StatusOK)
+	}
+}
