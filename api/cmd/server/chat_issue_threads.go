@@ -262,36 +262,56 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 				}
 				sent++
 			}
+			present[entry.ItemID] = true
 			if err := s.store.DeleteChatThreadItem(ctx, record.WorkspaceKey, record.ConnectionID, entry.ID); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
+	prepare := func(id string, deleted bool) chatThreadStart {
+		start := chatThreadStart{syncFrom: snapshot, replacedRoot: thread.RootMessageID, incomplete: len(items) == 1000 || more != "" && len(comments) > 0 && !comments[0].CreatedAt.Before(thread.SyncFrom)}
+		add := func(entry domain.ChatThreadItem) {
+			if len(start.waiting) >= chatThreadSyncLimit-sent {
+				start.incomplete = true
+				return
+			}
+			present[entry.ItemID] = true
+			start.waiting = append(start.waiting, entry)
+		}
+		newEntry := func(id string, deleted bool) domain.ChatThreadItem {
+			return domain.ChatThreadItem{ItemType: "waiting_comment", ItemID: id, MessageID: chatKey(scope, "comment", id), Origin: domain.ChatThreadOriginFlow, Deleted: deleted}
+		}
+		if id != "" {
+			add(newEntry(id, deleted))
+		} else {
+			for _, entry := range items {
+				if entry.ItemType == "waiting_comment" && !present[entry.ItemID] && mirrored[entry.ItemID].ThreadID == "" {
+					add(entry)
+				}
+			}
+		}
+		for _, c := range comments {
+			if _, known := mirrored[c.ID]; known || present[c.ID] || c.CreatedAt.Before(thread.SyncFrom) || strings.TrimSpace(c.Body) == "" {
+				continue
+			}
+			add(newEntry(c.ID, false))
+		}
+		return start
+	}
 	if err := resume(items, nil); err != nil {
-		return err
+		if !chatMessageGone(err) {
+			return err
+		}
+		if err := s.chatReplaceIssueThread(ctx, record, &thread, binding, issue, job.DedupKey, prepare("", false)); err != nil {
+			return err
+		}
+		// Only the initial pass can replace a missing root.
+		return resume(s.store.ChatThreadItems(ctx, record.WorkspaceKey, record.ConnectionID, thread.ID))
 	}
 	reply := func(id string, deleted bool, card map[string]any, key string) (string, error) {
-		prepare := func() chatThreadStart {
-			start := chatThreadStart{syncFrom: snapshot, replacedRoot: thread.RootMessageID, incomplete: len(items) == 1000 || more != "" && len(comments) > 0 && !comments[0].CreatedAt.Before(thread.SyncFrom)}
-			add := func(id string, deleted bool) {
-				start.waiting = append(start.waiting, domain.ChatThreadItem{ItemType: "waiting_comment", ItemID: id, MessageID: chatKey(scope, "comment", id), Origin: domain.ChatThreadOriginFlow, Deleted: deleted})
-			}
-			add(id, deleted)
-			for _, c := range comments {
-				if _, known := mirrored[c.ID]; known || present[c.ID] || c.CreatedAt.Before(thread.SyncFrom) || strings.TrimSpace(c.Body) == "" {
-					continue
-				}
-				if len(start.waiting) >= chatThreadSyncLimit-sent {
-					start.incomplete = true
-					break
-				}
-				add(c.ID, false)
-			}
-			return start
-		}
 		previous := thread.ID
-		message, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(card), key, prepare)
+		message, err := s.chatReplyToThread(ctx, record, &thread, binding, issue, job.DedupKey, chatInteractive(card), key, func() chatThreadStart { return prepare(id, deleted) })
 		if err != nil || previous == thread.ID {
 			return message, err
 		}
@@ -300,6 +320,9 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 	for _, comment := range comments {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if present[comment.ID] {
+			continue
 		}
 		present[comment.ID] = true
 		item, known := mirrored[comment.ID]
@@ -395,7 +418,7 @@ func (s *server) chatWaitingComment(ctx context.Context, record domain.ChatInteg
 	if err != nil {
 		return err
 	}
-	if thread.BindingID != current.ID || chatBindingFingerprint(current) != chatBindingFingerprint(binding) || !chatIssueMatchesBinding(issue, current) || !request && !slices.Contains(current.Events, "comment.created") {
+	if chatBindingFingerprint(current) != chatBindingFingerprint(binding) || !chatIssueMatchesBinding(issue, current) || !request && !slices.Contains(current.Events, "comment.created") {
 		return store.ErrAuthForbidden
 	}
 	language := chatGroupLanguage(record, current)
@@ -451,22 +474,28 @@ func (s *server) chatReplyToThread(ctx context.Context, record domain.ChatIntegr
 	start := chatThreadStart{syncFrom: time.Now().UTC(), replacedRoot: thread.RootMessageID}
 	if len(prepare) > 0 {
 		start = prepare[0]()
+	}
+	if err := s.chatReplaceIssueThread(ctx, record, thread, binding, issue, rootKey, start); err != nil || len(start.waiting) > 0 {
+		return "", err
+	}
+	body["uuid"] = chatKey(key, thread.RootMessageID)[:32]
+	result, err = s.chatPostMessage(ctx, record, chatReplyPath(thread.RootMessageID), body)
+	return result.Data.MessageID, err
+}
+
+func (s *server) chatReplaceIssueThread(ctx context.Context, record domain.ChatIntegrationRecord, thread *domain.ChatThread, binding domain.ChatBinding, issue domain.Issue, rootKey string, start chatThreadStart) error {
+	if len(start.waiting) > 0 {
 		rootKey = chatKey(binding.ID, issue.ID, "replacement", thread.RootMessageID)
 	}
 	if err := s.chatSendIssueCardFrom(ctx, record, binding, issue, rootKey, "", "comment.created", start); err != nil {
-		return "", err
+		return err
 	}
 	next, err := s.store.ChatThread(ctx, record.WorkspaceKey, record.ConnectionID, binding.ChatID, domain.ChatThreadResourceIssue, issue.ID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	*thread = next
-	if len(start.waiting) > 0 {
-		return "", nil
-	}
-	body["uuid"] = chatKey(key, next.RootMessageID)[:32]
-	result, err = s.chatPostMessage(ctx, record, chatReplyPath(next.RootMessageID), body)
-	return result.Data.MessageID, err
+	return nil
 }
 
 func (s *server) chatUpdateCard(ctx context.Context, record domain.ChatIntegrationRecord, messageID string, card map[string]any) error {

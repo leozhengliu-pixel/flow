@@ -144,7 +144,10 @@ func (s *SQLiteStore) PutChatThread(ctx context.Context, workspace string, item 
 	}
 	// Keep pending replies outside the root JSON so older writers preserve them.
 	for i, reply := range waiting {
-		reply.ThreadID, reply.CreatedAt = item.ID, now.Add(time.Duration(i)*time.Millisecond)
+		reply.ThreadID = item.ID
+		if reply.CreatedAt.IsZero() {
+			reply.CreatedAt = now.Add(time.Duration(i) * time.Millisecond)
+		}
 		if _, err := insertChatThreadItem(ctx, tx, workspace, item.ConnectionID, reply); err != nil {
 			return item, err
 		}
