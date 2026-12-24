@@ -130,9 +130,14 @@ dialect	./cmd/server	TestApplicationPublicTeamsAreOpenTeams
 dialect	./cmd/server	TestApplicationStreamGetsChanges
 dialect	./cmd/server	TestApplicationStreamReadsItsInstallationOnce
 dialect	./cmd/server	TestApplicationStreamReturnsWhenRefused
+dialect	./cmd/server	TestApplicationTaskCountsOnlyFailedSends
+dialect	./cmd/server	TestApplicationTaskDeliveryLog
+dialect	./cmd/server	TestApplicationTaskDeliveryOwnership
 dialect	./cmd/server	TestApplicationTaskIdentityDifferential
 dialect	./cmd/server	TestApplicationTaskOutlivesAFailedAccessRead
 dialect	./cmd/server	TestApplicationTaskRetriesChangedEpoch
+dialect	./cmd/server	TestApplicationTaskRetryCreated
+dialect	./cmd/server	TestApplicationTaskUnresolvableEndpoint
 dialect	./cmd/server	TestApplicationWebhookClients
 dialect	./cmd/server	TestApplicationWebhookDifferential
 dialect	./cmd/server	TestApplicationWebhookReconcileOutcomes
@@ -163,6 +168,7 @@ dialect	./cmd/server	TestBootstrapLoopFailures
 dialect	./cmd/server	TestBootstrapLoopTextScratchBound
 dialect	./cmd/server	TestBootstrapTypeDoesNotHideLegacyReferences
 dialect	./cmd/server	TestBorrowedQueryServerFields
+dialect	./cmd/server	TestBuiltinActivityRetriesAccessRead
 dialect	./cmd/server	TestBuiltinApplicationWorkspaceRead
 dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
@@ -1094,6 +1100,8 @@ dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerReplyGolden
+dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
+dialect	./cmd/server	TestWorkerRunStoredJSON
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
@@ -1173,7 +1181,13 @@ dialect	./internal/store	TestAppendingDifferential
 dialect	./internal/store	TestAppendingFirstShapeAndConcurrent
 dialect	./internal/store	TestAppendingInvalidScopeOutcomes
 dialect	./internal/store	TestAppendingRejectsAndRollsBack
+dialect	./internal/store	TestApplicationDeliveryConcurrentSession
+dialect	./internal/store	TestApplicationDeliveryDueOrder
+dialect	./internal/store	TestApplicationDeliveryDuePlan
+dialect	./internal/store	TestApplicationDeliveryFailedSends
 dialect	./internal/store	TestApplicationDeliveryLeaseTakeover
+dialect	./internal/store	TestApplicationDeliveryTextTask
+dialect	./internal/store	TestApplicationDeliveryTurn
 dialect	./internal/store	TestApplicationIdentityIDsAllocations
 dialect	./internal/store	TestApplicationIdentityIDsBounds
 dialect	./internal/store	TestApplicationIdentityIDsOwnership

@@ -1106,3 +1106,292 @@ func TestOAuthConsentLargeTeamSettings(t *testing.T) {
 		t.Errorf("closed teams: %v", got.Closed)
 	}
 }
+
+func TestApplicationTaskCountsOnlyFailedSends(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Delivery check", "teamId": f.team.ID}, http.StatusCreated)
+	viewer := repo.Bootstrap().Viewer
+	for _, route := range []string{"managed", "direct"} {
+		t.Run(route, func(t *testing.T) {
+			app := f.installed
+			if route == "direct" {
+				var err error
+				app, err = repo.InstallApplication(ctx, f.workspace, domain.ApplicationInstallation{
+					ClientID: "direct-delivery", Name: "Direct delivery", Active: true, InstalledBy: viewer.ID, WebhookURL: f.receiver.server.URL,
+					Scopes: []string{"read", "write", "app:assignable"}, TeamIDs: []string{f.team.ID},
+				}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			task, err := repo.CreateAgentInitiatedTask(ctx, domain.AgentTask{ID: "session-" + route, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: app.UserID, CreatorID: viewer.ID, Prompt: "Delivery check"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliver := func(failRead bool, wantSends int, wantStatus string) {
+				t.Helper()
+				if claimed, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !claimed {
+					t.Fatalf("claim: %t (%v)", claimed, err)
+				}
+				restore := func() {}
+				if failRead {
+					restore = repo.SetMetadataWorkLimitForTesting(1)
+				}
+				f.s.deliverApplicationTask(ctx, task)
+				restore()
+				task, err = repo.AgentTask(ctx, f.workspace, task.ID)
+				if err != nil || task.Status != wantStatus || f.received(task.ID) != wantSends {
+					t.Fatalf("got %s after %d sends, want %s after %d (%v)", task.Status, f.received(task.ID), wantStatus, wantSends, err)
+				}
+			}
+			f.receiver.setStatus(http.StatusBadGateway)
+			deliver(false, 1, "pending")
+			deliver(false, 2, "pending")
+			f.receiver.setStatus(http.StatusOK)
+			deliver(false, 3, "pending")
+			f.receiver.setStatus(http.StatusBadGateway)
+			deliver(false, 4, "pending")
+			deliver(true, 4, "pending")
+			deliver(false, 5, "pending")
+			deliver(false, 6, "pending")
+			deliver(false, 7, "error")
+			items, err := repo.AgentActivities(ctx, f.workspace, task.ID, "")
+			if err != nil || len(items) != 1 || items[0].Type != "error" || !strings.Contains(strings.ToLower(items[0].Body), "retry") {
+				t.Fatalf("expected one error explaining how to retry: %+v (%v)", items, err)
+			}
+		})
+	}
+}
+
+func TestApplicationTaskUnresolvableEndpoint(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	previous := outboundPolicy
+	outboundPolicy = previous.WithResolver(intranetDNS{"missing.example.test": "93.184.216.34"})
+	t.Cleanup(func() { outboundPolicy = previous })
+	const endpoint = "https://missing.example.test/events"
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Delivery check", "teamId": f.team.ID}, http.StatusCreated)
+	viewer := repo.Bootstrap().Viewer
+	// Change the registration so a concurrent reconcile uses the same URL.
+	requestJSON[applicationWebhookSettingsResponse](t, f.handler, http.MethodPut, "/api/oauth-applications/"+f.app.ID+"/webhook?workspace=test-workspace", map[string]any{"url": endpoint}, http.StatusOK)
+	f.grant(t, false, f.team.ID)
+	outboundPolicy = previous.WithResolver(intranetDNS{})
+	direct, err := repo.InstallApplication(ctx, f.workspace, domain.ApplicationInstallation{
+		ClientID: "unreachable", Name: "Unreachable", Active: true, InstalledBy: viewer.ID, WebhookURL: endpoint,
+		Scopes: []string{"read", "write", "app:assignable"}, TeamIDs: []string{f.team.ID},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, app := range map[string]domain.ApplicationInstallation{"managed": f.installed, "direct": direct} {
+		t.Run(name, func(t *testing.T) {
+			target, err := f.s.agentSessionTarget(ctx, app)
+			if err != nil || target.url != endpoint {
+				t.Fatalf("missing test endpoint (%v)", err)
+			}
+			task, err := repo.CreateAgentInitiatedTask(ctx, domain.AgentTask{ID: "missing-" + name, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: app.UserID, CreatorID: viewer.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range []string{"pending", "pending", "pending", "error"} {
+				if claimed, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !claimed {
+					t.Fatalf("claim: %t (%v)", claimed, err)
+				}
+				f.s.deliverApplicationTask(ctx, task)
+				task, err = repo.AgentTask(ctx, f.workspace, task.ID)
+				if err != nil || task.Status != want {
+					t.Fatalf("attempt %d: got %s, want %s (%v)", i+1, task.Status, want, err)
+				}
+			}
+			items, err := repo.AgentActivities(ctx, f.workspace, task.ID, "")
+			if err != nil || len(items) != 1 || items[0].Type != "error" || items[0].Body != "The application did not accept this task after four attempts. Check its endpoint and select Retry." {
+				t.Fatalf("expected the delivery error, got %+v (%v)", items, err)
+			}
+		})
+	}
+}
+
+func TestApplicationTaskDeliveryOwnership(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Deliver once", "teamId": f.team.ID}, http.StatusCreated)
+	task := domain.AgentTask{ID: "mention_ownership", WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: f.installed.UserID, CreatorID: repo.Bootstrap().Viewer.ID, Prompt: "Deliver once", Trigger: "mention", Version: 1, Status: "pending"}
+	if err := repo.CreateMentionTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	claim := func() {
+		t.Helper()
+		if claimed, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !claimed {
+			t.Fatalf("claim: %t (%v)", claimed, err)
+		}
+	}
+	other := task
+	other.ID = "mention_cancel"
+	if err := repo.CreateMentionTask(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.ClaimApplicationTask(ctx, &other); err != nil || !ok {
+		t.Fatalf("claim: %t (%v)", ok, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	f.s.deliverApplicationTask(canceled, other)
+	if ok, err := repo.ClaimApplicationTask(ctx, &other); err != nil || !ok {
+		t.Errorf("lease after cancellation: %t (%v)", ok, err)
+	}
+	claim()
+	f.receiver.setStatus(http.StatusBadGateway)
+	for i := range 4 {
+		if i > 0 {
+			claim()
+		}
+		var id string
+		checked := false
+		observed := store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+			if strings.HasPrefix(query, "INSERT INTO webhook_deliveries(") && args[6] == "AgentSessionEvent" {
+				id = args[0].(string)
+			} else if id != "" && !checked {
+				checked = true
+				if _, taken := f.s.runWebhookDelivery(ctx, id, time.Now().Add(2*time.Minute)); taken {
+					t.Error("webhook scheduler took a task delivery")
+				}
+			}
+		})
+		f.s.deliverApplicationTask(observed, task)
+		got, err := repo.AgentTask(ctx, task.WorkspaceKey, task.ID)
+		if err != nil || !checked || f.received(task.ID) != i+1 || (got.Status == "error") != (i == 3) {
+			t.Fatalf("attempt %d: checked %t, sends %d, status %s (%v)", i+1, checked, f.received(task.ID), got.Status, err)
+		}
+		task = got
+	}
+}
+
+func TestApplicationTaskDeliveryLog(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Delivery log", "teamId": f.team.ID}, http.StatusCreated)
+	for _, name := range []string{"shutdown", "conflict", "failed"} {
+		t.Run(name, func(t *testing.T) {
+			task := domain.AgentTask{ID: "mention_log_" + name, WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: f.installed.UserID, CreatorID: repo.Bootstrap().Viewer.ID, Prompt: "Start", Trigger: "mention", Version: 1, Status: "pending"}
+			if err := repo.CreateMentionTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			want, code := domain.WebhookDeliverySucceeded, http.StatusOK
+			if name == "failed" {
+				want, code = domain.WebhookDeliveryFailed, http.StatusBadGateway
+			}
+			f.receiver.setStatus(code)
+			parent, cancel := context.WithCancel(ctx)
+			defer cancel()
+			id := ""
+			writes := 0
+			observed := store.WithSQLStatementArgsObserverForTesting(parent, func(query string, args []any) {
+				if strings.HasPrefix(query, "UPDATE application_agent_tasks SET") {
+					writes++
+				}
+				if !strings.HasPrefix(query, "INSERT INTO webhook_deliveries(") || args[6] != "AgentSessionEvent" {
+					return
+				}
+				if id != "" || args[9] != want || f.received(task.ID) != 1 {
+					t.Errorf("expected one finished insert after send, got %v", args[9])
+				}
+				id = args[0].(string)
+				if name == "shutdown" {
+					cancel()
+				}
+				if name == "conflict" {
+					if ok, err := repo.EnqueueWebhookDelivery(ctx, domain.WebhookDelivery{ID: id, WebhookID: "existing", WorkspaceKey: f.workspace, Payload: []byte("{}"), Status: domain.WebhookDeliveryCanceled}); err != nil || !ok {
+						t.Fatal(ok, err)
+					}
+				}
+			})
+			f.s.deliverApplicationTask(observed, task)
+			got, err := repo.AgentTask(ctx, f.workspace, task.ID)
+			if err != nil || writes != 1 || (got.DeliveredAt != nil) != (code == 200) || f.received(task.ID) != 1 {
+				t.Errorf("task writes %d, delivered %v, sends %d (%v)", writes, got.DeliveredAt, f.received(task.ID), err)
+			}
+			if name == "conflict" {
+				return
+			}
+			d, err := repo.WebhookDelivery(ctx, f.workspace, id)
+			if err != nil || d.Status != want || d.Attempt != 1 || len(d.Attempts) != 1 || d.Attempts[0].ResponseStatus != code || d.ResponseStatus != code || d.ResponseBody != fmt.Sprintf("receiver says %d", code) || d.CompletedAt == nil || d.NextAttemptAt != nil || !strings.Contains(string(d.Payload), task.ID) {
+				t.Errorf("history status %s, attempt %d, response %d (%v)", d.Status, d.Attempt, d.ResponseStatus, err)
+			}
+		})
+	}
+}
+
+func TestApplicationTaskRetryCreated(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	ctx, repo := t.Context(), f.s.store
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Retry creation", "teamId": f.team.ID}, http.StatusCreated)
+	task := domain.AgentTask{ID: "mention_create", WorkspaceKey: f.workspace, IssueID: issue.ID, TeamID: f.team.ID, AppUserID: f.installed.UserID, CreatorID: repo.Bootstrap().Viewer.ID, Prompt: "Start here", Trigger: "mention", Version: 1}
+	if err := repo.CreateMentionTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if claimed, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !claimed {
+			t.Fatalf("claim: %t (%v)", claimed, err)
+		}
+		if err := repo.FinishApplicationDelivery(ctx, task, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed, err := repo.AgentTask(ctx, task.WorkspaceKey, task.ID)
+	if err != nil || failed.Status != "error" {
+		t.Fatalf("status %s (%v)", failed.Status, err)
+	}
+	retried, err := repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, failed.Version, domain.AgentActivity{Type: "retry", ActorID: task.CreatorID})
+	if err != nil || retried.Status != "pending" || retried.StaleAt() != nil || retried.DeliveredAt != nil {
+		t.Errorf("retry: status %s, stale at %v (%v)", retried.Status, retried.StaleAt(), err)
+	}
+	if claimed, err := repo.ClaimApplicationTask(ctx, &retried); err != nil || !claimed {
+		t.Fatalf("claim: %t (%v)", claimed, err)
+	}
+	f.s.deliverApplicationTask(ctx, retried)
+	d, ok := f.delivery(t, f.grant(t, false, f.team.ID), task.ID)
+	var body struct {
+		Action       string
+		AgentSession domain.AgentTask
+		Issue        domain.Issue
+	}
+	if !ok || json.Unmarshal(d.Payload, &body) != nil || d.Action != "created" || body.Action != "created" || body.AgentSession.Prompt != task.Prompt || body.Issue.ID != issue.ID {
+		t.Fatalf("retry: stored action %s, sent %s, prompt %q, issue %q", d.Action, body.Action, body.AgentSession.Prompt, body.Issue.ID)
+	}
+
+	for _, followup := range []bool{false, true} {
+		if followup {
+			retried, err = repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, retried.Version, domain.AgentActivity{Type: "prompt", Body: "Continue"})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		stopped, err := repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, retried.Version, domain.AgentActivity{Type: "prompt", Signal: "stop"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		retried, err = repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, stopped.Version, domain.AgentActivity{Type: "retry"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt, ok, err := f.s.latestAgentPrompt(ctx, retried)
+		if err != nil || ok != followup || ok && (prompt.Signal == "stop" || prompt.Body != "Continue") {
+			t.Errorf("follow-up %t, prompt %q, signal %q (%v)", followup, prompt.Body, prompt.Signal, err)
+		}
+	}
+}
+
+func TestApplicationDeliveryReplyDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), webhookDeliveryTimeout)
+	defer cancel()
+	want, _ := ctx.Deadline()
+	write, closeWrite := agentReplyWriteContext(ctx)
+	defer closeWrite()
+	if got, ok := write.Deadline(); !ok || got.After(want) {
+		t.Errorf("reply deadline %v, want no later than %v", got, want)
+	}
+}
