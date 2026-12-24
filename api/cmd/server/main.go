@@ -106,6 +106,7 @@ type server struct {
 	deliverySchedulerStarted       atomic.Bool
 	notificationEmailPending       atomic.Bool
 	settingsLastSweep              atomic.Int64
+	exportCursor                   atomic.Pointer[store.ExportCursor]
 	agentOrigin                    atomic.Value // last browser origin on an agent request; loop-run links fall back to it
 	deliverySchedulerMu            sync.Mutex
 	deliverySchedulerCancel        context.CancelFunc

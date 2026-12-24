@@ -19,6 +19,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - External sign-in asks you to retry when the database is busy and leaves the attempt out of the failed sign-in log.
 - The Inbox checks access again before returning notifications and retries once if the policy changes.
 - Realtime issue comment events include the comment ID when the viewer can read the issue.
+- Workspace exports resume after an interruption. If an export still fails, you can retry it.
+
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
 - You can retry an interrupted erasure to finish removing personal data.

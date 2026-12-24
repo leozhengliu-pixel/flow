@@ -158,6 +158,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// A team's move and creation, and a new membership, read the parent teams'
 	// settings and the caller's roles with their own transaction and keep only
 	// these values until it ends.
+	// Export recovery retains only the page position and the attempt timestamp.
+	// The scoped worker keeps its job inside the mutation callback.
 	contracts := map[string]string{
 		// A pinned caller never joins another writer's live stamp query.
 		"writer_refresh.go": "44a7f8b04d0d5a9b48be7f10a1b2a3ffcae322ff3ef5f90d76998c8f9ffa88b5",
@@ -202,11 +204,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "8b4e70197ac63174fe9e97cff76a60c32c0847f79e39188abbe73a7a54178d44",
+		"../../cmd/server/advanced_features.go": "687a21c12048a855482e9f7b60d9bddee514b29d335aa2a36a8b6e772a2f4718",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "b749f8eb4ac6da7e1bcbc75e9aac79df23cfd9dc02e241c4293be879c3418507",
+		"../../cmd/server/main.go":               "4c26f9b3b128927a233222592632aaabdf07c9ff3752428e518e99ff69ecd15e",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "5fb59ab52bf021aaf426483681da53e265ce8d254564c495ac889f1d30a0048e",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -251,7 +253,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
 		"metadata_copy_revision.go": "61cb6f727099f543089b6a8c86b2d06ed166487c8329a3604593804fb03c3789",
-		"metadata_mutation.go":      "905159711c2de3b893acda444fe8e95f8ca19e8651b6600fd8c2311b3d441f4d",
+		"metadata_mutation.go":      "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":  "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
 		"read_snapshot.go":          "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
 		// A matching live team proof still reads membership and coverage inside this call’s own repeatable snapshot.
