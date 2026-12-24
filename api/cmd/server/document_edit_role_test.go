@@ -612,8 +612,10 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		data := rows(actor, "member", "")
 		data.ViewerTeamIDs = []string{"private"}
 		data.TeamSettings["removed"] = domain.TeamSettings{ParentTeamID: "private"}
-		data.Teams = append(data.Teams, domain.Team{ID: "leaf"})
+		data.Teams = append(data.Teams, domain.Team{ID: "leaf"}, domain.Team{ID: "retired", RetiredAt: &archivedAt},
+			domain.Team{ID: "hidden", ExternalSource: "hr:org:node:example"}, domain.Team{ID: "child"})
 		data.TeamSettings["leaf"] = domain.TeamSettings{ParentTeamID: "below"}
+		data.TeamSettings["child"] = domain.TeamSettings{ParentTeamID: "open"}
 		recipientGrants := append(slices.Clone(grants), []domain.DocumentPermission{grant("team", "removed", "editor")}, []domain.DocumentPermission{grant("team", "", "editor")})
 		check := func(user domain.User, role, joined string, ids []string, loaded bool) {
 			data.TeamMembers = []domain.TeamMember{{TeamID: joined, UserID: user.ID, Role: "member"}}
@@ -632,26 +634,51 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			if user.App {
 				key.Actor = "app"
 			}
+			// The reference keeps the entire directory and all viewer memberships.
+			full := store.NewDocumentRoleEvaluator(view, nil)
+			selected := store.NewDocumentRoleEvaluator(view, key)
+			actorRoles := store.NewDocumentRoleEvaluator(data, nil)
+			for _, inherited := range [][]string{{"open"}, {"retired"}, {"hidden"}, {"child", "private"}} {
+				doc := domain.Document{ID: "linked", Creator: actor, TeamIDs: []string{"open"}, InheritedTeamIDs: inherited,
+					Permissions: []domain.DocumentPermission{grant("workspace", "", "editor"), grant("user", viewer, "viewer")}}
+				want := full.Role(doc)
+				if point, recipient := store.DocumentRole(view, doc, nil), documentRecipientRoles(s, &data, directory, doc)(viewer); point != want || recipient != want {
+					t.Fatalf("%s joined %q ids %#v inherited %v: point %q, recipient %q, full %q", role, joined, ids, inherited, point, recipient, want)
+				}
+				payload, err := json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				live, trash := view, view
+				live.Documents = []domain.Document{doc}
+				trash.Trash = []domain.TrashEntry{{ResourceType: "document", ResourceID: doc.ID, Payload: payload}}
+				filterKeyDocuments(&live, *key, apiKeyTeamSet(*key))
+				filterKeyDocuments(&trash, *key, apiKeyTeamSet(*key))
+				if want := selected.Role(doc); len(live.Documents) != 1 || len(trash.Trash) != 1 || live.Documents[0].ProjectedRole != want || trash.Trash[0].ProjectedDocumentRole != want {
+					t.Fatalf("%s joined %q ids %#v inherited %v: expected both single-row key projections to give %q", role, joined, ids, inherited, want)
+				}
+			}
 			for _, teams := range append(slices.Clone(links), []string{""}) {
 				for _, inherited := range [][]string{nil, {"below"}, {"removed"}, {"archived private"}, {"leaf"}} {
 					for _, permissions := range recipientGrants {
 						for _, restricted := range []bool{false, true} {
 							doc := domain.Document{Creator: actor, TeamIDs: teams, InheritedTeamIDs: inherited, Permissions: permissions, Restricted: restricted}
-							// Keep the original memberships on the same document team graph.
-							full := view
-							store.SelectDocumentRoleTeams(&full, doc)
 							for _, credential := range []*domain.APIKey{nil, key} {
-								want := store.NewDocumentRoleEvaluator(full, credential).Role(doc)
+								reference := full
+								if credential != nil {
+									reference = selected
+								}
+								want := reference.Role(doc)
 								if got := store.DocumentRole(view, doc, credential); got != want {
 									t.Fatalf("%s joined %q ids %#v selected %t teams %v inherited %v grants %v restricted %t: single %q, full %q", role, joined, ids, credential != nil, teams, inherited, permissions, restricted, got, want)
 								}
 							}
 							roleFor := documentRecipientRoles(s, &data, directory, doc)
-							if got, want := roleFor(viewer), store.DocumentRole(view, doc, nil); got != want {
+							if got, want := roleFor(viewer), full.Role(doc); got != want {
 								t.Fatalf("%s joined %q ids %#v loaded %t teams %v inherited %v grants %v restricted %t: got %q, want %q", role, joined, ids, loaded, teams, inherited, permissions, restricted, got, want)
 							}
 							data.Notifications = append(data.Notifications[:0], domain.Notification{RecipientID: viewer})
-							if got, want := roleFor(actor.ID), store.DocumentRole(data, doc, nil); got != want {
+							if got, want := roleFor(actor.ID), actorRoles.Role(doc); got != want {
 								t.Fatalf("actor after %s: got %q, want %q for %+v", role, got, want, doc)
 							}
 						}
@@ -660,7 +687,7 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			}
 		}
 		for _, role := range []string{"member", "guest", "admin", "owner", "app"} {
-			for _, joined := range []string{"open", "private", "below", "archived", "archived private", "removed", ""} {
+			for _, joined := range []string{"open", "private", "below", "archived", "archived private", "removed", "child", "retired", "hidden", ""} {
 				user := person
 				if role == "app" {
 					user = application
