@@ -274,7 +274,9 @@ export function ProjectsPage({
     for (const customer of page.customers ?? []) if (!customers.some(item => item.id === customer.id)) customers.push(customer)
     return { summaries: { ...base.summaries, ...page.customerSummaries }, customers }
   }), [])
-  const directoryKey = JSON.stringify([workspaceKey, viewerId ?? viewer?.id, scopeTeamId, projectFilterQuery])
+  // A cursor belongs to one team set, regardless of sidebar order.
+  const directoryTeamIds = useMemo(() => scopeIds && [...scopeIds].sort().join(','), [scopeIds])
+  const directoryKey = JSON.stringify([workspaceKey, viewerId ?? viewer?.id, scopeTeamId, directoryTeamIds, projectFilterQuery])
   const [directoryScope, setDirectoryScope] = useState(directoryKey)
   const [directoryDenied, setDirectoryDenied] = useState(false)
   const [seededProjects, setSeededProjects] = useState(projectWindow.enabled ? undefined : seedProjects)
@@ -366,7 +368,7 @@ export function ProjectsPage({
         let after = more ? cursor : undefined
         do {
           if ((more || background) && hidden()) await waitForVisibility(controller.signal)
-          const page: ProjectQueryPage = await singleReadAttempt(controller.signal, () => listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey))
+          const page: ProjectQueryPage = await singleReadAttempt(controller.signal, () => listProjectRecords({ teamId: directoryTeamIds, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey))
           if (controller.signal.aborted) return
           // All active teams can be readable while this page still includes
           // projects of an archived team. Keep the viewer's team changes in force.
@@ -509,7 +511,7 @@ export function ProjectsPage({
       clearTimeout(timer)
       current?.abort(reason)
     })
-  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, directoryTeamIds, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)

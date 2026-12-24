@@ -834,3 +834,57 @@ it.each(['open', 'next'])('clears the fallback directory on an HTTP 401 during %
   await advance(60_000)
   expect(fetch).toHaveBeenCalledTimes(stage === 'open' ? 1 : 2)
 })
+
+it('requests a single comma-separated fallback team scope with active, readable descendants', async () => {
+  await useDirectoryHttp()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const parent = data.teams[0]
+  const teams = [parent, { ...parent, id: 'child' }, { ...parent, id: 'leaf' }, { ...parent, id: 'outside' },
+    { ...parent, id: 'retired', retiredAt: '2026-01-01' }]
+  const teamParents = { child: parent.id, leaf: 'child', retired: parent.id, absent: parent.id }
+  const requests: string[][] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    const values = new URL(url, location.origin).searchParams.getAll('teamId')
+    requests.push(values)
+    const items = values[0].split(',').includes('leaf') ? [{ ...project, teamIds: ['leaf'] }] : []
+    return Response.json({ items, total: items.length, hasMore: false })
+  })
+  const mounted = render(page({ ...data, teams }, [], { scopeTeamId: parent.id, teamParents }))
+  await advance(30)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toHaveLength(1)
+  expect(requests[0][0].split(',').sort()).toEqual(['child', 'leaf', parent.id].sort())
+  expect(ids()).toEqual([project.id])
+  mounted.rerender(page({ ...data, teams: [...teams].reverse() }, [], { scopeTeamId: parent.id, teamParents }))
+  await advance(3000)
+  expect(requests).toHaveLength(1)
+})
+
+it('starts the fallback directory again without the old cursor on a hierarchy-only change', async () => {
+  await useDirectoryHttp()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const parent = data.teams[0]
+  const teams = [parent, { ...parent, id: 'child' }]
+  const scoped = (teamParents: Record<string, string>) => page({ ...data, teams }, [], { scopeTeamId: parent.id, teamParents })
+  const requests: URLSearchParams[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    const params = new URL(url, location.origin).searchParams
+    requests.push(params)
+    const child = params.get('teamId')?.split(',').includes('child')
+    const items = [{ ...project, id: child ? 'nested' : 'parent', teamIds: [child ? 'child' : parent.id] }]
+    return Response.json({ items, total: 2, hasMore: true, nextCursor: child ? 'new' : 'old' })
+  })
+  const mounted = render(scoped({}))
+  await advance(30)
+  expect(ids()).toEqual(['parent'])
+  mounted.rerender(scoped({ child: parent.id }))
+  await advance(30)
+  expect(requests).toHaveLength(2)
+  expect(ids()).toEqual(['nested'])
+  await act(async () => { await captured.data!.onLoadMore!() })
+  mounted.rerender(scoped({}))
+  await advance(30)
+  expect(requests.map(params => params.get('cursor'))).toEqual([null, null, 'new', null])
+  expect(requests[3].get('teamId')).toBe(parent.id)
+  expect(ids()).toEqual(['parent'])
+})
