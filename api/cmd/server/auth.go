@@ -2228,9 +2228,8 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			}
 			return true
 		}
-		read := r.Method == http.MethodGet || r.Method == http.MethodHead
-		if read && (len(parts) == 3 || len(parts) == 4 && parts[3] == "history") || len(parts) == 4 && parts[3] == "restore" && r.Method == http.MethodPost {
-			// Reading a document and its history (also an old slug or a deleted one) and
+		if len(parts) == 3 && (r.Method == http.MethodGet || r.Method == http.MethodHead) || len(parts) == 4 && parts[3] == "restore" && r.Method == http.MethodPost {
+			// Reading a document (also an old slug or a deleted one) and
 			// restoring a deleted one are authorized by their handlers,
 			// which check the document's role.
 			return true
