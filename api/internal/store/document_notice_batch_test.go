@@ -458,6 +458,8 @@ func TestDocumentNoticeCommitChecks(t *testing.T) {
 				order = append(order, "mode")
 			case strings.HasPrefix(q, "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='documents'"):
 				order = append(order, "document")
+			case strings.HasPrefix(q, "INSERT INTO workspace_metadata_records("):
+				order = append(order, "document write")
 			case strings.HasPrefix(q, "SELECT id,data,record_version FROM workspace_content_records"):
 				order = append(order, "lock")
 			case strings.HasPrefix(q, contentRecordUpsertPrefix):
@@ -470,7 +472,7 @@ func TestDocumentNoticeCommitChecks(t *testing.T) {
 		if err := e.commitRows(ctx, &outcome, false); err != residentFallback("authorization changed") || outcome.written {
 			t.Fatalf("stale epoch written=%t err=%v", outcome.written, err)
 		}
-		if !slices.Equal(order, []string{"mode", "document", "lock", "lock", "write", "write", "epoch"}) {
+		if !slices.Equal(order, []string{"document", "epoch"}) {
 			t.Fatalf("lock order %v", order)
 		}
 		var rows int

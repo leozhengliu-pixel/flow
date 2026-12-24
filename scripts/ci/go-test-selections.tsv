@@ -287,6 +287,9 @@ dialect	./cmd/server	TestDocumentEditAsksForPresentTeam
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
+dialect	./cmd/server	TestDocumentNoticeInsertRetry
+dialect	./cmd/server	TestDocumentNoticeMemberRemoval
+dialect	./cmd/server	TestDocumentNoticeParentRetry
 dialect	./cmd/server	TestDocumentNoticeStatementBound
 dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
