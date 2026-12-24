@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -785,9 +786,30 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 			}
 			reads.Store(0)
 			between.Store(false)
+			// On SQLite the batch reserves the writer before its second
+			// read. Probe that reservation without waiting for the batch
+			// from inside its own statement observer.
+			reserved := p.peers.sqlitePath != "" && test.status == http.StatusConflict
+			var probe *sql.DB
+			if reserved {
+				var err error
+				probe, err = sql.Open("sqlite", p.peers.sqlitePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer probe.Close()
+				test.reads, test.status = 2, http.StatusOK
+			}
 			meanwhile = func() {
 				method, path, input := test.change(reads.Load(), root.ID, middle.ID)
 				if method == "" {
+					return
+				}
+				if reserved && reads.Load() == 2 {
+					_, err := probe.ExecContext(t.Context(), "UPDATE record_journal_context SET tx_id=tx_id WHERE 0")
+					if store.DatabaseErrorCode(err) != "sqlite_5" {
+						t.Errorf("expected the batch to hold the SQLite writer, got %v", err)
+					}
 					return
 				}
 				if status := authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace); status != http.StatusOK {
@@ -818,6 +840,15 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 			}
 			if status := read(); status == http.StatusOK {
 				t.Fatal("the reader still opens the issue")
+			}
+			if reserved {
+				if between.Load() {
+					t.Fatal("missed the writer probe after the second ancestor read")
+				}
+				method, path, input := test.change(2, root.ID, middle.ID)
+				if status := authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace); status != http.StatusOK {
+					t.Fatalf("ancestor edit after the batch: %d", status)
+				}
 			}
 			marker := p.newIssue(t, p.admin, p.home, "Marker", nil)
 			scopeWait(t, "the marker", func() bool { f.renew(t); return f.names(marker.ID) })
