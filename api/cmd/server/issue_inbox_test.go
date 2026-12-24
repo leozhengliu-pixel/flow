@@ -40,7 +40,7 @@ func TestIssueInboxMergedActivity(t *testing.T) {
 		t.Helper()
 		return authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"title": title, "teamId": team}, workspace, 201)
 	}
-	for _, action := range []string{"read", "archived", "deleted", "batch", "outside window"} {
+	for _, action := range []string{"read", "archived", "deleted", "batch", "outside window", "snoozed"} {
 		t.Run(action, func(t *testing.T) {
 			issue := create(t, action)
 			edit := func(title string) {
@@ -54,7 +54,13 @@ func TestIssueInboxMergedActivity(t *testing.T) {
 			}
 			edit("First edit")
 			first := oneUnreadNotice(t, f, recipient, issue.ID)
-			if action == "outside window" {
+			if action == "snoozed" {
+				until := time.Now().UTC().Add(time.Hour)
+				changed := authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]any{"read": true, "favorite": true, "snoozedUntil": until}, workspace, 200)
+				if changed.ReadAt == nil || changed.SnoozedUntil == nil || !changed.Favorite || changed.FavoritedAt == nil {
+					t.Fatal("expected a read, snoozed favorite")
+				}
+			} else if action == "outside window" {
 				// Only the newest 1,000 notifications for the issue are loaded.
 				if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", issue.ID, nil, func(data *domain.Bootstrap) error {
 					for i := range 1000 {
@@ -78,7 +84,7 @@ func TestIssueInboxMergedActivity(t *testing.T) {
 				}
 			}
 			edit("Second edit")
-			if got := oneUnreadNotice(t, f, recipient, issue.ID); got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) {
+			if got := oneUnreadNotice(t, f, recipient, issue.ID); got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) || got.SnoozedUntil != nil || got.Favorite || got.FavoritedAt != nil {
 				t.Fatalf("expected a new occurrence of %s, got %+v", first.ID, got)
 			}
 		})
@@ -150,13 +156,15 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 	recipient, user := f.join(t, "Subscriber", "member", team)
 	peer := open()
 	api := f.host.URL + "/api/"
-	for _, action := range []string{"single", "markRead", "markAllRead"} {
+	for _, action := range []string{"single", "markRead", "markAllRead", "favorite"} {
 		t.Run(action, func(t *testing.T) {
 			issue := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"teamId": team, "title": action}, workspace, 201)
 			path := api + "issue-records/" + issue.ID
 			authRequest[domain.Issue](t, f.admin, "PATCH", path, map[string]string{"title": "First"}, workspace, 200)
 			first := oneUnreadNotice(t, f, recipient, issue.ID)
-			authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
+			if action == "favorite" {
+				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
+			}
 			method, body := "PATCH", `{"title":"Second"}`
 			if action == "markAllRead" {
 				method, path, body = "POST", api+"issues/batch", fmt.Sprintf(`{"issueIds":[%q],"update":{"title":"Second"}}`, issue.ID)
@@ -176,7 +184,7 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 					return
 				}
 				read = true
-				if action == "single" {
+				if action == "single" || action == "favorite" {
 					n, err := peer.UpdateNotificationRecord(t.Context(), workspace, user.ID, first.ID, "notification.updated", nil, func(n *domain.Notification) {
 						now := time.Now().UTC()
 						n.ReadAt, n.UpdatedAt = &now, now
@@ -196,12 +204,16 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 			})
 			w := httptest.NewRecorder()
 			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
-			if w.Code != 200 || !read || locks == 0 || cfg.Driver != "sqlite" && locks != 1 {
+			expected := 1
+			if action == "favorite" {
+				expected = 2
+			}
+			if w.Code != 200 || !read || locks == 0 || cfg.Driver != "sqlite" && locks != expected {
 				t.Fatalf("status %d, read %t, locks %d", w.Code, read, locks)
 			}
 			got := oneUnreadNotice(t, f, recipient, issue.ID)
-			if got.ID != first.ID || got.OccurrenceCount != 1 || !got.CreatedAt.After(first.CreatedAt) || !got.Favorite || got.FavoritedAt == nil {
-				t.Fatal("expected one fresh unread occurrence with its favorite")
+			if got.ID != first.ID || got.OccurrenceCount != 1 || !got.CreatedAt.After(first.CreatedAt) || got.Favorite || got.FavoritedAt != nil || got.SnoozedUntil != nil {
+				t.Fatal("expected one fresh unread occurrence without old recipient settings")
 			}
 			next := authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+got.ID, map[string]bool{"read": true}, workspace, 200)
 			if next.ReadAt == nil {

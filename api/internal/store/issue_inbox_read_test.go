@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -303,6 +304,83 @@ func TestNotificationReadKeepsReplacementUnread(t *testing.T) {
 			got, err := f.NotificationRecord(ctx, workspace, user, n.ID)
 			if err != nil || got.ReadAt != nil || got.OccurrenceCount != 2 {
 				t.Fatalf("replacement count=%d read=%v error=%v", got.OccurrenceCount, got.ReadAt, err)
+			}
+		})
+	}
+}
+
+func TestNotificationBatchPageStatements(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+	now := time.Now().UTC()
+	until := now.Add(time.Hour)
+	const total = 1200
+	rows := make([]contentRecordRow, 0, total)
+	for i := range total {
+		resource := fmt.Sprintf("issue-%04d", i/5)
+		n := domain.Notification{ID: fmt.Sprintf("notice-%04d", i), IssueID: resource, RecipientID: user, CreatedAt: now, UpdatedAt: now, OccurrenceCount: 1}
+		row, err := contentRecordRowFor(workspace, "notification", resource, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	for _, tc := range []struct {
+		action, field, status string
+		snooze                *time.Time
+	}{
+		{"markAllRead", "readAt", "read", nil},
+		{"archiveAll", "archivedAt", "archived", nil},
+		{"deleteAll", "deletedAt", "deleted", nil},
+		{"snoozeAll", "snoozedUntil", "unread", &until},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := writeContentRecordRows(ctx, tx, rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			pages := []int{}
+			watch := WithSQLStatementObserver(ctx, func(q string) {
+				if !strings.Contains(q, "workspace_content_records") {
+					return
+				}
+				if strings.HasSuffix(q, "LIMIT 500") {
+					pages = append(pages, 0)
+				}
+				if len(pages) == 0 {
+					t.Errorf("statement before page selection")
+					return
+				}
+				pages[len(pages)-1]++
+			})
+			input := domain.NotificationBatchInput{Action: tc.action}
+			check := func(limit int) {
+				pages = nil
+				count, err := f.BatchNotificationRecords(watch, workspace, user, input, tc.snooze)
+				if err != nil || count != total || len(pages) != 3 {
+					t.Fatalf("matched %d, statements %v: %v", count, pages, err)
+				}
+				for _, n := range pages {
+					if n > limit {
+						t.Fatalf("statements per page %v, limit %d", pages, limit)
+					}
+				}
+			}
+			check(4) // Main selects once and updates twice per page. Allow one locking read.
+			var stored int
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND owner_id=? AND status=? AND "+f.jsonText("data", tc.field)+" IS NOT NULL", workspace, user, tc.status).Scan(&stored); err != nil || stored != total {
+				t.Fatalf("stored %d: %v", stored, err)
+			}
+			if tc.action == "markAllRead" {
+				check(1)
 			}
 		})
 	}

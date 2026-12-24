@@ -1739,6 +1739,7 @@ dialect	./internal/store	TestNormalizerDenseDependenciesRejectBeforeDecode
 dialect	./internal/store	TestNormalizerDependencyMissingAndCanceled
 dialect	./internal/store	TestNormalizerLargeDependencyUsesParentCredit
 dialect	./internal/store	TestNormalizerTypedDependencyNativeOffset
+dialect	./internal/store	TestNotificationBatchPageStatements
 dialect	./internal/store	TestNotificationReadBatchKeepsFirstRead
 dialect	./internal/store	TestNotificationReadDefaultSwitch
 dialect	./internal/store	TestNotificationReadDueOutcomes
