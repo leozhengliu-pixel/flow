@@ -765,6 +765,9 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 	}
 	var hash string
 	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=?`, userID).Scan(&hash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAuthExpired
+		}
 		return err
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)) != nil {

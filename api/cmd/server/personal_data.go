@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -787,7 +788,7 @@ func (s *server) finishPersonErasure(ctx context.Context, key, workspaceID, user
 
 func (s *server) redactPerson(ctx context.Context, workspaceIDs []string, userID string) error {
 	user, err := s.store.UserByID(ctx, userID)
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	_, err = s.store.RedactAuditPerson(ctx, workspaceIDs, userID, user.Email)

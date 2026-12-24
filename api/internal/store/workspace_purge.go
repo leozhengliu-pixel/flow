@@ -1012,73 +1012,84 @@ func (s *SQLiteStore) RemoveWorkspaceFromCatalog(ctx context.Context, target Wor
 
 func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, target WorkspacePurgeTarget, counts map[string]int64) error {
 	workspaceKey := target.Key
-	if _, err := s.purgeTargetInCatalog(ctx, target); err != nil {
+	present, err := s.purgeTargetInCatalog(ctx, target)
+	if err != nil {
 		return err
 	}
-	s.lockWorkspaceWrites()
-	defer s.unlockWorkspaceWrites()
+	s.mu.RLock()
 	data, ok := s.workspaces[workspaceKey]
+	remaining := maps.Clone(s.workspaces)
+	viewerRaw, _ := json.Marshal(s.viewer)
+	s.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("workspace not found")
+		if present {
+			return fmt.Errorf("workspace not found")
+		}
+		return nil
 	}
 	if data.Workspace.ID != target.ID {
 		return ErrWorkspaceKeyReused
 	}
-	remaining := maps.Clone(s.workspaces)
 	delete(remaining, workspaceKey)
 	nextWorkspaceKey := firstWorkspaceKey(remaining)
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if tx.dialect != "sqlite" {
-		user, team := "user_id", "team_id"
-		if tx.dialect == "postgres" {
-			user, team = `user_id COLLATE "C"`, `team_id COLLATE "C"`
+	var deleted map[string]int64
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		deleted = map[string]int64{}
+		if tx.dialect != "sqlite" {
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY user_id FOR UPDATE", target.ID); err != nil {
+				return err
+			}
+			if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY team_id,user_id FOR UPDATE", target.ID); err != nil {
+				return err
+			}
 		}
-		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY "+user+" FOR UPDATE", data.Workspace.ID); err != nil {
+
+		result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ? AND workspace_id = ?`, workspaceKey, target.ID)
+		if err != nil {
 			return err
 		}
-		if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY "+team+","+user+" FOR UPDATE", data.Workspace.ID); err != nil {
-			return err
+		if rowsAffected(result) != 1 {
+			var id string
+			err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, workspaceKey).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if id == target.ID {
+				return ErrConcurrentWrite
+			}
+			return ErrWorkspaceKeyReused
 		}
-	}
-	deleted := map[string]int64{}
-	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ? AND workspace_id = ?`, workspaceKey, data.Workspace.ID)
-	if err != nil {
-		return err
-	}
-	if rowsAffected(result) != 1 {
-		return ErrWorkspaceKeyReused
-	}
-	deleted["workspace_states"] = 1
-	// Withdraw exports while the catalog still names their owners. Keep
-	// object keys until storage maintenance confirms archive deletion.
-	if _, err := tx.ExecContext(ctx, `UPDATE personal_data_exports SET status='expired'
+		deleted["workspace_states"] = 1
+		// Withdraw exports while the catalog still names their owners. Keep
+		// object keys until storage maintenance confirms archive deletion.
+		if _, err := tx.ExecContext(ctx, `UPDATE personal_data_exports SET status='expired'
 		WHERE status IN ('queued','running','completed') AND user_id IN (
 			SELECT user_id FROM workspace_memberships WHERE workspace_id=?
 			UNION SELECT user_id FROM workspace_departures WHERE workspace_id=?
 			UNION SELECT user_id FROM scim_user_roles WHERE workspace_id=?
-		)`, data.Workspace.ID, data.Workspace.ID, data.Workspace.ID); err != nil {
-		return err
-	}
-	for _, table := range []string{"team_memberships", "workspace_memberships", "workspace_departures", "workspace_invitations"} {
-		result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_id = ?`, data.Workspace.ID)
-		if err != nil {
+		)`, target.ID, target.ID, target.ID); err != nil {
 			return err
 		}
-		deleted[table] = rowsAffected(result)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), workspaceKey); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	viewerRaw, _ := json.Marshal(s.viewer)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO account_state(id,last_workspace_key,viewer,updated_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET last_workspace_key=excluded.last_workspace_key,viewer=excluded.viewer,updated_at=excluded.updated_at`, nextWorkspaceKey, viewerRaw, formatStoredTime(now)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+		for _, table := range []string{"team_memberships", "workspace_memberships", "workspace_departures", "workspace_invitations"} {
+			result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_id = ?`, target.ID)
+			if err != nil {
+				return err
+			}
+			deleted[table] = rowsAffected(result)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_account_state SET last_workspace_key='',updated_at=? WHERE last_workspace_key=?`, formatStoredTime(time.Now()), workspaceKey); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO account_state(id,last_workspace_key,viewer,updated_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET last_workspace_key=excluded.last_workspace_key,viewer=excluded.viewer,updated_at=excluded.updated_at`, nextWorkspaceKey, viewerRaw, formatStoredTime(now)); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	for table, n := range deleted {
@@ -1086,7 +1097,14 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, target Wor
 			counts[table] += n
 		}
 	}
-	s.forgetCatalogWorkspaceLocked(workspaceKey, remaining, nextWorkspaceKey)
+	// Keep other catalog changes installed while the transaction ran.
+	s.lockWorkspaceWrites()
+	defer s.unlockWorkspaceWrites()
+	if current, ok := s.workspaces[workspaceKey]; ok && current.Workspace.ID == target.ID {
+		remaining = maps.Clone(s.workspaces)
+		delete(remaining, workspaceKey)
+		s.forgetCatalogWorkspaceLocked(workspaceKey, remaining, firstWorkspaceKey(remaining))
+	}
 	return nil
 }
 

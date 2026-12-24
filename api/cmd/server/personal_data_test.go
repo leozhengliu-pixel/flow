@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -579,5 +580,39 @@ func TestAdminFinishesDirectoryMemberErasure(t *testing.T) {
 				t.Fatal("erasure incomplete", err)
 			}
 		})
+	}
+}
+
+func TestAgentAttachmentCleanupWithoutFiles(t *testing.T) {
+	s := &server{uploadPath: t.TempDir()}
+	if err := s.deleteAgentAttachments(t.Context(), []domain.AgentMessageAttachment{{}, {URL: "inline"}}); err != nil || s.objectStore != nil {
+		t.Fatal("opened storage for metadata", err)
+	}
+}
+
+func TestMissingAccountRedactionAndPasswordChange(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	s, _, _, data, _ := databaseScaleOwnedWorkspace(t, repo)
+	id := data.Workspace.ID
+	person := domain.User{ID: "gone-" + id, DisplayName: "Removed member"}
+	ctx := context.WithValue(t.Context(), authUserContextKey{}, person)
+	if err := repo.AppendAuditEntries(ctx, id, domain.AuditLogEntry{Action: "signed_in", ResourceType: "account", ResourceID: person.ID, Actor: person, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.redactPerson(ctx, []string{id}, person.ID); err != nil {
+		t.Error(err)
+	}
+	entries, err := repo.ListAuditEntries(ctx, id, store.AuditQuery{})
+	if err != nil || !slices.ContainsFunc(entries, func(entry domain.AuditLogEntry) bool {
+		return entry.Actor.ID == person.ID && entry.Actor.DisplayName == domain.DeletedUserDisplayName
+	}) {
+		t.Error("missing redacted actor", err)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/account/password", strings.NewReader(`{"currentPassword":"old-password","newPassword":"new-password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.changeAccountPassword(w, req)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "Your session has expired") {
+		t.Errorf("password change status %d", w.Code)
 	}
 }
