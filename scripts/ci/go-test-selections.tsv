@@ -3691,6 +3691,7 @@ dialect	./internal/store	TestWorkspaceRenameLocksMetadataBeforeVersions
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder
 dialect	./internal/store	TestWorkspaceSettingsAliasTypedErrors
+dialect	./internal/store	TestWorkspaceUpdateRetryStartsFromOriginalTeam
 dialect	./internal/store	TestWriteAuthorityForeignHome
 dialect	./internal/store	TestWriteAuthoritySession
 dialect	./internal/store	TestWriteAuthorityStatements

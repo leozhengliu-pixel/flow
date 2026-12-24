@@ -261,3 +261,47 @@ func checkRenamedAgentReply(t *testing.T, repo *SQLiteStore, workspace, sessionI
 		t.Fatalf("offloaded reply missing after workspace rename: %v", err)
 	}
 }
+
+func TestWorkspaceUpdateRetryStartsFromOriginalTeam(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, next := WithColdWork(t.Context(), "workspace fixture"), f.data.Workspace
+	ws := next.URLKey
+	view, release, _, err := f.coldAccessorViewKept(ctx, "workspace fixture", ws, nil, false, false)
+	if err != nil || view == nil {
+		t.Fatalf("workspace view: %v", err)
+	}
+	defer release()
+	original := f.data.Teams[0]
+	put := func(team domain.Team) {
+		t.Helper()
+		tx := beginFenceTx(t, f.SQLiteStore)
+		journalScalePut(t, tx, ws, "teams", team.ID, team)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer := original
+	peer.Color = "#123456"
+	put(peer)
+	// Roll back the first merge. The peer then restores the original color
+	// before the next attempt takes its first lock.
+	rolledBack, restored := false, false
+	prior := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if !rolledBack {
+			rolledBack = true
+			tx.writeErr = ErrConcurrentWrite
+		}
+	}})
+	defer f.db.commitHooks.Store(prior)
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if rolledBack && !restored && q == "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+view.lockClause() {
+			restored = true
+			put(original)
+		}
+	})
+	next.Name += " renamed"
+	got, err := view.updateWorkspace(ctx, ws, next)
+	if err != nil || !restored || len(got.Teams) != 1 || got.Teams[0].Color != original.Color || got.Teams[0].Name != next.Name {
+		t.Fatalf("restored=%t teams=%v err=%v", restored, got.Teams, err)
+	}
+}
