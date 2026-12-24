@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
 - Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
 - When a realtime stream cannot open, its HTTP 503 response includes a Retry-After header and a JSON error.
 - Open project lists keep your place as team changes add or remove projects you can see.

@@ -1,3 +1,6 @@
+import { clearStoredNavigation, writeNavigationCache } from '@/lib/navigation-cache'
+import * as surfaces from '@/lib/resource-window-adapters'
+import { ApiError } from '@/lib/api-client'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -20,7 +23,10 @@ vi.mock('@/lib/route-pages', async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  clearStoredNavigation()
   localStorage.clear()
 })
 
@@ -140,4 +146,57 @@ it.each(['before mount', 'during account load', 'during store cleanup'])('rechec
     cleanup.mockRestore()
     window.history.replaceState(null, '', '/')
   }
+})
+
+const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it.each([503, 429, 'offline'])('recovers a workspace after the quick tries (%s)', async status => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap')
+    .mockRejectedValue(typeof status === 'number' ? new ApiError('busy', status) : new TypeError('offline'))
+  await openPage('/workspace/settings/account/preferences')
+  for (const delay of [400, 400, 1000, 2000, 4000, 8000, 16000, 30000]) await advance(delay)
+  expect(read).toHaveBeenCalledTimes(9)
+  await advance(14_999)
+  expect(read).toHaveBeenCalledTimes(9)
+  read.mockResolvedValue(makeBootstrap({ userSettings: {} }))
+  await advance(15_001)
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(10)
+})
+
+it.each(['online', 'visibilitychange', 'Retry'])('retries the document workspace once on %s', async event => {
+  vi.useFakeTimers()
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockRejectedValue(new ApiError('busy', 503))
+  await openPage('/workspace/document/plan-abc')
+  for (const delay of [400, 400, 1000, 2000, 4000]) await advance(delay)
+  const before = read.mock.calls.length
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  expect(screen.getByText('Unable to load workspace')).toBeVisible()
+  await act(async () => {
+    if (event === 'Retry') fireEvent.click(retry)
+    else {
+      const target = event === 'online' ? window : document
+      target.dispatchEvent(new Event(event))
+      target.dispatchEvent(new Event(event))
+    }
+  })
+  await advance(1000)
+  expect(read).toHaveBeenCalledTimes(before + 1)
+  expect(screen.getByText('Unable to load workspace')).toBeVisible()
+})
+
+it.each([401, 403, 404])('stops workspace recovery on %i', async status => {
+  vi.useFakeTimers()
+  writeNavigationCache(viewer.id, 'workspace', makeBootstrap({ userSettings: {} }))
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap')
+    .mockRejectedValueOnce(new ApiError('busy', 503))
+    .mockRejectedValue(new ApiError('refused', status))
+  await openPage('/workspace/settings/account/preferences')
+  await advance(400)
+  expect(read).toHaveBeenCalledTimes(2)
+  window.dispatchEvent(new Event('online'))
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(2)
 })
