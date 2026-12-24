@@ -1,4 +1,4 @@
-import { ApiError, currentReadSession, isConnectivityError, singleReadAttempt } from './api-client'
+import { abortableDelay, ApiError, currentReadSession, isConnectivityError, singleReadAttempt } from './api-client'
 import { waitForRead } from './wait-for-visibility'
 
 export function transientReadFailure(error: unknown) {
@@ -40,7 +40,7 @@ export async function retryRead<T>(signal: AbortSignal, read: (part: ReadPart) =
   const lifetime = AbortSignal.any([signal, currentReadSession()])
   const part = readParts()
   const spread = (reconnectWaits.get(signal) ?? 0) - Date.now()
-  if (spread > 0 && spread <= 2000) await waitForRead(lifetime, Math.random() * spread)
+  if (spread > 0 && spread <= 2000) await abortableDelay(Math.random() * spread, lifetime)
   return singleReadAttempt(signal, async () => {
     for (let attempt = 0; ; attempt++) {
       lifetime.throwIfAborted()

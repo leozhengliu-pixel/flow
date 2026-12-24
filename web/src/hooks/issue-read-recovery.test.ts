@@ -343,3 +343,36 @@ it.each(['scoped', 'insights'])('shows loading during a manual %s retry', async 
   expect(result.current.current.loading).toBe(false)
   expect(read).toHaveBeenCalledTimes(4)
 })
+
+it.each([200, 503])('reads all scoped pages while hidden and waits after a failure (%i)', async code => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  read.mockImplementationOnce(async () => Response.json({ items: [makeIssue({ id: 'a' })], hasMore: true, nextCursor: 'next' }))
+  status = code
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(2)
+  if (code === 503) {
+    expect(result.current.issues).toHaveLength(0)
+    status = 200
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advance(1000)
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(read.mock.calls[2][0]).toContain('cursor=next')
+  }
+  expect(result.current.issues).toHaveLength(2)
+})
+
+it('refreshes scoped rows on hidden edits and spreads the first read after reconnect', async () => {
+  const { result } = renderHook(hooks.useScoped)
+  await advance(0)
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  invalidate(false)
+  await advance(300)
+  expect(result.current).toBe('2')
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true, reconnect: true } })) })
+  await advance(999)
+  expect(read).toHaveBeenCalledTimes(2)
+  await advance(1)
+  expect(result.current).toBe('3')
+})

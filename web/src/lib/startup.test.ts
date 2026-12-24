@@ -213,3 +213,25 @@ it('starts a fresh deadline when a refused speculative bootstrap is repeated', a
     vi.useRealTimers()
   }
 })
+
+it.each([200, 403, 404])('opens a remembered workspace while hidden (speculative status %i)', async status => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  rememberWorkspace(viewer.id, 'acme')
+  const data = makeBootstrap()
+  const fetchBootstrap = vi.fn(async () => {
+    if (status !== 200) throw new ApiError('no', status)
+    return data
+  })
+  const retry = vi.fn(async () => data)
+  const { speculative, ready } = startStartup(deps({ fetchBootstrap }).value, { requestedWorkspaceKey: 'acme', isRoot: false })
+  try {
+    expect(fetchBootstrap).toHaveBeenCalledOnce()
+    await ready
+    await expect(settleBootstrapRequest(speculative!, retry)).resolves.toBe(data)
+    expect(retry).toHaveBeenCalledTimes(status === 200 ? 0 : 1)
+  } finally {
+    speculative?.controller.abort()
+    visibility.mockRestore()
+    clearNavigationCache()
+  }
+})

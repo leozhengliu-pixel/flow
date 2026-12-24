@@ -3,7 +3,6 @@ import { invalidateLocalStoreResponse } from '@/lib/local-store-db'
 import { endsSession, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
-import { waitForRead } from './wait-for-visibility'
 import { createRoutes } from './api-create-routes.generated'
 const pageRealtimeClientId = crypto.randomUUID()
 const createPath = new RegExp(`^(?:${createRoutes.map(route => route.split('/').map(segment => segment.startsWith('{') ? '[^/]+' : segment).join('/')).join('|')})$`)
@@ -73,7 +72,6 @@ export function withReadCancellation(signal: AbortSignal, cancellation: AbortSig
 
 export async function singleReadAttempt<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
   const session = currentReadSession()
-  if (document.visibilityState === 'hidden') await waitForRead(AbortSignal.any([signal, session]), 0)
   signal.throwIfAborted()
   session.throwIfAborted()
   readsWithOwnRetry.set(signal, session)
@@ -177,9 +175,6 @@ export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit =
   if (init.method?.toUpperCase() === 'POST') return retryPost<T>(url, init, attempts)
   if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
   for (let attempt = 1; ; attempt++) {
-    if (init.signal && readsWithOwnRetry.has(init.signal) && document.visibilityState === 'hidden') {
-      await waitForRead(AbortSignal.any([init.signal, readsWithOwnRetry.get(init.signal)!]), 0)
-    }
     const response = await apiFetch(url, init)
     if (response.status !== 503 || attempt >= attempts) return parseResponse<T>(response)
     const retryAfter = Number(response.headers?.get('Retry-After'))

@@ -278,3 +278,21 @@ it('keeps Retry usable if a timed out background read never settles', async () =
   await advance(0)
   expect(read).toHaveBeenCalledTimes(5)
 })
+
+it.each([false, true])('opens a workspace in a hidden tab and defers only the retry (busy %s)', async busy => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const read = vi.spyOn(surfaces, 'fetchResourceSurfaceBootstrap').mockResolvedValue(makeBootstrap({ userSettings: {} }))
+  if (busy) read.mockRejectedValueOnce(new ApiError('busy', 503))
+  await openPage('/workspace/settings/account/preferences')
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(1)
+  if (busy) {
+    expect(screen.queryByText('Sign out')).toBeNull()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advance(2000)
+    expect(read).toHaveBeenCalledTimes(2)
+  }
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
+})

@@ -740,3 +740,26 @@ it('keeps a completed first page while its parent read retries', async () => {
     expect(rows).toHaveBeenCalledTimes(3)
   } finally { vi.restoreAllMocks(); vi.useRealTimers() }
 })
+
+it.each(['none', 'counts', 'rows'])('loads counts and rows while hidden and waits only on failure (busy %s)', async busy => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const counts = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+  const rows = vi.mocked(listIssueRecords).mockReset().mockResolvedValue({ items: [makeIssue({ title: 'Background issue' })], hasMore: false, total: 1 })
+  if (busy !== 'none') (busy === 'counts' ? counts : rows).mockRejectedValueOnce(new ApiError('busy', 503))
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    await advance(60_000)
+    expect(counts).toHaveBeenCalledOnce()
+    expect(rows).toHaveBeenCalledOnce()
+    if (busy !== 'none') {
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await advance(2000)
+      expect(counts).toHaveBeenCalledTimes(busy === 'counts' ? 2 : 1)
+      expect(rows).toHaveBeenCalledTimes(busy === 'rows' ? 2 : 1)
+    }
+    expect(screen.getByText('Background issue')).toBeVisible()
+  } finally { visibility.mockRestore(); vi.useRealTimers() }
+})
