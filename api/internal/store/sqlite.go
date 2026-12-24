@@ -2903,19 +2903,33 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 			return err
 		}
 		defer tx.Rollback()
-		// Never let the delta's missing-root fallback recreate a moved key.
-		// SQLite serializes writes. The other databases also need to hold this
-		// workspace identity through the move and any inline project changes.
-		var currentID string
-		err = tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+s.lockClause(), workspaceKey).Scan(&currentID)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && currentID != workspace.ID {
-			return ErrConcurrentWrite
+		// Hold the workspace identity through the move or inline changes.
+		// A rename and the first purge receipt lock the same row by ID.
+		if renaming {
+			err = s.lockPurgeKey(ctx, tx, workspace.ID, workspaceKey)
+			if errors.Is(err, ErrWorkspaceKeyReused) {
+				return ErrConcurrentWrite
+			}
+		} else {
+			// Never let the delta's missing-root fallback recreate a moved key.
+			var currentID string
+			err = tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+s.lockClause(), workspaceKey).Scan(&currentID)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && currentID != workspace.ID {
+				return ErrConcurrentWrite
+			}
 		}
 		if err != nil {
 			return err
 		}
 		now := time.Now().UTC()
 		if renaming {
+			var pending int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_deletion_receipts WHERE workspace_id=? AND status=?", workspace.ID, WorkspacePurgePurging).Scan(&pending); err != nil {
+				return err
+			}
+			if pending != 0 {
+				return ErrWorkspacePurging
+			}
 			if err := checkPurgeReservation(ctx, tx, workspace.URLKey); err != nil {
 				return err
 			}

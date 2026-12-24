@@ -1720,6 +1720,7 @@ dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDirectorySyncLocksTeamMembersBeforeChanges
 dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
 dialect	./internal/store	TestDirectoryTeamSyncAfterPeerCatalogRemoval
+dialect	./internal/store	TestDirectoryTeamSyncAfterPeerRename
 dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
 dialect	./internal/store	TestDiscussionCreationRefreshCoverage
 dialect	./internal/store	TestDiscussionCreationRefreshShared
@@ -3813,6 +3814,8 @@ dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
+dialect	./internal/store	TestWorkspacePurgeAndRenameOrder
+dialect	./internal/store	TestWorkspacePurgeOverlappingPostgresBatches
 dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestWorkspaceReloadFullRetry
