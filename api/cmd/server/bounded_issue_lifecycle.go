@@ -38,7 +38,6 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 	var trashed, documentIDs []string
 	payload := map[string]any{"id": id}
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.deleted")
-	authorize := s.familyEditor(r)
 	mutate := func(data *domain.Bootstrap, descendants []string) error {
 		postCommit.Reset()
 		if issueIndexByID(data, id) < 0 {
@@ -55,7 +54,7 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		var children []string
 		if !keep {
 			if !bounded || !records {
-				descendants = issueDescendants(data, id, authorize)
+				descendants = issueDescendants(data, id, s.familyEditor(r))
 			}
 			for _, issue := range data.Issues {
 				if issue.ParentID != nil && *issue.ParentID == id {
@@ -98,7 +97,7 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 				selection.Key = &key
 			}
 		}
-		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, authorize, mutate)
+		err = s.store.DeleteIssueScoped(ctx, workspace, selection, payload, s.familyEditor(r), mutate)
 	} else {
 		if records && !keep {
 			// The scoped writer loads the whole sub-issue family, not only

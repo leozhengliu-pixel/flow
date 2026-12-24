@@ -2685,6 +2685,10 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 }
 
 func TrashHidden(data domain.Bootstrap) func(domain.TrashEntry) bool {
+	data.TeamMembers = make([]domain.TeamMember, len(data.ViewerTeamIDs))
+	for i, id := range data.ViewerTeamIDs {
+		data.TeamMembers[i] = domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"}
+	}
 	return viewerTeamScope(data, visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole), data.Viewer.ID, data.ViewerRole).trashHidden(data, false)
 }
 
@@ -2695,9 +2699,7 @@ func (scope bootstrapTeamScope) trashHidden(data domain.Bootstrap, listing bool)
 			return outside && (entry.ResourceType != "document" || listing && entry.DeletedBy.ID != data.Viewer.ID) && slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.AdminClosed[id] })
 		}
 		var header resourceWindowTrashHeader
-		return entry.DeletedBy.ID != data.Viewer.ID || outside && entry.ResourceType != "document" && (entry.ResourceType != "issue" || json.Unmarshal(entry.Payload, &header) != nil || header.Issue == nil || !slices.ContainsFunc(header.Issue.Permissions, func(p domain.IssuePermission) bool {
-			return p.Role != "" && !strings.EqualFold(p.Role, "none") && issueFacetGrant(data, scope, p.SubjectType, p.SubjectID)
-		}))
+		return entry.DeletedBy.ID != data.Viewer.ID || outside && entry.ResourceType != "document" && (entry.ResourceType != "issue" || json.Unmarshal(entry.Payload, &header) != nil || header.Issue == nil || !issuePermissionAllows(data, domain.Issue{Permissions: header.Issue.Permissions}, scope.Content, scope.AdminClosed))
 	}
 }
 

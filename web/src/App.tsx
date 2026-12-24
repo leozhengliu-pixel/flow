@@ -4764,8 +4764,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setSelected(new Set());
   };
   const batchDelete = async () => {
-    const issues = data?.issues.filter(issue => selected.has(issue.id)) ?? [];
-    const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues, description: issueDeleteDescription() }, translateTitle, data);
+    const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues: data?.issues.filter(issue => selected.has(issue.id)) ?? [], description: issueDeleteDescription() }, translateTitle, data);
     if (!(await confirmAction(title, { description, confirmLabel: "Delete" }))) return;
     await run(
       () => Promise.all([...selected].map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
