@@ -8,7 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - A password reset link works until the new password is saved and can be used only once.
-- Workspace deletion now expires personal exports and resumes cleanup on another server after an interruption.
+- Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
 - You can retry an interrupted erasure to finish removing personal data.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.

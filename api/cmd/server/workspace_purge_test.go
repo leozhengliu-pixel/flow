@@ -138,13 +138,20 @@ func TestWorkspacePurgeResumesOnStalePeer(t *testing.T) {
 	if got, err := peer.PersonalDataExport(ctx, person, item.ID); err != nil || got.Status != store.PersonalDataExportExpired || got.ObjectKey != archive {
 		t.Fatal("expected an expired export awaiting archive removal", got.Status, err)
 	}
+	fresh, created, err := peer.CreatePersonalDataExport(ctx, person, now.Add(time.Second), personalDataExportWindow, personalDataExportLimit)
+	if err != nil || !created {
+		t.Fatal("request after catalog removal", err)
+	}
 	// Check the maintenance selection, then remove only this fixture's archive.
 	expired, err := peer.ExpiredPersonalDataExports(ctx, now, 200)
 	if err != nil || !slices.ContainsFunc(expired, func(job store.PersonalDataExportRecord) bool { return job.ID == item.ID }) {
 		t.Fatal("archive missing from storage cleanup", err)
 	}
-	if deleted, err := recovery.expirePersonalDataExports(ctx, []string{person}); err != nil || deleted != 1 {
+	if deleted, err := recovery.expirePersonalDataExports(ctx, []string{person}, true); err != nil || deleted != 1 {
 		t.Fatal("remove archive", deleted, err)
+	}
+	if got, err := peer.PersonalDataExport(ctx, person, fresh.ID); err != nil || got.Status != store.PersonalDataExportQueued {
+		t.Fatal("later request changed", got.Status, err)
 	}
 	if file, _, _, err := storage.Open(ctx, archive); !errors.Is(err, os.ErrNotExist) {
 		if file != nil {

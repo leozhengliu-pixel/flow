@@ -196,10 +196,13 @@ func (s *server) buildPersonalDataExport(id, userID string) {
 // expirePersonalDataExports deletes the archives of every queued, running or
 // downloadable export of userIDs and marks the jobs expired (a job being
 // built deletes its archive when it finishes). It reports how many archives
-// it deleted. A workspace purge runs it for the workspace's people, whose
-// archives hold the workspace's data.
-func (s *server) expirePersonalDataExports(ctx context.Context, userIDs []string) (int64, error) {
+// it deleted. A workspace purge removes only archives already marked
+// expired when the workspace left the catalog.
+func (s *server) expirePersonalDataExports(ctx context.Context, userIDs []string, expiredOnly bool) (int64, error) {
 	items, err := s.store.LivePersonalDataExports(ctx, userIDs)
+	if expiredOnly {
+		items = slices.DeleteFunc(items, func(item store.PersonalDataExportRecord) bool { return item.Status != store.PersonalDataExportExpired })
+	}
 	if err != nil || len(items) == 0 {
 		return 0, err
 	}
@@ -671,7 +674,7 @@ func (s *server) eraseAccount(ctx context.Context, userID string) error {
 	}
 	// The archives go before the jobs that name them; a failure stops here so
 	// a retry still finds them.
-	if _, err := s.expirePersonalDataExports(ctx, []string{userID}); err != nil {
+	if _, err := s.expirePersonalDataExports(ctx, []string{userID}, false); err != nil {
 		return fmt.Errorf("data export archives: %w", err)
 	}
 	// Every audit log chain that names them, the instance log and workspaces

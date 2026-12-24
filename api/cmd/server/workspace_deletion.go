@@ -119,7 +119,7 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 		if err := s.deleteWorkspaceObjects(ctx, target, &receipt); err != nil {
 			return fail("objects", err)
 		}
-		deleted, err := s.expirePersonalDataExports(ctx, people)
+		deleted, err := s.expirePersonalDataExports(ctx, people, true)
 		receipt.AddCount("objects.personal_data_exports", deleted)
 		if err != nil {
 			return fail("data exports", err)
