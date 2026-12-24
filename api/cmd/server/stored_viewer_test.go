@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,6 +169,10 @@ func TestStoredViewerStaysWhenEditorsTakeTurns(t *testing.T) {
 			if writes := rootWrites(t, repo, database.workspaceID, head); writes != 0 {
 				t.Errorf("title edits by key wrote the workspace root %d times", writes)
 			}
+			applicationBearerRequest(t, host, key.Secret, http.MethodPost, "/api/views", `{"name":"By key","scope":"workspace"}`, http.StatusCreated)
+			if got := storedViewer(t, repo, database.key); got != before {
+				t.Errorf("a saved view by key changed the viewer to %s", got)
+			}
 		})
 	}
 }
@@ -222,18 +225,23 @@ func TestStoredViewerAfterPolicyChange(t *testing.T) {
 }
 
 func TestStoredViewerWithApplicationActor(t *testing.T) {
-	s, _, data, app := applicationFixture(t)
-	ctx, finish := beginMetadataOutputReads(t.Context())
-	defer finish()
-	actor, err := s.store.UserByID(ctx, app.UserID)
-	if err != nil || !actor.App {
-		t.Fatalf("application actor: %v", err)
+	database := newScaleDatabase(t)
+	repo, workspace := database.repo, database.key
+	app, err := repo.InstallApplication(t.Context(), workspace, domain.ApplicationInstallation{
+		ClientID: "viewer-" + workspace, Name: "Editor", InstalledBy: database.users[0].ID,
+		Scopes: []string{"read", "write"}, AllPublicTeams: true, Active: true,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	workspace := data.Workspace.URLKey
+	actor := app.User()
+	if !actor.App || !actor.Active {
+		t.Fatal("expected an active application")
+	}
 	// An application can author its own edits even before a person has taken over.
 	initial := domain.User{ID: "usr_local", Active: true}
-	setStoredViewer(t, s.store, workspace, initial)
-	err = s.store.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), actor)), workspace, "test.viewer", "", nil, func(next *domain.Bootstrap) error {
+	setStoredViewer(t, repo, workspace, initial)
+	err = repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), actor)), workspace, "test.viewer", "", nil, func(next *domain.Bootstrap) error {
 		if next.Viewer.ID != actor.ID || !next.Viewer.App {
 			t.Error("callback lost application attribution")
 		}
@@ -243,7 +251,7 @@ func TestStoredViewerWithApplicationActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := storedViewer(t, s.store, workspace); got != initial.ID {
+	if got := storedViewer(t, repo, workspace); got != initial.ID {
 		t.Fatalf("application edit stored viewer %s", got)
 	}
 }
@@ -434,59 +442,66 @@ func TestPeerFollowsTheReplacedStoredViewer(t *testing.T) {
 // Without sign-in every edit is the server's own viewer's: it takes the root
 // over once and stays.
 func TestStoredViewerWithoutSignIn(t *testing.T) {
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo.Close() })
-	handler := newHandler(&server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
-	data, _ := repo.WorkspaceMetadata("test-workspace")
-	viewer := repo.DefaultViewer()
-	index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID != viewer.ID && !user.App })
-	setStoredViewer(t, repo, "test-workspace", data.Users[index])
-	head := journalHead(t, repo, data.Workspace.ID)
-	for _, name := range []string{"One", "Two"} {
-		requestJSON[domain.SavedView](t, handler, http.MethodPost, "/api/views?workspace=test-workspace", map[string]any{"name": name, "scope": "workspace"}, http.StatusCreated)
-	}
-	if writes := rootWrites(t, repo, data.Workspace.ID, head); writes != 1 {
-		t.Errorf("the server's viewer wrote the workspace root %d times, want once", writes)
-	}
-	if got := storedViewer(t, repo, "test-workspace"); got != viewer.ID {
-		t.Errorf("the stored viewer is %s, want the server's viewer %s", got, viewer.ID)
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			workspace := "test-workspace"
+			if name != "sqlite" {
+				workspace = newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false).key
+			}
+			handler := newHandler(&server{store: repo, authDisabled: true, uploadPath: t.TempDir()})
+			data, _ := repo.WorkspaceMetadata(workspace)
+			viewer := repo.DefaultViewer()
+			index := slices.IndexFunc(data.Users, func(user domain.User) bool { return user.ID != viewer.ID && !user.App })
+			if index < 0 {
+				t.Fatal("missing second viewer")
+			}
+			setStoredViewer(t, repo, workspace, data.Users[index])
+			if name == "sqlite" {
+				ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), viewer))
+				if err := repo.MutateWorkspace(ctx, workspace, "test.viewer", "", nil, func(next *domain.Bootstrap) error {
+					if next.Viewer.ID != viewer.ID {
+						t.Error("callback lost its actor")
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := storedViewer(t, repo, workspace); got != data.Users[index].ID {
+					t.Errorf("a signed-in edit by the default user changed the viewer to %s", got)
+				}
+			}
+			head := journalHead(t, repo, data.Workspace.ID)
+			for _, name := range []string{"One", "Two"} {
+				requestJSON[domain.SavedView](t, handler, http.MethodPost, "/api/views?workspace="+workspace, map[string]any{"name": name, "scope": "workspace"}, http.StatusCreated)
+			}
+			if writes := rootWrites(t, repo, data.Workspace.ID, head); writes != 1 {
+				t.Errorf("the server's viewer wrote the workspace root %d times, want once", writes)
+			}
+			if got := storedViewer(t, repo, workspace); got != viewer.ID {
+				t.Errorf("the stored viewer is %s, want the server's viewer %s", got, viewer.ID)
+			}
+		})
 	}
 }
 
-// integrationNoticeFixture is a workspace whose stored viewer is the last
-// editor, with a second person to address.
-func integrationNoticeFixture(t *testing.T, authDisabled bool) (*server, http.Handler, domain.User, []domain.User) {
+func integrationNoticeFixture(t *testing.T, authDisabled bool) (*server, http.Handler, *scaleDatabase, []domain.User) {
 	t.Helper()
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo.Close() })
-	instance := &server{store: repo, authDisabled: authDisabled, uploadPath: t.TempDir()}
-	data, _ := repo.WorkspaceMetadata("test-workspace")
+	database := newScaleDatabase(t)
+	instance := &server{store: database.repo, authDisabled: authDisabled, uploadPath: t.TempDir()}
 	people := []domain.User{}
 	for _, name := range []string{"reviewer", "author"} {
-		user, token, err := repo.Register(t.Context(), "Notice "+name, "notice-"+name+"@example.test", "notice-password-123")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := repo.VerifyEmail(t.Context(), token); err != nil {
-			t.Fatal(err)
-		}
-		if err := repo.EnsureWorkspaceMembership(t.Context(), data.Workspace.ID, user.ID); err != nil {
+		user := database.register(t, "Notice "+name)
+		if err := database.repo.EnsureWorkspaceMembership(t.Context(), database.workspaceID, user.ID); err != nil {
 			t.Fatal(err)
 		}
 		people = append(people, user)
 	}
-	return instance, newHandler(instance), data.Viewer, people
+	return instance, newHandler(instance), database, people
 }
 
-func noticesOf(t *testing.T, repo *store.SQLiteStore, sourceID string) map[string]string {
+func noticesOf(t *testing.T, database *scaleDatabase, sourceID string) map[string]string {
 	t.Helper()
-	data, ok := repo.BootstrapFor("test-workspace")
+	data, ok := database.repo.BootstrapFor(database.key)
 	if !ok {
 		t.Fatal("workspace is missing")
 	}
@@ -514,62 +529,56 @@ func TestReviewNoticeGoesToTheNamedReviewers(t *testing.T) {
 		return event
 	}
 	login := func(user domain.User) string { return strings.SplitN(user.Email, "@", 2)[0] }
-	deliver := func(t *testing.T, instance *server, id string, event externalCodeReviewEvent) map[string]string {
+	deliver := func(t *testing.T, instance *server, database *scaleDatabase, id string, event externalCodeReviewEvent) map[string]string {
 		t.Helper()
-		if _, err := instance.applyCodeReviewEvent(t.Context(), "test-workspace", "gitlab", id, event); err != nil {
+		if _, err := instance.applyCodeReviewEvent(t.Context(), database.key, "gitlab", id, event); err != nil {
 			t.Fatal(err)
 		}
-		return noticesOf(t, instance.store, id)
+		return noticesOf(t, database, id)
 	}
 
-	instance, _, viewer, people := integrationNoticeFixture(t, false)
+	instance, _, database, people := integrationNoticeFixture(t, false)
+	viewer := database.users[0]
 	reviewer, author := people[0], people[1]
-	if got := deliver(t, instance, "unknown-author", event(1, login(reviewer))); len(got) != 1 || got[reviewer.ID] != viewer.ID {
+	if got := deliver(t, instance, database, "unknown-author", event(1, login(reviewer))); len(got) != 1 || got[reviewer.ID] != viewer.ID {
 		t.Errorf("notices %v, want one to %s shown as %s", got, reviewer.ID, viewer.ID)
 	}
-	if got := deliver(t, instance, "no-reviewer", event(2)); len(got) != 0 {
+	if got := deliver(t, instance, database, "no-reviewer", event(2)); len(got) != 0 {
 		t.Errorf("an event without reviewers notified %v", got)
 	}
-	if _, err := instance.store.UpsertCodeHostAccount(t.Context(), domain.CodeHostAccount{ID: "cha_author", UserID: author.ID, CodeHost: domain.CodeHostGitLab, HostName: "gitlab.example.test", BaseURL: "https://gitlab.example.test", ExternalUserID: "9", Login: "author-login", AuthType: domain.CodeHostAuthPAT}); err != nil {
+	if _, err := instance.store.UpsertCodeHostAccount(t.Context(), domain.CodeHostAccount{ID: "cha_author_" + database.key, UserID: author.ID, CodeHost: domain.CodeHostGitLab, HostName: "gitlab.example.test", BaseURL: "https://gitlab.example.test", ExternalUserID: author.ID, Login: "author-login", AuthType: domain.CodeHostAuthPAT}); err != nil {
 		t.Fatal(err)
 	}
-	if got := deliver(t, instance, "known-author", event(3, login(reviewer))); len(got) != 1 || got[reviewer.ID] != author.ID {
+	if got := deliver(t, instance, database, "known-author", event(3, login(reviewer))); len(got) != 1 || got[reviewer.ID] != author.ID {
 		t.Errorf("notices %v, want one to %s shown as the author %s", got, reviewer.ID, author.ID)
 	}
-	if _, err := instance.store.UpsertCodeHostAccount(t.Context(), domain.CodeHostAccount{ID: "cha_reviewer", UserID: reviewer.ID, CodeHost: domain.CodeHostGitLab, HostName: "gitlab.example.test", BaseURL: "https://gitlab.example.test", ExternalUserID: "10", Login: login(author), AuthType: domain.CodeHostAuthPAT}); err != nil {
+	if _, err := instance.store.UpsertCodeHostAccount(t.Context(), domain.CodeHostAccount{ID: "cha_reviewer_" + database.key, UserID: reviewer.ID, CodeHost: domain.CodeHostGitLab, HostName: "gitlab.example.test", BaseURL: "https://gitlab.example.test", ExternalUserID: reviewer.ID, Login: login(author), AuthType: domain.CodeHostAuthPAT}); err != nil {
 		t.Fatal(err)
 	}
-	if got := deliver(t, instance, "linked-reviewer", event(6, login(author))); len(got) != 1 || got[reviewer.ID] != author.ID {
+	if got := deliver(t, instance, database, "linked-reviewer", event(6, login(author))); len(got) != 1 || got[reviewer.ID] != author.ID {
 		t.Errorf("linked reviewer notices %v, want only %s", got, reviewer.ID)
 	}
 	for _, person := range people[:2] {
-		if err := instance.store.SuspendMember(t.Context(), workspaceIDOf(t, instance.store), person.ID); err != nil {
+		if err := instance.store.SuspendMember(t.Context(), database.workspaceID, person.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := deliver(t, instance, "left", event(4, login(reviewer))); len(got) != 0 {
+	if got := deliver(t, instance, database, "left", event(4, login(reviewer))); len(got) != 0 {
 		t.Errorf("a reviewer who left was notified: %v", got)
 	}
 
-	open, _, viewer, people := integrationNoticeFixture(t, true)
-	if got := deliver(t, open, "open", event(5, login(people[0]))); len(got) != 2 || got[viewer.ID] != viewer.ID || got[people[0].ID] != viewer.ID {
+	open, _, other, people := integrationNoticeFixture(t, true)
+	viewer = other.users[0]
+	if got := deliver(t, open, other, "open", event(5, login(people[0]))); len(got) != 2 || got[viewer.ID] != viewer.ID || got[people[0].ID] != viewer.ID {
 		t.Errorf("without sign-in the notices are %v, want the reviewer and the server's viewer", got)
 	}
 }
 
-func workspaceIDOf(t *testing.T, repo *store.SQLiteStore) string {
-	t.Helper()
-	data, ok := repo.WorkspaceMetadata("test-workspace")
-	if !ok {
-		t.Fatal("workspace is missing")
-	}
-	return data.Workspace.ID
-}
-
 func TestSlackNoticeGoesToTheConnector(t *testing.T) {
-	instance, handler, viewer, people := integrationNoticeFixture(t, false)
+	instance, handler, database, people := integrationNoticeFixture(t, false)
+	viewer := database.users[0]
 	connector := people[0]
-	if err := instance.store.MutateWorkspace(workspaceFixtureContext(t.Context()), "test-workspace", "test.slack", "", nil, func(data *domain.Bootstrap) error {
+	if err := instance.store.MutateWorkspace(workspaceFixtureContext(t.Context()), database.key, "test.slack", "", nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: "integration_slack_notice", Provider: "slack", Name: "Slack", Status: "connected", Config: map[string]string{"signingSecret": "signing-secret"}, ConnectedBy: connector.ID, CreatedAt: now, UpdatedAt: now})
 		return nil
@@ -582,7 +591,7 @@ func TestSlackNoticeGoesToTheConnector(t *testing.T) {
 		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 		mac := hmac.New(sha256.New, []byte("signing-secret"))
 		_, _ = mac.Write([]byte("v0:" + timestamp + ":" + string(payload)))
-		request := httptest.NewRequest(http.MethodPost, "/api/integrations/slack/webhook?workspace=test-workspace", bytes.NewReader(payload))
+		request := httptest.NewRequest(http.MethodPost, "/api/integrations/slack/webhook?workspace="+database.key, bytes.NewReader(payload))
 		request.Header.Set("X-Slack-Request-Timestamp", timestamp)
 		request.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
 		recorder := httptest.NewRecorder()
@@ -590,12 +599,12 @@ func TestSlackNoticeGoesToTheConnector(t *testing.T) {
 		if recorder.Code != http.StatusAccepted {
 			t.Fatalf("slack webhook status=%d body=%s", recorder.Code, recorder.Body.String())
 		}
-		return noticesOf(t, instance.store, id)
+		return noticesOf(t, database, id)
 	}
 	if got := deliver("Ev-connected"); len(got) != 1 || got[connector.ID] != viewer.ID {
 		t.Errorf("notices %v, want one to the connector %s", got, connector.ID)
 	}
-	if err := instance.store.SuspendMember(t.Context(), workspaceIDOf(t, instance.store), connector.ID); err != nil {
+	if err := instance.store.SuspendMember(t.Context(), database.workspaceID, connector.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := deliver("Ev-left"); len(got) != 1 || got[viewer.ID] != viewer.ID {
