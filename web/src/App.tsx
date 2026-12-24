@@ -331,7 +331,7 @@ import {
 import { findDocumentBySlugSuffix } from "@/lib/document-slug";
 import { findBySlugRef, findLoopByRef } from "@/lib/resource-slug";
 import { rememberTeamHomeTab, teamHomeTab, teamHomeTabOf, teamHomeTabPath } from "@/lib/team-home-tab";
-import { issueDeleteDescription } from "@/lib/issue-delete-confirmation";
+import { issueDeleteConfirmation, issueDeleteDescription } from "@/lib/issue-delete-confirmation";
 import { OPEN_COMMAND_MENU_EVENT } from "@/components/command/command-context";
 import type { CommandPage } from "@/components/command/context-commands";
 import { navigationPageLabels } from "@/components/command/navigation-commands";
@@ -4777,13 +4777,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setSelected(new Set());
   };
   const batchDelete = async () => {
-    if (
-      !(await confirmAction(`Delete ${selected.size} selected issues?`, {
-        description: issueDeleteDescription(),
-        confirmLabel: "Delete",
-      }))
-    )
-      return;
+    const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues: data?.issues.filter(issue => selected.has(issue.id)) ?? [], description: issueDeleteDescription() }, translateTitle, data);
+    if (!(await confirmAction(title, { description, confirmLabel: "Delete" }))) return;
     await run(
       () => Promise.all([...selected].map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
       "Could not delete selected issues",

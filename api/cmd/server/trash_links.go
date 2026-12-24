@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Deleting a resource detaches it from other records (issues leave a deleted
@@ -151,7 +152,7 @@ func captureIssueLinks(data *domain.Bootstrap, id string) domain.TrashLinks {
 // its record, content, notifications, asks, SLAs and preferences go into the
 // entry, and its links on other records are detached (and recorded so a
 // restore re-attaches them). deletedWith names the issue whose deletion
-// cascaded to this sub-issue; children lists the root's sub-issues trashed
+// cascaded to this sub-issue; children lists its direct sub-issues trashed
 // before it. It returns the issue's collaboration document id.
 func trashIssue(data *domain.Bootstrap, id, deletedWith string, children []string) (string, error) {
 	documentID := "document_content_" + id
@@ -227,7 +228,7 @@ func trashIssue(data *domain.Bootstrap, id, deletedWith string, children []strin
 
 // issueDescendants lists the sub-issues of an issue, recursively, parents
 // before their children.
-func issueDescendants(data *domain.Bootstrap, id string) []string {
+func issueDescendants(data *domain.Bootstrap, id string, authorize func(domain.Bootstrap, domain.Issue) bool) []string {
 	result := []string{}
 	seen := map[string]bool{id: true}
 	queue := []string{id}
@@ -235,7 +236,7 @@ func issueDescendants(data *domain.Bootstrap, id string) []string {
 		parent := queue[0]
 		queue = queue[1:]
 		for _, issue := range data.Issues {
-			if issue.ParentID != nil && *issue.ParentID == parent && !seen[issue.ID] {
+			if issue.ParentID != nil && *issue.ParentID == parent && !seen[issue.ID] && authorize(*data, issue) {
 				seen[issue.ID] = true
 				result = append(result, issue.ID)
 				queue = append(queue, issue.ID)
@@ -307,14 +308,14 @@ func restoreIssueReferences(data *domain.Bootstrap, issue *domain.Issue) {
 // restoreIssueLinks re-attaches a restored issue (already in data.Issues) to
 // its parent, sub-issues, relations, releases, requests and documents, and
 // puts back its asks, SLAs, notifications and preferences.
-func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLinks) {
+func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLinks, edit func(domain.Bootstrap, domain.Issue) bool) {
 	index := issueIndexByID(data, id)
 	if index < 0 {
 		return
 	}
 	restoreIssueReferences(data, &data.Issues[index])
 	if parentID := data.Issues[index].ParentID; parentID != nil {
-		if parent := issueIndexByID(data, *parentID); parent >= 0 {
+		if parent := issueIndexByID(data, *parentID); parent >= 0 && !issueParentCreatesCycle(data, id, *parentID) {
 			data.Issues[parent].SubIssueIDs = appendUnique(data.Issues[parent].SubIssueIDs, id)
 		} else {
 			data.Issues[index].ParentID = nil
@@ -327,10 +328,13 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 	subIssues := []string{}
 	for _, childID := range normalizedStrings(children) {
 		child := issueIndexByID(data, childID)
-		if child < 0 {
+		if child < 0 || (links == nil || !slices.Contains(links.ChildIssueIDs, childID)) && !edit(*data, data.Issues[child]) {
 			continue
 		}
 		if data.Issues[child].ParentID == nil {
+			if issueParentCreatesCycle(data, childID, id) {
+				continue
+			}
 			parent := id
 			data.Issues[child].ParentID = &parent
 		}
@@ -433,7 +437,7 @@ func restoreCurrentIssueLabels(data *domain.Bootstrap, issue *domain.Issue) {
 
 // restoreTrashedIssue puts a trashed issue back with its content and
 // re-attaches its links. The caller removes the trash entry.
-func restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry) (domain.Issue, error) {
+func (s *server) restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry, editors issueEditors) (domain.Issue, error) {
 	var value deletedIssuePayload
 	if json.Unmarshal(entry.Payload, &value) != nil || value.Issue.ID == "" {
 		return domain.Issue{}, errInvalid
@@ -441,10 +445,14 @@ func restoreTrashedIssue(data *domain.Bootstrap, entry domain.TrashEntry) (domai
 	if issueIndexByID(data, value.Issue.ID) >= 0 {
 		return domain.Issue{}, errConflict
 	}
+	edit := editors.familyEdit(s)
+	if len(editors.views) > 1 && !edit(*data, value.Issue) {
+		return domain.Issue{}, store.ErrAuthForbidden
+	}
 	restoreCurrentIssueLabels(data, &value.Issue)
 	data.Issues = append([]domain.Issue{value.Issue}, data.Issues...)
 	data.Comments[value.Issue.ID], data.Activities[value.Issue.ID] = value.Comments, value.Activities
-	restoreIssueLinks(data, value.Issue.ID, entry.Links)
+	restoreIssueLinks(data, value.Issue.ID, entry.Links, edit)
 	return data.Issues[issueIndexByID(data, value.Issue.ID)], nil
 }
 

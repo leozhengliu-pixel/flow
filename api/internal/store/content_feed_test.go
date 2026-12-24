@@ -59,7 +59,7 @@ func TestContentFeedIsReadForTheFeedOnly(t *testing.T) {
 		}
 	}
 	viewer := domain.WorkspaceMember{User: data.Viewer, Role: "member"}
-	projected, err := repo.pagedWorkspaceProjection(t.Context(), data, data.Viewer.ID, &viewer)
+	projected, err := repo.pagedWorkspaceProjection(t.Context(), data, data.Viewer.ID, &viewer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

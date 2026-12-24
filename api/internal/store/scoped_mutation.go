@@ -34,7 +34,8 @@ import (
 // or order what they append produce the same result.
 type MutationScope struct {
 	// IssueIDs are issue records to load by id. Unknown ids are ignored.
-	IssueIDs []string
+	IssueIDs       []string
+	IssueAncestors bool
 	// IssueIdentifiers are issue records to load by identifier (TEAM-123).
 	IssueIdentifiers []string
 	// ProjectIssues loads the issue records assigned to these projects.
@@ -114,6 +115,7 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	}
 	scope.IssueDataContains = append(slices.Clone(scope.IssueDataContains), extra.IssueDataContains...)
 	scope.Resources = append(slices.Clone(scope.Resources), extra.Resources...)
+	scope.IssueAncestors = scope.IssueAncestors || extra.IssueAncestors
 	scope.StatusAutomation = scope.StatusAutomation || extra.StatusAutomation
 	scope.CreateIssues = scope.CreateIssues || extra.CreateIssues
 	scope.AllIssues = scope.AllIssues || extra.AllIssues
@@ -563,6 +565,16 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 			}
 		}
 		return nil
+	}
+	if scope.IssueAncestors {
+		if err := chunks(scope.IssueIDs, func(ids []string) error {
+			prefix, args := issueAncestorsCTE(workspace, ids)
+			return collect(&direct, prefix+"SELECT DISTINCT id FROM issue_ancestors WHERE id<>target_id", args...)
+		}); err != nil {
+			return nil, nil, err
+		}
+		slices.Sort(direct)
+		direct = slices.Compact(direct)
 	}
 	if err := chunks(scope.IssueIdentifiers, func(values []string) error {
 		clause, args := bindList("identifier", values)

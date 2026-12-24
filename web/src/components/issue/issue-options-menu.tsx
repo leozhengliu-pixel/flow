@@ -186,9 +186,9 @@ export function IssueOptionsMenu({
   const history = useMemo(() => descriptionHistory(issue, activities), [activities, issue])
   const selectedHistory = history.find(item => item.id === selectedHistoryId) ?? history[0]
   const confirmDelete = useCallback(async () => {
-    const { title, ...options } = issueDeleteConfirmation(issue, t)
+    const { title, ...options } = issueDeleteConfirmation(issue, t, data)
     if (await confirmAction(title, options)) void onDelete()
-  }, [issue, onDelete, t])
+  }, [data, issue, onDelete, t])
 
   const closeMenu = useCallback(() => {
     setOpen(false)
