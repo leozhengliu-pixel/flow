@@ -1,6 +1,6 @@
 /**
- * One workspace event stream shared by every tab of the same origin, workspace
- * and user.
+ * One workspace event stream shared by every tab of the same origin, workspace,
+ * user and cursor schema.
  *
  * Browsers cap HTTP/1.1 connections per origin (6 in Chrome). A long-lived
  * EventSource per tab starves ordinary API requests once a handful of tabs are
@@ -21,7 +21,8 @@
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
 import { QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { activeBrowserTelemetry } from './browser-telemetry'
-import { holdRealtimeLease, storageChannel } from './realtime-storage'
+import { electLocalWriter, holdRealtimeLock } from './realtime-election'
+import { storageChannel } from './realtime-storage'
 
 export interface RealtimeMessage {
   data: string
@@ -30,7 +31,7 @@ export interface RealtimeMessage {
   followerBaseline?: true
 }
 
-export type RealtimeAcknowledge = ((recoveredCursor?: string) => void) & { pending?: () => boolean }
+export type RealtimeAcknowledge = ((recoveredCursor?: string) => void) & { pending?: () => boolean; cursor?: string }
 
 export interface StreamLike {
   onopen: ((event: unknown) => void) | null
@@ -74,8 +75,9 @@ export interface SharedRealtimeOptions {
   onMessage(message: RealtimeMessage, acknowledge: RealtimeAcknowledge): void
   onAppliedCursor?(cursor: string): void
   onStatus(connected: boolean): void
+  /** Local writer role for retained tabs, stream role otherwise. */
   onRole?(role: 'leader' | 'follower'): void
-  localStore?: { name: string; cursor(): Promise<string | undefined>; appliedCursor?(): string | undefined; onDisconnect(): void }
+  localStore?: { name: string; issueView: boolean; onDisconnect(): void }
   env?: Partial<SharedRealtimeEnv>
 }
 
@@ -161,19 +163,19 @@ class SharedRealtime {
   private disposed = false
   private stream?: StreamLike
   private releaseLock?: () => void
-  private releaseLease?: () => void
-  private lockAbort?: AbortController
+  private releaseWriter?: () => void
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private staleTimer?: ReturnType<typeof setInterval>
   private retry = 0
   /** The server sends keepalive events (see STALE_STREAM_MS). */
   private keepalives = false
   private cursor?: string
-  private initialSince?: string
+  private readonly initialSince?: string
   private generation = 0
   private baselineStarted = false
   private pending: PendingDelivery[] = []
   private greetingHead?: string
+  private resumeFromReset = false
   private connectedNow = false
   private presence?: RealtimeMessage
   private replay: Array<{ at: number; bytes: number; message: RealtimeMessage }> = []
@@ -190,13 +192,17 @@ class SharedRealtime {
   constructor(options: SharedRealtimeOptions) {
     this.options = options
     this.env = { ...defaultEnv(), ...options.env }
-    this.name = options.localStore?.name ?? realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA, options.workspaceId)
+    this.name = realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA, options.workspaceId)
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
     this.initialSince = options.cursor?.()
   }
 
   start() {
+    const { localStore, onRole } = this.options
+    if (localStore && onRole) {
+      this.releaseWriter = electLocalWriter(this.env, localStore.name, this.tabId, localStore.issueView, onRole)
+    }
     this.channel = this.env.createChannel(this.name) ?? (this.options.localStore && storageChannel(this.name))
     if (!this.channel) {
       // No way to coordinate: keep a private stream like a lone tab.
@@ -204,8 +210,12 @@ class SharedRealtime {
       return
     }
     this.channel.onmessage = event => this.onWire(event.data)
-    if (this.env.locks) this.electWithLocks()
-    else this.electWithoutLocks()
+    if (this.env.locks) {
+      this.releaseLock = holdRealtimeLock(this.env.locks, this.name, owned => {
+        if (owned) this.becomeLeader()
+        else this.stepDown()
+      }, () => this.electWithHeartbeat())
+    } else this.electWithHeartbeat()
     this.post({ k: 'hello', from: this.tabId })
   }
 
@@ -222,11 +232,10 @@ class SharedRealtime {
     this.closeStream()
     if (this.role === 'leader') {
       this.role = 'follower'
-      this.options.onRole?.('follower')
+      if (!this.options.localStore) this.options.onRole?.('follower')
     }
-    this.releaseLease?.()
     this.releaseLock?.()
-    this.lockAbort?.abort()
+    this.releaseWriter?.()
     if (this.channel) this.channel.onmessage = null
     this.channel?.close()
     this.channel = undefined
@@ -236,43 +245,6 @@ class SharedRealtime {
   }
 
   // ---- election --------------------------------------------------------
-
-  private electWithLocks() {
-    const abort = new AbortController()
-    this.lockAbort = abort
-    const locks = this.env.locks!
-    const hold = (useStartupCursor: boolean) => {
-      if (this.disposed) return
-      return new Promise<void>(resolve => {
-        this.releaseLock = resolve
-        this.becomeLeader(useStartupCursor)
-      })
-    }
-    const queue = () => locks.request(this.name, { signal: abort.signal }, () => hold(false))
-    const fallback = () => {
-      if (!this.disposed && !abort.signal.aborted && !this.heartbeat && !this.releaseLease) this.electWithoutLocks()
-    }
-    try {
-      // The startup cursor matches the view this tab just loaded. A later
-      // disk cursor might belong to a different tab that already closed.
-      const election = this.options.localStore ? locks.request(this.name, { ifAvailable: true }, async lock => {
-        if (this.disposed) return
-        if (lock) return hold(true)
-        this.options.onRole?.('follower')
-        await queue()
-      }) : queue()
-      void election.catch(fallback)
-    } catch { fallback() }
-  }
-
-  private electWithoutLocks() {
-    if (!this.options.localStore) { this.electWithHeartbeat(); return }
-    this.options.onRole?.('follower')
-    this.releaseLease = holdRealtimeLease(this.name, this.tabId, owned => {
-      if (owned) this.becomeLeader()
-      else this.stepDown()
-    })
-  }
 
   private electWithHeartbeat() {
     this.heartbeat = true
@@ -299,27 +271,14 @@ class SharedRealtime {
     this.claimTimer = undefined
   }
 
-  private becomeLeader(useStartupCursor = false) {
+  private becomeLeader() {
     if (this.disposed || this.role === 'leader') return
     this.role = 'leader'
     this.cancelClaim()
-    this.options.onRole?.('leader')
+    if (!this.options.localStore) this.options.onRole?.('leader')
     this.options.onStatus(false)
     this.post({ k: 'status', from: this.tabId, connected: false })
     this.retry = 0
-    // A local issue tab follows its own journal reader. Another tab can
-    // have written a newer checkpoint before this one takes over.
-    if (this.options.localStore && !this.options.localStore.appliedCursor && (!useStartupCursor || !this.initialSince)) {
-      const generation = ++this.generation
-      this.pending = []
-      void this.options.localStore.cursor().catch(() => undefined).then(cursor => {
-        if (this.disposed || this.role !== 'leader' || this.generation !== generation) return
-        this.cursor = undefined
-        this.initialSince = cursor ?? this.options.cursor?.()
-        this.connect()
-      })
-      return
-    }
     if (this.heartbeat) this.post({ k: 'beat', from: this.tabId })
     this.connect()
   }
@@ -327,10 +286,9 @@ class SharedRealtime {
   private stepDown() {
     if (this.role !== 'leader') return
     this.role = 'follower'
-    if (this.options.localStore && !this.options.localStore.appliedCursor) ++this.generation
     clearTimeout(this.reconnectTimer)
     this.closeStream()
-    this.options.onRole?.('follower')
+    if (!this.options.localStore) this.options.onRole?.('follower')
     this.options.onStatus(false)
     this.post({ k: 'hello', from: this.tabId })
   }
@@ -341,6 +299,11 @@ class SharedRealtime {
     if (this.disposed || this.role !== 'leader') return
     this.advance()
     this.greetingHead = undefined
+    // A reset holds the previous position until the list catches up, then
+    // uses the greeting position until a connection actually answers.
+    if (this.options.localStore?.issueView && !this.resumeFromReset && !this.pending.some(item => item.resetHead)) {
+      this.cursor = this.options.cursor?.()
+    }
     const stream = this.env.createStream(this.options.url(this.cursor ?? this.initialSince))
     this.stream = stream
     // Stale-stream watchdog, armed by the first keepalive any stream of this
@@ -417,7 +380,7 @@ class SharedRealtime {
       if (!ownedLeaderBaseline && !resync) this.accept(this.resyncMessage(this.role === 'follower'), false)
     }
     if (presenceMessage.test(message.data)) this.presence = message
-    else if (position?.type !== 'resync') this.remember(message)
+    else if (!resync) this.remember(message)
     if (broadcast) this.post({ k: 'msg', from: this.tabId, data: message.data, lastEventId: message.lastEventId })
     const cursor = position?.cursor
     // Sparse numeric sequences are valid: continuity refers to deliveries,
@@ -429,6 +392,8 @@ class SharedRealtime {
     // position of its own, so keep the last applied delivery in that case.
     let limit = resync ? this.greetingHead : undefined
     this.greetingHead = position.head
+    // A follower can also receive a copy of the previous greeting on join.
+    if (broadcast && position.head) this.resumeFromReset = false
     if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) {
       const reset = this.pending.findLast(item => item.resetHead)?.resetHead
       if (!reset || BigInt(cursor) <= BigInt(reset)) return
@@ -437,7 +402,7 @@ class SharedRealtime {
     if (this.pending.length >= replayMaxEvents) {
       // Folding the queue into a new snapshot must preserve any journal
       // checkpoint this tab still needs to apply.
-      if (this.options.localStore?.appliedCursor) limit ??= this.pending.findLast(item => item.resetHead)?.resetHead
+      if (this.options.localStore?.issueView) limit ??= this.pending.findLast(item => item.resetHead)?.resetHead
       this.generation++
       this.pending = []
       delivery = this.resyncMessage()
@@ -447,12 +412,13 @@ class SharedRealtime {
     this.pending.push(item)
     const acknowledge: RealtimeAcknowledge = recoveredCursor => {
       if (this.disposed || generation !== this.generation || item.done) return
-      if (limit && recoveredCursor && /^\d+$/.test(recoveredCursor)) {
+      if (!this.options.localStore?.issueView && limit && recoveredCursor && /^\d+$/.test(recoveredCursor)) {
         item.recoveredCursor = BigInt(limit) < BigInt(recoveredCursor) ? limit : recoveredCursor
       }
       item.done = true
       this.advance()
     }
+    if (delivery === message) acknowledge.cursor = cursor
     acknowledge.pending = () => !this.disposed && generation === this.generation && !item.done
     try { this.options.onMessage(delivery, acknowledge) }
     catch { /* An unacknowledged delivery is replayed or recovered, never skipped. */ }
@@ -462,11 +428,12 @@ class SharedRealtime {
     let advanced = false
     while (this.pending[0]?.done) {
       const completed = this.pending[0]
-      if (completed.resetHead && !completed.recoveredCursor && this.options.localStore?.appliedCursor) {
+      if (completed.resetHead && this.options.localStore?.issueView) {
         // Empty journal pages also move the event checkpoint. Until this
         // tab has applied it, later acknowledgements stay behind the reset.
-        const applied = this.options.localStore.appliedCursor()
+        const applied = this.options.cursor?.()
         if (!applied || !/^\d+$/.test(applied) || BigInt(applied) < BigInt(completed.resetHead)) break
+        this.resumeFromReset = true
         completed.recoveredCursor = completed.resetHead
       }
       this.pending.shift()
@@ -475,7 +442,7 @@ class SharedRealtime {
         if (completed.recoveredCursor !== (this.cursor ?? this.initialSince)) this.retry = 0
         this.cursor = completed.recoveredCursor
         advanced = true
-      } else if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
+      } else if (!this.options.localStore?.issueView && completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
         this.cursor = completed.cursor
         advanced = true
       }
@@ -546,7 +513,10 @@ class SharedRealtime {
         return
       case 'claim':
         if (this.role === 'leader') this.post({ k: 'beat', from: this.tabId })
-        else if (wire.from < this.tabId) this.cancelClaim()
+        else if (wire.from < this.tabId) {
+          this.lastBeat = Date.now()
+          this.cancelClaim()
+        }
         return
       case 'resign':
         // The leader left on purpose; do not wait for the heartbeat timeout.
@@ -558,7 +528,32 @@ class SharedRealtime {
 
 /** Joins (or starts) the shared stream. Returns a disposer. */
 export function connectSharedRealtime(options: SharedRealtimeOptions): () => void {
-  const shared = new SharedRealtime(options)
-  shared.start()
-  return () => shared.dispose()
+  let shared: SharedRealtime | undefined
+  let cursor = options.cursor?.()
+  const start = () => {
+    if (shared) return
+    shared = new SharedRealtime({
+      ...options,
+      cursor: options.localStore?.issueView ? options.cursor : () => cursor,
+      onAppliedCursor(value) {
+        cursor = value
+        options.onAppliedCursor?.(value)
+      },
+    })
+    shared.start()
+  }
+  const pause = () => {
+    if (!shared) return
+    shared.dispose()
+    shared = undefined
+    options.onStatus(false)
+  }
+  const lifecycle = new AbortController()
+  const { signal } = lifecycle
+  document.addEventListener('freeze', pause, { signal })
+  document.addEventListener('resume', start, { signal })
+  window.addEventListener('pagehide', pause, { signal })
+  window.addEventListener('pageshow', start, { signal })
+  start()
+  return () => { lifecycle.abort(); shared?.dispose() }
 }

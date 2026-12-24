@@ -378,7 +378,7 @@ func webhookDisablePersistInputs(w *webhookFailureWriteWork, source *metadataLog
 		}
 		data.NotificationDeliveries[index].Status = delivery.Status
 		data.NotificationDeliveries[index].UpdatedAt = delivery.UpdatedAt
-		if delivery.Channel == "email" && delivery.Status == "digest" {
+		if delivery.Channel == "email" && delivery.Status == "digest" || delivery.Channel == "chat" && delivery.Status == "pending" {
 			data.NotificationDeliveries[index].NextAttemptAt = delivery.NextAttemptAt
 		}
 	}

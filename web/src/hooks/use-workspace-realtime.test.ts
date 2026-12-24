@@ -72,6 +72,17 @@ describe('useWorkspaceRealtime', () => {
     expect(navigator.sendBeacon).toHaveBeenCalledWith('/api/realtime/presence?workspace=acme&issues=paged', expect.any(Blob))
   })
 
+  it('asks the journal to check access immediately on unshare', () => {
+    const onJournalActivity = vi.fn()
+    const { unmount } = renderHook(() => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: '10', onJournalActivity, onRemoteSync: vi.fn(),
+    }))
+    try {
+      act(() => FakeEventSource.all[0].emit('11', { type: 'issue.unshared', aggregateId: 'i1' }))
+      expect(onJournalActivity).toHaveBeenCalledWith('u1', 'acme', true)
+    } finally { unmount() }
+  })
+
   it('reconnects with the loaded ID and keeps the cursor with that workspace', async () => {
     const { rerender, unmount } = renderHook(({ id }) => useWorkspaceRealtime({
       workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: '7',

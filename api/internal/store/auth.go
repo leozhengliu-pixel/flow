@@ -1165,12 +1165,12 @@ func (s *SQLiteStore) BootstrapForUser(ctx context.Context, workspaceKey, userID
 }
 
 func (s *SQLiteStore) projectBootstrapForUser(ctx context.Context, data domain.Bootstrap, userID string) (domain.Bootstrap, bool, error) {
-	return s.projectBootstrapForMembership(ctx, data, userID, nil)
+	return s.projectBootstrapForMembership(ctx, data, userID, nil, nil)
 }
 
 // viewer, when supplied, is the active principal already read in this
 // snapshot. Its caller also merged team default favorites in that snapshot.
-func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember) (domain.Bootstrap, bool, error) {
+func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data domain.Bootstrap, userID string, viewer *domain.WorkspaceMember, body *bootstrapBodyProjection) (domain.Bootstrap, bool, error) {
 	if s.BoundedMetadataEnabled() && !metadataOutputOwnerPresent(ctx) {
 		// Even an unowned legacy caller must observe a newly introduced
 		// bounded-read failure rather than silently emptying its directory.
@@ -1342,12 +1342,23 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	}
 	if !isWorkspaceAdminRole(role) {
 		data.AuditLog = []domain.AuditLogEntry{}
-		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool { return item.DeletedBy.ID != userID })
-	} else if len(scope.AdminClosed) > 0 {
-		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool {
-			return item.DeletedBy.ID != userID && len(item.TeamIDs) > 0 && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) &&
-				!slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.Content[teamID] })
-		})
+	}
+	var window ResourceWindowRead
+	data.Trash = slices.DeleteFunc(data.Trash, scope.trashHidden(data, true, func(payload json.RawMessage) json.RawMessage {
+		if body == nil {
+			return payload
+		}
+		// Read only the stored header. Keep the original token on the entry for streaming.
+		origin := body.rawOrigins[string(payload)]
+		if origin == nil {
+			return nil
+		}
+		window.owner = body.owner
+		header, _ := window.trashHeader(ctx, origin.node)
+		return header
+	}))
+	if err := ctx.Err(); err != nil {
+		return domain.Bootstrap{}, false, err
 	}
 	stripTrashLinks(&data)
 	if role == "guest" {
@@ -2687,6 +2698,46 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 		}
 	}
 	holdContentFeed(data.Settings)
+}
+
+func TrashHidden(data domain.Bootstrap) func(domain.TrashEntry) bool {
+	data.TeamMembers = make([]domain.TeamMember, len(data.ViewerTeamIDs))
+	for i, id := range data.ViewerTeamIDs {
+		data.TeamMembers[i] = domain.TeamMember{TeamID: id, UserID: data.Viewer.ID, Role: "member"}
+	}
+	return viewerTeamScope(data, visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole), data.Viewer.ID, data.ViewerRole).trashHidden(data, false, nil)
+}
+
+func (scope bootstrapTeamScope) trashHidden(data domain.Bootstrap, listing bool, resolve func(json.RawMessage) json.RawMessage) func(domain.TrashEntry) bool {
+	return func(entry domain.TrashEntry) bool {
+		outside := len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
+		if isWorkspaceAdminRole(data.ViewerRole) {
+			if !outside || !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.AdminClosed[id] }) {
+				return false
+			}
+			if entry.ResourceType == "document" {
+				return listing && entry.DeletedBy.ID != data.Viewer.ID
+			}
+		}
+		if entry.DeletedBy.ID != data.Viewer.ID {
+			return true
+		}
+		if !outside || entry.ResourceType == "document" {
+			return false
+		}
+		if entry.ResourceType != "issue" {
+			return true
+		}
+		payload := entry.Payload
+		if resolve != nil {
+			payload = resolve(payload)
+		}
+		var header resourceWindowTrashHeader
+		return json.Unmarshal(payload, &header) != nil || header.Issue == nil ||
+			!slices.ContainsFunc(header.Issue.Permissions, func(grant domain.IssuePermission) bool {
+				return grant.Role != "" && !strings.EqualFold(grant.Role, "none") && issueFacetGrant(data, scope, grant.SubjectType, grant.SubjectID)
+			})
+	}
 }
 
 // issuePermissionAllows reports whether an issue outside the viewer's content

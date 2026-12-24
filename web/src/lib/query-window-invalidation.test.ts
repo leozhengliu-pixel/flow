@@ -8,16 +8,18 @@ const api = vi.hoisted(() => ({ fetchSyncManifest: vi.fn() }))
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), ...api }))
 
 describe('bounded core and history invalidations', () => {
-  it('refreshes settings before advancing the applied cursor and preserves the entity window', async () => {
+  it.each([['userSettings', 'projectUpdates'], ['@core', 'projects']])('refreshes %s before advancing the applied cursor and preserves the entity window', async (kind, related) => {
     const core = makeBootstrap({ projects: [], projectTemplates: [], projectRelations: [], savedViews: [], favorites: [], customers: [] })
     const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, authzEpoch: 'epoch', head: '0', capabilities: ['sync-v2', 'query-windows-v1'], collections: Object.fromEntries(['user', 'team', 'label', 'savedView', 'favorite'].map(kind => [kind, { complete: true, revision: '0' }])), core }
-    const page: SyncChanges = { next: '10', head: '10', authzEpoch: 'epoch', hasMore: false, resyncRequired: false, transactions: [{ txId: 'settings', seq: '10', upserts: [], removals: [], invalidations: ['userSettings', 'projectUpdates'] }] }
+    const page: SyncChanges = { next: '10', head: '10', authzEpoch: 'epoch', hasMore: false, resyncRequired: false, transactions: [{ txId: 'settings', seq: '10', upserts: [], removals: [], invalidations: [kind, related] }] }
     const client = new SyncClient(manifest, core.workspace.urlKey, { changes: vi.fn().mockResolvedValue(page), batch: vi.fn(), page: vi.fn() })
     client.surface = 'projects-page'
     client.install([{ key: { kind: 'project', id: project.id }, version: '1', completeness: 'summary', value: { ...project } }])
     const previous = client.adapt()
     let finish!: (manifest: SyncManifest) => void
     api.fetchSyncManifest.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    api.fetchSyncManifest.mockClear()
+    expect(client.applyFrame({ schema: 2, authzEpoch: 'epoch', transaction: page.transactions[0] })).toBe(false)
     const pending = client.catchUp()
     await vi.waitFor(() => expect(api.fetchSyncManifest).toHaveBeenCalled())
     expect(client.head).toBe('0')
@@ -25,6 +27,7 @@ describe('bounded core and history invalidations', () => {
     await pending
     expect(client.head).toBe('10')
     expect(client.manifest.head).toBe('0')
+    expect(client.projectWindowRevision).toBeGreaterThan(0)
     expect(client.disposed).toBe(false)
     expect(client.legacyRequired).toBe(false)
     const next = client.adapt(previous)

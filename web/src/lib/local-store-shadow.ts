@@ -9,7 +9,7 @@ import {
   type LocalChange, type LocalStoreAuthority, type LocalStoreEraseReason,
 } from './local-store-model'
 import { modelChanges } from './sync-wire'
-import { catchUpLocalIssues, keepsIssueViewThrough, localStoreLoadedWorkspace, LocalStoreViewRefresh, readLocalIssueChanges, readLocalIssueManifest } from './local-store-resume'
+import { catchUpLocalIssues, keepsIssueViewThrough, localStoreLoadedWorkspace, LocalStoreViewRefresh, readLocalIssueDelta, readLocalIssueManifest } from './local-store-resume'
 import { openLocalStoreNotices, type LocalStoreNotice } from './local-store-notice'
 
 const reconcileInterval = 60_000
@@ -76,7 +76,9 @@ class ShadowRun {
   private running = false
   private queued = false
   private verifyAuthority = false
+  private page?: 'hidden' | 'restoring'
   private owner: boolean | undefined
+  private awaitingCommit?: { cursor?: string; verify: boolean }
   private reader?: AbortController
   private notices?: ReturnType<typeof openLocalStoreNotices>
   private commit?: Extract<LocalStoreNotice, { type: 'commit' }>
@@ -126,8 +128,9 @@ class ShadowRun {
     }
   }
 
-  appliedCursor(baseline: string) {
-    if (this.db?.valid && !this.controller.signal.aborted && this.meta?.baseline === baseline) return this.meta.resume?.eventCursor
+  eventCursor(baseline?: string) {
+    if (!baseline || this.controller.signal.aborted || this.meta?.baseline !== baseline) return
+    return this.meta.resume?.eventCursor
   }
 
   watches(viewerId: string, workspaceKey: string) {
@@ -222,19 +225,34 @@ class ShadowRun {
   }
 
   private readonly onOnline = () => this.schedule(true)
+  private readonly onPageHide = () => {
+    this.page = 'hidden'
+    this.reader?.abort()
+  }
   private readonly onPageShow = (event: PageTransitionEvent) => {
-    if (event.persisted) this.onOnline()
+    if (!event.persisted) return
+    this.page = 'restoring'
+    this.onOnline()
   }
   private readonly onStorage = () => {
     if (this.meta?.resume && !this.db?.valid) this.schedule()
   }
 
+  private restartCheck() {
+    clearInterval(this.checkTimer)
+    this.checkTimer = setInterval(() => {
+      if (this.awaitingCommit) this.awaitingCommit.verify = true
+      this.schedule()
+    }, reconcileInterval)
+  }
+
   watch(checkNow = true) {
     const { signal } = this.controller
     if (signal.aborted) return
-    this.checkTimer ??= setInterval(() => this.schedule(), reconcileInterval)
+    this.restartCheck()
     window.addEventListener('online', this.onOnline, { signal })
     window.addEventListener('focus', this.onOnline, { signal })
+    window.addEventListener('pagehide', this.onPageHide, { signal })
     window.addEventListener('pageshow', this.onPageShow, { signal })
     window.addEventListener('storage', this.onStorage, { signal })
     if (checkNow) this.schedule()
@@ -250,13 +268,24 @@ class ShadowRun {
     }, 50)
   }
 
-  ownsStream(owned: boolean) {
+  journalActivity(verify = false, cursor?: string) {
+    if (this.meta?.resume && !this.owner) {
+      const previous = this.awaitingCommit
+      if (previous?.verify && !previous.cursor) cursor = undefined
+      if (cursor && previous?.cursor && compareLocalStoreSeq(previous.cursor, cursor) > 0) cursor = previous.cursor
+      this.awaitingCommit = { cursor, verify: verify || !!previous?.verify }
+    }
+    this.schedule()
+  }
+
+  ownsStore(owned: boolean) {
     if (this.owner === owned) return
     const previous = this.owner
     this.owner = owned
+    this.awaitingCommit = undefined
     if (!owned) this.reader?.abort()
-    // The first stream starts from the checkpoint that startup just verified.
-    if (previous !== undefined || !owned && this.db) this.schedule()
+    // The first owner starts from the checkpoint that startup just verified.
+    if (previous !== undefined || !owned && this.db) this.schedule(previous === true)
   }
 
   private fetchBaseline(signal: AbortSignal) {
@@ -279,7 +308,7 @@ class ShadowRun {
   }
 
   private async drain() {
-    if (this.running || this.controller.signal.aborted) return
+    if (this.running || this.controller.signal.aborted || this.page === 'hidden') return
     this.running = true
     const verifyAuthority = this.verifyAuthority
     this.verifyAuthority = false
@@ -289,11 +318,41 @@ class ShadowRun {
         return
       }
       if (this.meta.resume) {
+        const restoring = this.page === 'restoring'
+        this.page = undefined
+        if (restoring && !this.db.valid) {
+          // Page hide closed the connection. Keep the mounted list and its
+          // pending edits only when the same authorized baseline remains.
+          const meta = this.meta
+          const db = await LocalStoreDB.openRetained(meta.viewerId, meta.workspaceId, this.workspaceKey, localStoreGeneration())
+          const latest = await db?.readMeta().catch(error => { db.close(); throw error })
+          if (!db?.valid || !latest?.resume || latest.baseline !== meta.baseline || latest.authzEpoch !== meta.authzEpoch || this.controller.signal.aborted) {
+            db?.close()
+            throw new LocalStoreReset('idb-closed', 'Local store baseline changed')
+          }
+          this.db = db
+          db.shareSliceReads()
+        }
         if (this.owner !== true) {
           const { db, meta } = this
-          // The owner can be suspended when a follower reconnects or regains focus.
-          if (verifyAuthority) await this.verifyIssueAuthority(meta)
+          // An earlier owner may only check access. Focus also checks for
+          // changes missed without any delivery. A later wakeup supersedes
+          // a read already in progress, even at the same disk checkpoint.
           await this.readOwnerCommit(db, meta)
+          const checkpoint = this.meta
+          const target = this.awaitingCommit?.cursor
+          if (target && checkpoint.resume && compareLocalStoreSeq(checkpoint.resume.eventCursor, target) >= 0) this.awaitingCommit = undefined
+          if ((verifyAuthority || this.awaitingCommit?.verify) && !this.owner) {
+            const waiting = this.awaitingCommit
+            const delta = await readLocalIssueDelta(checkpoint, this.controller.signal)
+            if (this.owner || !db.valid || this.controller.signal.aborted) return
+            if (this.awaitingCommit !== waiting) {
+              if (verifyAuthority) this.schedule(true)
+              return
+            }
+            if (!waiting?.cursor || compareLocalStoreSeq(delta.stamp.eventCursor, waiting.cursor) >= 0) this.awaitingCommit = undefined
+            if (delta.changes.length) this.onCommit?.(checkpoint, { changes: delta.changes })
+          }
         } else await this.drainIssues(this.db, this.meta)
         return
       }
@@ -361,6 +420,7 @@ class ShadowRun {
 
   private async recheckBaselineAuthority(meta: LocalMeta, reason: LocalStoreEraseReason, directory?: LocalStoreViewRefresh) {
     const { signal } = this.controller
+    if (this.page && !this.db?.valid) return
     let keep = false
     let status: number | undefined
     let retainViewForBaseline: string | undefined
@@ -404,6 +464,7 @@ class ShadowRun {
     const update = await catchUpLocalIssues(db, meta, reader.signal, this.budget)
     if (this.controller.signal.aborted || reader.signal.aborted) return
     if (update) {
+      this.restartCheck()
       this.meta = update.checkpoint
       if (update.changes.length) this.onCommit?.(update.checkpoint, { changes: update.changes })
       if (update.checkpoint !== meta) this.notices?.post({ type: 'commit', head: update.checkpoint.head, from: meta.head,
@@ -449,18 +510,6 @@ class ShadowRun {
     }
   }
 
-  private async verifyIssueAuthority(meta: LocalMeta) {
-    // A move can revoke issue access without changing the workspace epoch.
-    let head = meta.head
-    for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
-      const page = await readLocalIssueChanges(meta, { ...meta, head }, this.controller.signal)
-      planLocalChanges(page, head, meta.authzEpoch, true)
-      if (!page.hasMore) return
-      head = page.next
-    }
-    throw new LocalStoreReset('quota', 'Retained authority could not catch up')
-  }
-
   private async verifyRetainedAuthority() {
     const workspaceId = this.retainedWorkspaceId
     if (!workspaceId) { this.stop(); return }
@@ -471,8 +520,15 @@ class ShadowRun {
     let meta: LocalMeta | undefined
     try {
       meta = await db?.readMeta()
-      if (meta?.resume) {
-        await this.verifyIssueAuthority(meta)
+      if (signal.aborted) return
+      if (db && meta?.resume) {
+        if (this.owner) {
+          // Older Issues followers read this checkpoint on resync.
+          const reader = this.reader = new AbortController()
+          const budget = await localStorageBudget()
+          reader.signal.throwIfAborted()
+          await catchUpLocalIssues(db, meta, reader.signal, budget)
+        } else await readLocalIssueDelta(meta, signal)
         return
       }
       const scope = await readAuthority(this.workspaceKey, signal)
@@ -640,7 +696,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
   let wakePending = false
   let ownership: { viewerId: string; workspaceKey: string; owned: boolean } | undefined
   const coordinate = (candidate: ShadowRun) => {
-    if (ownership && candidate.watches(ownership.viewerId, ownership.workspaceKey)) candidate.ownsStream(ownership.owned)
+    if (ownership && candidate.watches(ownership.viewerId, ownership.workspaceKey)) candidate.ownsStore(ownership.owned)
   }
   const onOnline = () => {
     wakePending = true
@@ -693,6 +749,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
         ready = undefined
         const candidate = new ShadowRun(viewer.id, workspace.urlKey, workspace.id, onReset)
         run = candidate
+        coordinate(candidate)
         candidate.watch()
         settled(candidate, true)
         return
@@ -704,13 +761,13 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
       run = candidate
       void candidate.seed(data).then(() => settled(candidate, true))
     },
+    eventCursor(baseline?: string) { return run?.eventCursor(baseline) },
     scope(viewerId?: string, workspaceKey?: string) {
       if (run && (run.viewerId !== viewerId || run.workspaceKey !== workspaceKey)) { run.stop(); ready = undefined; run = undefined }
     },
-    schedule(viewerId?: string, workspaceKey?: string) {
-      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.schedule()
+    schedule(viewerId?: string, workspaceKey?: string, verify?: boolean, cursor?: string) {
+      if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.journalActivity(verify, cursor)
     },
-    appliedCursor(baseline: string) { return run?.appliedCursor(baseline) },
     owner(viewerId: string, workspaceKey: string, owned: boolean) {
       ownership = { viewerId, workspaceKey, owned }
       if (run) coordinate(run)

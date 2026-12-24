@@ -524,3 +524,66 @@ func TestScalePulseSummaryWriterInputAndCancellationBounds(t *testing.T) {
 		t.Fatal("input/cancellation failure leaked work or changed state")
 	}
 }
+
+func TestScalePulseSummaryCommitStamp(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	candidates := scalePulseSummaryCandidates(idgen.New("summary-stamp-"), 1, false)
+	scalePulseSummarySeed(t, f, candidates, 0)
+	for _, mode := range []string{"exact", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			view := coldIncrementalReloadedView(t, f, ws)
+			if mode == "partial" {
+				peer := coldIncrementalReloadedView(t, f, ws)
+				id := f.data.Viewer.ID
+				if err := peer.MutateUserSettings(ctx, ws, id, map[string]string{"language": "fr"}, func(data *domain.Bootstrap) error {
+					v := data.UserSettings[id]
+					v.UserID, v.Language = id, "fr"
+					data.UserSettings[id] = v
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Keep the preceding SQL generation for a second install after commit.
+			prior := coldIncrementalReloadedView(t, f, ws)
+			base := prior.metadataResidency.logical[ws].Stamp()
+			candidates[0].End = candidates[0].End.Add(24 * time.Hour)
+			if err := view.CommitPulseSummaries(ctx, ws, candidates, scalePulseSummaryPrepare); err != nil {
+				t.Fatal(err)
+			}
+			final, err := readMetadataStamp(ctx, f.db, ws)
+			if err != nil || !metadataStampPrecedes(base, final) {
+				t.Fatal("expected cursor commit", base, final, err)
+			}
+			want := final
+			if mode == "partial" {
+				want.revision = -1
+			}
+			source := view.metadataResidency.logical[ws]
+			if mode == "partial" && !source.lacksCommit(final) {
+				t.Error("partial source must retain evidence of the missing peer change")
+			}
+			if source.Stamp() != want || source.committedStamp() != final {
+				t.Errorf("installed %v committed %v, want %v and %v", source.Stamp(), source.committedStamp(), want, final)
+			}
+			delayed, err := prior.retainMetadataLogicalSource(ctx, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view.installMetadataLogicalSource(ws, delayed)
+			read, found, err := view.BeginPulseScheduleRead(ctx, ws)
+			if err != nil || !found {
+				t.Fatal(found, err)
+			}
+			defer read.Close()
+			if err := read.LoadSchedule(ctx); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(read.Snapshot.Settings["pulseDeliveryCursors"])
+			if err != nil || !bytes.Equal(raw, scalePulseSummaryCursor(t, view, ws)) {
+				t.Error("installed schedule differs from committed cursor", err)
+			}
+		})
+	}
+}

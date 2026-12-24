@@ -242,7 +242,7 @@ func TestIssueLifecycleOutcomes(t *testing.T) {
 	x.requestContext = t.Context()
 	seedIssueDelete(t, x)
 	owner, member, guest, inherited, suspended := x.principals[0], x.principals[2], x.principals[3], x.principals[4], x.principals[5]
-	// A deletion trashes the whole sub-issue family, deepest first.
+	// A deletion trashes editable branches, deepest first.
 	children := []string{issueDeleteGrandchild, issueDeleteSibling, issueDeleteChild}
 	for _, tc := range []struct {
 		name, family, ref, query, body string
@@ -256,7 +256,8 @@ func TestIssueLifecycleOutcomes(t *testing.T) {
 		// A body on DELETE never selects targets: the family is the same.
 		{"records-delete-body-ignored", "issue-records", "DEL-8101", "", `{"issueIds":["issue_delete_child"]}`, owner, false, 204, children},
 		{"records-explicit-editor", "issue-records", issueDeleteRoot, "", "", member, false, 204, children},
-		{"records-inherited-team", "issue-records", issueDeleteRoot, "", "", inherited, false, 204, children},
+		// Owning the parent team gives no edit role on the public sibling.
+		{"records-inherited-team", "issue-records", issueDeleteRoot, "", "", inherited, false, 204, []string{issueDeleteGrandchild, issueDeleteChild}},
 		{"records-key-restriction", "issue-records", "OLD-8101", "", "", member, true, 403, nil},
 		{"records-guest", "issue-records", issueDeleteRoot, "", "", guest, false, 403, nil},
 		{"records-suspended", "issue-records", issueDeleteRoot, "", "", suspended, false, 403, nil},
@@ -301,7 +302,16 @@ func TestIssueLifecycleOutcomes(t *testing.T) {
 			len(payload.Activities) != 1 || len(payload.Issue.Attachments) != 1 || entry.Links == nil || len(entry.Links.InverseRelations) != 1 {
 			t.Fatal("missing typed issue preimage or captured links")
 		}
-		w, timeout := x.call(x.warm.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", owner, false)
+		// The root is shared directly with the owner. The grandchild in the same team is not.
+		unshared := slices.IndexFunc(deleted.Trash, func(item domain.TrashEntry) bool { return item.ResourceID == issueDeleteGrandchild })
+		if unshared < 0 {
+			t.Fatal("missing unshared grandchild")
+		}
+		w, timeout := x.call(x.warm.handler, http.MethodPost, "/api/trash/"+deleted.Trash[unshared].ID+"/restore", "", owner, false)
+		if timeout || w.Code != http.StatusForbidden {
+			t.Fatalf("administrator outside the private team got %d (timeout=%t)", w.Code, timeout)
+		}
+		w, timeout = x.call(x.warm.handler, http.MethodPost, "/api/trash/"+entry.ID+"/restore", "", x.principals[1], false)
 		if timeout || w.Code != http.StatusOK {
 			t.Fatalf("peer restoration status=%d (timeout=%t)", w.Code, timeout)
 		}

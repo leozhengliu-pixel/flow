@@ -243,3 +243,65 @@ func TestParentRelationKeepsInheritedEditors(t *testing.T) {
 		t.Errorf("the key takes out an issue of its team: %d %s", status, body)
 	}
 }
+
+// A relation is removed by whoever sees it: an issue that the caller cannot
+// read keeps its relations and its parent.
+func TestRemovedRelationNeedsSightOfBothIssues(t *testing.T) {
+	f := newParentRelationFixture(t)
+	client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Admin outside", idgen.New("relation-admin-")+"@example.test", "admin", f.public)
+	admin := linkEditor{f.initiativeLinkFixture, client, ""}
+	limited := authRequest[struct{ Secret string }](t, f.person.client, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{"name": "Limited", "scopes": []string{"read", "write"}, "teamIds": []string{f.public}}, f.key, http.StatusCreated).Secret
+	for _, test := range []struct {
+		name, team, role string
+		caller           linkEditor
+		sees             bool
+	}{
+		{"a member outside the private team", f.private, "", f.person, false},
+		{"an admin outside the private team", f.private, "", admin, false},
+		{"a key for another team", f.open, "", linkEditor{f.initiativeLinkFixture, http.DefaultClient, limited}, false},
+		{"a member with a grant to read", f.private, "viewer", f.person, true},
+		{"a member and an open team", f.open, "", f.person, true},
+	} {
+		for _, kind := range []string{"blocks", "related", "sub_issue_of", "parent_of"} {
+			if test.role == "viewer" && kind == "sub_issue_of" {
+				continue // An own issue below a read-only shared parent already gets 403 on main.
+			}
+			for _, path := range []string{"/api/issues/", "/api/issue-records/"} {
+				t.Run(test.name+"/"+kind+path, func(t *testing.T) {
+					own := f.issue(t, f.admin, "Own", nil)
+					other := f.issue(t, f.admin, "Other", map[string]any{"teamId": test.team})
+					if test.role != "" {
+						f.share(t, other, test.role)
+					}
+					relation := f.relate(t, own, kind, other)
+					read, _ := test.caller.send(t, http.MethodGet, "/api/issue-records/"+other, nil)
+					if (read == http.StatusOK) != test.sees {
+						t.Fatalf("reads the other issue: %d", read)
+					}
+					before := f.stored(t, other)
+					status, body := test.caller.send(t, http.MethodDelete, path+own+"/relations/"+relation, nil)
+					after, left := f.stored(t, other), f.stored(t, own)
+					kept := slices.ContainsFunc(after.Relations, func(item domain.IssueRelation) bool { return item.ID == relation })
+					want := http.StatusNotFound
+					if test.sees && kind == "parent_of" {
+						want = http.StatusForbidden // The parent belongs to the sub-issue.
+					} else if test.sees {
+						if status != http.StatusNoContent || kept {
+							t.Errorf("does not remove it: %d %s", status, body)
+						}
+						return
+					}
+					if status != want {
+						t.Errorf("answers %d, want %d: %s", status, want, body)
+					}
+					if !kept || !slices.ContainsFunc(left.Relations, func(item domain.IssueRelation) bool { return item.ID == relation }) {
+						t.Error("the relation is gone")
+					}
+					if optionalID(after.ParentID) != optionalID(before.ParentID) || !slices.Equal(after.SubIssueIDs, before.SubIssueIDs) {
+						t.Errorf("the other issue has the parent %q and the sub-issues %v", optionalID(after.ParentID), after.SubIssueIDs)
+					}
+				})
+			}
+		}
+	}
+}

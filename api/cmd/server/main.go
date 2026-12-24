@@ -5802,7 +5802,7 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 				child, parentID = target, issue.ID
 			}
 			// The parent belongs to the sub-issue, whichever issue the route names.
-			if !editors.allow(s, *child, data.Issues) {
+			if !editors.allow(s, *child, data.Issues, "editor") {
 				return issueParentForbidden
 			}
 			if issueParentCreatesCycle(data, child.ID, parentID) {
@@ -5828,17 +5828,13 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 	id, relationID := r.PathValue("id"), r.PathValue("relationId")
 	input := map[string]string{"relationId": relationID}
 	// Only the stored relation tells whether it is the one to the parent.
-	editors, err := s.issueEditors(r)
-	if err != nil {
-		issueRecordsErrorFor(w, r, err)
-		return
-	}
-	err = s.store.MutateWorkspace(store.WithIssueRecordMutations(r.Context(), id), workspaceKey(r), "issue.relation_removed", id, input, func(data *domain.Bootstrap) error {
+	var editors issueEditors
+	mutate := func(data *domain.Bootstrap) error {
 		issue, err := issueByID(data, id)
 		if err != nil {
 			return err
 		}
-		if !toolAccess(r.Context()).issue(s, *issue, "editor") {
+		if !toolAccess(r.Context()).issue(s, *issue, "editor") || !editors.familyEdit(s)(*data, *issue) {
 			return store.ErrAuthForbidden
 		}
 		before := len(issue.Relations)
@@ -5858,13 +5854,16 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 			if !toolAccess(r.Context()).issue(s, *target, "viewer") {
 				return store.ErrAuthForbidden
 			}
+			if !editors.allow(s, *target, data.Issues, "viewer") {
+				return errNotFound
+			}
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
 			if removed.Type == "parent_of" || removed.Type == "sub_issue_of" {
 				child := issue
 				if removed.Type == "parent_of" {
 					child = target
 				}
-				if !editors.allow(s, *child, data.Issues) {
+				if !editors.allow(s, *child, data.Issues, "editor") {
 					return issueParentForbidden
 				}
 				setParent(data, child, "")
@@ -5872,6 +5871,10 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 		}
 		appendRelationActivities(data, removed, "issue.relation_removed")
 		return nil
+	}
+	err := s.writeIssueFamily(r, func(ctx context.Context, current issueEditors) error {
+		editors = current
+		return s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, id), workspaceKey(r), "issue.relation_removed", id, input, mutate)
 	})
 	if err != nil {
 		respondMutation(w, err, http.StatusOK, nil)

@@ -24,6 +24,14 @@ import (
 
 const agentReplyNotificationType = "agentReply"
 
+func agentReplyWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	write := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(write, deadline)
+	}
+	return write, func() {}
+}
+
 // notifyAgentReply is the store's agent reply listener.
 func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity) {
 	resourceType, resourceID := firstNonEmpty(task.ResourceType, "issue"), task.ResourceID
@@ -64,7 +72,8 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 	coding := s.codingSessionForAnchor(ctx, task)
 	// The write is the agent's own, scoped to the resource's records; it must
 	// not be cut short by the agent run's request ending.
-	write := context.WithoutCancel(ctx)
+	write, cancel := agentReplyWriteContext(ctx)
+	defer cancel()
 	if resourceType == "issue" {
 		write = store.WithIssueRecordMutations(write, resourceID)
 	} else {

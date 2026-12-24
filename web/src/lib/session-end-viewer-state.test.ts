@@ -20,6 +20,7 @@ import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-r
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { getDocumentContent, resetDocumentContentEditorState, setDocumentContent } from '@/components/documents/document-content-editor-state'
+import { confirmAuthSession } from './api-startup'
 import { logoutAccount } from '@/lib/api'
 import { liveActorUser, setLiveApplicationIdentities } from './actor-attribution'
 import { DraftAutosave, draftAutosaveFor, resetDraftAutosaves } from './draft-autosave'
@@ -29,7 +30,11 @@ import { queueIssueUpdate, queueIssueWrite, resetIssueMutationQueue } from './is
 import { changeInitiativeProjectUpdatesSubscription, changePulseSubscription, resetInitiativeProjectUpdatesChoices, resetPulseSessionChoices, sessionPulseChoice } from './pulse-subscriptions'
 import { overlayUserSettings, resetUserSettingsOverrides, trackUserSettingsWrite } from './user-settings-overrides'
 
-beforeEach(() => { api.calls.length = 0; vi.useFakeTimers() })
+beforeEach(async () => {
+  await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  api.calls.length = 0
+  vi.useFakeTimers()
+})
 afterEach(() => {
   vi.useRealTimers()
   resetUserSettingsOverrides(); resetPulseSessionChoices(); resetInitiativeProjectUpdatesChoices(); resetFavoriteIntents()
@@ -169,6 +174,40 @@ describe('viewer state is dropped when the session ends', () => {
       await loggedOut
       expect(order[0]).toBe('write')
       vi.unstubAllGlobals()
+    })
+
+    it.each([204, 503])('holds waiting writes at the deadline until logout answers %i', async status => {
+      let finishFirst!: () => void
+      let answer!: (response: Response) => void
+      const first = queueIssueWrite('i1', () => new Promise<void>(resolve => { finishFirst = resolve }))
+      const send = vi.fn(async () => ({ id: 'i1', version: 3 }))
+      const queued = queueIssueUpdate('i1', '/api/issues/i1', { title: 'last' }, send as never).catch(error => error)
+      vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { answer = resolve })))
+      try {
+        const logout = logoutAccount().catch(error => error)
+        await vi.advanceTimersByTimeAsync(1499)
+        expect(fetch).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(fetch).toHaveBeenCalledOnce()
+        finishFirst()
+        await first
+        const another = queueIssueWrite('i2', send).catch(error => error)
+        await vi.advanceTimersByTimeAsync(0)
+        const duringLogout = send.mock.calls.length
+        answer(new Response(null, { status }))
+        const result = await logout
+        const outcomes = await Promise.all([queued, another])
+        expect(duringLogout).toBe(0)
+        if (status === 204) {
+          expect(result).toBeUndefined()
+          expect(send).not.toHaveBeenCalled()
+          for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 401 })
+        } else {
+          expect(result).toMatchObject({ status: 503 })
+          expect(send).toHaveBeenCalledTimes(2)
+          for (const outcome of outcomes) expect(outcome).toMatchObject({ version: 3 })
+        }
+      } finally { vi.unstubAllGlobals() }
     })
 
     it('gives up after the bound and rejects what is still pending instead of sending it', async () => {

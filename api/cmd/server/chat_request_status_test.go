@@ -29,6 +29,12 @@ func TestScaleChatRequestStatusDifferential(t *testing.T) {
 		issue := domain.Issue{ID: idgen.New("request-status-issue-"), Identifier: "STATUS-1", Title: "Exact status title",
 			Team: domain.Team{ID: f.public, Name: "Request team"}, State: domain.WorkflowState{Type: "started", Name: "In progress"}, Version: 11}
 		at := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.request_issue", issue.ID, nil, func(data *domain.Bootstrap) error {
+			data.Issues = append(data.Issues, issue)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		cases := []struct {
 			name, state, previous, wantOutcome string
 			variant                            string
@@ -139,6 +145,9 @@ func TestScaleChatRequestStatusDifferential(t *testing.T) {
 					}
 					before := pointRecordFingerprint(t, repo, workspace, "asks")
 					if err := repo.PutChatIntegration(t.Context(), record); err != nil {
+						t.Fatal(err)
+					}
+					if err := repo.PutChatBinding(t.Context(), workspace, binding); err != nil {
 						t.Fatal(err)
 					}
 					if test.variant != "missing-request" {

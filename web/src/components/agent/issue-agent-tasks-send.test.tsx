@@ -110,3 +110,22 @@ describe('a follow-up that could not be sent', () => {
     } finally { localStorage.removeItem(LOCALE_STORAGE_KEY) }
   })
 })
+
+describe('an application delivery failure', () => {
+  const message = 'The application did not accept this task after four attempts. Check its endpoint and select Retry.'
+  it.each([
+    ['en', message],
+    ['zh-CN', '尝试四次后，应用仍未接受此任务。请检查应用的接收地址，然后选择“重试”。'],
+  ])('shows the instructions directly in %s', async (locale, text) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+    try {
+      vi.mocked(listApplicationTasks).mockResolvedValue([failed.session])
+      vi.mocked(getApplicationTask).mockResolvedValue({ session: failed.session, activities: [{ ...failed.activities[0], body: message }] })
+      renderThread()
+      expect(await screen.findByText(text)).toBeVisible()
+      expect(screen.getByText(text).closest('details')).toBeNull()
+    } finally {
+      localStorage.removeItem(LOCALE_STORAGE_KEY)
+    }
+  })
+})

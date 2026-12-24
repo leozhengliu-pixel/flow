@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -193,6 +194,99 @@ func TestWorkerRunReportsExactCountsForAPartialChange(t *testing.T) {
 	}
 }
 
+func TestWorkerRunResponseWaitsForAccessRead(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools = true, true, true
+	s.agent.WorkerSecret = testWorkerSecret
+	data := repo.Bootstrap()
+	workspace := data.Workspace.URLKey
+	s.ensureBuiltinApplication(t.Context(), workspace)
+	handler := newTestHandler(t, s)
+	issue := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issues", map[string]any{
+		"title": "Team assignment", "description": "把 ENG-1 和 ENG-2 迁移到 VLT 团队",
+		"teamId": data.Teams[0].ID, "delegateId": s.builtinAgentUserID(t.Context(), workspace),
+	}, http.StatusCreated)
+	task, err := repo.AgentTask(t.Context(), workspace, issue.AgentSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := agentRunPrincipal{Mode: agentRunModeApp, UserID: task.CreatorID, AppUserID: task.AppUserID, TeamID: task.TeamID}
+	run, _ := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: workspace, SessionID: task.ID, Kind: store.AgentRunKindDelegation}, principal)
+	const id = "1:1:response"
+	call := runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/activities", worker: "w1", bearer: testWorkerSecret,
+		body: map[string]any{"activityId": id, "type": "response", "body": outcomeInventedZH}}
+
+	t.Run("busy payload", func(t *testing.T) {
+		var restore func()
+		busy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+				if restore == nil && strings.Contains(query, "FROM application_agent_tasks") {
+					restore = repo.SetMetadataWorkLimitForTesting(1)
+				}
+			})
+			handler.ServeHTTP(w, r.WithContext(ctx))
+		})
+		payload := runtimeCall{method: http.MethodGet, path: "/internal/agent-runtime/runs/" + run.ID + "/payload", worker: "w1", bearer: testWorkerSecret}
+		status, _, headers := runtimeDo(t, busy, payload)
+		if restore == nil {
+			t.Fatal("session read missing")
+		}
+		restore()
+		if status != http.StatusServiceUnavailable || headers.Get("Retry-After") == "" {
+			t.Errorf("payload status %d, want 503 with Retry-After", status)
+		}
+	})
+
+	// Fail the installation reads at admission and during the outcome check,
+	// then the membership query for the person who delegated the issue.
+	for _, after := range []string{"FROM application_agent_tasks", "FROM agent_run_states", "SELECT role,status FROM workspace_memberships WHERE workspace_id=?"} {
+		var restore func()
+		failedRead := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+				if restore != nil || !strings.Contains(query, after) {
+					return
+				}
+				if strings.Contains(after, "workspace_memberships") {
+					if len(args) == 2 && args[1] == task.CreatorID {
+						restore = cancel
+						cancel()
+					}
+				} else {
+					restore = repo.SetMetadataWorkLimitForTesting(1)
+				}
+			})
+			handler.ServeHTTP(w, r.WithContext(ctx))
+		})
+		status, _, headers := runtimeDo(t, failedRead, call)
+		if restore == nil {
+			t.Fatalf("did not reach %s", after)
+		}
+		restore()
+		if !strings.Contains(after, "workspace_memberships") && (status != http.StatusServiceUnavailable || headers.Get("Retry-After") == "") {
+			t.Errorf("after %s: status %d, want 503 with Retry-After", after, status)
+		}
+		if status < 500 || status >= 600 {
+			t.Errorf("after %s: status %d, want a server error", after, status)
+		}
+		if got, err := repo.AgentTask(t.Context(), workspace, task.ID); err != nil || got.Version != task.Version {
+			t.Fatalf("after %s: version %d, want %d (%v)", after, got.Version, task.Version, err)
+		}
+		if _, found, err := repo.AgentRunKey(t.Context(), run.ID, "activity:"+id); err != nil || found {
+			t.Fatalf("after %s: cached response %t (%v)", after, found, err)
+		}
+	}
+	for range 2 {
+		runtimeJSON[map[string]any](t, handler, call, http.StatusOK)
+	}
+	activities, err := repo.AgentActivities(t.Context(), workspace, task.ID, "")
+	if err != nil || len(activities) != 1 || activities[0].Type != "response" || activities[0].Body != agentNothingExecutedText(true) {
+		t.Fatalf("expected one reply checked against the issue description, got %+v (%v)", activities, err)
+	}
+}
+
 // A run that posts its response without asking for its last word gets the same checks when it posts it.
 func TestWorkerRunResponseActivityIsChecked(t *testing.T) {
 	h := newDelegationHarness(t)
@@ -216,5 +310,41 @@ func TestWorkerRunResponseActivityIsChecked(t *testing.T) {
 	runtimeJSON[map[string]any](t, h.handler, runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + idle.ID + "/activities", worker: "w1", body: map[string]any{"type": "response", "body": "I couldn't move ENG-1: you don't have permission."}}, http.StatusOK)
 	if bodies := workerResponses(t, h, idleTask); len(bodies) != 1 || bodies[0] != agentNothingExecutedText(false) {
 		t.Fatalf("a response reporting outcomes no write produced is Flow's statement: %q", bodies)
+	}
+}
+
+func TestWorkerRunStoredJSON(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	ctx := t.Context()
+	run := store.AgentRun{ID: "run-json", WorkspaceKey: "test-workspace"}
+	bad := []byte("{")
+	if err := s.store.ReplaceAgentRunState(ctx, run, workerRunGuardKey, bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := s.readWorkerRunGuardState(ctx, run.ID); err != nil || found {
+		t.Errorf("invalid guard: found %t (%v)", found, err)
+	}
+	if err := s.store.ReplaceAgentRunKey(ctx, run, agentRunLedgerKey, bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.readAgentRunLedger(ctx, run); err != nil {
+		t.Errorf("invalid legacy ledger: %v", err)
+	}
+	if err := s.store.RecordAgentRunToolCall(ctx, run, "first", 1, bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.RecordAgentRunToolCall(ctx, run, "second", 2, []byte(`{"target":"issue"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if ledger, err := s.readAgentRunLedger(ctx, run); err != nil || len(ledger.outcomes) != 1 || ledger.outcomes[0].Target != "issue" {
+		t.Errorf("expected the readable outcome: %+v (%v)", ledger, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := s.readWorkerRunGuardState(canceled, run.ID); err == nil {
+		t.Error("missing guard read error")
+	}
+	if _, err := s.readAgentRunLedger(canceled, run); err == nil {
+		t.Error("missing ledger read error")
 	}
 }

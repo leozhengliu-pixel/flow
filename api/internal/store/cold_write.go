@@ -528,15 +528,13 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 	if !ready {
 		panic("cold full mutation installed before commit")
 	}
-	sourceStamp := copyStamp{workspaceID: prepared.policy.Workspace.ID, revision: -1}
+	exact := false
 	if write != nil && currentOK && write.workspace == workspace && current.epoch == write.base.epoch {
 		write.mu.Lock()
-		if write.exact && write.base.workspaceID == stamp.workspaceID && write.next == stamp.revision {
-			sourceStamp = stamp
-		}
+		exact = write.exact && write.base.workspaceID == stamp.workspaceID && write.next == stamp.revision
 		write.mu.Unlock()
 	}
-	prepared.source.stamp = sourceStamp
+	prepared.source.stampCommitted(stamp, exact, !exact)
 	if write != nil {
 		prepared.source.rememberProjectProgressChecks(write.progressChecks)
 	}
@@ -550,7 +548,7 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 	parent.forgetCopyRevisionLocked(workspace)
 	r.logical[workspace] = prepared.source
 	r.policy, r.policyBytes = prepared.costs, prepared.total
-	r.stamps[workspace], r.applied[workspace] = stamp, 0
+	r.stamps[workspace], r.applied[workspace] = prepared.source.Stamp(), 0
 	prepared.source = nil
 	r.mu.Unlock()
 	parent.mu.Unlock()
