@@ -233,6 +233,7 @@ dialect	./cmd/server	TestContentFeedFollowsItsSource
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
 dialect	./cmd/server	TestCreateReceiptAfterARestart
+dialect	./cmd/server	TestCreateReceiptAfterRefusal
 dialect	./cmd/server	TestCreatedNotificationFollowsAccess
 dialect	./cmd/server	TestCreatedWorkspaceSurvivesRestart
 dialect	./cmd/server	TestCreatedWorkspacesHoldOneSourceCharge

@@ -97,8 +97,13 @@ func (s *server) discussionRoute(ordinary, handler http.HandlerFunc) http.Handle
 		}
 		attempt := &discussionAttempt{admitted: admitted, previous: !isIssueRecordsRequest(r)}
 		handler(w, r.WithContext(context.WithValue(r.Context(), discussionAttemptKey{}, attempt)))
-		if attempt.fallback && s.authorizeInstalledWrite(w, r) {
-			ordinary(w, r)
+		if attempt.fallback {
+			if s.authorizeInstalledWrite(w, r) {
+				ordinary(w, r)
+			} else if restart := writeRestartFrom(r); restart != nil {
+				// The first attempt declined the shape and the second never started.
+				restart.rolledBack = true
+			}
 		}
 	}
 }

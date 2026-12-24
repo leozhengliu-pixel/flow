@@ -100,3 +100,60 @@ func TestLostCommitAnswerKeepsTheCreateKey(t *testing.T) {
 		}
 	}
 }
+
+// Exercise the claim and its immediate reuse independently of database latency.
+func TestCreateReceiptAfterRefusal(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	for _, test := range []struct {
+		name, path string
+		failure    error
+		want       int
+	}{
+		{"busy", "/api/documents", store.ErrDatabaseWriteBusy, 2},
+		{"unknown", "/api/documents", driver.ErrBadConn, 1},
+		{"fallback", "/api/issue-records/issue_one/comments", nil, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			calls := 0
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls > 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if test.failure != nil {
+					respondMutation(w, test.failure, http.StatusCreated, nil)
+					return
+				}
+				ctx, cancel := context.WithCancel(r.Context())
+				cancel()
+				s.discussionRoute(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected write") }, func(w http.ResponseWriter, r *http.Request) {
+					s.settleDiscussion(r, store.ErrDiscussionWriteUnsupported)
+				})(w, r.WithContext(ctx))
+			}
+			pattern := "POST /api/documents"
+			if test.failure == nil {
+				pattern = "POST /api/issue-records/{id}/comments"
+			}
+			mux.HandleFunc(pattern, handler)
+			for i := range 2 {
+				ctx := context.WithValue(t.Context(), authUserContextKey{}, f.data.Viewer)
+				ctx = context.WithValue(ctx, writeRestartKey{}, &writeRestart{})
+				ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: discussionWriteRule, workspace: f.key})
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, test.path, nil)
+				r.Header.Set("X-Workspace-Key", f.key)
+				r.Header.Set("Idempotency-Key", test.name)
+				w := httptest.NewRecorder()
+				s.withHTTPCreateReceipts(mux, mux).ServeHTTP(w, r)
+				if i == 0 && w.Code != http.StatusServiceUnavailable {
+					t.Fatalf("first answer %d", w.Code)
+				}
+			}
+			if calls != test.want {
+				t.Errorf("calls %d, want %d", calls, test.want)
+			}
+		})
+	}
+}
