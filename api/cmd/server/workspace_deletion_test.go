@@ -192,7 +192,7 @@ func TestInterruptedWorkspacePurgeFinishesOnTheNextPass(t *testing.T) {
 	if _, started, err := f.repository.BeginWorkspacePurge(ctx, key, time.Now().UTC()); err != nil || !started {
 		t.Fatalf("begin purge started=%v err=%v", started, err)
 	}
-	if err := f.repository.RemoveWorkspaceFromCatalog(ctx, key, nil); err != nil {
+	if err := f.repository.RemoveWorkspaceFromCatalog(ctx, store.WorkspacePurgeTarget{Key: key, ID: f.workspace.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !f.fileExists(f.attachment) {

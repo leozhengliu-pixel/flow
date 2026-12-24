@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+
+	"flow/api/internal/idgen"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -64,5 +67,114 @@ func TestMutationAttemptsRetryDatabaseDeadlocks(t *testing.T) {
 	calls := 0
 	if err := mutationAttempts(context.Background(), 3, func(context.Context) error { calls++; return other }, nil); !errors.Is(err, other) || errors.Is(err, ErrDatabaseWriteBusy) || calls != 1 {
 		t.Fatalf("other errors run once: err %v after %d", err, calls)
+	}
+}
+
+func TestCatalogRemovalRetriesOutsideWorkspaceLocks(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("depart-")
+	data, err := f.CreateWorkspace(ctx, "Leaving", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := WorkspacePurgeTarget{Key: key, ID: data.Workspace.ID}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	var attempts int
+	var locks []string
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "memberships WHERE workspace_id=? ORDER BY") && strings.Contains(q, "FOR UPDATE") {
+			locks = append(locks, q)
+		}
+		if strings.HasPrefix(q, "DELETE FROM workspace_states") {
+			if !f.writeMu.TryLock() {
+				t.Error("workspace writer held during SQL")
+			} else {
+				f.writeMu.Unlock()
+			}
+			if !f.mu.TryRLock() {
+				t.Error("catalog locked during SQL")
+			} else {
+				f.mu.RUnlock()
+			}
+		}
+	})
+	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.ctx.Value(sqlStatementObserverKey{}) == nil {
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			tx.writeErr = &pgconn.PgError{Code: "40P01"}
+		}
+	}})
+	defer f.db.commitHooks.Store(nil)
+	counts := map[string]int64{}
+	err = f.RemoveWorkspaceFromCatalog(observed, target, counts)
+	f.db.commitHooks.Store(nil)
+	if err != nil || attempts != 2 || counts["workspace_states"] != 1 {
+		t.Fatal("catalog retry", attempts, counts, err)
+	}
+	if f.dialect != "sqlite" && (len(locks) != 4 || !strings.Contains(locks[0], "workspace_memberships WHERE workspace_id=? ORDER BY user_id FOR UPDATE") || !strings.Contains(locks[1], "team_memberships WHERE workspace_id=? ORDER BY team_id,user_id FOR UPDATE")) {
+		t.Errorf("membership lock order %v", locks)
+	}
+	if err := peer.RemoveWorkspaceFromCatalog(ctx, target, counts); err != nil || peer.HasWorkspace(key) || counts["workspace_states"] != 1 {
+		t.Fatal("peer removal", counts, err)
+	}
+	peer.coordinator = deletionCoordinator{}
+	if err := peer.RemoveWorkspaceFromCatalog(ctx, target, nil); err != nil {
+		t.Fatal("reloaded peer", err)
+	}
+	if err := f.PurgeWorkspaceRows(ctx, target, counts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEraseAccountRetriesInCatalogOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	user, _, err := f.Register(ctx, "Leaving", idgen.New("leaving-")+"@example.test", "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts, notices int
+	f.SetAccountAccessSink(func(id string) {
+		if id == user.ID {
+			notices++
+		}
+	})
+	defer f.SetAccountAccessSink(nil)
+	f.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.ctx.Value(sqlStatementObserverKey{}) == nil {
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			tx.writeErr = &pgconn.PgError{Code: "40P01"}
+		}
+	}})
+	defer f.db.commitHooks.Store(nil)
+	var order []string
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		for _, prefix := range []string{"DELETE FROM personal_data_exports", "UPDATE workspace_departures", "DELETE FROM workspace_invitations", "DELETE FROM auth_account_state"} {
+			if strings.HasPrefix(q, prefix) {
+				order = append(order, prefix)
+			}
+		}
+	})
+	if err := f.EraseAccount(observed, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	const want = "DELETE FROM personal_data_exports,UPDATE workspace_departures,DELETE FROM workspace_invitations,DELETE FROM auth_account_state"
+	if attempts != 2 || notices != 1 || strings.Join(order, ",") != want+","+want {
+		t.Fatalf("attempts %d notices %d order %v", attempts, notices, order)
+	}
+	if got, err := f.UserByID(ctx, user.ID); err != nil || !got.Deleted {
+		t.Fatal("account still active", err)
 	}
 }
