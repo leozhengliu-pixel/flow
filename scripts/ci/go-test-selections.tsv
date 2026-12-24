@@ -2221,6 +2221,7 @@ dialect	./internal/store	TestLogicalSourceStreamsLegalLargeBytes
 dialect	./internal/store	TestLogicalSourceUnknownOwnerDoesNotClaimPeerStamp
 dialect	./internal/store	TestLogicalWebhookPredicates
 dialect	./internal/store	TestLogicalWebhookWarmLoopProducer
+dialect	./internal/store	TestLogicalWinnerKeepsMissedInstall
 dialect	./internal/store	TestLogicalWriteKeepsUntouchedOpaqueArraySibling
 dialect	./internal/store	TestLogicalWriteRejectsNewUnavailableBeforeCommit
 dialect	./internal/store	TestLogicalWriterDefaultWorkspace
