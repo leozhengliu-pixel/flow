@@ -142,6 +142,9 @@ type sqlDatabase struct {
 // afterSequence when Commit is about to return, which is before the writer
 // drops any cached copy of what it changed.
 type commitHooks struct {
+	metadataShard                            func(*sqlTx, string) int
+	afterMetadataStamps                      func(*sqlTx)
+	beforeMetadataCheck                      func(*sqlTx, context.CancelFunc)
 	beforeCommit, afterCommit, afterSequence func(tx *sqlTx)
 }
 
@@ -351,6 +354,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		return err
+	}
+	if hooks != nil && hooks.afterMetadataStamps != nil && len(tx.metadataCommitStamps) != 0 {
+		hooks.afterMetadataStamps(tx)
 	}
 	if tx.metadataSQLStages != 0 || len(tx.metadataSQLStageOwners) != 0 {
 		_ = tx.Rollback()

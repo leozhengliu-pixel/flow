@@ -1845,6 +1845,7 @@ dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
 dialect	./internal/store	TestLoopRunStartReadLifetimes
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
+dialect	./internal/store	TestMetadataCommitOverlap
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
