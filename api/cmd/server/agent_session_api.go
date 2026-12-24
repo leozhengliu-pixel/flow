@@ -286,7 +286,7 @@ func (s *server) agentSessionTarget(ctx context.Context, app domain.ApplicationI
 // the event could not be prepared or claimed.
 func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap, target agentSessionTarget) string {
 	now := time.Now().UTC()
-	body, eventID := s.agentSessionEventBody(ctx, app, task, data, target, now)
+	body, eventID, action := s.agentSessionEventBody(ctx, app, task, data, target, now)
 	if len(body) == 0 {
 		return ""
 	}
@@ -296,7 +296,7 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 		delivery := domain.WebhookDelivery{
 			ID: webhookDeliveryID(target.webhook.ID, fmt.Sprintf("%s:%s", eventID, idgen.Stamp())), WorkspaceKey: app.WorkspaceKey, WebhookID: target.webhook.ID,
 			SecretRef: webhookSecretRef(*target.webhook), Kind: domain.WebhookDeliveryKindEvent, EventID: eventID, EventType: "AgentSessionEvent",
-			Action: agentSessionAction(task), URL: target.url, Payload: body, PublicTeamIDs: []string{task.TeamID}, MaxAttempts: 1, CreatedAt: now, NextAttemptAt: &now,
+			Action: action, URL: target.url, Payload: body, PublicTeamIDs: []string{task.TeamID}, MaxAttempts: 1, CreatedAt: now, NextAttemptAt: &now,
 		}
 		// Claim on insert so the task owner observes this attempt's outcome.
 		delivery.Status, delivery.LeaseUntil = domain.WebhookDeliveryDelivering, now.Add(webhookDeliveryLease).UnixMilli()
@@ -334,23 +334,16 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 	return domain.WebhookDeliverySucceeded
 }
 
-func agentSessionAction(task domain.AgentTask) string {
-	if task.Version > 1 {
-		return "prompted"
-	}
-	return "created"
-}
-
 // agentSessionEventBody builds the AgentSessionEvent payload (without
 // webhookTimestamp, added when sent).
-func (s *server) agentSessionEventBody(ctx context.Context, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap, target agentSessionTarget, now time.Time) (json.RawMessage, string) {
+func (s *server) agentSessionEventBody(ctx context.Context, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap, target agentSessionTarget, now time.Time) (json.RawMessage, string, string) {
 	eventID := fmt.Sprintf("%s:%d", task.ID, task.Version)
 	session := map[string]any{}
 	if raw, err := json.Marshal(task); err == nil {
 		_ = json.Unmarshal(raw, &session)
 	}
 	payload := map[string]any{
-		"type": "AgentSessionEvent", "action": agentSessionAction(task), "eventId": eventID, "createdAt": now.Format("2006-01-02T15:04:05.000Z07:00"),
+		"type": "AgentSessionEvent", "eventId": eventID, "createdAt": now.Format("2006-01-02T15:04:05.000Z07:00"),
 		"organizationId": data.Workspace.ID, "oauthClientId": app.ClientID, "appUserId": app.UserID,
 	}
 	if target.webhook != nil {
@@ -368,7 +361,7 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 	} else if task.ResourceType == "document" && len(data.Documents) == 1 {
 		loaded, err := s.readDocumentWithVersions(ctx, data.Workspace.URLKey, data.Documents[0])
 		if err != nil {
-			return nil, ""
+			return nil, "", ""
 		}
 		document = &loaded
 		payload["document"] = loaded
@@ -395,7 +388,7 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 		comments = agentProjectComments(&data, project.Comments)
 	}
 	if readErr != nil {
-		return nil, ""
+		return nil, "", ""
 	}
 	var trigger *domain.Comment
 	if task.CommentID != "" {
@@ -413,16 +406,19 @@ func (s *server) agentSessionEventBody(ctx context.Context, app domain.Applicati
 	guidance := agentGuidanceRules(data, guidanceTeamID)
 	payload["guidance"] = guidance
 	payload["agentSession"] = session
+	action := "created"
 	if task.Version > 1 {
 		if activity, ok, err := s.latestAgentPrompt(ctx, task); err != nil {
-			return nil, ""
+			return nil, "", ""
 		} else if ok {
+			action = "prompted"
 			payload["agentActivity"] = activity
 		}
 	}
+	payload["action"] = action
 	payload["promptContext"] = agentResourceContextXML(document, project) + agentPromptContextXML(issue, trigger, comments, guidance)
 	raw, _ := json.Marshal(payload)
-	return raw, eventID
+	return raw, eventID, action
 }
 
 // agentProjectComments copies a project's own comments with their authors

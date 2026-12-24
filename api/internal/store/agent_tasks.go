@@ -337,6 +337,7 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, workspace, id str
 			task.PendingTool = &call
 		}
 	case "retry":
+		task.DeliveredAt, task.LastActivityAt = nil, nil
 		task.Status = "pending"
 		task.PendingTool = nil
 	case "canceled":
