@@ -290,6 +290,84 @@ function announce(data: BootstrapData, force = false) {
   window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force } }))
 }
 
+it('reconciles changed team access once across the loaded pages without clearing other rows', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const other = { ...data.teams[0], id: 'other' }
+  const shared = { ...project, id: 'shared', teamIds: [other.id, 'team-1'] }
+  const kept = { ...project, id: 'kept', teamIds: [other.id] }
+  const gained = { ...project, id: 'gained', teamIds: ['new'] }
+  const first = {
+    items: [project, shared], hasMore: true, nextCursor: 'old', total: 3,
+    customers: [{ id: 'former', name: 'Former customer' }],
+    customerSummaries: { [project.id]: { customers: [{ id: 'former' }] } },
+  }
+  api.listProjectRecords.mockResolvedValueOnce(first).mockResolvedValueOnce({ items: [kept], hasMore: false, total: 3 })
+  const mounted = render(page({ ...data, teams: [...data.teams, other] }))
+  await waitFor(() => expect(ids()).toHaveLength(2))
+  await act(async () => { await captured.data!.onLoadMore!() })
+  vi.useFakeTimers()
+  // A rename, a reorder and a privacy change for a member leave the same teams readable.
+  mounted.rerender(page({ ...data, teams: [other, { ...data.teams[0], private: true, name: 'Renamed' }] }))
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+
+  let finish!: (page: ProjectQueryPage) => void
+  const customers = () => JSON.stringify(captured.surface!.customerFilterOptions)
+  expect(customers()).toContain('Former customer')
+  api.listProjectRecords.mockResolvedValueOnce({ items: [shared, gained], hasMore: true, total: 3, nextCursor: 'fresh' })
+    .mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  const next = { ...data, teams: [other, { ...other, id: 'new' }], projects: [shared, kept, gained] }
+  for (let index = 0; index < 20; index++) mounted.rerender(page({ ...next, teams: [...next.teams] }))
+  expect(customers()).not.toContain('Former customer')
+  expect(ids().sort()).toEqual(['kept', 'shared'])
+  await advance(2000)
+  expect(api.listProjectRecords.mock.calls.slice(2).map(([query]) => query.cursor)).toEqual([undefined, 'fresh'])
+  expect(ids().sort()).toEqual(['kept', 'shared'])
+  await act(async () => finish({ items: [kept], hasMore: false, total: 3 }))
+  expect(ids().sort()).toEqual(['gained', 'kept', 'shared'])
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
+})
+
+it('refreshes on a team gain alone and ignores an older read after a loss', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const kept = { ...project, id: 'kept', teamIds: [] }
+  const before = { ...data, teams: [], projects: [kept] }
+  const after = { ...data, projects: [kept, project] }
+  const initial = { items: [kept], hasMore: false, total: 1 }
+  const restored = { items: after.projects, hasMore: false, total: 2 }
+  api.listProjectRecords.mockResolvedValueOnce(initial).mockResolvedValueOnce(restored)
+  const mounted = render(page(before))
+  await waitFor(() => expect(ids()).toEqual(['kept']))
+  vi.useFakeTimers()
+  mounted.rerender(page(after))
+  await advance(2000)
+  expect(ids()).toContain(project.id)
+  let finish!: (page: ProjectQueryPage) => void
+  api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve })).mockResolvedValueOnce(initial)
+  act(() => announce(data))
+  await advance(2000)
+  mounted.rerender(page(before))
+  expect(ids()).toEqual(['kept'])
+  await act(async () => finish(restored))
+  expect(ids()).toEqual(['kept'])
+  await advance(2000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
+})
+
+it('uses refreshed workspace rows directly when the older list holds all projects', () => {
+  const projects = Array.from({ length: 101 }, (_, index) => ({ ...project, id: `kept-${index}`, teamIds: [] }))
+  const data = makeBootstrap({ projects: [project, ...projects], issueCollectionPaged: false })
+  const mounted = render(page(data))
+  expect(ids()).toContain(project.id)
+  mounted.rerender(page({ ...data, teams: [], projects }))
+  expect(ids()).toHaveLength(101)
+  expect(ids()).not.toContain(project.id)
+  mounted.rerender(page(data))
+  expect(ids()).toContain(project.id)
+  expect(api.listProjectRecords).not.toHaveBeenCalled()
+})
+
 it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {
   const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
   const mounted = render(page(data))

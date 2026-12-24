@@ -251,6 +251,7 @@ export function ProjectsPage({
   const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [directoryRetry, setDirectoryRetry] = useState(0)
   const [directoryHasMore, setDirectoryHasMore] = useState(false)
+  const reconcileDirectory = useRef<((teams: Team[], projects: Project[], rows: Project[]) => void) | undefined>(undefined)
   const loadMoreDirectory = useRef<(() => Promise<void>) | undefined>(undefined)
   // Per-project customers from the project directory (the project-list bootstrap carries no requests).
   const [directoryCustomers, setDirectoryCustomers] = useState<{ summaries: Record<string, ProjectCustomerSummary>; customers: Customer[] }>({ summaries: {}, customers: [] })
@@ -398,6 +399,42 @@ export function ProjectsPage({
       if (detail.workspaceKey === workspaceKey) refresh(detail.force)
     }
     const client = projectWindow.client
+    // Team events already refresh the viewer's directory, including changes
+    // inherited from a parent. Only a change in readable teams matters here.
+    if (customerData?.issueCollectionPaged && !client) {
+      let previous: Team[] | undefined
+      reconcileDirectory.current = (teams, projects, rows) => {
+        const before = previous
+        previous = teams
+        if (!before || before === teams) return
+        const readable = new Set(teams.map(team => team.id))
+        const lost = new Set(before.filter(team => !readable.has(team.id)).map(team => team.id))
+        if (!lost.size && before.length === teams.length) return
+        const added = new Set(readable)
+        for (const team of before) added.delete(team.id)
+        const affected = (project: Project, changed: Set<string>) => !project.archivedAt &&
+          (!scopeTeamId || project.teamIds?.includes(scopeTeamId)) && project.teamIds?.some(id => changed.has(id))
+        const losing = lost.size && (current || rows.some(row => affected(row, lost)))
+        const gaining = added.size && projects.some(project => affected(project, added))
+        if (!losing && !gaining) return
+        if (losing) {
+          // Keep shared projects and the existing scroll container. An older
+          // directory response must not put the removed rows back.
+          current?.abort()
+          current = undefined
+          setDirectoryLoadingMore(false)
+          const visible = new Set(projects.map(project => project.id))
+          setPagedProjects(items => items.filter(item => !affected(item, lost) || visible.has(item.id)))
+          setDirectoryCustomers(({ summaries, customers }) => {
+            const kept = Object.fromEntries(Object.entries(summaries).filter(([id]) => visible.has(id)))
+            const ids = new Set(Object.values(kept).flatMap(summary => summary.customers.map(customer => customer.id)))
+            return { summaries: kept, customers: customers.filter(customer => ids.has(customer.id)) }
+          })
+        }
+        if (!pending && started) finished = Date.now()
+        refresh(false)
+      }
+    }
     const visibleProject = (project: Project) => client?.get({ kind: 'project', id: project.id })?.completeness !== 'deleted'
     let revision = client?.projectWindowRevision
     let issueRevision = client?.projectIssueRevision
@@ -429,12 +466,16 @@ export function ProjectsPage({
       window.removeEventListener('online', reconnect)
       window.removeEventListener('flow:project-directory', onEdit)
       unsubscribe?.()
+      reconcileDirectory.current = undefined
       loadMoreDirectory.current = undefined
       cancelAnimationFrame(frame)
       clearTimeout(timer)
       current?.abort()
     }
   }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
+  useEffect(() => {
+    reconcileDirectory.current?.(teams, projects, pagedProjects)
+  }, [teams, projects, pagedProjects, directoryKey, directoryRetry])
   const loadMoreProjects = useCallback(async () => {
     if (!projectWindow.enabled) return loadMoreDirectory.current?.()
     if (projectWindow.page?.hasMore && !projectWindow.loading) await projectWindow.load(projectWindow.page.index + 1)
