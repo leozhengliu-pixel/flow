@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Documents can be created and edited in teams that still use the default settings.
 - Project summary edits check that the session is still active immediately before committing a fallback save.
 
 - Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.

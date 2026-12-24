@@ -27,6 +27,8 @@ type documentSaveFence struct {
 	projects int64
 	settings map[string]int64
 	grants   []domain.DocumentPermission
+	// Teams with no settings row in the SQL snapshot.
+	defaultSettings []bool
 	// The save was prepared from the installed copy at this stamp.
 	installed bool
 }
@@ -325,6 +327,19 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 	}
 	if err := e.readSaveLinks(ctx, tx, source, sourceErr); err != nil {
 		return err
+	}
+	// Normalization supplies defaults for the callback. Only stored
+	// settings can be locked. A first settings write moves the epoch.
+	for i, team := range b.data.Teams {
+		if _, ok := b.data.TeamSettings[team.ID]; !ok {
+			if f.defaultSettings == nil {
+				if err := reserve(uint64(len(b.data.Teams))); err != nil {
+					return err
+				}
+				f.defaultSettings = make([]bool, len(b.data.Teams))
+			}
+			f.defaultSettings[i] = true
+		}
 	}
 	normalizeStoredMetadata(&b.data)
 	return nil
@@ -1077,10 +1092,10 @@ func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, ch
 	}
 	var refs []RecordKey
 	doc := e.data.Documents[0]
-	for _, team := range e.base.data.Teams {
+	for i, team := range e.base.data.Teams {
 		if slices.Contains(doc.TeamIDs, team.ID) || slices.Contains(doc.InheritedTeamIDs, team.ID) {
 			refs = append(refs, RecordKey{"teams", team.ID})
-			if _, ok := e.base.data.TeamSettings[team.ID]; ok {
+			if _, ok := e.base.data.TeamSettings[team.ID]; ok && (f.defaultSettings == nil || !f.defaultSettings[i]) {
 				refs = append(refs, RecordKey{"teamSettings", team.ID})
 			}
 		}
