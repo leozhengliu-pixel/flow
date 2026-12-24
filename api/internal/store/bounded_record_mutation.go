@@ -128,6 +128,9 @@ func (s *SQLiteStore) mutateResidentRecords(ctx context.Context, workspace, even
 		if err != nil {
 			return err
 		}
+		if err := restoreStoredViewer(ctx, tx, before.Workspace.ID, before.Viewer, &next.Viewer); err != nil {
+			return err
+		}
 		if err := validateResidentRecordChanges(before, next, scope); err != nil {
 			return err
 		}

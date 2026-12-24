@@ -1938,6 +1938,13 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			restoreMetadataRecordFields(ctx, &current, stored, fields)
 			restoreMetadataRecordFields(ctx, &next, stored, fields)
 		}
+		var reader metadataRowReader = s.db
+		if labelTx != nil {
+			reader = labelTx
+		}
+		if err := restoreStoredViewer(ctx, reader, stored.Workspace.ID, stored.Viewer, &next.Viewer); err != nil {
+			return err
+		}
 		previousValues := json.RawMessage(nil)
 		if webhookEnabled {
 			previousValues = aggregatePreviousValues(current, next, aggregateID)

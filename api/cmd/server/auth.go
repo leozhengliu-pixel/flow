@@ -109,7 +109,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		if s.authDisabled {
 			viewer := s.store.DefaultViewer()
 			ctx := context.WithValue(s.withAuditRequest(r, viewer, nil), authUserContextKey{}, viewer)
-			ctx = store.ContextWithActor(ctx, viewer)
+			ctx = store.ContextWithServerViewer(ctx, viewer)
 			ctx = store.ContextWithRealtimeClient(ctx, r.Header.Get("X-Client-ID"))
 			r = r.WithContext(ctx)
 			if !s.authorizeWorkspaceRequest(w, r, viewer) {

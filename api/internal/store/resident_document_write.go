@@ -160,8 +160,7 @@ type residentDocumentEdit struct {
 	// rebased: a change took a record another server committed beside
 	// the pinned generation (rebaseRecord).
 	rebased bool
-	// viewerChanged: the stored viewer is another principal; the edit
-	// stores the actor as the viewer.
+	// viewerChanged records a profile refresh or a change of viewer.
 	viewerChanged bool
 	actor         domain.User
 	lookups       *issueEditorLookups
@@ -460,7 +459,13 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 		if !user {
 			return residentFallback("actor differs from its stored user")
 		}
-		e.viewerChanged = !viewer
+		if !viewer {
+			written := actor
+			if err := restoreStoredViewer(ctx, s.db, base.data.Workspace.ID, base.data.Viewer, &written); err != nil {
+				return err
+			}
+			e.viewerChanged = written.ID == actor.ID
+		}
 	}
 	var role string
 	var teams []string

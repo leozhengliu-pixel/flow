@@ -306,7 +306,8 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 	// All conversation point writers take the same root lock before selecting
 	// rows or allocating append ordinals, including a collection's first row.
 	var workspaceID string
-	if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&workspaceID); err != nil {
+	var viewerID sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT workspace_id,`+s.jsonText("data", "viewer.id")+` FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&workspaceID, &viewerID); err != nil {
 		return PreWriteDatabaseError(err)
 	}
 	if s.metadataResidency != nil && s.metadataResidency.requireCoverage {
@@ -403,6 +404,12 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		viewerPatch, err = s.agentPointActor(ctx, tx, workspace, actor, &before, &after, write, &shapes)
 		if err != nil {
 			return err
+		}
+		if err := restoreStoredViewer(ctx, tx, workspaceID, domain.User{ID: viewerID.String}, &after.Viewer); err != nil {
+			return err
+		}
+		if after.Viewer.ID != actor.ID {
+			viewerPatch, after.Viewer = nil, domain.User{}
 		}
 	}
 	if err := s.agentPointRoot(ctx, tx, work, workspace, workspaceID, shapes, viewerPatch); err != nil {

@@ -382,6 +382,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err != nil {
 			return err
 		}
+		if err := restoreStoredViewer(ctx, tx, stored.Workspace.ID, stored.Viewer, &next.Viewer); err != nil {
+			return err
+		}
 		if narrowPortfolio {
 			createdID := ""
 			if eventType == "document.created" {

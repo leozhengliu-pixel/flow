@@ -624,6 +624,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
 			}
+			if err := restoreStoredViewer(ctx, tx, before.Workspace.ID, before.Viewer, &next.Viewer); err != nil {
+				return err
+			}
 			writeScope, appendOrders, err := s.prepareMetadataAppends(ctx, tx, workspace, before, next, scope)
 			if err != nil {
 				return err
