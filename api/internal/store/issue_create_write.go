@@ -294,7 +294,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			point = newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source)
 			expires, err = binding.verify(ctx, point, &data)
 			if err != nil {
-				return err
+				return PreWriteDatabaseError(err)
 			}
 		}
 		data.Activities, data.Comments = map[string][]domain.ActivityEvent{}, map[string][]domain.Comment{}

@@ -117,7 +117,10 @@ func TestDocumentDetailDuringPeerLag(t *testing.T) {
 		t.Helper()
 		if err := writer.MutateWorkspace(ctx, workspace, "test.document_detail_seed", doc, nil, func(data *domain.Bootstrap) error {
 			data.Documents = []domain.Document{
-				{ID: doc, SlugID: "detail-now", PreviousSlugIDs: []string{"detail-before"}, Title: "Notes", Creator: data.Viewer, TeamIDs: []string{team}, Content: body, Attachments: []domain.Attachment{{ID: "attachment", Title: body, Creator: data.Viewer}}},
+				// Store the owner grant up front so saving the body leaves the access epoch alone.
+				{ID: doc, SlugID: "detail-now", PreviousSlugIDs: []string{"detail-before"}, Title: "Notes", Creator: data.Viewer, TeamIDs: []string{team},
+					Permissions: []domain.DocumentPermission{{ID: "detail-owner", DocumentID: doc, SubjectType: "user", SubjectID: data.Viewer.ID, Role: "owner"}},
+					Content:     body, Attachments: []domain.Attachment{{ID: "attachment", Title: body, Creator: data.Viewer}}},
 				{ID: granted, Creator: data.Viewer, Title: "Private", Restricted: true, Content: "grant only", Permissions: []domain.DocumentPermission{{SubjectType: "user", SubjectID: user.ID, Role: "viewer"}}},
 			}
 			return nil

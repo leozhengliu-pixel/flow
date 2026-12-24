@@ -101,6 +101,12 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if err != nil {
 			return nil, err
 		}
+		if actor.AuthorizationUserID != "" && actor.User.App {
+			// internalToolActor intersected the current installation with
+			// the key. Use those teams for both projection and mutation.
+			actor.User.AppTeamIDs = slices.Clone(actor.APIKey.TeamIDs)
+			ctx = mcpRouteContext(ctx, actor)
+		}
 		ctx = context.WithValue(ctx, internalRequesterAuthorizationKey{}, internalRequesterAuthorization{service: s, actor: actor})
 	}
 	ctx = context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey)

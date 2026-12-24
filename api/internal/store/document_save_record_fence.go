@@ -519,7 +519,7 @@ func (e *residentDocumentEdit) readSaveMemberships(ctx context.Context, tx *sqlT
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	teams, err := tx.QueryContext(ctx, "SELECT user_id,team_id FROM team_memberships WHERE workspace_id=?", data.Workspace.ID)
+	teams, err := tx.QueryContext(ctx, "SELECT user_id,team_id,role FROM team_memberships WHERE workspace_id=?", data.Workspace.ID)
 	if err != nil {
 		return err
 	}
@@ -527,10 +527,10 @@ func (e *residentDocumentEdit) readSaveMemberships(ctx context.Context, tx *sqlT
 	data.TeamMembers = nil
 	for teams.Next() {
 		var member domain.TeamMember
-		if err := teams.Scan(&member.UserID, &member.TeamID); err != nil {
+		if err := teams.Scan(&member.UserID, &member.TeamID, &member.Role); err != nil {
 			return err
 		}
-		if err := e.owner.reserve(ctx, uint64(len(member.UserID)+len(member.TeamID))+256); err != nil {
+		if err := e.owner.reserve(ctx, uint64(len(member.UserID)+len(member.TeamID)+len(member.Role))+256); err != nil {
 			return err
 		}
 		data.TeamMembers = append(data.TeamMembers, member)

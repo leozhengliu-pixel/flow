@@ -184,12 +184,15 @@ func TestCreateKeyAfterCommittedStep(t *testing.T) {
 				return f.serve(t.Context(), f.admin, test.name, "POST", test.path, test.body)
 			}
 			var first *httptest.ResponseRecorder
+			want := http.StatusServiceUnavailable
 			if test.name == "commit" {
+				want = http.StatusInternalServerError
 				restore := repo.LoseSaveCommitAnswerForTesting(f.key, driver.ErrBadConn)
 				first = post()
 				restore()
-				if !strings.Contains(first.Body.String(), databaseUnavailableMessage) {
-					t.Errorf("expected connection failure after commit, got HTTP %d", first.Code)
+				if first.Header().Get("Retry-After") != "" || !strings.Contains(first.Body.String(), internalErrorMessage) ||
+					strings.Contains(first.Body.String(), driver.ErrBadConn.Error()) || strings.Contains(first.Body.String(), store.ErrCommitOutcomeUnknown.Error()) {
+					t.Errorf("expected a generic internal error without a retry hint, got HTTP %d", first.Code)
 				}
 			} else {
 				repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, run func() error) error {
@@ -201,7 +204,7 @@ func TestCreateKeyAfterCommittedStep(t *testing.T) {
 				first = post()
 				repo.SetWorkspaceCoordinator(nil)
 			}
-			if first.Code != 503 || count() != before+1 {
+			if first.Code != want || count() != before+1 {
 				t.Fatalf("first status %d, stored %d", first.Code, count()-before)
 			}
 			if again := post(); again.Code != 503 || !strings.Contains(again.Body.String(), createPendingMessage) || count() != before+1 {

@@ -187,14 +187,25 @@ func checkNoticeDeliveryRetry(t *testing.T, concurrent bool) {
 		}
 	})
 	id := "delivery_" + f.notice.ID + "_desktop"
-	var attempts, scalar, strict atomic.Int32
+	// Each bounded scalar lookup measures its row before fetching a
+	// versioned payload. Only the old notice and desktop delivery exist.
+	length := "OCTET_LENGTH(data)"
+	if f.reader.config.Driver == "sqlite" {
+		length = "LENGTH(CAST(data AS BLOB))"
+	}
+	const where = " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?"
+	var attempts, scalar, payloads, strict atomic.Int32
 	code := f.save(t, func(query string) {
 		switch {
 		case strings.HasPrefix(query, noticeAttempt):
 			attempts.Add(1)
-		case strings.HasPrefix(query, "SELECT data,record_version FROM workspace_content_records"):
+		case query == "SELECT "+length+where:
 			if attempts.Load() == 2 {
 				scalar.Add(1)
+			}
+		case query == "SELECT CASE WHEN "+length+"<=? THEN data ELSE NULL END,"+length+",record_version"+where:
+			if attempts.Load() == 2 {
+				payloads.Add(1)
 			}
 		case strings.HasPrefix(query, "INSERT INTO workspace_content_records(") && !strings.Contains(query, "ON CONFLICT"):
 			if strict.Add(1) == 1 && concurrent {
@@ -213,8 +224,8 @@ func checkNoticeDeliveryRetry(t *testing.T, concurrent bool) {
 		wantInserts = 1
 	}
 	// The second attempt reads each of eight notices and both deliveries by key.
-	if code != http.StatusOK || attempts.Load() != 2 || scalar.Load() != 24 || strict.Load() != wantInserts {
-		t.Fatalf("save HTTP %d, attempts=%d scalar reads=%d strict inserts=%d", code, attempts.Load(), scalar.Load(), strict.Load())
+	if code != http.StatusOK || attempts.Load() != 2 || scalar.Load() != 24 || payloads.Load() != 2 || strict.Load() != wantInserts {
+		t.Fatalf("save HTTP %d, attempts=%d scalar reads=%d payloads=%d strict inserts=%d", code, attempts.Load(), scalar.Load(), payloads.Load(), strict.Load())
 	}
 	rows := f.reader.query(t, `SELECT n.data,d.data,d.owner_id,d.parent_id,d.status FROM workspace_content_records n
  JOIN workspace_content_records d ON d.workspace_key=n.workspace_key AND d.parent_id=n.id AND d.kind='delivery'
