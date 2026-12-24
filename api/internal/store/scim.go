@@ -1322,10 +1322,10 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 		users := sortedKeys(nextMembers)
 		joining := len(users)
 		leaving := false
-		for id, managed := range previous {
+		for id := range previous {
 			if !nextMembers[id] {
 				users = append(users, id)
-				leaving = leaving || managed
+				leaving = true
 			}
 		}
 		if leaving && s.BoundedMetadataEnabled() && !InColdFacade(ctx) {
@@ -1464,7 +1464,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				if roles[membership{teamID, id}] != "" && !directoryOrigin[id] && !previous[id] {
 					check = append(check, id)
 				}
-			} else if previous[id] && roles[membership{teamID, id}] == "member" {
+			} else if (previous[id] || directoryOrigin[id]) && roles[membership{teamID, id}] == "member" {
 				check = append(check, id)
 			}
 		}
@@ -1485,11 +1485,13 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 				}
 				continue
 			}
-			if _, held := others[id]; held || !previous[id] || role != "member" {
+			if _, held := others[id]; held || (!previous[id] && !directoryOrigin[id]) || role != "member" {
 				continue
 			}
 			if domain.InheritsParentTeams(members[id]) && slices.ContainsFunc(descendants, func(child string) bool { return roles[membership{child, id}] != "" }) {
-				desired[id] = true
+				// Keep a reminder for the next sync. Only the directory
+				// origin on the locked team row permits later cleanup.
+				desired[id] = false
 				continue
 			}
 			removed = append(removed, id)
