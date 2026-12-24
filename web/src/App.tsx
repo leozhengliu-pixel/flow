@@ -18,7 +18,7 @@ import {
 } from "react";
 import { AgentCursorGlyph, AgentHistoryGlyph } from "@/components/ui/agent-glyph";
 import { AppConnectionError, AppStartup } from '@/components/layout/app-startup';
-import { createBootstrapRequest, releaseEarlyStartup, settleBootstrapRequest, startupRetryDelay, takeStartup, type BootstrapRequest } from '@/lib/startup';
+import { createBootstrapRequest, readStartupIdentity, releaseEarlyStartup, settleBootstrapRequest, startupRetryDelay, takeStartup, type BootstrapRequest } from '@/lib/startup';
 import { acceptAuthSession, logoutEpoch, markSignedOut, readAuthSession } from '@/lib/api-startup';
 import { setRuntimePreferences, setWorkspaceRuntimePreferences } from '@/lib/runtime-preferences';
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page';
@@ -397,7 +397,8 @@ import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
-import { waitToRetry, transientReadFailure } from '@/lib/read-retry'
+import { waitForRead } from '@/lib/wait-for-visibility'
+import { retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
 import { cancelPendingReads, isConnectivityError, realtimeClientId } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
@@ -1124,14 +1125,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const startup = startupRequest.current;
     let stopped = false;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryWait: AbortController | undefined;
     let attempts = 0;
     const retry = () => {
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
+      if (stopped) return;
+      retryWait?.abort();
+      retryWait = undefined;
+      startupRetryRef.current = undefined;
       startup.speculative?.controller.abort();
       startup.speculative?.release();
-      settle(Promise.all([readAuthSession(), fetchAccountBootstrap()]).then(([session, account]) => ({ session, account })), logoutEpoch);
+      settle(readStartupIdentity({ fetchSession: readAuthSession, fetchAccount: fetchAccountBootstrap }).then(([session, account]) => ({ session, account })), logoutEpoch);
     };
     const settle = (ready: Promise<{ session: AuthSession; account: AccountBootstrap }>, epoch: number): void => void ready
       .then(async ({ session: authenticated, account: nextAccount }) => {
@@ -1162,11 +1165,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       })
       .catch((error: unknown) => {
         if (stopped) return;
-        if (isConnectivityError(error)) {
+        if (epoch !== logoutEpoch && error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') return retry();
+        if (transientReadFailure(error)) {
           // A failed connection leaves the session unknown. Show the connection error and retry startup.
           setStartupUnreachable(true);
-          startupRetryRef.current = retry;
-          retryTimer = setTimeout(retry, startupRetryDelay(attempts++));
+          const deadline = Date.now() + retryAfter(error);
+          retryWait = new AbortController();
+          startupRetryRef.current = () => {
+            if (document.visibilityState !== 'hidden' && Date.now() >= deadline) retry();
+          };
+          void waitForRead(retryWait.signal, startupRetryDelay(attempts++), retryAfter(error)).then(retry, () => undefined);
           return;
         }
         setStartupUnreachable(false);
@@ -1181,7 +1189,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       setAuthReady(true);
     };
     settle(startup.ready, startup.epoch);
-    return () => { stopped = true; clearTimeout(retryTimer); };
+    return () => { stopped = true; retryWait?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- startup runs once on mount; later navigation goes through the bootstrap effect
   }, []);
   const themeSyncRef = useRef<string>("");

@@ -1,9 +1,9 @@
-import { stopWithReadSession } from '@/lib/read-retry'
+import { retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, singleReadAttempt } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { teamHierarchy, type TeamHierarchySettings } from '@/lib/team-hierarchy'
@@ -311,6 +311,7 @@ export function ProjectsPage({
     let moreRequested = false
     let finished = 0
     let retry = 0
+    let retryDeadline = 0
     let timer: ReturnType<typeof setTimeout> | undefined
     const clear = () => {
       if (current) finished = Date.now()
@@ -328,7 +329,7 @@ export function ProjectsPage({
       if (current || started && hidden()) return
       if (moreRequested && cursor && !retry) return void load(true)
       if (!pending && started && !issueDue) return
-      const delay = Math.max(finished + Math.max(retry, 2000), started && !pending ? issueDue : 0) - Date.now()
+      const delay = Math.max(retryDeadline, finished + Math.max(retry, 2000), started && !pending ? issueDue : 0) - Date.now()
       if (delay > 0) timer = setTimeout(schedule, delay)
       else void load(false)
     }
@@ -364,7 +365,7 @@ export function ProjectsPage({
         let after = more ? cursor : undefined
         do {
           if ((more || background) && hidden()) await waitForVisibility(controller.signal)
-          const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey)
+          const page: ProjectQueryPage = await singleReadAttempt(controller.signal, () => listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey))
           if (controller.signal.aborted) return
           // All active teams can be readable while this page still includes
           // projects of an archived team. Keep the viewer's team changes in force.
@@ -397,9 +398,13 @@ export function ProjectsPage({
           setDirectoryLoading(false)
         } else if (more) {
           toast.error(error instanceof Error ? error.message : 'Could not load projects')
-        } else if (!loaded) {
-          setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
-        } else if (!(error instanceof ApiError && error.status === 400)) {
+        } else {
+          if (!loaded) {
+            setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
+            if (!transientReadFailure(error)) return
+          }
+          if (error instanceof ApiError && error.status === 400) return
+          retryDeadline = Date.now() + retryAfter(error)
           if (issueRefresh && !pending) issueDue ||= nextIssue
           else {
             pending = true

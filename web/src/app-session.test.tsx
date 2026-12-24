@@ -1,4 +1,4 @@
-import { clearStoredNavigation, writeNavigationCache } from '@/lib/navigation-cache'
+import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from '@/lib/navigation-cache'
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from './lib/api-client'
 import * as stores from '@/lib/local-store-db'
@@ -327,4 +327,39 @@ it.each([204, 401])('ends reads as soon as logout confirms the session ended (%i
   try { expect(session.aborted).toBe(true) }
   finally { await act(async () => finish?.()) }
   expect(screen.getByRole('status')).toHaveTextContent('/login')
+})
+
+it.each([429, 503])('keeps startup cached and repeats only when visible after Retry-After (%i)', async status => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const data = makeBootstrap({ userSettings: {} })
+  writeNavigationCache(viewer.id, 'other', { ...data, workspace: { ...data.workspace, urlKey: 'other' } })
+  const session = vi.fn(async () => Response.json({ user: viewer }))
+  const account = vi.fn(async () => Response.json({ viewer, workspaces: [{ workspace: data.workspace }] }))
+  const busy = () => Response.json({}, { status, headers: { 'Retry-After': '10' } })
+  session.mockResolvedValueOnce(busy())
+  account.mockResolvedValueOnce(busy())
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return session()
+    if (url === '/api/account/bootstrap') return account()
+    return Response.json(data)
+  })
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  await advance(5000)
+  expect(screen.queryByText('Signed out')).toBeNull()
+  expect(readNavigationCache(viewer.id, 'other')).toBeDefined()
+  expect(session).toHaveBeenCalledOnce()
+  expect(account).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(4999)
+  expect(account).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('hidden')
+  await advance(5000)
+  expect(session).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(2000)
+  expect(account).toHaveBeenCalledTimes(2)
+  expect(screen.getByText('Sign out')).toBeVisible()
 })
