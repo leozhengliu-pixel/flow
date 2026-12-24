@@ -37,20 +37,21 @@ export function startupRetryDelay(attempt: number): number {
   return Math.min(15_000, 1000 * 2 ** Math.max(0, attempt))
 }
 
+function bootstrapAttempt(controller: AbortController, start: (signal: AbortSignal) => Promise<BootstrapData>) {
+  const { signal } = controller
+  const timeout = setTimeout(() => controller.abort(), 30_000)
+  const release = () => clearTimeout(timeout)
+  const promise = new Promise<BootstrapData>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    singleReadAttempt(signal, () => start(signal)).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  }).finally(release)
+  return { promise, release }
+}
+
 export function createBootstrapRequest(key: string, start: (signal: AbortSignal) => Promise<BootstrapData>, speculative = false): BootstrapRequest {
   const controller = new AbortController()
-  let timeout: ReturnType<typeof setTimeout> | undefined
-  const promise = singleReadAttempt(controller.signal, () => {
-    // The deadline covers the request, excluding time spent waiting for visibility.
-    return new Promise<BootstrapData>((resolve, reject) => {
-      timeout = setTimeout(() => {
-        controller.abort()
-        reject(controller.signal.reason)
-      }, 30000)
-      start(controller.signal).then(resolve, reject)
-    })
-  })
-  return { key, controller, speculative, promise, release: () => clearTimeout(timeout) }
+  return { key, controller, speculative, ...bootstrapAttempt(controller, start) }
 }
 
 /**
@@ -114,8 +115,12 @@ export function takeStartup(deps: StartupDeps, input: StartupInput) {
 /** Reuse a speculative request's answer, repeating it as a normal request if it was refused. */
 export function settleBootstrapRequest(request: BootstrapRequest, retry: (signal: AbortSignal) => Promise<BootstrapData>): Promise<BootstrapData> {
   if (!request.speculative) return request.promise
-  return request.promise.catch(error => {
-    if (error instanceof ApiError && [403, 404].includes(error.status)) return singleReadAttempt(request.controller.signal, () => retry(request.controller.signal))
-    throw error
+  request.speculative = false
+  request.promise = request.promise.catch(error => {
+    if (!(error instanceof ApiError && [403, 404].includes(error.status))) throw error
+    const attempt = bootstrapAttempt(request.controller, retry)
+    request.release = attempt.release
+    return attempt.promise
   })
+  return request.promise
 }

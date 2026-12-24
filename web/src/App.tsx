@@ -1467,8 +1467,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const request = bootstrapRequest.current;
     const clear = () => { request.release(); if (bootstrapRequest.current === request) bootstrapRequest.current = null; };
-    void request.promise.then(clear, clear);
-    settleBootstrapRequest(request, load)
+    const settled = settleBootstrapRequest(request, load);
+    void settled.then(clear, clear);
+    settled
       .then(next => {
         if (cancelled) return;
         if (request.controller.signal.aborted || next.viewer.id !== sessionViewerRef.current) {
