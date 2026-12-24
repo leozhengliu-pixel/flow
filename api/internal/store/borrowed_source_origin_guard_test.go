@@ -125,7 +125,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// these values until it ends.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
-		"workflow_run_write.go": "9e0ef4f09d289669753239c71b77ab0ef49510613c2a4cc613282ef6a6a66d2b",
+		"workflow_run_write.go": "d918540e782a3d0c9906ff504d286fe96f44b9826bb718f68ac525719dbc1910",
 		"issue_records.go":      "7bbc9ef2e7d50997dd5bb6fe83456fd713731b5f3caf1977bfbd28400452721c",
 		"issue_query.go":        "13ab0524f3d8bedb588472ad7be3e48816f682c9904054e0069fd4efba7e049e",
 		// Reads the actor index only for the authorized page's IDs.
@@ -217,14 +217,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
 		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "b68361d0be8e773fd5332a9ce922416fa2a4838e719ae9269c6682cae24ad35d",
+		"cycle_schedule_write.go":        "797def618f191a838a839a2293a4dc78bad87975bf17f136d83fc3be79ff5578",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. No new origin, scope filter or carrier.
 		"delivery_context.go":              "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
-		"desktop_ack_write.go":             "2ea1f4358c19b573cfff8991d70cdb7108248445fb471d0320b2da419e50648f",
+		"desktop_ack_write.go":             "648ddb81d533fc6b472999d5e07eba9b2f494ae72b9633ac97fbcec4e79607ad",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",
 		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
@@ -239,7 +239,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// database. Otherwise an owned connection measures the pool acquisition.
 		"presence_read_timing.go":     "ac8e95ed3557883392921ee12388272a153c06ff57862e6b6997833c16c9846d",
 		"issue_facet_read.go":         "98b02b88f014f186111efe99880444e103e3b85b2e8ec94e83e2ce1c197f73af",
-		"legacy_discussion_write.go":  "063a378bbb374fd678a5814038c9ab0f153e3941bcf70a4eee182bdeb7a701f7",
+		"legacy_discussion_write.go":  "55473e2af1e5e010664041b3b349d945e27d9bcf41228f467f27ec7e254377f7",
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "49cf50ee1b6ffa13c8be9f8257dba853b3a073ca48efa3f217d8f5de1b54fbda",

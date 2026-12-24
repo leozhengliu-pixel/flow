@@ -472,7 +472,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		}
 		previous, nextRealtime := sinkWork.PreviousValues, sinkWork.RealtimePayload
 		nextEvent := domain.DomainEvent{ID: idgen.New("evt_"), Type: event, AggregateID: aggregate, Payload: json.RawMessage("null"), PreviousValues: previous, CreatedAt: time.Now().UTC()}
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}

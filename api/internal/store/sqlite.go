@@ -2253,8 +2253,8 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		_, moving = teamParentChange(event.Type, event.Payload)
 	}
 	var options *sql.TxOptions
-	if moving || base != nil && len(base.progressProjects) > 0 || before != nil && before.Viewer.ID != data.Viewer.ID {
-		// A viewer change reads current memberships after locking the root.
+	if moving || base != nil && len(base.progressProjects) > 0 {
+		// Parent changes read the current subtree after locking its members.
 		// Progress rebuilt in the transaction counts issue rows other servers
 		// commit while it runs (see recordWriteTxOptions).
 		options = s.recordTxOptions()

@@ -63,6 +63,41 @@ func TestActorRoleReadUnderTheStoreLock(t *testing.T) {
 	}
 }
 
+// An image writer may already have read metadata in its transaction
+// when a role change commits. Eligibility must use the current role.
+func TestStoredViewerCurrentRead(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+	editor := originTestMember(t, f.SQLiteStore, f.data, "Image "+ws)
+	ctx := ContextWithServerViewer(t.Context(), editor)
+	demote := func() {
+		if err := f.UpdateMemberRole(t.Context(), ws, editor.ID, "guest"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.dialect == "sqlite" {
+		demote()
+	}
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if f.dialect != "sqlite" {
+		if _, take, err := f.viewerStamp(ctx, tx, key); err != nil || !take {
+			t.Fatalf("initial editor eligibility %v: %v", take, err)
+		}
+		demote()
+	}
+	written := editor
+	if err := f.recheckViewer(ctx, tx, key, f.data.Viewer, &written, false); err != nil {
+		t.Fatal(err)
+	}
+	if written.ID != f.data.Viewer.ID {
+		t.Error("viewer changed after the editor became a guest")
+	}
+}
+
 func TestStoredViewerLastOwner(t *testing.T) {
 	for name, open := range loopAppendStoreOpeners(t) {
 		t.Run(name, func(t *testing.T) {

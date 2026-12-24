@@ -1251,7 +1251,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		nextRealtime := eventPublication.RealtimePayload
 		event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate,
 			Payload: payloadRaw, PreviousValues: previous, CreatedAt: time.Now().UTC()}
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}

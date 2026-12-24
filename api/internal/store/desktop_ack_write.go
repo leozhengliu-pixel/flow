@@ -414,7 +414,7 @@ func (s *SQLiteStore) mutateBoundedDesktopAck(ctx context.Context, workspace, ev
 		}
 		attempt.owner.release = append(attempt.owner.release, eventPublication.Close)
 		nextRealtime := eventPublication.RealtimePayload
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}

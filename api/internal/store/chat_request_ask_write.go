@@ -208,7 +208,7 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "ask.created", AggregateID: id,
 			Payload: payloadRaw, PreviousValues: previous, CreatedAt: time.Now().UTC()}
 		realtime = eventPublication.RealtimePayload
-		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}

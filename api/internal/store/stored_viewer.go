@@ -36,11 +36,15 @@ func (s *SQLiteStore) viewerRoleColumn(ctx context.Context, storedID string, arg
 
 // Writers reading the root use the row from that same statement.
 func (s *SQLiteStore) viewerRootColumn(ctx context.Context) string {
+	return s.viewerRootColumnWithLock(ctx, "")
+}
+
+func (s *SQLiteStore) viewerRootColumnWithLock(ctx context.Context, lock string) string {
 	if actor, ok := actorFromContext(ctx); ok && ctx.Value(serverViewerKey{}) == actor.ID {
-		return `,CASE WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=?) THEN 1 ELSE 0 END`
+		return `,CASE WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=?` + lock + `) THEN 1 ELSE 0 END`
 	}
-	return `,CASE WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=` + s.jsonText("workspace_states.data", "viewer.id") + `)
- THEN 0 WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=?) THEN 1 ELSE 0 END`
+	return `,CASE WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=` + s.jsonText("workspace_states.data", "viewer.id") + lock + `)
+ THEN 0 WHEN EXISTS (` + eligibleViewer + ` AND v.workspace_id=workspace_states.workspace_id AND v.user_id=?` + lock + `) THEN 1 ELSE 0 END`
 }
 
 func (s *SQLiteStore) viewerStamp(ctx context.Context, tx *sqlTx, workspace string) (copyStamp, bool, error) {
@@ -55,23 +59,38 @@ func (s *SQLiteStore) viewerStamp(ctx context.Context, tx *sqlTx, workspace stri
 	return stamp, take, err
 }
 
-// Read eligibility in a separate statement after acquiring the root. A
-// departure can commit while the locking statement waits. SQLite serializes
-// the read with the write or refuses the transaction's snapshot.
+// Some callbacks already hold record locks. Never wait for an earlier
+// lock here. Roll back and plan again if a departure is in progress.
+// SQLite serializes the snapshot with the write or refuses the write.
 func (s *SQLiteStore) recheckViewer(ctx context.Context, tx *sqlTx, workspace string, stored domain.User, written *domain.User, locked bool) error {
 	actor, ok := actorFromContext(ctx)
 	if !ok || actor.ID != written.ID || stored.ID == written.ID {
 		return nil
 	}
-	if !locked && tx.dialect != "sqlite" {
-		if err := lockRows(ctx, tx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE`, workspace); err != nil {
-			return err
+	var rootLock, memberLock string
+	if !locked {
+		switch tx.dialect {
+		case "postgres":
+			// Read membership in a new statement after acquiring the root.
+			if err := lockRows(ctx, tx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT`, workspace); err != nil {
+				if databaseLockWait(err) {
+					return ErrConcurrentWrite
+				}
+				return err
+			}
+		case "mysql":
+			// A legacy writer can already have a repeatable-read snapshot.
+			// Each query block needs a locking read to see current rows.
+			rootLock, memberLock = " FOR UPDATE NOWAIT", " FOR SHARE NOWAIT"
 		}
 	}
 	var current string
 	var take bool
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+s.jsonText("data", "viewer.id")+`, '')`+s.viewerRootColumn(ctx)+` FROM workspace_states WHERE workspace_key=?`, actor.ID, workspace).Scan(&current, &take)
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(`+s.jsonText("data", "viewer.id")+`, '')`+s.viewerRootColumnWithLock(ctx, memberLock)+` FROM workspace_states WHERE workspace_key=?`+rootLock, actor.ID, workspace).Scan(&current, &take)
 	if err != nil {
+		if DatabaseErrorCode(err) == "mysql_3572" {
+			return ErrConcurrentWrite
+		}
 		return err
 	}
 	restoreStoredViewer(ctx, take && current == stored.ID, stored, written)
