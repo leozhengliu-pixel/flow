@@ -274,9 +274,12 @@ describe('shared realtime stream', () => {
           stream.emit('resync_1', { type: 'workspace.resync_required' })
           applied = checkpoint
           stream.fail()
-          await settle(2000)
+          await settle(1000)
         }
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', '10200'])
         FakeStream.live()[0].fail()
+        await settle(1000)
+        expect(FakeStream.live()).toHaveLength(0)
         await settle(1000)
         expect(FakeStream.all.map(since)).toEqual(['100', '100', '10200', '10200'])
       } finally {
