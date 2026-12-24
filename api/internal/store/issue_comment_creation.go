@@ -410,7 +410,7 @@ func (s *SQLiteStore) commentSubscriptionQuery() string {
 		// as the generated column. Keeping the column bare allows an index seek.
 		return commentSubscriptionLookupSQL + mysqlCommentSubscriptionKey + `=UNHEX(SHA2(CAST(? AS BINARY),256))`
 	case "postgres":
-		return commentSubscriptionLookupSQL + postgresCommentSubscriptionKey + `=?`
+		return commentSubscriptionLookupSQL + postgresCommentSubscriptionKey + `=? ORDER BY record_key COLLATE "C"`
 	default:
 		return commentSubscriptionLookupSQL + sqliteCommentSubscriptionKey + `=?`
 	}

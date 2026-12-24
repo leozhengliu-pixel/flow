@@ -527,3 +527,29 @@ func TestDiscussionRows(t *testing.T) {
 		})
 	}
 }
+
+func TestCommentSubscriptionLocksInKeyOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	if f.dialect != "postgres" {
+		t.Skip("PostgreSQL expression index")
+	}
+	ws := f.data.Workspace.URLKey
+	ctx := t.Context()
+	for i, id := range []string{"z", "a"} {
+		raw := []byte(fmt.Sprintf(`{"id":%q,"commentId":"root","issueId":"issue","userId":%q}`, id, id))
+		if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'threadSubscriptions',?,?,?)`, ws, id, i, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(id string) rowLock {
+		return rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions' AND record_key=?", []any{ws, id}}
+	}
+	requireLockOrder(t, f, row("a"), row("z"), func() error {
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		return lockRows(ctx, tx, f.commentSubscriptionQuery()+" FOR UPDATE", ws, "root")
+	})
+}

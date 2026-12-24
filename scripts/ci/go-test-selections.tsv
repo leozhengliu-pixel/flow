@@ -1613,6 +1613,7 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommentSubscriptionLocksInKeyOrder
 dialect	./internal/store	TestCommitConflictRetried
 dialect	./internal/store	TestCommitConstraintIsKnownFailure
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
