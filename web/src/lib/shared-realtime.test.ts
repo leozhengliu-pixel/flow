@@ -502,6 +502,46 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it('discards a project reset with the old window and acknowledges changes on its replacement', async () => {
+      const core = makeBootstrap()
+      const windowClient = () => {
+        const client = new SyncClient({
+          schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
+          authzEpoch: 'epoch', head: '100', capabilities: ['sync-v2', 'query-windows-v1'], collections: {},
+        }, 'workspace')
+        client.surface = 'projects-page'
+        return client
+      }
+      const previous = windowClient()
+      const replacement = windowClient()
+      const apply = vi.fn(async () => {})
+      const view = renderHook((client: SyncClient) => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/workspace/projects', snapshot: client.adapt(),
+        syncV2: true, syncCursor: client.head, onRemoteSync: apply,
+      }), { initialProps: previous })
+      try {
+        const first = FakeStream.live()[0]
+        first.emit('connected_1', { type: 'connected', payload: { schema: 2, cursor: '100' } })
+        first.emit('resync_1', { type: 'workspace.resync_required' })
+        expect(previous.disposed).toBe(true)
+        view.rerender(replacement)
+        await act(async () => {
+          await settle()
+          expect(first.closed).toBe(true)
+          const next = FakeStream.live()[0]
+          next.emit('101', { type: 'sync.delta', seq: '101', payload: { authzEpoch: 'epoch' } })
+          await settle(200)
+          next.fail()
+          await settle(1000)
+        })
+        expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'sync.delta' }))
+        expect(FakeStream.all.map(since)).toEqual(['100', '100', '101'])
+      } finally {
+        view.unmount()
+        replacement.dispose()
+      }
+    })
+
     it('refreshes the open history and unread count when the issue journal covers a reset', async () => {
       const history = vi.fn()
       const unread = vi.fn()
@@ -619,6 +659,27 @@ describe('shared realtime stream', () => {
       } finally {
         tab.dispose()
         random.mockRestore()
+      }
+    })
+
+    it('returns to committed issue positions once the reset reconnect answers', async () => {
+      let committed = '100'
+      const tab = openTab({ stored: committed, localCursor: '10500', committedCursor: () => committed })
+      try {
+        const first = FakeStream.live()[0]
+        first.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+        first.emit('resync_1', { type: 'workspace.resync_required' })
+        committed = '10201'
+        first.fail()
+        await settle(1000)
+        const next = FakeStream.live()[0]
+        next.emit('connected_2', { type: 'connected', payload: { cursor: 10202 } })
+        next.emit('10202', { type: 'issue.updated', seq: 10202 })
+        next.fail()
+        await settle(1000)
+        expect(FakeStream.all.map(since)).toEqual(['100', '10200', '10201'])
+      } finally {
+        tab.dispose()
       }
     })
 
