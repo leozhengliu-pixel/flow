@@ -315,6 +315,7 @@ export function ProjectsPage({
     let nextIssue = 0
     let moreRequested = false
     let appending = false
+    let retired = false
     let finished = 0
     let retry = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -394,11 +395,20 @@ export function ProjectsPage({
           }
           if (controller.signal.aborted) return
           if (!read.active()) {
-            // Keep the loading state and rebuild the requested prefix with fresh cursors.
+            // Restart once immediately. Further retirements use the normal
+            // refresh timer and rebuild the requested depth with fresh cursors.
+            if (retired) {
+              depth = requestedDepth
+              cursor = undefined
+              pending = true
+              return
+            }
+            retired = true
             append = false
             pending = false
             continue
           }
+          retired = false
           // Commit the whole page in the same turn as the generation check.
           flushSync(() => {
             setPagedProjects(previous => {
@@ -423,6 +433,7 @@ export function ProjectsPage({
         }
       } catch (error) {
         if (controller.signal.aborted) return
+        retired = false
         if (error instanceof ApiError && [401, 403].includes(error.status)) {
           clear()
           setDirectoryDenied(true)
@@ -442,8 +453,10 @@ export function ProjectsPage({
         if (controller === current && !controller.signal.aborted) {
           current = undefined
           if (background || pending) finished = Date.now()
-          setDirectoryLoading(false)
-          setDirectoryLoadingMore(false)
+          if (!retired) {
+            setDirectoryLoading(false)
+            setDirectoryLoadingMore(false)
+          }
           schedule()
         }
       }

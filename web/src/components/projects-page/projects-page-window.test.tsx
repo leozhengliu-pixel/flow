@@ -799,3 +799,38 @@ it('keeps known deletions out of fallback rows through a failed refresh and a st
   act(() => client.install([{ key: { kind: 'project', id: 'p-2' }, version: '3', completeness: 'deleted' }]))
   expect(ids()).not.toContain('p-2')
 })
+
+it.each([false, true])('spaces repeated retirements and finishes the requested directory depth (more=%s)', async more => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const retire = async () => {
+    clearSessionCaches(data.viewer.id, data.workspace.urlKey)
+    return { items: [{ ...project, id: 'retired' }], hasMore: false }
+  }
+  if (more) api.listProjectRecords.mockResolvedValueOnce({ items: [project], hasMore: true, nextCursor: 'old' })
+  api.listProjectRecords
+    .mockImplementationOnce(retire)
+    .mockImplementationOnce(retire)
+    .mockImplementationOnce(retire)
+    .mockResolvedValueOnce({ items: [project], hasMore: true, nextCursor: 'fresh' })
+    .mockResolvedValueOnce({ items: [{ ...project, id: 'next' }], hasMore: false })
+  vi.useFakeTimers()
+  render(page(data))
+  await act(async () => { vi.advanceTimersToNextFrame() })
+  if (more) await act(async () => { await captured.data!.onLoadMore!() })
+  const initial = more ? 3 : 2
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(initial)
+  expect(ids()).toEqual(more ? [project.id] : [])
+  await advance(1999)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(initial)
+  await advance(1)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(initial + 1)
+  expect(ids()).toEqual(more ? [project.id] : [])
+  await advance(2000)
+  expect(ids().sort()).toEqual(more ? ['next', project.id] : [project.id])
+  expect(captured.data!.loading).toBe(false)
+  expect(captured.data!.loadingMore).toBe(false)
+  await advance(4000)
+  expect(api.listProjectRecords.mock.calls.map(([query]) => query.cursor)).toEqual(
+    more ? [undefined, 'old', undefined, undefined, undefined, 'fresh'] : [undefined, undefined, undefined, undefined],
+  )
+})

@@ -11,7 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Updating several Inbox notifications retries briefly when another change is saving the same notifications.
 - Signing in and signing out now retry when a workspace change briefly blocks them.
 - The Projects list keeps a saved summary when a directory refresh overlaps the edit.
-- Projects reloads interrupted directory reads immediately and keeps requests to load more.
+- Projects retries an interrupted list immediately, then waits two seconds between retries and keeps requests to load more.
 - Comment notifications check former members and issue readers together when saving.
 - Issue deletion retries when another session changes workspace access during the request.
 - Document saves now match the full spelling of imported slugs, including trailing spaces.
