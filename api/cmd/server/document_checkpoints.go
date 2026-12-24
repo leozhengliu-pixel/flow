@@ -430,11 +430,26 @@ func (s *server) foldDocumentCheckpointAt(ctx context.Context, checkpoint store.
 	}
 	key := checkpoint.Workspace + "\x00" + checkpoint.DocumentID
 	fold := &documentFold{done: make(chan struct{}), err: store.ErrDatabaseWriteBusy}
-	if active, waiting := s.documentFolds.LoadOrStore(key, fold); waiting {
+	for {
+		active, waiting := s.documentFolds.LoadOrStore(key, fold)
+		if !waiting {
+			break
+		}
 		other := active.(*documentFold)
 		select {
 		case <-other.done:
-			return other.err
+			// The leader's admission, pinned base and deadline are its own.
+			err := other.err
+			local := errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, errConflict) ||
+				errors.Is(err, store.ErrDocumentCheckpointConflict) || errors.Is(err, store.ErrConcurrentWrite) ||
+				errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+			if !local || errors.Is(err, store.ErrCommitOutcomeUnknown) || errors.Is(err, store.ErrDatabaseWriteBusy) ||
+				errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseError(err) {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		case <-ctx.Done():
 			return ctx.Err()
 		}

@@ -215,3 +215,44 @@ func TestDocumentDetailSnapshotCheckpoint(t *testing.T) {
 		t.Fatalf("retained work before=%d after=%d", before, after)
 	}
 }
+
+func TestDocumentCheckpointWaiterBase(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	doc, _ := f.seed(t, "Waiting reader")
+	peer := documentDetailPeer(t, f.db.config, f.db.key)
+	head, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+	if err != nil || head.Receipt == "" {
+		t.Fatal("missing checkpoint", err)
+	}
+	key := head.Workspace + "\x00" + head.DocumentID
+	base := checkpointBaseForDocument(head, &doc)
+	wait := func(shared error, pinned documentCheckpointBase) error {
+		active := &documentFold{done: make(chan struct{}), err: shared}
+		peer.documentFolds.Store(key, active)
+		ctx := &reloadWaitContext{Context: t.Context(), waiting: make(chan struct{})}
+		go func() {
+			<-ctx.waiting
+			peer.documentFolds.Delete(key)
+			close(active.done)
+		}()
+		return peer.foldDocumentCheckpointAt(ctx, head, &pinned)
+	}
+	stale := base
+	stale.key.contentVersion++
+	for _, shared := range []error{nil, store.ErrDatabaseWriteBusy, store.PreWriteDatabaseError(context.DeadlineExceeded), store.ErrCommitOutcomeUnknown} {
+		if err := wait(shared, stale); err != shared {
+			t.Fatalf("shared result %v, want %v", err, shared)
+		}
+	}
+	for _, shared := range []error{store.ErrResourceAccessChanged, context.Canceled, context.DeadlineExceeded, errConflict} {
+		if err := wait(shared, stale); !errors.Is(err, store.ErrDocumentCheckpointConflict) {
+			t.Errorf("waiter did not check its own base after %v: %v", shared, err)
+		}
+	}
+	if err := wait(store.ErrDocumentCheckpointConflict, base); err != nil {
+		t.Fatal("current base refused", err)
+	}
+	if current, err := peer.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || current.Receipt != "" {
+		t.Fatal("checkpoint still pending", err)
+	}
+}
