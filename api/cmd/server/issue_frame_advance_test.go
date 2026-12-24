@@ -107,3 +107,79 @@ func TestIssueFrameAdvanceBeforeBuild(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueCommentRealtimeProjection(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	_, member := resourceAccessScaleJoin(t, f, "Comment reader", idgen.New("reader-")+"@example.test", "member", team)
+	issues := f.host.URL + "/api/issue-records"
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, issues, map[string]string{"teamId": team, "title": "Comment projection"}, ws, http.StatusCreated)
+	comments := issues + "/" + issue.ID + "/comments"
+	s := &server{store: repo, realtime: newRealtimeHub()}
+	events := make(chan domain.RealtimeEvent, 1)
+	repo.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+		if workspace == ws && event.AggregateID == issue.ID && strings.HasPrefix(event.Type, "comment.") {
+			select {
+			case events <- event:
+			default:
+				t.Errorf("unexpected additional event %s", event.Type)
+			}
+		}
+	})
+	defer repo.SetRealtimeSink(nil)
+	comment := authRequest[domain.Comment](t, f.admin, http.MethodPost, comments, map[string]string{"body": "First text"}, ws, http.StatusCreated)
+	check := func(kind string) {
+		t.Helper()
+		var event domain.RealtimeEvent
+		select {
+		case event = <-events:
+		default:
+			t.Fatalf("missing %s", kind)
+		}
+		var input struct{ CommentID string }
+		if event.Type != kind || json.Unmarshal(event.Payload, &input) != nil || input.CommentID == "" || input.CommentID != comment.ID {
+			t.Fatalf("expected %s for %q, got %s for %q", kind, comment.ID, event.Type, input.CommentID)
+		}
+		checkPayload := func(path string, got domain.RealtimeEvent) {
+			t.Helper()
+			var payload struct {
+				Entity    domain.Issue
+				CommentID string
+				Body      json.RawMessage
+			}
+			if json.Unmarshal(got.Payload, &payload) != nil || payload.Entity.ID != issue.ID || payload.CommentID != comment.ID || payload.Body != nil {
+				t.Errorf("%s %s: wrong issue, comment ID or body: %s", path, kind, got.Payload)
+			}
+		}
+		ordinary, visible, err := s.legacyPagedRealtimeEvent(scaleRequest(ws, member), event)
+		if err != nil || !visible {
+			t.Fatalf("ordinary %s: visible=%t err=%v", kind, visible, err)
+		}
+		checkPayload("ordinary", ordinary)
+		frame, handled, err := s.sharedEventFrameOnce(scaleRequest(ws, member), event)
+		defer frame.Close()
+		if err != nil || !handled || !frame.Visible() {
+			t.Fatalf("shared %s: handled=%t visible=%t err=%v", kind, handled, frame.Visible(), err)
+		}
+		shared, err := frame.Event()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPayload("shared", shared)
+	}
+	check("comment.created")
+	target := comments + "/" + comment.ID
+	authRequest[domain.Comment](t, f.admin, http.MethodPatch, target, map[string]string{"body": "Revised text"}, ws, http.StatusOK)
+	check("comment.updated")
+	authRequest[domain.Comment](t, f.admin, http.MethodPatch, target, map[string]bool{"resolved": true}, ws, http.StatusOK)
+	check("comment.resolved")
+	authRequest[domain.Comment](t, f.admin, http.MethodPatch, target, map[string]bool{"resolved": false}, ws, http.StatusOK)
+	check("comment.unresolved")
+	authRequest[domain.Comment](t, f.admin, http.MethodPost, target+"/reactions", map[string]string{"emoji": "heart"}, ws, http.StatusOK)
+	check("comment.reaction_toggled")
+	authRequest[domain.ThreadSubscription](t, f.admin, http.MethodPut, target+"/subscription", map[string]string{"state": "muted"}, ws, http.StatusOK)
+	check("comment.thread_subscription")
+	authRequest[any](t, f.admin, http.MethodDelete, target, nil, ws, http.StatusNoContent)
+	check("comment.deleted")
+}

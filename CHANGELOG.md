@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Realtime issue comment events include the comment ID when the viewer can read the issue.
+
 - Removing a person from a workspace no longer locks other people's Inbox items on MySQL.
 
 - If a document save stays blocked after retrying, Flow asks you to try again instead of reporting a version conflict.

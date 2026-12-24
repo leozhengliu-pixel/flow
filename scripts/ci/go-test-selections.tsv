@@ -505,6 +505,7 @@ dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCommentCreationHTTPAuthority
 dialect	./cmd/server	TestIssueCommentCreationHTTPMultiAudience
 dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
+dialect	./cmd/server	TestIssueCommentRealtimeProjection
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP
 dialect	./cmd/server	TestIssueCreateSessionHTTP
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
