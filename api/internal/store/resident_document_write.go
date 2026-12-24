@@ -95,9 +95,10 @@ func noteResidentFallback(reason string) {
 // residentWriteOutcome is what a committed resident write hands back to the
 // scoped writer's caller.
 type residentWriteOutcome struct {
-	written  bool
-	event    domain.DomainEvent
-	realtime json.RawMessage
+	commitUnknown bool
+	written       bool
+	event         domain.DomainEvent
+	realtime      json.RawMessage
 }
 
 // residentRecordChange is one stored record the edit replaces.
@@ -844,6 +845,9 @@ func (e *residentDocumentEdit) commit(ctx context.Context, outcome *residentWrit
 		defer cancel()
 		retryDeadline := s.dialect == "mysql" && limit == mysqlDocumentSaveCommitLimit
 		err := e.commitRows(commitCtx, outcome, retryDeadline)
+		if outcome.commitUnknown {
+			return err
+		}
 		if !outcome.written && errors.Is(commitCtx.Err(), context.DeadlineExceeded) {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -892,6 +896,7 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 	}
 	defer func() {
 		_ = tx.Rollback()
+		outcome.commitUnknown = err != nil && tx.commitStarted && !outcome.written
 		// A timeout before sending COMMIT cannot leave a committed edit.
 		if retryDeadline && err != nil && !tx.commitStarted && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = residentFallback(residentSaveBeforeCommitDeadline)

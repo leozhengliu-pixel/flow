@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"flow/api/internal/store"
@@ -87,7 +88,7 @@ func TestLostCommitAnswerKeepsTheCreateKey(t *testing.T) {
 		err  error
 		free bool
 	}{
-		{store.ErrConcurrentWrite, true}, {store.ErrDatabaseWriteBusy, true}, {store.ErrResourceAccessChanged, true},
+		{store.ErrConcurrentWrite, true}, {store.ErrDatabaseWriteBusy, false}, {store.ErrResourceAccessChanged, true},
 		{driver.ErrBadConn, false}, {store.ErrDatabaseUnavailable, false}, {errors.New("commit: connection reset"), false}, {context.Canceled, false},
 	} {
 		restart := &writeRestart{}
@@ -110,7 +111,7 @@ func TestCreateReceiptAfterRefusal(t *testing.T) {
 		failure    error
 		want       int
 	}{
-		{"busy", "/api/documents", store.ErrDatabaseWriteBusy, 2},
+		{"busy", "/api/documents", store.ErrDatabaseWriteBusy, 1},
 		{"unknown", "/api/documents", driver.ErrBadConn, 1},
 		{"fallback", "/api/issue-records/issue_one/comments", nil, 2},
 	} {
@@ -153,6 +154,58 @@ func TestCreateReceiptAfterRefusal(t *testing.T) {
 			}
 			if calls != test.want {
 				t.Errorf("calls %d, want %d", calls, test.want)
+			}
+		})
+	}
+}
+
+func TestCreateKeyAfterCommittedStep(t *testing.T) {
+	for _, test := range []struct{ name, path, body, query string }{
+		{"commit", "/api/documents", `{"title":"Once"}`, "SELECT COUNT(*) FROM workspace_metadata_records WHERE field='documents' AND workspace_key="},
+		{"second", "/api/scim/tokens", `{"name":"Once"}`, "SELECT COUNT(*) FROM scim_tokens WHERE workspace_id="},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			repo := f.peers.stores[0]
+			db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			defer db.Close()
+			key := f.key
+			if test.name == "second" {
+				key = f.data.Workspace.ID
+			}
+			count := func() (n int) {
+				if err := db.QueryRowContext(t.Context(), test.query+"'"+key+"'").Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			before := count()
+			post := func() *httptest.ResponseRecorder {
+				return f.serve(t.Context(), f.admin, test.name, "POST", test.path, test.body)
+			}
+			var first *httptest.ResponseRecorder
+			if test.name == "commit" {
+				restore := repo.LoseSaveCommitAnswerForTesting(f.key, driver.ErrBadConn)
+				first = post()
+				restore()
+				if !strings.Contains(first.Body.String(), databaseUnavailableMessage) {
+					t.Errorf("expected connection failure after commit, got HTTP %d", first.Code)
+				}
+			} else {
+				repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, run func() error) error {
+					if count() > before {
+						return store.ErrDatabaseWriteBusy
+					}
+					return run()
+				}))
+				first = post()
+				repo.SetWorkspaceCoordinator(nil)
+			}
+			if first.Code != 503 || count() != before+1 {
+				t.Fatalf("first status %d, stored %d", first.Code, count()-before)
+			}
+			if again := post(); again.Code != 503 || !strings.Contains(again.Body.String(), createPendingMessage) || count() != before+1 {
+				t.Fatalf("repeat status %d, stored %d", again.Code, count()-before)
 			}
 		})
 	}

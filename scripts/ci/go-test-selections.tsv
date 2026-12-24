@@ -232,6 +232,7 @@ dialect	./cmd/server	TestConsentWireTimestampErrors
 dialect	./cmd/server	TestContentFeedFollowsItsSource
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
+dialect	./cmd/server	TestCreateKeyAfterCommittedStep
 dialect	./cmd/server	TestCreateReceiptAfterARestart
 dialect	./cmd/server	TestCreateReceiptAfterRefusal
 dialect	./cmd/server	TestCreatedNotificationFollowsAccess

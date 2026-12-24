@@ -239,9 +239,8 @@ func (w *createResponseWriter) Write(p []byte) (int, error) {
 func (w *createResponseWriter) success() bool { return w.status >= 200 && w.status < 300 }
 
 func noteCreateReceiptRefusal(w http.ResponseWriter, err error) {
-	// Database write contention guarantees rollback. A connection failure
-	// during commit has no such guarantee.
-	if !createStoreRefusal(err) && !errors.Is(err, store.ErrDatabaseWriteBusy) && !errors.Is(err, store.ErrMetadataPageBudget) {
+	// Busy describes only the last operation of a request.
+	if !createStoreRefusal(err) && !errors.Is(err, store.ErrMetadataPageBudget) {
 		return
 	}
 	for {

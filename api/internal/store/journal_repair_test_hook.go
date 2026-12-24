@@ -20,3 +20,20 @@ func (s *SQLiteStore) FailJournalRepairForTesting(cause error) (repairs *atomic.
 	}})
 	return repairs, func() { s.db.commitHooks.Store(prior) }
 }
+
+// LoseSaveCommitAnswerForTesting returns cause after a real document commit
+// and its inner deadline, before publication.
+func (s *SQLiteStore) LoseSaveCommitAnswerForTesting(workspace string, cause error) func() {
+	if !testing.Testing() {
+		return func() {}
+	}
+	prior := s.db.commitHooks.Swap(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+		capture := tx.metadataCommitStamps[workspace]
+		if _, timed := tx.context().Deadline(); timed && capture != nil && capture.recordFenced {
+			<-tx.context().Done()
+			return cause
+		}
+		return nil
+	}})
+	return func() { s.db.commitHooks.Store(prior) }
+}
