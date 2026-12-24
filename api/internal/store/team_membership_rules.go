@@ -124,7 +124,7 @@ func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, worksp
 	clause, args := bindList("record_key", planned)
 	readError := func(err error) error {
 		if invitation && (databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572") {
-			return ErrConcurrentWrite
+			return ErrDatabaseWriteBusy
 		}
 		return err
 	}

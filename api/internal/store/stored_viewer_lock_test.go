@@ -96,6 +96,28 @@ func TestStoredViewerCurrentRead(t *testing.T) {
 	if written.ID != f.data.Viewer.ID {
 		t.Error("viewer changed after the editor became a guest")
 	}
+	// A peer has already filled the slot that the writer read as vacant.
+	written = editor
+	if err := f.recheckViewer(ctx, tx, key, domain.User{}, &written, false); err != nil {
+		t.Fatal(err)
+	}
+	if written.ID != f.data.Viewer.ID || written.DisplayName != f.data.Viewer.DisplayName {
+		t.Error("expected the current viewer from the workspace row")
+	}
+}
+
+func TestSoleOwnerBecomesAdmin(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, id := t.Context(), f.data.Workspace.ID, f.data.Viewer.ID
+	if err := f.UpdateMemberRole(ctx, ws, id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.UpdateMemberRole(ctx, ws, id, "member"); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("last administrator: %v", err)
+	}
+	if role, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != "admin" || status != "active" {
+		t.Fatalf("role %q, status %q, %v", role, status, err)
+	}
 }
 
 func TestStoredViewerLastOwner(t *testing.T) {
@@ -137,6 +159,16 @@ func TestStoredViewerLastOwner(t *testing.T) {
 			if data, ok := f.WorkspaceMetadata(f.data.Workspace.URLKey); !ok || data.Viewer.ID != second.ID {
 				t.Error("successor was not retained")
 			}
+			if err := f.ErasePersonFromWorkspace(ctx, f.data.Workspace.URLKey, second.ID); !errors.Is(err, ErrLastAdmin) {
+				t.Fatalf("last administrator erasure: %v", err)
+			}
+			if role, status, err := f.WorkspaceRole(ctx, ws, second.ID); err != nil || role != "owner" || status != "active" {
+				t.Fatalf("remaining owner %q %q, %v", role, status, err)
+			}
+			// Also cover erasing a stored viewer whose membership is already suspended.
+			if _, err := f.db.ExecContext(ctx, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, ws, second.ID); err != nil {
+				t.Fatal(err)
+			}
 			if err := f.ErasePersonFromWorkspace(ctx, f.data.Workspace.URLKey, second.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -175,10 +207,16 @@ func TestStoredViewerJoinOrder(t *testing.T) {
 			}
 			createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, "new-parent")
 			account = false
-			inserted := false
+			inserted, subtree := false, false
 			move := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.Contains(q, "FROM team_memberships") && strings.Contains(q, "SELECT DISTINCT user_id") {
+					subtree = slices.Contains(args, any("moving-team")) && !slices.Contains(args, any(f.data.Teams[0].ID))
+				}
 				if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR SHARE") {
-					account = slices.Contains(args, any("moving-team")) && !slices.Contains(args, any(f.data.Teams[0].ID))
+					account = subtree && len(args) == 1 && args[0] == f.data.Viewer.ID && strings.Contains(q, "ORDER BY id") && !strings.Contains(q, "team_memberships")
+					if f.dialect == "mysql" && !strings.Contains(q, "FORCE INDEX (PRIMARY)") {
+						t.Error("expected primary key account lookups")
+					}
 				}
 				if strings.HasPrefix(q, "INSERT INTO team_memberships") {
 					inserted = true
@@ -218,18 +256,96 @@ func TestSCIMRetainsLastAdmin(t *testing.T) {
 	if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.recomputeSCIMUserRole(ctx, ws, id); !errors.Is(err, ErrLastAdmin) {
+	group, err := f.CreateSCIMGroup(ctx, ws, "", "Members", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group.ID, []string{id}); err != nil {
 		t.Fatalf("group sync: %v", err)
+	}
+	if err := f.DeleteSCIMGroup(ctx, ws, group.ID); err != nil {
+		t.Fatal(err)
 	}
 	for _, role := range []string{"member", "guest"} {
 		input.Role = role
-		if _, err := f.UpdateSCIMUser(ctx, ws, id, input); !errors.Is(err, ErrLastAdmin) {
+		if _, err := f.UpdateSCIMUser(ctx, ws, id, input); err != nil {
 			t.Errorf("directory role %s: %v", role, err)
 		}
 		if got, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || got != "admin" || status != "active" {
 			t.Fatalf("remaining admin: %s, %s, %v", got, status, err)
 		}
 	}
+	var direct string
+	if err := f.db.QueryRowContext(ctx, `SELECT role FROM scim_user_roles WHERE workspace_id=? AND user_id=?`, ws, id).Scan(&direct); err != nil || direct != "guest" {
+		t.Fatalf("direct role %q, %v", direct, err)
+	}
+	if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	input.RoleExplicit = false
+	if _, err := f.UpdateSCIMUser(ctx, ws, id, input); err != nil {
+		t.Fatal(err)
+	}
+	if role, _, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != "guest" {
+		t.Fatalf("resync %q, %v", role, err)
+	}
+}
+
+func TestSCIMAdministratorHandover(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	input := SCIMUserInput{UserName: ws + "a@example.test", Active: true, Role: "member", RoleExplicit: true}
+	a, err := f.CreateSCIMUser(ctx, ws, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "b@example.test", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.CreateSCIMGroup(ctx, ws, "", "Administrators", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(ids ...string) {
+		t.Helper()
+		group, err := f.ReplaceSCIMGroupMembers(ctx, ws, g.ID, ids)
+		if err != nil || len(group.Members) != len(ids) {
+			t.Fatalf("members %d, %v", len(group.Members), err)
+		}
+	}
+	check := func(id, want string) {
+		t.Helper()
+		if role, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != want || status != "active" {
+			t.Fatalf("want %s, got %s %s, %v", want, role, status, err)
+		}
+	}
+	replace(a.User.ID)
+	if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	input.DisplayName = "New name"
+	input.RoleExplicit = false
+	writes := 0
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "INSERT INTO workspace_memberships") || strings.Contains(q, "UPDATE workspace_memberships SET role") {
+			writes++
+		}
+	})
+	if _, err := f.UpdateSCIMUser(observed, ws, a.User.ID, input); err != nil || writes != 1 {
+		t.Errorf("profile edit: %d role writes, %v", writes, err)
+	}
+	check(a.User.ID, "admin")
+	replace(b.User.ID)
+	check(a.User.ID, "member")
+	check(b.User.ID, "admin")
+	replace()
+	check(b.User.ID, "admin")
+	if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	replace()
+	check(b.User.ID, "member")
 }
 
 func TestTeamJoinReadsMembershipInWrite(t *testing.T) {
@@ -251,6 +367,58 @@ func TestTeamJoinReadsMembershipInWrite(t *testing.T) {
 	})
 	if err := f.SetTeamMembership(ctx, ws, "join-team", user, "member", true); err != nil || !checked {
 		t.Fatalf("membership checked %v: %v", checked, err)
+	}
+}
+
+func TestTeamMoveAfterRecordLocks(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+	const child, parent = "ordered-child", "ordered-parent"
+	createScopedTeam(t, f.SQLiteStore, key, child)
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	if err := f.SetTeamMembership(t.Context(), ws, child, f.data.Viewer.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	work := WithColdWork(t.Context(), "full workspace move fixture")
+	view, release, _, err := f.coldAccessorViewKept(work, "full workspace move fixture", key, nil, false, false)
+	if err != nil || view == nil {
+		t.Fatalf("workspace view: %v", err)
+	}
+	defer release()
+	before, ok := view.storedWorkspace(key)
+	if !ok {
+		t.Fatal("workspace missing")
+	}
+	next := cloneBootstrap(before)
+	settings := next.TeamSettings[child]
+	settings.ParentTeamID = parent
+	next.TeamSettings[child] = settings
+	base := newRecordBase()
+	next.Issues, err = view.readIssueRecordsWithBase(work, key, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.fingerprintLoaded(next); err != nil {
+		t.Fatal(err)
+	}
+	event := domain.DomainEvent{ID: "move-" + ws, Type: "team.settings_updated", AggregateID: child, Payload: []byte(`{"parentTeamId":"ordered-parent"}`), CreatedAt: time.Now().UTC()}
+	records, settingsWritten := false, false
+	ctx := WithSQLStatementObserver(work, func(q string) {
+		if strings.Contains(q, "FROM issue_records WHERE workspace_key=") && strings.Contains(q, "FOR UPDATE") {
+			records = true
+		}
+		if strings.Contains(q, "UPDATE workspace_metadata_records") || strings.Contains(q, "INSERT INTO workspace_metadata_records") {
+			settingsWritten = true
+		}
+		if strings.HasPrefix(q, "INSERT INTO team_memberships") && (!settingsWritten || f.dialect != "sqlite" && !records) {
+			t.Error("ancestor insert before settings and records")
+		}
+	})
+	if err := view.persistWorkspaceOnto(ctx, key, &before, &next, &event, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := originOf(t, f.SQLiteStore, ws, parent, f.data.Viewer.ID); !found {
+		t.Error("missing ancestor membership")
 	}
 }
 
@@ -426,6 +594,43 @@ func TestTeamJoinUsesCurrentParents(t *testing.T) {
 		if m, found := originOf(t, peer, ws, parent, person.ID); !found || m.Role != "member" {
 			t.Errorf("%s missing from the new parent", person.Name)
 		}
+	}
+}
+
+func TestInvitationDuringTeamMove(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	key := f.data.Workspace.URLKey
+	const team = "moving-invitation"
+	createScopedTeam(t, f.SQLiteStore, key, team)
+	user := originTestMember(t, f.SQLiteStore, f.data, "Invitation "+ws)
+	invite, err := f.Invite(ctx, ws, f.data.Viewer.ID, user.Email, "member", []string{team})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect != "sqlite" {
+		tx, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var id string
+		if err := tx.QueryRowContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND record_key=? FOR UPDATE`, key, team).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.AcceptInvitationWithChanges(ctx, invite.Token, user.ID); !errors.Is(err, ErrDatabaseWriteBusy) {
+			t.Fatalf("busy team move: %v", err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := originOf(t, f.SQLiteStore, ws, team, user.ID); ok {
+			t.Fatal("membership committed while busy")
+		}
+	}
+	accepted, err := f.AcceptInvitationWithChanges(ctx, invite.Token, user.ID)
+	if err != nil || len(accepted.Changes) != 1 {
+		t.Fatalf("accept after move: %d changes, %v", len(accepted.Changes), err)
 	}
 }
 

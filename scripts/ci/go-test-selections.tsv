@@ -413,6 +413,7 @@ dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
@@ -1053,6 +1054,7 @@ dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStoredViewerAfterPolicyChange
 dialect	./cmd/server	TestStoredViewerEditStatements
 dialect	./cmd/server	TestStoredViewerErasureOrder
+dialect	./cmd/server	TestStoredViewerFilledByPeer
 dialect	./cmd/server	TestStoredViewerRechecksPendingEditor
 dialect	./cmd/server	TestStoredViewerRoleChanges
 dialect	./cmd/server	TestStoredViewerStaysWhenEditorsTakeTurns
@@ -1573,6 +1575,10 @@ dialect	./internal/store	TestIntegrationStoredJSONIdentity
 dialect	./internal/store	TestIntegrationValidatedObjectEquality
 dialect	./internal/store	TestIntegrationWriterFastProof
 dialect	./internal/store	TestInternalProjectPageRecoversSQLSnapshot
+dialect	./internal/store	TestInvitationDuringTeamMove
+dialect	./internal/store	TestInvitationExistingRoles
+dialect	./internal/store	TestInvitationFinalCheck
+dialect	./internal/store	TestInvitationSuspensionDate
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile
 dialect	./internal/store	TestIssueAttachmentWriterOutcomes
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
@@ -2016,6 +2022,7 @@ dialect	./internal/store	TestRetainedUploadWarmReloadBound
 dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
+dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSQLStageCancellationAndRollback
@@ -2516,6 +2523,7 @@ dialect	./internal/store	TestSnapshotRepeatableRead
 dialect	./internal/store	TestSnapshotRetriesChangedAccessMetadata
 dialect	./internal/store	TestSnapshotRootOnly
 dialect	./internal/store	TestSnapshotStampPinAndOwnership
+dialect	./internal/store	TestSoleOwnerBecomesAdmin
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
@@ -2534,6 +2542,7 @@ dialect	./internal/store	TestSyncRequestSnapshot
 dialect	./internal/store	TestTeamJoinParentReadCount
 dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
 dialect	./internal/store	TestTeamJoinUsesCurrentParents
+dialect	./internal/store	TestTeamMoveAfterRecordLocks
 dialect	./internal/store	TestTeamMoveLocksLateMember
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
