@@ -101,12 +101,7 @@ const leaderTimeoutMs = 1_800
 const reconnectBaseMs = 1_000
 const reconnectMaxMs = 15_000
 const restoreRetryMaxMs = 5 * 60_000
-/**
- * The server sends a `keepalive` event every 15 seconds. A stream that has sent
- * them and then goes quiet this long is dead without an error (a proxy that
- * kept the connection after the API restarted, a dropped NAT mapping, a laptop
- * that slept): it is reconnected like a failed one.
- */
+// Allow three 15-second keepalive intervals of silence, including while opening.
 export const STALE_STREAM_MS = 45_000
 const staleCheckMs = 5_000
 // The server marshals `id` then `type` first; only these two carry the roster.
@@ -171,8 +166,6 @@ class SharedRealtime {
   private staleTimer?: ReturnType<typeof setInterval>
   private retry = 0
   private restoring = false
-  /** The server sends keepalive events (see STALE_STREAM_MS). */
-  private keepalives = false
   private cursor?: string
   private startCursor?: string
   private generation = 0
@@ -332,10 +325,6 @@ class SharedRealtime {
     this.captureStart()
     const stream = this.env.createStream(this.options.url(this.cursor ?? this.startCursor))
     this.stream = stream
-    // Stale-stream watchdog, armed by the first keepalive any stream of this
-    // tab received (a server without them is never timed out). A reconnected
-    // stream is watched from the start: one that dies before its first
-    // keepalive (a proxy kept it open while the API went away) is no better.
     let lastSeen = Date.now()
     stream.onopen = () => {
       if (this.stream !== stream) return
@@ -369,12 +358,11 @@ class SharedRealtime {
     stream.addEventListener?.('keepalive', () => {
       if (this.stream !== stream) return
       this.resetRetry()
-      this.keepalives = true
       lastSeen = Date.now()
     })
     clearInterval(this.staleTimer)
     this.staleTimer = setInterval(() => {
-      if (this.keepalives && Date.now() - lastSeen > STALE_STREAM_MS) fail()
+      if (Date.now() - lastSeen > STALE_STREAM_MS) fail()
     }, staleCheckMs)
   }
 

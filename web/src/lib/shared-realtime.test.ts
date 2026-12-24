@@ -2005,7 +2005,29 @@ describe('shared realtime stream', () => {
     dispose()
   })
 
-  it('never times out a quiet stream from a server that sends no keepalive events', async () => {
+  it.each(['opening', 'connected'])('replaces a silent %s stream once for all tabs before the first keepalive', async phase => {
+    const tabs = [openTab(), openTab()]
+    await settle()
+    const first = FakeStream.live()[0]
+    if (phase === 'connected') {
+      first.open()
+      first.emit('connected_1', { type: 'connected' })
+    }
+    await settle(STALE_STREAM_MS)
+    expect(first.closed).toBe(false)
+    await settle(6_000)
+    expect(first.closed).toBe(true)
+    expect(FakeStream.all).toHaveLength(2)
+    expect(FakeStream.live()).toHaveLength(1)
+    FakeStream.live()[0].open()
+    await settle()
+    for (const tab of tabs) {
+      expect(tab.status.at(-1)).toBe(true)
+      tab.dispose()
+    }
+  })
+
+  it('keeps an active stream open without named keepalive events', async () => {
     const dispose = connectSharedRealtime({
       workspaceKey: 'acme', userId: 'u',
       url: () => '/api/realtime/events?workspace=acme',
@@ -2013,7 +2035,10 @@ describe('shared realtime stream', () => {
       env: { locks: undefined, createChannel: () => undefined, createStream: url => new FakeStream(url) },
     })
     FakeStream.live()[0].open()
-    await vi.advanceTimersByTimeAsync(10 * STALE_STREAM_MS)
+    for (let i = 0; i < 30; i++) {
+      await vi.advanceTimersByTimeAsync(15_000)
+      FakeStream.all[0].emit(String(i + 1), { type: 'issue.updated' })
+    }
     expect(FakeStream.all).toHaveLength(1)
     expect(FakeStream.all[0].closed).toBe(false)
     dispose()
