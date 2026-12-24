@@ -1,12 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
+	"strconv"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -129,24 +130,26 @@ func writeIssueStats(ctx context.Context, tx *sqlTx, workspace string, deltas ma
 	return nil
 }
 
+// Compare fields separately, preserving decimal priority order even when
+// an ID or state contains a zero byte.
+func compareIssueStatsKeys(a, b issueStatsKey) int {
+	return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.ID, b.ID), cmp.Compare(a.State, b.State), cmp.Compare(a.Type, b.Type),
+		cmp.Compare(strconv.Itoa(a.Priority), strconv.Itoa(b.Priority)), cmp.Compare(strconv.Itoa(a.Archived), strconv.Itoa(b.Archived)))
+}
+
 // applyIssueStats adds deltas to the counter rows, in key order.
 func applyIssueStats(ctx context.Context, tx *sqlTx, workspace string, deltas map[issueStatsKey]int64) error {
-	type entry struct {
-		key   issueStatsKey
-		order string
-	}
-	keys := []entry{}
+	keys := make([]issueStatsKey, 0, len(deltas))
 	for key, delta := range deltas {
 		if delta != 0 {
-			keys = append(keys, entry{key, fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%d", key.Scope, key.ID, key.State, key.Type, key.Priority, key.Archived)})
+			keys = append(keys, key)
 		}
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].order < keys[j].order })
+	slices.SortFunc(keys, compareIssueStatsKeys)
 	for start := 0; start < len(keys); start += 250 {
 		var tuples []string
 		var args []any
-		for _, entry := range keys[start:min(start+250, len(keys))] {
-			key := entry.key
+		for _, key := range keys[start:min(start+250, len(keys))] {
 			tuples = append(tuples, "(?,?,?,?,?,?,?,?)")
 			args = append(args, workspace, key.Scope, key.ID, key.State, key.Type, key.Priority, key.Archived, deltas[key])
 		}
