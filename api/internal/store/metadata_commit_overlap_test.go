@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,12 +14,13 @@ import (
 // Pause each writer after its final revision read. Distinct shards let the
 // next writer commit and publish while the first transaction remains open.
 func TestMetadataCommitOverlap(t *testing.T) {
+	ordinary := map[string]int{}
 	for _, mode := range []string{"serial", "editors", "title-first", "summary-first", "three", "read-error", "cancel"} {
-		t.Run(mode, func(t *testing.T) { checkMetadataCommitOrder(t, mode) })
+		t.Run(mode, func(t *testing.T) { checkMetadataCommitOrder(t, mode, ordinary) })
 	}
 }
 
-func checkMetadataCommitOrder(t *testing.T, mode string) {
+func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int) {
 	f, view, workspace := coldIncrementalFixture(t)
 	const project, doc = "ci-project-05", "ci-doc-0"
 	const title = "Saved title"
@@ -61,6 +63,38 @@ func checkMetadataCommitOrder(t *testing.T, mode string) {
 	base, before := sqlStamp(), installed()
 	if before.stamp != base || before.behind || before.title == title || before.summary == summary {
 		t.Fatalf("fixture SQL=%+v installed=%+v", base, before)
+	}
+	// A failed or interrupted check must leave the next ordinary commit alone.
+	if mode == "serial" {
+		for _, interrupt := range []bool{false, true} {
+			func() {
+				tx, err := f.db.BeginTx(ctx, view.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				tx.queueCacheRevision(workspace, cacheKindMetadata)
+				if interrupt {
+					defer func() {
+						if recover() != ErrConcurrentWrite {
+							t.Fatal("missing interrupted check")
+						}
+					}()
+				}
+				err = tx.commitChecked(nil, func() error {
+					if interrupt {
+						panic(ErrConcurrentWrite)
+					}
+					return ErrConcurrentWrite
+				})
+				if err != ErrConcurrentWrite {
+					t.Fatal("commit check", err)
+				}
+			}()
+		}
+		if sqlStamp() != base {
+			t.Fatal("failed check advanced revision")
+		}
 	}
 	locked := false
 	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, key string, apply func() error) error {
@@ -269,7 +303,22 @@ func checkMetadataCommitOrder(t *testing.T, mode string) {
 		if captures[i] == nil || !captures[i].ready {
 			t.Fatal("missing committed capture")
 		}
-		t.Logf("%s %s statements=%d", f.dialect, order[i], a.count)
+		// Compare complete writes from the same initial fixture. The commit
+		// assertions above also apply when running just one subtest.
+		name := order[i]
+		t.Logf("%s %s statements=%d", f.dialect, name, a.count)
+		if i == 0 && (mode == "serial" || mode == "editors") {
+			ordinary[name] = a.count
+		}
+		if baseline, ok := ordinary[name]; ok && (mode == "title-first" || mode == "summary-first") && (overlap || i == 0) {
+			want := baseline
+			if overlap {
+				want++
+			}
+			if a.count != want {
+				t.Errorf("%s statements=%d, want %d (ordinary %d)", name, a.count, want, baseline)
+			}
+		}
 	}
 	run(0)
 	if !overlap {
@@ -307,21 +356,24 @@ func checkMetadataCommitOrder(t *testing.T, mode string) {
 	} else if got != (image{final, final, false, title, summary}) {
 		t.Fatalf("serial install %+v", got)
 	}
+	// Read through the normal list path before any explicit refresh.
+	read, err := view.BeginSnapshotRead(ctx, workspace, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := read.Snapshot.Data
+	titleOK := slices.ContainsFunc(data.Documents, func(d domain.Document) bool { return d.ID == doc && d.Title == title })
+	summaryOK := slices.ContainsFunc(data.Projects, func(p domain.Project) bool { return p.ID == project && p.Summary == summary })
+	otherOK := mode != "editors" || slices.ContainsFunc(data.Documents, func(d domain.Document) bool { return d.ID == "ci-doc-1" && d.Title == "Other title" })
+	viewOK := mode != "three" || slices.ContainsFunc(data.SavedViews, func(v domain.SavedView) bool { return v.ID == "ci-view-0" && v.Name == "Renamed" })
+	read.Close()
+	if !titleOK || !summaryOK || !otherOK || !viewOK {
+		t.Fatalf("snapshot title=%v summary=%v second document=%v view=%v", titleOK, summaryOK, otherOK, viewOK)
+	}
 	if err := view.RefreshInstalledMetadataSource(ctx, workspace); err != nil {
 		t.Fatal(err)
 	}
 	if got := installed(); got != (image{final, final, false, title, summary}) {
 		t.Fatalf("next reader %+v", got)
-	}
-	if mode == "three" || mode == "editors" {
-		src, err := view.retainMetadataLogicalSource(ctx, workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer src.Release()
-		data, err := src.Select(ctx, MetadataRecordScope{Read: []RecordKey{{Kind: "documents", ID: "ci-doc-1"}, {Kind: "savedViews", ID: "ci-view-0"}}}, 2<<20)
-		if err != nil || mode == "three" && (len(data.SavedViews) != 1 || data.SavedViews[0].Name != "Renamed") || mode == "editors" && (len(data.Documents) != 1 || data.Documents[0].Title != "Other title") {
-			t.Fatal("missing additional edit", err)
-		}
 	}
 }
