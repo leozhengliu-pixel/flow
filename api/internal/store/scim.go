@@ -1390,21 +1390,26 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			for batch := range slices.Chunk(users, 500) {
 				clause, people := bindList("m.user_id", batch)
 				args := append([]any{groupID, workspaceID}, ids...)
-				rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.user_id,m.role,COALESCE((SELECT managed FROM scim_team_memberships sm
+				rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.user_id,m.role,m.origin,COALESCE((SELECT managed FROM scim_team_memberships sm
 					WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.group_id=?),0)
 					FROM team_memberships m WHERE m.workspace_id=? AND `+filter+" AND "+clause+" ORDER BY m.team_id,m.user_id"+lock, append(args, people...)...)
 				if err != nil {
 					return err
 				}
 				for rows.Next() {
-					var team, id, role string
+					var team, id, role, origin string
 					var managed int
-					if err := rows.Scan(&team, &id, &role, &managed); err != nil {
+					if err := rows.Scan(&team, &id, &role, &origin, &managed); err != nil {
 						rows.Close()
 						return err
 					}
 					roles[membership{team, id}] = role
 					if team == teamID {
+						// An inherited directory row has an origin before the
+						// first group linked directly to this team takes it over.
+						if origin == domain.TeamMemberOriginSCIM {
+							managed = 1
+						}
 						managedHere[id] = managed
 					}
 				}

@@ -84,3 +84,70 @@ func TestSCIMTeamSyncUsesCurrentParents(t *testing.T) {
 		}
 	}
 }
+
+func syncParentFixtureGroup(t *testing.T, f scaleFixture, group, team string, users ...string) []domain.TeamMemberChange {
+	t.Helper()
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, users); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := f.SyncSCIMGroupTeamChanges(ctx, ws, group, team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return changes
+}
+
+func parentFixtureGroup(t *testing.T, f scaleFixture, name string) string {
+	t.Helper()
+	g, err := f.CreateSCIMGroup(t.Context(), f.data.Workspace.ID, "", name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g.ID
+}
+
+func parentFixtureMember(t *testing.T, f scaleFixture, name string) string {
+	t.Helper()
+	ws := f.data.Workspace.ID
+	user, err := f.CreateSCIMUser(t.Context(), ws, SCIMUserInput{UserName: ws + "-" + name + "@example.test", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return user.User.ID
+}
+
+func TestSCIMParentGroupTakesOver(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, key := t.Context(), f.data.Workspace.ID, f.data.Workspace.URLKey
+	const child, parent = "linked-child", "linked-parent"
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	createScopedTeam(t, f.SQLiteStore, key, child)
+	patchTeamParent(t, f.SQLiteStore, key, child, parent)
+	person, manual := parentFixtureMember(t, f, "inherited"), parentFixtureMember(t, f, "manual")
+	if err := f.SetTeamMembership(ctx, ws, parent, manual, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	a, b := parentFixtureGroup(t, f, child), parentFixtureGroup(t, f, parent)
+	syncParentFixtureGroup(t, f, a, child, person, manual)
+	check := func(managed, present bool) {
+		t.Helper()
+		if m, found := originOf(t, f.SQLiteStore, ws, parent, person); found != present || found && (m.Managed != managed || m.Origin != domain.TeamMemberOriginSCIM) {
+			t.Errorf("inherited present=%v managed=%v origin=%s", found, m.Managed, m.Origin)
+		}
+		if m, found := originOf(t, f.SQLiteStore, ws, parent, manual); !found || m.Managed || m.Origin != domain.TeamMemberOriginManual {
+			t.Errorf("manual present=%v managed=%v origin=%s", found, m.Managed, m.Origin)
+		}
+	}
+	check(false, true)
+	if changes := syncParentFixtureGroup(t, f, b, parent, person, manual); len(changes) != 0 {
+		t.Errorf("existing members added again: %+v", changes)
+	}
+	check(true, true)
+	syncParentFixtureGroup(t, f, a, child)
+	check(true, true)
+	if changes := syncParentFixtureGroup(t, f, b, parent); len(changes) != 1 || changes[0].UserID != person || changes[0].Action != domain.TeamMemberRemoved {
+		t.Errorf("parent removals: %+v", changes)
+	}
+	check(false, false)
+}
