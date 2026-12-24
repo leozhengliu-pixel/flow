@@ -76,6 +76,7 @@ class ShadowRun {
   private running = false
   private queued = false
   private verifyAuthority = false
+  private page?: 'hidden' | 'restoring'
   private owner: boolean | undefined
   private awaitingCommit?: { head: string }
   private reader?: AbortController
@@ -219,8 +220,14 @@ class ShadowRun {
   }
 
   private readonly onOnline = () => this.schedule(true)
+  private readonly onPageHide = () => {
+    this.page = 'hidden'
+    this.reader?.abort()
+  }
   private readonly onPageShow = (event: PageTransitionEvent) => {
-    if (event.persisted) this.onOnline()
+    if (!event.persisted) return
+    this.page = 'restoring'
+    this.onOnline()
   }
   private readonly onStorage = () => {
     if (this.meta?.resume && !this.db?.valid) this.schedule()
@@ -235,6 +242,7 @@ class ShadowRun {
     }, reconcileInterval)
     window.addEventListener('online', this.onOnline, { signal })
     window.addEventListener('focus', this.onOnline, { signal })
+    window.addEventListener('pagehide', this.onPageHide, { signal })
     window.addEventListener('pageshow', this.onPageShow, { signal })
     window.addEventListener('storage', this.onStorage, { signal })
     if (checkNow) this.schedule()
@@ -285,7 +293,7 @@ class ShadowRun {
   }
 
   private async drain() {
-    if (this.running || this.controller.signal.aborted) return
+    if (this.running || this.controller.signal.aborted || this.page === 'hidden') return
     this.running = true
     const verifyAuthority = this.verifyAuthority
     this.verifyAuthority = false
@@ -295,6 +303,21 @@ class ShadowRun {
         return
       }
       if (this.meta.resume) {
+        const restoring = this.page === 'restoring'
+        this.page = undefined
+        if (restoring && !this.db.valid) {
+          // Page hide closed the connection. Keep the mounted list and its
+          // pending edits only when the same authorized baseline remains.
+          const meta = this.meta
+          const db = await LocalStoreDB.openRetained(meta.viewerId, meta.workspaceId, this.workspaceKey, localStoreGeneration())
+          const latest = await db?.readMeta().catch(error => { db.close(); throw error })
+          if (!db?.valid || !latest?.resume || latest.baseline !== meta.baseline || latest.authzEpoch !== meta.authzEpoch || this.controller.signal.aborted) {
+            db?.close()
+            throw new LocalStoreReset('idb-closed', 'Local store baseline changed')
+          }
+          this.db = db
+          db.shareSliceReads()
+        }
         if (this.owner !== true) {
           const { db, meta } = this
           // An earlier owner may only check access. Focus also checks for
@@ -376,6 +399,7 @@ class ShadowRun {
 
   private async recheckBaselineAuthority(meta: LocalMeta, reason: LocalStoreEraseReason, directory?: LocalStoreViewRefresh) {
     const { signal } = this.controller
+    if (this.page && !this.db?.valid) return
     let keep = false
     let status: number | undefined
     let retainViewForBaseline: string | undefined

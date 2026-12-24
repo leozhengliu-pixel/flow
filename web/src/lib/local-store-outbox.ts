@@ -129,11 +129,11 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
     if (notice.type === 'settled' && typeof notice.id === 'string') void acknowledge(notice.id)
   })
 
-  const send = async (edit: OutboxEdit, signal: AbortSignal) => {
+  const send = async (edit: OutboxEdit) => {
     const init = jsonRequest('PATCH', edit.input)
     let rebaseVersion: number | undefined
     const issue = await request<Issue>(path(edit.issueId), {
-      ...init, signal,
+      ...init, signal: session.signal,
       onResponse(response) {
         const version = Number(response.headers.get('X-Flow-Local-Rebase-Version'))
         if (edit.input.expectedVersion !== undefined && version === edit.input.expectedVersion + 1) rebaseVersion = version
@@ -144,7 +144,7 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
   }
 
   async function flush(signal: AbortSignal) {
-    const db = await open()
+    let db = await open()
     if (!db) return
     try {
       const edits = await db.pendingEdits()
@@ -154,18 +154,28 @@ function createLocalOutbox(scope: LocalStoreScope, changed: () => void, rejected
         if (!db.valid || !valid()) return
         const edit = await db.markEditSent(id)
         if (!edit) continue
+        // Losing ownership stops the next send. An outstanding request can
+        // still finish and record its receipt while the session is live.
+        if (signal.aborted || !valid()) return
         let outcome: OutboxOutcome
         try {
           if (Date.now() - edit.createdAt > receiptWindowMs) throw new ApiError('Could not update issue', 409)
-          const { issue, rebaseVersion } = await send(edit, signal)
+          const { issue, rebaseVersion } = await send(edit)
           confirm(edit.id, { issue })
           outcome = { ok: true, rebaseVersion }
         } catch (error) {
-          if (signal.aborted) return
+          if (!valid()) return
           if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) throw error
           outcome = { ok: false, status: error.status, code: error.code, message: error.message }
         }
-        signal.throwIfAborted()
+        if (!valid()) return
+        if (!db.valid) {
+          const reopened = await open()
+          if (!reopened) return
+          db.close()
+          db = reopened
+          if (!valid()) return
+        }
         if (await db.settleEdit(edit, outcome)) {
           if (outcome.ok || outcome.status === 403 || outcome.status === 404) refreshAfterConfirmedWrite(changed)
           if (!outcome.ok && !waits.has(edit.id)) {

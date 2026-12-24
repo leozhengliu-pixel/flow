@@ -218,7 +218,7 @@ describe('shared realtime stream', () => {
       } finally { view.unmount() }
     })
 
-    it('sends pending edits once with only Projects tabs, including after the writer closes', async () => {
+    function projectsOutbox(beforeResponse?: (signal: AbortSignal) => Promise<void>) {
       const scope = { viewerId: 'viewer', workspaceId: 'workspace', workspaceKey: 'acme' }
       const snapshot = makeBootstrap({ sync: { schema: 2, surface: 'projects-page', head: '100', revision: 0, capabilities: ['sync-v2'], collections: {}, authzEpoch: 'epoch' } })
       const edit = (id: string) => ({ id, issueId: 'issue', input: { title: id, expectedVersion: 1 }, createdAt: Date.now() })
@@ -236,19 +236,64 @@ describe('shared realtime stream', () => {
           ...scope, schema: 2, authzEpoch: 'epoch', head: '100', eventCursor: '10', revision: '1:1',
           capabilities: ['local-store-issues-v1', 'local-store-outbox-v1'],
         })
-        if (init.method === 'PATCH') sent.push(new Headers(init.headers).get('X-Flow-Local-Mutation')!)
+        if (init.method === 'PATCH') {
+          sent.push(new Headers(init.headers).get('X-Flow-Local-Mutation')!)
+          await beforeResponse?.(init.signal!)
+        }
         return Response.json([])
       })
       const tab = () => renderHook(() => useWorkspaceRealtime({
         ...scope, localWorkspaceId: scope.workspaceId, route: '/acme/projects', snapshot,
         syncV2: true, syncCursor: '100', onRemoteSync: async () => {},
       }))
+      return {
+        db, sent, tab, open,
+        anotherEdit() { pending = [edit('second')] },
+        restore() { open.mockRestore(); authority.mockRestore() },
+      }
+    }
+
+    it.each(['freeze', 'pagehide'])('finishes a pending PATCH across %s without sending it again', async event => {
+      let finish!: () => void
+      let request!: AbortSignal
+      const { db, sent, tab, open, restore } = projectsOutbox(signal => {
+        request = signal
+        return new Promise<void>(resolve => { finish = resolve })
+      })
+      const view = tab()
+      try {
+        await act(async () => { await settle(100) })
+        expect(sent).toEqual(['first'])
+        const reopened = { ...db, settleEdit: vi.fn(db.settleEdit) }
+        await act(async () => {
+          if (event === 'freeze') document.dispatchEvent(new Event('freeze'))
+          else {
+            db.valid = false
+            open.mockResolvedValue(reopened as unknown as store.LocalStoreDB)
+            window.dispatchEvent(new Event('pagehide'))
+          }
+          await settle()
+        })
+        expect(request.aborted).toBe(false)
+        await act(async () => {
+          if (event === 'freeze') document.dispatchEvent(new Event('resume'))
+          else window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+          finish()
+          await settle(2500)
+        })
+        expect(sent).toEqual(['first'])
+        expect(event === 'freeze' ? db.settleEdit : reopened.settleEdit).toHaveBeenCalledTimes(1)
+      } finally { view.unmount(); restore() }
+    })
+
+    it('sends pending edits once with only Projects tabs, including after the writer closes', async () => {
+      const { db, tab, sent, anotherEdit, restore } = projectsOutbox()
       const first = tab()
       const second = tab()
       try {
         await act(async () => { await settle(100) })
         expect(sent).toEqual(['first'])
-        pending = [edit('second')]
+        anotherEdit()
         first.unmount()
         await act(async () => { await settle(100) })
         expect(sent).toEqual(['first', 'second'])
@@ -257,8 +302,7 @@ describe('shared realtime stream', () => {
       } finally {
         first.unmount()
         second.unmount()
-        open.mockRestore()
-        authority.mockRestore()
+        restore()
       }
     })
 

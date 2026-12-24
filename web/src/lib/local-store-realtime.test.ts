@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeBootstrap } from '@/test/fixtures'
 import * as store from './local-store-db'
+import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
 import { applyLocalIssueView } from './local-store-model'
 import * as resume from './local-store-resume'
 import { createLocalStoreShadow } from './local-store-shadow'
@@ -39,8 +40,9 @@ describe('retained issues during a web update', () => {
       }],
     }))
     const update = vi.fn()
-    const shadow = createLocalStoreShadow(undefined, update)
-    return { data, meta, db, update, shadow }
+    const reset = vi.fn()
+    const shadow = createLocalStoreShadow(reset, update)
+    return { data, meta, db, update, shadow, reset }
   }
 
   function list(owner = false) {
@@ -116,6 +118,37 @@ describe('retained issues during a web update', () => {
       expect(update).toHaveBeenCalledTimes(1)
       expect(db.applyIssues).not.toHaveBeenCalled()
     } finally { shadow.stop() }
+  })
+
+  it('keeps the edit confirmation alive when a cached page reopens its database', async () => {
+    const { db, meta, shadow, reset, update } = list(true)
+    const { workspaceKey, authzEpoch } = meta
+    vi.spyOn(store, 'retainedLocalAuthority').mockReturnValue({ workspaceKey, authzEpoch, token: 'saved' })
+    vi.spyOn(resume, 'readLocalIssueManifest').mockResolvedValue({ ...meta, ...meta.resume!, outbox: true })
+    const mock = {
+      ...db, pendingEdits: async () => [], appendEdit: async () => true, editOutcome: async () => undefined,
+      discard: vi.fn(),
+    }
+    Object.assign(db, mock)
+    const outbox = connectLocalOutbox(meta, vi.fn(), vi.fn(), vi.fn())
+    reset.mockImplementation(() => outbox.close())
+    try {
+      await vi.advanceTimersByTimeAsync(100)
+      const edit = await queueDurableIssueEdit(meta, 'new', { expectedVersion: 1, title: 'Editing' })
+      const failure = vi.fn()
+      void edit!.acknowledged.catch(failure)
+      window.dispatchEvent(new Event('pagehide'))
+      db.valid = false
+      shadow.owner(meta.viewerId, meta.workspaceKey, false)
+      await vi.advanceTimersByTimeAsync(100)
+      shadow.owner(meta.viewerId, meta.workspaceKey, true)
+      vi.mocked(store.LocalStoreDB.openRetained).mockResolvedValue(mock as unknown as store.LocalStoreDB)
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+      await vi.advanceTimersByTimeAsync(150)
+      expect(failure).not.toHaveBeenCalled()
+      expect(reset).not.toHaveBeenCalled()
+      expect(update).toHaveBeenCalledTimes(1)
+    } finally { outbox.close(); shadow.stop() }
   })
 
   it('advances the retained rows for an older Issues follower when Projects owns the store', async () => {
