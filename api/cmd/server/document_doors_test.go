@@ -172,6 +172,12 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 		{"follows the document", reads, func(t *testing.T, caller linkEditor, user domain.User, id string) (int, string) {
 			return own(caller, id, "/subscribers")(http.MethodPost, map[string]any{"userIds": []string{user.ID}})
 		}},
+		{"subscribes through preferences", comments, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
+			return caller.send(t, http.MethodPut, "/api/subscriptions/document/"+id, map[string]any{})
+		}},
+		{"unsubscribes through preferences", comments, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
+			return caller.send(t, http.MethodDelete, "/api/subscriptions/document/"+id, nil)
+		}},
 		{"adds the document to the favorites", reads, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
 			return caller.send(t, http.MethodPut, "/api/favorites/document/"+id, nil)
 		}},

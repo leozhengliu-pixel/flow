@@ -3273,7 +3273,7 @@ func (s *server) addSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
+			if document == nil || !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 				return store.ErrAuthForbidden
 			}
 		}
@@ -3335,7 +3335,7 @@ func (s *server) removeSubscription(w http.ResponseWriter, r *http.Request) {
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "subscription.removed", id, map[string]string{"type": kind}, func(data *domain.Bootstrap) error {
 		if kind == "document" {
 			document, _ := documentByID(data, id)
-			if document == nil || s.requestDocumentRole(r.Context(), *data, *document) == "none" {
+			if document == nil || !canCommentDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 				return store.ErrAuthForbidden
 			}
 		}
