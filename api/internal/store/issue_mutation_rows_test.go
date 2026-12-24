@@ -250,13 +250,17 @@ func TestIssueMutationRows(t *testing.T) {
 			tx := begin(t)
 			changed := false
 			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-				if changed || !strings.HasPrefix(query, "SELECT CASE WHEN ") || !strings.Contains(query, " FROM issue_records WHERE ") {
+				if changed || !strings.HasPrefix(query, "SELECT CASE WHEN ") || !strings.Contains(query, " FROM issue_records ") {
 					return
 				}
-				changed = true
-				if _, err := tx.Tx.ExecContext(t.Context(), rewriteSQL("DELETE FROM issue_records WHERE workspace_key=? AND id=?", tx.dialect), workspace, ids[0]); err != nil {
+				result, err := tx.Tx.ExecContext(t.Context(), rewriteSQL("DELETE FROM issue_records WHERE workspace_key=? AND id=?", tx.dialect), workspace, ids[0])
+				if err != nil {
 					t.Fatal(err)
 				}
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					t.Fatalf("deletion rows=%d err=%v", n, err)
+				}
+				changed = true
 			})
 			read := view.newIssueMutationRows(tx, workspace)
 			defer read.Close()
