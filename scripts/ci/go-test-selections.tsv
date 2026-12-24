@@ -551,6 +551,7 @@ dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterFailedSave
 dialect	./cmd/server	TestNotificationMailRecoveryAfterRename
+dialect	./cmd/server	TestNotificationMailRecoveryDuringWrite
 dialect	./cmd/server	TestNotificationMailRecoveryPage
 dialect	./cmd/server	TestNotificationMailRefreshIsDue
 dialect	./cmd/server	TestNotificationMailRefreshKeepsRetrying

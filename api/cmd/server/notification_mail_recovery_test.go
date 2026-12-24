@@ -92,6 +92,40 @@ func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
 	}
 }
 
+// A peer commits another row after recovery reads its claim but before
+// it writes the result. The claim should still close in this pass.
+func TestNotificationMailRecoveryDuringWrite(t *testing.T) {
+	p := newNoticePeers(t)
+	at := time.Now().UTC().Add(-2 * time.Minute)
+	p.seed(t, func(data *domain.Bootstrap) {
+		for _, id := range []string{"claim", "other"} {
+			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{
+				ID: id, NotificationID: id, RecipientID: p.data.Viewer.ID, Channel: "email", Status: "delivering", CreatedAt: at, UpdatedAt: at,
+			})
+		}
+	})
+	wrote := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if wrote || !strings.HasPrefix(q, "SELECT data,record_version FROM workspace_content_records") {
+			return
+		}
+		if err := p.peers.stores[1].MutateNotificationDelivery(t.Context(), p.workspace, "other", func(d *domain.NotificationDelivery) error {
+			d.Status, d.UpdatedAt = "delivered", time.Now().UTC()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		wrote = true
+	})
+	if err := p.service.recoverNotificationMail(ctx, p.workspace, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	claim, other := p.delivery(t, "claim"), p.delivery(t, "other")
+	if !wrote || claim.Status != "failed" || claim.Attempts != 1 || claim.NextAttemptAt != nil || other.Status != "delivered" {
+		t.Fatalf("peer wrote %t, claim %+v, other %+v", wrote, claim, other)
+	}
+}
+
 func TestNotificationMailDigestFinishTime(t *testing.T) {
 	for _, outcome := range []string{"accepted", "retry"} {
 		t.Run(outcome, func(t *testing.T) {
