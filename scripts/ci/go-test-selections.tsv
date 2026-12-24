@@ -2006,6 +2006,7 @@ dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
 dialect	./internal/store	TestIssueStatePointWorkflowContention
+dialect	./internal/store	TestIssueTeamMoveLocksDocumentBeforeIssue
 dialect	./internal/store	TestIssueTitlePriorityPoint
 dialect	./internal/store	TestIssueUpdateChecksPolicyAfterLocks
 dialect	./internal/store	TestIssueUpdateConflictRetry

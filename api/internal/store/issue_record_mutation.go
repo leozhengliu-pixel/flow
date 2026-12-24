@@ -254,6 +254,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			ids = append(ids, members...)
 		}
+		if input, ok := scope.Payload.(domain.IssueUpdateInput); issueRenumbering(ctx) || ok && input.TeamID != nil {
+			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, ids); err != nil {
+				return err
+			}
+		}
 		var raw []byte
 		var bodies map[string][]byte
 		if len(ids) == 1 || stateID != "" {

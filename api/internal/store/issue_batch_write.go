@@ -526,6 +526,20 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
+		var moving []string
+		if update.TeamID != nil || renumber {
+			moving = ids
+			if needsFamily {
+				children, err := childIssueIDs(ctx, tx, workspace, ids...)
+				if err != nil {
+					return err
+				}
+				moving = slices.Concat(ids, children)
+			}
+		}
+		if err := s.lockIssueMetadataTargets(ctx, tx, workspace, moving); err != nil {
+			return err
+		}
 		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids, needsFamily && issueRenumbering(ctx), update.ParentID)
 		if err != nil {
 			return err

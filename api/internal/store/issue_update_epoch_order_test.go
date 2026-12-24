@@ -334,3 +334,15 @@ func TestIssueUpdateChecksPolicyAfterLocks(t *testing.T) {
 		t.Fatalf("%d of %d epoch reads came before the last issue lock", last, epochs)
 	}
 }
+
+func TestIssueTeamMoveLocksDocumentBeforeIssue(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, []domain.Document{{ID: "p21-document", IssueID: "p21-issue", IssueTeamID: "p21-team", Title: "Attached"}})
+	w := f.data.Workspace.URLKey
+	view := scaleIssuePersistenceView(t, f, true, false)
+	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{TeamID: &f.data.Teams[0].ID}}
+	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?", []any{w, "p21-document"}},
+		rowLock{"SELECT id FROM issue_records WHERE workspace_key=? AND id=?", []any{w, issue.ID}}, func() error {
+			_, err := view.UpdateIssueRecord(WithIssueRenumbering(t.Context()), w, issue.ID, nil, scope, func(*domain.Bootstrap, *domain.Issue) error { return ErrNoMutation })
+			return err
+		})
+}

@@ -283,3 +283,28 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 	}
 	return publication, err
 }
+
+// Split project progress goes to the outbox. Inline progress and attached
+// documents can still be written by the issue transaction itself.
+func (s *SQLiteStore) lockIssueMetadataTargets(ctx context.Context, tx *sqlTx, workspace string, moving []string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	inline := "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".projects") + ",'') <> 'array'"
+	if len(moving) > 0 {
+		inline += " OR COALESCE(" + s.jsonText("data", metadataCollectionsKey+".documents") + ",'') <> 'array'"
+	}
+	if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=? AND ("+inline+") FOR UPDATE", workspace); err != nil {
+		return err
+	}
+	if len(moving) == 0 {
+		return nil
+	}
+	rows := issueRowInputs{issueHotInputs: issueHotInputs{store: s}, tx: tx, workspace: workspace}
+	documents, err := rows.related(ctx, "documents", "issueId", moving)
+	if err != nil {
+		return err
+	}
+	_, err = lockRecordRows(ctx, tx, workspace, documents, true)
+	return err
+}

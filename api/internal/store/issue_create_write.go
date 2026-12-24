@@ -175,6 +175,11 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
+		if input.ProjectID != nil || input.ParentID != nil || input.TemplateID != "" {
+			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+				return err
+			}
+		}
 		verifyFamily, err := lockCreationFamily(ctx, tx, workspace, input.ParentID)
 		if err != nil {
 			return err
