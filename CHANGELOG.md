@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Check document access and pending checkpoints when a title or text edit also changes favorites, subscribers, a template or a snapshot delta.
 - Save document titles and text without searching all projects first. The server uses its own list of linked projects when the database confirms that the list is current, keeps it up to date with every save, and searches as before when it cannot be sure.
 - Answer a save with 503 and `Retry-After` instead of an internal error when an access check before the commit reaches its own time limit on a slow database. Nothing was saved at that point, so clients can safely send the change again. An expired limit on the commit itself still answers as an internal error, because its outcome is unknown.
 - Do less database work while other people edit issues. When open clients have to load a change again anyway, such as a field edit, the server no longer reads the issues first.

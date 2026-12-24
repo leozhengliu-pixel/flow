@@ -48,7 +48,8 @@ func (s *server) documentSQLWrite(r *http.Request, input documentInput) bool {
 func (s *server) recheckedDocumentSave(r *http.Request, input documentInput) bool {
 	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
 	session := s.coordinator == nil && credential.sessionToken != "" && credential.apiKey == nil
-	return r.Method == http.MethodPatch && (session || documentRecordCredential(r) != nil) && documentTextSave(input)
+	return r.Method == http.MethodPatch && (session || documentRecordCredential(r) != nil) &&
+		documentSaveShape(input) && documentTextSave(input)
 }
 
 // documentTextSave reports a save of nothing but the title or the text.
