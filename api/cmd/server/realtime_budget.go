@@ -493,7 +493,7 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 	const pageSize = 64
 	const pages = (maxReplayChanges + pageSize - 1) / pageSize
 	if window.ResyncRequired || window.Head-since > maxReplayChanges {
-		return window.Head, s.writeReplayResync(w)
+		return window.Head, s.writeReplayResync(w, window.Head, false)
 	}
 	for range pages {
 		next, more, ok := s.replayBudgetedPage(w, r, window, cursor)
@@ -502,11 +502,18 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 			return cursor, ok
 		}
 	}
-	return window.Head, s.writeReplayResync(w)
+	return window.Head, s.writeReplayResync(w, window.Head, false)
 }
 
-func (s *server) writeReplayResync(w http.ResponseWriter) bool {
-	return writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
+func (s *server) writeReplayResync(w http.ResponseWriter, head int64, journal bool) bool {
+	// Replay can reach a newer head than the greeting. Send the same
+	// position used for the handoff to live delivery.
+	position := map[string]any{"cursor": strconv.FormatInt(head, 10)}
+	if journal {
+		position["schema"] = 2
+	}
+	payload, _ := json.Marshal(position)
+	return writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", Payload: payload, CreatedAt: time.Now().UTC()}, s.realtime.node) && flushRealtime(w)
 }
 
 func (s *server) replayBudgetedRecord(w http.ResponseWriter, r *http.Request, workspaceID string, cursor int64) (int64, bool, bool) {
@@ -546,7 +553,7 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 		return cursor, false, false
 	}
 	if page.ResyncRequired {
-		return page.Head, false, s.writeReplayResync(w)
+		return page.Head, false, s.writeReplayResync(w, page.Head, false)
 	}
 	for _, record := range page.Records {
 		cursor = record.Seq

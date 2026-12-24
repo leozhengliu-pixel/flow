@@ -639,6 +639,34 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it('keeps refreshing the local issue badge when the retained storage hint disappears', async () => {
+      const snapshot = makeBootstrap({ issueCollectionPaged: false, inboxUnreadCount: 1 })
+      const badge = vi.fn(() => Response.json({ notifications: [], unreadCount: 7 }))
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? badge() : Response.json([]))
+      const view = renderHook((retained: boolean) => useWorkspaceRealtime({
+        workspaceKey: snapshot.workspace.urlKey, viewerId: snapshot.viewer.id, route: '/', snapshot,
+        localWorkspaceId: retained ? snapshot.workspace.id : undefined, localBaseline: 'one',
+        baselineCursor: '100', onRemoteSync: async () => {},
+      }), { initialProps: true })
+      try {
+        await act(async () => { await settle() })
+        expect(badge).toHaveBeenCalledTimes(1)
+        view.rerender(false)
+        await act(async () => { await settle() })
+        expect(badge).toHaveBeenCalledTimes(1)
+        badge.mockImplementation(() => Response.json({ notifications: [], unreadCount: 8 }))
+        await act(async () => {
+          FakeStream.live()[0].emit('notice', { type: 'notification.created' })
+          await settle(500)
+        })
+        expect(inboxUnread.state.count).toBe(8)
+        expect(view.result.current.localIssues).toBe(true)
+        expect(badge).toHaveBeenCalledTimes(2)
+      } finally {
+        view.unmount()
+      }
+    })
+
     it('completes local recovery once when the unread count returns 503', async () => {
       const refresh = vi.fn(async () => {})
       let committed = '100'
@@ -863,6 +891,30 @@ describe('shared realtime stream', () => {
       expect(FakeStream.all.map(since)).toEqual(['100', '150'])
     })
 
+    it.each([false, true])('uses the reset head after replay crosses the greeting (syncV2=%s)', async syncV2 => {
+      const schema = syncV2 ? { schema: 2 } : {}
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', syncV2, syncCursor: '100', baselineCursor: '100',
+        onRemoteSync: async event => event.type === 'workspace.resync_required' ? '1001' : undefined,
+      }))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: '500', ...schema } })
+          stream.emit('501', { type: syncV2 ? 'sync.delta' : 'issue.updated', seq: 501 })
+          await settle(200)
+          stream.emit('resync_1', { type: 'workspace.resync_required', payload: { cursor: '1000', ...schema } })
+          await settle(200)
+          stream.fail()
+          await settle(1000)
+        })
+        expect(FakeStream.all.map(since)).toEqual(['100', '1000'])
+      } finally {
+        view.unmount()
+      }
+    })
+
     it('waits for this tab to apply the local journal before retrying from the greeting', async () => {
       const random = vi.spyOn(Math, 'random').mockReturnValue(1)
       let applied = '100'
@@ -907,6 +959,33 @@ describe('shared realtime stream', () => {
         expect(FakeStream.all.map(since)).toEqual(['100', '10200', '10201'])
       } finally {
         tab.dispose()
+      }
+    })
+
+    it.each([
+      { type: 'presence.updated', recovered: '20256', expected: '20000' },
+      { type: 'issue.updated', recovered: '20256', expected: '20000' },
+      { type: 'issue.updated', recovered: undefined, expected: '100' },
+    ])('keeps the snapshot limit when $type folds a pending reset with recovery at $recovered', async ({ type, recovered, expected }) => {
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', baselineCursor: '100',
+        onRemoteSync: async event => event.type === 'resync' ? recovered : undefined,
+      }))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 20000 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          for (let seq = 20001; seq <= 20255; seq++) stream.emit(String(seq), { type: 'issue.updated', seq })
+          stream.emit('20256', { type, seq: 20256 })
+          await settle(200)
+          stream.fail()
+          await settle(1000)
+        })
+        expect(FakeStream.all.map(since)).toEqual(['100', expected])
+      } finally {
+        view.unmount()
       }
     })
 
@@ -1141,6 +1220,61 @@ describe('shared realtime stream', () => {
       view.unmount()
       expect(reload).toHaveBeenCalledTimes(2)
       expect(FakeStream.all.map(since)).toEqual(['100', '100', '150'])
+    })
+
+    it('spaces out retries of a restored journal until this tab catches up', async () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1)
+      let applied = '5000'
+      const tab = openTab({ stored: applied, localCursor: applied, committedCursor: () => applied })
+      try {
+        for (const seconds of [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]) {
+          const stream = FakeStream.live()[0]
+          expect(since(stream)).toBe('5000')
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          stream.fail()
+          await settle(seconds * 1000 - 1)
+          expect(FakeStream.live()).toHaveLength(0)
+          await settle(1)
+        }
+        applied = '10'
+        FakeStream.live()[0].fail()
+        await settle(1000)
+        expect(FakeStream.live().map(since)).toEqual(['10'])
+      } finally {
+        tab.dispose()
+        random.mockRestore()
+      }
+    })
+
+    it('ends a long restore pause when the snapshot arrives after disconnect', async () => {
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1)
+      let recovered: string | undefined
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', baselineCursor: '5000', onRemoteSync: async () => recovered,
+      }))
+      try {
+        await act(async () => {
+          for (const seconds of [1, 2, 4, 8, 16, 32]) {
+            const stream = FakeStream.live()[0]
+            stream.open()
+            stream.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+            stream.emit('resync_1', { type: 'workspace.resync_required' })
+            stream.fail()
+            if (seconds === 32) {
+              recovered = '11'
+              await settle(1200)
+              break
+            }
+            await settle(seconds * 1000)
+          }
+        })
+        expect(FakeStream.live().map(since)).toEqual(['10'])
+      } finally {
+        view.unmount()
+        random.mockRestore()
+      }
     })
 
     it('backs off when each stream only sends a resync and closes', async () => {

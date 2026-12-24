@@ -107,7 +107,7 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		if err != nil || head < 0 {
 			return cursor, false, false
 		}
-		return head, false, s.writeReplayResync(w)
+		return head, false, s.writeReplayResync(w, head, true)
 	}
 	next, err := strconv.ParseInt(page.Next, 10, 64)
 	if err != nil || next < cursor || page.HasMore && next == cursor {

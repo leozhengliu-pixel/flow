@@ -264,6 +264,7 @@ func TestRealtimeReplayLimitLiveHandoff(t *testing.T) {
 	if !ok || cursor != start+66 || bytes.Count(w.Body.Bytes(), []byte("data: ")) != 65 || bytes.Count(w.Body.Bytes(), []byte("workspace.resync_required")) != 1 {
 		t.Fatalf("expected one page and a reset at %d, got cursor %d", start+66, cursor)
 	}
+	checkReplayReset(t, w, cursor, 0)
 	// A missing number within a page invalidates that page.
 	if _, err := replayLimitDB(t, d).Exec("DELETE FROM domain_events WHERE workspace_id=? AND seq=?", d.workspaceID, start+2); err != nil {
 		t.Fatal(err)
@@ -312,6 +313,23 @@ func TestRealtimeReplayAboveHead(t *testing.T) {
 	}
 }
 
+func checkReplayReset(t *testing.T, w *httptest.ResponseRecorder, cursor int64, schema int) {
+	t.Helper()
+	var event struct {
+		Type    string
+		Payload struct {
+			Cursor string
+			Schema int
+		}
+	}
+	body := w.Body.Bytes()
+	at := bytes.LastIndex(body, []byte("data: "))
+	if at < 0 || json.Unmarshal(body[at+len("data: "):], &event) != nil || event.Type != "workspace.resync_required" ||
+		event.Payload.Cursor != strconv.FormatInt(cursor, 10) || event.Payload.Schema != schema {
+		t.Fatalf("want replay reset at %d for schema %d, got %+v", cursor, schema, event)
+	}
+}
+
 func TestRealtimeReplayFinalPage(t *testing.T) {
 	t.Run("events", func(t *testing.T) {
 		d := newScaleDatabase(t)
@@ -333,6 +351,7 @@ func TestRealtimeReplayFinalPage(t *testing.T) {
 		if !ok || cursor != start+count || bytes.Count(w.Body.Bytes(), []byte("workspace.resync_required")) != 1 {
 			t.Fatalf("event reset at %d, want %d", cursor, start+count)
 		}
+		checkReplayReset(t, w, cursor, 0)
 	})
 	t.Run("journal", func(t *testing.T) {
 		d := newScaleDatabase(t)
@@ -351,6 +370,7 @@ func TestRealtimeReplayFinalPage(t *testing.T) {
 		if !ok || reads != maxReplayPages || cursor != start+maxReplayPages+1 || bytes.Count(w.Body.Bytes(), []byte("workspace.resync_required")) != 1 {
 			t.Fatalf("journal reset at %d, want %d", cursor, start+maxReplayPages+1)
 		}
+		checkReplayReset(t, w, cursor, 2)
 	})
 }
 

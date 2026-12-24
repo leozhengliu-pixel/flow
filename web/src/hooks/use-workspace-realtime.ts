@@ -4,7 +4,7 @@ import { realtimeClientId, updatePresence } from '@/lib/api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 // coding sessions (track G)
 import { dispatchCodingSessionRealtimeEvent, notifyCodingSessionChanged } from '@/components/coding-sessions/coding-session-events'
-import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, inboxAccessChanged, inboxRealtimeRelevant, inboxUnread, usesServerInboxCount } from '@/lib/inbox-unread'
 import { saveRealtimeCursor } from '@/lib/realtime-cache'
 import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
@@ -69,9 +69,11 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const inboxViewer = viewerId ?? snapshot?.viewer?.id
   const inboxEpoch = snapshot?.sync?.authzEpoch
   const capabilities = JSON.stringify(snapshot?.sync?.capabilities ?? [])
-  const inboxBaseline = localWorkspaceId && issueView ? JSON.stringify([localBaseline, baselineCursor]) : undefined
+  // The open list keeps its baseline even if the retained storage hint disappears.
+  const localIssues = issueView && (localBaseline !== undefined || localWorkspaceId !== undefined)
+  const inboxBaseline = localIssues ? JSON.stringify([localBaseline, baselineCursor]) : undefined
   const hasSnapshot = Boolean(snapshot)
-  const serverBadge = Boolean(snapshot?.issueCollectionPaged || inboxBaseline !== undefined)
+  const serverBadge = usesServerInboxCount(snapshot, localIssues)
   const serverBadgeRef = useLatestRef(serverBadge)
   useEffect(() => {
     inboxUnread.configure(inboxWorkspace && inboxViewer ? {
@@ -303,5 +305,5 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     }
   }, [issueId, route, workspaceKey, viewerId])
 
-  return { connected, presence, clientId: realtimeClientId() }
+  return { connected, presence, localIssues, clientId: realtimeClientId() }
 }
