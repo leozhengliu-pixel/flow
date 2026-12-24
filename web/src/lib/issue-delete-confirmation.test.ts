@@ -29,6 +29,21 @@ describe('issueDeleteConfirmation', () => {
     expect(issueDeleteConfirmation(parent([...ids]), t, data)).toEqual({ title, description, confirmLabel: 'Delete' })
   })
 
+  it('counts inherited editors, owners of a parent team and summaries with unknown grants', () => {
+    const child = data.issues[2]
+    const inherited = { ...child, parentId: 'b' }
+    const summary = { ...child, isSummary: true, permissions: undefined }
+    const owner = { ...data.teamMembers[0], role: 'owner' as const }
+    const teamSettings = { other: { parentTeamId: 'mine' } } as BootstrapData['teamSettings']
+    for (const view of [
+      { ...data, issues: [data.issues[1], inherited] },
+      { ...data, issues: [summary] },
+      { ...data, teamMembers: [owner], teamSettings },
+    ]) {
+      expect(issueDeleteConfirmation(parent(['c']), t, view)).toMatchObject({ title: 'Delete "ENG-1 – Fix login" and 1 sub-issue?', description })
+    }
+  })
+
   it('subtracts only the known read-only child and explains what happens in both languages', () => {
     const issue = parent(['a', 'c', 'unknown'])
     expect(issueDeleteConfirmation(issue, t, data)).toMatchObject({

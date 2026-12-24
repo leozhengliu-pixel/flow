@@ -1,5 +1,5 @@
 import { withTrashRetention } from '@/lib/trash-retention'
-import { viewerCanEditIssue } from './issue-edit-access'
+import { issueEditRefusals } from './issue-edit-access'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 type Translate = (value: string) => string
@@ -14,7 +14,8 @@ export function issueDeleteDescription(t: Translate = value => value) {
 
 export function issueDeleteConfirmation(issue: Pick<Issue, 'identifier' | 'title' | 'subIssueIds'> | { title: string; description?: string; issues: Pick<Issue, 'subIssueIds'>[] }, t: Translate, data?: BootstrapData | null) {
   const ids = new Set('issues' in issue ? issue.issues.flatMap(item => item.subIssueIds ?? []) : issue.subIssueIds)
-  const kept = ids.size && data ? data.issues.filter(child => ids.has(child.id) && !viewerCanEditIssue(child, data)).length : 0
+  const refused = ids.size && data ? issueEditRefusals(data) : undefined
+  const kept = refused && data ? data.issues.filter(child => ids.has(child.id) && refused(child)).length : 0
   const description = (kept ? t('Sub-issues you can’t edit will stay without a parent.') + ' ' : '') + issueDeleteDescription(t)
   if ('issues' in issue) return { title: issue.title, description: kept ? description : issue.description ?? description, confirmLabel: t('Delete') }
   const name = `${issue.identifier} – ${issue.title}`
