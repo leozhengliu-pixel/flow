@@ -51,8 +51,8 @@ async function open(pin?: 'favorite' | 'detail') {
     useEffect(() => client.subscribe(() => setData(old => client.disposed ? null : client.adapt(old))), [])
     return <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
   }
-  const hook = renderHook((search?: string) => {
-    const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1, search } })
+  const hook = renderHook((search?: string | null) => {
+    const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1, search: search ?? undefined } }, search !== null)
     const progress = useMilestoneIssueProgress(list.enabled ? core : undefined, [], [first.id], list.groupRefresh)
     return { ...list, progress: progress(first.id, 'm') }
   }, { wrapper: Wrapper })
@@ -488,4 +488,18 @@ it('leaves related deletion records out of the project cache', async () => {
   expect(client.get({ kind: 'issueSuggestions', id: 's' })).toBeUndefined()
   await tick(2000)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+})
+
+it('cancels a live read on deactivation even when the response ignores the signal', async () => {
+  const { rerender, send, client, result } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  await send({ upserts: [], invalidations: ['projects'] })
+  const signal: AbortSignal = api.readQueryWindow.mock.calls[1][4]
+  const late = { ...first, id: 'late' }
+  rerender(null)
+  await act(async () => pending.resolve(page([late], '2')))
+  expect.soft(signal.aborted).toBe(true)
+  expect.soft(client.get(summary(late).key)).toBeUndefined()
+  expect(result.current.page?.items.map(item => item.id)).not.toContain(late.id)
 })

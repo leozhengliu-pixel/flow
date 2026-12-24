@@ -80,6 +80,21 @@ describe('scope and authorization barriers', () => {
     expect(hook.result.current.error).toBeUndefined()
   })
 
+  it('cancels a directory read when its picker closes', async () => {
+    const { wrapper, client } = scope()
+    let finish!: (value: unknown) => void
+    api.listProjectRecords.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const hook = renderHook((active: boolean) => useProjectQueryWindow('workspace', {}, active), { wrapper, initialProps: true })
+    await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalled())
+    const signal = api.listProjectRecords.mock.calls[0][1] as AbortSignal
+    hook.rerender(false)
+    await act(async () => finish({ items: [project], total: 1, hasMore: false }))
+    expect(signal.aborted).toBe(true)
+    expect(api.fetchSyncBatch).not.toHaveBeenCalled()
+    expect(client.get({ kind: 'project', id: project.id })).toBeUndefined()
+    expect(hook.result.current.page).toBeUndefined()
+  })
+
   it('cancels pages on unmount and never promotes their cursors', async () => {
     const { wrapper } = scope()
     api.listProjectRecords.mockImplementation(() => new Promise(() => {}))
