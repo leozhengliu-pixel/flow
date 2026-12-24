@@ -182,3 +182,32 @@ describe('scope and authorization barriers', () => {
     }
   })
 })
+
+it('coalesces dependency picker reads and defers them while hidden', async () => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  try {
+    const { client, manifest } = scope()
+    let data = client.adapt()
+    const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+    api.listProjectRecords.mockResolvedValue({ items: [project], total: 1, hasMore: false })
+    const hook = renderHook(() => useProjectQueryWindow('workspace', { q: '' }), { wrapper })
+    const edit = async (seq: string) => act(async () => {
+      client.applyChanges({ head: seq, next: seq, authzEpoch: manifest.authzEpoch, resyncRequired: false, hasMore: false,
+        transactions: [{ seq, txId: seq, upserts: [], removals: [], invalidations: ['projects'] }] })
+      data = client.adapt(data)
+      hook.rerender()
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    await edit('1')
+    await edit('2')
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('hidden')
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+    hook.unmount()
+  } finally { visibility.mockRestore(); vi.useRealTimers() }
+})

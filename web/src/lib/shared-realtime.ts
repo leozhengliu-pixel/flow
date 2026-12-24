@@ -68,6 +68,7 @@ export interface SharedRealtimeOptions {
   /** Session owner. Tabs of different users never share a stream. */
   userId?: string
   schema?: number
+  authzEpoch?: string
   /** Builds the stream URL for an optional resume cursor. */
   url(cursor?: string): string
   /** Caller-owned baseline for the subscribed workspace. */
@@ -192,6 +193,7 @@ class SharedRealtime {
     this.options = options
     this.env = { ...defaultEnv(), ...options.env }
     this.name = realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA, options.workspaceId)
+      + (options.authzEpoch ? ':epoch:' + encodeURIComponent(options.authzEpoch) : '')
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
     this.initialSince = options.cursor?.()
