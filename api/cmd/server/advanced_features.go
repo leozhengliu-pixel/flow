@@ -649,6 +649,11 @@ func retryDocumentCheckpoint(r *http.Request, input documentInput, err error) bo
 	if !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) || errors.Is(err, store.ErrCommitOutcomeUnknown) {
 		return false
 	}
+	// An unversioned editor body needs a fresh base from the editor.
+	if input.ExpectedVersion == nil && input.ExpectedContentVersion == nil &&
+		documentSaveShape(input) && documentTextSave(input) && documentBodyFields(input) {
+		return false
+	}
 	a := writeAdmissionFrom(r.Context())
 	return installedDocumentTextSave(r) || a != nil && !a.installed && !a.documentReadOnly && a.documentID != ""
 }
