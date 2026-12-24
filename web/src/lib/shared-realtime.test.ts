@@ -8,6 +8,7 @@ import { APPLIED_CURSOR_SCHEMA } from './realtime-cache-limits'
 import { QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA } from './sync-wire'
 import * as store from './local-store-db'
 import { localStoreOwnerName } from './local-store-notice'
+import { connectSharedRealtime as connectPrevious } from '@/test/previous-realtime/shared-realtime'
 import { SyncClient } from './sync-client'
 import { fetchBootstrap } from './api'
 import {
@@ -567,45 +568,90 @@ describe('shared realtime stream', () => {
       } finally { release(); old.close(); tab.dispose() }
     })
 
-    it('gives an older follower a recovery signal without a sequence and hands back the writer lock', async () => {
-      const tab = openTab(projects)
-      await settle()
+    it('waits for an older tab to lead or for its three-second grace period', async () => {
+      const first = openTab(projects)
+      const second = openTab(projects)
       const old = new FakeChannel(bus, name)
-      const messages: RealtimeMessage[] = []
-      old.onmessage = ({ data }) => {
-        const wire = data as RealtimeMessage & { k: string }
-        if (wire.k === 'msg') messages.push(wire)
-      }
-      let oldOwner = false
-      let release!: () => void
-      const held = locks!.request(name, {}, () => {
-        oldOwner = true
-        return new Promise<void>(resolve => { release = resolve })
-      })
+      const messages: unknown[] = []
+      old.onmessage = ({ data }) => messages.push(data)
       try {
         old.postMessage({ k: 'hello', from: 'previous' })
-        await settle()
-        expect(oldOwner).toBe(false)
+        await settle(2999)
+        expect(owners([first, second])).toHaveLength(0)
+        expect(locks!.holderCount()).toBe(1)
+        await settle(1)
+        expect(owners([first, second])).toHaveLength(1)
         FakeStream.live()[0].emit('101', { type: 'sync.delta', seq: 101 })
-        await settle()
-        expect(messages.length).toBeGreaterThan(0)
-        const before = messages.length
         await settle(30_000)
-        expect(messages.length).toBeGreaterThan(before)
-        for (const message of messages) {
-          expect(message.lastEventId).toBe('')
-          expect(JSON.parse(message.data)).toMatchObject({ type: 'resync' })
-        }
-        tab.dispose()
+        expect(messages).toEqual([])
+      } finally { first.dispose(); second.dispose(); old.close() }
+    })
+
+    async function previousTab(page: string, mixed: boolean, replay = '') {
+      const resource = page === 'document' || page === 'members'
+      const journal = page === 'projects'
+      const tabs = mixed ? [openTab(projects), openTab(projects)] : []
+      const core = makeBootstrap()
+      const client = new SyncClient({
+        schema: 2, core, workspaceId: core.workspace.id, viewerId: core.viewer.id,
+        authzEpoch: 'epoch', head: '11', capabilities: ['resource-windows'], collections: {},
+      }, core.workspace.urlKey)
+      const reset = vi.spyOn(client, 'requestReset')
+      const clear = vi.fn()
+      client.subscribe(() => { if (client.disposed) clear(null) })
+      const roles: string[] = []
+      const resync: string[] = []
+      const streams: FakeStream[] = []
+      const close = connectPrevious({
+        workspaceKey: 'acme', userId: 'user-1', schema: journal ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA,
+        localStore: { name, cursor: async () => '10', onDisconnect() {} },
+        cursor: () => journal ? '100' : resource || page === 'issues' ? '11' : undefined,
+        url: since => '/events?since=' + since, onStatus() {}, onRole: role => roles.push(role),
+        onMessage(message, ack) {
+          const { type } = JSON.parse(message.data)
+          if (type === 'resync' || type === 'workspace.resync_required') resync.push(type)
+          // The resource-window handler checks a joining follower's baseline
+          // and requests a reset on an ordinary resync or replayed issue.
+          if (resource && !message.followerBaseline && type !== 'connected') client.requestReset()
+          ack()
+        },
+        env: {
+          locks, createChannel: key => new FakeChannel(bus, key),
+          createStream(url) { const stream = new FakeStream(url); streams.push(stream); return stream },
+        },
+      })
+      try {
         await settle()
-        expect(owners([tab])).toHaveLength(0)
-        expect(oldOwner).toBe(true)
+        const stream = streams[0]
+        stream?.open()
+        if (replay && stream?.url.endsWith('since=10')) stream.emit('11', { type: replay, seq: 11 })
+        await settle(65_000)
+        expect(resync).toEqual(replay === 'workspace.resync_required' && mixed ? [replay] : [])
+        expect(streams).toHaveLength(1)
+        expect(roles.at(-1)).toBe('leader')
+        expect(owners(tabs)).toHaveLength(0)
+        close()
+        await settle()
+        if (mixed) expect(owners(tabs)).toHaveLength(1)
+        return { resets: reset.mock.calls.length, clears: clear.mock.calls.length }
       } finally {
-        tab.dispose()
-        old.close()
+        close()
+        client.dispose()
+        tabs.forEach(tab => tab.dispose())
         await settle()
-        release()
-        await held
+      }
+    }
+
+    it.each(['document', 'members', 'project detail', 'projects', 'issues', 'inbox'])('keeps an older %s tab quiet through handoff', async page => {
+      const alone = await previousTab(page, false)
+      expect(alone).toEqual({ resets: 0, clears: 0 })
+      expect(await previousTab(page, true)).toEqual(alone)
+    })
+
+    it.each(['issue.updated', 'workspace.resync_required'])('allows one reset for %s replayed on promotion', async replay => {
+      for (const page of ['document', 'members']) {
+        expect(await previousTab(page, false, replay)).toEqual({ resets: 0, clears: 0 })
+        expect(await previousTab(page, true, replay)).toEqual({ resets: 1, clears: 1 })
       }
     })
 
@@ -654,6 +700,23 @@ describe('shared realtime stream', () => {
         expect(owners([list, row, peer])).toHaveLength(1)
         expect(FakeStream.live()).toHaveLength(1)
       } finally { list.dispose(); row.dispose(); peer.dispose() }
+    })
+
+    it('yields a storage lease only once when an Issues tab joins two Projects tabs', async () => {
+      const first = openTab({ ...projects, useLocks: false })
+      const second = openTab({ ...projects, useLocks: false })
+      await settle(1000)
+      const row = openTab({ ...issues, useLocks: false })
+      const tabs = [first, second, row]
+      try {
+        // Let the two projected tabs check a released lease before Issues.
+        for (let i = 0; i < 10; i++) {
+          await settle(200)
+          window.dispatchEvent(new StorageEvent('storage', { key: name + ':lease' }))
+        }
+        expect(tabs.flatMap(tab => tab.roles).filter(role => role === 'leader')).toHaveLength(2)
+        expect(owners(tabs)).toEqual([row])
+      } finally { tabs.forEach(tab => tab.dispose()) }
     })
 
     it('drops queued requests on sign-out and restores only the current workspace on page show', async () => {

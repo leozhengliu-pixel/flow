@@ -52,7 +52,7 @@ export function holdRealtimeLease(name: string, id: string, onOwner: (owned: boo
     }
     if (claiming || lease && lease.until > Date.now() && lease.id !== id) return
     if (!write()) return
-    // Let competing writes settle before either tab starts writing.
+    // Let competing writes settle before either tab opens the stream.
     claiming = setTimeout(() => {
       claiming = undefined
       const candidate = read()
@@ -69,16 +69,18 @@ export function holdRealtimeLease(name: string, id: string, onOwner: (owned: boo
     try { if (read()?.id === id) localStorage.removeItem(key) }
     catch { /* The lease expires. */ }
   }
+  const hide = () => { active = false; release() }
+  const show = () => { active = true; check() }
   const timer = setInterval(check, renewMs)
   window.addEventListener('storage', storage)
+  window.addEventListener('pagehide', hide)
+  window.addEventListener('pageshow', show)
   check()
-  return {
-    yield: release,
-    close() {
-      active = false
-      clearInterval(timer)
-      window.removeEventListener('storage', storage)
-      release()
-    },
+  return () => {
+    clearInterval(timer)
+    window.removeEventListener('storage', storage)
+    window.removeEventListener('pagehide', hide)
+    window.removeEventListener('pageshow', show)
+    hide()
   }
 }
