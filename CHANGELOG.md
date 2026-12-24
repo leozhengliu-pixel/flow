@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Directory suspensions, removals and account deletion now check that each workspace keeps an active owner or admin.
+- Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role. Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off. The directory waits for activation before inviting an existing account.
 - When you accept an invitation, you join the workspace and only the teams the sender can still add you to. A guest invitation stays pending if none of its teams are available.
 - Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.

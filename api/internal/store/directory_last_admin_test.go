@@ -45,14 +45,32 @@ func TestSCIMLastAdmin(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	check()
+	locks := 0
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_states WHERE workspace_id=") && strings.Contains(q, "workspace_key,") {
+			locks++
+		}
+		if strings.Contains(q, "FROM workspace_states w WHERE w.workspace_id=? OR EXISTS") {
+			t.Error("checked other workspaces")
+		}
+	})
+	if _, err := f.UpdateSCIMUser(observed, ws, id, input); err != nil {
+		t.Fatalf("suspend with personal workspace: %v", err)
+	}
+	if locks != 1 {
+		t.Fatalf("workspace reads: %d", locks)
+	}
+	input.Active = true
+	if _, err := f.UpdateSCIMUser(ctx, ws, id, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.DeprovisionSCIMUser(ctx, ws, id); err != nil {
+		t.Fatalf("delete with personal workspace: %v", err)
+	}
 	if err := f.EnsureWorkspaceMembership(ctx, other.Workspace.ID, f.data.Viewer.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.UpdateMemberRole(ctx, other.Workspace.ID, f.data.Viewer.ID, "admin"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.DeprovisionSCIMUser(ctx, ws, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.SuspendMember(ctx, other.Workspace.ID, f.data.Viewer.ID); !errors.Is(err, ErrLastAdmin) {

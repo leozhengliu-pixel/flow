@@ -692,7 +692,7 @@ func (s *SQLiteStore) UpdateSCIMUser(ctx context.Context, workspaceID, userID st
 }
 
 // Commit the directory profile and status together after checking the
-// active administrators of every workspace affected by a suspension.
+// active administrators of the directory’s workspace.
 func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time, writeProfile func(context.Context, *sqlTx) error) (SCIMUser, error) {
 	var replaced string
 	var pending bool
@@ -701,7 +701,7 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		var v lockedViewer
 		var err error
 		if !input.Active {
-			v, err = s.lockDirectoryDeparture(ctx, tx, workspaceID, userID, input.linkedExisting)
+			v, err = s.lockDirectoryDeparture(ctx, tx, workspaceID, userID)
 		} else {
 			v, err = s.lockViewerTx(ctx, tx, workspaceID, userID)
 		}
@@ -868,7 +868,7 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 	stamp := formatStoredTime(time.Now())
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		v, err := s.lockDirectoryDeparture(ctx, tx, workspaceID, item.User.ID, item.LinkedExisting)
+		v, err := s.lockDirectoryDeparture(ctx, tx, workspaceID, item.User.ID)
 		if err != nil {
 			return err
 		}
