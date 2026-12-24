@@ -1972,6 +1972,7 @@ dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
+dialect	./internal/store	TestIssueMetadataRootLockScope
 dialect	./internal/store	TestIssueMutationRows
 dialect	./internal/store	TestIssueMutationRowsPeerDelete
 dialect	./internal/store	TestIssuePayloadCancellationAndRemainingQuota
