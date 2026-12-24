@@ -2802,6 +2802,7 @@ type ExportJob struct {
 	Error          string     `json:"error,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	CompletedAt    *time.Time `json:"completedAt,omitempty"`
+	RecoveryAt     string     `json:"recoveryAt,omitempty"`
 }
 
 type MigrationEntityMapping struct {

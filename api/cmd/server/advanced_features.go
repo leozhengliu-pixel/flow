@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -4181,18 +4182,58 @@ func (s *server) startExport(workspace, id string) {
 }
 
 func (s *server) completeExport(workspaceKey, id string) {
-	_ = s.store.MutateWorkspaceScoped(s.workerContext(), workspaceKey, "export.completed", id, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "exportJobs", ID: id}}}, func(data *domain.Bootstrap) error {
-		index := slices.IndexFunc(data.ExportJobs, func(item domain.ExportJob) bool { return item.ID == id })
-		if index < 0 {
-			return errNotFound
+	s.runExport(s.workerContext(), store.QueuedExport{Workspace: workspaceKey, ID: id}, false)
+}
+
+// Reserve the one recovery attempt before running it. If that worker stops,
+// the next pass records failure. Downloads assemble the file on demand.
+func (s *server) runExport(ctx context.Context, item store.QueuedExport, recoverJob bool) {
+	id := item.ID
+	scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "exportJobs", ID: id}}}
+	started := time.Now().UTC().Format(time.RFC3339Nano)
+	write := func(action string) error {
+		err := s.store.MutateWorkspaceScoped(store.WithExportAttempt(ctx, item.RecoveryAt), item.Workspace, "export."+action, id, nil, scope, func(data *domain.Bootstrap) error {
+			index := slices.IndexFunc(data.ExportJobs, func(job domain.ExportJob) bool { return job.ID == id })
+			if index < 0 || data.Workspace.DeletionRequestedAt != nil || data.ExportJobs[index].Status != "queued" || data.ExportJobs[index].RecoveryAt != item.RecoveryAt {
+				return store.ErrExportInactive
+			}
+			job := &data.ExportJobs[index]
+			if action == "recovering" {
+				job.RecoveryAt = started
+				return nil
+			}
+			now := time.Now().UTC()
+			job.Status, job.CompletedAt, job.RecoveryAt = action, &now, ""
+			if action == "completed" {
+				job.Filename = data.Workspace.URLKey + "-export-" + now.Format("2006-01-02") + "." + job.Format
+			} else {
+				job.Error = "Could not prepare the export. Please retry."
+			}
+			appendAudit(data, action, "export", id, nil)
+			return nil
+		})
+		if err != nil && !errors.Is(err, store.ErrExportInactive) && ctx.Err() == nil {
+			log.Printf("Export %s: could not record %s: %s", id, action, requestErrorCode(err))
 		}
-		now := time.Now().UTC()
-		data.ExportJobs[index].Status, data.ExportJobs[index].CompletedAt = "completed", &now
-		suffix := data.ExportJobs[index].Format
-		data.ExportJobs[index].Filename = data.Workspace.URLKey + "-export-" + now.Format("2006-01-02") + "." + suffix
-		appendAudit(data, "completed", "export", id, nil)
-		return nil
-	})
+		return err
+	}
+	tryCompletion := func() bool {
+		err := write("completed")
+		return err == nil || errors.Is(err, store.ErrExportInactive) || ctx.Err() != nil
+	}
+	if !recoverJob && tryCompletion() {
+		return
+	}
+	if item.RecoveryAt == "" {
+		if write("recovering") != nil {
+			return
+		}
+		item.RecoveryAt = started
+		if tryCompletion() {
+			return
+		}
+	}
+	write("failed")
 }
 
 func (s *server) downloadExport(w http.ResponseWriter, r *http.Request) {
