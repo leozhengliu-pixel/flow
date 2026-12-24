@@ -2,10 +2,10 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { ApplicationStoreContext, EntityStoreContext } from '@/store/application-store-contexts'
 import { queryWindowManifestMatches, projectWindowsEnabled } from '@/lib/query-window-surfaces'
 import { ProjectQueryWindow, type ProjectWindowPage, type ProjectWindowQuery } from '@/lib/project-query-window'
-import { ApiError, isConnectivityError } from '@/lib/api-client'
+import { abortableDelay, ApiError, isConnectivityError } from '@/lib/api-client'
 import { fetchSyncBatch, fetchSyncManifest, listProjectRecords, type ProjectQueryPage } from '@/lib/api'
 import { compareSyncVersions, syncClientFor, SyncResetRequired, type SyncClient } from '@/lib/sync-client'
-import { fallBackFromProjectWindows, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
+import { fallBackFromProjectWindows, projectWindowRetryDelay, useProjectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { Project, SyncRecord } from '@/types/flow'
 import type { ProjectFilterField, ProjectFilterOption } from './projects-filter-model'
 import { releaseQueryWindowBytes, retainQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
@@ -23,7 +23,10 @@ function directoryRow(project: Project, overlay?: Partial<Project>) {
 }
 
 function watchProjectWindow(client: SyncClient, read: (index: number | undefined, refresh: boolean) => Promise<boolean | undefined>) {
-  let urgent = client.projectWindowRevision
+  let edit = client.projectWindowRevision
+  let urgent = client.projectUrgentRevision
+  let nextEdit = 0
+  let pendingEdit = false
   let issue = client.projectIssueRevision
   let covered = issue
   let nextAllowed = 0
@@ -53,7 +56,11 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     running = true
     clearTimeout(timer)
     due = 0
-    if (fromTimer) nextAllowed = Date.now() + 30_000
+    if (index !== undefined) nextEdit = 0
+    if (pendingEdit) {
+      pendingEdit = false
+      nextEdit = Date.now() + 2000
+    } else if (fromTimer) nextAllowed = Date.now() + 30_000
     const success = await read(index, refresh)
     if (generation !== attempt || client.disposed) return
     running = false
@@ -70,9 +77,19 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     if (client.disposed) { clearTimeout(timer); return }
     const changed = issue !== client.projectIssueRevision
     issue = client.projectIssueRevision
-    if (urgent !== client.projectWindowRevision) {
-      urgent = client.projectWindowRevision
-      void run()
+    if (edit !== client.projectWindowRevision) {
+      edit = client.projectWindowRevision
+      if (urgent !== client.projectUrgentRevision) {
+        urgent = client.projectUrgentRevision
+        void run()
+      } else {
+        pendingEdit = true
+        if (!nextEdit || !running && Date.now() >= nextEdit) void run()
+        else {
+          due = Math.min(due || Infinity, nextEdit)
+          schedule()
+        }
+      }
     } else if (changed) mark()
   })
   document.addEventListener('visibilitychange', schedule)
@@ -104,6 +121,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
         if (!client?.manifest.capabilities.includes(QUERY_WINDOWS_CAPABILITY)) throw new ApiError('Query windows unavailable', 501)
         const page = await readQueryWindow<ProjectServerWindowPage>(workspace, 'projects', query.window, query.cursor, client.requestSignal(signal))
         if (page.authzEpoch !== client.manifest.authzEpoch) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
+        signal.throwIfAborted()
         const manifest = await fetchSyncManifest(workspace, client.requestSignal(signal))
         if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
         const result: VersionedPage = { ...page, items: page.items.map(project => {
@@ -115,11 +133,13 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
         return result
       }
       const page = await listProjectRecords(query, client?.requestSignal(signal) ?? signal, workspace)
+      signal.throwIfAborted()
       if (!client) return page
       const records: SyncRecord[] = []
       for (let offset = 0; offset < page.items.length; offset += 50) {
         const batch = await fetchSyncBatch(workspace, page.items.slice(offset, offset + 50).map(item => ({ kind: 'project', id: item.id })), 'summary', client.requestSignal(signal))
         if (batch.authzEpoch !== client.manifest.authzEpoch) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
+        signal.throwIfAborted()
         for (const item of batch.items) {
           // The summary projection marks omitted detail while retaining the row value.
           if (item.key.kind !== 'project' || !page.items.some(project => project.id === item.key.id) || !item.value || typeof item.value.name !== 'string' || !Array.isArray(item.value.teamIds) || !item.value.status) throw new ApiError('Project summary unavailable', 501)
@@ -185,20 +205,22 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     requestedPage.current = index
     if (!background) setState(current => ({ owner: window, key, page: current.owner === window && current.key === key ? current.page : undefined, loading: true }))
     try {
-      if (client) {
-        const manifest = await fetchSyncManifest(workspace, signal)
-        if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
-      }
-      if (signal.aborted || !mounted.current) return
-      const read = () => window.readThrough(stableQuery, index, signal)
       let page: ProjectWindowPage
-      try {
-        page = await read()
-      } catch (error) {
-        if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
-        // Cursors belong to one revision. Rebuild the trail and finish the same navigation.
-        window.restartCursors()
-        page = await read()
+      for (let attempt = 0; ; attempt++) {
+        if (client) {
+          const manifest = await fetchSyncManifest(workspace, signal)
+          if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
+        }
+        if (signal.aborted || !mounted.current) return
+        try {
+          page = await window.readThrough(stableQuery, index, signal)
+          break
+        } catch (error) {
+          if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
+          // Rebuild once immediately. If the revision keeps changing, space out fresh reads.
+          if (attempt > 0) await abortableDelay(projectWindowRetryDelay(attempt - 1), signal)
+          window.restartCursors()
+        }
       }
       if (!signal.aborted && mounted.current) {
         requestedPage.current = page.index
@@ -210,9 +232,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       // Revoked access reloads the workspace, as does a reset the sync client already started itself.
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
       if (client?.disposed) return
-      // A window the server cannot serve now switches this page to the paged
-      // project directory in place; the workspace snapshot stays loaded.
-      if (error instanceof SyncResetRequired || error instanceof ApiError && ([400, 404, 405, 409, 501].includes(error.status) || !background && error.status === 503)) { fallBackFromProjectWindows(client); return }
+      if (error instanceof SyncResetRequired) { client?.requestReset(); return }
+      if (error instanceof ApiError && [404, 405, 501].includes(error.status)) { fallBackFromProjectWindows(client); return }
       if (background) return false
       setState({ owner: window, key, loading: false, error: error instanceof Error ? error.message : 'Could not load projects' })
     }
@@ -227,8 +248,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     else { window.invalidate(); requestedPage.current = 0 }
     initialized.current = { window, key }
     void load(requestedPage.current)
-    if (!live || !client) return
-    watcher.current = watchProjectWindow(client, (index, refresh) => {
+    if (live && client) watcher.current = watchProjectWindow(client, (index, refresh) => {
       if (refresh) {
         window.refresh()
         setRefreshRevision(value => value + 1)
@@ -236,6 +256,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       return load(index ?? requestedPage.current, index === undefined)
     })
     return () => {
+      request.current?.abort()
+      window.cancel()
       // The next query loads its own page, but may show the same milestones.
       if (watcher.current?.stop() && mounted.current) setRefreshRevision(value => value + 1)
       watcher.current = undefined

@@ -5,7 +5,7 @@ import { RecordLoader, recordKey } from '@/lib/record-loader'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
 import { modelChanges, modelRecordKind, queryWindowStreamSurface, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
 import { queryCoreSupported, initiativeCatalogSupported, queryWindowManifestMatches, queryWindowCoreSupported } from '@/lib/query-window-surfaces'
-import { queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
+import { projectWindowChanges, queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
 import { releaseQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
 import type { BootstrapData, FlowDocument, RecordKey, SyncChanges, SyncManifest, SyncPageRequest, SyncRecord, SyncRecordBatch, SyncRecordPage, SyncTransaction, WorkspaceSyncState } from '@/types/flow'
 
@@ -89,6 +89,7 @@ function issueOnlyChange(tx: SyncTransaction, client: SyncClient) {
 
 export class SyncClient {
   projectWindowRevision = 0
+  projectUrgentRevision = 0
   projectIssueRevision = 0
   readonly manifest: SyncManifest
   surface?: SyncSurface
@@ -260,6 +261,7 @@ export class SyncClient {
     this.checkEpoch(page.authzEpoch)
     if (page.resyncRequired) { this.requestReset(); throw new SyncResetRequired('Sync baseline expired') }
     if (compareSyncVersions(page.next, this.cursor) < 0 || compareSyncVersions(page.next, page.head) > 0 || page.hasMore && page.next === this.cursor) throw new Error('Invalid sync cursor')
+    if (this.hasQueryWindows && this.surface === 'projects-page') page = projectWindowChanges(page)
     const transactions = page.transactions
     if (this.hasQueryWindows) {
       if (queryWindowNeedsCore(page) && !this.pendingCore) { this.requestReset(); throw new SyncResetRequired('Core refresh required') }
@@ -292,7 +294,12 @@ export class SyncClient {
       if (compareSyncVersions(tx.seq, this.cursor) <= 0) continue
       if (!tx.upserts.length && !tx.removals.length && tx.invalidations.every(kind => kind === 'settings')) continue
       if (issueOnlyChange(tx, this)) this.projectIssueRevision = this.revision + 1
-      else this.projectWindowRevision = this.revision + 1
+      else {
+        this.projectWindowRevision = this.revision + 1
+        // Only ordinary project edits share a cooldown. Keep removals and mixed changes urgent.
+        const kinds = [...tx.invalidations, ...tx.upserts.map(row => row.key.kind)].map(modelRecordKind)
+        if (tx.removals.length || !kinds.every(kind => ['project', 'projectUpdates', '@core'].includes(kind))) this.projectUrgentRevision = this.projectWindowRevision
+      }
     }
     this.install(rows, invalidations, page.next)
     if (compareSyncVersions(page.head, this.targetHead) > 0) this.targetHead = page.head

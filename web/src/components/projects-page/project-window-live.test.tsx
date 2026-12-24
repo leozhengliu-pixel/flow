@@ -51,8 +51,8 @@ async function open(pin?: 'favorite' | 'detail') {
     useEffect(() => client.subscribe(() => setData(old => client.disposed ? null : client.adapt(old))), [])
     return <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
   }
-  const hook = renderHook((search?: string) => {
-    const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1, search } })
+  const hook = renderHook((search?: string | null) => {
+    const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1, search: search ?? undefined } }, search !== null)
     const progress = useMilestoneIssueProgress(list.enabled ? core : undefined, [], [first.id], list.groupRefresh)
     return { ...list, progress: progress(first.id, 'm') }
   }, { wrapper: Wrapper })
@@ -427,4 +427,145 @@ it.each(['total', 'completed'])('keeps both milestone counts together when the %
   api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'm', count: 3 }] })
   await tick(30000)
   expect(result.current.progress).toBe(100)
+})
+
+it.each([
+  ['deletion', ['trash']],
+  ['SLA', ['issueSlas', 'slaEvents']],
+  ['triage', ['triageAssignments', 'triageResponsibilities', 'issueSuggestions']],
+  ['bulk edit', ['issueSlas', 'slaEvents', 'issueSuggestions']],
+] as const)('keeps issue counts and milestone progress live after %s', async (_, kinds) => {
+  const { client, send, result } = await open()
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 1 }], '2'))
+  api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'm', count: 1 }] })
+  await send({ upserts: [], invalidations: ['issues', ...kinds] })
+  expect(client.head).toBe('1')
+  expect(client.legacyRequired).toBe(false)
+  await tick(1999)
+  expect(result.current.page?.items[0].issueCount).toBe(2)
+  await tick(1)
+  expect(result.current.page?.items[0].issueCount).toBe(1)
+  expect(result.current.progress).toBe(100)
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 0 }], '3'))
+  await send({ upserts: [], invalidations: ['issues', ...kinds] })
+  await tick(29999)
+  expect(result.current.page?.items[0].issueCount).toBe(1)
+  await tick(1)
+  expect(result.current.page?.items[0].issueCount).toBe(0)
+})
+
+it('keeps project invalidations urgent during catch-up and skips unrelated issue metadata alone', async () => {
+  const { client, changes, transaction, result, send } = await open()
+  await send({ upserts: [], invalidations: ['trash', 'issueSuggestions'] })
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(1)
+  expect(client.head).toBe('1')
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, issueCount: 1 }], '2'))
+  changes.mockResolvedValueOnce({ head: '2', next: '2', authzEpoch: 'epoch', hasMore: false, resyncRequired: false,
+    transactions: [transaction({ upserts: [], invalidations: ['issues', 'projects', 'trash', 'issueSuggestions'] })] })
+  await act(async () => client.catchUp())
+  expect(client.head).toBe('2')
+  expect(result.current.page?.items[0].issueCount).toBe(1)
+})
+
+it('checks access before accepting issue metadata', async () => {
+  const { client, transaction, result } = await open()
+  await act(async () => {
+    expect(() => client.applyFrame({ schema: 2, authzEpoch: 'changed', transaction: transaction({ invalidations: ['trash'] }) })).toThrow(SyncResetRequired)
+  })
+  expect(client.legacyRequired).toBe(false)
+  expect(result.current.page).toBeUndefined()
+})
+
+it('leaves related deletion records out of the project cache', async () => {
+  const { client, send } = await open()
+  await send({
+    upserts: [{ ...issue, key: { kind: 'trash', id: 'i' } }],
+    removals: [{ key: { kind: 'issueSuggestions', id: 's' }, version: '1' }],
+    invalidations: ['issues', 'asks', 'drafts', 'releases'],
+  })
+  expect(client.get({ kind: 'trash', id: 'i' })).toBeUndefined()
+  expect(client.get({ kind: 'issueSuggestions', id: 's' })).toBeUndefined()
+  await tick(2000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+})
+
+it('cancels a live read on deactivation even when the response ignores the signal', async () => {
+  const { rerender, send, client, result } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  await send({ upserts: [], invalidations: ['projects'] })
+  const signal: AbortSignal = api.readQueryWindow.mock.calls[1][4]
+  const late = { ...first, id: 'late' }
+  rerender(null)
+  await act(async () => pending.resolve(page([late], '2')))
+  expect.soft(signal.aborted).toBe(true)
+  expect.soft(client.get(summary(late).key)).toBeUndefined()
+  expect(result.current.page?.items.map(item => item.id)).not.toContain(late.id)
+})
+
+async function conflictingRefresh(conflicts: number) {
+  const hook = await open()
+  const start = { ...page([first]), total: 2, hasMore: true, nextCursor: 'old' }
+  api.readQueryWindow.mockResolvedValueOnce(start).mockResolvedValueOnce(page([second]))
+  await hook.send({ upserts: [], invalidations: ['projects'] })
+  await act(async () => { await hook.result.current.load(1) })
+  expect(hook.result.current.page?.index).toBe(1)
+  api.readQueryWindow.mockClear()
+  let generation = 0
+  api.readQueryWindow.mockImplementation(async (_workspace, _kind, _query, cursor) => {
+    if (!cursor) return { ...start, nextCursor: String(++generation) }
+    if (generation < conflicts) throw new ApiError('cursor changed', 409)
+    return page([{ ...second, issueCount: 5 }], '2')
+  })
+  await hook.send({ upserts: [], invalidations: ['projects'] })
+  return hook
+}
+
+it('rebuilds page two with capped backoff through repeated cursor changes', async () => {
+  const { result, client } = await conflictingRefresh(7)
+  const cursors = () => api.readQueryWindow.mock.calls.map(call => call[3])
+  expect(cursors()).toEqual(['old', undefined, '1'])
+  expect(result.current.enabled).toBe(true)
+  const expected = cursors()
+  for (const [index, delay] of [500, 1000, 2000, 4000, 8000, 8000].entries()) {
+    await tick(delay - 1)
+    expect(cursors()).toEqual(expected)
+    expect(result.current.page?.items[0].issueCount).toBe(1)
+    await tick(1)
+    expected.push(undefined, String(index + 2))
+    expect(cursors()).toEqual(expected)
+  }
+  expect(result.current.page?.index).toBe(1)
+  expect(result.current.page?.items[0].issueCount).toBe(5)
+  expect(client.disposed).toBe(false)
+})
+
+it.each(['leave', 'reset', 'denied'] as const)('cancels cursor recovery on %s', async reason => {
+  const { result, client, rerender } = await conflictingRefresh(2)
+  expect(result.current.enabled).toBe(true)
+  if (reason === 'leave') rerender(null)
+  if (reason === 'reset') act(() => client.requestReset())
+  if (reason === 'denied') api.fetchSyncManifest.mockRejectedValueOnce(new ApiError('denied', 403))
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  if (reason !== 'leave') expect(result.current.page).toBeUndefined()
+})
+
+it('coalesces twenty project edits while a window read is in flight', async () => {
+  const { send, result } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  for (let i = 0; i < 20; i++) {
+    await send({ upserts: [{ ...summary({ ...first, name: 'Edit ' + i }), version: String(i + 2) }] })
+    await tick(50)
+  }
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await act(async () => pending.resolve(page()))
+  api.readQueryWindow.mockResolvedValue(page([{ ...first, name: 'Edit 19', issueCount: 8 }], '21'))
+  await tick(999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  expect(result.current.page?.items[0]).toMatchObject({ name: 'Edit 19', issueCount: 8 })
 })
