@@ -3609,7 +3609,7 @@ func (s *server) purgeTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &document) != nil || document.ID == "" {
 				return errInvalid
 			}
-			if s.requestDocumentRole(r.Context(), *data, document) != "owner" {
+			if s.requestDocumentRole(r.Context(), *data, deletedDocumentPolicy(*data, document)) != "owner" {
 				return store.ErrAuthForbidden
 			}
 		}
