@@ -6,6 +6,8 @@ import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, project } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
 import { ApiError } from '@/lib/api-client'
+import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
+import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { ProjectQueryPage } from '@/lib/api'
 import type { BootstrapData, SyncManifest } from '@/types/flow'
@@ -391,6 +393,69 @@ it('retains the loaded depth when workspace rows become paged after a team chang
   await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalledTimes(2))
   expect(ids()).toHaveLength(101)
   expect(ids()).not.toContain(project.id)
+})
+
+it('picks up projects that lose their last team even when the readable teams stay the same', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const existing = { ...project, id: 'existing', teamIds: [] }
+  const gained = { ...project, id: 'gained', teamIds: [] }
+  const initial = { items: [existing, project], total: 2, hasMore: false }
+  api.listProjectRecords.mockResolvedValueOnce(initial)
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(2))
+  vi.useFakeTimers()
+  // The initial lookup holds only favorites. Filling it or purging an
+  // unrelated team must not re-read projects already in the directory.
+  const unchanged = { ...data, teams: [...data.teams], projects: [...initial.items, { ...gained, archivedAt: '2026-01-01' }] }
+  mounted.rerender(page(unchanged))
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+  const next = { ...data, teams: [...data.teams], projects: [...initial.items, gained] }
+  api.listProjectRecords.mockResolvedValueOnce({ items: next.projects, total: 3, hasMore: false })
+  mounted.rerender(page(next))
+  mounted.rerender(page({ ...next, teams: [...next.teams], projects: [...next.projects] }))
+  expect(ids()).toHaveLength(2)
+  await advance(2000)
+  expect(ids().sort()).toEqual(['existing', 'gained', project.id])
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+})
+
+it('refreshes a loaded project when its last team disappears from its row', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const linked = { ...project, teamIds: ['archived'] }
+  const unassigned = { ...project, teamIds: [] }
+  api.listProjectRecords.mockResolvedValueOnce({ items: [linked], total: 1, hasMore: false })
+    .mockResolvedValueOnce({ items: [unassigned], total: 1, hasMore: false })
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toEqual([project.id]))
+  vi.useFakeTimers()
+  mounted.rerender(page({ ...data, teams: [...data.teams], projects: [unassigned] }))
+  await advance(2000)
+  expect(captured.data!.groups[0].projects[0].teamIds).toEqual([])
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+})
+
+it('coalesces successive authorized directory changes from anonymous team events', async () => {
+  let data = makeBootstrap({ projects: [project], issueCollectionPaged: true })
+  api.listProjectRecords.mockResolvedValueOnce({ items: [project], total: 1, hasMore: false })
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toEqual([project.id]))
+  vi.useFakeTimers()
+  for (const type of ['team.updated', 'team.settings_updated', 'team.archived', 'team.unarchived', 'team.deleted']) {
+    expect(classifyRealtimeEvent({ id: type, type, createdAt: '2026-12-23' }, true)).toEqual({ kind: 'metadata', visibility: true })
+    const team = { ...data.teams[0], id: type }
+    const gained = { ...project, id: type, teamIds: type === 'team.deleted' ? [] : [team.id] }
+    const teams = type === 'team.deleted' ? [...data.teams] : [...data.teams, team]
+    data = mergeWorkspaceDirectory(data, { ...data, teams, projects: [...data.projects, gained] })
+    mounted.rerender(page(data))
+    await advance(100)
+  }
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+  api.listProjectRecords.mockResolvedValueOnce({ items: data.projects, total: data.projects.length, hasMore: false })
+  await advance(30000)
+  expect(api.listProjectRecords).toHaveBeenCalledTimes(2)
+  expect(ids().sort()).toEqual(data.projects.map(item => item.id).sort())
 })
 
 it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {

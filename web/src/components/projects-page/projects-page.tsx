@@ -46,6 +46,7 @@ import { ProjectWindowTimelineContext, projectWindowGroups } from './project-win
 import { projectSummaryText } from '@/lib/resource-bodies'
 
 const EMPTY_PROJECTS: Project[] = []
+const DIRECTORY_PAGE_SIZE = 100
 
 /** The row's one-line summary falls back to the description as plain text (descriptions are stored as HTML). */
 function descriptionPreview(description: string | undefined) {
@@ -286,10 +287,10 @@ export function ProjectsPage({
     } else setPagedProjects(seedProjects)
   }
   useEffect(() => {
-    if (projectWindow.enabled || directoryDenied || !workspaceKey || seedProjects.length > 100) return
+    if (projectWindow.enabled || directoryDenied || !workspaceKey || seedProjects.length > DIRECTORY_PAGE_SIZE) return
     let current: AbortController | undefined
     let cursor: string | undefined
-    let depth = Math.max(1, Math.ceil(directoryRows.current.length / 100))
+    let depth = Math.max(1, Math.ceil(directoryRows.current.length / DIRECTORY_PAGE_SIZE))
     let loaded = directoryRows.current.length > 0
     const hidden = () => document.visibilityState === 'hidden'
     let started = false
@@ -352,7 +353,7 @@ export function ProjectsPage({
         let after = more ? cursor : undefined
         do {
           if (hidden()) await waitForVisibility(controller.signal)
-          const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: 100, cursor: after }, controller.signal, workspaceKey)
+          const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey)
           if (controller.signal.aborted) return
           pages.push(page)
           after = page.hasMore ? page.nextCursor : undefined
@@ -407,23 +408,25 @@ export function ProjectsPage({
     }
     const client = projectWindow.client
     // Team events already refresh the viewer's directory, including changes
-    // inherited from a parent. Only a change in readable teams matters here.
+    // inherited from a parent and projects that have lost their last team.
     if (customerData?.issueCollectionPaged && !client) {
-      let previous: Team[] | undefined
+      let previous: { teams: Team[]; projects: Project[] } | undefined
       reconcileDirectory.current = (teams, projects) => {
         const before = previous
-        previous = teams
-        if (!before || before === teams) return
-        const readable = new Set(teams.map(team => team.id))
-        const lost = new Set(before.filter(team => !readable.has(team.id)).map(team => team.id))
-        if (!lost.size && before.length === teams.length) return
-        const added = new Set(readable)
-        for (const team of before) added.delete(team.id)
+        previous = { teams, projects }
+        if (!before || before.teams === teams) return
+        const added = new Set(teams.map(team => team.id))
+        const lost = new Set<string>()
+        for (const team of before.teams) if (!added.delete(team.id)) lost.add(team.id)
         const affected = (project: Project, changed: Set<string>) => !project.archivedAt &&
           (!scopeTeamId || project.teamIds?.includes(scopeTeamId)) && project.teamIds?.some(id => changed.has(id))
-        const losing = lost.size && (current || directoryRows.current.some(row => affected(row, lost)))
-        const gaining = added.size && projects.some(project => affected(project, added))
-        if (!losing && !gaining) return
+        const rows = directoryRows.current
+        const losing = lost.size > 0 && (current !== undefined || rows.some(row => affected(row, lost)))
+        const gaining = added.size > 0 && projects.some(project => affected(project, added))
+        if (!losing && !gaining) {
+          const limit = cursor && !projectFilterQuery.length ? depth * DIRECTORY_PAGE_SIZE : Infinity
+          if (scopeTeamId || !newWorkspaceProject(before.projects, projects, rows, limit)) return
+        }
         if (losing) {
           // Keep shared projects and the existing scroll container. An older
           // directory response must not put the removed rows back.
@@ -1012,6 +1015,22 @@ export function ProjectsPage({
       projects={selectedProjects}
     />
   </ProjectsPageSurface>
+}
+
+// A purge can make a project workspace-wide even for someone who never saw
+// the team. The first lookup can contain only favorites, so check loaded rows too.
+function newWorkspaceProject(before: Project[], after: Project[], rows: Project[], limit: number) {
+  if (before === after) return false
+  const unassigned = (project: Project) => !project.archivedAt && !project.teamIds?.length
+  const known = new Set(before.filter(unassigned).map(project => project.id))
+  for (const row of rows) if (unassigned(row)) known.add(row.id)
+  let active = 0
+  for (const project of after) {
+    if (project.archivedAt) continue
+    if (++active > limit) break
+    if (unassigned(project) && !known.has(project.id)) return true
+  }
+  return false
 }
 
 type ProjectPageIndexes = { teams: Map<string, Team>; initiatives: Map<string, string>; labels: Map<string, IssueLabel>; labelGroups: LabelGroup[] }
