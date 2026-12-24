@@ -819,7 +819,8 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 		if rowsAffected(result) != 1 {
 			return ErrAuthExpired
 		}
-		if _, err := s.deleteSessionsTx(ctx, tx, userID, tokenHash(keptToken), ""); err != nil {
+		hashes, err := lockSessionsForDelete(ctx, tx, userID, tokenHash(keptToken), "")
+		if err != nil {
 			return err
 		}
 		if resetHash != "" {
@@ -837,7 +838,9 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 				return err
 			}
 		}
-		return nil
+		// Finish the reset before session deletion advances the access epoch.
+		_, err = deleteLockedSessions(ctx, tx, userID, hashes)
+		return err
 	})
 	if err != nil {
 		return err
@@ -869,17 +872,25 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, userID, currentToken str
 
 // Collect the exact set before any delete advances an epoch. A session
 // created after the locking read belongs to a later sign-in.
-func (s *SQLiteStore) deleteSessionsTx(ctx context.Context, tx *sqlTx, userID, keep, prefix string) (int, error) {
+func lockSessionsForDelete(ctx context.Context, tx *sqlTx, userID, keep, prefix string) ([]string, error) {
 	query := "SELECT token_hash FROM auth_sessions WHERE user_id=? AND token_hash<>?"
 	args := []any{userID, keep}
 	if prefix != "" {
 		query += " AND token_hash LIKE ?"
 		args = append(args, prefix+"%")
 	}
-	hashes, err := lockSessionRows(ctx, tx, query, args...)
+	return lockSessionRows(ctx, tx, query, args...)
+}
+
+func (s *SQLiteStore) deleteSessionsTx(ctx context.Context, tx *sqlTx, userID, keep, prefix string) (int, error) {
+	hashes, err := lockSessionsForDelete(ctx, tx, userID, keep, prefix)
 	if err != nil {
 		return 0, err
 	}
+	return deleteLockedSessions(ctx, tx, userID, hashes)
+}
+
+func deleteLockedSessions(ctx context.Context, tx *sqlTx, userID string, hashes []string) (int, error) {
 	for batch := range slices.Chunk(hashes, recordFenceBatch) {
 		where, args := bindList("token_hash", batch)
 		if _, err := tx.ExecContext(ctx, "DELETE FROM auth_sessions WHERE user_id=? AND "+where, append([]any{userID}, args...)...); err != nil {

@@ -240,6 +240,40 @@ func TestSessionRevocationLocksBeforeDelete(t *testing.T) {
 			t.Fatalf("password=%t deleted=%t err=%v", password, deleted, err)
 		}
 	}
+	if _, _, err := f.createSession(t.Context(), f.data.Viewer); err != nil {
+		t.Fatal(err)
+	}
+	token, err := f.RequestPasswordReset(t.Context(), f.data.Viewer.Email)
+	if err != nil || token == "" {
+		t.Fatal("request reset", err)
+	}
+	var order []string
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		switch {
+		case strings.HasPrefix(q, "UPDATE auth_users SET password_hash="):
+			order = append(order, "account")
+		case strings.HasPrefix(q, "SELECT token_hash FROM auth_sessions WHERE user_id=") && strings.HasSuffix(q, "ORDER BY "+rowLockOrder(f.dialect, "token_hash")+f.lockClause()):
+			order = append(order, "sessions")
+		case strings.HasPrefix(q, "SELECT token_hash FROM auth_session_security WHERE ") && strings.HasSuffix(q, "ORDER BY "+rowLockOrder(f.dialect, "token_hash")+" FOR UPDATE"):
+			order = append(order, "security")
+		case strings.HasPrefix(q, "UPDATE auth_tokens SET used_at="):
+			order = append(order, "claim")
+		case strings.HasPrefix(q, "DELETE FROM chat_identities WHERE user_id="):
+			order = append(order, "chat")
+		case strings.HasPrefix(q, "DELETE FROM auth_sessions WHERE user_id="):
+			order = append(order, "delete")
+		}
+	})
+	if err := f.ResetPassword(ctx, token, "replacement-password"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"account", "sessions"}
+	if f.dialect != "sqlite" {
+		want = append(want, "security")
+	}
+	if !slices.Equal(order, append(want, "claim", "chat", "delete")) {
+		t.Fatalf("password reset order %v", order)
+	}
 }
 
 func TestTeamSettingsGrantLockOrder(t *testing.T) {
