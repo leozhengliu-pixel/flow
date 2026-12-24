@@ -2251,6 +2251,12 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 	moving := false
 	if event != nil {
 		_, moving = teamParentChange(event.Type, event.Payload)
+		if moving && before != nil {
+			// The callback has already applied the patch, including any null
+			// or unchanged parent field. Only an actual move copies members.
+			id := event.AggregateID
+			moving = before.TeamSettings[id].ParentTeamID != data.TeamSettings[id].ParentTeamID
+		}
 	}
 	var options *sql.TxOptions
 	if moving || base != nil && len(base.progressProjects) > 0 {

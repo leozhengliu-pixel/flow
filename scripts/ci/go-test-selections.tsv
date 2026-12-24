@@ -2553,6 +2553,7 @@ dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
 dialect	./internal/store	TestTeamJoinUsesCurrentParents
 dialect	./internal/store	TestTeamMoveAfterRecordLocks
 dialect	./internal/store	TestTeamMoveLocksLateMember
+dialect	./internal/store	TestTeamMoveUnchangedParent
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
 dialect	./internal/store	TestTeamParentWorkspaceDroppedAfterPin
