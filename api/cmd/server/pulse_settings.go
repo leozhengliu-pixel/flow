@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -106,19 +107,34 @@ func pulseUserZone(zones pulseZones, settings domain.UserSettings, memberships [
 const pulseMaxWindow = 31 * 24 * time.Hour
 
 func (s *server) preparePulseSummaries(ctx context.Context, key string, now time.Time) error {
-	read, found, err := s.store.BeginPulseScheduleRead(ctx, key)
-	if err != nil {
-		return err
+	for attempt := 0; ; attempt++ {
+		read, found, err := s.store.BeginPulseScheduleRead(ctx, key)
+		if err != nil || !found {
+			return err
+		}
+		batch, err := s.pulseSummaryCandidates(ctx, read, now)
+		if err != nil || len(batch) == 0 {
+			read.Close()
+			return err
+		}
+		err = s.store.CommitPulseSummaries(ctx, key, batch, pulseSummaryDispatch, read)
+		read.Close()
+		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
+			return err
+		}
+		// Rebuild the same window after releasing the old feed and its budget.
+		if err := s.store.RefreshInstalledMetadataSource(ctx, key); err != nil {
+			return err
+		}
 	}
-	if !found {
-		return nil
-	}
-	defer read.Close()
+}
+
+func (s *server) pulseSummaryCandidates(ctx context.Context, read *store.PulseRead, now time.Time) ([]store.PulseSummaryCandidate, error) {
 	if !workspaceFeatureEnabled(read.Snapshot.WorkspaceSettings, "pulse") {
-		return nil
+		return nil, nil
 	}
 	if err := read.LoadSchedule(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	metadata := domain.Bootstrap{Workspace: read.Snapshot.Workspace, WorkspaceSettings: read.Snapshot.WorkspaceSettings,
 		Settings: read.Snapshot.Settings, UserSettings: read.Snapshot.UserSettings, TeamSettings: read.Snapshot.TeamSettings}
@@ -128,7 +144,7 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 	// wrote anything (the metadata user list only grows on writes).
 	members, err := read.ScheduleMembers(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	zones := pulseZones{}
 	var candidates []store.PulseScheduleMember
@@ -149,11 +165,11 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		candidates = append(candidates, member)
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
 	memberships, err := s.store.ListTeamMembers(ctx, metadata.Workspace.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byUser := map[string][]domain.TeamMember{}
 	for _, membership := range memberships {
@@ -186,10 +202,10 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		}
 	}
 	if len(due) == 0 {
-		return nil
+		return nil, nil
 	}
 	if err := read.LoadFeed(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	{
 		snapshot := read.Snapshot
@@ -222,7 +238,7 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 		}
 		candidatesForWrite = append(candidatesForWrite, candidate)
 	}
-	return s.store.CommitPulseSummaries(ctx, key, candidatesForWrite, pulseSummaryDispatch)
+	return candidatesForWrite, nil
 }
 
 func pulseSummaryDispatch(input store.PulseSummaryDispatchInput) (store.PulseSummaryDispatch, error) {

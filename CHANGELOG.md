@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Pulse summaries include updates and time zone changes saved on another server before the summary is sent.
 - The API now checks personal settings and workspace preferences consistently regardless of capitalization. A single update can’t use two spellings of the same setting.
 - When team permissions change in quick succession, Flow pauses briefly before checking access again so team requests are less likely to fail.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.

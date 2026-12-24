@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"testing"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestPulseSummaryPeerCommit(t *testing.T) {
-	for _, change := range []string{"post", "timezone", "post during preparation"} {
+	for _, change := range []string{"post", "timezone", "post during preparation", "busy until next tick"} {
 		t.Run(change, func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			writer := openScaleServerTestStore(t, config)
@@ -58,25 +59,46 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 				})
 				end = end.Add(5 * time.Hour)
 			}
-			first := true
+			attempts := 0
 			peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
-				if first && change == "post during preparation" {
-					first = false
+				attempts++
+				if attempts == 1 && change == "post during preparation" {
 					save(post)
+				}
+				if change == "busy until next tick" && attempts <= 3 {
+					save(func(data *domain.Bootstrap) {
+						post(data)
+						data.ProjectUpdates[project][0].Body = strconv.Itoa(attempts)
+					})
 				}
 				return apply()
 			}))
-			if err := (&server{store: peer}).preparePulseSummaries(ctx, ws, end.Add(time.Hour)); err != nil {
+			cursor := func() time.Time {
+				t.Helper()
+				rows, err := writer.ReadCanonicalRecords(ctx, ws, []store.RecordKey{{Kind: "settings", ID: "pulseDeliveryCursors"}}, "detail")
+				var got map[string]time.Time
+				if err != nil || len(rows.Items) != 1 || json.Unmarshal(rows.Items[0].Data, &got) != nil {
+					t.Fatal("read cursor", err)
+				}
+				return got[id]
+			}
+			scheduler := &server{store: peer}
+			if change == "busy until next tick" {
+				err := scheduler.preparePulseSummaries(ctx, ws, end.Add(time.Hour))
+				if !errors.Is(err, store.ErrResourceAccessChanged) || attempts != 3 || !cursor().Equal(end.Add(-24*time.Hour)) {
+					t.Fatalf("expected an open window after three changes, attempts=%d cursor=%v err=%v", attempts, cursor(), err)
+				}
+			}
+			if err := scheduler.preparePulseSummaries(ctx, ws, end.Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
-			cursor, err := writer.ReadCanonicalRecords(ctx, ws, []store.RecordKey{{Kind: "settings", ID: "pulseDeliveryCursors"}}, "detail")
-			var got map[string]time.Time
-			if err != nil || len(cursor.Items) != 1 || json.Unmarshal(cursor.Items[0].Data, &got) != nil || !got[id].Equal(end) {
-				t.Errorf("cursor = %v, want %v (%v)", got[id], end, err)
+			got := cursor()
+			if !got.Equal(end) {
+				t.Errorf("cursor = %v, want %v", got, end)
 			}
 			n, err := writer.NotificationRecord(ctx, ws, id, "pulse_"+id+"_"+strconv.FormatInt(end.Unix(), 10))
 			if err != nil || n.Payload == nil || !slices.Equal(n.Payload.UpdateIDs, []string{"window-update"}) {
-				t.Fatalf("missing scheduled update at cursor %v (%v)", got[id], err)
+				t.Fatalf("missing scheduled update at cursor %v (%v)", got, err)
 			}
 		})
 	}

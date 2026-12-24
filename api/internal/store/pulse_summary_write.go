@@ -85,8 +85,9 @@ func pulseSummaryField(source *metadataLogicalSource, name string) metadataLogic
 
 // CommitPulseSummaries is a trusted bounded scheduler writer. The caller keeps
 // its original MutateWorkspace callback off mode. Input End values come from
-// pulseWindow and are UTC. No issue or existing content records are hydrated.
-func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string, candidates []PulseSummaryCandidate, prepare func(PulseSummaryDispatchInput) (PulseSummaryDispatch, error)) error {
+// pulseWindow and are UTC. The scheduler keeps its preparation read open
+// through this call. No issue or existing content records are hydrated.
+func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string, candidates []PulseSummaryCandidate, prepare func(PulseSummaryDispatchInput) (PulseSummaryDispatch, error), prepared ...*PulseRead) error {
 	if !s.BoundedMetadataEnabled() {
 		return ErrBoundedMetadataCoverage
 	}
@@ -96,7 +97,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 	if len(candidates) == 0 {
 		return ctx.Err()
 	}
-	if prepare == nil {
+	if prepare == nil || len(prepared) > 1 || len(prepared) == 1 && (prepared[0] == nil || prepared[0].store != s) {
 		return ErrMetadataRecordQuery
 	}
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
@@ -217,6 +218,14 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return ErrResourceAccessChanged
 		}
 		exactSource := source.Stamp() == baseStamp
+		// The writer can refresh its source after the scheduler has selected
+		// updates. A newer source requires new candidates, even for empty feeds.
+		if len(prepared) != 0 {
+			feed := prepared[0].source
+			if !exactSource || source.behind.Load() || feed == nil || feed.behind.Load() || feed.Stamp() != baseStamp {
+				return ErrResourceAccessChanged
+			}
+		}
 		if s.coordinator != nil && !exactSource {
 			return ErrConcurrentWrite
 		}
