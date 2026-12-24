@@ -436,6 +436,16 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 		project := f.project(t, "Project of another team", authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": "Other", "key": "OTH"}, "", http.StatusCreated).ID)
 		id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Two teams", "teamIds": []string{f.public}, "projectIds": []string{project}}, f.key, http.StatusCreated).ID
 		key := linkEditor{f, http.DefaultClient, scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})}
+		workspace := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Already saved", "content": "Same"}, f.key, http.StatusCreated)
+		save := func(title string) (int, string) {
+			return key.tool(t, "save_document", map[string]any{"id": workspace.ID, "title": title})
+		}
+		if status, body := save(workspace.Title); status != http.StatusOK || !strings.Contains(body, "unchanged") {
+			t.Errorf("unchanged workspace document returned %d without a receipt", status)
+		}
+		if status, _ := save("New title"); status != http.StatusForbidden {
+			t.Errorf("workspace document edit returned %d", status)
+		}
 		for _, path := range []string{"", "/history", "/comments", "/permissions", "/access", "/subscribers"} {
 			if status, body := own(key, id, path)(http.MethodGet, nil); status != http.StatusOK {
 				t.Errorf("GET %s: %d %.200s", path, status, body)

@@ -235,7 +235,8 @@ func documentRoleFor(s *server, data *domain.Bootstrap, directory memberDirector
 // All recipients share the document's teams and ancestors. Each recipient
 // still needs a separate viewer scope and their own user grants.
 func documentRecipientRoles(s *server, data *domain.Bootstrap, directory memberDirectory, document domain.Document) func(string) string {
-	policy := store.DocumentRolePolicy(*data, document)
+	policy := *data
+	relevant := store.SelectDocumentRoleTeams(&policy, document)
 	return func(userID string) string {
 		user := directory.user(data, userID)
 		if user == nil {
@@ -265,7 +266,12 @@ func documentRecipientRoles(s *server, data *domain.Bootstrap, directory memberD
 		if s.authDisabled {
 			return "owner"
 		}
-		return store.NewDocumentRoleEvaluator(view, nil).Role(document)
+		if view.ViewerTeamIDs != nil {
+			view.ViewerTeamIDs = filterOwned(view.ViewerTeamIDs, func(id string) bool { return relevant[id] })
+		} else {
+			view.TeamMembers = filterOwned(view.TeamMembers, func(m domain.TeamMember) bool { return m.UserID == user.ID && relevant[m.TeamID] })
+		}
+		return store.DocumentPolicyRole(&view, document)
 	}
 }
 

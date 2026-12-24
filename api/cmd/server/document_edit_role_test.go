@@ -204,6 +204,45 @@ func TestDocumentEditAsksForPresentTeam(t *testing.T) {
 	}
 }
 
+func TestDocumentFavoriteWithSelectedTeamKey(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	if !f.peers.stores[0].BoundedMetadataEnabled() {
+		t.Fatal("document edit check requires bounded metadata")
+	}
+	project := f.project(t, "Private project", f.private)
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{
+		"title": "Shared document", "teamIds": []string{f.public}, "projectIds": []string{project},
+	}, f.key, http.StatusCreated)
+	path := "/api/documents/" + doc.ID
+	// Both editors rely on the workspace grant through the private project.
+	authRequest[any](t, f.admin, http.MethodPut, f.host.URL+path+"/permissions", map[string]any{
+		"permissions": []map[string]string{{"subjectType": "workspace", "role": "editor"}},
+	}, f.key, http.StatusOK)
+	keyFor := func(t *testing.T, client *http.Client, team string) linkEditor {
+		t.Helper()
+		token := createAPIKey(t, f.host, client, f.key, map[string]any{
+			"name": "Favorites", "scopes": []string{"read", "write"}, "teamRestriction": "selected", "teamIds": []string{team},
+		})
+		return linkEditor{f, http.DefaultClient, token}
+	}
+	for _, role := range []string{"admin", "member"} {
+		t.Run(role, func(t *testing.T) {
+			client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, role, idgen.New("favorite-")+"@example.test", role, f.public, f.private)
+			editor := keyFor(t, client, f.public)
+			if status, _ := editor.send(t, http.MethodGet, path, nil); status != http.StatusOK {
+				t.Fatalf("GET returned %d, want 200", status)
+			}
+			if status, _ := editor.send(t, http.MethodPatch, path, map[string]any{"favorite": true}); status != http.StatusOK {
+				t.Errorf("favorite PATCH returned %d, want 200", status)
+			}
+		})
+	}
+	other := keyFor(t, f.admin, f.openTeam(t, nil))
+	if status, _ := other.send(t, http.MethodPatch, path, map[string]any{"favorite": true}); status != http.StatusForbidden {
+		t.Errorf("favorite PATCH with an unrelated team returned %d, want 403", status)
+	}
+}
+
 // Restoring a deleted document asks for the same access, by both routes. A
 // document whose team was removed can still be restored by an admin.
 func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
@@ -387,6 +426,28 @@ func TestDocumentOfArchivedTeamComesBack(t *testing.T) {
 	for index, route := range []string{"document", "trash"} {
 		t.Run(route, func(t *testing.T) {
 			workspace := "/api/workspaces/" + f.key
+			t.Run("public project", func(t *testing.T) {
+				team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+workspace+"/teams", map[string]any{"name": "Public " + route, "key": "PUB" + string(rune('A'+index))}, "", http.StatusCreated)
+				project := f.project(t, "Public project", team.ID)
+				doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Public plan", "projectIds": []string{project}}, f.key, http.StatusCreated)
+				if len(doc.TeamIDs) != 0 || !slices.Contains(doc.InheritedTeamIDs, team.ID) {
+					t.Fatal("expected an inherited team only")
+				}
+				path := "/api/documents/" + doc.ID
+				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
+				entries := f.bootstrap(t).Trash
+				index := slices.IndexFunc(entries, func(entry domain.TrashEntry) bool { return entry.ResourceID == doc.ID })
+				if index < 0 {
+					t.Fatal("expected deleted project document")
+				}
+				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+workspace+"/teams/"+team.ID, nil, "", http.StatusNoContent)
+				restore := path + "/restore"
+				if route == "trash" {
+					restore = "/api/trash/" + entries[index].ID + "/restore"
+				}
+				authRequest[any](t, client, http.MethodPost, f.host.URL+restore, nil, f.key, http.StatusOK)
+				authRequest[domain.Document](t, client, http.MethodGet, f.host.URL+path, nil, f.key, http.StatusOK)
+			})
 			team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+workspace+"/teams", map[string]any{"name": "Archived " + route, "key": "BCK" + string(rune('A'+index)), "private": true}, "", http.StatusCreated).ID
 			id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Deleted", "projectIds": []string{f.project(t, "Project of the team", team)}}, f.key, http.StatusCreated).ID
 			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
@@ -468,8 +529,12 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		}
 		document.Permissions = nil
 		document.Creator = data.Viewer
-		if role := documentRole(s, data, document); role != "none" {
-			t.Errorf("creator without reading has role %q", role)
+		for _, doc := range []domain.Document{document, {Creator: data.Viewer, InheritedTeamIDs: document.TeamIDs}} {
+			live := documentRole(s, data, doc)
+			deleted := documentRole(s, data, deletedDocumentPolicy(data, doc))
+			if live != "none" || deleted != live {
+				t.Errorf("creator without a grant after leaving the team: live %q, deleted %q", live, deleted)
+			}
 		}
 	})
 	session := httptest.NewRequest(http.MethodGet, "/api/documents/document", nil)
@@ -479,6 +544,22 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 	}
 	person, application := domain.User{ID: viewer, Active: true}, domain.User{ID: viewer, Active: true, App: true}
 	t.Run("administrator on retired teams", func(t *testing.T) {
+		for _, test := range []struct {
+			inherited []string
+			want      string
+		}{
+			{[]string{"archived"}, "owner"},
+			{[]string{"archived", "private"}, "none"},
+			{[]string{"archived", "archived private"}, "none"},
+			{[]string{"archived child"}, "none"},
+		} {
+			data := rows(person, "admin", "")
+			doc := domain.Document{InheritedTeamIDs: test.inherited, Permissions: []domain.DocumentPermission{{SubjectType: "workspace", Role: "editor"}}}
+			read, _ := store.DocumentReading(data, doc)
+			if role := store.DocumentRole(data, doc, nil); role != test.want || read != (role != "none") || adminMayRestoreDocument(s, session, data, doc) != read {
+				t.Errorf("inherited %v: read %t, role %q, want %q", test.inherited, read, role, test.want)
+			}
+		}
 		// Main admits all five team shapes. Only a private boundary
 		// outside the administrator's memberships changes that answer.
 		for _, test := range []struct{ team, joined, want string }{
@@ -508,6 +589,74 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		{grant("team", "open", "editor")}, {grant("team", "private", "editor")}, {grant("team", "archived", "editor")},
 		{grant("user", viewer, "viewer"), grant("team", "open", "editor")}, {grant("user", viewer, "owner")},
 	}
+	t.Run("recipient memberships", func(t *testing.T) {
+		actor := domain.User{ID: "actor", Active: true}
+		data := rows(actor, "member", "")
+		data.ViewerTeamIDs = []string{"private"}
+		data.TeamSettings["removed"] = domain.TeamSettings{ParentTeamID: "private"}
+		data.Teams = append(data.Teams, domain.Team{ID: "leaf"})
+		data.TeamSettings["leaf"] = domain.TeamSettings{ParentTeamID: "below"}
+		recipientGrants := append(slices.Clone(grants), []domain.DocumentPermission{grant("team", "removed", "editor")}, []domain.DocumentPermission{grant("team", "", "editor")})
+		check := func(user domain.User, role, joined string, ids []string, loaded bool) {
+			data.TeamMembers = []domain.TeamMember{{TeamID: joined, UserID: user.ID, Role: "member"}}
+			directory := memberDirectory{
+				loaded: loaded,
+				users:  map[string]domain.User{viewer: user, actor.ID: actor},
+				roles:  map[string]string{viewer: role, actor.ID: data.ViewerRole},
+				teams:  map[string][]string{viewer: ids},
+			}
+			view := data
+			view.Viewer, view.ViewerRole, view.ViewerTeamIDs = user, role, ids
+			if loaded {
+				view.TeamMembers = nil
+			}
+			key := &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"open", "leaf", "removed", ""}}
+			if user.App {
+				key.Actor = "app"
+			}
+			for _, teams := range append(slices.Clone(links), []string{""}) {
+				for _, inherited := range [][]string{nil, {"below"}, {"removed"}, {"archived private"}, {"leaf"}} {
+					for _, permissions := range recipientGrants {
+						for _, restricted := range []bool{false, true} {
+							doc := domain.Document{Creator: actor, TeamIDs: teams, InheritedTeamIDs: inherited, Permissions: permissions, Restricted: restricted}
+							// Keep the original memberships on the same document team graph.
+							full := view
+							store.SelectDocumentRoleTeams(&full, doc)
+							for _, credential := range []*domain.APIKey{nil, key} {
+								want := store.NewDocumentRoleEvaluator(full, credential).Role(doc)
+								if got := store.DocumentRole(view, doc, credential); got != want {
+									t.Fatalf("%s joined %q ids %#v selected %t teams %v inherited %v grants %v restricted %t: single %q, full %q", role, joined, ids, credential != nil, teams, inherited, permissions, restricted, got, want)
+								}
+							}
+							roleFor := documentRecipientRoles(s, &data, directory, doc)
+							if got, want := roleFor(viewer), store.DocumentRole(view, doc, nil); got != want {
+								t.Fatalf("%s joined %q ids %#v loaded %t teams %v inherited %v grants %v restricted %t: got %q, want %q", role, joined, ids, loaded, teams, inherited, permissions, restricted, got, want)
+							}
+							data.Notifications = append(data.Notifications[:0], domain.Notification{RecipientID: viewer})
+							if got, want := roleFor(actor.ID), store.DocumentRole(data, doc, nil); got != want {
+								t.Fatalf("actor after %s: got %q, want %q for %+v", role, got, want, doc)
+							}
+						}
+					}
+				}
+			}
+		}
+		for _, role := range []string{"member", "guest", "admin", "owner", "app"} {
+			for _, joined := range []string{"open", "private", "below", "archived", "archived private", "removed", ""} {
+				user := person
+				if role == "app" {
+					user = application
+					user.AppTeamIDs = []string{joined}
+				}
+				// Only a nil list without a loaded directory uses the snapshot.
+				check(user, role, joined, nil, false)
+				check(user, role, joined, nil, true)
+				check(user, role, joined, []string{}, false)
+				check(user, role, joined, []string{"unrelated"}, false)
+				check(user, role, joined, []string{"unrelated", joined}, true)
+			}
+		}
+	})
 	t.Run("a key keeps the grant on a document with a private link", func(t *testing.T) {
 		data := rows(person, "admin", "open")
 		doc := domain.Document{ID: "test", TeamIDs: []string{"open"}, InheritedTeamIDs: []string{"private"}, Permissions: []domain.DocumentPermission{grant("user", viewer, "viewer")}}

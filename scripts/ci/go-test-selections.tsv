@@ -358,6 +358,7 @@ dialect	./cmd/server	TestDocumentCheckpointUnversionedBody
 dialect	./cmd/server	TestDocumentCheckpointWaiterBase
 dialect	./cmd/server	TestDocumentCheckpointWaiterReceipt
 dialect	./cmd/server	TestDocumentCommentEpochRetry
+dialect	./cmd/server	TestDocumentCreatorTrashAccess
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag
 dialect	./cmd/server	TestDocumentDetailSnapshotCheckpoint
@@ -369,6 +370,7 @@ dialect	./cmd/server	TestDocumentEditByPreviousSlug
 dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentEditPersistsOwner
 dialect	./cmd/server	TestDocumentEventSourceDifferential
+dialect	./cmd/server	TestDocumentFavoriteWithSelectedTeamKey
 dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites

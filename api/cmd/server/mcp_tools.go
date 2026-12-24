@@ -778,13 +778,17 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 				visible[item.ID] = item
 			}
 		}
+		workspaceRoles := store.NewDocumentRoleEvaluator(data, nil)
 		data.Documents = []domain.Document{}
 		for _, item := range documents {
 			if projected, ok := visible[item.ID]; ok {
 				data.Documents = append(data.Documents, projected)
 			} else if !item.Restricted && len(item.TeamIDs) == 0 && len(item.InheritedTeamIDs) == 0 {
-				// MCP workspace documents retain their workspace access.
-				item.ProjectedRole = projectedDocumentRole(item)
+				// Workspace documents keep their role with only the key's team grants.
+				item.Permissions = filterOwned(item.Permissions, func(p domain.DocumentPermission) bool {
+					return p.SubjectType != "team" || allowed(p.SubjectID)
+				})
+				item.ProjectedRole = workspaceRoles.Role(item)
 				data.Documents = append(data.Documents, item)
 			}
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,6 +114,121 @@ func TestDocumentRetiredTeamAccess(t *testing.T) {
 					code, _ = caller.send(t, http.MethodPost, "/api/documents/"+restore+"/restore", nil)
 					if visible && code != http.StatusOK || !visible && code != http.StatusForbidden {
 						t.Errorf("restore returned %d", code)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Create and delete through the API so the live and deleted copies start
+// with the same personal grant, including when the sharing list is cleared.
+func TestDocumentCreatorTrashAccess(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	root := f.host.URL
+	teams := root + "/api/workspaces/" + f.key + "/teams"
+	for _, test := range []struct {
+		name, key string
+		private   bool
+	}{
+		{"archived public", "PUB", false},
+		{"removed", "GON", false},
+		{"archived private", "PVT", true},
+		{"left private team", "LEFT", true},
+		{"demoted administrator", "DEM", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			team := authRequest[domain.Team](t, f.admin, http.MethodPost, teams, map[string]any{"name": test.name, "key": test.key, "private": test.private}, "", http.StatusCreated)
+			role := "member"
+			if test.key == "DEM" {
+				role = "admin"
+			}
+			client, creator := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Creator", idgen.New("creator-")+"@example.test", role, f.public, team.ID)
+			project := f.project(t, "Project "+test.key, team.ID)
+			// One live copy, one for each restore route and one for permanent deletion.
+			var docs [2][4]string
+			for i, link := range []string{"direct", "inherited"} {
+				input := map[string]any{"title": "Plan " + link, "teamIds": []string{team.ID}}
+				if i == 1 {
+					input = map[string]any{"title": "Plan " + link, "projectIds": []string{project}}
+				}
+				for j := range docs[i] {
+					doc := authRequest[domain.Document](t, client, http.MethodPost, root+"/api/documents", input, f.key, http.StatusCreated)
+					if doc.Creator.ID != creator.ID || i == 0 && !slices.Contains(doc.TeamIDs, team.ID) || i == 1 && (len(doc.TeamIDs) != 0 || !slices.Contains(doc.InheritedTeamIDs, team.ID)) {
+						t.Fatalf("unexpected %s document", link)
+					}
+					docs[i][j] = doc.ID
+					path := root + "/api/documents/" + doc.ID
+					if test.key != "LEFT" && test.key != "DEM" {
+						authRequest[any](t, client, http.MethodPut, path+"/permissions", map[string]any{"permissions": []domain.DocumentPermission{}}, f.key, http.StatusOK)
+					}
+					if j != 0 {
+						authRequest[any](t, client, http.MethodDelete, path, nil, f.key, http.StatusNoContent)
+					}
+				}
+			}
+			switch test.key {
+			case "LEFT":
+				if err := f.repository.SetTeamMembership(t.Context(), f.data.Workspace.ID, team.ID, creator.ID, "member", false); err != nil {
+					t.Fatal(err)
+				}
+			case "DEM":
+				if err := f.repository.UpdateMemberRole(t.Context(), f.data.Workspace.ID, creator.ID, "member"); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				authRequest[any](t, f.admin, http.MethodDelete, teams+"/"+team.ID, nil, "", http.StatusNoContent)
+				if test.key == "GON" {
+					if err := f.peers.servers[0].purgeTeam(t.Context(), f.key, team.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			data := authRequest[domain.Bootstrap](t, client, http.MethodGet, root+"/api/bootstrap", nil, f.key, http.StatusOK)
+			if data.ViewerRole != "member" {
+				t.Fatalf("creator role %q", data.ViewerRole)
+			}
+			if test.key == "LEFT" && slices.ContainsFunc(data.TeamMembers, func(m domain.TeamMember) bool { return m.UserID == creator.ID && m.TeamID == team.ID }) {
+				t.Fatal("creator still in team")
+			}
+			trash := func(t *testing.T, id string) string {
+				t.Helper()
+				for _, entry := range data.Trash {
+					if entry.ResourceID != id {
+						continue
+					}
+					doc := decodeInto[domain.Document](t, entry.Payload)
+					if doc.ID != id || doc.Creator.ID != creator.ID || !slices.ContainsFunc(doc.Permissions, func(g domain.DocumentPermission) bool {
+						return g.SubjectType == "user" && g.SubjectID == creator.ID && g.Role == "owner"
+					}) {
+						t.Fatal("missing creator owner grant in trash")
+					}
+					return root + "/api/trash/" + entry.ID
+				}
+				t.Fatal("missing deleted document")
+				return ""
+			}
+			for i, link := range []string{"direct", "inherited"} {
+				t.Run(link, func(t *testing.T) {
+					live := root + "/api/documents/" + docs[i][0]
+					authRequest[domain.Document](t, client, http.MethodGet, live, nil, f.key, http.StatusOK)
+					authRequest[any](t, client, http.MethodPatch, live, map[string]any{"title": "Revised"}, f.key, http.StatusOK)
+					authRequest[any](t, client, http.MethodDelete, live, nil, f.key, http.StatusNoContent)
+					authRequest[any](t, client, http.MethodDelete, trash(t, docs[i][3]), nil, f.key, http.StatusNoContent)
+					for j, id := range docs[i][1:3] {
+						path := root + "/api/documents/" + id
+						entry := trash(t, id)
+						if doc := authRequest[domain.Document](t, client, http.MethodGet, path, nil, f.key, http.StatusOK); doc.DeletedAt == nil {
+							t.Fatal("expected a deleted document")
+						}
+						restore := path
+						if j == 1 {
+							restore = entry
+						}
+						authRequest[any](t, client, http.MethodPost, restore+"/restore", nil, f.key, http.StatusOK)
+						if doc := authRequest[domain.Document](t, client, http.MethodGet, path, nil, f.key, http.StatusOK); doc.ID != id || doc.DeletedAt != nil {
+							t.Fatal("expected the restored document")
+						}
 					}
 				})
 			}
