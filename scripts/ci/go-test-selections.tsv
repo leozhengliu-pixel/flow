@@ -84,6 +84,7 @@ dialect	./cmd/server	TestAccountRoutesDifferential
 dialect	./cmd/server	TestAccountSettings
 dialect	./cmd/server	TestAccountSettingsAdapter
 dialect	./cmd/server	TestAccountSettingsThemeSync
+dialect	./cmd/server	TestAdvancedScheduleReplacesDeletedReminder
 dialect	./cmd/server	TestAdvancedScheduleTickerDueGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
@@ -296,6 +297,7 @@ dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
@@ -1452,6 +1454,8 @@ dialect	./internal/store	TestIssueFrameValuesFinalCancellationDropsColumns
 dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
+dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
+dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMutationRows

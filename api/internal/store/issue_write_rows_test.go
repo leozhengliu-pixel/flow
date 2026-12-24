@@ -671,3 +671,74 @@ func TestIssueWriteStatementsPerNotification(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueInboxDeliveryAcrossChunks(t *testing.T) {
+	f := issueRows(t, false, 1)
+	ctx := f.context(t)
+	tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	tx.beginIssueInbox()
+	notifications := make([]domain.Notification, 501)
+	for i := range notifications {
+		notifications[i] = domain.Notification{ID: f.notice(i), IssueID: f.issue.ID}
+	}
+	notifications[500] = domain.Notification{ID: f.notice(0), IssueID: "other"}
+	deliveries, err := issueNotificationDeliveries(ctx, tx, f.workspace, notifications)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := domain.Bootstrap{NotificationDeliveries: deliveries}
+	_, err = tx.mutateWithIssueInbox(&data, func(data *domain.Bootstrap) (string, error) {
+		seen := map[string]int{}
+		for i, d := range data.NotificationDeliveries {
+			seen[d.Channel]++
+			if d.Channel == "chat" && seen[d.Channel] == 1 || d.Channel == "email" && seen[d.Channel] == 2 {
+				data.NotificationDeliveries[i].Status = "delivered"
+			}
+		}
+		if seen["chat"] != 2 || seen["email"] != 2 {
+			t.Fatalf("deliveries across chunks: %v", seen)
+		}
+		return f.issue.ID, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.writeIssueInbox(ctx, f.workspace, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if chat, email := f.status(t, 0, "chat"), f.status(t, 0, "email"); chat != "pending" || email != "delivered" {
+		t.Fatalf("last values: chat %s, email %s", chat, email)
+	}
+}
+
+func TestIssueInboxRechecksRepeatedNotification(t *testing.T) {
+	externalIssueRows(t)
+	f := issueRows(t, true, 1)
+	calls := 0
+	err := issueRowsWriters()[0].run(t, f, f.context(t), func(data *domain.Bootstrap) {
+		calls++
+		if calls == 1 {
+			now := time.Now().UTC()
+			if _, err := f.other.UpdateNotificationRecord(t.Context(), f.workspace, f.viewer.ID, f.notice(0), "notification.updated", nil, func(n *domain.Notification) { n.ReadAt = &now }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		next := data.Notifications[0]
+		next.OccurrenceCount++
+		data.Notifications = append(data.Notifications, next)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n domain.Notification
+	if calls != 2 || !f.row(t, "notification", f.notice(0), &n) || n.ReadAt == nil || n.OccurrenceCount != 2 {
+		t.Fatalf("want one retry with the read notification, got %d attempts and %+v", calls, n)
+	}
+}
