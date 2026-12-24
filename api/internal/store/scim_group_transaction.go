@@ -87,18 +87,9 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			if err != nil {
 				return err
 			}
-			targets = append(slices.Clone(ids), admins...)
-			slices.Sort(targets)
-			targets = slices.Compact(targets)
-			// Only the workspace role changes. Lock these rows together before
-			// checking the viewer or choosing the administrator to retain.
-			if tx.dialect != "sqlite" {
-				for chunk := range slices.Chunk(targets, 500) {
-					clause, args := bindList("user_id", chunk)
-					if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id FOR UPDATE", append([]any{ws}, args...)...); err != nil {
-						return err
-					}
-				}
+			targets, err = lockSCIMRoleTargets(ctx, tx, ws, ids, admins)
+			if err != nil {
+				return err
 			}
 		}
 		if roles || create != nil {
@@ -242,4 +233,47 @@ func scimRoleChanges(ctx context.Context, tx *sqlTx, ws string, ids []string) (m
 		}
 	}
 	return states, roles, nil
+}
+
+func lockSCIMRoleTargets(ctx context.Context, tx *sqlTx, ws string, ids, admins []string) ([]string, error) {
+	targets := append(slices.Clone(ids), admins...)
+	slices.Sort(targets)
+	targets = slices.Compact(targets)
+	// Lock the memberships together before
+	// checking the viewer or choosing the administrator to retain.
+	if tx.dialect != "sqlite" {
+		for chunk := range slices.Chunk(targets, 500) {
+			clause, args := bindList("user_id", chunk)
+			if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND "+clause+" ORDER BY user_id FOR UPDATE", append([]any{ws}, args...)...); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return targets, nil
+}
+
+// Lock the subject and directory administrators in one membership pass.
+// A concurrent promotion can change the selection before the workspace lock.
+func (s *SQLiteStore) lockSCIMUserRoles(ctx context.Context, tx *sqlTx, ws, user string) (lockedViewer, []string, error) {
+	if tx.dialect == "sqlite" {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return lockedViewer{}, nil, err
+		}
+	} else if err := lockMembershipAccount(ctx, tx, user); err != nil {
+		return lockedViewer{}, nil, err
+	}
+	admins, err := scimAdministrators(ctx, tx, ws)
+	if err != nil {
+		return lockedViewer{}, nil, err
+	}
+	if _, err := lockSCIMRoleTargets(ctx, tx, ws, []string{user}, admins); err != nil {
+		return lockedViewer{}, nil, err
+	}
+	if tx.dialect != "sqlite" {
+		if err := lockDepartingTeams(ctx, tx, ws, user); err != nil {
+			return lockedViewer{}, nil, err
+		}
+	}
+	v, err := s.lockViewerAfterMemberships(ctx, tx, ws, user)
+	return v, admins, err
 }

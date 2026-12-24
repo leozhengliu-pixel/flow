@@ -401,6 +401,7 @@ func (s *server) scimUsers(w http.ResponseWriter, r *http.Request) {
 	// it does, and the account's own settings are left alone.
 	pending := item.LinkedExisting && item.MemberStatus == ""
 	s.recordSCIMAudit(r, workspaceKey, []scimAuditEntry{scimUserAudit(action, item, map[string]any{"role": item.Role, "active": item.Active(), "linkedExistingAccount": item.Linked, "invitationPending": pending && input.Active})})
+	s.auditSCIMReleasedRoles(r, workspaceKey, workspaceID, item)
 	s.sendSCIMInvitation(r, item)
 	if !pending {
 		s.applySCIMProfileSettings(r.Context(), workspaceKey, item.User.ID, store.SCIMProfile{}, item.Profile)
@@ -490,6 +491,7 @@ func (s *server) scimUser(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(context.WithoutCancel(r.Context()))
 	s.sendSCIMInvitation(r, item)
+	s.auditSCIMReleasedRoles(r, workspaceKey, workspaceID, item)
 	entries := []scimAuditEntry{}
 	changed := scimChangedAttributes(scimUserResource(base, current), scimUserResource(base, item))
 	extra := map[string]any{}

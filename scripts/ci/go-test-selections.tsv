@@ -673,6 +673,7 @@ dialect	./cmd/server	TestSCIMMemberRemovalConflict
 dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
+dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
 dialect	./cmd/server	TestScaleAIConversationGolden

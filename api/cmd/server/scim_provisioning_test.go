@@ -1012,3 +1012,77 @@ func TestSCIMCreateUserUniquenessAtCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestSCIMUserAdministratorHandover(t *testing.T) {
+	for _, path := range []string{"create", "put", "patch", "activate"} {
+		t.Run(path, func(t *testing.T) {
+			f, db := scimAuditDatabase(t)
+			users := "/scim/v2/" + db.key + "/Users"
+			post := func(name, role string, active bool) string {
+				body := f.call(t, http.MethodPost, users, map[string]any{"userName": db.key + name + "@example.test", "roles": []string{role}, "active": active}, http.StatusCreated)
+				db.trackSCIMUser(t, body)
+				return body["id"].(string)
+			}
+			a := post("first", "admin", true)
+			members, err := db.repo.ListMembers(t.Context(), db.workspaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range members {
+				if m.User.ID != a && workspaceAdminRole(m.Role) {
+					if err := db.repo.UpdateMemberRole(t.Context(), db.workspaceID, m.User.ID, "member"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			f.call(t, http.MethodPatch, users+"/"+a, `{"Operations":[{"op":"replace","path":"roles","value":["member"]}]}`, http.StatusOK)
+			check := func(id, want string) {
+				t.Helper()
+				if role, status, err := db.repo.WorkspaceRole(t.Context(), db.workspaceID, id); err != nil || role != want || status != "active" {
+					t.Fatalf("want %s, got %s %s: %v", want, role, status, err)
+				}
+			}
+			check(a, "admin")
+			notified := 0
+			db.repo.SetAccountAccessSink(func(id string) {
+				if id == a {
+					notified++
+				}
+			})
+			defer db.repo.SetAccountAccessSink(nil)
+			var b string
+			switch path {
+			case "create":
+				b = post("next", "admin", true)
+			case "activate":
+				b = post("next", "admin", false)
+				check(a, "admin")
+				f.call(t, http.MethodPatch, users+"/"+b, `{"Operations":[{"op":"replace","path":"active","value":true}]}`, http.StatusOK)
+			case "put":
+				b = post("next", "member", true)
+				f.call(t, http.MethodPut, users+"/"+b, map[string]any{"userName": db.key + "next@example.test", "roles": []string{"owner"}}, http.StatusOK)
+			case "patch":
+				b = post("next", "member", true)
+				f.call(t, http.MethodPatch, users+"/"+b, `{"Operations":[{"op":"replace","path":"roles","value":["admin"]}]}`, http.StatusOK)
+			}
+			if path == "put" {
+				check(b, "owner")
+			} else {
+				check(b, "admin")
+			}
+			check(a, "member")
+			n := 0
+			for _, entry := range auditLogOf(t, db.repo, db.key) {
+				if entry.Action == "role_changed" && entry.ResourceID == a {
+					n++
+					if entry.Metadata["roleBefore"] != "admin" || entry.Metadata["roleAfter"] != "member" {
+						t.Error("wrong handover roles")
+					}
+				}
+			}
+			if n != 1 || notified != 1 {
+				t.Fatalf("audits %d, notifications %d", n, notified)
+			}
+		})
+	}
+}

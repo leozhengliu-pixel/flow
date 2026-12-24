@@ -44,10 +44,11 @@ var ErrSCIMInvalid = errors.New("invalid SCIM value")
 const scimDeletedProvider = "scim_deleted"
 
 type SCIMUser struct {
-	User       domain.User
-	ExternalID string
-	UserName   string
-	Name       SCIMName
+	ReleasedRoles *SCIMGroupChanges `json:"-"`
+	User          domain.User
+	ExternalID    string
+	UserName      string
+	Name          SCIMName
 	// ExternalIDDefaulted is true when the IdP sent no externalId and the
 	// identity is keyed by userName; the resource then has no externalId.
 	ExternalIDDefaulted bool
@@ -693,8 +694,11 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 	var pending bool
 	var invitation *domain.Invitation
 	var item SCIMUser
+	var released SCIMGroupChanges
 	write := func(ctx context.Context, tx *sqlTx) error {
 		replaced, pending, invitation = "", false, nil
+		released = SCIMGroupChanges{}
+		var admins []string
 		if newAccount {
 			stamp := formatStoredTime(now)
 			_, err := tx.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, userID, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, "", nullableTime(input.Active && input.Email != "", now), boolInt(input.Active), stamp, stamp)
@@ -707,7 +711,7 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		if !input.Active {
 			v, err = s.lockDirectoryDeparture(ctx, tx, workspaceID, userID)
 		} else {
-			v, err = s.lockViewerTx(ctx, tx, workspaceID, userID)
+			v, admins, err = s.lockSCIMUserRoles(ctx, tx, workspaceID, userID)
 		}
 		if err != nil {
 			return err
@@ -775,8 +779,24 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 			}
 			return err
 		}
+		if input.Active && isWorkspaceAdminRole(role) {
+			current, err := scimAdministrators(ctx, tx, workspaceID)
+			if err != nil {
+				return err
+			}
+			subject := func(id string) bool { return id == userID }
+			admins = slices.DeleteFunc(admins, subject)
+			if !slices.Equal(admins, slices.DeleteFunc(current, subject)) {
+				return ErrConcurrentWrite
+			}
+		} else {
+			admins = nil
+		}
 		// Provisioning does not count as activity.
 		_, err = tx.ExecContext(ctx, "INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,NULL) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status=excluded.status", workspaceID, userID, role, status, formatStoredTime(now))
+		if err == nil && len(admins) > 0 {
+			replaced, err = s.applySCIMRoles(ctx, tx, v, admins, &released)
+		}
 		return err
 	}
 	// Read the resource before committing so a failed read also rolls back
@@ -804,6 +824,12 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 	ctx = context.WithoutCancel(ctx)
 	s.reloadReplacedViewer(ctx, replaced)
 	s.accountAccessChanged(userID)
+	if len(released.RolesAfter) > 0 {
+		item.ReleasedRoles = &released
+		for id := range released.RolesAfter {
+			s.accountAccessChanged(id)
+		}
+	}
 	if input.Active {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	}

@@ -115,6 +115,15 @@ func scimChangedAttributes(before, after map[string]any) []string {
 	return changed
 }
 
+// Keep the released member as the subject of the audit event.
+func (s *server) auditSCIMReleasedRoles(r *http.Request, key, ws string, item store.SCIMUser) {
+	if changes := item.ReleasedRoles; changes != nil {
+		for _, entry := range s.scimRoleChangeAudits(r.Context(), ws, changes.RolesBefore, changes.RolesAfter, nil) {
+			s.recordSCIMAudit(r, key, []scimAuditEntry{entry})
+		}
+	}
+}
+
 // scimRoleChangeAudits compares membership roles before and after a write
 // and returns one role_changed entry per member whose role changed.
 func (s *server) scimRoleChangeAudits(ctx context.Context, workspaceID string, before, after map[string]store.SCIMMemberState, extra map[string]any) []scimAuditEntry {
