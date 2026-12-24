@@ -452,6 +452,7 @@ dialect	./cmd/server	TestExportRecoveryRecentPage
 dialect	./cmd/server	TestExportRecoveryRemoval
 dialect	./cmd/server	TestExportRecoveryRetryAge
 dialect	./cmd/server	TestExportRecoveryStalePeer
+dialect	./cmd/server	TestExportRecoveryUnconfirmedCommit
 dialect	./cmd/server	TestExportRecoveryWriteFailures
 dialect	./cmd/server	TestExternalSignInBusyDoesNotAuditRefusal
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
