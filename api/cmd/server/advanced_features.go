@@ -599,16 +599,25 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store.TraceMutationStage(ctx, "edit_check")
-	base, err := s.applyDocumentUpdate(w, r, input, nil)
-	if errors.Is(err, store.ErrDocumentSaveInline) {
-		requestDocumentBody(r).installedSave = true
-		if s.authorizeInstalledWrite(w, r) {
-			_, err = s.applyDocumentUpdate(w, r, input, nil)
+	for round := 1; ; round++ {
+		var base domain.Document
+		base, err = s.applyDocumentUpdate(w, r, input, nil)
+		if errors.Is(err, store.ErrDocumentSaveInline) && !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+			requestDocumentBody(r).installedSave = true
+			if !s.authorizeInstalledWrite(w, r) {
+				return
+			}
+			base, err = s.applyDocumentUpdate(w, r, input, nil)
 		}
-	}
-	// The first attempt has rolled back. Fold the authorized version, then
-	// check the original edit once more against the new version.
-	if retryDocumentCheckpoint(r, input, err) {
+		if !retryDocumentCheckpoint(r, input, err) {
+			return
+		}
+		// A checkpoint can arrive on a newer base after authorization.
+		// Only an unversioned metadata edit can follow that base again.
+		if round == 3 || round == 2 && (input.ExpectedVersion != nil || input.ExpectedContentVersion != nil || installedDocumentTextSave(r)) {
+			writeVersionConflict(w, nil)
+			return
+		}
 		if installedDocumentTextSave(r) {
 			err = s.documentCheckpointBarrier(r, workspaceKey(r))
 		} else {
@@ -628,10 +637,6 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 			!errors.Is(err, store.ErrDocumentCheckpointConflict) && !errors.Is(err, errConflict)) {
 			writeSyncError(w, err)
 			return
-		}
-		_, err = s.applyDocumentUpdate(w, r, input, nil)
-		if errors.Is(err, store.ErrDocumentSavePendingCheckpoint) {
-			writeVersionConflict(w, nil)
 		}
 	}
 }
@@ -1001,7 +1006,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	if retryDocumentCheckpoint(r, input, err) {
 		return current, err
 	}
-	if request.EditorSave && (errors.Is(err, store.ErrDocumentSaveInline) || s.restartWrite(r, err)) {
+	if request.EditorSave && !errors.Is(err, store.ErrCommitOutcomeUnknown) &&
+		(errors.Is(err, store.ErrDocumentSaveInline) || s.restartWrite(r, err)) {
 		return domain.Document{}, err
 	}
 	if err == nil && checkpoint != nil && unchanged {

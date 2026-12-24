@@ -377,3 +377,36 @@ func TestDocumentCommentEpochRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentMetadataLateCheckpoint(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	doc := f.create(t, "Before")
+	peer := documentDetailPeer(t, f.db.config, f.db.key)
+	mux := http.NewServeMux()
+	changed := false
+	mux.HandleFunc("PATCH /api/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+			// The editor has checked access and read the base. A second
+			// editor commits a new version and a checkpoint on that version.
+			if !changed && strings.HasPrefix(q, "SELECT 1 FROM document_checkpoints WHERE") {
+				changed = true
+				next := authRequest[domain.Document](t, f.owner, http.MethodPatch, f.path(doc.ID), map[string]string{"title": "New base"}, f.db.key, http.StatusOK)
+				f.patch(t, f.owner, next, f.first, http.StatusAccepted)
+			}
+		})
+		peer.updateDocument(w, r.WithContext(ctx))
+	})
+	handler := peer.documentRequestBodies(peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)))
+	r := httptest.NewRequest(http.MethodPatch, f.path(doc.ID), strings.NewReader(`{"icon":"book"}`))
+	r.Header.Set("X-Workspace-Key", f.db.key)
+	r.Header.Set("Content-Type", "application/json")
+	for _, cookie := range f.owner.Jar.Cookies(r.URL) {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	saved := decodeRecorder[domain.Document](t, w, http.StatusOK)
+	if !changed || saved.Icon != "book" || saved.Title != "New base" || saved.Content != checkpointHTTPBase+" first" || saved.Version != doc.Version+3 {
+		t.Fatalf("changed=%t version=%d, want both saves and the checkpoint", changed, saved.Version)
+	}
+}

@@ -377,6 +377,7 @@ dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentListDuringPeerLag
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
+dialect	./cmd/server	TestDocumentMetadataLateCheckpoint
 dialect	./cmd/server	TestDocumentMetadataPendingCheckpoint
 dialect	./cmd/server	TestDocumentNoticeInsertRetry
 dialect	./cmd/server	TestDocumentNoticeMemberRemoval
