@@ -55,6 +55,16 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 			data.Issues = append(data.Issues, domain.Issue{ID: id})
 		}
 	}
+	// Every header has its own read lifetime, but the roster shares a
+	// single viewer policy. Keep only that policy between headers.
+	var batch documentRoleBatch
+	visibleDocument := func(doc domain.Document) bool {
+		if batch.viewer == nil {
+			key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+			batch.viewer = store.NewDocumentRoleEvaluator(data, &key)
+		}
+		return batch.viewer.WithinKeyTeams(doc) && s.resolveDocumentRole(r.Context(), data, doc, &batch) != "none"
+	}
 	if s.store.BoundedMetadataEnabled() {
 		var readErr error
 		values = slices.DeleteFunc(slices.Clone(values), func(item domain.Presence) bool {
@@ -70,7 +80,7 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 				return true
 			}
 			defer read.Close()
-			return !read.Found || !s.rosterDocumentVisible(r, data, read.Document)
+			return !read.Found || !visibleDocument(read.Document)
 		})
 		if readErr != nil {
 			return nil, readErr
@@ -81,7 +91,7 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 				return false
 			}
 			document, ok := s.store.DocumentByID(workspaceKey(r), item.DocumentID)
-			return !ok || !s.rosterDocumentVisible(r, data, document)
+			return !ok || !visibleDocument(document)
 		})
 	}
 	return filterPresenceForViewer(data, values), nil
