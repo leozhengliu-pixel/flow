@@ -1410,7 +1410,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			}
 		}
 		if len(nextMembers) != 0 {
-			settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain, false)
+			settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain)
 			if err != nil {
 				return err
 			}

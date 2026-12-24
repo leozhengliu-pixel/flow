@@ -295,7 +295,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	// this member. An existing root was checked with the child row.
 	checksGains := request.Allow != nil && (!inTeam || len(missing) > 0)
 	if !checksGains && !request.DryRun && workspaceRole != "guest" && (!exists || len(chain) > 1 || parent.String != "") {
-		settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain, false)
+		settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain)
 		if err != nil {
 			return result, err
 		}

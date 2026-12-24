@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -114,23 +115,12 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 // lockTeamParentLinks checks the planned chains in one read. Only a
 // different chain needs a new plan. Its new links are locked on retry,
 // before the transaction using that plan can commit.
-func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, workspace string, cached map[string]domain.TeamSettings, planned []string, invitation bool) (map[string]domain.TeamSettings, error) {
+func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, workspace string, cached map[string]domain.TeamSettings, planned []string) (map[string]domain.TeamSettings, error) {
 	lock := s.documentBodyReadLock()
-	if invitation && lock != "" {
-		// Invitation writes already hold the access epoch. Never wait for
-		// a move holding the settings row and needing that epoch.
-		lock = " FOR SHARE NOWAIT"
-	}
 	clause, args := bindList("record_key", planned)
-	readError := func(err error) error {
-		if invitation && (databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572") {
-			return ErrDatabaseWriteBusy
-		}
-		return err
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
 	if err != nil {
-		return nil, readError(err)
+		return nil, err
 	}
 	defer rows.Close()
 	var updated map[string]domain.TeamSettings
@@ -151,7 +141,7 @@ func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, worksp
 	if updated == nil {
 		updated = cached
 	}
-	return updated, readError(rows.Err())
+	return updated, rows.Err()
 }
 
 // Lock the target and the person asking in primary key order. The team
@@ -381,4 +371,35 @@ func (s *SQLiteStore) addTeamMembership(ctx context.Context, request TeamMembers
 		return err
 	}, nil)
 	return result, err
+}
+
+// TeamOperationAllowed checks the team's permission for an operation.
+func TeamOperationAllowed(settings domain.TeamSettings, permission, teamRole, workspaceRole string) bool {
+	if workspaceRole == "guest" {
+		return false
+	}
+	if teamRole == "owner" {
+		return true
+	}
+	if strings.TrimSpace(permission) == "" {
+		// A permission the team never stored (teams created before the setting existed, or by a path that did not
+		// store it) is the default the team settings show: "allMembers" (teamSettings). Reading the unset value as
+		// "nobody but owners" refused every member, e.g. pinning a link or document to Team resources.
+		permission = "allMembers"
+	}
+	if permission == "teamMembers" {
+		return teamRole == "member"
+	}
+	if permission == "allMembers" {
+		// "allMembers" refers to every member of this team. Team visibility is
+		// controlled separately and must never grant mutation rights to an
+		// unrelated workspace member.
+		return teamRole == "member"
+	}
+	return false
+}
+
+// CanAddMember applies the rule for adding someone else to a team.
+func (g TeamMembershipGain) CanAddMember() bool {
+	return isWorkspaceAdminRole(g.WorkspaceRole) || TeamOperationAllowed(g.Settings, g.Settings.MemberPermission, g.TeamRole, g.WorkspaceRole)
 }

@@ -61,7 +61,7 @@ func refusedTeamMembership(err error) bool {
 }
 
 func teamMembershipGainAllowed(gain store.TeamMembershipGain) error {
-	if workspaceAdminRole(gain.WorkspaceRole) || teamOperationAllowed(gain.Settings, gain.Settings.MemberPermission, gain.TeamRole, gain.WorkspaceRole) {
+	if gain.CanAddMember() {
 		return nil
 	}
 	if gain.ActorID != gain.UserID {

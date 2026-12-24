@@ -98,28 +98,7 @@ func teamOwnerPatch(r *http.Request, fields ...string) bool {
 }
 
 func teamOperationAllowed(settings domain.TeamSettings, permission, teamRole, workspaceRole string) bool {
-	if workspaceRole == "guest" {
-		return false
-	}
-	if teamRole == "owner" {
-		return true
-	}
-	if strings.TrimSpace(permission) == "" {
-		// A permission the team never stored (teams created before the setting existed, or by a path that did not
-		// store it) is the default the team settings show: "allMembers" (teamSettings). Reading the unset value as
-		// "nobody but owners" refused every member, e.g. pinning a link or document to Team resources.
-		permission = "allMembers"
-	}
-	if permission == "teamMembers" {
-		return teamRole == "member"
-	}
-	if permission == "allMembers" {
-		// "allMembers" refers to every member of this team. Team visibility is
-		// controlled separately and must never grant mutation rights to an
-		// unrelated workspace member.
-		return teamRole == "member"
-	}
-	return false
+	return store.TeamOperationAllowed(settings, permission, teamRole, workspaceRole)
 }
 
 func teamOperationDeniedMessage(permission, workspaceRole string) string {
