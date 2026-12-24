@@ -204,6 +204,45 @@ func TestDocumentEditAsksForPresentTeam(t *testing.T) {
 	}
 }
 
+func TestDocumentFavoriteWithSelectedTeamKey(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	if !f.peers.stores[0].BoundedMetadataEnabled() {
+		t.Fatal("document edit check requires bounded metadata")
+	}
+	project := f.project(t, "Private project", f.private)
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{
+		"title": "Shared document", "teamIds": []string{f.public}, "projectIds": []string{project},
+	}, f.key, http.StatusCreated)
+	path := "/api/documents/" + doc.ID
+	// Both editors rely on the workspace grant through the private project.
+	authRequest[any](t, f.admin, http.MethodPut, f.host.URL+path+"/permissions", map[string]any{
+		"permissions": []map[string]string{{"subjectType": "workspace", "role": "editor"}},
+	}, f.key, http.StatusOK)
+	keyFor := func(t *testing.T, client *http.Client, team string) linkEditor {
+		t.Helper()
+		token := createAPIKey(t, f.host, client, f.key, map[string]any{
+			"name": "Favorites", "scopes": []string{"read", "write"}, "teamRestriction": "selected", "teamIds": []string{team},
+		})
+		return linkEditor{f, http.DefaultClient, token}
+	}
+	for _, role := range []string{"admin", "member"} {
+		t.Run(role, func(t *testing.T) {
+			client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, role, idgen.New("favorite-")+"@example.test", role, f.public, f.private)
+			editor := keyFor(t, client, f.public)
+			if status, _ := editor.send(t, http.MethodGet, path, nil); status != http.StatusOK {
+				t.Fatalf("GET returned %d, want 200", status)
+			}
+			if status, _ := editor.send(t, http.MethodPatch, path, map[string]any{"favorite": true}); status != http.StatusOK {
+				t.Errorf("favorite PATCH returned %d, want 200", status)
+			}
+		})
+	}
+	other := keyFor(t, f.admin, f.openTeam(t, nil))
+	if status, _ := other.send(t, http.MethodPatch, path, map[string]any{"favorite": true}); status != http.StatusForbidden {
+		t.Errorf("favorite PATCH with an unrelated team returned %d, want 403", status)
+	}
+}
+
 // Restoring a deleted document asks for the same access, by both routes. A
 // document whose team was removed can still be restored by an admin.
 func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {

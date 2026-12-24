@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -1621,6 +1622,9 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	}
 	legacyReleaseEdit := r.Method == http.MethodPut && len(parts) == 4 && parts[1] == "issues" && parts[3] == "releases"
 	if resourcePreferenceRequest(r) || legacyReleaseEdit {
+		// The filter removes rows in place. The copy handed to updateDocument
+		// keeps the rows that decide the document's role.
+		data.Teams, data.TeamMembers, data.TeamSettings = slices.Clone(data.Teams), slices.Clone(data.TeamMembers), maps.Clone(data.TeamSettings)
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if authorizationBodyError(r) != nil {
