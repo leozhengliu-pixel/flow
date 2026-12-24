@@ -141,7 +141,11 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			user, apiKey, apiWorkspace, keyErr = s.authenticateAPIKey(r)
 		}
 		var sessionToken string
-		if writeAuthorizationBodyError(w, r) {
+		if doc := requestDocumentBody(r); authorizationHeader == "" && r.Method == http.MethodPost && doc != nil && doc.err != nil {
+			// A document encoding error follows the same gates as a syntax error.
+			prepareAuthorizationBody(r).afterAccess = true
+		}
+		if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 			return
 		}
 		if apiKey == nil {
@@ -1009,7 +1013,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	joining, selfService := membershipSelfServiceAction(r, user.ID)
-	if writeAuthorizationBodyError(w, r) {
+	if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 		return false
 	}
 	if manageTeam && !settingsPatch && !workspaceAdminRole(role) && !selfService {
@@ -1098,6 +1102,12 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold == nil {
 		*r = *r.WithContext(context.WithValue(r.Context(), projectionHoldKey{}, &projectionHold{}))
 	}
+	if body := requestDocumentBody(r); body != nil && !s.authDisabled && r.Method == http.MethodPost && body.decode(r.Context()) != nil {
+		// The workspace and feature checks passed. Only the error response
+		// may proceed, through the rate limiter and before receipt lookup.
+		prepareAuthorizationBody(r).afterAccess = true
+		return true
+	}
 	// A document body is decoded here, once the caller is authenticated, so
 	// its errors (413, 400) answer as such rather than as a refused peek.
 	if !s.authDisabled && !s.decodeRequestDocumentBody(w, r) {
@@ -1118,7 +1128,7 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	} else {
 		allowed = s.authDisabled || documentPointRead(r) || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
 	}
-	if writeAuthorizationBodyError(w, r) {
+	if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 		return false
 	}
 	if allowed {
@@ -1699,7 +1709,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	if resourcePreferenceRequest(r) || legacyReleaseEdit {
 		filterBootstrapForAPIKey(&data, r)
 	}
-	if authorizationBodyError(r) != nil {
+	if !deferredBodyError(r) && authorizationBodyError(r) != nil {
 		return false
 	}
 	if len(parts) > 1 && parts[1] == "issue-records" {

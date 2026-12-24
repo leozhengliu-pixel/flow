@@ -185,7 +185,7 @@ func (s *server) boundedFallbackAuthorization(r *http.Request, workspace, userID
 			return false, true
 		}
 	}
-	if authorizationBodyError(r) != nil {
+	if !deferredBodyError(r) && authorizationBodyError(r) != nil {
 		return false, true
 	}
 	switch shape.decision {

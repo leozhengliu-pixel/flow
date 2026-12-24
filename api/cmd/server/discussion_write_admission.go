@@ -32,6 +32,7 @@ func discussionWriteTarget(_ *server, r *http.Request) string {
 	if r.Method != http.MethodDelete {
 		var input map[string]any
 		if !peekRequestJSON(r, &input) {
+			prepareAuthorizationBody(r).afterAccess = true
 			return ""
 		}
 	}

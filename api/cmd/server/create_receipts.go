@@ -282,6 +282,9 @@ func (result httpCreateReceipt) write(w http.ResponseWriter) {
 
 func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
+			return
+		}
 		key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 		if r.Method != http.MethodPost || key == "" || authUser(r).ID == "" {
 			next.ServeHTTP(w, r)

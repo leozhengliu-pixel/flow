@@ -1195,6 +1195,7 @@ dialect	./cmd/server	TestUncoveredWorkspaceDoesNotStopBackgroundPasses
 dialect	./cmd/server	TestUneditedUserSettingsStayUnstored
 dialect	./cmd/server	TestUnpublishedWriteIsNotServedAsCurrent
 dialect	./cmd/server	TestUnpublishedWriteRecoversFromJournalGap
+dialect	./cmd/server	TestUnreadableWriteBodyOrder
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential

@@ -19,7 +19,13 @@ func documentSaveTarget(s *server, r *http.Request) string {
 		return ""
 	}
 	body := requestDocumentBody(r)
-	if body.decode(r.Context()) != nil || !documentSaveShape(body.input) {
+	if body.decode(r.Context()) != nil {
+		if r.Method == http.MethodPost {
+			prepareAuthorizationBody(r).afterAccess = true
+		}
+		return ""
+	}
+	if !documentSaveShape(body.input) {
 		return ""
 	}
 	if r.Method == http.MethodPost {
