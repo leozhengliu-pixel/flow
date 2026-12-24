@@ -168,16 +168,11 @@ func (s *server) oauthConsentInstallation(w http.ResponseWriter, r *http.Request
 	}
 	installation, found := s.activeApplicationInstallation(r.Context(), access.Workspace.URLKey, r.URL.Query().Get("client_id"))
 	if !found {
-		data, _, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), access.Workspace.URLKey, store.MetadataRecordScope{Fields: []string{"teams", "teamSettings"}}, "teams", "teamSettings")
+		closed, release, err := s.store.ClosedApplicationTeams(r.Context(), access.Workspace.URLKey)
+		defer release()
 		if err != nil {
 			respondMutation(w, err, http.StatusOK, nil)
 			return
-		}
-		closed, public := []string{}, domain.PublicTeams(data.Teams, data.TeamSettings)
-		for _, team := range data.Teams {
-			if team.RetiredAt == nil && team.ArchivedAt == nil && !public(team.ID) {
-				closed = append(closed, team.ID)
-			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"installation": nil, "closedTeamIds": closed})
 		return
