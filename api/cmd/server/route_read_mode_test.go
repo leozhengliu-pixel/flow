@@ -18,7 +18,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 74,
+		waitEvents.reason:    8, waitResources.reason: 38, waitSettings.reason: 75,
 		waitAccount.reason: 11, waitPublic.reason: 36,
 	}
 	for pattern, temperature := range scaleRouteTemperature {
@@ -48,6 +48,10 @@ func TestRouteReadModeGuard(t *testing.T) {
 		default:
 			t.Errorf("unknown mode on %s", pattern)
 		}
+	}
+	// The inbox checks visibility against installed workspace policy.
+	if rule := routeReadModes["GET /api/notifications"]; rule.mode != installedWait || rule.reason != waitSettings.reason {
+		t.Error("review the inbox wait when its access check changes")
 	}
 	if !maps.Equal(waits, expected) {
 		t.Errorf("installed wait registrations %v, reviewed %v", waits, expected)
