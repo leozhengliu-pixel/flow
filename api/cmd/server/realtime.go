@@ -679,7 +679,8 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "Streaming is unavailable")
 		return
 	}
-	ctx, cancel := bindLifetime(r.Context(), s.backgroundWork().serving)
+	serving := s.backgroundWork().serving
+	ctx, cancel := bindLifetime(r.Context(), serving)
 	defer cancel()
 	r = r.WithContext(ctx)
 	const openingShare = 4 << 20
@@ -692,8 +693,21 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	defer boundedWriter.releaseShare()
 	defer boundedWriter.releaseFrames()
 	w = boundedWriter
+	// The request can still accept a response when the server stops serving.
+	// Check the lifetime directly because cancellation propagates asynchronously.
+	stopped := func() bool {
+		if serving.Err() == nil {
+			return false
+		}
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+		return true
+	}
 	workspace := workspaceKey(r)
 	metadata, _, err := s.pagedRealtimeMetadata(r)
+	if stopped() {
+		return
+	}
 	if err != nil {
 		if !writeStoreReadUnavailable(w, err) {
 			issueRecordsError(w, err)
@@ -751,7 +765,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Flow-Sync", "summary")
 	} else {
 		head, err = s.store.WorkspaceChangeHead(r.Context(), workspace)
-		if writeStoreReadUnavailable(w, err) {
+		if stopped() || writeStoreReadUnavailable(w, err) {
 			return
 		}
 	}
@@ -771,6 +785,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	channel := subscriber.channel
 	defer unsubscribe()
 	presence, err = s.pagedPresence(r, presence)
+	if stopped() {
+		return
+	}
 	if err != nil {
 		if !writeStoreReadUnavailable(w, err) {
 			issueRecordsError(w, err)
@@ -792,6 +809,9 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		initialPayload["schema"] = 2
 	}
 	initial, _ := json.Marshal(initialPayload)
+	if stopped() {
+		return
+	}
 	if !writeSSE(w, domain.RealtimeEvent{ID: idgen.New("connected_"), Type: "connected", Payload: initial, CreatedAt: time.Now().UTC()}, "") {
 		if !boundedWriter.wrote {
 			w.Header().Set("Retry-After", "1")

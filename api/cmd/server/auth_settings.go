@@ -79,9 +79,6 @@ type authPolicyFailure struct {
 
 func (f *authPolicyFailure) write(w http.ResponseWriter) {
 	if f.status != 0 && !writeStoreReadUnavailable(w, f.cause) {
-		if r := apiErrorRequest(w); f.status == http.StatusServiceUnavailable && r != nil && r.Method == http.MethodGet && r.URL.Path == "/api/realtime/events" {
-			setRetryAfter(w, busyDeadlineRetryAfter)
-		}
 		writeJSON(w, f.status, f.body)
 	}
 }

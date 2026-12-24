@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When the server shuts down during a realtime connection attempt, it tells the client when to try again.
 - Issue lists and counts keep their current results and retry when the server is temporarily busy.
 - Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
 - Tabs reconnect together if the realtime stream goes quiet before the first keepalive.

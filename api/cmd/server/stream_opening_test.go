@@ -73,6 +73,74 @@ func TestStreamOpeningRetryDuringAuthentication(t *testing.T) {
 	decodeErrorBody(t, w)
 }
 
+func TestStreamOpeningRetryHeaders(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, upgrade := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/upgrade=%t", method, upgrade), func(t *testing.T) {
+				r := httptest.NewRequest(method, "/api/realtime/events?sync=2", nil)
+				if upgrade {
+					r.Header.Set("Upgrade", "other")
+				}
+				for _, delay := range []string{"", "7"} {
+					w := httptest.NewRecorder()
+					handler := apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if delay != "" {
+							w.Header().Set("Retry-After", delay)
+							writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+							return
+						}
+						failure := (&server{}).workspaceAuthenticationFailure(r.Context(), "", domain.Bootstrap{}, "", policyPrincipal{err: context.Canceled}, false)
+						failure.write(w)
+					}))
+					handler.ServeHTTP(w, r)
+					assertRetryableOutage(t, w)
+					if got := w.Result().Header.Get("Retry-After"); got == "" || delay != "" && got != delay {
+						t.Fatal("the opening lost its specific delay")
+					}
+					if method == http.MethodHead && w.Body.Len() != 0 {
+						t.Fatal("HEAD included a response body")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestStreamOpeningRetryDuringShutdown(t *testing.T) {
+	d := newScaleDatabase(t)
+	for _, stage := range []string{"metadata", "head", "presence"} {
+		t.Run(stage, func(t *testing.T) {
+			s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+			cleanupTestServer(t, s)
+			r := scaleRequest(d.key, d.users[0])
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			background := s.backgroundWork()
+			reads := 0
+			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, "SELECT role,status FROM workspace_memberships") {
+					reads++
+					if stage == "metadata" && reads == 1 || stage == "presence" && reads == 2 {
+						background.stopServing()
+					}
+				}
+				if stage == "head" && strings.Contains(query, "SELECT e.head FROM workspace_states") {
+					background.stopServing()
+				}
+			})
+			w := httptest.NewRecorder()
+			apiErrorEnvelope(http.HandlerFunc(s.realtimeEvents)).ServeHTTP(w, r.WithContext(ctx))
+			if background.serving.Err() == nil || ctx.Err() != nil {
+				t.Fatalf("expected shutdown during %s with the request still active", stage)
+			}
+			assertRetryableOutage(t, w)
+			if body := decodeErrorBody(t, w); body["type"] != apiErrorUnavailable {
+				t.Fatalf("expected a JSON unavailable response during %s", stage)
+			}
+		})
+	}
+}
+
 func TestStreamOpeningRetryDuringReads(t *testing.T) {
 	d := newScaleDatabase(t)
 	s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
