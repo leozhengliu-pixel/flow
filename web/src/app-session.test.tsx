@@ -1,3 +1,5 @@
+import * as stores from '@/lib/local-store-db'
+import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -91,10 +93,51 @@ it('ends the old view on a confirmed peer sign-in and keeps the new viewer’s s
 
 it('keeps the current view when the server still names the same viewer after a peer sign-in notice', async () => {
   const sessionViewer = await openPage('/workspace/settings/account/preferences')
+  expect(localStorage.getItem('flow:local-store:viewer')).toBe(viewer.id)
   await act(async () => {
     window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'next' }))
   })
   expect(sessionViewer).toHaveBeenCalledTimes(2)
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeVisible()
   expect(screen.getByRole('status')).toHaveTextContent('/workspace/settings/account/preferences')
+})
+
+it.each(['before mount', 'during account load', 'during store cleanup'])('rechecks startup after a peer sign-out %s without announcing the old viewer', async phase => {
+  const path = '/workspace/settings/account/preferences'
+  const data = makeBootstrap({ userSettings: {} })
+  const account = () => Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+  const session = vi.fn().mockResolvedValueOnce(Response.json({ user: viewer }))
+    .mockImplementation(async () => new Response(null, { status: 401 }))
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const bootstrap = vi.fn().mockImplementation(async () => account())
+  if (phase === 'during account load') bootstrap.mockImplementationOnce(async () => { await pending; return account() })
+  const cleanup = vi.spyOn(stores, 'clearUnlistedLocalStores')
+  if (phase === 'during store cleanup') cleanup.mockReturnValueOnce(pending)
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return session()
+    if (url === '/api/account/bootstrap') return bootstrap()
+    return Response.json(data)
+  })
+  const mount = () => render(<MemoryRouter initialEntries={[path]}><I18nProvider><App/></I18nProvider></MemoryRouter>)
+  try {
+    if (phase === 'before mount') {
+      window.history.replaceState(null, '', path)
+      await act(async () => { await startLocalStoreStartup({ appReady: Promise.resolve(), routePreload: Promise.resolve(), renderApp: () => {} }) })
+    } else await act(async () => { mount() })
+    expect(session).toHaveBeenCalledOnce()
+    if (phase === 'during store cleanup') expect(cleanup).toHaveBeenCalledOnce()
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+      finish()
+      if (phase === 'before mount') mount()
+    })
+    expect.soft(localStorage.getItem('flow:local-store:viewer')).toBeNull()
+    expect(session).toHaveBeenCalledTimes(2)
+    expect(bootstrap).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Signed out')).toBeVisible()
+  } finally {
+    cleanup.mockRestore()
+    window.history.replaceState(null, '', '/')
+  }
 })

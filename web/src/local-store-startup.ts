@@ -1,7 +1,7 @@
 import { initializeLocalStore } from './lib/local-store-db'
 import { localStoreRoute, preloadLocalWorkspace, prepareLocalStartup, type LocalStartup } from './lib/local-store-resume'
 import { beginStartup } from './lib/startup'
-import { fetchAccountBootstrap, fetchAuthSession } from './lib/api-startup'
+import { fetchAccountBootstrap, logoutEpoch, readAuthSession } from './lib/api-startup'
 import { isProjectListRoute, parseAppRoute } from './lib/app-routes'
 
 interface LocalStoreStartupOptions {
@@ -16,7 +16,7 @@ export function startLocalStoreStartup({ appReady, renderApp, routePreload }: Lo
   const localIssues = localStoreRoute(route)
   const workspaceKey = 'workspaceSlug' in route ? route.workspaceSlug ?? '' : ''
   const startup = beginStartup({
-    fetchSession: fetchAuthSession,
+    fetchSession: readAuthSession,
     fetchAccount: fetchAccountBootstrap,
     fetchBootstrap: async (key, projection, signal, quiet) => {
       const [api, resources, queries] = await Promise.all([
@@ -36,7 +36,9 @@ export function startLocalStoreStartup({ appReady, renderApp, routePreload }: Lo
 
   initializeLocalStore()
   const localStartup = localIssues && workspaceKey && preloadLocalWorkspace(workspaceKey)
-    ? prepareLocalStartup(startup.ready, workspaceKey).catch(() => undefined)
+    ? prepareLocalStartup(startup.ready, workspaceKey).then(prepared => prepared && {
+      ...prepared, valid: () => startup.epoch === logoutEpoch && prepared.valid(),
+    }).catch(() => undefined)
     : undefined
 
   // A retained local issue workspace can paint directly once its small
