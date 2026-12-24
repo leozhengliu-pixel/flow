@@ -49,17 +49,26 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	defer read.Close()
 	policy := read.Data
 	policy.Documents = nil
-	filterBootstrapForAPIKey(&policy, r)
 	query := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
 	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
-	visible := s.projectedDocumentVisibility(policy)
+	var visible func(domain.Document) bool
 	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-	project := directoryDocumentProjection(policy, key)
+	// Decide on the original headers while the viewer's parent links are
+	// intact. Only the selected occurrences need reference redaction.
+	teamOutside := false
+	if apiKeyTeamRestrictionSelected(key) {
+		roles := store.NewDocumentRoleEvaluator(policy, &key)
+		visible = func(doc domain.Document) bool { return roles.Role(doc) != "none" }
+		teamOutside = teamID != "" && !slices.Contains(key.TeamIDs, teamID)
+	} else {
+		visible = s.projectedDocumentVisibility(policy)
+	}
 	entries := slices.DeleteFunc(read.Entries, func(entry store.DocumentDirectoryEntry) bool {
-		document, ok := project(entry.Document)
-		return !ok || !visible(document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
+		document := entry.Document
+		return teamOutside || !visible(document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
 	})
+	project := directoryDocumentProjection(policy, key)
 	slices.SortStableFunc(entries, func(a, b store.DocumentDirectoryEntry) int {
 		return b.Document.UpdatedAt.Compare(a.Document.UpdatedAt)
 	})
@@ -201,26 +210,26 @@ func documentDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusServiceUnavailable, "Workspace snapshot is busy; retry later")
 }
 
-// Directory headers and loaded documents use the same already filtered
-// directory, so build the key scope and reference sets once for both passes.
+// Build the key's reference sets once without changing the viewer's directory.
 func directoryDocumentProjection(policy domain.Bootstrap, key domain.APIKey) func(domain.Document) (domain.Document, bool) {
 	if !apiKeyTeamRestrictionSelected(key) {
 		return func(doc domain.Document) (domain.Document, bool) { return doc, true }
 	}
-	teams := make(map[string]bool, len(key.TeamIDs))
-	for _, id := range key.TeamIDs {
-		teams[id] = true
-	}
+	teams := apiKeyTeamSet(key)
 	links := apiKeyDocumentLinkScope(policy, teams)
 	allowed := func(id string) bool { return teams[id] }
 	issues, projects := map[string]bool{}, map[string]bool{}
 	for _, issue := range policy.Issues {
-		issues[issue.ID] = true
+		if allowed(issue.Team.ID) {
+			issues[issue.ID] = true
+		}
 	}
 	for _, project := range policy.Projects {
-		projects[project.ID] = true
+		if slices.ContainsFunc(project.TeamIDs, allowed) {
+			projects[project.ID] = true
+		}
 	}
-	paged := policy.IssueCollectionPaged && len(policy.Issues) == 0
+	paged := policy.IssueCollectionPaged && len(issues) == 0
 	return func(doc domain.Document) (domain.Document, bool) {
 		if apiKeyDocumentOutOfTeams(key, teams, links, doc) {
 			return domain.Document{}, false

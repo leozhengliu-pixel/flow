@@ -139,8 +139,10 @@ func (e *DocumentRoleEvaluator) readableRole(document domain.Document) string {
 				view.ViewerTeamIDs = append(view.ViewerTeamIDs, id)
 			}
 		}
-		view.Teams = sliceWithoutHiddenDocuments(view.Teams, func(t domain.Team) bool { return t.ArchivedAt != nil })
+		// Inherited workspace grants use the same directory and content
+		// decisions as the read, including the parents of linked teams.
 		e.grants = NewDocumentGrantEvaluator(view)
+		e.grants.links, e.grants.content = e.links, e.scope.Content
 	}
 	return e.grants.Role(document)
 }

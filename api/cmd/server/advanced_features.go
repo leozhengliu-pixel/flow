@@ -28,14 +28,16 @@ import (
 type documentInput = domain.DocumentInput
 
 // projectedDocumentVisible is for readers whose rows the workspace projection
-// has already judged. It shows a document that the projection kept, also when
-// a key's team filter has since taken teams out of the rows. It is no answer
-// to whether a request may change the document: documentRole is.
+// has already judged. A selected key carries the decision from before
+// reference redaction. Writes check requestDocumentRole separately.
 func (s *server) projectedDocumentVisible(data domain.Bootstrap, document domain.Document) bool {
 	return s.projectedDocumentVisibility(data)(document)
 }
 
 func (s *server) projectedDocumentVisibility(data domain.Bootstrap) func(domain.Document) bool {
+	if data.DocumentRolesProjected && !s.authDisabled {
+		return func(document domain.Document) bool { return projectedDocumentRole(document) != "none" }
+	}
 	all := s.authDisabled || workspaceAdminRole(data.ViewerRole)
 	var grants *store.DocumentGrantEvaluator
 	return func(document domain.Document) bool {

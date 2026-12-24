@@ -755,18 +755,22 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 		initiatives[i].LabelIDs = slices.Clone(initiatives[i].LabelIDs)
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
-	filterBootstrapForAPIKey(&data, request)
+	hiddenRestricted := filterBootstrapForAPIKey(&data, request)
 	var teams map[string]bool
 	allowed := func(id string) bool { return teams[id] }
 	if apiKeyTeamRestrictionSelected(actor.APIKey) {
 		teams = apiKeyTeamSet(actor.APIKey)
-		data.Initiatives = slices.DeleteFunc(initiatives, func(item domain.Initiative) bool {
+		restored := domain.Bootstrap{Initiatives: initiatives}
+		store.HideRestrictedDocumentLinks(&restored, hiddenRestricted)
+		data.Initiatives = slices.DeleteFunc(restored.Initiatives, func(item domain.Initiative) bool {
 			return !initiativeInTeams(item, data.ViewerRole, allowed, func(id string) bool { return resourceExists(&data, "project", id) })
 		})
 		data.InitiativeUpdates = initiativeUpdates
 		visible := make(map[string]domain.Document, len(data.Documents))
 		for _, item := range data.Documents {
-			visible[item.ID] = item
+			if projectedDocumentRole(item) != "none" {
+				visible[item.ID] = item
+			}
 		}
 		data.Documents = []domain.Document{}
 		for _, item := range documents {

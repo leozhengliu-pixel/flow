@@ -910,6 +910,10 @@ type issueInbox struct {
 
 func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issueInbox, error) {
 	inbox := issueInbox{notifications: []domain.Notification{}}
+	plan := issueOccurrencePlan(ctx)
+	if plan != nil {
+		plan.unread = make(map[contentRecordKey][32]byte)
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
 	if err != nil {
 		return inbox, err
@@ -923,6 +927,9 @@ func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issue
 		}
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return inbox, err
+		}
+		if plan != nil {
+			plan.unread[contentRecordKey{id, item.ID}] = occurrenceFingerprint(raw, false)
 		}
 		inbox.notifications = append(inbox.notifications, item)
 	}
@@ -940,10 +947,19 @@ func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issue
 func (b issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) ([]domain.Notification, []domain.NotificationDelivery, error) {
 	changedDeliveries, storedDeliveries := changedRecords(b.deliveries, deliveries, func(item domain.NotificationDelivery) string { return item.ID })
 	changed, stored := changedRecords(b.notifications, notifications, func(item domain.Notification) string { return item.ID })
-	if err := lockUnchangedContent(ctx, tx, workspace, "delivery", storedDeliveries, func(domain.NotificationDelivery) string { return "" }); err != nil {
+	if err := lockUnchangedContent(ctx, tx, workspace, "delivery", storedDeliveries, func(domain.NotificationDelivery) string { return "" }, nil); err != nil {
 		return nil, nil, err
 	}
-	err := lockUnchangedContent(ctx, tx, workspace, "notification", stored, func(item domain.Notification) string { return cmp.Or(item.IssueID, item.SourceID) })
+	resource := func(item domain.Notification) string { return cmp.Or(item.IssueID, item.SourceID) }
+	// A read alone can start a fresh occurrence under the existing lock.
+	// Other changes need another callback before locking the policy epoch.
+	resolve := func(key contentRecordKey, raw []byte) bool {
+		i := slices.IndexFunc(changed, func(n domain.Notification) bool {
+			return n.ID == key.id && resource(n) == key.resource
+		})
+		return i >= 0 && resolveIssueRead(ctx, key, raw, &changed[i])
+	}
+	err := lockUnchangedContent(ctx, tx, workspace, "notification", stored, resource, resolve)
 	return changed, changedDeliveries, err
 }
 
@@ -966,7 +982,7 @@ func changedRecords[T any](before, after []T, id func(T) string) (changed []T, s
 	return changed, stored
 }
 
-func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string, stored map[string]T, resource func(T) string) error {
+func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string, stored map[string]T, resource func(T) string, resolve func(contentRecordKey, []byte) bool) error {
 	byResource := map[string][]string{}
 	for id, item := range stored {
 		byResource[resource(item)] = append(byResource[resource(item)], id)
@@ -1000,7 +1016,7 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 					rows.Close()
 					return err
 				}
-				if reflect.DeepEqual(item, stored[id]) {
+				if reflect.DeepEqual(item, stored[id]) || resolve != nil && resolve(contentRecordKey{resource, id}, raw) {
 					same++
 				}
 			}

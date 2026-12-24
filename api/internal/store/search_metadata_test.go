@@ -888,3 +888,26 @@ func TestMetadataSearchPagesKeepSortAndTieOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataSearchDocumentLinkTeams(t *testing.T) {
+	repo := openPreparationDatabase(t, preparationDatabase(t))
+	defer repo.Close()
+	const workspace = "search-document-teams"
+	data, err := repo.CreateWorkspace(t.Context(), "Document teams", workspace, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.Viewer, data.ViewerRole = domain.User{ID: "reader"}, "guest"
+	doc := domain.Document{ID: "linked", Title: "Linkedtext", InheritedTeamIDs: []string{data.Teams[0].ID},
+		Permissions: []domain.DocumentPermission{{SubjectType: "workspace", Role: "editor"}}}
+	insertSearchMetadata(t, repo, workspace, "documents", doc.ID, doc)
+	doc.ID = "shared"
+	doc.Permissions = append(doc.Permissions, domain.DocumentPermission{SubjectType: "user", SubjectID: "reader", Role: "viewer"})
+	insertSearchMetadata(t, repo, workspace, "documents", doc.ID, doc)
+	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: workspace, Access: &IssueRecordAccess{UserID: "reader"}},
+		Types: map[string]bool{"document": true}, Terms: []string{"Linkedtext"}, SkipSharedCache: true}
+	got, err := repo.SearchMetadata(t.Context(), data, q)
+	if err != nil || len(got.Documents) != 1 || got.Documents[0].ID != "shared" {
+		t.Fatalf("expected the document shared with the guest, got %d rows, error %v", len(got.Documents), err)
+	}
+}

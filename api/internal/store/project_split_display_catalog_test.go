@@ -89,7 +89,7 @@ func TestProjectSplitDisplayCatalog(t *testing.T) {
 		}
 		for _, value := range []string{user.ID, "none"} {
 			q.Scope.Filter = IssueFilter{Field: "assigneeId", Values: []string{value}}
-			result, err := f.searchMetadataCollection(ctx, f.data, q, map[string]bool{"t": true}, nil, nil, searchMetadataKinds[0], 10)
+			result, err := f.searchMetadataCollection(ctx, f.data, q, map[string]bool{"t": true}, nil, searchMetadataKinds[0], 10)
 			if err != nil {
 				t.Fatal(err)
 			}

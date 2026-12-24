@@ -22,6 +22,7 @@ type DocumentLinkScope struct {
 	teams    []domain.Team
 	settings map[string]domain.TeamSettings
 	byID     map[string]domain.Team
+	visible  map[string]bool // optional viewer directory, including for ancestor lookups
 }
 
 // NewDocumentLinkScope prepares the team graph once for checking many
@@ -88,7 +89,7 @@ func (scope *DocumentLinkScope) teamClosed(teamID string) bool {
 	for current := teamID; current != "" && !seen[current]; current = scope.settings[current].ParentTeamID {
 		seen[current] = true
 		team, ok := scope.byID[current]
-		if !ok {
+		if !ok || scope.visible != nil && !scope.visible[current] {
 			return true
 		}
 		policy := scope.settings[current]

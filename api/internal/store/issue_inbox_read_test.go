@@ -194,6 +194,50 @@ func TestIssueInboxReadDuringOccurrence(t *testing.T) {
 	}
 }
 
+func TestIssueRowInboxReadDuringOccurrence(t *testing.T) {
+	f := issueRows(t, true, 1)
+	for _, change := range []string{"read", "favorite", "snooze"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, plan := WithPostCommitPlan(f.context(t), "issue.updated")
+			tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			inbox, err := loadIssueInbox(ctx, tx, f.workspace, f.issue.ID)
+			if err != nil || len(inbox.notifications) != 1 {
+				t.Fatalf("loaded %d notifications: %v", len(inbox.notifications), err)
+			}
+			merged := inbox.notifications[0]
+			merged.UpdatedAt = time.Now().UTC()
+			merged.OccurrenceCount++
+			if change == "favorite" {
+				merged.Favorite = true
+			}
+			if change == "snooze" {
+				until := merged.UpdatedAt.Add(time.Hour)
+				merged.SnoozedUntil = &until
+			}
+			plan.Reset()
+			plan.RecordIssueOccurrence(merged, freshOccurrence(merged))
+			stamp := merged.UpdatedAt.Format(time.RFC3339Nano)
+			if _, err := tx.ExecContext(ctx, "UPDATE workspace_content_records SET data="+f.edit.jsonPatchExpression("readAt")+" WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", stamp, stamp, f.workspace, f.issue.ID, merged.ID); err != nil {
+				t.Fatal(err)
+			}
+			got, deliveries, err := inbox.lockChanged(ctx, tx, f.workspace, []domain.Notification{merged}, inbox.deliveries)
+			if change != "read" {
+				if !errors.Is(err, ErrConcurrentWrite) {
+					t.Fatalf("expected retry, got %v", err)
+				}
+				return
+			}
+			if err != nil || len(deliveries) != 0 || len(got) != 1 || got[0].OccurrenceCount != 1 || got[0].ReadAt != nil || !got[0].CreatedAt.Equal(merged.UpdatedAt) {
+				t.Fatalf("expected one fresh occurrence and no deliveries: %v", err)
+			}
+		})
+	}
+}
+
 func TestNotificationReadPhysicalOrder(t *testing.T) {
 	f := issueRows(t, true, 1)
 	ctx := f.context(t)

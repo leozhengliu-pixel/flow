@@ -202,11 +202,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "ce59eaa7a9343956dc653170d4482c652aa5287a8399694ab8cf668a5698fb67",
+		"../../cmd/server/advanced_features.go": "5a8faae190781fa3b553371edbe4338b84a743afe0576da1fb0b5a46030dff0f",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "99f6e26e52909481656892dba2e5e2c09c1e2a50876dacef8bd19a5c3f414534",
+		"../../cmd/server/main.go":               "ee73b1ac60cac3e9467b78c3b0e90017400618bee9e1daa154c07910496486ca",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -351,7 +351,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.
 		// Each borrows only the request transaction through output validation.
-		"resource_directory_read.go": "7bc064446a61a442c84e9b6d577f47b5031a07579ed0752657200ce49824379e",
+		"resource_directory_read.go": "1b8da79b3313cd0d968c988dfd88eb027a98ce26edcba61d8b7681fb1948e362",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "e95a7ec91784205199355f663973cf774259417b98db844c6481ca6652bd2f33",
@@ -380,7 +380,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and fill stamp, including canonical-only cache misses. Per-kind
 		// readers close before publication. The MySQL batch stays request-local.
 		// Select compact lead IDs before pagination without loading user profiles.
-		"search_metadata.go": "8e793acdc4fe433dad738291ae698e8dcc9180ebe3302429153425c75dd7649b",
+		"search_metadata.go": "471e0f74fc19b9df94e291999c33d16dce617218587561873b2ccab31771e4db",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.

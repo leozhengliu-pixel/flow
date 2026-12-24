@@ -621,6 +621,33 @@ func TestDiscussionWriteWaitsForRemoval(t *testing.T) {
 	}
 }
 
+func TestDiscussionWriteKeepsUnchangedNotices(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	issue := f.issues[0]
+	ops := f.operations(issue)
+	if err := f.run(t, scaleResourceOutputContext(t), issue, ops[0], true); err != nil {
+		t.Fatal(err)
+	}
+	edit := ops[1].edit
+	ops[1].edit = func(data *domain.Bootstrap, target domain.Issue) error {
+		if len(data.Notifications) != 1 || len(data.NotificationDeliveries) != 1 {
+			return errors.New("expected the existing notice and its delivery")
+		}
+		notices, deliveries := slices.Clone(data.Notifications), slices.Clone(data.NotificationDeliveries)
+		err := edit(data, target)
+		data.Notifications, data.NotificationDeliveries = notices, deliveries
+		return err
+	}
+	ctx := WithSQLStatementArgsObserverForTesting(scaleResourceOutputContext(t), func(q string, args []any) {
+		if strings.Contains(q, "SELECT data,record_version FROM workspace_content_records") && len(args) > 1 && (args[1] == "notification" || args[1] == "delivery") {
+			t.Errorf("unchanged %s entered the content writer", args[1])
+		}
+	})
+	if err := f.run(t, ctx, issue, ops[1], true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The recipient and the delivery worker change their rows without the issue
 // lock. Only that conflict is retried, on the current row.
 func TestDiscussionWriteKeepsNotificationProgress(t *testing.T) {

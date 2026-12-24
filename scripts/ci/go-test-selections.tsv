@@ -355,6 +355,7 @@ dialect	./cmd/server	TestDocumentCommentEpochRetry
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag
 dialect	./cmd/server	TestDocumentDetailSnapshotCheckpoint
+dialect	./cmd/server	TestDocumentDirectoryKeepsChildTeamLinks
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
 dialect	./cmd/server	TestDocumentEditAnswerGolden
 dialect	./cmd/server	TestDocumentEditAsksForPresentTeam
@@ -367,6 +368,7 @@ dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
 dialect	./cmd/server	TestDocumentInlineProjectsPendingCheckpoint
 dialect	./cmd/server	TestDocumentInlineStandaloneSave
+dialect	./cmd/server	TestDocumentKeyRestrictedLinks
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
 dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentListDuringPeerLag
@@ -1703,6 +1705,7 @@ dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
 dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
 dialect	./internal/store	TestDiscussionWriteHoldsSession
 dialect	./internal/store	TestDiscussionWriteKeepsNotificationProgress
+dialect	./internal/store	TestDiscussionWriteKeepsUnchangedNotices
 dialect	./internal/store	TestDiscussionWriteMatchesOrdinaryWriter
 dialect	./internal/store	TestDiscussionWriteOnReplicaBehind
 dialect	./internal/store	TestDiscussionWriteRevokedBeforeCommit
@@ -2038,6 +2041,7 @@ dialect	./internal/store	TestIssueRelationTargetIndex
 dialect	./internal/store	TestIssueRelationTargetLegacyFrame
 dialect	./internal/store	TestIssueRelationWriter
 dialect	./internal/store	TestIssueRelationWriterPeer
+dialect	./internal/store	TestIssueRowInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueRowOwnership
 dialect	./internal/store	TestIssueRowWriteCommitLost
 dialect	./internal/store	TestIssueRowWriteCommitRefused
@@ -2291,6 +2295,7 @@ dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
 dialect	./internal/store	TestMetadataSearchCatalogPageRunsOncePerPage
 dialect	./internal/store	TestMetadataSearchCatalogPagesReadNoSummaryJSON
+dialect	./internal/store	TestMetadataSearchDocumentLinkTeams
 dialect	./internal/store	TestMetadataSearchPagesKeepSortAndTieOrder
 dialect	./internal/store	TestMetadataSearchProjectionDifferential
 dialect	./internal/store	TestMetadataSearchRepairKeepsApplicationText

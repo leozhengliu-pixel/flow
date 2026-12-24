@@ -149,6 +149,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	}
 	small := newSmallRecordAttempt(s, tx, attempt.owner, workspace, base, nil)
 	inputs := &discussionWriteInputs{boundedDiscussionAttempt: attempt, small: small, write: write, event: eventType, creation: issueCommentCreation(ctx)}
+	tx.beginIssueInbox()
 	if err := inputs.load(ctx); err != nil {
 		return nil, err
 	}
@@ -190,7 +191,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	}
 	kept = true
 	data.IssueReaders = readers.readers
-	aggregate, err := mutate(data)
+	aggregate, err := tx.mutateWithIssueInbox(data, mutate)
 	data.FormerMembers, data.IssueReaders = nil, nil
 	if readers.err != nil {
 		return nil, readers.err
