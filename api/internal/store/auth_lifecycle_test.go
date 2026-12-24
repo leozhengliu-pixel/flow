@@ -337,3 +337,58 @@ func TestWorkspaceInvitationAndMemberAdministrationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPasswordResetCommitsWithToken(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	user := f.data.Viewer
+	session := scaleSessionFor(t, f.SQLiteStore, user)
+	token, err := f.RequestPasswordReset(ctx, user.Email)
+	if err != nil || token == "" {
+		t.Fatal("request reset", err)
+	}
+	// Cancel the transaction after the password write, before session removal.
+	stopped, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped = WithSQLStatementObserver(stopped, func(query string) {
+		if strings.HasPrefix(query, "DELETE FROM auth_sessions WHERE user_id=") {
+			cancel()
+		}
+	})
+	if err := f.ResetPassword(stopped, token, "discarded-password"); err == nil || stopped.Err() == nil {
+		t.Fatal("expected interrupted reset", err)
+	}
+	if valid, err := f.SessionValid(ctx, session, user.ID); err != nil || !valid {
+		t.Fatal("interrupted reset changed the session", err)
+	}
+	if _, _, err := f.Login(ctx, user.Email, "discarded-password"); !errors.Is(err, ErrAuthInvalid) {
+		t.Fatal("interrupted password was saved", err)
+	}
+
+	type result struct {
+		password string
+		err      error
+	}
+	results := make(chan result, 2)
+	for _, password := range []string{"first-replacement", "second-replacement"} {
+		go func() {
+			results <- result{password, f.ResetPassword(ctx, token, password)}
+		}()
+	}
+	winner, other := <-results, <-results
+	if winner.err != nil {
+		winner, other = other, winner
+	}
+	if winner.err != nil || !errors.Is(other.err, ErrAuthExpired) {
+		t.Fatalf("expected one committed reset and one spent link, got %v and %v", winner.err, other.err)
+	}
+	if valid, err := f.SessionValid(ctx, session, user.ID); err != nil || valid {
+		t.Fatal("committed reset left the session active", err)
+	}
+	if err := f.ResetPassword(ctx, token, "another-replacement"); !errors.Is(err, ErrAuthExpired) {
+		t.Fatal("expected a spent link", err)
+	}
+	if _, _, err := f.Login(ctx, user.Email, winner.password); err != nil {
+		t.Fatal("committed password did not work", err)
+	}
+}
