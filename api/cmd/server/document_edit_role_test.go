@@ -437,9 +437,14 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			return false
 		}
 		data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return team.ArchivedAt != nil })
+		// The key projection trims these slices in place. Each read needs
+		// its own copy, including when both links use the same team list.
+		document.TeamIDs = slices.Clone(document.TeamIDs)
+		document.InheritedTeamIDs = slices.Clone(document.InheritedTeamIDs)
+		document.Permissions = slices.Clone(document.Permissions)
 		data.Documents = []domain.Document{document}
 		filterBootstrapForAPIKey(&data, r)
-		return len(data.Documents) == 1 && s.projectedDocumentVisible(data, document) && !apiKeyDocumentOutsideScope(r, data, document)
+		return len(data.Documents) == 1 && s.projectedDocumentVisible(data, data.Documents[0]) && !apiKeyDocumentOutsideScope(r, data, data.Documents[0])
 	}
 	session := httptest.NewRequest(http.MethodGet, "/api/documents/document", nil)
 	limited := func(actor string, teams ...string) *http.Request {
