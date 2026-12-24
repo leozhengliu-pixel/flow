@@ -1658,44 +1658,70 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		return InvitationAcceptance{}, ErrAuthForbidden
 	}
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return InvitationAcceptance{}, err
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status='active'`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
-	if err != nil {
-		return InvitationAcceptance{}, err
-	}
 	var teamIDs []string
 	_ = json.Unmarshal([]byte(teamRaw), &teamIDs)
-	changes := []domain.TeamMemberChange{}
+	chains := make(map[string][]string, len(teamIDs))
 	for _, teamID := range teamIDs {
-		teamRole := "member"
-		if role == "owner" {
-			teamRole = "owner"
-		}
-		inserted, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, workspaceID, teamID, userID, teamRole, formatStoredTime(now), domain.TeamMemberOriginInvitation)
+		chains[teamID] = teamChain(metadata.TeamSettings, teamID)
+	}
+	changes := []domain.TeamMemberChange{}
+	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		changes = changes[:0]
+		_, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status='active'`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
 		if err != nil {
-			return InvitationAcceptance{}, err
+			return err
 		}
-		if count, _ := inserted.RowsAffected(); count > 0 {
-			change := domain.TeamMemberChange{TeamID: teamID, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: teamRole, Origin: domain.TeamMemberOriginInvitation}
-			if index := slices.IndexFunc(metadata.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
-				change.TeamKey = metadata.Teams[index].Key
+		for _, teamID := range teamIDs {
+			teamRole := "member"
+			if role == "owner" {
+				teamRole = "owner"
 			}
-			changes = append(changes, change)
+			inserted, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, workspaceID, teamID, userID, teamRole, formatStoredTime(now), domain.TeamMemberOriginInvitation)
+			if err != nil {
+				return err
+			}
+			if count, err := inserted.RowsAffected(); err != nil {
+				return err
+			} else if count > 0 {
+				change := domain.TeamMemberChange{TeamID: teamID, UserID: userID, Action: domain.TeamMemberAdded, RoleAfter: teamRole, Origin: domain.TeamMemberOriginInvitation}
+				if index := slices.IndexFunc(metadata.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
+					change.TeamKey = metadata.Teams[index].Key
+				}
+				changes = append(changes, change)
+			}
+			inherited, err := addTeamAncestorMemberships(ctx, tx, metadata, chains[teamID], userID, role, domain.TeamMemberOriginInvitation, false)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, inherited...)
 		}
-		inherited, err := addTeamAncestorMemberships(ctx, tx, metadata, teamChain(metadata.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false)
-		if err != nil {
-			return InvitationAcceptance{}, err
+		// Validate all inserted memberships with one settings read. If a
+		// parent moved, discard the tentative rows and use the new chains.
+		if role != "guest" && len(changes) > 0 {
+			var planned []string
+			for _, chain := range chains {
+				planned = append(planned, chain...)
+			}
+			slices.Sort(planned)
+			settings, err := s.lockTeamParentLinks(ctx, tx, metadata.Workspace.URLKey, metadata.TeamSettings, slices.Compact(planned), true)
+			if err != nil {
+				return err
+			}
+			moved := false
+			for teamID, chain := range chains {
+				if stored := teamChain(settings, teamID); !slices.Equal(stored, chain) {
+					chains[teamID] = stored
+					moved = true
+				}
+			}
+			if moved {
+				return ErrConcurrentWrite
+			}
 		}
-		changes = append(changes, inherited...)
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=?`, formatStoredTime(now), id); err != nil {
-		return InvitationAcceptance{}, err
-	}
-	if err = tx.Commit(); err != nil {
+		_, err = tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=?`, formatStoredTime(now), id)
+		return err
+	})
+	if err != nil {
 		return InvitationAcceptance{}, err
 	}
 	// After the commit: the directory write takes the workspace lock.

@@ -378,3 +378,85 @@ func TestTeamParentLoadsMissingWorkspace(t *testing.T) {
 		t.Error("parent change was not stored")
 	}
 }
+
+func TestTeamJoinUsesCurrentParents(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+	const child, old, parent, other = "join-child", "join-old", "join-parent", "join-other"
+	for _, id := range []string{child, old, parent, other} {
+		createScopedTeam(t, f.SQLiteStore, key, id)
+	}
+	patchTeamParent(t, f.SQLiteStore, key, child, old)
+	manual := originTestMember(t, f.SQLiteStore, f.data, "Join "+ws)
+	creator := originTestMember(t, f.SQLiteStore, f.data, "Creator "+ws)
+	invitee, _, err := f.Register(t.Context(), "Invited", ws+"@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := f.Invite(t.Context(), ws, f.data.Viewer.ID, invitee.Email, "member", []string{child, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	// The peer's plan still names old. The creator's team had no parent.
+	patchTeamParent(t, f.SQLiteStore, key, child, parent)
+	patchTeamParent(t, f.SQLiteStore, key, other, parent)
+	if err := peer.SetTeamMembership(t.Context(), ws, child, manual.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	result, err := peer.ChangeTeamMembership(t.Context(), TeamMembershipChangeRequest{
+		WorkspaceID: ws, TeamID: other, UserID: creator.ID, Role: "owner", Member: true, Creator: true,
+	})
+	if err != nil || len(result.Changes) != 2 {
+		t.Fatalf("creator changes %v: %v", result.Changes, err)
+	}
+	accepted, err := peer.AcceptInvitationWithChanges(t.Context(), invite.Token, invitee.ID)
+	if err != nil || len(accepted.Changes) != 3 {
+		t.Fatalf("invitation changes %v: %v", accepted.Changes, err)
+	}
+	for _, person := range []domain.User{manual, creator, invitee} {
+		if _, found := originOf(t, peer, ws, old, person.ID); found {
+			t.Errorf("%s joined the previous parent", person.Name)
+		}
+		if m, found := originOf(t, peer, ws, parent, person.ID); !found || m.Role != "member" {
+			t.Errorf("%s missing from the new parent", person.Name)
+		}
+	}
+}
+
+func TestTeamJoinParentReadCount(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+	const team = "join-count"
+	createScopedTeam(t, f.SQLiteStore, key, team)
+	person := originTestMember(t, f.SQLiteStore, f.data, "Count "+ws)
+	reads := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "field='teamSettings'") {
+			reads++
+			if lock := f.documentBodyReadLock(); lock != "" && !strings.Contains(q, lock) {
+				t.Error("unlocked parent read")
+			}
+		}
+	})
+	request := TeamMembershipChangeRequest{WorkspaceID: ws, TeamID: team, UserID: person.ID, Member: true, DryRun: true}
+	check := func(wantReads, wantChanges int) {
+		t.Helper()
+		reads = 0
+		result, err := f.ChangeTeamMembership(ctx, request)
+		if err != nil || reads != wantReads || len(result.Changes) != wantChanges {
+			t.Fatalf("got %d reads and %v, want %d reads and %d changes: %v", reads, result.Changes, wantReads, wantChanges, err)
+		}
+	}
+	check(0, 1)
+	request.DryRun = false
+	check(1, 1)
+	check(0, 0)
+	request.Role = "owner"
+	check(0, 1)
+}

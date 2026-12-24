@@ -279,7 +279,20 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			return result, err
 		}
 	}
-	if request.Allow != nil && (!inTeam || len(missing) > 0) {
+	// The permission check below also checks the chain. An unchecked
+	// addition, or a creator with no planned parent gains, still needs
+	// the current chain before inserting any membership.
+	checksGains := request.Allow != nil && (!inTeam || len(missing) > 0)
+	if !checksGains && !request.DryRun && workspaceRole != "guest" && (!exists || len(missing) > 0) {
+		settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain, false)
+		if err != nil {
+			return result, err
+		}
+		if stored := teamChain(settings, teamID); !slices.Equal(stored, chain) {
+			return result, teamParentsChangedError{stored}
+		}
+	}
+	if checksGains {
 		if asking, err = s.readAskingRoles(ctx, tx, request, chain); err != nil {
 			return result, err
 		}

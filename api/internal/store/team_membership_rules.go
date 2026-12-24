@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"flow/api/internal/domain"
@@ -108,6 +109,49 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 		}
 	}
 	return settings, nil
+}
+
+// lockTeamParentLinks checks the planned chains in one read. Only a
+// different chain needs a new plan. Its new links are locked on retry,
+// before the transaction using that plan can commit.
+func (s *SQLiteStore) lockTeamParentLinks(ctx context.Context, tx *sqlTx, workspace string, cached map[string]domain.TeamSettings, planned []string, invitation bool) (map[string]domain.TeamSettings, error) {
+	lock := s.documentBodyReadLock()
+	if invitation && lock != "" {
+		// Invitation writes already hold the access epoch. Never wait for
+		// a move holding the settings row and needing that epoch.
+		lock = " FOR SHARE NOWAIT"
+	}
+	clause, args := bindList("record_key", planned)
+	readError := func(err error) error {
+		if invitation && (databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572") {
+			return ErrConcurrentWrite
+		}
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,`+s.jsonText("data", "parentTeamId")+` FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace}, args...)...)
+	if err != nil {
+		return nil, readError(err)
+	}
+	defer rows.Close()
+	var updated map[string]domain.TeamSettings
+	for rows.Next() {
+		var id string
+		var parent sql.NullString
+		if err := rows.Scan(&id, &parent); err != nil {
+			return nil, err
+		}
+		if cached[id].ParentTeamID != parent.String {
+			if updated == nil {
+				updated = make(map[string]domain.TeamSettings, len(cached))
+				maps.Copy(updated, cached)
+			}
+			updated[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent.String}
+		}
+	}
+	if updated == nil {
+		updated = cached
+	}
+	return updated, readError(rows.Err())
 }
 
 // Lock the target and the person asking in primary key order. The team

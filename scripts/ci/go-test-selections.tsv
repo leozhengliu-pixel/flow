@@ -2445,7 +2445,9 @@ dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
 dialect	./internal/store	TestStringEncodingLarge
 dialect	./internal/store	TestSyncRequestSnapshot
+dialect	./internal/store	TestTeamJoinParentReadCount
 dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
+dialect	./internal/store	TestTeamJoinUsesCurrentParents
 dialect	./internal/store	TestTeamMoveLocksLateMember
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
