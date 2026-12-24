@@ -205,6 +205,18 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		}
 	})
 	lag()
+	t.Run("lagging-inbox-updates", func(t *testing.T) {
+		defer func() { live = nil }()
+		live = &domain.RealtimeEvent{ID: "own-batch", Type: "notifications.batch_updated", ActorID: user.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()}
+		body := connect(t, http.StatusOK,
+			domain.RealtimeEvent{ID: "foreign-update", Type: "notification.updated", AggregateID: "scope-notification", CreatedAt: time.Now().UTC()},
+			domain.RealtimeEvent{ID: "foreign-batch", Type: live.Type, ActorID: f.data.Viewer.ID, Payload: []byte("{}"), CreatedAt: time.Now().UTC()})
+		if strings.Contains(body, "foreign-") || strings.Contains(body, "scope-notification") || strings.Contains(body, "retry:") ||
+			strings.Count(body, `"id":"own-batch"`) != 1 {
+			t.Fatal("expected only the reader's batch on the open stream")
+		}
+	})
+	lag()
 	t.Run("lagging-own-notification", func(t *testing.T) {
 		original := member
 		member = f.admin
@@ -401,7 +413,7 @@ func TestRealtimeSessionRosterRetry(t *testing.T) {
 func TestRealtimeSessionNotificationRace(t *testing.T) {
 	p := newNoticePeers(t)
 	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Inbox reader", idgen.New("reader-")+"@example.test", "member")
-	_, sources, visible := p.inboxNotices(t, user)
+	team, sources, visible := p.inboxNotices(t, user)
 	var hidden, unrelated string
 	for id, name := range sources {
 		switch name {
@@ -414,22 +426,42 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 	if hidden == "" || unrelated == "" {
 		t.Fatal("missing private notifications")
 	}
-	for _, race := range []string{"hidden", "visible"} {
+	writer := p.peers.stores[0]
+	for _, race := range []string{"hidden", "visible", "continuous", "source-closed", "removed"} {
 		t.Run(race, func(t *testing.T) {
+			if race == "source-closed" {
+				if err := writer.SetTeamMembership(t.Context(), p.data.Workspace.ID, team, user.ID, "member", true); err != nil {
+					t.Fatal(err)
+				}
+				if readable, err := p.peers.servers[0].notificationReadable(t.Context(), p.workspace, user.ID, hidden); err != nil || !readable {
+					t.Fatalf("expected access before the change: %v", err)
+				}
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
-			// Commit one other change just before the closing version read
-			// of either the first (hidden) or second (visible) projection.
+			// Change access or another row just before the closing check.
 			at := 2
-			if race == "visible" {
+			if race == "visible" || race == "removed" {
 				at = 4
 			}
 			var checks atomic.Int32
 			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-				if !strings.Contains(q, "SUM(revision)") || !calledFrom("InstalledEventVersion") || int(checks.Add(1)) != at {
+				if race == "continuous" {
+					if !calledFrom("validatePointRead") || checks.Add(1) > 20 {
+						return
+					}
+				} else if !strings.Contains(q, "SUM(revision)") || !calledFrom("InstalledEventVersion") || int(checks.Add(1)) != at {
 					return
 				}
-				_, err := p.peers.stores[0].UpdateNotificationRecord(t.Context(), p.workspace, user.ID, unrelated, "notification.updated", nil, func(n *domain.Notification) { n.OccurrenceCount++ })
+				var err error
+				switch race {
+				case "source-closed":
+					err = writer.SetTeamMembership(t.Context(), p.data.Workspace.ID, team, user.ID, "member", false)
+				case "removed":
+					err = writer.RemoveMember(t.Context(), p.data.Workspace.ID, user.ID)
+				default:
+					_, err = writer.UpdateNotificationRecord(t.Context(), p.workspace, user.ID, unrelated, "notification.updated", nil, func(n *domain.Notification) { n.OccurrenceCount++ })
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -449,11 +481,19 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 				switch {
 				case !started:
 					started = true
+					if race == "continuous" {
+						for range 18 {
+							send(idgen.New("private-update-"), hidden)
+						}
+					}
 					send("private-update", hidden)
 					send("open-update", visible)
 				case strings.Contains(rec.Body.String(), "next-update"):
 					cancel()
 				case !followed && strings.Contains(rec.Body.String(), "open-update"):
+					if race == "continuous" && checks.Load() != 20 {
+						t.Fatalf("visible update after %d projections, want 20", checks.Load())
+					}
 					followed = true
 					send("next-update", visible)
 				}
@@ -462,6 +502,12 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 			body := rec.Body.String()
 			if int(checks.Load()) < at || strings.Contains(body, hidden) || strings.Contains(body, unrelated) || strings.Contains(body, "private-update") {
 				t.Fatalf("expected a concurrent write and only readable rows, version checks=%d", checks.Load())
+			}
+			if race == "removed" {
+				if ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) || strings.Contains(body, visible) || strings.Contains(body, "open-update") || strings.Contains(body, "retry:") {
+					t.Fatal("expected the stream to end without an update after removal")
+				}
+				return
 			}
 			if strings.Count(body, `"id":"open-update"`) != 1 || !strings.Contains(body, visible) || !strings.Contains(body, "next-update") || strings.Contains(body, "retry:") || strings.Contains(body, "workspace.resync_required") {
 				t.Fatalf("expected both visible updates on one stream, version checks=%d retry=%t", checks.Load(), strings.Contains(body, "retry:"))
