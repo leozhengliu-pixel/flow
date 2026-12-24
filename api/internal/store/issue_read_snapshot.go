@@ -16,13 +16,14 @@ import (
 // IssueReadSnapshot owns the policy and SQL snapshot of a record-only issue
 // read. The caller checks live authorization before delivering its result.
 type IssueReadSnapshot struct {
-	hold               issueHoldCost
-	store              *SQLiteStore
-	live, ctx          context.Context
-	tx                 *sqlTx
-	work               *ResourceRead
-	policyScratch      *metadataWorkLease
-	workspaceID, epoch string
+	hold                issueHoldCost
+	store               *SQLiteStore
+	live, ctx           context.Context
+	tx                  *sqlTx
+	work                *ResourceRead
+	policyScratch       *metadataWorkLease
+	workspaceID, epoch  string
+	currentDocumentOnly bool
 }
 
 type issueRecordSQLSnapshotKey struct{}

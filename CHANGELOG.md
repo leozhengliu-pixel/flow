@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Check document metadata edits against the ID or current slug. Editors can still save a title or text through an earlier slug.
+
 - Check every project ID when creating or editing a document. An empty list still removes the links.
 
 - Answer a save with 503 and `Retry-After` instead of an internal error when an access check before the commit reaches its own time limit on a slow database. Nothing was saved at that point, so clients can safely send the change again. An expired limit on the commit itself still answers as an internal error, because its outcome is unknown.

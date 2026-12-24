@@ -158,6 +158,7 @@ func (e *residentDocumentEdit) lockNotificationRow(ctx context.Context, tx *sqlT
 // and generation so admission never needs to interpret a revision body.
 type documentSaveHeader struct {
 	ID               string                      `json:"id"`
+	SlugID           string                      `json:"slugId"`
 	Creator          domain.User                 `json:"creator"`
 	Permissions      []domain.DocumentPermission `json:"permissions"`
 	Restricted       bool                        `json:"restricted"`
@@ -166,6 +167,12 @@ type documentSaveHeader struct {
 	Version          int64                       `json:"version"`
 	ContentVersion   int64                       `json:"contentVersion"`
 	CollaborationID  string                      `json:"collaborationId"`
+}
+
+// RequireCurrentDocumentReference restricts metadata edits to an existing
+// document's ID or current slug. Editor saves also follow earlier slugs.
+func (r *IssueReadSnapshot) RequireCurrentDocumentReference() {
+	r.currentDocumentOnly = true
 }
 
 // DocumentSaveAccess reads the grant and move destinations in the same
@@ -190,10 +197,13 @@ func (r *IssueReadSnapshot) DocumentSaveAccess(workspace, userID, ref string, pr
 		}
 		if id != "" {
 			fields := []string{"ID", "Creator", "Permissions", "Restricted", "TeamIDs", "InheritedTeamIDs", "Version", "ContentVersion", "CollaborationID"}
+			if r.currentDocumentOnly && ref != id {
+				fields = append(fields, "SlugID")
+			}
 			err = r.work.visitAuthorizationReference(ctx, r.tx, workspace, "documents", id, nil, reflect.TypeFor[documentSaveHeader](), fields, func(value reflect.Value) {
 				h := value.Interface().(documentSaveHeader)
 				doc := domain.Document{
-					ID: h.ID, Creator: h.Creator, Permissions: h.Permissions, Restricted: h.Restricted,
+					ID: h.ID, SlugID: h.SlugID, Creator: h.Creator, Permissions: h.Permissions, Restricted: h.Restricted,
 					TeamIDs: h.TeamIDs, InheritedTeamIDs: h.InheritedTeamIDs, Version: h.Version,
 					ContentVersion: h.ContentVersion, CollaborationID: h.CollaborationID,
 				}
@@ -206,6 +216,9 @@ func (r *IssueReadSnapshot) DocumentSaveAccess(workspace, userID, ref string, pr
 			if len(data.Documents) != 1 || data.Documents[0].ID != id {
 				return domain.Bootstrap{}, ErrRecordJournalCoverage
 			}
+		}
+		if r.currentDocumentOnly && (id == "" || ref != id && data.Documents[0].SlugID != ref) {
+			return domain.Bootstrap{}, ErrAuthForbidden
 		}
 	}
 	for _, id := range projects {

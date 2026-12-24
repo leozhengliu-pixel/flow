@@ -277,6 +277,7 @@ dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag
 dialect	./cmd/server	TestDocumentDetailSnapshotCheckpoint
+dialect	./cmd/server	TestDocumentEditByPreviousSlug
 dialect	./cmd/server	TestDocumentEditOutsideItsTeam
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
@@ -371,6 +372,7 @@ dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestSaveOfAMissingDocument
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
