@@ -51,6 +51,7 @@ type scopedImageWriteProfile interface {
 // loads, and returns every issue ID to load.
 type scopedImageIssueFamily interface {
 	issueFamily(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, rows *issueMutationRows, source *metadataLogicalSource, scope MutationScope, ids []string) ([]string, error)
+	lockSequence(context.Context, *sqlTx, string, *ResourceRead, *metadataLogicalSource, []string, map[string]storedIssueRecord) error
 }
 
 // scopedImageDerivedAggregate is a profile whose callback derives its own
@@ -606,8 +607,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if err != nil {
 			return err
 		}
-		if action, ok := profile.(*commentActionResolveProfile); ok {
-			if err := action.lockSequence(ctx, tx, workspace, attempt.owner, cloned, records); err != nil {
+		if familyScope {
+			if err := family.lockSequence(ctx, tx, workspace, attempt.owner, cloned, ids, records); err != nil {
 				return err
 			}
 		}

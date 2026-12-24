@@ -167,10 +167,9 @@ func (r *issueMutationRows) headers(ctx context.Context, ids []string, lock bool
 	if r.owner.store.dialect == "sqlite" {
 		storage = "CASE WHEN typeof(id)='blob' THEN 1 ELSE 0 END"
 	} else if lock {
-		suffix = " ORDER BY id FOR UPDATE"
-		if r.tx.dialect == "mysql" {
-			where = strings.Replace(where, "FROM issue_records ", "FROM issue_records FORCE INDEX (PRIMARY) ", 1)
-		}
+		table, order := issueLockOrder(r.tx.dialect)
+		suffix = " ORDER BY " + order + " FOR UPDATE"
+		where = " FROM " + table + " WHERE workspace_key=? AND " + clause
 	}
 	rows, err := r.tx.QueryContext(ctx, "SELECT CASE WHEN "+length+"<=? THEN id ELSE NULL END,collection_order,"+r.owner.byteLength("data")+","+storage+where+suffix, append([]any{maximum.Int64}, args...)...)
 	if err != nil {

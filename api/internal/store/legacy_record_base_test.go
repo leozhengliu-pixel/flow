@@ -680,6 +680,9 @@ func TestLegacyRecordPreparedLockOrder(t *testing.T) {
 	lockCount := 0
 	for _, query := range queries {
 		if strings.Contains(query, "FOR UPDATE") {
+			if lockCount == 0 && !strings.Contains(query, "FROM issue_records") {
+				t.Error("expected issue rows before the sequence", query)
+			}
 			lockCount++
 		}
 	}

@@ -276,7 +276,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "af919e023b189c3be84dd2fc48daaef380fcfe8dfc606d378d8c63d840889670",
 		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "3dce66a4a94118d4b43486622b5c922df0132ad656777d0fef12c0834211540c",
+		"cycle_schedule_write.go":        "a041cafba8768947d964a72c49f1a24273e413dda8eab1ea01f2ff0adf54db2e",
 		"delivery_context.go":            "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
 		// Preflight does not borrow callback inputs. Timestamp binding ends before each parser lease is released.
 		"desktop_ack_write.go": "db0b43f428e99d0cd59eaef71b37b76b70624ad8ca1a0ad6da68c2a4eaf0ebd7",

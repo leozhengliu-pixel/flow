@@ -178,7 +178,7 @@ func (p *commentActionResolveProfile) issueFamily(ctx context.Context, tx *sqlTx
 	return slices.Compact(ids), ctx.Err()
 }
 
-func (p *commentActionResolveProfile) lockSequence(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, source *metadataLogicalSource, records map[string]storedIssueRecord) error {
+func (p *commentActionResolveProfile) lockSequence(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, source *metadataLogicalSource, _ []string, records map[string]storedIssueRecord) error {
 	current, found := records[p.resolution.IssueID]
 	if p.directFound != found || p.directTeam != current.issue.Team.ID || p.directParent != issueParentID(current.issue) {
 		return ErrConcurrentWrite

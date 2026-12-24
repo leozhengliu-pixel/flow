@@ -103,6 +103,10 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 			return err
 		}
 		defer tx.Rollback()
+		verifyFamily, err := lockCreationFamily(ctx, tx, workspace, parent.ParentID)
+		if err != nil {
+			return err
+		}
 		if err := writeIssueNumber(ctx, tx, workspace, 0); err != nil {
 			return err
 		}
@@ -115,6 +119,12 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 			return err
 		}
 		metadata.NextIssueNumber = last + 1
+		if verifyFamily != nil {
+			if err := verifyFamily(); err != nil {
+				return err
+			}
+			lock = "" // Further reads use the rows already held.
+		}
 		if id := IssueCreationKey(ctx); id != "" {
 			var raw []byte
 			err := tx.QueryRowContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&raw)

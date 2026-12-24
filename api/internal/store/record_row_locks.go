@@ -130,14 +130,26 @@ func lockMatchingIssues(ctx context.Context, tx *sqlTx, workspace, where string,
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	slices.Sort(ids)
-	table := "issue_records"
-	if tx.dialect == "mysql" {
+	return lockIssueIDs(ctx, tx, workspace, ids)
+}
+
+func issueLockOrder(dialect string) (string, string) {
+	table, order := "issue_records", "id"
+	if dialect == "mysql" {
 		table += " FORCE INDEX (PRIMARY)"
 	}
+	if dialect == "postgres" {
+		order += ` COLLATE "C"`
+	}
+	return table, order
+}
+
+func lockIssueIDs(ctx context.Context, tx *sqlTx, workspace string, ids []string) error {
+	slices.Sort(ids)
+	table, order := issueLockOrder(tx.dialect)
 	for batch := range slices.Chunk(ids, issueRecordBatchSize) {
 		clause, args := bindList("id", batch)
-		if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? AND "+clause+" ORDER BY id FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
+		if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? AND "+clause+" ORDER BY "+order+" FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
 			return err
 		}
 	}

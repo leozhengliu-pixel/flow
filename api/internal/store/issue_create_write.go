@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -174,6 +175,10 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
+		verifyFamily, err := lockCreationFamily(ctx, tx, workspace, input.ParentID)
+		if err != nil {
+			return err
+		}
 		lock := ""
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
@@ -183,6 +188,12 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		data.NextIssueNumber = last + 1
+		if verifyFamily != nil {
+			if err := verifyFamily(); err != nil {
+				return err
+			}
+			lock = "" // Further reads use the rows already held.
+		}
 		readStamp := readMetadataStamp
 		if session || s.metadataResidency.requireCoverage {
 			readStamp = readMetadataStampWithCoverage
@@ -210,7 +221,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 				return err
 			}
 			if err == nil {
-				records, err := attempt.rows.load(ctx, []string{key}, true)
+				records, err := attempt.rows.load(ctx, []string{key}, false)
 				if err != nil {
 					return err
 				}
@@ -234,7 +245,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 				}
 				for start := 0; start < len(ids); start += 1000 {
 					batch := ids[start:min(start+1000, len(ids))]
-					records, err := attempt.rows.load(ctx, batch, true)
+					records, err := attempt.rows.load(ctx, batch, false)
 					if err != nil {
 						return err
 					}
@@ -581,4 +592,65 @@ func (s *SQLiteStore) issueCreateFamilyIDs(ctx context.Context, tx *sqlTx, works
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// A child create shares the parent and siblings with edits. Reserve those
+// rows and the optional creation key together, then confirm the set after
+// taking the sequence. A concurrent insertion needs a new ordered pass.
+func lockCreationFamily(ctx context.Context, tx *sqlTx, workspace string, parent *string) (func() error, error) {
+	key := IssueCreationKey(ctx)
+	var terms []string
+	args := []any{workspace}
+	if parent != nil && *parent != "" {
+		terms = append(terms, "id=? OR parent_id=?")
+		args = append(args, *parent, *parent)
+	}
+	if key != "" {
+		terms = append(terms, "id=?")
+		args = append(args, key)
+	}
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	query := "SELECT id FROM issue_records WHERE workspace_key=? AND (" + strings.Join(terms, " OR ") + ") ORDER BY id LIMIT 1002"
+	read := func() ([]string, error) {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(ids) > 1001 {
+			return nil, fmt.Errorf("issue family exceeds synchronous limit")
+		}
+		slices.Sort(ids)
+		return ids, nil
+	}
+	ids, err := read()
+	if err != nil || tx.dialect == "sqlite" {
+		return nil, err
+	}
+	if err := lockIssueIDs(ctx, tx, workspace, ids); err != nil {
+		return nil, err
+	}
+	return func() error {
+		current, err := read()
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(ids, current) {
+			return ErrConcurrentWrite
+		}
+		return nil
+	}, nil
 }

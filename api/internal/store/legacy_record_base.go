@@ -421,11 +421,7 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 		return nil
 	}
 	if active["issue"] && b.loaded["issue"] {
-		var last int
-		if err := tx.QueryRowContext(ctx, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=? FOR UPDATE`, workspace).Scan(&last); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err := lockRows(ctx, tx, `SELECT 1 FROM issue_records WHERE workspace_key=? FOR UPDATE`, workspace); err != nil {
+		if err := lockReplacementIssues(ctx, tx, workspace); err != nil {
 			return err
 		}
 	}
@@ -439,7 +435,7 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 		return nil
 	}
 	clause, args := bindList("kind", kinds)
-	return lockRows(ctx, tx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND `+clause+` FOR UPDATE`, append([]any{workspace}, args...)...)
+	return lockRows(ctx, tx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND `+clause+` ORDER BY kind,resource_id,id FOR UPDATE`, append([]any{workspace}, args...)...)
 }
 
 func (b *legacyRecordBase) active(ctx context.Context, source *metadataLogicalSource) (map[string]bool, error) {

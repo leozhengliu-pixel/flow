@@ -154,7 +154,8 @@ func (s *SQLiteStore) lockInheritedIssueGrants(ctx context.Context, tx *sqlTx, w
 	}
 	clause, args := bindList("id", held)
 	args = append([]any{workspace}, args...)
-	locked, err := readParents(`SELECT id,COALESCE(parent_id,'') FROM issue_records WHERE workspace_key=? AND `+clause+` ORDER BY id`+lock, args)
+	table, order := issueLockOrder(tx.dialect)
+	locked, err := readParents(`SELECT id,COALESCE(parent_id,'') FROM `+table+` WHERE workspace_key=? AND `+clause+` ORDER BY `+order+lock, args)
 	if err != nil {
 		return nil, err
 	}

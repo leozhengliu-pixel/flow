@@ -210,7 +210,36 @@ func readContentRecordsWithBase[T any](ctx context.Context, s *SQLiteStore, work
 	return values, nil
 }
 
-// lockReplacedRecords takes, in one order (issue number sequence, issues,
+// Lock all existing issues in key order. If another create committed
+// between this scan and the sequence lock, repeat with its rows too.
+func lockReplacementIssues(ctx context.Context, tx *sqlTx, workspace string) error {
+	table, order := issueLockOrder(tx.dialect)
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM "+table+" WHERE workspace_key=? ORDER BY "+order+" FOR UPDATE", workspace)
+	if err != nil {
+		return err
+	}
+	var held int64
+	for rows.Next() {
+		held++
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	var last int
+	if err := tx.QueryRowContext(ctx, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=? FOR UPDATE`, workspace).Scan(&last); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var count int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&count); err != nil {
+		return err
+	}
+	if count != held {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
+// lockReplacedRecords takes, in one order (issues, issue number sequence,
 // content records), the row locks a based replace needs on MySQL and
 // PostgreSQL, so no standalone record transaction commits a change to a
 // loaded row between the replace's comparison and its write. SQLite has a
@@ -221,11 +250,7 @@ func (s *SQLiteStore) lockReplacedRecords(ctx context.Context, tx *sqlTx, worksp
 		return nil
 	}
 	if issues && base.issues != nil {
-		var last int
-		if err := tx.QueryRowContext(ctx, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=? FOR UPDATE`, workspace).Scan(&last); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err := lockRows(ctx, tx, `SELECT id FROM issue_records WHERE workspace_key=? FOR UPDATE`, workspace); err != nil {
+		if err := lockReplacementIssues(ctx, tx, workspace); err != nil {
 			return err
 		}
 	}
@@ -239,7 +264,7 @@ func (s *SQLiteStore) lockReplacedRecords(ctx context.Context, tx *sqlTx, worksp
 		return nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(locked)-1), ",")
-	return lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind IN (`+placeholders+`) FOR UPDATE`, locked...)
+	return lockRows(ctx, tx, `SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind IN (`+placeholders+`) ORDER BY kind,resource_id,id FOR UPDATE`, locked...)
 }
 
 func lockRows(ctx context.Context, tx *sqlTx, query string, args ...any) error {

@@ -1745,6 +1745,7 @@ dialect	./internal/store	TestIssueCreateSessionParallel
 dialect	./internal/store	TestIssueCreateSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
+dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
@@ -2696,6 +2697,7 @@ dialect	./internal/store	TestRecordFenceSnapshot
 dialect	./internal/store	TestRecordJournalMySQLCheckpointUsesCurrentOmissions
 dialect	./internal/store	TestRecordJournalSeedResumesPrimaryKeyPage
 dialect	./internal/store	TestRecordMutationPreservesInputsAndPublication
+dialect	./internal/store	TestRecurringFamilySelectionBeforeNumber
 dialect	./internal/store	TestRecurringNormalizationBodyIndependent
 dialect	./internal/store	TestRecurringNormalizationCancellationAdmission
 dialect	./internal/store	TestRecurringNormalizationFirstPage
