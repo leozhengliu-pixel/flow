@@ -1208,6 +1208,8 @@ func (s *SQLiteStore) SyncSCIMGroupTeam(ctx context.Context, workspaceID, groupI
 // SyncSCIMGroupTeamChanges is SyncSCIMGroupTeam that also returns the team
 // memberships it added (origin scim) and removed, for the audit log. It only
 // removes memberships SCIM added itself (managed), and never a team owner.
+// Whoever it removes gives up the team's issues as after any other removal; a
+// failure there returns the changes too, which are committed by then.
 func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID, groupID, teamID string) ([]domain.TeamMemberChange, error) {
 	teamID, groupID = strings.TrimSpace(teamID), strings.TrimSpace(groupID)
 	if workspaceID == "" || groupID == "" || teamID == "" {
@@ -1217,11 +1219,15 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	if err != nil {
 		return nil, err
 	}
+	// Looked up before anything is removed: the cleanup needs the workspace,
+	// which may have been created on another server.
+	data, workspaceKey, ok := s.currentWorkspaceByID(ctx, workspaceID)
+	if !ok {
+		return nil, fmt.Errorf("workspace %q: %w", workspaceID, errors.New("not found"))
+	}
 	teamKey := ""
-	if data, _, ok := s.workspaceByID(workspaceID); ok {
-		if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
-			teamKey = data.Teams[index].Key
-		}
+	if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
+		teamKey = data.Teams[index].Key
 	}
 	changes := []domain.TeamMemberChange{}
 	nextMembers := map[string]bool{}
@@ -1246,6 +1252,22 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
+	}
+	if s.BoundedMetadataEnabled() && !InColdFacade(ctx) {
+		for userID, managed := range previous {
+			if !managed || nextMembers[userID] {
+				continue
+			}
+			// As in ChangeTeamMembership: admit the issue cleanup before
+			// committing a removal.
+			var changes []domain.TeamMemberChange
+			err := s.withColdMetadataRead(WithColdWork(ctx, "team member cleanup"), func(ctx context.Context, _ *SQLiteStore) error {
+				var err error
+				changes, err = s.SyncSCIMGroupTeamChanges(ctx, workspaceID, groupID, teamID)
+				return err
+			})
+			return changes, err
+		}
 	}
 	stamp := formatStoredTime(time.Now())
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1324,7 +1346,21 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	slices.SortFunc(changes, func(a, b domain.TeamMemberChange) int {
 		return strings.Compare(a.Action+"\x00"+a.UserID, b.Action+"\x00"+b.UserID)
 	})
-	return changes, nil
+	var failures []error
+	for _, change := range changes {
+		if change.Action != domain.TeamMemberRemoved {
+			continue
+		}
+		// The memberships are gone and a repeated sync finds nothing to remove,
+		// so one person's failure does not end the cleanup of the others.
+		if err := s.cleanupTeamMemberData(ctx, workspaceKey, teamID, change.UserID); err != nil {
+			failures = append(failures, err)
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	return changes, errors.Join(failures...)
 }
 
 func (s *SQLiteStore) recomputeSCIMUserRole(ctx context.Context, workspaceID, userID string) error {

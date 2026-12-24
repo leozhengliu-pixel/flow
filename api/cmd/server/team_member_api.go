@@ -262,6 +262,8 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 	if len(changes) == 0 || workspace == "" {
 		return
 	}
+	// The change is committed, so it is recorded even when the request has ended.
+	ctx = context.WithoutCancel(ctx)
 	names := s.teamMemberNames(ctx, workspace)
 	defer names.closeUnscoped()
 	if names.err != nil {
@@ -269,7 +271,7 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 		return
 	}
 	names.decorate(changes)
-	ctx = store.WithMetadataFields(context.WithoutCancel(ctx), "auditLog")
+	ctx = store.WithMetadataFields(ctx, "auditLog")
 	err := s.store.MutateWorkspace(ctx, workspace, "team_member.updated", changes[0].TeamID, map[string]any{"auditEntries": len(changes)}, func(data *domain.Bootstrap) error {
 		appendTeamMemberAudit(data, actor, names, reason, changes, extra)
 		return nil
@@ -865,7 +867,7 @@ func (s *server) scimTeamMemberActor(r *http.Request, groupID, groupName string)
 	actor := teamMemberAuditActor{actor: domain.User{ID: "scim", Name: "SCIM", DisplayName: "SCIM provisioning"}, source: teamMemberSourceSCIM, meta: map[string]any{}}
 	header := strings.Fields(r.Header.Get("Authorization"))
 	if len(header) == 2 && strings.EqualFold(header[0], "Bearer") {
-		if token, err := s.store.SCIMTokenIdentity(r.Context(), header[1]); err == nil {
+		if token, err := s.store.SCIMTokenIdentity(context.WithoutCancel(r.Context()), header[1]); err == nil {
 			actor.meta["scimTokenId"] = token.ID
 			actor.meta["scimTokenName"] = token.Name
 			actor.bot = &domain.ActorBot{ID: token.ID, Type: "scim", Name: token.Name}
@@ -884,7 +886,7 @@ func (s *server) scimTeamMemberActor(r *http.Request, groupID, groupName string)
 // the memberships SCIM added or removed.
 func (s *server) syncSCIMGroupTeam(r *http.Request, workspace, workspaceID string, group store.SCIMGroup, teamID string) error {
 	changes, err := s.store.SyncSCIMGroupTeamChanges(r.Context(), workspaceID, group.ID, teamID)
-	if err == nil {
+	if err == nil || len(changes) != 0 {
 		s.recordTeamMemberAudit(r.Context(), workspace, s.scimTeamMemberActor(r, group.ID, group.DisplayName), teamMemberReasonSCIMGroupSync, changes, nil)
 	}
 	return err
