@@ -1638,7 +1638,6 @@ func (s *SQLiteStore) issueInvitation(ctx context.Context, workspaceID, inviterI
 }
 
 func (s *SQLiteStore) insertInvitation(ctx context.Context, item domain.Invitation, replaceID string) error {
-	teamRaw, _ := json.Marshal(item.TeamIDs)
 	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
 		if tx.dialect == "sqlite" {
 			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
@@ -1674,9 +1673,14 @@ func (s *SQLiteStore) insertInvitation(ctx context.Context, item domain.Invitati
 				return ErrAuthForbidden
 			}
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO workspace_invitations(id,workspace_id,email,role,team_ids,token_hash,inviter_id,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", item.ID, item.WorkspaceID, item.Email, item.Role, teamRaw, tokenHash(item.Token), item.InviterID, item.Status, formatStoredTime(item.ExpiresAt), formatStoredTime(item.CreatedAt))
-		return err
+		return insertInvitationTx(ctx, tx, item)
 	})
+}
+
+func insertInvitationTx(ctx context.Context, tx *sqlTx, item domain.Invitation) error {
+	teamRaw, _ := json.Marshal(item.TeamIDs)
+	_, err := tx.ExecContext(ctx, "INSERT INTO workspace_invitations(id,workspace_id,email,role,team_ids,token_hash,inviter_id,status,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", item.ID, item.WorkspaceID, item.Email, item.Role, teamRaw, tokenHash(item.Token), item.InviterID, item.Status, formatStoredTime(item.ExpiresAt), formatStoredTime(item.CreatedAt))
+	return err
 }
 
 func (s *SQLiteStore) AcceptInvitation(ctx context.Context, token, userID string) (domain.WorkspaceMembership, error) {

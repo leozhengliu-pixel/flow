@@ -70,7 +70,7 @@ type SCIMUser struct {
 	// (the resource reads active=false) and its name, avatar and dates are
 	// the directory's, not the account's.
 	LinkedExisting bool
-	// Invitation is the pending invitation CreateSCIMUser issued to a linked
+	// Invitation is the pending invitation the directory issued to a linked
 	// account that is not a member yet (nil otherwise). It carries the token
 	// the caller delivers to the account's email address.
 	Invitation *domain.Invitation
@@ -498,7 +498,6 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	}
 	now := time.Now().UTC()
 	stamp := formatStoredTime(now)
-	claims := scimClaimsJSON(input, defaulted)
 	// The account is a SCIM user deleted earlier (restored), an existing
 	// account with the same email (linked), or new.
 	var userID string
@@ -549,27 +548,10 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	// the person joins by accepting an invitation (unless they already are a
 	// member of this workspace).
 	input.linkedExisting = linked
-	pending := false
-	if linked {
-		var memberships int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&memberships); err != nil {
-			return SCIMUser{}, err
-		}
-		pending = memberships == 0
-		if pending {
-			if err := s.refuseErasedMember(ctx, s.db, workspaceID, userID); err != nil {
-				return SCIMUser{}, err
-			}
-		}
-		claims = scimClaimsJSON(input, defaulted)
-	}
-	err = nil
-	if userID == "" {
+	claims := scimClaimsJSON(input, defaulted)
+	newAccount := userID == ""
+	if newAccount {
 		userID = idgen.New("usr_")
-		_, err = s.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, userID, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, "", nullableTime(input.Active && input.Email != "", now), boolInt(input.Active), stamp, stamp)
-		if err != nil {
-			return SCIMUser{}, err
-		}
 	}
 	writeProfile := func(ctx context.Context, tx *sqlTx) error {
 		var err error
@@ -588,7 +570,7 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	}
 	// A restored account keeps the role it had unless the IdP sends one.
 	input.RoleExplicit = input.RoleExplicit || !restored
-	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, writeProfile)
+	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, newAccount, writeProfile)
 	if err != nil {
 		return SCIMUser{}, err
 	}
@@ -601,30 +583,30 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 // while signed in, so a directory token cannot enrol an account it does not
 // control. An invitation still open for the email is kept (nil is returned,
 // its token is not recoverable).
-func (s *SQLiteStore) inviteSCIMLinkedAccount(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time) (*domain.Invitation, error) {
+func (s *SQLiteStore) inviteSCIMLinkedAccount(ctx context.Context, tx *sqlTx, workspaceID, userID, email, role string, now time.Time) (*domain.Invitation, error) {
 	stamp := formatStoredTime(now)
 	var open int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id=? AND lower(email)=? AND status='pending' AND expires_at>?`, workspaceID, strings.ToLower(input.Email), stamp).Scan(&open); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id=? AND lower(email)=? AND status='pending' AND expires_at>?`, workspaceID, strings.ToLower(email), stamp).Scan(&open); err != nil {
 		return nil, err
 	}
-	if open > 0 || input.Email == "" {
+	if open > 0 || email == "" {
 		return nil, nil
 	}
-	role := strings.ToLower(strings.TrimSpace(input.Role))
+
 	if !validWorkspaceRole(role) {
 		role = "member"
 	}
 	// The inviter is the longest-standing active owner or, failing that, an admin.
 	inviter := userID
-	if err := s.db.QueryRowContext(ctx, `SELECT m.user_id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role IN ('owner','admin') AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT m.user_id FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role IN ('owner','admin') AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.joined_at LIMIT 1`, workspaceID).Scan(&inviter); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	token, err := randomToken()
 	if err != nil {
 		return nil, err
 	}
-	item := domain.Invitation{ID: idgen.New("invite_"), WorkspaceID: workspaceID, Email: input.Email, Role: role, TeamIDs: []string{}, Status: "pending", InviterID: inviter, ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now, Token: token}
-	if err := s.insertInvitation(ctx, item, ""); err != nil {
+	item := domain.Invitation{ID: idgen.New("invite_"), WorkspaceID: workspaceID, Email: email, Role: role, TeamIDs: []string{}, Status: "pending", InviterID: inviter, ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now, Token: token}
+	if err := insertInvitationTx(ctx, tx, item); err != nil {
 		return nil, err
 	}
 	return &item, nil
@@ -677,7 +659,7 @@ func (s *SQLiteStore) UpdateSCIMUser(ctx context.Context, workspaceID, userID st
 		}
 	}
 	now := time.Now().UTC()
-	return s.writeSCIMUser(ctx, workspaceID, current.User.ID, input, now, func(ctx context.Context, tx *sqlTx) error {
+	return s.writeSCIMUser(ctx, workspaceID, current.User.ID, input, now, false, func(ctx context.Context, tx *sqlTx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE auth_identities SET subject=?,identity_key=?,username=?,claims_json=? WHERE provider='scim' AND issuer=? AND `+s.scimExactEquals("subject"), subject, externalIdentityKey("scim", workspaceID, subject), input.UserName, scimClaimsJSON(input, defaulted), workspaceID, current.ExternalID); err != nil {
 			return err
 		}
@@ -693,11 +675,20 @@ func (s *SQLiteStore) UpdateSCIMUser(ctx context.Context, workspaceID, userID st
 
 // Commit the directory profile and status together after checking the
 // active administrators of the directory’s workspace.
-func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time, writeProfile func(context.Context, *sqlTx) error) (SCIMUser, error) {
+func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID string, input SCIMUserInput, now time.Time, newAccount bool, writeProfile func(context.Context, *sqlTx) error) (SCIMUser, error) {
 	var replaced string
 	var pending bool
-	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
-		replaced, pending = "", false
+	var invitation *domain.Invitation
+	var item SCIMUser
+	write := func(ctx context.Context, tx *sqlTx) error {
+		replaced, pending, invitation = "", false, nil
+		if newAccount {
+			stamp := formatStoredTime(now)
+			_, err := tx.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,avatar_url,password_hash,email_verified_at,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, userID, nullableString(input.Email), scimFullName(input), scimDisplayName(input), input.AvatarURL, "", nullableTime(input.Active && input.Email != "", now), boolInt(input.Active), stamp, stamp)
+			if err != nil {
+				return err
+			}
+		}
 		var v lockedViewer
 		var err error
 		if !input.Active {
@@ -732,19 +723,21 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		if err := setSCIMDirectRole(ctx, tx, workspaceID, userID, direct, now); err != nil {
 			return err
 		}
-		if input.linkedExisting || !input.Active && input.KeepRemoved {
-			var count int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?", workspaceID, userID).Scan(&count); err != nil {
-				return err
-			}
-			if count == 0 {
-				input.Role = direct
-				pending = true
-				return nil
-			}
-		}
 		if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
 			return err
+		}
+		if input.linkedExisting || !input.Active && input.KeepRemoved {
+			var address, membership sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT u.email,m.status FROM auth_users u LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=u.id WHERE u.id=? AND u.deleted_at IS NULL`, workspaceID, userID).Scan(&address, &membership); err != nil {
+				return err
+			}
+			if !membership.Valid {
+				pending = true
+				if input.linkedExisting && input.Active && !input.KeepInvitation {
+					invitation, err = s.inviteSCIMLinkedAccount(ctx, tx, workspaceID, userID, address.String, direct, now)
+				}
+				return err
+			}
 		}
 		role, err := scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
 		if err != nil {
@@ -771,29 +764,36 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		// Provisioning does not count as activity.
 		_, err = tx.ExecContext(ctx, "INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,NULL) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status=excluded.status", workspaceID, userID, role, status, formatStoredTime(now))
 		return err
+	}
+	// Read the resource before committing so a failed read also rolls back
+	// the identity, account and any invitation the caller needs to deliver.
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		item, err = scanSCIMUser(tx.QueryRowContext(ctx, "SELECT "+scimUserColumns+scimUserFrom+" AND u.id=?", workspaceID, workspaceID, userID))
+		return err
 	})
 	if err != nil {
 		return SCIMUser{}, err
 	}
 	if pending {
-		item, err := s.SCIMUser(ctx, workspaceID, userID)
-		if err == nil && input.linkedExisting && input.Active && !input.KeepInvitation && item.MemberStatus == "" {
-			input.Email = item.User.Email
-			item.Invitation, err = s.inviteSCIMLinkedAccount(ctx, workspaceID, userID, input, now)
-			if item.Invitation != nil {
-				if data, _, ok := s.workspaceByID(workspaceID); ok {
-					item.InvitationWorkspace = data.Workspace.Name
-				}
+		item.Invitation = invitation
+		if invitation != nil {
+			if data, _, ok := s.workspaceByID(workspaceID); ok {
+				item.InvitationWorkspace = data.Workspace.Name
 			}
 		}
-		return item, err
+		return item, nil
 	}
+	ctx = context.WithoutCancel(ctx)
 	s.reloadReplacedViewer(ctx, replaced)
 	s.accountAccessChanged(userID)
 	if input.Active {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	}
-	return s.SCIMUser(ctx, workspaceID, userID)
+	return item, nil
 }
 
 func normalizeSCIMUserInput(input SCIMUserInput) SCIMUserInput {

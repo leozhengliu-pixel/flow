@@ -2042,6 +2042,7 @@ dialect	./internal/store	TestSCIMGroupLockedLists
 dialect	./internal/store	TestSCIMGroupReadBatches
 dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMInvitationLifecycle
+dialect	./internal/store	TestSCIMInvitationWithoutAdministrator
 dialect	./internal/store	TestSCIMLastAdmin
 dialect	./internal/store	TestSCIMLinkedDeparture
 dialect	./internal/store	TestSCIMParentGroupTakesOver
@@ -2051,6 +2052,7 @@ dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSCIMTeamSelectionChanged
 dialect	./internal/store	TestSCIMTeamSyncPages
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
+dialect	./internal/store	TestSCIMUserProvisionRollback
 dialect	./internal/store	TestSQLStageCancellationAndRollback
 dialect	./internal/store	TestSQLStageCanonicalChargeMatchesLiteral
 dialect	./internal/store	TestSQLStageDialectSQL
