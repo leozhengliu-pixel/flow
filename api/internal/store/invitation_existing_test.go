@@ -167,8 +167,15 @@ func TestInvitationSuspensionDate(t *testing.T) {
 	if _, found := originOf(t, f.SQLiteStore, ws, team, person.ID); found {
 		t.Error("unexpected team membership")
 	}
-	if _, _, err := f.InvitationPreview(ctx, old.Token); err != nil {
-		t.Fatal("old invitation consumed")
+	if item, _, err := f.InvitationPreview(ctx, old.Token); !errors.Is(err, ErrAuthExpired) || item.Status != "revoked" {
+		t.Fatal("old invitation was not revoked")
+	}
+	// Also check an invitation stored before revocation was introduced.
+	if _, err := f.db.ExecContext(ctx, "UPDATE workspace_invitations SET status='pending' WHERE id=?", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, old.Token, person.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("legacy suspension: %v", err)
 	}
 	newer := invite(person, "admin")
 	if result, err := f.AcceptInvitation(ctx, newer.Token, person.ID); err != nil || result.Role != "Admin" {
@@ -298,6 +305,15 @@ func TestInvitationReturnRules(t *testing.T) {
 	}
 	if _, err := f.AcceptInvitation(ctx, old.Token, user.ID); !errors.Is(err, ErrAuthExpired) {
 		t.Errorf("older invitation: %v", err)
+	}
+	if item, _, err := f.InvitationPreview(ctx, old.Token); !errors.Is(err, ErrAuthExpired) || item.Status != "revoked" {
+		t.Fatal("removed member invitation was not revoked")
+	}
+	if _, err := f.db.ExecContext(ctx, "UPDATE workspace_invitations SET status='pending' WHERE id=?", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.AcceptInvitation(ctx, old.Token, user.ID); !errors.Is(err, ErrAuthExpired) {
+		t.Errorf("legacy removal: %v", err)
 	}
 	if _, err := f.AcceptInvitation(ctx, invite(user, "member").Token, user.ID); err != nil {
 		t.Fatal(err)

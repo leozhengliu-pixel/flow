@@ -1994,6 +1994,11 @@ func (s *SQLiteStore) ResumeMember(ctx context.Context, workspaceID, userID stri
 	return s.changeMemberStatus(ctx, workspaceID, userID, "active")
 }
 
+func revokeMemberInvitations(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, workspaceID, userID)
+	return err
+}
+
 func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userID, status string) error {
 	var replaced string
 	var event domain.DomainEvent
@@ -2001,6 +2006,9 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		var err error
 		if status == "suspended" {
 			if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID); err != nil {
+				return err
+			}
+			if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
 				return err
 			}
 		}

@@ -142,6 +142,8 @@ type SCIMUserInput struct {
 	// (removed on deprovisioning) out of the workspace instead of adding
 	// them back as a suspended member.
 	KeepRemoved bool
+	// KeepInvitation leaves a linked account's invitation alone on profile-only updates.
+	KeepInvitation bool
 	// ClearExternalID removes the externalId (PATCH remove): the identity
 	// is keyed by userName again.
 	ClearExternalID bool
@@ -590,19 +592,8 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	if err != nil {
 		return SCIMUser{}, err
 	}
-	var invitation *domain.Invitation
-	if pending && item.MemberStatus == "" {
-		if invitation, err = s.inviteSCIMLinkedAccount(ctx, workspaceID, userID, input, now); err != nil {
-			return SCIMUser{}, err
-		}
-	}
-	item.Restored, item.Linked, item.Invitation = restored, linked, invitation
-	if invitation != nil {
-		if data, _, ok := s.workspaceByID(workspaceID); ok {
-			item.InvitationWorkspace = data.Workspace.Name
-		}
-	}
-	return item, err
+	item.Restored, item.Linked = restored, linked
+	return item, nil
 }
 
 // inviteSCIMLinkedAccount invites the existing account SCIM matched by email
@@ -717,6 +708,11 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		if err != nil {
 			return err
 		}
+		if !input.Active && !input.KeepInvitation {
+			if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
+				return err
+			}
+		}
 		if err := writeProfile(ctx, tx); err != nil {
 			return err
 		}
@@ -742,6 +738,7 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 				return err
 			}
 			if count == 0 {
+				input.Role = direct
 				pending = true
 				return nil
 			}
@@ -779,7 +776,17 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		return SCIMUser{}, err
 	}
 	if pending {
-		return s.SCIMUser(ctx, workspaceID, userID)
+		item, err := s.SCIMUser(ctx, workspaceID, userID)
+		if err == nil && input.linkedExisting && input.Active && !input.KeepInvitation && item.MemberStatus == "" {
+			input.Email = item.User.Email
+			item.Invitation, err = s.inviteSCIMLinkedAccount(ctx, workspaceID, userID, input, now)
+			if item.Invitation != nil {
+				if data, _, ok := s.workspaceByID(workspaceID); ok {
+					item.InvitationWorkspace = data.Workspace.Name
+				}
+			}
+		}
+		return item, err
 	}
 	s.reloadReplacedViewer(ctx, replaced)
 	s.accountAccessChanged(userID)
@@ -867,6 +874,9 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 		}
 		replaced, err = s.replaceLockedViewer(ctx, tx, v)
 		if err != nil {
+			return err
+		}
+		if err := revokeMemberInvitations(ctx, tx, workspaceID, item.User.ID); err != nil {
 			return err
 		}
 		statements := []struct {

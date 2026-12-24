@@ -399,7 +399,17 @@ func (s *server) scimUsers(w http.ResponseWriter, r *http.Request) {
 	// has an invitation to accept, so the resource reads active=false until
 	// it does, and the account's own settings are left alone.
 	pending := item.LinkedExisting && item.MemberStatus == ""
-	s.recordSCIMAudit(r, workspaceKey, []scimAuditEntry{scimUserAudit(action, item, map[string]any{"role": item.Role, "active": item.Active(), "linkedExistingAccount": item.Linked, "invitationPending": pending})})
+	s.recordSCIMAudit(r, workspaceKey, []scimAuditEntry{scimUserAudit(action, item, map[string]any{"role": item.Role, "active": item.Active(), "linkedExistingAccount": item.Linked, "invitationPending": pending && input.Active})})
+	s.sendSCIMInvitation(r, item)
+	if !pending {
+		s.applySCIMProfileSettings(r.Context(), workspaceKey, item.User.ID, store.SCIMProfile{}, item.Profile)
+	}
+	resource := scimUserResource(base, item)
+	w.Header().Set("Location", base+"/Users/"+item.User.ID)
+	writeSCIMResource(w, http.StatusCreated, readSCIMProjection(r).apply(resource), scimUserVersion(item))
+}
+
+func (s *server) sendSCIMInvitation(r *http.Request, item store.SCIMUser) {
 	if item.Invitation != nil && s.mailer != nil {
 		if inviter, err := s.store.UserByID(r.Context(), item.Invitation.InviterID); err == nil {
 			if err := s.mailer.sendInvitation(item.Invitation.Email, item.InvitationWorkspace, inviter, item.Invitation.Token); err != nil {
@@ -407,12 +417,6 @@ func (s *server) scimUsers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !pending {
-		s.applySCIMProfileSettings(r.Context(), workspaceKey, item.User.ID, store.SCIMProfile{}, item.Profile)
-	}
-	resource := scimUserResource(base, item)
-	w.Header().Set("Location", base+"/Users/"+item.User.ID)
-	writeSCIMResource(w, http.StatusCreated, readSCIMProjection(r).apply(resource), scimUserVersion(item))
 }
 
 func (s *server) scimUser(w http.ResponseWriter, r *http.Request) {
@@ -483,6 +487,7 @@ func (s *server) scimUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMStoreError(w, err)
 		return
 	}
+	s.sendSCIMInvitation(r, item)
 	entries := []scimAuditEntry{}
 	changed := scimChangedAttributes(scimUserResource(base, current), scimUserResource(base, item))
 	extra := map[string]any{}
