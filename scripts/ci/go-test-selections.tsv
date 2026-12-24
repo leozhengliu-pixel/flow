@@ -287,9 +287,9 @@ dialect	./cmd/server	TestDocumentEditAsksForPresentTeam
 dialect	./cmd/server	TestDocumentEventSourceDifferential
 dialect	./cmd/server	TestDocumentLegacyBoundary
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
+dialect	./cmd/server	TestDocumentNoticeStatementBound
 dialect	./cmd/server	TestDocumentOfArchivedTeamComesBack
 dialect	./cmd/server	TestDocumentPointAuthorizationRechecksAPIKey
-dialect	./cmd/server	TestDocumentRecipientsCostMeasured
 dialect	./cmd/server	TestDocumentRequestsAskForPresentRole
 dialect	./cmd/server	TestDocumentRequestsStatementCount
 dialect	./cmd/server	TestDocumentRestoreAsksForPresentTeam
@@ -1366,6 +1366,11 @@ dialect	./internal/store	TestDocumentAuxiliaryTrashJSONHeaders
 dialect	./internal/store	TestDocumentAuxiliaryTypedTrashAdmission
 dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
+dialect	./internal/store	TestDocumentNoticeApplicationCapture
+dialect	./internal/store	TestDocumentNoticeCollision
+dialect	./internal/store	TestDocumentNoticeGolden
+dialect	./internal/store	TestDocumentNoticePages
+dialect	./internal/store	TestDocumentNoticeRetry
 dialect	./internal/store	TestDocumentPointWriteGolden
 dialect	./internal/store	TestDocumentProfileNativeMerge
 dialect	./internal/store	TestDocumentReadsRecoverSQLSnapshot
