@@ -145,6 +145,16 @@ func TestStoredViewerLastOwner(t *testing.T) {
 			if data, ok := f.WorkspaceMetadata(f.data.Workspace.URLKey); !ok || data.Viewer.ID != second.ID {
 				t.Error("successor was not retained")
 			}
+			if err := f.ErasePersonFromWorkspace(ctx, f.data.Workspace.URLKey, second.ID); !errors.Is(err, ErrLastAdmin) {
+				t.Fatalf("last administrator erasure: %v", err)
+			}
+			if role, status, err := f.WorkspaceRole(ctx, ws, second.ID); err != nil || role != "owner" || status != "active" {
+				t.Fatalf("remaining owner %q %q, %v", role, status, err)
+			}
+			// Also cover erasing a stored viewer whose membership is already suspended.
+			if _, err := f.db.ExecContext(ctx, `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, ws, second.ID); err != nil {
+				t.Fatal(err)
+			}
 			if err := f.ErasePersonFromWorkspace(ctx, f.data.Workspace.URLKey, second.ID); err != nil {
 				t.Fatal(err)
 			}

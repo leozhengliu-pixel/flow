@@ -395,6 +395,9 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		if err != nil {
 			return err
 		}
+		if err := v.requireOtherAdmin(ctx, tx); err != nil {
+			return err
+		}
 		// Content deletes advance their record versions. Do these before the
 		// root update and before membership changes advance the access epoch.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {

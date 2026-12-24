@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Erasing a workspace member checks that another active administrator will remain.
+
 - Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests invited as members become members unless the directory manages their role.
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
