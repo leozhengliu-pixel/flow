@@ -22,51 +22,45 @@ import (
 	"github.com/coder/websocket"
 )
 
-const attachmentTestWorkspace = "test-workspace"
 const presentationMediaType = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 type agentDocumentAttachmentFixture struct {
 	*server
-	url                   string
+	url, workspace        string
 	model                 *fakeLoopProvider
 	owner, editor, reader documentTestMember
 }
 
 func newAgentDocumentAttachmentFixture(t *testing.T) agentDocumentAttachmentFixture {
 	t.Helper()
-	repo := scaleRepository(t)
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	db := newScaleDatabase(t)
 	model := &fakeLoopProvider{}
 	upstream := httptest.NewServer(http.HandlerFunc(model.serve))
 	t.Cleanup(upstream.Close)
-	s := &server{store: repo, uploadPath: t.TempDir(), agentClient: upstream.Client(), agent: appconfig.AgentConfig{
+	s := &server{store: db.repo, uploadPath: t.TempDir(), agentClient: upstream.Client(), agent: appconfig.AgentConfig{
 		Enabled: true, ToolsEnabled: true, WriteTools: true, Protocol: "openai-responses", BaseURL: upstream.URL, Model: "flow-test", MaxOutputTokens: 256,
 	}}
-	host := httptest.NewServer(newTestHandler(t, s))
+	cleanupTestServer(t, s)
+	host := httptest.NewServer(db.handlerFor(t, s, false))
 	t.Cleanup(host.Close)
-	owner := authClient(t)
-	session := authRequest[domain.AuthSession](t, owner, http.MethodPost, host.URL+"/api/auth/login", map[string]string{
-		"email": "admin@example.test", "password": "test-password",
-	}, "", http.StatusOK)
+	owner := db.login(t, host.URL, db.users[0])
 	member := func(name string) documentTestMember {
-		client, user := verifiedAuthClient(t, host.URL, name, name+"-"+newCollaborationID()+"@example.test")
-		invitation := authRequest[[]domain.Invitation](t, owner, http.MethodPost, host.URL+"/api/workspaces/"+attachmentTestWorkspace+"/invitations", map[string]any{
-			"emails": []string{user.Email}, "role": "member",
-		}, "", http.StatusCreated)
-		authRequest[domain.WorkspaceMembership](t, client, http.MethodPost, host.URL+"/api/invitations/accept", map[string]string{"token": invitation[0].Token}, "", http.StatusOK)
+		client, user := db.join(t, host.URL, owner, name, "member")
 		return documentTestMember{client: client, user: user}
 	}
-	return agentDocumentAttachmentFixture{s, host.URL, model, documentTestMember{client: owner, user: session.User}, member("Editor"), member("Reader")}
+	return agentDocumentAttachmentFixture{s, host.URL, db.key, model, documentTestMember{client: owner, user: db.users[0]}, member("Editor"), member("Reader")}
 }
 
 func (f agentDocumentAttachmentFixture) document(t *testing.T, content string) domain.Document {
 	t.Helper()
 	doc := authRequest[domain.Document](t, f.owner.client, http.MethodPost, f.url+"/api/documents", map[string]string{
 		"title": "Briefing", "content": content,
-	}, attachmentTestWorkspace, http.StatusCreated)
+	}, f.workspace, http.StatusCreated)
 	authRequest[[]domain.DocumentPermission](t, f.owner.client, http.MethodPut, f.url+"/api/documents/"+doc.ID+"/permissions", map[string]any{"permissions": []map[string]string{
 		{"subjectType": "user", "subjectId": f.editor.user.ID, "role": "editor"},
 		{"subjectType": "user", "subjectId": f.reader.user.ID, "role": "viewer"},
-	}}, attachmentTestWorkspace, http.StatusOK)
+	}}, f.workspace, http.StatusOK)
 	return doc
 }
 
@@ -77,7 +71,7 @@ func (f agentDocumentAttachmentFixture) chat(t *testing.T, client *http.Client, 
 	f.model.mu.Unlock()
 	return authRequest[domain.AgentSession](t, client, http.MethodPost, f.url+"/api/agent/sessions", map[string]string{
 		"message": message, "location": "page",
-	}, attachmentTestWorkspace, http.StatusCreated)
+	}, f.workspace, http.StatusCreated)
 }
 
 func (f agentDocumentAttachmentFixture) call(t *testing.T, client *http.Client, message, file, doc, position string) (domain.AgentSession, domain.AgentToolCall) {
@@ -186,7 +180,7 @@ func TestAgentDocumentAttachment(t *testing.T) {
 		if err := f.foldDueDocumentBodies(t.Context(), time.Now().Add(3*time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		saved := authRequest[domain.Document](t, f.reader.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, attachmentTestWorkspace, http.StatusOK)
+		saved := authRequest[domain.Document](t, f.reader.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, f.workspace, http.StatusOK)
 		cards := documentNodes(saved.ContentData, "file")
 		if len(cards) != 1 || len(saved.Attachments) != 1 || saved.Attachments[0].URL != result.URL {
 			t.Fatalf("attachments=%+v, cards=%+v", saved.Attachments, cards)
@@ -195,8 +189,8 @@ func TestAgentDocumentAttachment(t *testing.T) {
 		if attrs["src"] != result.URL || attrs["title"] != result.Title || attrs["contentType"] != presentationMediaType || documentAttribute(attrs, "size") != strconv.Itoa(len(presentation)) {
 			t.Fatalf("card attributes=%+v", attrs)
 		}
-		authRequest[any](t, f.owner.client, http.MethodDelete, f.url+"/api/agent/sessions/"+session.ID, nil, attachmentTestWorkspace, http.StatusNoContent)
-		if purged, err := f.purgeDeletedAgentSessions(t.Context(), attachmentTestWorkspace, time.Now().Add(time.Second)); purged != 1 || err != nil {
+		authRequest[any](t, f.owner.client, http.MethodDelete, f.url+"/api/agent/sessions/"+session.ID, nil, f.workspace, http.StatusNoContent)
+		if purged, err := f.purgeDeletedAgentSessions(t.Context(), f.workspace, time.Now().Add(time.Second)); purged != 1 || err != nil {
 			t.Fatalf("purged %d conversations: %v", purged, err)
 		}
 		authStatus(t, f.owner.client, http.MethodGet, f.url+file.URL, http.StatusNotFound)
@@ -218,12 +212,12 @@ func TestAgentDocumentAttachment(t *testing.T) {
 		file := uploadPresentation(t, f.editor.client, f.url, presentation)
 		message := fileCard(file) + "\n\nAttach this file."
 		_, noCard := f.call(t, f.editor.client, message, file.URL, doc.ID, "")
-		saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, attachmentTestWorkspace, http.StatusOK)
+		saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, f.workspace, http.StatusOK)
 		if noCard.Status != "completed" || len(saved.Attachments) != 1 || saved.Content != doc.Content {
 			t.Fatalf("attach only status=%s, attachments=%d, content=%q (was %q)", noCard.Status, len(saved.Attachments), saved.Content, doc.Content)
 		}
 		_, prepended := f.call(t, f.editor.client, message, file.URL, doc.ID, "prepend")
-		saved = authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, attachmentTestWorkspace, http.StatusOK)
+		saved = authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, f.workspace, http.StatusOK)
 		if prepended.Status != "completed" || !strings.HasPrefix(saved.Content, "::file[brief.pptx]") || !strings.HasSuffix(saved.Content, "\n\n"+doc.Content) {
 			t.Fatalf("prepend status=%s, content=%q, previous=%q", prepended.Status, saved.Content, doc.Content)
 		}
@@ -264,7 +258,7 @@ func TestAgentDocumentAttachment(t *testing.T) {
 		t.Run("FileType", func(t *testing.T) {
 			setPolicy := func(restrict bool) {
 				t.Helper()
-				err := f.store.MutateWorkspace(workspaceFixtureContext(t.Context()), attachmentTestWorkspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+				err := f.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 					data.WorkspaceSettings.RestrictFileUploads = restrict
 					data.WorkspaceSettings.AllowedFileExtensions = []string{"txt"}
 					return nil
@@ -283,17 +277,17 @@ func TestAgentDocumentAttachment(t *testing.T) {
 			}
 		})
 		t.Run("PrivateTeamOutsider", func(t *testing.T) {
-			team := authRequest[domain.Team](t, f.owner.client, http.MethodPost, f.url+"/api/workspaces/"+attachmentTestWorkspace+"/teams", map[string]any{
+			team := authRequest[domain.Team](t, f.owner.client, http.MethodPost, f.url+"/api/workspaces/"+f.workspace+"/teams", map[string]any{
 				"name": "Private documents", "key": "VAULT", "private": true,
-			}, attachmentTestWorkspace, http.StatusCreated)
+			}, f.workspace, http.StatusCreated)
 			private := authRequest[domain.Document](t, f.owner.client, http.MethodPost, f.url+"/api/documents", map[string]any{
 				"title": "Private briefing", "content": "Private body", "teamIds": []string{team.ID},
-			}, attachmentTestWorkspace, http.StatusCreated)
+			}, f.workspace, http.StatusCreated)
 			_, call := f.call(t, f.reader.client, fileCard(readerFile)+"\n\nAttach this file.", readerFile.URL, private.ID, "append")
 			if call.Status != "error" || call.Error != "This resource is outside your teams" {
 				t.Fatalf("private team status=%s, error=%q", call.Status, call.Error)
 			}
-			saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+private.ID, nil, attachmentTestWorkspace, http.StatusOK)
+			saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+private.ID, nil, f.workspace, http.StatusOK)
 			if len(saved.Attachments) != 0 || saved.Content != private.Content {
 				t.Fatalf("refused call wrote attachments=%+v or body=%q", saved.Attachments, saved.Content)
 			}
@@ -324,7 +318,7 @@ func TestAgentDocumentAttachment(t *testing.T) {
 				t.Fatalf("revoked session status=%s, error=%q", call.Status, call.Error)
 			}
 		})
-		saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, attachmentTestWorkspace, http.StatusOK)
+		saved := authRequest[domain.Document](t, f.owner.client, http.MethodGet, f.url+"/api/documents/"+doc.ID, nil, f.workspace, http.StatusOK)
 		if len(saved.Attachments) != 0 || saved.Content != doc.Content {
 			t.Fatalf("refused calls wrote attachments=%+v or body=%q", saved.Attachments, saved.Content)
 		}
