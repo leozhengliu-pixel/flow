@@ -178,6 +178,9 @@ func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, field, id str
 		if inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, field); err != nil || inline {
 			return err
 		}
+		if field == "cycles" {
+			return &metadataConflictError{keys: []metadataRecordKey{{field, id}}}
+		}
 		return errFieldVersionConflict
 	}
 	if err != nil {
