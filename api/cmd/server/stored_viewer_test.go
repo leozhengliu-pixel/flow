@@ -634,3 +634,68 @@ func TestStoredViewerErasureOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestStoredViewerRoleChanges(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			host, admin, db := newOwnedAuthServerForStore(t, repo)
+			owner, person := db.users[0], db.users[1]
+			check := func(step string) {
+				t.Helper()
+				if got := storedViewer(t, repo, db.key); got != owner.ID {
+					t.Errorf("%s: viewer %s, want %s", step, got, owner.ID)
+				}
+			}
+			setStoredViewer(t, repo, db.key, person)
+			authRequest[any](t, admin, http.MethodPatch, host.URL+"/api/workspaces/test-workspace/members/"+person.ID, map[string]any{"role": "guest"}, "test-workspace", http.StatusOK)
+			check("role change")
+			edit := func(actor domain.User) {
+				t.Helper()
+				if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), actor)), db.key, "test.viewer", "", nil, func(data *domain.Bootstrap) error {
+					if data.Viewer.ID != actor.ID {
+						t.Fatal("lost edit actor")
+					}
+					data.Workspace.Name = actor.Name
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setStoredViewer(t, repo, db.key, person)
+			edit(owner)
+			check("edit after an earlier demotion")
+			initial := domain.User{ID: "usr_local", Active: true}
+			setStoredViewer(t, repo, db.key, initial)
+			edit(person)
+			if got := storedViewer(t, repo, db.key); got == person.ID {
+				t.Error("guest became the viewer")
+			}
+			input := store.SCIMUserInput{ExternalID: "role-" + db.key, UserName: db.key + "@example.test", Email: db.key + "@example.test", DisplayName: "Directory member", Active: true, RoleExplicit: true, Role: "member"}
+			member, err := repo.CreateSCIMUser(t.Context(), db.workspaceID, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.users = append(db.users, member.User)
+			setStoredViewer(t, repo, db.key, member.User)
+			input.Role = "guest"
+			if _, err := repo.UpdateSCIMUser(t.Context(), db.workspaceID, member.User.ID, input); err != nil {
+				t.Fatal(err)
+			}
+			check("directory role")
+			input.Role = "member"
+			if _, err := repo.UpdateSCIMUser(t.Context(), db.workspaceID, member.User.ID, input); err != nil {
+				t.Fatal(err)
+			}
+			setStoredViewer(t, repo, db.key, member.User)
+			group, err := repo.CreateSCIMGroup(t.Context(), db.workspaceID, db.key, db.key, "guest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.ReplaceSCIMGroupMembers(t.Context(), db.workspaceID, group.ID, []string{member.User.ID}); err != nil {
+				t.Fatal(err)
+			}
+			check("directory group")
+		})
+	}
+}

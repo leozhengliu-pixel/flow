@@ -1729,13 +1729,43 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 	if err := s.ensureAdminRemains(ctx, workspaceID, userID); err != nil {
 		return err
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
+	return s.writeMemberRole(ctx, workspaceID, userID, role, true)
+}
+
+// Directory groups can also change a role. Serialize demotions with the
+// successor decision and publish the new viewer only after both writes commit.
+func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string, administrative bool) error {
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
-	if count, _ := result.RowsAffected(); count == 0 {
+	defer tx.Rollback()
+	replaced := ""
+	if role == "guest" || role == "app" {
+		replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, administrative)
+		if err != nil {
+			return err
+		}
+	} else if administrative && !isWorkspaceAdminRole(role) {
+		v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
+		if err != nil {
+			return err
+		}
+		if err := v.requireOtherAdmin(ctx, tx); err != nil {
+			return err
+		}
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
+	if err != nil {
+		return err
+	}
+	if count, _ := result.RowsAffected(); administrative && count == 0 {
 		return ErrAuthForbidden
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.reloadReplacedViewer(ctx, replaced)
 	// A member who becomes a guest may lose teams' issues.
 	s.accountAccessChanged(userID)
 	return nil

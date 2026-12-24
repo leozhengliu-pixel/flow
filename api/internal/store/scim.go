@@ -732,7 +732,7 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 	}
 	defer tx.Rollback()
 	replaced := ""
-	if status == "suspended" {
+	if status == "suspended" || role == "guest" || role == "app" {
 		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, false); err != nil {
 			return SCIMUser{}, err
 		}
@@ -1427,6 +1427,5 @@ func (s *SQLiteStore) recomputeSCIMUserRole(ctx context.Context, workspaceID, us
 		}
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
-	return err
+	return s.writeMemberRole(ctx, workspaceID, userID, role, false)
 }

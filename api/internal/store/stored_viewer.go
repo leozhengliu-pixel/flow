@@ -26,9 +26,9 @@ func restoreStoredViewer(ctx context.Context, q metadataRowReader, workspaceID s
 	if !actor.App && actor.Active && !actor.Deleted {
 		var successor int
 		err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
-  WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND m.role<>'app' AND u.active=1 AND u.deleted_at IS NULL
+  WHERE m.workspace_id=? AND m.user_id=? AND m.status='active' AND m.role NOT IN ('guest','app') AND u.active=1 AND u.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM workspace_memberships v JOIN auth_users a ON a.id=v.user_id
-  WHERE v.workspace_id=m.workspace_id AND v.user_id=? AND v.status='active' AND v.role<>'app' AND a.active=1 AND a.deleted_at IS NULL)`,
+  WHERE v.workspace_id=m.workspace_id AND v.user_id=? AND v.status='active' AND v.role NOT IN ('guest','app') AND a.active=1 AND a.deleted_at IS NULL)`,
 			workspaceID, actor.ID, stored.ID).Scan(&successor)
 		if err != nil {
 			return PreWriteDatabaseError(err)

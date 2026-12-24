@@ -32,7 +32,6 @@ auth.go:LoginExternalIdentityWithPolicy
 auth.go:LoginWithAuthToken
 auth.go:Register
 auth.go:UpdateMemberIdentity
-auth.go:UpdateMemberRole
 auth.go:UpdateProfile
 auth.go:VerifyEmail
 auth.go:changeMemberStatus
@@ -40,6 +39,7 @@ auth.go:ensureAuthTestFixture
 auth.go:ensureSeedWorkspaceOwners
 auth.go:provisionExternalMemberships
 auth.go:setPassword
+auth.go:writeMemberRole
 content_offload.go:migrateOffloadedRecord
 document_budget_fixture.go:seedDocumentBudgetSQLiteProjects
 document_unpack.go:unpackDocumentRow
@@ -81,7 +81,6 @@ scim.go:CreateSCIMUser
 scim.go:DeprovisionSCIMUser
 scim.go:SyncSCIMGroupTeamChanges
 scim.go:UpdateSCIMUser
-scim.go:recomputeSCIMUserRole
 scim.go:writeSCIMUser
 scoped_mutation.go:persistScopedRecords
 sqlite.go:createWorkspaceLocked
