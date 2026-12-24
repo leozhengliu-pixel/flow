@@ -2,7 +2,7 @@ import { holdRealtimeLease, storageChannel } from './realtime-storage'
 import type { LocksLike, SharedRealtimeEnv } from './shared-realtime'
 
 /** Try once at startup, then queue for promotion. Always stop work before unlocking. */
-export function holdRealtimeLock(locks: LocksLike, name: string, onChange: (owned: boolean) => void, fallback: () => void) {
+export function holdRealtimeLock(locks: LocksLike, name: string, onChange: (owned: boolean) => void, fallback: () => void, queued?: () => void) {
   const controller = new AbortController()
   const { signal } = controller
   let retry: ReturnType<typeof setTimeout> | undefined
@@ -26,7 +26,9 @@ export function holdRealtimeLock(locks: LocksLike, name: string, onChange: (owne
         if (signal.aborted) return
         if (lock) return hold()
         onChange(false)
-        await locks.request(name, { signal }, hold)
+        const waiting = locks.request(name, { signal }, hold)
+        queued?.()
+        await waiting
       })
     } catch (error) {
       if (signal.aborted) return
@@ -47,21 +49,25 @@ export function electLocalWriter(env: SharedRealtimeEnv, name: string, id: strin
   let stop: (() => void) | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
   let waitingForPrevious = false
-  let owned = false
+  let announce = issueView
   let useLease = !env.locks
-  const change = (next: boolean) => {
-    owned = next
-    onRole(owned ? 'leader' : 'follower')
+  const change = (owned: boolean) => onRole(owned ? 'leader' : 'follower')
+  const queued = () => {
+    if (!announce) return
+    announce = false
+    try { channel?.postMessage({ k: 'issue-view', from: id }) }
+    catch { /* A missed preference must not affect exclusive ownership. */ }
   }
   const fallback = () => {
     useLease = true
     change(false)
     stop = holdRealtimeLease(name, id, change)
+    queued()
   }
   const join = () => {
     clearTimeout(retry)
     waitingForPrevious = false
-    if (env.locks && !useLease) stop = holdRealtimeLock(env.locks, name, change, fallback)
+    if (env.locks && !useLease) stop = holdRealtimeLock(env.locks, name, change, fallback, queued)
     else fallback()
   }
   const leave = () => {
@@ -78,11 +84,7 @@ export function electLocalWriter(env: SharedRealtimeEnv, name: string, id: strin
       waitingForPrevious = true
       retry = setTimeout(join, 3000)
     } else if (wire?.k === 'status' || wire?.k === 'msg') {
-      // A tab starting after the previous leader is already queued behind it.
-      if (owned || waitingForPrevious) {
-        leave()
-        join()
-      }
+      if (waitingForPrevious) join()
     } else if (wire?.k === 'issue-view' && !issueView && !waitingForPrevious) {
       // Move all projected waiters behind the list, including on storage
       // where there is no queue. Allow one renewal and claim to finish.
@@ -92,12 +94,6 @@ export function electLocalWriter(env: SharedRealtimeEnv, name: string, id: strin
     }
   }
   join()
-  // Announce once, after requesting ownership. A failed lease claim must
-  // never cause a second round of handoffs.
-  if (issueView) {
-    try { channel?.postMessage({ k: 'issue-view', from: id }) }
-    catch { /* A missed preference must not affect exclusive ownership. */ }
-  }
   return () => {
     if (channel) channel.onmessage = null
     leave()

@@ -817,6 +817,43 @@ describe('shared realtime stream', () => {
       } finally { close(); tabs.forEach(tab => tab.dispose()) }
     })
 
+    it('keeps the current writer when an earlier stream continues sending data', async () => {
+      const row = openTab(issues)
+      const list = openTab(projects)
+      const old = new FakeChannel(bus, name)
+      try {
+        await settle()
+        for (const k of ['status', 'msg', 'msg', 'msg']) {
+          old.postMessage({ k, from: 'previous', data: '{}', lastEventId: '' })
+          await settle()
+        }
+        expect([...row.roles, ...list.roles].filter(role => role === 'leader')).toHaveLength(1)
+        expect(owners([row, list])).toEqual([row])
+      } finally { old.close(); row.dispose(); list.dispose() }
+    })
+
+    it('announces an issue view only after its asynchronous lock request is queued', async () => {
+      const list = openTab(projects)
+      await settle()
+      const request = locks!.request.bind(locks!)
+      let delay = true
+      vi.spyOn(locks!, 'request').mockImplementation((key, options, callback) => {
+        if (delay && key === name && options.ifAvailable) {
+          delay = false
+          return request(key, options, lock => new Promise<void>(resolve => {
+            setTimeout(() => resolve(callback(lock)), 100)
+          }))
+        }
+        return request(key, options, callback)
+      })
+      const row = openTab(issues)
+      try {
+        await settle(200)
+        expect(owners([row, list])).toEqual([row])
+        expect(list.roles.filter(role => role === 'leader')).toHaveLength(1)
+      } finally { row.dispose(); list.dispose() }
+    })
+
     it('waits for an older tab to lead or for its three-second grace period', async () => {
       const first = openTab(projects)
       const second = openTab(projects)
