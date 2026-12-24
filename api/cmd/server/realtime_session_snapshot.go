@@ -249,20 +249,26 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 	check := func() (store.EventSourceVersion, string, error) {
 		return s.store.InstalledEventVersion(r.Context(), workspaceKey(r), session.workspaceID)
 	}
-	before, epoch, err := check()
-	if err != nil {
-		return event, false, err
+	// A concurrent write can move the revision during projection. Recheck
+	// access and rebuild the event before returning anything to the stream.
+	for attempt := 1; ; attempt++ {
+		before, epoch, err := check()
+		if err != nil {
+			return event, false, err
+		}
+		projected, visible, err := s.legacyPagedRealtimeEvent(r, event)
+		if err != nil {
+			return event, false, err
+		}
+		after, current, err := check()
+		if err != nil {
+			return event, false, err
+		}
+		if before == after && epoch == current {
+			return projected, visible, nil
+		}
+		if attempt == syncAccessAttempts || r.Context().Err() != nil {
+			return event, false, store.ErrEventAccessStale
+		}
 	}
-	projected, visible, err := s.legacyPagedRealtimeEvent(r, event)
-	if err != nil {
-		return event, false, err
-	}
-	after, current, err := check()
-	if err != nil {
-		return event, false, err
-	}
-	if before != after || epoch != current {
-		return event, false, store.ErrEventAccessStale
-	}
-	return projected, visible, nil
 }

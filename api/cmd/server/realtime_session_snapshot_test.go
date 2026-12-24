@@ -397,3 +397,75 @@ func TestRealtimeSessionRosterRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestRealtimeSessionNotificationRace(t *testing.T) {
+	p := newNoticePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Inbox reader", idgen.New("reader-")+"@example.test", "member")
+	_, sources, visible := p.inboxNotices(t, user)
+	var hidden, unrelated string
+	for id, name := range sources {
+		switch name {
+		case "issue":
+			hidden = id
+		case "document mention":
+			unrelated = id
+		}
+	}
+	if hidden == "" || unrelated == "" {
+		t.Fatal("missing private notifications")
+	}
+	for _, race := range []string{"hidden", "visible"} {
+		t.Run(race, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			// Commit one other change just before the closing version read
+			// of either the first (hidden) or second (visible) projection.
+			at := 2
+			if race == "visible" {
+				at = 4
+			}
+			var checks atomic.Int32
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if !strings.Contains(q, "SUM(revision)") || !calledFrom("InstalledEventVersion") || int(checks.Add(1)) != at {
+					return
+				}
+				_, err := p.peers.stores[0].UpdateNotificationRecord(t.Context(), p.workspace, user.ID, unrelated, "notification.updated", nil, func(n *domain.Notification) { n.OccurrenceCount++ })
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			host := p.peers.first
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/realtime/events", nil)
+			req.Header.Set("X-Workspace-Key", p.workspace)
+			for _, cookie := range client.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			send := func(id, row string) {
+				p.peers.servers[0].realtime.publish(p.workspace, domain.RealtimeEvent{ID: id, Type: "notification.updated", AggregateID: row, CreatedAt: time.Now().UTC()})
+			}
+			rec := httptest.NewRecorder()
+			started, followed := false, false
+			w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+				switch {
+				case !started:
+					started = true
+					send("private-update", hidden)
+					send("open-update", visible)
+				case strings.Contains(rec.Body.String(), "next-update"):
+					cancel()
+				case !followed && strings.Contains(rec.Body.String(), "open-update"):
+					followed = true
+					send("next-update", visible)
+				}
+			}}
+			host.Config.Handler.ServeHTTP(w, req)
+			body := rec.Body.String()
+			if int(checks.Load()) < at || strings.Contains(body, hidden) || strings.Contains(body, unrelated) || strings.Contains(body, "private-update") {
+				t.Fatalf("expected a concurrent write and only readable rows, version checks=%d", checks.Load())
+			}
+			if strings.Count(body, `"id":"open-update"`) != 1 || !strings.Contains(body, visible) || !strings.Contains(body, "next-update") || strings.Contains(body, "retry:") || strings.Contains(body, "workspace.resync_required") {
+				t.Fatalf("expected both visible updates on one stream, version checks=%d retry=%t", checks.Load(), strings.Contains(body, "retry:"))
+			}
+		})
+	}
+}
