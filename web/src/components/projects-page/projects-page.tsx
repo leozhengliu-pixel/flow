@@ -286,6 +286,8 @@ export function ProjectsPage({
     const hidden = () => document.visibilityState === 'hidden'
     let started = false
     let pending = false
+    let issueDue = 0
+    let nextIssue = 0
     let moreRequested = false
     let finished = 0
     let retry = 0
@@ -305,8 +307,8 @@ export function ProjectsPage({
       clearTimeout(timer)
       if (current || hidden()) return
       if (moreRequested && cursor && !retry) return void load(true)
-      if (!pending && started) return
-      const delay = finished + Math.max(retry, 2000) - Date.now()
+      if (!pending && started && !issueDue) return
+      const delay = Math.max(finished + Math.max(retry, 2000), started && !pending ? issueDue : 0) - Date.now()
       if (delay > 0) timer = setTimeout(schedule, delay)
       else void load(false)
     }
@@ -323,12 +325,15 @@ export function ProjectsPage({
         return
       }
       const background = started && !more
+      const issueRefresh = background && !pending && Boolean(issueDue)
       started = true
       const controller = current = new AbortController()
       if (more) {
         moreRequested = false
         setDirectoryLoadingMore(true)
       } else {
+        if (issueRefresh) nextIssue = Date.now() + 30_000
+        issueDue = 0
         pending = false
         setDirectoryLoading(true)
         setDirectoryError(null)
@@ -352,7 +357,7 @@ export function ProjectsPage({
         setPagedProjects(previous => {
           const rows = new Map((more ? previous : []).map(item => [item.id, item]))
           for (const page of pages) for (const item of page.items) if (!rows.has(item.id)) rows.set(item.id, item)
-          return [...rows.values()]
+          return [...rows.values()].filter(visibleProject)
         })
         pages.forEach((page, index) => mergeDirectoryCustomers(page, !more && index === 0))
         setDirectoryHasMore(Boolean(cursor))
@@ -367,8 +372,11 @@ export function ProjectsPage({
         } else if (!loaded) {
           setDirectoryError(error instanceof Error ? error.message : 'Could not load projects')
         } else if (!(error instanceof ApiError && error.status === 400)) {
-          pending = true
-          retry = Math.min(30000, retry * 2 || 2000)
+          if (issueRefresh && !pending) issueDue ||= nextIssue
+          else {
+            pending = true
+            retry = Math.min(30000, retry * 2 || 2000)
+          }
         }
       } finally {
         if (controller === current && !controller.signal.aborted) {
@@ -390,10 +398,23 @@ export function ProjectsPage({
       if (detail.workspaceKey === workspaceKey) refresh(detail.force)
     }
     const client = projectWindow.client
+    const visibleProject = (project: Project) => client?.get({ kind: 'project', id: project.id })?.completeness !== 'deleted'
     let revision = client?.projectWindowRevision
+    let issueRevision = client?.projectIssueRevision
     const unsubscribe = client?.subscribe(() => {
-      if (client.disposed) clear()
-      else if (revision !== client.projectWindowRevision) {
+      if (client.disposed) return clear()
+      const issuesChanged = issueRevision !== client.projectIssueRevision
+      issueRevision = client.projectIssueRevision
+      if (issuesChanged && revision === client.projectWindowRevision) {
+        issueDue ||= Math.max(nextIssue, Date.now() + 2000)
+        return schedule()
+      }
+      // A deletion can also arrive directly in the record cache.
+      setPagedProjects(rows => {
+        const visible = rows.filter(visibleProject)
+        return visible.length === rows.length ? rows : visible
+      })
+      if (revision !== client.projectWindowRevision) {
         revision = client.projectWindowRevision
         refresh(false)
       }
