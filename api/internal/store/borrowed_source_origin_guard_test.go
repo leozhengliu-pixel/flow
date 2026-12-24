@@ -18,6 +18,9 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
+	// Family checks use the current attempt's policy, issue rows and trash
+	// headers. Neither a reader nor a source passes to the deletion callback.
+	// Relation removal checks the other issue in the same loaded set.
 	// The shared delivery age check compares only creation and claim times.
 	// The integration scheduler checks UpdatedAt in the installed reader's
 	// existing scope. Only the selected ID reaches the delivery worker.
@@ -142,13 +145,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "a218dc6cc9740031ec28babb3ae3ef60a8c1300f553a6bcae9aebcaffe791849",
+		"auth.go":                                "d28371930926ae5c8dd1c0d92cb7ef59a65df2857fb95974a300e9dc1c7fad97",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "a916414706671260fad7394052c25451d3247fa42ade3ec62709d342eaa2f914",
+		"../../cmd/server/advanced_features.go":  "396a561035c51b74d56fd1135ed30a202b43a72ba82f75dae882a240bc71e569",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "f291f3945d6d54971d8b4362820354eff1e216b32e02c802b596f0e93ea4661a",
+		"../../cmd/server/main.go":               "a1624490824d8f1805238a7121a0dca799baf8b9e181e8854eac3151452835d8",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -189,7 +192,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":              "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":                   "8a06f3d5698699c38f9256fad19b92d3ec13bfca59b84be51bfdf43571c79b69",
-		"resource_reads.go":                     "d1c30a1195d2b48d9eb039c96c7c3c24801e1c2910cf80cd4bb2f7614d61da1f",
+		"resource_reads.go":                     "1fecbadb826153aa99998d55d93d96df9368e556076fc921920e4183594a11e8",
 		"issue_authorization_read.go":           "84757706e36bbdedcaee67e5744c7fd79b24707d27b5eb0e5c2e6b09f60b65cc",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
@@ -273,7 +276,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "a61882da0ccd093f8e0ddc17ffc395bd845e1663a273bb28991385349d4a33b3",
+		"bounded_issue_lifecycle.go": "d8eb814807e9c684f232f53409fb149324086c68470f0272b46b189ae15f6ac1",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",
