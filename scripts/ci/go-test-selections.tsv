@@ -2111,6 +2111,7 @@ dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
+dialect	./internal/store	TestLabelReferencePageLockOrder
 dialect	./internal/store	TestLargeInlineRootCancellation
 dialect	./internal/store	TestLargeInlineRootColdDifferential
 dialect	./internal/store	TestLargeInlineRootPeerReload

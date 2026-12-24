@@ -337,15 +337,17 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 	}
 	const pageSize = 100
 	columns := "field,record_key,collection_order,data"
+	// PostgreSQL discovers keys in index order. Only the selected page
+	// needs byte-ordered locks, even when its payloads are read together.
 	scanLock := lock
-	if work != nil {
+	keysOnly := work != nil || tx.dialect == "postgres"
+	if keysOnly {
 		columns = "field,record_key"
 		scanLock = ""
 	}
 	// A group can refer to the same project through multiple children. Search
 	// for a page of keys together, then lock and project each matched record
 	// once. The callback removes all children, including those in later pages.
-	// Keep the original query and locking order for the unbounded writer.
 	batchSize := 1
 	if work != nil {
 		batchSize = MetadataRecordBatchMaxKeys
@@ -374,70 +376,74 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 				matches = "(" + matches + strings.Repeat(" OR "+matches, len(part)-1) + ")"
 			}
 		}
-		field, key := rowLockOrder(tx.dialect, "field"), rowLockOrder(tx.dialect, "record_key")
 		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-			` AND (` + field + `>? OR (` + field + `=? AND ` + key + `>?)) AND ` + matches + ` ORDER BY ` + field + "," + key + ` LIMIT 100` + scanLock
+			` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
 		last := metadataRecordKey{}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
 			args = append(args, last.field, last.field, last.key)
-			rows, err := tx.QueryContext(ctx, query, append(args, patterns...)...)
+			batch, err := readLabelReferencePage(ctx, tx, query, append(args, patterns...), keysOnly)
 			if err != nil {
 				return err
 			}
-			type record struct {
-				key metadataRecordKey
-				row metadataRecord
+			if len(batch) == 0 {
+				break
 			}
-			var batch []record
-			for rows.Next() {
-				var item record
-				var err error
-				if work != nil {
-					err = rows.Scan(&item.key.field, &item.key.key)
+			// Advance by the discovery order before changing the lock order.
+			last = batch[len(batch)-1].key
+			if tx.dialect == "postgres" {
+				if work == nil {
+					keys := make([]RecordKey, len(batch))
+					for i, item := range batch {
+						keys[i] = RecordKey{item.key.field, item.key.key}
+					}
+					where, bindings := recordFencePredicate(workspace, keys, false)
+					// Recheck the reference on the locked version before visiting it.
+					locked := "SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE " + where +
+						" AND " + matches + " ORDER BY " + rowLockOrder(tx.dialect, "field,record_key") + lock
+					batch, err = readLabelReferencePage(ctx, tx, locked, append(bindings, patterns...), false)
+					if err != nil {
+						return err
+					}
+					if len(batch) != len(keys) {
+						return ErrConcurrentWrite
+					}
 				} else {
-					err = rows.Scan(&item.key.field, &item.key.key, &item.row.order, &item.row.data)
+					// The bounded reader locks each exact row before sizing it.
+					slices.SortFunc(batch, func(a, b labelReferenceRow) int {
+						return compareRecordKeys(RecordKey{a.key.field, a.key.key}, RecordKey{b.key.field, b.key.key})
+					})
 				}
-				if err != nil {
-					rows.Close()
-					return err
-				}
-				batch = append(batch, item)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
 			}
 			for _, item := range batch {
-				last = item.key
-				if !seen[last] {
+				key := item.key
+				if !seen[key] {
 					if work != nil {
-						if err := work.reserve(ctx, uint64(len(last.key))+128); err != nil {
+						if err := work.reserve(ctx, uint64(len(key.key))+128); err != nil {
 							return err
 						}
 						scratch := &ResourceRead{store: work.store}
 						err := func() error {
 							defer scratch.Close()
-							row, err := readLabelCascadeRow(ctx, tx, workspace, last, lock, scratch)
+							row, err := readLabelCascadeRow(ctx, tx, workspace, key, lock, scratch)
 							if errors.Is(err, sql.ErrNoRows) {
 								return ErrConcurrentWrite
 							}
 							if err != nil {
 								return err
 							}
-							return visit(last, row)
+							return visit(key, row)
 						}()
 						if err != nil {
 							return err
 						}
-						seen[last] = true
+						seen[key] = true
 						continue
 					}
-					if err := visit(last, item.row); err != nil {
+					if err := visit(key, item.row); err != nil {
 						return err
 					}
-					seen[last] = true
+					seen[key] = true
 				}
 			}
 			if len(batch) < pageSize {
@@ -446,6 +452,33 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 		}
 	}
 	return nil
+}
+
+type labelReferenceRow struct {
+	key metadataRecordKey
+	row metadataRecord
+}
+
+func readLabelReferencePage(ctx context.Context, tx *sqlTx, query string, args []any, keysOnly bool) ([]labelReferenceRow, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batch []labelReferenceRow
+	for rows.Next() {
+		var item labelReferenceRow
+		if keysOnly {
+			err = rows.Scan(&item.key.field, &item.key.key)
+		} else {
+			err = rows.Scan(&item.key.field, &item.key.key, &item.row.order, &item.row.data)
+		}
+		if err != nil {
+			return nil, err
+		}
+		batch = append(batch, item)
+	}
+	return batch, rows.Err()
 }
 
 func labelReferencePattern(id string) string {

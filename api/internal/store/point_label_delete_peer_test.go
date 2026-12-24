@@ -432,3 +432,62 @@ func TestPointLabelDeleteSessionScratch(t *testing.T) {
 		})
 	}
 }
+
+func TestLabelReferencePageLockOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	workspace := f.data.Workspace.URLKey
+	const label = "page-order-label"
+	for i := range 101 {
+		id := fmt.Sprintf("page-%c-%03d", "aZ"[i%2], i)
+		journalScalePut(t, tx, workspace, "projects", id, domain.Project{ID: id, LabelIDs: []string{label}})
+	}
+	for _, work := range []*ResourceRead{nil, {store: f.SQLiteStore}} {
+		if work != nil {
+			defer work.Close()
+		}
+		var pages int
+		var lockArgs []int
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if strings.Contains(q, " LIMIT 100") {
+				pages++
+				if !strings.Contains(q, "ORDER BY field,record_key LIMIT 100") || strings.Contains(q, "COLLATE") || strings.HasSuffix(q, " FOR UPDATE") != (work == nil && f.dialect == "mysql") {
+					t.Errorf("unexpected candidate page %s", q)
+				}
+			}
+			if strings.Contains(q, "(field,record_key) IN (") {
+				lockArgs = append(lockArgs, len(args))
+				if !strings.HasSuffix(q, ` ORDER BY field COLLATE "C",record_key COLLATE "C" FOR UPDATE`) {
+					t.Errorf("unexpected page lock %s (%d arguments)", q, len(args))
+				}
+			}
+		})
+		var visited []string
+		err := visitLabelReferenceCandidates(ctx, tx, workspace, []string{"projects"}, []string{label}, false, func(key metadataRecordKey, row metadataRecord) error {
+			var project domain.Project
+			if err := json.Unmarshal(row.data, &project); err != nil {
+				return err
+			}
+			if project.ID != key.key {
+				t.Fatalf("wrong project for %s", key.key)
+			}
+			visited = append(visited, key.key)
+			return nil
+		}, work)
+		var wantArgs []int
+		if f.dialect == "postgres" && work == nil {
+			wantArgs = []int{202, 4} // Workspace, one pair per key and the label pattern.
+		}
+		if err != nil || pages != 2 || !slices.Equal(lockArgs, wantArgs) || len(visited) != 101 {
+			t.Fatalf("pages=%d lock arguments=%v visits=%d err=%v", pages, lockArgs, len(visited), err)
+		}
+		if f.dialect == "postgres" && !slices.IsSorted(visited[:100]) {
+			t.Fatal("first page not in byte order")
+		}
+		slices.Sort(visited)
+		if len(slices.Compact(visited)) != 101 {
+			t.Fatal("duplicate page visit")
+		}
+	}
+}
