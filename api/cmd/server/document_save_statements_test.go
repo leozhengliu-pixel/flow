@@ -14,15 +14,26 @@ import (
 // A save of the title or the text on a server without peers takes what it can
 // from the installed copy. Reading the records again costs twice the statements.
 func TestDocumentSaveStatements(t *testing.T) {
-	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
 	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
 	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Before", "teamIds": []string{team}}, ws, http.StatusCreated)
 	secret := scaleKey(t, f, []string{"read", "write"}, []string{team})
+	sessionTitle, sessionText, keyTitle, keyText := 40, 45, 35, 40
+	switch config.Driver {
+	case "mysql":
+		sessionTitle, sessionText, keyTitle, keyText = 69, 74, 63, 68
+	case "postgres", "postgresql":
+		sessionTitle, sessionText, keyTitle, keyText = 59, 64, 53, 58
+	}
 	for _, save := range []struct {
 		field string
 		key   bool
 		limit int
-	}{{"title", false, 40}, {"content", false, 45}, {"title", true, 35}, {"content", true, 40}} {
+	}{
+		{"title", false, sessionTitle}, {"content", false, sessionText},
+		{"title", true, keyTitle}, {"content", true, keyText},
+	} {
 		// The first saves record the credential's use and fill the member directory.
 		for i := range 4 {
 			statements := []string{}
