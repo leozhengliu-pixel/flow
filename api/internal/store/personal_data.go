@@ -387,11 +387,15 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 	}
 	workspaceID := data.Workspace.ID
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
+	if err != nil {
+		return err
+	}
 	var member int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&member); err != nil {
 		return err
@@ -437,6 +441,7 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 		return err
 	}
 	s.accountAccessChanged(userID)
+	s.reloadReplacedViewer(ctx, replaced)
 	if member > 0 {
 		s.publishMemberStatus(ctx, workspaceID, event)
 	}

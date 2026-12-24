@@ -1753,11 +1753,17 @@ func (s *SQLiteStore) ResumeMember(ctx context.Context, workspaceID, userID stri
 }
 
 func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userID, status string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	replaced := ""
+	if status == "suspended" {
+		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, false); err != nil {
+			return err
+		}
+	}
 	previous := "active"
 	if status == "active" {
 		previous = "suspended"
@@ -1781,6 +1787,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 	} else {
 		s.accountAccessChanged(userID)
 	}
+	s.reloadReplacedViewer(ctx, replaced)
 	s.publishMemberStatus(ctx, workspaceID, event)
 	return nil
 }

@@ -191,13 +191,25 @@ func TestStoredViewerAfterPolicyChange(t *testing.T) {
 					t.Fatal(err)
 				}
 				ctx := store.WithExpectedAuthzEpoch(store.ContextWithActor(t.Context(), editor), epoch)
-				if err := change(); err != nil {
-					t.Fatal(err)
-				}
+				changed := false
 				err = repo.MutateWorkspace(workspaceFixtureContext(ctx), database.key, "test.viewer", "", nil, func(data *domain.Bootstrap) error {
+					// The full writer has read its role and has yet to open
+					// the transaction that checks the admitted epoch.
+					if !changed {
+						if data.Viewer.ID != editor.ID {
+							t.Fatal("wrong callback actor")
+						}
+						changed = true
+						if err := change(); err != nil {
+							t.Fatal(err)
+						}
+					}
 					data.Workspace.Name = "Pending edit"
 					return nil
 				})
+				if !changed {
+					t.Fatal("did not reach the pending edit")
+				}
 				if !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrAuthForbidden) {
 					t.Fatalf("pending edit returned %v", err)
 				}
@@ -282,6 +294,13 @@ func TestDepartedMemberIsReplacedAsStoredViewer(t *testing.T) {
 			}
 			if got := storedViewer(t, repo, database.key); got != owner.ID {
 				t.Errorf("deprovisioning: the stored viewer is %s, want the owner %s", got, owner.ID)
+			}
+			setStoredViewer(t, repo, database.key, provisioned.User)
+			if _, err := repo.DeprovisionSCIMUser(t.Context(), database.workspaceID, provisioned.User.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := storedViewer(t, repo, database.key); got != owner.ID {
+				t.Errorf("deleting a provisioned member retained viewer %s", got)
 			}
 			if err := repo.SuspendMember(t.Context(), database.workspaceID, owner.ID); err != nil {
 				t.Fatal(err)
@@ -516,6 +535,12 @@ func TestReviewNoticeGoesToTheNamedReviewers(t *testing.T) {
 	}
 	if got := deliver(t, instance, "known-author", event(3, login(reviewer))); len(got) != 1 || got[reviewer.ID] != author.ID {
 		t.Errorf("notices %v, want one to %s shown as the author %s", got, reviewer.ID, author.ID)
+	}
+	if _, err := instance.store.UpsertCodeHostAccount(t.Context(), domain.CodeHostAccount{ID: "cha_reviewer", UserID: reviewer.ID, CodeHost: domain.CodeHostGitLab, HostName: "gitlab.example.test", BaseURL: "https://gitlab.example.test", ExternalUserID: "10", Login: login(author), AuthType: domain.CodeHostAuthPAT}); err != nil {
+		t.Fatal(err)
+	}
+	if got := deliver(t, instance, "linked-reviewer", event(6, login(author))); len(got) != 1 || got[reviewer.ID] != author.ID {
+		t.Errorf("linked reviewer notices %v, want only %s", got, reviewer.ID)
 	}
 	for _, person := range people[:2] {
 		if err := instance.store.SuspendMember(t.Context(), workspaceIDOf(t, instance.store), person.ID); err != nil {
