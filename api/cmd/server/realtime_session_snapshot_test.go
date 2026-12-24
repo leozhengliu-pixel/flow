@@ -340,3 +340,60 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 		connect(t, http.StatusServiceUnavailable)
 	})
 }
+
+func TestRealtimeSessionRosterRetry(t *testing.T) {
+	p := newSyncChangesPair(t)
+	ws, team := p.data.Workspace, p.data.Teams[0].ID
+	doc := authRequest[domain.Document](t, p.admin, http.MethodPost, p.host.URL+"/api/documents", map[string]any{"title": "Notes", "teamIds": []string{team}}, ws.URLKey, http.StatusCreated)
+	_, other := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Other member", idgen.New("other-")+"@example.test", "member", team)
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"other-role", "logout", "removed"} {
+		t.Run(change, func(t *testing.T) {
+			member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("reader-")+"@example.test", "member", team)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			var sent, changed atomic.Bool
+			ctx = store.WithSQLStatementObserver(ctx, func(string) {
+				if !sent.Load() || !calledFrom("validatePointRead") || !changed.CompareAndSwap(false, true) {
+					return
+				}
+				// Commit on the writer just before the live roster checks its epoch.
+				var err error
+				switch change {
+				case "other-role":
+					err = p.repository.UpdateMemberRole(t.Context(), ws.ID, other.ID, "admin")
+				case "logout":
+					authRequest[any](t, member, http.MethodPost, p.host.URL+"/api/auth/logout", nil, "", http.StatusNoContent)
+				case "removed":
+					err = p.repository.RemoveMember(t.Context(), ws.ID, user.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/realtime/events", nil)
+			req.Header.Set("X-Workspace-Key", ws.URLKey)
+			for _, cookie := range member.Jar.Cookies(req.URL) {
+				req.AddCookie(cookie)
+			}
+			rec := httptest.NewRecorder()
+			w := encodingFlushRecorder{ResponseRecorder: rec, onFlush: func() {
+				if sent.CompareAndSwap(false, true) {
+					payload := mustJSON(t, map[string]any{"presence": []domain.Presence{{ClientID: "reader", DocumentID: doc.ID}}})
+					p.peer.realtime.publish(ws.URLKey, domain.RealtimeEvent{ID: "roster-" + change, Type: "presence.updated", Payload: payload, CreatedAt: time.Now().UTC()})
+				}
+			}}
+			handler.ServeHTTP(w, req)
+			body := rec.Body.String()
+			if !changed.Load() || ctx.Err() == context.DeadlineExceeded || !strings.Contains(body, `"type":"connected"`) || strings.Contains(body, "presence.updated") {
+				t.Fatal("expected the stream to close during live roster validation")
+			}
+			if strings.Contains(body, "retry:") != (change == "other-role") {
+				t.Fatalf("unexpected retry decision after %s", change)
+			}
+		})
+	}
+}

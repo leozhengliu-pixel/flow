@@ -783,6 +783,7 @@ dialect	./cmd/server	TestRealtimeReplayLimitJournal
 dialect	./cmd/server	TestRealtimeReplayLimitLiveHandoff
 dialect	./cmd/server	TestRealtimeReplayRestoredStream
 dialect	./cmd/server	TestRealtimeSessionPeerLag
+dialect	./cmd/server	TestRealtimeSessionRosterRetry
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed

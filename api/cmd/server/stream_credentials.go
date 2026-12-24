@@ -165,15 +165,19 @@ func (s *server) streamCredentialError(ctx context.Context) error {
 // streamCredentialEnded reports, from a read that begins after the call,
 // whether the session or key of an opening has ended.
 func (s *server) streamCredentialEnded(ctx context.Context) bool {
+	return errors.Is(s.freshStreamCredentialError(ctx), errStreamCredentialEnded)
+}
+
+func (s *server) freshStreamCredentialError(ctx context.Context) error {
 	credential, ok := ctx.Value(streamCredentialKey{}).(*streamCredential)
 	if !ok {
-		return false
+		return nil
 	}
 	streams := &s.realtime.credentials
 	streams.mu.Lock()
 	credential.staleThrough, credential.checkedAt = streams.reads, time.Time{}
 	streams.mu.Unlock()
-	return errors.Is(s.streamCredentialError(ctx), errStreamCredentialEnded)
+	return s.streamCredentialError(ctx)
 }
 
 // streamWritable is streamCredentialError for a stream whose response has

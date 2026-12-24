@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"strconv"
@@ -227,6 +228,13 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 			return event, false, err
 		}
 		projected, visible, err := s.projectPresenceRoster(r, event, data, query)
+		if errors.Is(err, store.ErrResourceAccessChanged) {
+			// Only a still-authorized session should retry the changed roster.
+			if refusal := s.freshStreamCredentialError(r.Context()); refusal != nil {
+				return event, false, refusal
+			}
+			return event, false, store.ErrEventAccessStale
+		}
 		if err != nil {
 			return event, false, err
 		}
