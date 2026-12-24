@@ -318,6 +318,9 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		if total > limit {
 			return ErrMetadataWorkBudget
 		}
+		if err := candidate.setStamp(baseStamp); err != nil {
+			return err
+		}
 		if err := s.commitOrMark(tx, workspace); err != nil {
 			return err
 		}
@@ -325,13 +328,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		if !ready {
 			return ErrBoundedMetadataCoverage
 		}
-		sourceStamp := copyStamp{workspaceID: finalStamp.workspaceID, revision: -1}
-		if exactSource {
-			sourceStamp = finalStamp
-		}
-		if err := candidate.setStamp(sourceStamp); err != nil {
-			return err
-		}
+		candidate.stampCommitted(finalStamp, exactSource, source.lacksCommit(baseStamp))
 		if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, true, candidate); err != nil {
 			return err
 		}
