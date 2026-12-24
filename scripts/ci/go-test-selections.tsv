@@ -1608,6 +1608,7 @@ dialect	./internal/store	TestInvitationFinalCheck
 dialect	./internal/store	TestInvitationGuestNeedsTeam
 dialect	./internal/store	TestInvitationIssuerRole
 dialect	./internal/store	TestInvitationReturnRules
+dialect	./internal/store	TestInvitationRevocationOrder
 dialect	./internal/store	TestInvitationSenderAtAcceptance
 dialect	./internal/store	TestInvitationSuspensionDate
 dialect	./internal/store	TestIssueAttachmentQuotaAndProfile

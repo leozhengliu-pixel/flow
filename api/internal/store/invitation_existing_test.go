@@ -425,3 +425,50 @@ func TestInvitationGuestNeedsTeam(t *testing.T) {
 		t.Fatalf("guest retry: %v", err)
 	}
 }
+
+func TestInvitationRevocationOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	u := originTestMember(t, f.SQLiteStore, f.data, "Departing "+ws)
+	other, err := f.Invite(ctx, ws, f.data.Viewer.ID, "other@example.test", "member", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got []string
+	for range 3 {
+		inv, err := f.Invite(ctx, ws, f.data.Viewer.ID, u.Email, "member", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, inv.ID)
+	}
+	slices.Sort(want)
+	read := false
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT id FROM workspace_invitations") {
+			read = true
+			if strings.Contains(q, "FOR UPDATE") || strings.Contains(q, "FOR SHARE") {
+				t.Error("expected a plain invitation read")
+			}
+		}
+		if strings.HasPrefix(q, "UPDATE workspace_invitations SET status='revoked'") {
+			if !read || !strings.Contains(q, "WHERE id=?") || !strings.Contains(q, "status='pending'") {
+				t.Error("expected a pending invitation by id")
+				return
+			}
+			got = append(got, args[0].(string))
+		}
+		if strings.HasPrefix(q, "DELETE FROM team_memberships") && !slices.Equal(got, want) {
+			t.Error("expected invitation updates before team removal")
+		}
+	})
+	if err := f.RemoveMember(observed, ws, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected %d ordered updates, got %d", len(want), len(got))
+	}
+	if _, _, err := f.InvitationPreview(ctx, other.Token); err != nil {
+		t.Fatal(err)
+	}
+}

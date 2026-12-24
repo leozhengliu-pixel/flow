@@ -487,10 +487,10 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID); err != nil {
+		if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
 			return err
 		}
-		if err := revokeMemberInvitations(ctx, tx, workspaceID, userID); err != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID); err != nil {
 			return err
 		}
 		if err = recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, time.Now()); err != nil {

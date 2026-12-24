@@ -1868,6 +1868,16 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		if invited == "guest" && len(teamIDs) > 0 && len(allowed) == 0 {
 			return invalidValue("No team is available for this guest invitation. Ask a workspace admin to check team access.")
 		}
+		// Claim the invitation before membership writes advance the access epoch.
+		result, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=? AND status='pending'`, formatStoredTime(time.Now()), id)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrAuthExpired
+		}
 		if joining {
 			inserted, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO NOTHING`, workspaceID, userID, role, "active", formatStoredTime(now), formatStoredTime(now))
 			if err != nil {
@@ -1910,17 +1920,6 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return err
 			}
 			changes = append(changes, inherited...)
-		}
-		// Claim the invitation once. Check the expiry after any wait for
-		// the row lock, while all membership changes can still roll back.
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=? AND status='pending'`, formatStoredTime(time.Now()), id)
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return err
-		} else if n != 1 {
-			return ErrAuthExpired
 		}
 		var deadline string
 		if err := tx.QueryRowContext(ctx, `SELECT expires_at FROM workspace_invitations WHERE id=?`, id).Scan(&deadline); err != nil {
@@ -2029,8 +2028,16 @@ func (s *SQLiteStore) ResumeMember(ctx context.Context, workspaceID, userID stri
 }
 
 func revokeMemberInvitations(ctx context.Context, tx *sqlTx, workspaceID, userID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?)`, workspaceID, userID)
-	return err
+	ids, err := queryStrings(ctx, tx, `SELECT id FROM workspace_invitations WHERE workspace_id=? AND status='pending' AND lower(email)=(SELECT lower(email) FROM auth_users WHERE id=?) ORDER BY id`, workspaceID, userID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='revoked' WHERE id=? AND status='pending'`, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userID, status string) error {
