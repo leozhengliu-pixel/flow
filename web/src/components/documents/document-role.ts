@@ -9,15 +9,10 @@ function normalizeRole(value: string | undefined): DocumentRole {
   return role === 'owner' || role === 'editor' || role === 'commenter' || role === 'viewer' ? role : 'none'
 }
 
-/**
- * The viewer's role on a document, mirroring the server's documentRole:
- * workspace admins and the creator own it; an explicit permission list is an
- * ACL (best matching grant wins); otherwise team documents are viewable by
- * team members and unscoped documents by everyone. The server enforces the
- * same rules (HTTP and the collaboration socket); the UI uses this only to
- * choose between editing, commenting and reading.
- */
-export function documentViewerRole(data: Pick<BootstrapData, 'viewer' | 'viewerRole' | 'workspace' | 'teamMembers'>, document: Pick<FlowDocument, 'creator' | 'permissions' | 'teamIds'>): DocumentRole {
+// Use the server's decision when available. Older servers only send
+// the permissions embedded in the document.
+export function documentViewerRole(data: Pick<BootstrapData, 'viewer' | 'viewerRole' | 'workspace' | 'teamMembers'>, document: Pick<FlowDocument, 'creator' | 'permissions' | 'teamIds'>, currentRole?: string): DocumentRole {
+  if (currentRole !== undefined) return normalizeRole(currentRole)
   const viewerRole = String(data.viewerRole ?? '')
   if (viewerRole === 'admin' || viewerRole === 'owner' || document.creator.id === data.viewer.id) return 'owner'
   const memberOf = (teamId: string) => (data.teamMembers ?? []).some(member => member.userId === data.viewer.id && member.teamId === teamId)
