@@ -745,6 +745,7 @@ dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
 dialect	./cmd/server	TestProjectSummaryAdmissionRace
 dialect	./cmd/server	TestProjectSummaryDisplayCommitBoundary
+dialect	./cmd/server	TestProjectSummaryFallbackAfterEpochChange
 dialect	./cmd/server	TestProjectSummaryHTTPDuringPeerLag
 dialect	./cmd/server	TestProjectSummarySessionBoundary
 dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
@@ -1739,6 +1740,7 @@ dialect	./internal/store	TestDiscussionMetadataAtomicPublication
 dialect	./internal/store	TestDiscussionMetadataFailureLeavesCallerTransaction
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
 dialect	./internal/store	TestDiscussionRows
+dialect	./internal/store	TestDiscussionSubscriptionRefreshAfterPeerWrite
 dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
 dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
 dialect	./internal/store	TestDiscussionWriteHoldsSession
@@ -2145,6 +2147,7 @@ dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
 dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder
+dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
 dialect	./internal/store	TestLabelReferencePageLockOrder
@@ -2525,6 +2528,7 @@ dialect	./internal/store	TestPointProjectResourcePeerRecipients
 dialect	./internal/store	TestPointProjectResourcePeerWebhook
 dialect	./internal/store	TestPointProjectResourceRecipientDuringCallback
 dialect	./internal/store	TestPointProjectResourceRecreated
+dialect	./internal/store	TestPointProjectResourceRefreshKeepsProgress
 dialect	./internal/store	TestPointProjectResourceRequiresVersion
 dialect	./internal/store	TestPointProjectResourceSessionPolicy
 dialect	./internal/store	TestPointProjectResourceSessionRevoked

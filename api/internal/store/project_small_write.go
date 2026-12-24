@@ -99,9 +99,18 @@ func (s *SQLiteStore) writeProjectResources(ctx context.Context, workspace, id, 
 		if association.progress != nil {
 			copyProjectProgressHistories(&install, *association.progress)
 		}
-		candidate, err := f.resourceCandidate(ctx, a, install, association.exact)
-		if err != nil {
-			return err
+		// A certified local install since the header read can also take the
+		// two-field patch. The project version is checked again under lock.
+		// Never replace a lagging copy with a header lacking its histories.
+		overlay := association.exact || association.progress == nil && !a.source.behind.Load() && metadataStampPrecedes(a.base, a.source.Stamp())
+		var candidate *metadataLogicalSource
+		if overlay || association.progress != nil {
+			candidate, err = f.resourceCandidate(ctx, a, install, overlay)
+			if err != nil {
+				return err
+			}
+		} else if keyed {
+			return errMutationCopyStale
 		}
 		a.fenceRecipients = true
 		return a.commitResolvedEvent(ctx, candidate, event, id, payload, func(before bool) (metadataAggregateNode, error) {

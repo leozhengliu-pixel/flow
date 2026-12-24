@@ -80,11 +80,13 @@ func (s *server) updatePortfolioProject(w http.ResponseWriter, r *http.Request) 
 		}
 		// Inline records still need the ordinary path. The existing
 		// admission prevents this recheck from pinning another snapshot.
+		*r = *r.WithContext(store.WithWriteAuthority(ctx, nil))
 		if !s.authorizeInstalledWrite(w, r) {
 			return
 		}
+		ctx = r.Context()
 		// The key can be reused between authorization and a retry.
-		edit := mutate
+		edit := projectEditWithSuggestionPrune(ctx, postCommit, id, input, nil, &updated)
 		mutate = func(data *domain.Bootstrap) error {
 			if data.Workspace.ID != admitted.workspaceID {
 				return store.ErrResourceAccessChanged

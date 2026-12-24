@@ -52,3 +52,58 @@ func TestPointProjectResourceAfterUnrelatedPeerCommit(t *testing.T) {
 		t.Fatal("partial installation lost its lag marker")
 	}
 }
+
+func TestPointProjectResourceRefreshKeepsProgress(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	project := documentPointStoredProject(t, f, summaryProjectID)
+	points := []domain.ProjectProgressHistoryPoint{{Date: project.CreatedAt, Value: 7}}
+	project.IssueCountHistory, project.ScopeHistory, project.ProgressHistory = points, points, points
+	project.CompletedScopeHistory, project.InProgressScopeHistory = points, points
+	writeIncrementalSplitProject(t, f, project)
+	view := coldIncrementalReloadedView(t, f, ws)
+	peer := coldIncrementalReloadedView(t, f, ws)
+	_, session, err := f.createSession(t.Context(), f.data.Viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithProjectResourceSession(ContextWithActor(t.Context(), f.data.Viewer), session, allowProjectFixtureMethod)
+	check := func(links ...string) {
+		t.Helper()
+		source, err := view.retainMetadataLogicalSource(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		data, err := source.Select(ctx, MetadataRecordScope{Read: []RecordKey{{"projects", project.ID}}}, metadataWorkBytes())
+		if err != nil || len(data.Projects) != 1 || !sameProjectProgressHistories(data.Projects[0], project) {
+			t.Fatalf("installed project lost progress: %v", err)
+		}
+		requirePointResources(t, data.Projects[0], links...)
+	}
+	check()
+	for _, add := range []bool{true, false} {
+		if add {
+			err = pointProjectAdd(ctx, peer, ws, "ci-project-08", "other", nil)
+		} else {
+			err = pointProjectRemove(ctx, peer, ws, "ci-project-08", "other")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after []string
+		if add {
+			after = []string{"link"}
+			err = pointProjectAdd(ctx, view, ws, project.ID, "link", nil)
+		} else {
+			before = []string{"link"}
+			err = pointProjectRemove(ctx, view, ws, project.ID, "link")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(before...)
+		requirePointResources(t, documentPointStoredProject(t, f, project.ID), after...)
+		assertUnpublishedThenRefreshed(t, f, view, ws)
+		check(after...)
+	}
+}

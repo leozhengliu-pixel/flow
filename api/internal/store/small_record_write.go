@@ -24,6 +24,10 @@ func (s *SQLiteStore) smallRecordWrite(ctx context.Context, workspace string, re
 // The initial transaction can be a read snapshot for a writer that ends
 // preparation and opens a separate transaction for the commit fence.
 func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, apply func(context.Context, *smallRecordAttempt) error) error {
+	return s.preparedSmallRecordAttempts(ctx, workspace, requireCurrentSource, initial, nil, apply)
+}
+
+func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace string, requireCurrentSource bool, initial *sql.TxOptions, prepare func(context.Context) error, apply func(context.Context, *smallRecordAttempt) error) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	if workspace == "" {
@@ -32,6 +36,12 @@ func (s *SQLiteStore) smallRecordAttempts(ctx context.Context, workspace string,
 		s.mu.RUnlock()
 	}
 	attempt := func(ctx context.Context) (err error) {
+		// End any authorization snapshot before borrowing the write connection.
+		if prepare != nil {
+			if err := prepare(ctx); err != nil {
+				return err
+			}
+		}
 		owner := &ResourceRead{store: s}
 		defer owner.Close()
 		var a *smallRecordAttempt
@@ -549,7 +559,19 @@ func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate 
 	if event.Type == "project.updated" {
 		a.projectEventID = event.ID
 	}
-	if err := a.commitChecked(ctx, committing, check, a.afterInstall); err != nil {
+	if committing == nil && (eventType == "project.resource_created" || eventType == "project.resource_deleted") {
+		// A resource edit can have a complete SQL patch but no full project
+		// for publication. Leave the retained generation for reader catch-up.
+		a.tx.captureMetadataCommitStampFrom(a.workspace, a.base).recordFenced = true
+		if err := a.tx.commitChecked(func() error {
+			a.source.behind.Store(true)
+			a.store.markUnpublished(a.workspace)
+			return nil
+		}, check); err != nil {
+			return err
+		}
+		a.store.dropMetadataCache(ctx, a.workspace)
+	} else if err := a.commitChecked(ctx, committing, check, a.afterInstall); err != nil {
 		return err
 	}
 	// Summary edits can bypass the general scoped commit. Save only this
