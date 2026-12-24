@@ -75,6 +75,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     let disposed = false
     let timer: number | undefined
     let syncing = false
+    let badgeRead: AbortController | undefined
     const queue = new RealtimeEventQueue()
     // The forced event last announced on arrival and not yet applied. Its apply, or that of a resync it was folded
     // into, repeats the announcement under the same id, so a list that already restarted for it does not again.
@@ -116,9 +117,15 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
             // and the sidebar read history and notifications separately.
             if (followsLocalIssues && (event.type === 'workspace.resync_required' || event.type === 'resync')) {
               if (detailRef.current) window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: detailRef.current }))
-              const { unreadCount } = await fetchInboxNotifications('?limit=1', undefined, workspaceKey)
-              if (disposed) return
-              unreadRef.current?.(unreadCount)
+              // A slow or unavailable badge must never delay issue recovery.
+              badgeRead?.abort()
+              badgeRead = new AbortController()
+              const { signal } = badgeRead
+              const baseline = baselineRef.current
+              const update = unreadRef.current
+              void fetchInboxNotifications('?limit=1', signal, workspaceKey).then(({ unreadCount }) => {
+                if (!signal.aborted && baseline === baselineRef.current) update?.(unreadCount)
+              }).catch(() => undefined)
             }
             const cursor = await syncRef.current(event)
             if (!disposed) queue.complete(delivery, cursor || undefined)
@@ -235,6 +242,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     })
     return () => {
       disposed = true
+      badgeRead?.abort()
       disconnect()
       outbox?.close()
       window.clearTimeout(timer)

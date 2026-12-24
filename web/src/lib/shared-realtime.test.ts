@@ -262,6 +262,65 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it('completes local recovery once when the unread count returns 503', async () => {
+      const refresh = vi.fn(async () => {})
+      const unread = vi.fn()
+      const badge = vi.fn(() => Response.json({}, { status: 503 }))
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? badge() : Response.json([]))
+      const view = renderHook(() => useWorkspaceRealtime({
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
+        baselineCursor: '100', localAppliedCursor: () => '10200', onLocalUnread: unread, onRemoteSync: refresh,
+      }))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          await settle(5000)
+          stream.fail()
+          await settle(1000)
+        })
+        expect(refresh).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'workspace.resync_required' }))
+        expect(badge).toHaveBeenCalledTimes(1)
+        expect(unread).not.toHaveBeenCalled()
+        expect(FakeStream.all.map(since)).toEqual(['100', '10200'])
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it('ignores a late unread count after the local baseline changes', async () => {
+      const refresh = vi.fn(async () => {})
+      const unread = vi.fn()
+      let finish!: (response: Response) => void
+      const pending = new Promise<Response>(resolve => { finish = resolve })
+      vi.stubGlobal('fetch', async (path: string) => path === '/api/notifications?limit=1' ? pending : Response.json([]))
+      const view = renderHook((baselineCursor: string) => useWorkspaceRealtime({
+        viewerId: 'u', workspaceKey: 'workspace', localWorkspaceId: 'w', route: '/',
+        baselineCursor, localAppliedCursor: () => '10200', onLocalUnread: unread, onRemoteSync: refresh,
+      }), { initialProps: '100' })
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          await settle(200)
+        })
+        const callsWhilePending = refresh.mock.calls.length
+        view.rerender('10500')
+        await act(async () => {
+          finish(Response.json({ notifications: [], unreadCount: 4 }))
+          await settle()
+        })
+        expect(unread).not.toHaveBeenCalled()
+        expect(callsWhilePending).toBe(1)
+      } finally {
+        view.unmount()
+      }
+    })
+
     it('waits for this tab to apply the local journal before retrying from the greeting', async () => {
       const random = vi.spyOn(Math, 'random').mockReturnValue(1)
       let applied = '100'
