@@ -301,9 +301,31 @@ func (s *SQLiteStore) lockIssueMetadataTargets(ctx context.Context, tx *sqlTx, w
 	return lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key="+key+" FOR UPDATE", workspace)
 }
 
-// Keep the keys refreshed by this request across transaction attempts.
+// Leave unknown IDs to the callback, including creation-key replays.
+func (s *SQLiteStore) issueReferenceInstalled(ctx context.Context, workspace string, key RecordKey) (bool, error) {
+	if !s.BoundedMetadataEnabled() {
+		s.mu.RLock()
+		data, _, err := s.storedWorkspaceForReadLocked(ctx, workspace)
+		s.mu.RUnlock()
+		field, _ := metadataFieldByName(key.Kind)
+		_, present := newMetadataCollection(field, reflect.ValueOf(data).Field(field.index)).record(key.ID)
+		return present, err
+	}
+	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	if err != nil {
+		return false, err
+	}
+	read := &ResourceRead{store: s, source: source}
+	defer read.Close()
+	found := false
+	err = read.visitNativeID(ctx, key.Kind, key.ID, func(int, metadataLogicalNode) error {
+		found = true
+		return ErrMetadataIterationDone
+	})
+	return found, err
+}
+
 func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string) func(context.Context, *sqlTx, []string, bool) error {
-	var refreshed []metadataRecordKey
 	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
 		if tx.dialect == "sqlite" {
 			return nil
@@ -313,6 +335,7 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 				return err
 			}
 		}
+		var stale []metadataRecordKey
 		for _, key := range []RecordKey{{"cycles", optionalString(cycle)}, {"projects", optionalString(project)}, {"states", optionalString(state)}} {
 			if key.Kind == "projects" {
 				if err := s.lockIssueDocuments(ctx, tx, workspace, moving); err != nil {
@@ -328,11 +351,10 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 			if err != nil {
 				return err
 			}
-			missing := metadataRecordKey{key.Kind, key.ID}
 			if present[key] && key.Kind == "projects" {
 				tx.issueProjectTarget = key.ID
 			}
-			if present[key] || slices.Contains(refreshed, missing) {
+			if present[key] {
 				continue
 			}
 			inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, key.Kind)
@@ -340,9 +362,15 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 				return err
 			}
 			if !inline {
-				refreshed = append(refreshed, missing)
-				return &metadataConflictError{keys: []metadataRecordKey{missing}}
+				if known, err := s.issueReferenceInstalled(ctx, workspace, key); err != nil {
+					return err
+				} else if known {
+					stale = append(stale, metadataRecordKey{key.Kind, key.ID})
+				}
 			}
+		}
+		if len(stale) > 0 {
+			return &metadataConflictError{keys: stale}
 		}
 		return nil
 	}

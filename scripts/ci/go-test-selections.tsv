@@ -581,6 +581,7 @@ dialect	./cmd/server	TestIssueTitlePriorityPointHTTP
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
 dialect	./cmd/server	TestIssueToolEmptyOptions
 dialect	./cmd/server	TestIssueToolReleaseAccess
+dialect	./cmd/server	TestIssueUnknownReferences
 dialect	./cmd/server	TestIssueUpdateAdmissionRace
 dialect	./cmd/server	TestIssueUpdateConcurrentSiblings
 dialect	./cmd/server	TestIssueUpdateDatabaseOutage

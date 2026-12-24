@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Unknown issue targets now return a validation error without retrying the write.
 - Rolling back a migration keeps projects that still have issues outside the migration.
 - Issue creation checks that the cycle chosen by automation is still available.
 - Issues created from templates or assigned through triage check that the project still exists when saving.

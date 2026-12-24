@@ -868,7 +868,7 @@ func TestIssueReferenceKeyRefresh(t *testing.T) {
 			if !view.BoundedMetadataEnabled() || !view.RecordJournalReady() {
 				project = "projects UPDATE"
 			}
-			want := []string{"cycles SHARE", "cycles SHARE", project, "cycles SHARE", project, "states SHARE", "cycles SHARE", project, "states SHARE"}
+			want := []string{"cycles SHARE", project, "states SHARE", "cycles SHARE", project, "states SHARE"}
 			if view.dialect == "sqlite" {
 				want = nil
 			}
