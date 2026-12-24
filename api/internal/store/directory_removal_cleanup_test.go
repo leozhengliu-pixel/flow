@@ -144,11 +144,11 @@ func TestDirectorySyncLocksTeamMembersBeforeChanges(t *testing.T) {
 					}
 					accounts = append(accounts, args[0].(string))
 				}
-				if strings.HasPrefix(query, "SELECT role FROM team_memberships WHERE") {
+				if strings.HasPrefix(query, "SELECT role,") && strings.Contains(query, "FROM team_memberships m WHERE") {
 					if repo.dialect != "sqlite" && !strings.HasSuffix(query, " FOR UPDATE") {
 						t.Errorf("unlocked team role: %s", query)
 					}
-					roles = append(roles, args[2].(string))
+					roles = append(roles, args[len(args)-1].(string))
 				}
 				if strings.HasPrefix(query, "DELETE FROM scim_team_memberships") ||
 					strings.HasPrefix(query, "INSERT INTO team_memberships") ||
