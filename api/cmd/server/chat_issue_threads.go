@@ -269,6 +269,7 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 			mirrored[item.ItemID] = item
 		}
 	}
+	comments = slices.DeleteFunc(comments, func(c domain.Comment) bool { return c.CreatedAt.Before(binding.CreatedAt) })
 	slices.SortStableFunc(comments, func(a, b domain.Comment) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	language := chatGroupLanguage(record, binding)
 	users, handled, err := s.chatCardMetadata(ctx, record.WorkspaceKey, store.ChatDisplayRequest{Directory: true}, false)
@@ -487,7 +488,7 @@ func (s *server) chatWaitingComment(ctx context.Context, record domain.ChatInteg
 	card := chatNoticeCard(chatT(language, "thread_comment_deleted"))
 	if !item.Deleted {
 		comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, issue.ID, item.ItemID)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && strings.TrimSpace(comment.Body) == "" {
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (comment.CreatedAt.Before(current.CreatedAt) || strings.TrimSpace(comment.Body) == "") {
 			return nil
 		}
 		if err != nil {

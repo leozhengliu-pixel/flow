@@ -83,6 +83,10 @@ func TestChatSyncCommentsDifferential(t *testing.T) {
 	})
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	at := time.Date(2026, 11, 13, 1, 2, 3, 0, time.UTC)
+	f.binding.CreatedAt = at.Add(-time.Hour)
+	if err := repo.PutChatBinding(t.Context(), workspace, f.binding); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name                  string
 		posts, patches, items int
