@@ -282,7 +282,7 @@ func (s *server) decideOAuthAuthorization(w http.ResponseWriter, r *http.Request
 	s.recordAudit(r.Context(), workspace.Workspace.URLKey, newAuditEntry(actor, "authorized", "oauth_authorization", authorizationID, map[string]any{"clientId": client.ClientID, "clientName": client.ClientName, "scopes": scopes, "actor": firstNonEmpty(input.Actor, "user")}))
 	if newInstallation {
 		// Like the reference app, the installing administrator gets "The … application has been installed in your workspace".
-		s.notifyApplicationInstalled(r.Context(), workspace, actor, client.ClientName, input.TeamIDs, input.AllPublicTeams)
+		s.notifyApplicationInstalled(requestMailContext(r), workspace, actor, client.ClientName, input.TeamIDs, input.AllPublicTeams)
 	}
 	query.Set("code", code)
 	if input.State != "" {

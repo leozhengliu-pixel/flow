@@ -279,7 +279,7 @@ func (s *server) inviteMigrationUsers(w http.ResponseWriter, r *http.Request) {
 			mapping.TargetName = invitation.Email
 			mapping.Status = "invited"
 			if s.mailer != nil {
-				if mailErr := s.mailer.sendInvitation(r.Context(), invitation.Email, data.Workspace.Name, data.Viewer, invitation.Token); mailErr != nil {
+				if mailErr := s.mailer.sendInvitation(requestMailContext(r), invitation.Email, data.Workspace.Name, data.Viewer, invitation.Token); mailErr != nil {
 					mapping.Error = "invitation created but email failed: " + mailErr.Error()
 				}
 			}
