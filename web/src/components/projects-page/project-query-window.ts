@@ -79,8 +79,8 @@ function watchProjectWindow(client: SyncClient, read: (index: number | undefined
     if (generation !== attempt || client.disposed) return
     running = false
     if (editing || pendingEdit) nextEdit = Date.now() + 2000
-    manualRetry = success === undefined
-    if (manualRetry) return
+    manualRetry = success === undefined && index !== undefined
+    if (success === undefined) return schedule()
     // A mark received during this read belongs to the next one.
     if (success) covered = through
     // The first retry of a project edit bypasses the issue cooldown. Once
