@@ -446,6 +446,28 @@ func TestTrashRestoreFamilyLinks(t *testing.T) {
 		}
 		return body
 	}
+	t.Run("shared ancestor above the parent", func(t *testing.T) {
+		above := f.issue(t, f.admin, "Above", map[string]any{"teamId": f.private})
+		middle := f.issue(t, f.admin, "Middle", map[string]any{"teamId": f.private, "parentId": above})
+		parent := f.issue(t, f.person.client, "Parent", nil)
+		f.patch(t, "/api/issue-records/"+parent, map[string]any{"parentId": middle})
+		child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent, "teamId": f.private})
+		f.share(t, above, "editor")
+		if code, body := f.person.send(t, http.MethodDelete, "/api/issue-records/"+parent, nil); code != 204 {
+			t.Fatalf("delete %d %.200s", code, body)
+		}
+		if f.exists(t, child) {
+			t.Fatal("missed inherited edit")
+		}
+		entry, _ := f.trashed(t, f.person, parent)
+		if entry == nil {
+			t.Fatal("missing parent")
+		}
+		code, body := f.person.send(t, http.MethodPost, "/api/trash/"+entry.ID+"/restore", nil)
+		if code != 200 || !strings.Contains(body, middle) {
+			t.Errorf("missing visible parent on restore %d", code)
+		}
+	})
 	t.Run("cycle through an ancestor", func(t *testing.T) {
 		above := f.issue(t, f.admin, "Above", nil)
 		parent := f.issue(t, f.admin, "Parent", map[string]any{"parentId": above})
