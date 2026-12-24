@@ -49,6 +49,10 @@ type sessionTouchScaleConn struct {
 
 var errScaleAuthRead = errors.New("injected authentication read failure")
 
+func (c *sessionTouchScaleConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+}
+
 func (c *sessionTouchScaleConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if strings.HasPrefix(query, "SELECT ") {
 		c.stats.selects.Add(1)

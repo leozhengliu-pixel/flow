@@ -315,8 +315,8 @@ func TestAutomationsPassOverPeopleWithoutAccess(t *testing.T) {
 		for name, key := range map[string]string{"creator": "TCR", "teamOwner": "TOW", "duty": "TDU"} {
 			teams[name] = authRequest[domain.Team](t, f.admin, http.MethodPost, f.url+"/api/workspaces/test-workspace/teams", map[string]any{"name": "Triage " + name, "key": key, "private": true}, "", http.StatusCreated)
 		}
-		outsiderClient, outsider := f.join(t, f.url, f.admin, "Outsider", "member", f.open.ID)
-		memberClient, member := f.join(t, f.url, f.admin, "Member", "member", f.open.ID, teams["creator"].ID, teams["duty"].ID)
+		_, outsider := f.join(t, f.url, f.admin, "Outsider", "member", f.open.ID)
+		_, member := f.join(t, f.url, f.admin, "Member", "member", f.open.ID, teams["creator"].ID, teams["duty"].ID)
 		now := time.Now().UTC()
 		if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.automations", "", nil, func(data *domain.Bootstrap) error {
 			for name, team := range teams {
@@ -356,14 +356,15 @@ func TestAutomationsPassOverPeopleWithoutAccess(t *testing.T) {
 					t.Errorf("%s: assigned to %q, want %q", what, got, want)
 				}
 			}
-			// An issue that arrives by email names the last person to edit the
-			// workspace as its creator.
+			// An issue that arrives by email names the workspace's stored viewer
+			// as its creator. Edits by other people leave that person in place.
 			for _, person := range []struct {
-				client *http.Client
-				user   domain.User
-				want   string
-			}{{outsiderClient, outsider, ""}, {memberClient, member, member.ID}} {
-				authRequest[domain.SavedView](t, person.client, http.MethodPost, f.url+"/api/views", map[string]any{"name": "Mine"}, "", http.StatusCreated)
+				user domain.User
+				want string
+			}{{outsider, ""}, {member, member.ID}} {
+				if err := view.MutateWorkspace(workspaceFixtureContext(store.ContextWithServerViewer(t.Context(), person.user)), f.key, "test.viewer", "", nil, func(*domain.Bootstrap) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
 				issue := authRequest[domain.Issue](t, http.DefaultClient, http.MethodPost, f.url+"/api/email-intake/"+address.InboundToken+"/receive", map[string]any{"messageId": person.user.ID, "from": "customer@example.test", "subject": "Broken"}, "", http.StatusCreated)
 				if issue.Creator.ID != person.user.ID {
 					t.Fatalf("created by %s, the test expects %s", issue.Creator.ID, person.user.ID)
