@@ -224,11 +224,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "6810111f2b4485746588087d4fac1b56d70dacc520d24520a8cf23d02a0d0a26",
+		"database.go":               "55efdefe189c1672fb41ce491555695f2599fd1673cfed8f425c71708fa60d9f",
 		"issue_access_metadata.go":  "471353ced56da42dd98851892f8971bea2b9e3d2f856f74a9f8fc66f6ee1ba48",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
-		"metadata_copy_revision.go": "d3c185fc277bf158202d584382310a6fc5dad5fae8ab010353613d02637748b8",
+		"metadata_copy_revision.go": "7c769f646dc7a6d1841c0d3df64eb94b758c7d013fb389e9f70bf5d99092589b",
 		"metadata_mutation.go":      "905159711c2de3b893acda444fe8e95f8ca19e8651b6600fd8c2311b3d441f4d",
 		"metadata_record_scope.go":  "84633050daf0dc3836461f5204b65a4f2dbc72c50faf7cfb2ac0f209afb777ca",
 		"read_snapshot.go":          "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
@@ -377,7 +377,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Both logical and resident-policy installs check the sum on the live pool.
 		// The helper masks inherited snapshots and retains only the decision, never the reader.
 		// Session creation uses the same expected-source swap as summary writes after commit.
-		"logical_publication.go": "acdc6bbe10b3bb8e08e5b272f5392dc0f99e092b63e2eaff2f51d87740f8b4ad",
+		"logical_publication.go": "ab6a119444029903bc1f56ecee31e7579d6c0e663107fe78f97fed977029e123",
 		// The editor binds the membership query to its own SQL snapshot.
 		// Its application read belongs to the attempt. Only the epoch
 		// accompanies the policy to check the notification directory.
@@ -388,7 +388,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "a84fd55982db983f351915fa7a4d2ac2bb247330fad6e0db63fa65fd0c2252b2",
+		"document_save_record_fence.go": "2df28e7dd1bb5a47bcb4abab714e4abcd51afbb69069c23acf290988718f9529",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

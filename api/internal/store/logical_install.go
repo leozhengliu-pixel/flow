@@ -103,12 +103,14 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	}
 	if expected != nil {
 		if previous != expected {
-			// A reload at the same revision already includes this write.
-			// Otherwise leave the winner in place, and require recovery
-			// before an unknown generation can stand in for SQL.
-			if previous != nil && previous.Stamp().workspaceID == committed.workspaceID && previous.Stamp() != committed {
-				previous.behind.Store(true)
-				s.markUnpublished(workspace)
+			// Only a reloaded snapshot has evidence for the whole revision.
+			// Writer forks do not inherit their base's fence state.
+			if previous != nil && previous.Stamp().workspaceID == committed.workspaceID {
+				state := previous.fenceState.Load()
+				if state == nil || state.stamp != committed || previous.Stamp() != committed || candidate.behind.Load() {
+					previous.behind.Store(true)
+					s.markUnpublished(workspace)
+				}
 			}
 			r.mu.Unlock()
 			return candidate

@@ -91,7 +91,8 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		return err
 	}
 	defer source.Release()
-	if serving && (source.behind.Load() || source.committedStamp() != base) {
+	if serving && (source.behind.Load() || source.committedStamp() != base ||
+		source.Stamp() == base && !s.committedStampCurrent(ctx, use.workspace, final)) {
 		// Another commit can be visible in SQL before its writer installs
 		// it. A patch of this generation would lack it while ordering after
 		// it, and that writer would then drop its generation.

@@ -972,10 +972,8 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	if source.behind.Load() || source.Stamp() != *capture.base {
 		return "other-revision"
 	}
-	if s.dialect != "sqlite" {
-		if stamp, err := readMetadataStamp(ctx, s.db, e.workspace); err != nil || stamp != final {
-			return "stamp"
-		}
+	if !s.committedStampCurrent(ctx, e.workspace, final) {
+		return "stamp"
 	}
 	candidate, err := e.saveCandidate(ctx, source)
 	if err != nil || candidate == nil {

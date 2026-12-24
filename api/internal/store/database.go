@@ -427,7 +427,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		return err
 	}
 	if write != nil {
-		write.observe(revision, revisionErr)
+		write.observe(tx.context(), tx.database.store, revision, revisionErr)
 	}
 	if tx.utf8Repair && tx.database != nil {
 		tx.database.utf8Repair.Store(true)

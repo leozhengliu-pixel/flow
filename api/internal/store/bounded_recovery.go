@@ -1150,6 +1150,14 @@ func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace s
 	if r == nil {
 		return ErrBoundedMetadataCoverage
 	}
+	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	if errors.Is(err, ErrBoundedMetadataCoverage) {
+		return errMutationCopyStale
+	}
+	if err != nil {
+		return err
+	}
+	defer source.Release()
 	readStamp := readMetadataStamp
 	if r.requireCoverage {
 		readStamp = readMetadataStampWithCoverage
@@ -1158,7 +1166,12 @@ func (s *SQLiteStore) checkResidentMutationCopy(ctx context.Context, workspace s
 	if err != nil {
 		return PreWriteDatabaseError(err)
 	}
-	return r.checkInstalledStamp(workspace, stamp)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.logical[workspace] != source || source.Stamp() != stamp || source.behind.Load() {
+		return errMutationCopyStale
+	}
+	return nil
 }
 
 func (r *metadataResidency) checkInstalledStamp(workspace string, stamp copyStamp) error {

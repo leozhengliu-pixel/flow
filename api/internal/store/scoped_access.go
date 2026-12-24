@@ -1016,7 +1016,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		if !ready {
 			return ErrBoundedMetadataCoverage
 		}
-		candidate.stampCommitted(finalStamp, exactSource, logicalSource.lacksCommit(baseStamp))
+		behind := logicalSource.lacksCommit(baseStamp) || exactSource && !s.committedStampCurrent(ctx, workspace, finalStamp)
+		candidate.stampCommitted(finalStamp, exactSource, behind)
 		if policyWrite {
 			// The writeMu serializes policy cost changes in this store. The
 			// precommit check guarantees installation fits after commit too.

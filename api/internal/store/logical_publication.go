@@ -141,16 +141,21 @@ func (p *metadataLogicalPublication) Close() {
 // Shards can both report N+1 before commit, with only one of the writes
 // in the actual N+1 prefix. Never transfer a newer sum to the candidate.
 // An uncertain publication cannot turn a committed edit into a retry.
-func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, final copyStamp) {
-	if !p.exact || p.capture.missedPeer || p.store.dialect == "sqlite" {
-		return
+func (s *SQLiteStore) committedStampCurrent(ctx context.Context, workspace string, final copyStamp) bool {
+	if s.dialect == "sqlite" {
+		return true
 	}
 	// A request snapshot can predate our commit. Keep the request's
 	// cancellation and admission accounting when reading the live pool.
 	if _, pinned := ctx.Value(workspaceReadKey{}).(workspaceRead); pinned {
 		ctx = context.WithValue(ctx, workspaceReadKey{}, nil)
 	}
-	if observed, err := readMetadataStamp(ctx, p.store.db, p.workspace); err != nil || observed != final {
+	observed, err := readMetadataStamp(ctx, s.db, workspace)
+	return err == nil && observed == final
+}
+
+func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, final copyStamp) {
+	if p.exact && !p.capture.missedPeer && !p.store.committedStampCurrent(ctx, p.workspace, final) {
 		p.exact = false
 		p.candidate.behind.Store(true)
 	}

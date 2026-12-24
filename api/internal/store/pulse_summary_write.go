@@ -367,7 +367,8 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		if err := s.commitOrMark(tx, workspace); err != nil {
 			return err
 		}
-		candidate.stampCommitted(capture.value, exactSource, source.lacksCommit(baseStamp))
+		behind := source.lacksCommit(baseStamp) || exactSource && !s.committedStampCurrent(ctx, workspace, capture.value)
+		candidate.stampCommitted(capture.value, exactSource, behind)
 		s.installMetadataLogicalSourceTimed(ctx, workspace, candidate, true)
 		candidate = nil
 		s.mu.Lock()

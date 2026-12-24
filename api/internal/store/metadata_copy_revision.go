@@ -31,21 +31,10 @@ import (
 //     would produce the same metadata.
 //   - A write that started from a copy exact at K installs its result exact
 //     at K+n only when the n transactions it committed with metadata changes
-//     read K, K+1, ... inside themselves, before their own increment
-//     (metadataWrite). If a transaction of another writer committed in
-//     between, which may not hold the workspace lock, the count read differs
-//     and the copy's revision becomes unknown. If one commits after the last
-//     read, the stored count passes K+n and the next check reloads. Either
-//     way no copy claims a revision whose writes it lacks. The argument: a
-//     transaction's snapshot and the copy's snapshot are ordered (one saw
-//     every write the other saw), so equal counts mean equal sets of writes;
-//     after the write's commits the stored count is K+n exactly when no other
-//     transaction changed the metadata, and then the stored metadata is the
-//     copy the write built from the exact base, as on a single server. (A
-//     metadata transaction of the write that does not carry its context is
-//     not counted in n, so it too leaves the stored count past K+n.) A write
-//     that committed no metadata change keeps K; the base's revision must
-//     still be the one in place when it installs (epoch).
+//     read K, K+1, ... before their own increments. On databases with
+//     concurrent writers each sum is checked again after commit. A write
+//     that committed no metadata change keeps K. The base's epoch must
+//     still match at installation.
 //   - A read snapshot (BeginWorkspaceRead) at the copy's revision shares the
 //     copy instead of decoding its own.
 //   - Any other change of a copy (setWorkspaceLocked, installWorkspace) makes
@@ -266,10 +255,11 @@ func (tx *sqlTx) metadataWriteOf() *metadataWrite {
 
 // observe notes one committed transaction that read revision before its own
 // increment.
-func (w *metadataWrite) observe(revision int64, err error) {
+func (w *metadataWrite) observe(ctx context.Context, store *SQLiteStore, revision int64, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err != nil || revision != w.next {
+	if !w.exact || err != nil || revision != w.next || store == nil ||
+		!store.committedStampCurrent(ctx, w.workspace, copyStamp{w.base.workspaceID, revision + 1}) {
 		w.exact = false
 		return
 	}
