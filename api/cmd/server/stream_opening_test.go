@@ -108,11 +108,19 @@ func TestStreamOpeningRetryHeaders(t *testing.T) {
 
 func TestStreamOpeningRetryDuringShutdown(t *testing.T) {
 	d := newScaleDatabase(t)
-	for _, stage := range []string{"metadata", "head", "presence"} {
+	for _, stage := range []string{"metadata", "head", "presence", "summary", "summary-head"} {
 		t.Run(stage, func(t *testing.T) {
 			s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
 			cleanupTestServer(t, s)
 			r := scaleRequest(d.key, d.users[0])
+			if strings.HasPrefix(stage, "summary") {
+				r.URL.RawQuery += "&sync=2"
+				r.Proto, r.ProtoMajor, r.ProtoMinor = "HTTP/2.0", 2, 0
+			}
+			if stage == "summary-head" {
+				r.Method = http.MethodHead
+				r.Header.Set("Upgrade", "other")
+			}
 			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 			defer cancel()
 			background := s.backgroundWork()
@@ -120,7 +128,7 @@ func TestStreamOpeningRetryDuringShutdown(t *testing.T) {
 			ctx = store.WithSQLStatementObserver(ctx, func(query string) {
 				if strings.Contains(query, "SELECT role,status FROM workspace_memberships") {
 					reads++
-					if stage == "metadata" && reads == 1 || stage == "presence" && reads == 2 {
+					if stage == "metadata" && reads == 1 || (stage == "presence" || strings.HasPrefix(stage, "summary")) && reads == 2 {
 						background.stopServing()
 					}
 				}
@@ -134,6 +142,17 @@ func TestStreamOpeningRetryDuringShutdown(t *testing.T) {
 				t.Fatalf("expected shutdown during %s with the request still active", stage)
 			}
 			assertRetryableOutage(t, w)
+			for _, name := range []string{"Connection", "X-Flow-Sync", "X-Accel-Buffering", "Cache-Control"} {
+				if value := w.Result().Header.Get(name); value != "" {
+					t.Fatalf("unexpected %s on shutdown response: %s", name, value)
+				}
+			}
+			if r.Method == http.MethodHead {
+				if w.Body.Len() != 0 {
+					t.Fatal("HEAD included a response body")
+				}
+				return
+			}
 			if body := decodeErrorBody(t, w); body["type"] != apiErrorUnavailable {
 				t.Fatalf("expected a JSON unavailable response during %s", stage)
 			}

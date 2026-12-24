@@ -328,12 +328,13 @@ func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, d
 // middleware, so the deadline covers a blocked socket flush as well.
 type realtimeBudgetWriter struct {
 	http.ResponseWriter
-	budget     *realtimeBudget
-	telemetry  *telemetry.Recorder
-	frames     []realtimeEventKey
-	frameBytes int64
-	share      int64 // held for the opening and not spent yet
-	wrote      bool  // an event was started, so the status is sent
+	budget      *realtimeBudget
+	telemetry   *telemetry.Recorder
+	frames      []realtimeEventKey
+	frameBytes  int64
+	share       int64 // held for the opening and not spent yet
+	wrote       bool  // an event was started, so the status is sent
+	startStream func()
 }
 
 // acquire pays from the share first. Openings that hold the whole budget
