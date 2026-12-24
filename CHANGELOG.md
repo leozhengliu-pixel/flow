@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
 - Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team.
 - A sole workspace owner can switch to the administrator role.
