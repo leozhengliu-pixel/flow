@@ -367,6 +367,7 @@ dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentSaveCatchUpPeerKey
 dialect	./cmd/server	TestDocumentSaveCatchUpReaders
 dialect	./cmd/server	TestDocumentSaveCatchUpWorker
+dialect	./cmd/server	TestDocumentSaveConfirmsRefusals
 dialect	./cmd/server	TestDocumentSaveDirectoryEpoch
 dialect	./cmd/server	TestDocumentSaveHTTPDuringPeerLag
 dialect	./cmd/server	TestDocumentSaveKeepsAReadNotice
@@ -1677,6 +1678,7 @@ dialect	./internal/store	TestDocumentSaveAccessPools
 dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
 dialect	./internal/store	TestDocumentSaveBehindWithoutInstall
+dialect	./internal/store	TestDocumentSaveCallbackRefusal
 dialect	./internal/store	TestDocumentSaveCatchUp
 dialect	./internal/store	TestDocumentSaveCatchUpBusyKey
 dialect	./internal/store	TestDocumentSaveCatchUpKeyUse

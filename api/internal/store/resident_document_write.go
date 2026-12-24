@@ -203,7 +203,7 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		if handled {
 			return handled, err
 		}
-		if optimistic && request.request.InstalledCopy && (reason == residentStampMoved || reason == residentCopyBudget) {
+		if optimistic && request.request.InstalledCopy && (reason == residentStampMoved || reason == residentCopyBudget || reason == residentCopyRefused) {
 			// Switching sources once leaves the SQL writer its full retry allowance.
 			request = &documentUpdateImageProfile{request: request.request, scope: request.scope}
 			request.request.InstalledCopy = false
@@ -270,6 +270,7 @@ const (
 	residentBehind                   = "generation behind the stored stamp"
 	residentStampMoved               = "stored stamp moved"
 	residentCopyBudget               = "installed copy work budget"
+	residentCopyRefused              = "installed copy refusal"
 	residentSaveBeforeCommitDeadline = "document transaction deadline"
 	residentChunkedBody              = "document body stored in chunks"
 )
@@ -296,6 +297,10 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 		traceStart(ctx, "resident")
 	}
 	err = edit.prepare(ctx, payload, mutate, webhookEnabled)
+	if edit.saveFence != nil && edit.saveFence.installed && errors.Is(err, ErrAuthForbidden) {
+		// Confirm the role and workspace settings in one SQL snapshot.
+		err = residentFallback(residentCopyRefused)
+	}
 	if errors.Is(err, ErrMetadataWorkBudget) && !optimistic {
 		// The scoped writer can stream records the in-memory edit cannot
 		// admit. Nothing has reached the write transaction yet.
@@ -510,6 +515,9 @@ func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mut
 		if err := e.checkEditorCheckpoint(ctx, reader); err != nil {
 			callbackErr = err
 		}
+	} else if e.optimistic && e.saveFence.installed && !errors.Is(callbackErr, ErrMetadataWorkBudget) {
+		// Only the SQL callback can return a refusal and its current document.
+		return residentFallback(residentCopyRefused)
 	}
 	// The read transaction ends before anything else touches the database
 	// (SQLite may run it on the one connection).

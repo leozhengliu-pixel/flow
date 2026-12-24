@@ -328,3 +328,28 @@ func TestDocumentSaveMovedDependencies(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentSaveCallbackRefusal(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	const ref = "ci-doc-2"
+	ctx := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
+	for _, refusal := range []error{ErrAuthForbidden, errors.New("missing document"), ErrInvalidValue} {
+		var sources []bool
+		req := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: true}
+		req.PrepareEditorSave = func(_ context.Context, _ domain.Bootstrap, epoch string) error {
+			sources = append(sources, epoch != "")
+			return nil
+		}
+		out := &residentWriteOutcome{}
+		final := errors.New("SQL decision")
+		handled, err := f.view.writeResidentDocument(ctx, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: req}, func(*domain.Bootstrap) (string, error) {
+			if sources[len(sources)-1] {
+				return "", refusal
+			}
+			return "", final
+		}, false, out)
+		if !handled || out.written || !errors.Is(err, final) || !slices.Equal(sources, []bool{true, false}) {
+			t.Errorf("%v: copy attempts %v, handled %t, written %t: %v", refusal, sources, handled, out.written, err)
+		}
+	}
+}

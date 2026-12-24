@@ -166,3 +166,73 @@ func TestDocumentInlineProjectsPendingCheckpoint(t *testing.T) {
 		t.Fatal("checkpoint not consumed", err)
 	}
 }
+
+// Each request gets one copy preparation and one decision from a SQL snapshot.
+func TestDocumentSaveConfirmsRefusals(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	peer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	client, user := resourceAccessScaleJoin(t, f, "Editor", "save-editor@example.test", "admin", team)
+	d := newDocumentSaves(t, f.admin, f.host, ws, team)
+	session, _ := d.session(client)
+	email := func(enabled bool) {
+		t.Helper()
+		if err := peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.EmailAuthEnabled = enabled
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := peer.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	email(false)
+	if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	limits := defaultAPIRateLimitConfig()
+	limits.Budgets[apiRateSession] = apiRateBudget{Requests: 2}
+	previous := f.service.apiRateLimits()
+	f.service.apiRateLimiter = newAPIRateLimiter(limits, nil)
+	defer func() { f.service.apiRateLimiter = previous }()
+
+	for _, change := range []bool{false, true} {
+		copies, reads := 0, 0
+		changed := false
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "FROM workspace_states CROSS JOIN record_journal_mode") && strings.Contains(q, "projects.live") {
+				copies++
+			}
+			if change && copies == 1 && !changed && strings.Contains(q, "FROM workspace_memberships m JOIN auth_users u") {
+				// Both the old and the new sign-in policy allow this editor.
+				changed = true
+				email(true)
+				if err := peer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, user.ID, "member"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.Contains(q, "FROM workspace_metadata_records r JOIN record_versions v") {
+				reads++
+			}
+		})
+		body, want, title := `{"title":"Stale","expectedVersion":999}`, http.StatusConflict, "Before"
+		if change {
+			body, want, title = `{"title":"Saved"}`, http.StatusOK, "Saved"
+		}
+		w := d.save(ctx, func(r *http.Request) {
+			session(r)
+			r.Header.Set("Idempotency-Key", title)
+		}, body)
+		if changed != change || copies != 1 || reads != 2 || w.Code != want || !strings.Contains(w.Body.String(), `"title":"`+title+`"`) {
+			t.Errorf("changed %t, copy probes %d, document reads %d, status %d: %s", changed, copies, reads, w.Code, w.Body)
+		}
+	}
+	if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if w := d.save(t.Context(), session, `{"title":"Another"}`); w.Code != http.StatusTooManyRequests {
+		t.Errorf("third request answered %d, want 429", w.Code)
+	}
+}
