@@ -345,6 +345,7 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 		task.Status = "awaitingInput"
 		task.PendingTool = activity.ToolCall
 	case "prompt":
+		task.DeliveredAt, task.LastActivityAt = nil, nil
 		task.Status = "pending"
 		if activity.Signal == "stop" {
 			task.Status = "canceled"
@@ -543,7 +544,7 @@ func (s *SQLiteStore) claimApplicationTask(ctx context.Context, task *domain.Age
 
 func (s *SQLiteStore) FinishApplicationDelivery(ctx context.Context, task domain.AgentTask, success bool) error {
 	if success {
-		return s.DeferApplicationDelivery(ctx, task, 24*time.Hour+time.Minute)
+		return s.MarkAgentTaskDelivered(ctx, task, time.Now())
 	}
 	for range 5 {
 		err := s.recordFailedApplicationSend(ctx, task)

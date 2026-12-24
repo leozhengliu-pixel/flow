@@ -711,14 +711,6 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	}
 	save, release := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryTimeout)
 	defer release()
-	if success {
-		// The agent now has 10 seconds to acknowledge (an activity or an
-		// external URL) before the session shows as unresponsive.
-		if err := s.store.MarkAgentTaskDelivered(save, task, time.Now()); err != nil {
-			log.Printf("Record delivery of application task %s: %v", task.ID, err)
-			return
-		}
-	}
 	if err := s.store.FinishApplicationDelivery(save, task, success); err != nil {
 		log.Printf("Finish delivery of application task %s: %v", task.ID, err)
 	}

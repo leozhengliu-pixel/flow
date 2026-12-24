@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -51,8 +50,14 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		if err := mutate(&task); err != nil {
 			return task, err
 		}
-		if claim == nil && (!slices.Equal(task.Plan, stored.Plan) || !slices.Equal(task.ExternalURLs, stored.ExternalURLs)) {
-			stored.Acknowledged = true
+		// A plan or link can arrive before the next prompt has been sent.
+		// Only a turn already being delivered can be acknowledged.
+		if claim == nil && task.Status == "pending" && task.LastActivityAt != stored.LastActivityAt {
+			if stored.lease != "" || stored.DeliveredAt != nil || stored.FailedSends > 0 {
+				stored.Acknowledged = true
+			} else {
+				task.LastActivityAt = stored.LastActivityAt
+			}
 		}
 		stored.AgentTask = task
 		if claim != nil || stored.Acknowledged {
@@ -62,12 +67,14 @@ func (s *SQLiteStore) updateAgentTaskSession(ctx context.Context, workspace, id 
 		if err != nil {
 			return task, err
 		}
-		query := `UPDATE application_agent_tasks SET data=?,stale_at=? WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND ` + s.agentTaskDataMatch()
-		args := []any{raw, agentTaskStaleAt(task), workspace, id, task.Version, stored.raw}
-		if claim != nil {
-			query += " AND lease_until=?"
-			args = append(args, claim.DeliveryLease)
+		query := `UPDATE application_agent_tasks SET data=?,stale_at=?`
+		args := []any{raw, agentTaskStaleAt(task)}
+		if claim != nil || stored.Acknowledged && stored.lease == "" {
+			query += ",lease_until='',next_attempt=?"
+			args = append(args, formatStoredTime(time.Now().Add(24*time.Hour+time.Minute)))
 		}
+		query += " WHERE workspace_key=? AND id=? AND version=? AND archived_at='' AND lease_until=? AND " + s.agentTaskDataMatch()
+		args = append(args, workspace, id, task.Version, stored.lease, stored.raw)
 		result, err := s.db.ExecContext(ctx, query, args...)
 		if err != nil {
 			return task, err

@@ -39,11 +39,11 @@ func TestApplicationDeliveryLeaseTakeover(t *testing.T) {
 			if ok, err := repo.ClaimApplicationTask(ctx, &task); err != nil || ok {
 				t.Fatal("current lease", ok, err)
 			}
-			if err := repo.MarkAgentTaskDelivered(ctx, second, time.Now()); err != nil {
-				t.Fatal(err)
-			}
 			if err := repo.FinishApplicationDelivery(ctx, second, true); err != nil {
 				t.Fatal(err)
+			}
+			if current, err := repo.storedAgentTask(ctx, task.WorkspaceKey, task.ID); err != nil || current.DeliveredAt == nil || current.lease != "" {
+				t.Fatalf("delivery %v, lease %q (%v)", current.DeliveredAt, current.lease, err)
 			}
 		})
 	}
@@ -101,11 +101,11 @@ func TestApplicationDeliveryFailedSends(t *testing.T) {
 	update("lease_until=''")
 	fail(time.Hour)
 	delivered := claim()
-	if err := repo.MarkAgentTaskDelivered(ctx, delivered, time.Now()); err != nil {
-		t.Fatal(err)
-	}
 	if err := repo.FinishApplicationDelivery(ctx, delivered, true); err != nil {
 		t.Fatal(err)
+	}
+	if current, err := repo.storedAgentTask(ctx, task.WorkspaceKey, task.ID); err != nil || current.DeliveredAt == nil || current.lease != "" {
+		t.Fatalf("delivery %v, lease %q (%v)", current.DeliveredAt, current.lease, err)
 	}
 	fail(time.Minute)
 	fail(time.Hour)
