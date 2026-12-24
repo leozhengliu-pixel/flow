@@ -27,7 +27,8 @@ func TestTriageSuggestionsWithLongTargetIdsAreStored(t *testing.T) {
 }
 
 func testTriageSuggestionsWithLongTargetIds(t *testing.T, repo *store.SQLiteStore) {
-	bootstrap := repo.Bootstrap()
+	db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+	bootstrap := db.bootstrap(t)
 	workspace := bootstrap.Workspace.URLKey
 	team := bootstrap.Teams[0]
 	backlog := slices.IndexFunc(bootstrap.States, func(state domain.WorkflowState) bool {
@@ -61,7 +62,7 @@ func testTriageSuggestionsWithLongTargetIds(t *testing.T, repo *store.SQLiteStor
 	}); err != nil {
 		t.Fatal(err)
 	}
-	handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
+	handler := db.handler(t, true)
 	label := requestJSON[domain.IssueLabel](t, handler, http.MethodPost, "/api/labels", map[string]any{"name": "Checkout " + suffix}, http.StatusCreated)
 	if len("suggestedLabel:"+label.ID) <= 32 {
 		t.Fatalf("label id %q does not exercise the old 32-character field", label.ID)

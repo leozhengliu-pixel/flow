@@ -49,13 +49,14 @@ func TestOverlongIssueTitlesAreRefusedOnEveryPath(t *testing.T) {
 }
 
 func testOverlongIssueTitles(t *testing.T, repo *store.SQLiteStore) {
-	service := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+	service := &server{store: repo, uploadPath: t.TempDir()}
 	service.agent.ToolsEnabled, service.agent.WriteTools = true, true
-	handler := newHandler(service)
-	data := repo.Bootstrap()
+	handler := db.handlerFor(t, service, true)
+	data := db.bootstrap(t)
 	team := data.Teams[0].ID
 	long, edge := strings.Repeat("界", domain.IssueTitleMaxLength+1), strings.Repeat("界", domain.IssueTitleMaxLength)
-	before := len(repo.Bootstrap().Issues)
+	before := len(data.Issues)
 	limit := fmt.Sprint(domain.IssueTitleMaxLength)
 
 	status, body := limitCall(t, handler, http.MethodPost, "/api/issues", map[string]any{"title": long, "teamId": team}, nil)
@@ -81,7 +82,7 @@ func testOverlongIssueTitles(t *testing.T, repo *store.SQLiteStore) {
 	request := httptest.NewRequest(http.MethodPost, "/api/agent?workspace="+data.Workspace.URLKey, nil).WithContext(ctx)
 	for _, args := range []map[string]any{{"title": long, "team": team}, {"id": id, "title": long}} {
 		raw, _ := json.Marshal(args)
-		if _, err := service.executeAgentTool(request, repo.Bootstrap(), domain.AgentToolCall{Name: "save_issue", Arguments: raw}); err == nil || !strings.Contains(err.Error(), limit) {
+		if _, err := service.executeAgentTool(request, db.bootstrap(t), domain.AgentToolCall{Name: "save_issue", Arguments: raw}); err == nil || !strings.Contains(err.Error(), limit) {
 			t.Fatalf("save_issue %v = %v", args["id"], err)
 		}
 	}
@@ -105,7 +106,7 @@ func testOverlongIssueTitles(t *testing.T, repo *store.SQLiteStore) {
 		t.Fatalf("CSV import = %d imported, errors %v", job.Imported, job.Errors)
 	}
 
-	after := repo.Bootstrap()
+	after := db.bootstrap(t)
 	if len(after.Issues) != before+2 {
 		t.Fatalf("issues = %d, want %d (the boundary issue and one CSV row)", len(after.Issues), before+2)
 	}
@@ -138,8 +139,9 @@ func testOverlongIssueTitles(t *testing.T, repo *store.SQLiteStore) {
 func TestSCIMOverlongValuesAreInvalidValue(t *testing.T) {
 	for name, repo := range favoriteTabTestStores(t) {
 		t.Run(name, func(t *testing.T) {
-			handler := newHandler(&server{store: repo, uploadPath: t.TempDir(), authDisabled: true})
-			workspace := repo.Bootstrap().Workspace.URLKey
+			db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+			handler := db.handler(t, true)
+			workspace := db.key
 			token := requestJSON[store.SCIMToken](t, handler, http.MethodPost, "/api/scim/tokens?workspace="+workspace, map[string]any{"name": "idp"}, http.StatusCreated)
 			auth := map[string]string{"Authorization": "Bearer " + token.Secret}
 			base := "/scim/v2/" + workspace
@@ -159,6 +161,7 @@ func TestSCIMOverlongValuesAreInvalidValue(t *testing.T) {
 			if status != http.StatusCreated || body["userName"] != exact {
 				t.Fatalf("boundary SCIM user = %d %v", status, body)
 			}
+			db.trackSCIMUser(t, body)
 			status, body = limitCall(t, handler, http.MethodPost, base+"/Groups", map[string]any{"schemas": []string{scimSchemaGroup}, "displayName": exact + "x"}, auth)
 			if status != http.StatusBadRequest || body["scimType"] != "invalidValue" {
 				t.Fatalf("SCIM group = %d %v", status, body)

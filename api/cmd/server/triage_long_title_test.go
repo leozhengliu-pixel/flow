@@ -48,7 +48,8 @@ func TestTriageCandidatesForLongTitles(t *testing.T) {
 
 func testTriageCandidatesForLongTitles(t *testing.T, driver string, repo *store.SQLiteStore) {
 	ctx := t.Context()
-	data := repo.Bootstrap()
+	db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+	data := db.bootstrap(t)
 	team, state := data.Teams[0], data.States[0]
 	stamp := time.Now().UnixNano()
 	seed := int(stamp/1000) % 100000
