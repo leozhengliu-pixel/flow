@@ -19,7 +19,7 @@
  */
 
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
-import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
+import { QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { holdRealtimeLease, storageChannel } from './realtime-storage'
 
@@ -137,7 +137,8 @@ function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cu
     const type = typeof event.type === 'string' ? event.type : undefined
     if (type === 'connected') {
       const head = event.payload?.cursor
-      if ((schema === SYNC_V2_STREAM_SCHEMA) !== (event.payload?.schema === 2)) return { type }
+      const syncV2 = schema === SYNC_V2_STREAM_SCHEMA || schema === QUERY_WINDOW_STREAM_SCHEMA
+      if (syncV2 !== (event.payload?.schema === 2)) return { type }
       if (typeof head === 'string' && /^\d+$/.test(head) || Number.isSafeInteger(head) && head >= 0) return { type, head: String(head) }
       return { type }
     }
