@@ -85,13 +85,15 @@ func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
 		{"guest", []string{"public"}, "viewer"},
 		{"app", []string{"public"}, "viewer"},
 		{"member", []string{"retired"}, "viewer"},
-		{"guest", []string{"child", "private"}, "editor"},
+		{"guest", []string{"child", "private"}, "viewer"},
 		{"member", []string{"child", "private"}, "viewer"},
+		{"guest", []string{"archived", "child"}, "viewer"},
+		{"guest", []string{"child"}, "editor"},
 	} {
 		data := domain.Bootstrap{
 			Viewer:       domain.User{ID: "reader", Active: true, App: tc.role == "app"},
 			ViewerRole:   tc.role,
-			Teams:        []domain.Team{{ID: "public"}, {ID: "retired", RetiredAt: &retired}, {ID: "child"}, {ID: "private", Private: true}},
+			Teams:        []domain.Team{{ID: "public"}, {ID: "retired", RetiredAt: &retired}, {ID: "child"}, {ID: "private", Private: true}, {ID: "archived", ArchivedAt: &retired}},
 			TeamSettings: map[string]domain.TeamSettings{"child": {ParentTeamID: "public"}},
 			TeamMembers:  []domain.TeamMember{{UserID: "reader", TeamID: "child", Role: "member"}},
 		}
@@ -100,11 +102,8 @@ func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
 		}}
 		batch := NewDocumentRoleEvaluator(data, nil)
 		reader, scope, links := documentReadingScope(data)
-		check := func(want string) {
+		check := func(want string, wantRead bool) {
 			read, _ := DocumentReading(data, doc)
-			// A direct public team can keep the row in the projection even
-			// when none of the document's grants match the viewer.
-			wantRead := tc.role == "member" || want != "none"
 			if full := bootstrapDocumentVisible(&reader, doc, scope, links); read != full || read != wantRead {
 				t.Errorf("%s links %v: point read %t, full read %t, want %t", tc.role, tc.links, read, full, wantRead)
 			}
@@ -112,10 +111,17 @@ func TestDocumentRoleUsesProjectedLinkTeams(t *testing.T) {
 				t.Errorf("%s links %v: point %q, batch %q, want %q", tc.role, tc.links, single, many, want)
 			}
 		}
-		check(tc.want)
+		check(tc.want, true)
 		if tc.want == "viewer" {
 			doc.Permissions = doc.Permissions[:1]
-			check("none")
+			// Members see the direct public team. The guest sees the
+			// joined child but its public parent is outside the directory.
+			child := slices.Contains(tc.links, "child")
+			check("none", tc.role == "member" || child)
+			if child {
+				doc.TeamIDs = nil
+				check("none", tc.role == "guest")
+			}
 		}
 	}
 }
