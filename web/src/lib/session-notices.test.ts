@@ -30,6 +30,18 @@ afterEach(() => {
   clearSessionCaches()
 })
 
+it('lets the page drop the session when the storage module cannot load after logout', async () => {
+  const dropSession = vi.fn()
+  const load = vi.fn(() => { throw new Error('Storage module unavailable') })
+  vi.doMock('./client-storage', load)
+  try {
+    await logoutAccount().then(dropSession)
+    expect(load).toHaveBeenCalledOnce()
+    expect(dropSession).toHaveBeenCalledOnce()
+    expect(messages).toEqual([expect.objectContaining({ type: 'session-ended' })])
+  } finally { vi.doUnmock('./client-storage') }
+})
+
 it('announces successful logout to peers over either transport and leaves this tab to its redirect', async () => {
   const local = vi.fn()
   const stop = onLocalStoreSessionEnd(local)

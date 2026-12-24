@@ -216,15 +216,19 @@ export async function logoutAccount(): Promise<void> {
   try {
     await request("/api/auth/logout", { method: "POST" });
     markSignedOut();
-    announceSessionChange();
-    clearNavigationCache();
   } finally {
     // The request hold ends here. A successful logout still requires a fresh session.
     release?.();
   }
-  await clearLocalStores('session-ended');
-  const { ClientStorage } = await import("@/lib/client-storage");
-  ClientStorage.clearAllNonAuthData();
+  announceSessionChange();
+  try {
+    clearNavigationCache();
+    await clearLocalStores('session-ended');
+    const { ClientStorage } = await import("@/lib/client-storage");
+    ClientStorage.clearAllNonAuthData();
+  } catch {
+    // The server confirmed sign-out. The page must finish leaving even if local cleanup failed.
+  }
 }
 export function forgotPassword(
   email: string,
