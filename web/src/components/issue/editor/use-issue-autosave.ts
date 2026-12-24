@@ -1,5 +1,6 @@
 import type { IssueUpdateInput } from '@/types/flow'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { IssueSaveState } from '../issue-header'
 
@@ -11,15 +12,17 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   const timerRef = useRef<number | undefined>(undefined)
   const drainRef = useRef<Promise<boolean> | null>(null)
   const mountedRef = useRef(true)
+  const endedRef = useRef(false)
   const idleTimerRef = useRef<number | undefined>(undefined)
 
   const flush = useCallback((): Promise<boolean> => {
     window.clearTimeout(timerRef.current)
+    if (endedRef.current) return Promise.resolve(false)
     if (drainRef.current) return drainRef.current
     if (!pendingRef.current) return Promise.resolve(!failedRef.current)
 
     const drain = (async () => {
-      while (pendingRef.current) {
+      while (!endedRef.current && pendingRef.current) {
         const input = pendingRef.current
         pendingRef.current = null
         if (mountedRef.current) setState('saving')
@@ -27,6 +30,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
           await saveRef.current(input)
           failedRef.current = null
         } catch {
+          if (endedRef.current) return false
           // Merge edits made while this request was in flight over the failed snapshot.
           const newer = pendingRef.current as IssueUpdateInput | null
           pendingRef.current = newer ? { ...input, ...newer } : input
@@ -50,6 +54,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   }, [saveRef])
 
   const schedule = useCallback((input: IssueUpdateInput) => {
+    if (endedRef.current) return
     pendingRef.current = { ...pendingRef.current, ...input }
     failedRef.current = null
     window.clearTimeout(timerRef.current)
@@ -66,7 +71,13 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
 
   useEffect(() => {
     mountedRef.current = true
+    const unregister = registerSessionEditor(flush, () => {
+      endedRef.current = true
+      window.clearTimeout(timerRef.current)
+      pendingRef.current = failedRef.current = null
+    })
     return () => {
+      unregister()
       mountedRef.current = false
       window.clearTimeout(timerRef.current)
       window.clearTimeout(idleTimerRef.current)

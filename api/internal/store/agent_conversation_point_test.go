@@ -14,9 +14,13 @@ import (
 
 func TestAgentConversationPointDifferential(t *testing.T) {
 	repo, _ := scaleOwnedStore(t)
-	owner := repo.DefaultViewer()
+	fixture := repo.Bootstrap()
+	owner := fixture.Viewer
 	if owner.ID == "" {
 		t.Fatal("fixture has no owner")
+	}
+	if role, status, err := repo.WorkspaceRole(t.Context(), fixture.Workspace.ID, owner.ID); err != nil || role != "owner" || status != "active" {
+		t.Fatalf("conversation fixture owner: role=%q status=%q err=%v", role, status, err)
 	}
 	const id = "agent_session_point_differential"
 	at := time.Date(2026, 3, 21, 12, 0, 0, 0, time.UTC)

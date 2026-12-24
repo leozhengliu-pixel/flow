@@ -389,8 +389,8 @@ it("keeps sharing controls unavailable when workspace policy blocks external pro
 });
 
 it.each([
-  ["en-US", "Message delivery is unconfirmed. Check whether the message arrived."],
-  ["zh-CN", "无法确认消息是否送达。请检查消息是否已收到。"],
+  ["en-US", "Message delivery is unconfirmed. Check whether the message arrived before retrying."],
+  ["zh-CN", "无法确认消息是否送达。请在重试前检查消息是否已收到。"],
 ])("shows unconfirmed delivery in %s", async (locale, message) => {
   localStorage.setItem("flow:locale", locale);
   const failing = settings({ lastErrorCode: "chat_delivery_unconfirmed" });

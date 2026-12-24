@@ -10,10 +10,11 @@ async function directory(page: Page, request: APIRequestContext, workspace: stri
   const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
   expect((await request.patch('/api/account/settings', { headers, data: { timezone: timeZone } })).ok()).toBe(true)
   const source = await (await request.get('/api/bootstrap', { headers })).json()
-  // The synthetic window shares the real journal cursor used by the live stream.
+  // The live stream checks both the journal cursor and the access epoch.
   const manifest = await request.get('/api/sync/manifest?surface=projects-page', { headers })
   expect(manifest.ok()).toBe(true)
-  const { head } = await manifest.json() as { head: string }
+  const { head, authzEpoch } = await manifest.json() as { head: string; authzEpoch: string }
+  expect(authzEpoch).toBeTruthy()
   for (const field of ['users', 'teams', 'labels', 'labelGroups', 'projectStatuses', 'projectTemplates', 'projectRelations', 'initiatives', 'savedViews', 'favorites', 'favoriteFolders', 'subscriptions', 'agentSkills', 'invitations', 'customers', 'customerStatuses', 'customerTiers', 'customerRequests']) source[field] ??= []
   source.userSettings ??= {}
   source.teamSettings ??= {}
@@ -49,10 +50,12 @@ async function directory(page: Page, request: APIRequestContext, workspace: stri
     const items = [{ id: `${projectId}-update`, projectId, user: { ...source.viewer, displayName: '林郑' }, body: 'Window-specific project update', health: 'onTrack', createdAt: '2026-11-12T00:00:00Z', comments: [], reactions: {} }]
     return route.fulfill({ json: new URL(route.request().url()).searchParams.has('window') ? { schema: 1, items, total: 1, offset: 0, hasMore: false, revision: head, authzEpoch: epoch } : items })
   })
-  let epoch = 'p19-epoch-1'
+  let epoch = authzEpoch
   let capability = true
   await page.route('**/api/sync/**', route => {
     const url = new URL(route.request().url())
+    // Simulate revocation on the pending page read. A fresh surface rejoins the real stream.
+    if (url.pathname.endsWith('/manifest') && url.searchParams.has('surface')) epoch = authzEpoch
     if (url.pathname.endsWith('/manifest')) return route.fulfill({ json: { schema: 2, workspaceId: source.workspace.id, viewerId: source.viewer.id, authzEpoch: epoch, head, capabilities: capability ? ['sync-v2', 'query-windows-v1'] : [], core: { ...source, projects: [], issues: [], documents: [], projectUpdates: {} }, collections: { ...Object.fromEntries(['users', 'teams', 'labels', 'savedViews', 'favorites'].map(kind => [kind, { revision: '1', complete: true }])), projects: { revision: '1', complete: false }, initiatives: { revision: '1', complete: true } } } })
     if (url.pathname.endsWith('/records') && url.searchParams.has('window')) {
       const offset = Number(url.searchParams.get('cursor') || 0)
@@ -74,7 +77,7 @@ async function directory(page: Page, request: APIRequestContext, workspace: stri
     }
     return route.fulfill({ status: 404, json: {} })
   })
-  return { calls, revoke: () => { epoch = 'p19-epoch-2' }, oldServer: () => { capability = false } }
+  return { calls, revoke: () => { epoch = `${authzEpoch}-revoked` }, oldServer: () => { capability = false } }
 }
 
 async function capture(page: Page, name: string, selector?: string) {

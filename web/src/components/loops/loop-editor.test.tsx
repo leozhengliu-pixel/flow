@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -31,6 +31,8 @@ const draft: Loop = {
   createdAt: '2026-09-29T00:00:00Z', updatedAt: '2026-09-29T00:00:00Z',
 }
 
+const outputContract: Loop['outputContract'] = { source: 'model', readOnly: false, outputs: [{ kind: 'issue', operation: 'update', required: true, target: { mode: 'triggering' } }] }
+
 function renderEditor(loop: Loop = draft, onReload: (changed?: Loop) => Promise<void> = vi.fn().mockResolvedValue(undefined)) {
   api.getLoop.mockResolvedValue(loop)
   const onNavigate = vi.fn()
@@ -49,7 +51,7 @@ describe('LoopEditor', () => {
     api.listAgentSessions.mockResolvedValue([])
     resetLoopConfigCache()
     api.getLoopConfig.mockResolvedValue({ webSearchAvailable: true, webSearchProvider: 'tavily' })
-    api.analyzeLoopOutputs.mockImplementation(async (id: string) => ({ ...draft, id, outputContract: { source: 'model', readOnly: false, outputs: [{ kind: 'issue', operation: 'update', required: true, target: { mode: 'triggering' } }] } }))
+    api.analyzeLoopOutputs.mockImplementation(async (id: string) => ({ ...draft, id, outputContract }))
     api.updateLoop.mockImplementation(async (id: string, input: Partial<Loop>) => ({ ...draft, ...input, id }))
   })
 
@@ -72,6 +74,36 @@ describe('LoopEditor', () => {
     await waitFor(() => expect(api.analyzeLoopOutputs).toHaveBeenCalledWith('loop-9'), { timeout: 4000 })
     await waitFor(() => expect(panel).toHaveTextContent('UpdateIssueMust produce'))
     expect(panel).toHaveTextContent('The triggering item')
+  })
+
+  it.each(['before', 'after'])('shows outputs when the read finishes %s undoing a name edit', async timing => {
+    const loop: Loop = { ...draft, status: 'published', templateId: undefined }
+    let finish!: () => void
+    api.analyzeLoopOutputs.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...loop, outputContract })
+    }))
+    vi.useFakeTimers()
+    try {
+      renderEditor(loop)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+      const name = screen.getByRole('textbox', { name: 'Loop name' })
+      const panel = screen.getByRole('region', { name: 'What this loop will produce' })
+      expect(api.analyzeLoopOutputs).toHaveBeenCalledTimes(1)
+      fireEvent.change(name, { target: { value: 'New name' } })
+      expect(panel).toHaveTextContent('Save the loop to read its outputs')
+      if (timing === 'before') {
+        await act(async () => finish())
+        expect(panel).not.toHaveTextContent('The triggering item')
+      }
+      fireEvent.change(name, { target: { value: loop.name } })
+      if (timing === 'after') await act(async () => finish())
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+      expect(panel).toHaveTextContent('The triggering item')
+      expect(panel).not.toHaveTextContent('Reading the instructions')
+      expect(api.analyzeLoopOutputs).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('lays out the name row, trigger, instructions, connectors, permissions and footer', async () => {

@@ -289,7 +289,7 @@ func (s *SQLiteStore) BeginGeneralBootstrapRead(ctx context.Context, workspace, 
 	// that filter afterward in its literal original order.
 	_ = key
 	var ok bool
-	read.Data, ok, err = s.projectBootstrapForUser(memoContext, read.Data, userID)
+	read.Data, ok, err = s.projectBootstrapForMembership(memoContext, read.Data, userID, nil, read.body)
 	if outputErr := metadataOutputError(snapshot); outputErr != nil {
 		return nil, outputErr
 	}

@@ -189,6 +189,13 @@ func TestEmailIntakeVerificationRotationAndIdempotency(t *testing.T) {
 	defer repository.Close()
 	handler := newHandler(&server{store: repository, uploadPath: t.TempDir(), authDisabled: true})
 	teamID := repository.Bootstrap().Teams[0].ID
+	data := repository.Bootstrap()
+	for _, state := range statesForTeam(&data, teamID) {
+		if state.Type == "backlog" {
+			requestJSON[domain.TeamSettings](t, handler, http.MethodPatch, "/api/teams/"+teamID+"/settings", map[string]any{"triageEnabled": true, "defaultStateId": state.ID, "triageAction": "notify", "triageActionUserIds": []string{data.Viewer.ID}}, http.StatusOK)
+			break
+		}
+	}
 	type createResponse struct {
 		Address      domain.EmailIntakeAddress `json:"address"`
 		InboundToken string                    `json:"inboundToken"`
@@ -201,6 +208,20 @@ func TestEmailIntakeVerificationRotationAndIdempotency(t *testing.T) {
 	second := requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/email-intake/"+created.InboundToken+"/receive", input, http.StatusOK)
 	if first.ID != second.ID {
 		t.Fatalf("duplicate email created two issues: %s %s", first.ID, second.ID)
+	}
+	count := 0
+	if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), data.Workspace.URLKey, "test.read", teamID, nil, func(next *domain.Bootstrap) error {
+		for _, notice := range next.Notifications {
+			if notice.IssueID == first.ID && notice.RecipientID == data.Viewer.ID && notice.Category == "triage" {
+				count++
+			}
+		}
+		return store.ErrNoMutation
+	}); err != nil && err != store.ErrNoMutation {
+		t.Fatal(err)
+	}
+	if first.State.Type != "backlog" || count != 1 {
+		t.Errorf("mail in %s produced %d notices for the responsible viewer, want one", first.State.Type, count)
 	}
 	requestJSON[any](t, handler, http.MethodPost, "/api/email-intake/"+created.InboundToken+"/receive", map[string]any{"messageId": "mail-2", "from": "customer@example.test", "subject": "Unsafe attachment", "attachments": []string{"javascript:alert(1)"}}, http.StatusBadRequest)
 	type rotateResponse struct {

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -90,7 +89,8 @@ func (p scimUserPayload) input(current *store.SCIMUser) (store.SCIMUserInput, er
 		input.Profile.Enterprise = *p.Enterprise
 	}
 	if current != nil {
-		input.Active, input.Email, input.AvatarURL = current.User.Active, current.User.Email, current.User.AvatarURL
+		input.KeepInvitation = current.LinkedExisting && current.MemberStatus == "" && p.Active == nil
+		input.Active, input.Email, input.AvatarURL = current.Active(), current.User.Email, current.User.AvatarURL
 		// A PUT that leaves active out keeps it unset.
 		input.Profile.ActiveUnset = p.Active == nil && current.Profile.ActiveUnset
 	}
@@ -319,7 +319,7 @@ func scimUserStateFrom(current store.SCIMUser) *scimUserState {
 		_ = json.Unmarshal(raw, &item)
 		profile.Emails = append(profile.Emails, item)
 	}
-	return &scimUserState{input: store.SCIMUserInput{ExternalID: externalID, UserName: current.UserName, DisplayName: displayName, Name: current.Name, Email: current.User.Email, AvatarURL: current.User.AvatarURL, Active: current.Active(), Profile: profile}}
+	return &scimUserState{input: store.SCIMUserInput{ExternalID: externalID, UserName: current.UserName, DisplayName: displayName, Name: current.Name, Email: current.User.Email, AvatarURL: current.User.AvatarURL, Active: current.Active(), KeepInvitation: current.LinkedExisting && current.MemberStatus == "", Profile: profile}}
 }
 
 func (st *scimUserState) apply(operation scimPatchOperation) error {
@@ -374,6 +374,7 @@ func (st *scimUserState) set(kind, rawPath string, value any) error {
 		if err != nil {
 			return err
 		}
+		st.input.KeepInvitation = false
 		st.input.Active, st.input.Profile.ActiveUnset = active, false
 	case "username":
 		if remove {
@@ -704,20 +705,6 @@ func (s *server) scimGroupPatchChange(ctx context.Context, workspaceID string, g
 		externalIDs[member.UserID] = member.ExternalID
 	}
 	order := append([]string{}, original...)
-	resolve := func(value string, strict bool) (string, error) {
-		item, err := s.store.SCIMUser(ctx, workspaceID, value)
-		if err == nil {
-			externalIDs[item.User.ID] = item.ExternalID
-			return item.User.ID, nil
-		}
-		if errors.Is(err, store.ErrSCIMNotFound) {
-			if strict {
-				return "", fmt.Errorf("%w: %q", store.ErrSCIMMemberNotFound, value)
-			}
-			return "", nil
-		}
-		return "", err
-	}
 	memberValues := func(value any) []string {
 		values := []string{}
 		for _, item := range scimValueList(value) {
@@ -762,16 +749,16 @@ func (s *server) scimGroupPatchChange(ctx context.Context, workspaceID string, g
 				return nil
 			}
 			if kind == "replace" || (kind == "remove" && value == nil) {
+				change.replaceMembers = true
 				clear(desired)
 			}
-			for _, raw := range memberValues(value) {
-				userID, err := resolve(raw, kind != "remove")
-				if err != nil {
-					return err
-				}
-				if userID == "" {
-					continue
-				}
+			members, err := s.store.ResolveSCIMMembers(ctx, workspaceID, memberValues(value), kind == "remove")
+			if err != nil {
+				return err
+			}
+			for _, member := range members {
+				userID := member.UserID
+				externalIDs[userID] = member.ExternalID
 				if kind == "remove" {
 					delete(desired, userID)
 					continue
@@ -807,6 +794,15 @@ func (s *server) scimGroupPatchChange(ctx context.Context, workspaceID string, g
 		if err := apply(kind, operation.Path, value); err != nil {
 			return scimGroupChange{}, err
 		}
+	}
+	if change.replaceMembers {
+		for _, id := range order {
+			if desired[id] {
+				change.members = append(change.members, id)
+				delete(desired, id)
+			}
+		}
+		return change, nil
 	}
 	before := map[string]bool{}
 	for _, userID := range original {

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { viewer } from '@/test/fixtures'
 import { IssueDescriptionEditor } from './issue-description-editor'
 import { insertImageFiles } from './editor/image-extension'
@@ -40,6 +41,46 @@ describe('real Tiptap description collaboration', () => {
     Range.prototype.getBoundingClientRect = () => new DOMRect()
   })
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+  it('saves the debounced description behind a running save before session end', async () => {
+    let release!: () => void
+    const persist = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve })).mockResolvedValue(undefined)
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    vi.useFakeTimers()
+    await act(async () => {
+      editor!.commands.insertContent('First ')
+      fireEvent.blur(screen.getByRole('textbox'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(persist).toHaveBeenCalledOnce()
+    await act(async () => {
+      editor!.commands.insertContent('Second ')
+      const saving = flushBeforeSessionEnd()
+      release()
+      await saving
+    })
+    expect(persist).toHaveBeenCalledTimes(2)
+    expect(persist.mock.calls[1][0].markdown).toContain('Second')
+    expect(persist.mock.calls[1][2]).toBe(4)
+  })
+
+  it('does not start the description timer save after a peer ends the session', async () => {
+    const persist = vi.fn().mockResolvedValue(undefined)
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    vi.useFakeTimers()
+    await act(async () => {
+      editor!.commands.insertContent('Last ')
+      clearSessionCaches()
+      await vi.advanceTimersByTimeAsync(1500)
+    })
+    expect(persist).not.toHaveBeenCalled()
+  })
 
   it('renders Heading 1 from Markdown', async () => {
     render(<IssueDescriptionEditor value={'# Title one'}/>)

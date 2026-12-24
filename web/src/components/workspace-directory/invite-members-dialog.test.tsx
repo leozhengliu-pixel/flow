@@ -33,7 +33,7 @@ function teams() {
 function renderDialog(props: Partial<Parameters<typeof InviteMembersDialog>[0]> = {}) {
   const data = makeBootstrap()
   const onClose = vi.fn(), onInvited = vi.fn()
-  render(<I18nProvider><InviteMembersDialog workspace={data.workspace} teams={data.teams} open onClose={onClose} onInvited={onInvited} {...props}/></I18nProvider>)
+  render(<I18nProvider><InviteMembersDialog canInviteAdmin workspace={data.workspace} teams={data.teams} open onClose={onClose} onInvited={onInvited} {...props}/></I18nProvider>)
   return { onClose, onInvited }
 }
 
@@ -71,6 +71,16 @@ describe('InviteMembersDialog', () => {
     await waitFor(() => expect(inviteMembers).toHaveBeenCalledWith('workspace', { emails: ['ada@example.com', 'grace@example.com'], role: 'member', teamIds: [] }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(onInvited).toHaveBeenCalledWith([])
+  })
+
+  it('offers members only Guest and Member', async () => {
+    const user = userEvent.setup()
+    renderDialog({ canInviteAdmin: false })
+    await user.click(screen.getByRole('combobox', { name: 'Role' }))
+    expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual([
+      'Guest - Limited access to teams',
+      'Member - Full access with limited permissions',
+    ])
   })
 
   it('offers Guest / Member / Admin roles', async () => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
+import { invalidateLocalStoreResponse } from './local-store-db'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import {
   carryNavigationHydration,
@@ -8,6 +9,8 @@ import {
   isNavigationHydrated,
   markNavigationHydrated,
   readNavigationCache,
+  readRememberedWorkspace,
+  rememberWorkspace,
   toNavigationSnapshot,
   withoutSnapshotIssues,
   workspaceBootstrapPhase,
@@ -18,6 +21,26 @@ describe('navigation cache', () => {
   beforeEach(() => {
     localStorage.clear()
     clearNavigationCache()
+  })
+
+  it.each([viewer.id, 'next'])('clears the departing viewer only when the remembered viewer is %s', remembered => {
+    writeNavigationCache(viewer.id, 'workspace', makeBootstrap())
+    writeNavigationCache('next', 'workspace', makeBootstrap({ viewer: { ...viewer, id: 'next' } }))
+    rememberWorkspace(remembered, 'workspace')
+    clearNavigationCache(viewer.id)
+    expect(readNavigationCache(viewer.id, 'workspace')).toBeUndefined()
+    expect(readNavigationCache('next', 'workspace')?.viewer.id).toBe('next')
+    expect(localStorage.getItem('flow:navigation:next:workspace')).not.toBeNull()
+    expect(readRememberedWorkspace()?.viewerId).toBe(remembered === viewer.id ? undefined : 'next')
+  })
+
+  it('clears disk and memory on a 401 even with no workspace listener', async () => {
+    rememberWorkspace(viewer.id, 'workspace')
+    writeNavigationCache(viewer.id, 'workspace', makeBootstrap())
+    await invalidateLocalStoreResponse('/api/auth/session', new Response(null, { status: 401 }), '')
+    expect(localStorage.getItem('flow:navigation:user-1:workspace')).toBeNull()
+    expect(readNavigationCache(viewer.id, 'workspace')).toBeUndefined()
+    expect(readRememberedWorkspace()).toBeUndefined()
   })
 
   it('reuses authorized navigation for the same viewer and workspace', () => {

@@ -2398,9 +2398,9 @@ func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) 
 	ensureUpcomingCycles(data, teamID, now)
 }
 
-func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activity domain.ActivityEvent, comment *domain.Comment, plans ...*store.PostCommitPlan) {
+func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activity domain.ActivityEvent, comment *domain.Comment, plans ...*store.PostCommitPlan) (pendingEmail bool) {
 	if activity.ID == "" {
-		return
+		return false
 	}
 	recipients := map[string]string{}
 	if newAssignee := activity.Metadata["assignee"]; newAssignee != "" && newAssignee != activity.Metadata["previousAssignee"] {
@@ -2493,8 +2493,11 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		} else {
 			data.Notifications = append(data.Notifications, notification)
 		}
-		enqueueNotificationDeliveries(data, notification, preferences)
+		if enqueueNotificationDeliveries(data, notification, preferences) {
+			pendingEmail = true
+		}
 	}
+	return pendingEmail
 }
 
 // issueReaders reports which of the people named by ids are current members
@@ -2552,12 +2555,15 @@ func aggregatableNotification(data *domain.Bootstrap, groupKey string, now time.
 	return nil
 }
 
-func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.Notification, preferences domain.NotificationPreferences) {
+func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.Notification, preferences domain.NotificationPreferences) (pendingEmail bool) {
 	now := notification.UpdatedAt
 	appendDelivery := func(channel, status string) {
 		id := "delivery_" + notification.ID + "_" + channel
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id })
 		if index >= 0 {
+			if channel == "chat" && status == "pending" {
+				data.NotificationDeliveries[index].NextAttemptAt = nil
+			}
 			data.NotificationDeliveries[index].Status, data.NotificationDeliveries[index].UpdatedAt = status, now
 			return
 		}
@@ -2569,6 +2575,7 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 			status = "digest"
 		}
 		appendDelivery("email", status)
+		pendingEmail = status == "pending"
 		if status == "digest" {
 			for index := range data.NotificationDeliveries {
 				if data.NotificationDeliveries[index].ID == "delivery_"+notification.ID+"_email" {
@@ -2591,6 +2598,7 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 	}) && preferences.Desktop.Enabled && categoryEnabled(preferences.Desktop, notification.Category) {
 		appendDelivery("push", "pending")
 	}
+	return pendingEmail
 }
 
 func mentionedUserIDs(data *domain.Bootstrap, issue domain.Issue, activity domain.ActivityEvent, comment *domain.Comment) []string {

@@ -1,5 +1,5 @@
 import { fetchBootstrap, getDocument } from '@/lib/api'
-import { ApiError, request } from '@/lib/api-client'
+import { ApiError, request, withReadCancellation } from '@/lib/api-client'
 import { findTrashedDocument } from '@/components/documents/document-trash'
 import { fetchSurfaceBootstrap, syncClientFor, SyncProtocolUnavailable, SyncResetRequired, type SyncClient, type SyncSurface } from '@/lib/sync-client'
 import type { AppRoute } from '@/lib/app-routes'
@@ -61,7 +61,7 @@ export async function loadResourceSummaries(data: BootstrapData, query: SyncPage
   let cursor: string | undefined
   for (let pages = 0; pages < 100; pages++) {
     signal?.throwIfAborted()
-    const window = await client.readWindow({ ...query, limit: 100, maxBytes: 256 * 1024, cursor })
+    const window = await client.readWindow({ ...query, limit: 100, maxBytes: 256 * 1024, cursor }, signal)
     signal?.throwIfAborted()
     for (const token of window.keys) {
       const [kind, id] = JSON.parse(token) as [string, string]
@@ -92,7 +92,7 @@ export async function fetchResourceSurfaceBootstrap(workspaceKey: string, surfac
         for (const kind of collections) data = await loadResourceSummaries(data, { kind }, activeSignal)
         if (surface === 'document-directory') data = await loadResourceSummaries(data, { kind: 'document' }, activeSignal)
         if (surface === 'trash-directory') data = { ...data, trash: await readResourceCollection<TrashEntry>(workspaceKey, 'trash', activeSignal, '', client.manifest.authzEpoch) }
-        await client.catchUp()
+        await client.catchUp(undefined, activeSignal)
         data = client.adapt(data)
         return surface === 'document-detail' ? await withDocument(data) : data
       } catch (error) {
@@ -172,7 +172,7 @@ export function refreshResourceDocument(data: BootstrapData, documentId: string,
   const existing = refreshes.get(documentId)
   if (existing) return existing
   const controller = new AbortController()
-  const pending = loadResourceDocument(data, documentId, AbortSignal.any([signal, controller.signal]), true).finally(() => {
+  const pending = loadResourceDocument(data, documentId, withReadCancellation(signal, controller.signal), true).finally(() => {
     controller.abort()
     refreshes.delete(documentId)
     if (refreshes.size === 0) documentRefreshes.delete(previous)

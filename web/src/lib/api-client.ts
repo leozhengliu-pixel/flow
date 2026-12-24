@@ -10,6 +10,7 @@ const issuePatchPath = /^\/api\/(?:issue-records|issues)\/[^/]+$/
 
 export class ApiError<T = unknown> extends Error {
   status: number
+  retryAfterMs?: number
   code?: string
   current?: T
   /** Values for the message of the error code (a provider name, a limit). */
@@ -47,9 +48,47 @@ export function jsonRequest(method: string, input: unknown): RequestInit {
   }
 }
 
+// A read with its own backoff counts every HTTP attempt, including 503s with Retry-After.
+const readsWithOwnRetry = new WeakMap<AbortSignal, AbortSignal>()
+let readSession = new AbortController()
+
+export function currentReadSession() {
+  return readSession.signal
+}
+
+export function cancelPendingReads(reason?: ApiError) {
+  const previous = readSession
+  readSession = new AbortController()
+  previous.abort(reason)
+}
+
+// A sync client can add its own cancellation to a caller-managed read.
+export function withReadCancellation(signal: AbortSignal, cancellation: AbortSignal) {
+  const child = AbortSignal.any([signal, cancellation])
+  const session = readsWithOwnRetry.get(signal)
+  if (session) readsWithOwnRetry.set(child, session)
+  return child
+}
+
+export async function singleReadAttempt<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+  const session = currentReadSession()
+  signal.throwIfAborted()
+  session.throwIfAborted()
+  readsWithOwnRetry.set(signal, session)
+  try {
+    const result = await read()
+    session.throwIfAborted()
+    return result
+  } finally {
+    readsWithOwnRetry.delete(signal)
+  }
+}
+
 export async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase()
-  if (method === 'GET' || method === 'HEAD') return requestRetryingBusy<T>(url, init ?? {}, 3)
+  if (method === 'GET' || method === 'HEAD') {
+    return requestRetryingBusy<T>(url, init ?? {}, 3)
+  }
   if (method === 'POST' && init) return retryPost<T>(url, init)
   if (method === 'PATCH' && typeof init?.body === 'string' && issuePatchPath.test(url.split(/[?#]/, 1)[0])) {
     return retryIssuePatch<T>(url, init)
@@ -95,6 +134,7 @@ async function retryIssuePatch<T>(url: string, init: ApiRequestInit): Promise<T>
 }
 
 async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Promise<T> {
+  if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
   if (init.body instanceof ReadableStream) return parseResponse<T>(await apiFetch(url, init))
   const headers = new Headers(init.headers)
   if (isCreateRequest(url, init.method)) setCreateKey(headers)
@@ -119,7 +159,7 @@ async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Pr
   }
 }
 
-function abortableDelay(ms: number, signal?: AbortSignal | null) {
+export function abortableDelay(ms: number, signal?: AbortSignal | null) {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
@@ -134,6 +174,7 @@ function abortableDelay(ms: number, signal?: AbortSignal | null) {
  */
 export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit = {}, attempts = 5): Promise<T> {
   if (init.method?.toUpperCase() === 'POST') return retryPost<T>(url, init, attempts)
+  if (init.signal && readsWithOwnRetry.has(init.signal)) attempts = 1
   for (let attempt = 1; ; attempt++) {
     const response = await apiFetch(url, init)
     if (response.status !== 503 || attempt >= attempts) return parseResponse<T>(response)
@@ -147,7 +188,11 @@ export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit =
 async function parseResponse<T>(response: Response): Promise<T> {
 	if (!response.ok) {
 		const payload = await response.json().catch(() => null)
-		throw new ApiError(payload?.error_description || payload?.error || `Request failed: ${response.status}`, response.status, payload?.code ?? payload?.error, payload?.current, payload?.params && typeof payload.params === 'object' ? payload.params : undefined)
+		const error = new ApiError(payload?.error_description || payload?.error || `Request failed: ${response.status}`, response.status, payload?.code ?? payload?.error, payload?.current, payload?.params && typeof payload.params === 'object' ? payload.params : undefined)
+		const header = response.headers?.get('Retry-After')
+		const delay = header && !Number.isFinite(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
+		if (Number.isFinite(delay) && delay > 0) error.retryAfterMs = delay
+		throw error
 	}
 	if (response.status === 204) return undefined as T
 	return response.json()
@@ -171,7 +216,14 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   // A write for a workspace shown from an unconfirmed local snapshot waits (bounded, cancellable) for the fresh
   // bootstrap, and is sent once when it confirms the workspace.
   const gate = snapshotWriteGate(init.method, url, headers.get('X-Workspace-Key'), init.signal)
+  const session = init.signal && readsWithOwnRetry.get(init.signal)
+  if (session && init.signal) {
+    session.throwIfAborted()
+    init.signal = AbortSignal.any([init.signal, session])
+  }
   const fetchResponse = () => send(url, init, headers, quiet, workspaceKey, onUploadProgress).then(response => {
+    if (session) init.signal?.throwIfAborted()
+    if (response.status === 401 && session && session === currentReadSession()) cancelPendingReads(new ApiError('Unauthorized', 401))
     onResponse?.(response)
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')
     if (clearing) {

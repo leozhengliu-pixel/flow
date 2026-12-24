@@ -9,6 +9,10 @@ import (
 // boundedLegacyActorDirectory resolves the full writer's role and direct
 // teams. Its caller owns retained values through callback use.
 func (s *SQLiteStore) boundedLegacyActorDirectory(ctx context.Context, workspaceID, userID string, owner *ResourceRead) (string, []string, bool, error) {
+	return s.boundedActorDirectory(ctx, workspaceID, userID, owner, "", nil)
+}
+
+func (s *SQLiteStore) boundedActorDirectory(ctx context.Context, workspaceID, userID string, owner *ResourceRead, storedID string, take *bool) (string, []string, bool, error) {
 	if s == nil || !s.BoundedMetadataEnabled() || owner == nil || owner.store != s {
 		return "", nil, false, ErrBoundedMetadataCoverage
 	}
@@ -28,10 +32,16 @@ func (s *SQLiteStore) boundedLegacyActorDirectory(ctx context.Context, workspace
 	length := "(" + scratch.byteLength("role") + "+" + scratch.byteLength("status") + ")"
 	var size sql.NullInt64
 	var role, status sql.NullString
-	err := s.db.QueryRowContext(ctx, "SELECT "+length+",CASE WHEN "+length+
-		"<=? THEN role ELSE NULL END,CASE WHEN "+length+
-		"<=? THEN status ELSE NULL END FROM workspace_memberships WHERE workspace_id=? AND user_id=?",
-		limit, limit, workspaceID, userID).Scan(&size, &role, &status)
+	columns := "SELECT " + length + ",CASE WHEN " + length +
+		"<=? THEN role ELSE NULL END,CASE WHEN " + length + "<=? THEN status ELSE NULL END"
+	args, dest := []any{limit, limit}, []any{&size, &role, &status}
+	if take != nil && storedID != userID {
+		var column string
+		column, args = s.viewerRoleColumn(ctx, storedID, args)
+		columns += column
+		dest = append(dest, take)
+	}
+	err := s.db.QueryRowContext(ctx, columns+" FROM workspace_memberships WHERE workspace_id=? AND user_id=?", append(args, workspaceID, userID)...).Scan(dest...)
 	if err := PreWriteDatabaseError(err); errors.Is(err, ErrDatabaseUnavailable) {
 		return "", nil, false, err
 	}

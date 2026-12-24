@@ -541,7 +541,7 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 		}
 		data := CloneHydratedReadSnapshot(snapshot, read.Data)
 		stripTrashLinks(&data)
-		read.Data, err = s.pagedWorkspaceProjection(snapshot, data, userID, &domain.WorkspaceMember{User: user, Role: role})
+		read.Data, err = s.pagedWorkspaceProjection(snapshot, data, userID, &domain.WorkspaceMember{User: user, Role: role}, read.body)
 		if err != nil {
 			return nil, err
 		}

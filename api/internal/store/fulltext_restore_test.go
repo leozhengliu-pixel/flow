@@ -12,12 +12,8 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// Releases before the upsert fixes lost full-text index entries on MySQL:
-// a multi-row INSERT ... ON DUPLICATE KEY UPDATE that changes rows drops
-// them from the InnoDB FULLTEXT index while their text stays correct, so no
-// repair rewrites them. Startup rebuilds both search indexes once
-// (issueSearchRestoreMigrationVersion, metadataSearchRestoreMigrationVersion)
-// and every document is found again; a later startup rebuilds nothing.
+// Startup rebuilds both MySQL search indexes once when their restore
+// migrations are pending, even if the document text is already correct.
 func TestStartupRestoresLostFullTextEntries(t *testing.T) {
 	f := journalScaleDatabase(t)
 	if f.dialect != "mysql" {
@@ -49,10 +45,10 @@ func TestStartupRestoresLostFullTextEntries(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	foundIssues := func() []string {
+	foundIssues := func(term string) []string {
 		t.Helper()
 		var ids []string
-		if err := f.SearchIssueCandidateTerms(ctx, IssueRecordQuery{Workspace: workspace, Archived: "all"}, []string{"Kestrel02"}, nil, 100, func(issue domain.Issue) error {
+		if err := f.SearchIssueCandidateTerms(ctx, IssueRecordQuery{Workspace: workspace, Archived: "all"}, []string{term}, nil, 100, func(issue domain.Issue) error {
 			ids = append(ids, issue.ID)
 			return nil
 		}); err != nil {
@@ -61,9 +57,9 @@ func TestStartupRestoresLostFullTextEntries(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	foundProjects := func() []string {
+	foundProjects := func(term string) []string {
 		t.Helper()
-		selection, value := f.metadataTermSelection("Kestrel02")
+		selection, value := f.metadataTermSelection(term)
 		rows, err := f.db.QueryContext(ctx, selection, workspace, "projects", value)
 		if err != nil {
 			t.Fatal(err)
@@ -85,69 +81,31 @@ func TestStartupRestoresLostFullTextEntries(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	all := func(stage string) {
+	check := func(stage, term string, wantIssues, wantProjects []string) {
 		t.Helper()
-		if issues, projects := foundIssues(), foundProjects(); !slices.Equal(issues, issueIDs) || !slices.Equal(projects, projectIDs) {
-			t.Fatalf("%s: found %d of %d issues and %d of %d projects", stage, len(issues), len(issueIDs), len(projects), len(projectIDs))
+		issues, projects := foundIssues(term), foundProjects(term)
+		if !slices.Equal(issues, wantIssues) || !slices.Equal(projects, wantProjects) {
+			t.Fatalf("%s: %q found issues %v and projects %v, want %v and %v", stage, term, issues, projects, wantIssues, wantProjects)
 		}
 	}
-	all("written")
-	// An earlier release's writer: one multi-row upsert changes several
-	// documents back to their correct text, which drops them from the index.
-	lose := func() {
+	// A multi-row upsert can leave every entry searchable on some MySQL
+	// builds. Use the whole-word parser under the same index names instead.
+	// The documents still match the word, but only ngram finds its substring.
+	useWordIndexes := func() {
 		t.Helper()
-		for _, table := range []struct{ name, key, field string }{{"issue_search_documents", "issue_id", ""}, {"metadata_search_documents", "record_key", "projects"}} {
-			keys := []string{}
-			for i := 1; i < 12; i += 3 {
-				if table.field == "" {
-					keys = append(keys, issueIDs[i])
-				} else {
-					keys = append(keys, projectIDs[i])
-				}
-			}
-			filter := "workspace_key=?"
-			args := []any{workspace}
-			if table.field != "" {
-				filter += " AND field=?"
-				args = append(args, table.field)
-			}
-			clause, values := bindList(table.key, keys)
-			rows, err := f.db.QueryContext(ctx, `SELECT `+table.key+`,content FROM `+table.name+` WHERE `+filter+` AND `+clause, append(append([]any{}, args...), values...)...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tuples, upsertArgs := []string{}, []any{}
-			for rows.Next() {
-				var key, content string
-				if err := rows.Scan(&key, &content); err != nil {
-					t.Fatal(err)
-				}
-				if table.field == "" {
-					tuples, upsertArgs = append(tuples, "(?,?,?)"), append(upsertArgs, workspace, key, content)
-				} else {
-					tuples, upsertArgs = append(tuples, "(?,?,?,?)"), append(upsertArgs, workspace, table.field, key, content)
-				}
-			}
-			rows.Close()
-			if len(tuples) != len(keys) {
-				t.Fatalf("%s: read %d of %d documents", table.name, len(tuples), len(keys))
-			}
-			if _, err := f.db.ExecContext(ctx, `UPDATE `+table.name+` SET content=CONCAT(content,' interim') WHERE `+filter+` AND `+clause, append(append([]any{}, args...), values...)...); err != nil {
-				t.Fatal(err)
-			}
-			columns := "workspace_key," + table.key + ",content"
-			if table.field != "" {
-				columns = "workspace_key,field," + table.key + ",content"
-			}
-			if _, err := f.db.ExecContext(ctx, `INSERT INTO `+table.name+`(`+columns+`) VALUES `+strings.Join(tuples, ",")+` ON DUPLICATE KEY UPDATE content=VALUES(content)`, upsertArgs...); err != nil {
-				t.Fatal(err)
+		for _, statement := range []string{
+			"DROP INDEX issue_search_fulltext ON issue_search_documents",
+			"CREATE FULLTEXT INDEX issue_search_fulltext ON issue_search_documents(content)",
+			"DROP INDEX metadata_search_fulltext ON metadata_search_documents",
+			"CREATE FULLTEXT INDEX metadata_search_fulltext ON metadata_search_documents(content)",
+		} {
+			if _, err := f.db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(statement, err)
 			}
 		}
-		if issues, projects := foundIssues(), foundProjects(); len(issues) == len(issueIDs) || len(projects) == len(projectIDs) {
-			t.Fatalf("the multi-row upsert kept every entry (%d issues, %d projects): nothing to restore", len(issues), len(projects))
-		}
+		check("whole word", "Kestrel02", issueIDs, projectIDs)
+		check("missing substring", "estrel02", nil, nil)
 	}
-	lose()
 	start := func() {
 		t.Helper()
 		// Recording the rebuild must work even when the DDL uses the pool's only connection.
@@ -167,22 +125,33 @@ func TestStartupRestoresLostFullTextEntries(t *testing.T) {
 		}
 		return count
 	}
-	// A database of an earlier release has not recorded the restore.
-	if _, err := f.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version IN (?,?)`, issueSearchRestoreMigrationVersion, metadataSearchRestoreMigrationVersion); err != nil {
-		t.Fatal(err)
+	forgetRestore := func() {
+		t.Helper()
+		if _, err := f.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version IN (?,?)`, issueSearchRestoreMigrationVersion, metadataSearchRestoreMigrationVersion); err != nil {
+			t.Fatal(err)
+		}
 	}
+	check("written", "Kestrel02", issueIDs, projectIDs)
+	check("written", "estrel02", issueIDs, projectIDs)
+	// Leave the shared database with its normal ngram indexes.
+	defer func() {
+		forgetRestore()
+		start()
+	}()
+	useWordIndexes()
+	forgetRestore()
 	start()
 	if count := recorded(); count != 2 {
 		t.Fatalf("startup recorded %d of 2 restore rebuilds", count)
 	}
-	all("restored by startup")
-	// A later startup does not rebuild again: entries lost now stay lost.
-	lose()
+	check("restored by startup", "Kestrel02", issueIDs, projectIDs)
+	check("restored by startup", "estrel02", issueIDs, projectIDs)
+	// With both versions recorded, the next startup must leave these indexes alone.
+	useWordIndexes()
 	start()
 	if count := recorded(); count != 2 {
 		t.Fatalf("second startup left %d restore records", count)
 	}
-	if issues, projects := foundIssues(), foundProjects(); len(issues) == len(issueIDs) || len(projects) == len(projectIDs) {
-		t.Fatalf("second startup rebuilt an index: found %d issues and %d projects", len(issues), len(projects))
-	}
+	check("second startup", "Kestrel02", issueIDs, projectIDs)
+	check("second startup", "estrel02", nil, nil)
 }

@@ -31,14 +31,13 @@ func TestFormerMembersAreNotNewlyAssignedOrNotified(t *testing.T) {
 
 func testFormerMembersAreNotNewlyAssignedOrNotified(t *testing.T, repo *store.SQLiteStore) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-	server := newAuthServerForStore(t, repo)
+	server, admin, db := newOwnedAuthServerForStore(t, repo)
 	suffix := fmt.Sprint(time.Now().UnixNano())
-	admin := peerAdmin(t, server.URL)
 	api := func(path string) string { return server.URL + path }
 	team := authRequest[domain.Team](t, admin, http.MethodPost, api("/api/workspaces/test-workspace/teams"), map[string]any{"name": "Former People " + suffix, "key": "FP" + suffix[len(suffix)-4:]}, "", http.StatusCreated)
-	_, gone := joinByInvitation(t, server.URL, admin, "Gone Person", "gone-"+suffix+"@example.com", "member", team.ID)
-	_, paused := joinByInvitation(t, server.URL, admin, "Paused Person", "paused-"+suffix+"@example.com", "member", team.ID)
-	_, stays := joinByInvitation(t, server.URL, admin, "Staying Person", "stays-"+suffix+"@example.com", "member", team.ID)
+	_, gone := db.join(t, server.URL, admin, "Gone Person", "member", team.ID)
+	_, paused := db.join(t, server.URL, admin, "Paused Person", "member", team.ID)
+	_, stays := db.join(t, server.URL, admin, "Staying Person", "member", team.ID)
 
 	issue := authRequest[domain.Issue](t, admin, http.MethodPost, api("/api/issues"), map[string]any{"title": "Named before they left", "teamId": team.ID, "assigneeId": gone.ID}, "test-workspace", http.StatusCreated)
 	issue = authRequest[domain.Issue](t, admin, http.MethodPatch, api("/api/issues/"+issue.ID), map[string]any{"subscriberIds": []string{gone.ID, paused.ID}}, "test-workspace", http.StatusOK)
@@ -86,7 +85,7 @@ func testFormerMembersAreNotNewlyAssignedOrNotified(t *testing.T, repo *store.SQ
 
 	// A comment notifies the subscriber who stays, not the former members.
 	notices := func(userID string) int {
-		page, err := repo.QueryNotifications(context.Background(), store.NotificationQuery{Workspace: "test-workspace", UserID: userID, IncludeArchived: true, Limit: 100})
+		page, err := repo.QueryNotifications(context.Background(), store.NotificationQuery{Workspace: db.key, UserID: userID, IncludeArchived: true, Limit: 100})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +151,7 @@ func TestFormerMembersAreNotNewlyMentioned(t *testing.T) {
 
 func testFormerMembersAreNotNewlyMentioned(t *testing.T, repo *store.SQLiteStore) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-	server := newAuthServerForStore(t, repo)
+	server, admin, db := newOwnedAuthServerForStore(t, repo)
 	// The member notices are what this test reads from the realtime channel.
 	var mu sync.Mutex
 	notices := []domain.RealtimeEvent{}
@@ -172,12 +171,11 @@ func testFormerMembersAreNotNewlyMentioned(t *testing.T, repo *store.SQLiteStore
 		})
 	}
 	suffix := fmt.Sprint(time.Now().UnixNano())
-	admin := peerAdmin(t, server.URL)
 	api := func(path string) string { return server.URL + path }
 	team := authRequest[domain.Team](t, admin, http.MethodPost, api("/api/workspaces/test-workspace/teams"), map[string]any{"name": "Mentions " + suffix, "key": "MN" + suffix[len(suffix)-4:]}, "", http.StatusCreated)
-	_, gone := joinByInvitation(t, server.URL, admin, "Gone Mention", "gone-mention-"+suffix+"@example.com", "member", team.ID)
-	_, paused := joinByInvitation(t, server.URL, admin, "Paused Mention", "paused-mention-"+suffix+"@example.com", "member", team.ID)
-	_, stays := joinByInvitation(t, server.URL, admin, "Staying Mention", "stays-mention-"+suffix+"@example.com", "member", team.ID)
+	_, gone := db.join(t, server.URL, admin, "Gone Mention", "member", team.ID)
+	_, paused := db.join(t, server.URL, admin, "Paused Mention", "member", team.ID)
+	_, stays := db.join(t, server.URL, admin, "Staying Mention", "member", team.ID)
 
 	issue := authRequest[domain.Issue](t, admin, http.MethodPost, api("/api/issues"), map[string]any{"title": "Mentions before they left", "teamId": team.ID}, "test-workspace", http.StatusCreated)
 	written := mentioningDocument("Ping ", gone.ID, paused.ID)
@@ -187,7 +185,7 @@ func testFormerMembersAreNotNewlyMentioned(t *testing.T, repo *store.SQLiteStore
 	collaborative := authRequest[domain.Document](t, admin, http.MethodPost, api("/api/documents"), map[string]any{"title": "Collaborative history", "contentState": state}, "test-workspace", http.StatusCreated)
 	pending := authRequest[domain.Document](t, admin, http.MethodPost, api("/api/documents"), map[string]any{"title": "Uncompacted history"}, "test-workspace", http.StatusCreated)
 	update, _ := base64.StdEncoding.DecodeString(state)
-	if _, err := repo.AppendDocumentCollaborationUpdate(t.Context(), "test-workspace", store.DocumentCollaborationUpdate{ID: "collab_history_" + suffix, DocumentID: pending.ID, ClientID: "history", Data: update, CreatedAt: time.Now().UTC()}); err != nil {
+	if _, err := repo.AppendDocumentCollaborationUpdate(t.Context(), db.key, store.DocumentCollaborationUpdate{ID: "collab_history_" + suffix, DocumentID: pending.ID, ClientID: "history", Data: update, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	post := authRequest[domain.Post](t, admin, http.MethodPost, api("/api/posts"), map[string]any{"body": "Ping", "bodyData": written}, "test-workspace", http.StatusCreated)

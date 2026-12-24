@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +13,7 @@ import (
 	"flow/api/internal/store"
 )
 
-// favoriteTabTestStores opens the SQLite test fixture and, when
+// favoriteTabTestStores opens a local SQLite store and, when
 // FLOW_TEST_DATABASE_DRIVER and FLOW_TEST_DATABASE_URL name a throwaway MySQL
 // or Postgres database, that database too.
 func favoriteTabTestStores(t *testing.T) map[string]*store.SQLiteStore {
@@ -27,25 +26,18 @@ func favoriteTabTestStores(t *testing.T) map[string]*store.SQLiteStore {
 // test that also opens the database itself.
 func configuredTestStores(t *testing.T) (map[string]*store.SQLiteStore, map[string]store.DatabaseConfig) {
 	t.Helper()
-	stores, configs := map[string]*store.SQLiteStore{}, map[string]store.DatabaseConfig{}
-	path := filepath.Join(t.TempDir(), "favorite-tabs.db")
-	sqlite, err := store.OpenSQLiteTestFixture(path)
-	if err != nil {
-		t.Fatal(err)
+	// Callers create their own workspaces and accounts, including on a
+	// database that already has users or an unrelated default workspace.
+	configs := map[string]store.DatabaseConfig{
+		"sqlite": {Driver: "sqlite", Path: filepath.Join(t.TempDir(), "favorite-tabs.db"), MaxOpenConns: 1},
 	}
-	t.Cleanup(func() { sqlite.Close() })
-	stores["sqlite"], configs["sqlite"] = sqlite, store.DatabaseConfig{Driver: "sqlite", Path: path}
-	if driver, url := os.Getenv("FLOW_TEST_DATABASE_DRIVER"), os.Getenv("FLOW_TEST_DATABASE_URL"); driver != "" && url != "" {
-		config := store.DatabaseConfig{Driver: driver, URL: url, FixtureProfile: "test", FixturePassword: "test-password", MaxOpenConns: 4}
-		if driver == "sqlite" {
-			config.Path, config.MaxOpenConns = url, 1
-		}
-		external, err := store.OpenDatabase(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { external.Close() })
-		stores[driver], configs[driver] = external, config
+	if os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "" {
+		config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)
+		configs[config.Driver] = config
+	}
+	stores := make(map[string]*store.SQLiteStore)
+	for driver, config := range configs {
+		stores[driver] = openScaleServerTestStore(t, config)
 	}
 	return stores, configs
 }
@@ -59,8 +51,9 @@ func TestFavoriteTabsHTTPRoundTrip(t *testing.T) {
 
 func testFavoriteTabsHTTPRoundTrip(t *testing.T, repo *store.SQLiteStore) {
 	ctx := context.Background()
-	const workspace = "test-workspace"
-	data := repo.Bootstrap()
+	host, admin, db := newOwnedAuthServerForStore(t, repo)
+	workspace := db.key
+	data := db.bootstrap(t)
 	pipelineID := fmt.Sprintf("favorite-tab-pipeline-%d", time.Now().UnixNano())
 	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), workspace, "test.favorite_tabs", "", nil, func(next *domain.Bootstrap) error {
 		next.ReleasePipelines = append(next.ReleasePipelines, domain.ReleasePipeline{ID: pipelineID, SlugID: pipelineID, Name: "Favorite tabs", TeamIDs: []string{data.Teams[0].ID}, Type: "scheduled"})
@@ -68,10 +61,6 @@ func testFavoriteTabsHTTPRoundTrip(t *testing.T, repo *store.SQLiteStore) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	host := httptest.NewServer(newHandler(&server{store: repo, uploadPath: t.TempDir()}))
-	defer host.Close()
-	admin := authClient(t)
-	authRequest[domain.AuthSession](t, admin, "POST", host.URL+"/api/auth/login", map[string]string{"email": "admin@example.test", "password": "test-password"}, "", 200)
 	url := host.URL + "/api/favorites/release_pipeline/" + pipelineID
 	list := func() []domain.Favorite {
 		preferences := authRequest[struct {

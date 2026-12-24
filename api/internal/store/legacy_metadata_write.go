@@ -106,7 +106,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	if err := work.reserve(ctx, uint64(len(workspace))*16+256<<10); err != nil {
 		return nil, err
 	}
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	stamp, takeViewer, err := s.viewerStamp(ctx, tx, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -127,6 +127,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			return nil, ErrMetadataRecordQuery
 		}
 	}
+	target, err = s.keepStoredViewerImage(ctx, tx, workspace, takeViewer, work, before, target)
+	if err != nil {
+		return nil, err
+	}
+	defer target.Release()
 	frames, err := newMetadataLogicalBuilder(ctx)
 	if err != nil {
 		return nil, err

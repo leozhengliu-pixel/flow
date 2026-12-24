@@ -658,7 +658,11 @@ func (s *server) chatSendIssueCardFrom(ctx context.Context, record domain.ChatIn
 		return err
 	}
 	elements := card["elements"].([]map[string]any)
-	label := chatCardText(chatNotificationLabel(chatGroupLanguage(record, binding), kind))
+	heading := chatNotificationLabel(chatGroupLanguage(record, binding), kind)
+	if start.incomplete {
+		heading += "\n" + chatT(chatGroupLanguage(record, binding), "thread_incomplete")
+	}
+	label := chatCardText(heading)
 	card["elements"] = append([]map[string]any{label}, elements...)
 	messageID, err := s.chatSendInIssueThread(ctx, record, binding, issue.ID, key, sourceMessage, chatInteractive(card), start)
 	if err != nil {

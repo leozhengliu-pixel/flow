@@ -159,18 +159,39 @@ func (database *scaleDatabase) join(t *testing.T, baseURL string, admin *http.Cl
 	return client, user
 }
 
-func (database *scaleDatabase) handler(t *testing.T, authDisabled bool) http.Handler {
+func (database *scaleDatabase) bootstrap(t *testing.T) domain.Bootstrap {
+	t.Helper()
+	data, ok := database.repo.BootstrapFor(database.key)
+	if !ok {
+		t.Fatal("owned workspace missing")
+	}
+	return data
+}
+
+func (database *scaleDatabase) trackSCIMUser(t *testing.T, body map[string]any) {
+	t.Helper()
+	id, _ := body["id"].(string)
+	if id == "" {
+		t.Fatal("created SCIM user has no id")
+	}
+	database.users = append(database.users, domain.User{ID: id})
+}
+
+func (database *scaleDatabase) handler(t *testing.T, asOwner bool) http.Handler {
+	return database.handlerFor(t, &server{store: database.repo, uploadPath: t.TempDir()}, asOwner)
+}
+
+func (database *scaleDatabase) handlerFor(t *testing.T, service *server, asOwner bool) http.Handler {
 	// In-process script requests still use a real owned session. The global
 	// development viewer can belong to an earlier shared-database fixture.
 	var ownerToken string
-	if authDisabled {
+	if asOwner {
 		_, token, err := database.repo.Login(t.Context(), database.users[0].Email, scalePassword)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ownerToken = token
 	}
-	service := &server{store: database.repo, uploadPath: t.TempDir()}
 	handler := newHandler(service)
 	if err := service.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)

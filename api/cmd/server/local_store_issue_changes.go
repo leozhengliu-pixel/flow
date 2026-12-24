@@ -21,7 +21,7 @@ type localStoreIssueDelta struct {
 const localStorePulseCursor = "pulseDeliveryCursors"
 
 func (s *server) localStoreIssueCheckpoint(r *http.Request, access store.EventAccess) (localStoreIssueCheckpoint, error) {
-	cursor, err := s.store.WorkspaceChangeHead(r.Context(), workspaceKey(r))
+	cursor, err := s.store.WorkspaceChangeHeadByID(r.Context(), access.WorkspaceID)
 	return localStoreIssueCheckpoint{localStoreIssueRevision(access), strconv.FormatInt(cursor, 10)}, err
 }
 

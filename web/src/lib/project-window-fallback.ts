@@ -1,8 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { SyncClient } from '@/lib/sync-client'
 
-// A project query window the server cannot serve (an unsupported read, a
-// rejected query, a busy server, a page over the client's budget) falls back
+// An unsupported project query window or a page over the client's budget falls back
 // to the paged project directory on the same page. The workspace snapshot and
 // its sync client stay as they are: only genuine sync resets (revoked access,
 // a changed authorization epoch, an expired baseline) reload the workspace.

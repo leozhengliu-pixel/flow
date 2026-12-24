@@ -254,8 +254,8 @@ func TestScaleColdFullWriteRefreshAndStamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	resident, _, ok := view.residentStamp(workspace)
-	if !ok || resident != stored || source.Stamp() == resident {
-		t.Fatal("unknown source and stored policy stamp were conflated", source.Stamp(), resident, stored)
+	if !ok || resident != source.Stamp() || source.committedStamp() != stored {
+		t.Fatal("partial policy or commit stamp differs", source.Stamp(), resident, source.committedStamp(), stored)
 	}
 	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
@@ -272,7 +272,8 @@ func TestScaleColdFullWriteRefreshAndStamps(t *testing.T) {
 	}
 	defer exact.Release()
 	stored, err = readMetadataStamp(t.Context(), f.db, workspace)
-	if err != nil || exact.Stamp() != stored {
+	resident, _, ok = view.residentStamp(workspace)
+	if err != nil || !ok || resident != stored || exact.Stamp() != stored || exact.committedStamp() != stored {
 		t.Fatal("exact source lost commit stamp", err, exact.Stamp(), stored)
 	}
 	if !view.writeMu.TryLock() {

@@ -90,14 +90,16 @@ func TestPersonalChatMessageWaitsForItsAccessCheck(t *testing.T) {
 	queue := func(t *testing.T) (domain.ChatJob, string) {
 		t.Helper()
 		notice := p.queueNotice(t, user, "single", domain.Notification{Type: "projectReminder", Category: "reminders", SourceType: "project", SourceID: project, ProjectID: project, Title: "Open project"})
+		at := time.Now().UTC()
 		if err := repo.MutateNotificationDelivery(t.Context(), p.workspace, "delivery_"+notice.ID, func(item *domain.NotificationDelivery) error {
-			item.Channel, item.Status = "chat", "delivering"
+			item.Channel, item.Status, item.UpdatedAt = "chat", "delivering", at
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(chatPersonalJob{DeliveryID: "delivery_" + notice.ID, NotificationID: notice.ID, UserID: user.ID, OpenID: f.identity.OpenID})
-		job := domain.ChatJob{ID: idgen.New("notice-job-"), WorkspaceKey: p.workspace, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: idgen.New("notice-dedup-"), Payload: payload}
+		id := store.PersonalChatJobID("delivery_"+notice.ID, at)
+		job := domain.ChatJob{ID: id, WorkspaceKey: p.workspace, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: payload}
 		if added, err := repo.EnqueueChatJob(t.Context(), job); err != nil || !added {
 			t.Fatal(added, err)
 		}

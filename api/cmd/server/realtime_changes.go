@@ -78,7 +78,7 @@ func (s *server) realtimeChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	result := response{Events: []domain.RealtimeEvent{}}
 	if parseErr != nil {
-		head, _ := s.store.WorkspaceChangeHead(r.Context(), data.Workspace.URLKey)
+		head, _ := s.store.WorkspaceChangeHeadByID(r.Context(), data.Workspace.ID)
 		result.Head, result.Next, result.ResyncRequired = head, head, true
 		writeJSON(w, http.StatusOK, result)
 		return
@@ -118,7 +118,10 @@ func (s *server) realtimeChanges(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-const maxReplayPages = 20
+const (
+	maxReplayPages   = 20
+	maxReplayChanges = maxReplayPages * maxChangesLimit
+)
 
 // replayChanges writes the persisted changes after since to an SSE stream,
 // filtered like live events. It returns the cursor it reached; a cursor that

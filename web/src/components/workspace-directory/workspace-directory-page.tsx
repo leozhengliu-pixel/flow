@@ -64,7 +64,7 @@ import {
 } from "./directory-menus";
 import { InviteMembersDialog } from "./invite-members-dialog";
 import { canInviteMembers } from "@/lib/invite-navigation";
-import { roleAllowed } from "@/lib/settings-access";
+import { isWorkspaceAdmin, roleAllowed } from "@/lib/settings-access";
 import { memberColumnIds, useMemberDirectoryPreferences, type MemberColumn, type MemberOrdering } from "./use-member-directory-preferences";
 import { isActiveSubscription } from "@/lib/subscription-records";
 
@@ -187,6 +187,7 @@ export function WorkspaceDirectoryPage({
         />
       )}
       {kind === "members" && <InviteMembersDialog
+        canInviteAdmin={isWorkspaceAdmin(data)}
         open={inviteOpen}
         workspace={data.workspace}
         teams={data.teams}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -42,10 +41,8 @@ func TestDocumentLargeEditAcrossWritePaths(t *testing.T) {
 
 func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore) {
 	ctx := t.Context()
-	const workspace = "test-workspace"
-	service := &server{store: repo, uploadPath: t.TempDir()}
-	host := httptest.NewServer(newHandler(service))
-	defer host.Close()
+	f := resourceAccessScaleFixture(t, repo)
+	workspace, service, host, admin := f.data.Workspace.URLKey, f.service, f.host, f.admin
 	var sinkMu sync.Mutex
 	published := map[string]json.RawMessage{}
 	repo.SetWebhookSink(func(workspace string, event domain.DomainEvent) {
@@ -78,8 +75,6 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 	}); err != nil {
 		t.Fatal(err)
 	}
-	admin := authClient(t)
-	authRequest[domain.AuthSession](t, admin, http.MethodPost, host.URL+"/api/auth/login", map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
 	key := authRequest[struct {
 		ID     string `json:"id"`
 		Secret string `json:"secret"`
@@ -152,7 +147,7 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 	}
 
 	// MCP save_document with an API key.
-	mcp := &mcpContractFixture{repository: repo, service: service, host: host, data: repo.Bootstrap(), secret: keySecret}
+	mcp := &mcpContractFixture{repository: repo, service: service, host: host, data: f.data, secret: keySecret}
 	viaMCP := largeDocumentMarkdown("mcp", 200<<10)
 	mcpObject(t, mcp, "save_document", map[string]any{"id": created.ID, "content": viaMCP})
 	if got := read(created.ID); got.Content != viaMCP || got.Version != 2 {
@@ -190,6 +185,7 @@ func testDocumentLargeEditAcrossWritePaths(t *testing.T, repo *store.SQLiteStore
 	// An application's own token (client credentials) creates and edits.
 	app := authRequest[domain.OAuthApplication](t, admin, http.MethodPost, host.URL+"/api/oauth-applications", map[string]any{"name": "Large documents " + suffix, "scopes": []string{"read", "write"}, "supportsClientCredentials": true}, workspace, http.StatusCreated)
 	token := applicationFormToken(t, host, app, "read write", http.StatusOK)
+	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{workspace, token.Subject})
 	appOriginal, appUpdated := largeDocumentMarkdown("app original", 90<<10), largeDocumentMarkdown("app updated", 180<<10)
 	// An application is restricted to its teams (all public teams here): a
 	// document without a team of its own is outside it, so it writes in one.

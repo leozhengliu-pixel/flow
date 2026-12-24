@@ -178,8 +178,12 @@ func TestDeferredAuditsDifferential(t *testing.T) {
 						}); err != nil {
 							t.Fatal(err)
 						}
-						if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
-							t.Fatal(err)
+						// The probe is not a peer that follows the journal, and
+						// suspending the stored viewer replaces it.
+						for _, view := range []*store.SQLiteStore{repo, f.probe} {
+							if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+								t.Fatal(err)
+							}
 						}
 						before, ok, err := f.probe.WorkspaceMetadataScoped(t.Context(), workspace, store.MetadataRecordScope{})
 						if err != nil || !ok {

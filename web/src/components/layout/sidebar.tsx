@@ -144,7 +144,7 @@ import {
 
 import "./sidebar.css";
 import { pulseSidebarPath, usePulseUnread } from "@/components/pulse/pulse-unread";
-import { inboxUnread as inboxUnreadStore, useInboxUnread } from "@/lib/inbox-unread";
+import { inboxUnread as inboxUnreadStore, useInboxUnread, usesServerInboxCount } from "@/lib/inbox-unread";
 import { pulseAudio, usePulseAudio } from "@/lib/pulse-audio";
 import { usePhoneLayout } from '@/hooks/use-phone-layout';
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
@@ -185,6 +185,7 @@ export type PageId =
 const SidebarRouteContext = createContext<string | undefined>(undefined);
 
 export function Sidebar({
+  localIssues,
   account,
   data,
   page,
@@ -200,6 +201,7 @@ export function Sidebar({
   onReload,
 }: {
   account: AccountBootstrap;
+  localIssues?: boolean;
   data: BootstrapData;
   page: PageId | "not-found";
   sourcePath?: string;
@@ -294,9 +296,8 @@ export function Sidebar({
     return () => window.removeEventListener("keydown", openShortcuts);
   }, []);
   const now = useCurrentTime();
-  // Paged workspaces hold no notification list: the badge is the server's unread count.
-  const pagedInboxUnread = useInboxUnread(workspaceSlug, Boolean(data.issueCollectionPaged));
-  const inboxUnread = data.inboxUnreadCount ?? pagedInboxUnread ?? data.notifications.filter(
+  const serverUnread = useInboxUnread(workspaceSlug, usesServerInboxCount(data, localIssues));
+  const inboxUnread = serverUnread ?? data.inboxUnreadCount ?? data.notifications.filter(
     (item) =>
       item.recipientId === data.viewer.id &&
       !item.readAt &&
