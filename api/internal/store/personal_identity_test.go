@@ -161,8 +161,20 @@ func TestPersonalErasureUsesResidentIdentity(t *testing.T) {
 					got.Realtime = append(got.Realtime, []any{event.Type, event.AggregateID, event.ActorID, event.Payload})
 				})
 				source.SetAccountAccessSink(func(userID string) { got.Access = append(got.Access, userID) })
-				if err := source.ErasePersonFromWorkspace(ContextWithActor(t.Context(), actor.user), workspace, subject.ID); err != nil {
+				var order []string
+				ctx := WithSQLStatementObserver(ContextWithActor(t.Context(), actor.user), func(q string) {
+					switch {
+					case strings.Contains(q, "FROM workspace_content_records") && strings.HasSuffix(q, "FOR UPDATE"):
+						order = append(order, "content")
+					case strings.HasPrefix(q, "DELETE FROM team_memberships"):
+						order = append(order, "membership")
+					}
+				})
+				if err := source.ErasePersonFromWorkspace(ctx, workspace, subject.ID); err != nil {
 					t.Fatal(err)
+				}
+				if source.dialect != "sqlite" && !reflect.DeepEqual(order, []string{"content", "content", "membership"}) {
+					t.Fatalf("person removal lock order %v", order)
 				}
 				for _, query := range []string{
 					`SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`,

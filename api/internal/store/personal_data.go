@@ -398,6 +398,19 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&member); err != nil {
 		return err
 	}
+	// Membership deletes advance the epoch. Lock the person's inbox in
+	// primary key order first, after the membership locks above.
+	if tx.dialect != "sqlite" {
+		table := "workspace_content_records"
+		if tx.dialect == "mysql" {
+			table += " FORCE INDEX (PRIMARY)"
+		}
+		for _, kind := range []string{"delivery", "notification"} {
+			if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? AND kind=? AND owner_id=? ORDER BY resource_id,id FOR UPDATE", workspaceKey, kind, userID); err != nil {
+				return err
+			}
+		}
+	}
 	if err := recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, now); err != nil {
 		return err
 	}
