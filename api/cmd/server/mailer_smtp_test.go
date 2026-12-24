@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -21,7 +22,7 @@ func TestSMTPMailerConversation(t *testing.T) {
 	defer identity.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(identity.Certificate())
-	for _, mode := range []string{"plain", "starttls", "implicit", "waiting for acceptance", "waiting for quit", "rejected"} {
+	for _, mode := range []string{"plain", "starttls", "implicit", "waiting for acceptance", "waiting for quit", "rejected", "greeting rejected", "silent quit"} {
 		t.Run(mode, func(t *testing.T) {
 			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 			if err != nil {
@@ -65,6 +66,16 @@ func TestSMTPMailerConversation(t *testing.T) {
 			}
 			reply("220 ready")
 			expect("EHLO ")
+			if mode == "greeting rejected" {
+				reply("421 try later")
+				expect("HELO ")
+				reply("421 try later")
+				var rejection *textproto.Error
+				if err := <-result; !errors.As(err, &rejection) || rejection.Code != 421 {
+					t.Fatalf("greeting error = %v, want SMTP 421", err)
+				}
+				return
+			}
 			if mode == "starttls" {
 				reply("250-localhost")
 				reply("250 STARTTLS")
@@ -101,6 +112,18 @@ func TestSMTPMailerConversation(t *testing.T) {
 			}
 			reply("250 ok")
 			expect("QUIT")
+			if mode == "silent quit" {
+				// Leave the connection open beyond the two-second QUIT limit.
+				select {
+				case err := <-result:
+					if err != nil {
+						t.Fatalf("accepted message = %v", err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("still waiting for QUIT after acceptance")
+				}
+				return
+			}
 			if mode == "waiting for quit" {
 				cancel()
 			} else {

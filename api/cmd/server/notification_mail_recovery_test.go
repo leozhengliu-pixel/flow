@@ -92,6 +92,36 @@ func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
 	}
 }
 
+func TestNotificationMailDigestFinishTime(t *testing.T) {
+	for _, outcome := range []string{"accepted", "retry"} {
+		t.Run(outcome, func(t *testing.T) {
+			p := newNoticePeers(t)
+			tick := time.Now().UTC().Add(-3 * time.Minute)
+			p.queueMailVersion(t, "notice", "Digest", "digest", tick.Add(-2*time.Hour))
+			var handoff time.Time
+			p.service.mailer.transport = func(string, []string, []byte) error {
+				handoff = time.Now().UTC()
+				if outcome == "retry" {
+					return errors.New("try later")
+				}
+				return nil
+			}
+			p.service.dispatchNotificationDigests(t.Context(), p.workspace, tick)
+			got := p.delivery(t, "notice")
+			if handoff.IsZero() || got.UpdatedAt.Before(handoff) || got.UpdatedAt.After(time.Now()) {
+				t.Errorf("handoff %v, updated %v", handoff, got.UpdatedAt)
+			}
+			if outcome == "accepted" {
+				if got.Status != "delivered" || got.DeliveredAt == nil || !got.DeliveredAt.Equal(got.UpdatedAt) || got.DeliveredAt.Before(handoff) {
+					t.Errorf("digest acceptance = %+v", got)
+				}
+			} else if got.Status != "digest" || got.NextAttemptAt == nil || got.NextAttemptAt.Sub(got.UpdatedAt) != 2*time.Minute || got.NextAttemptAt.Before(handoff.Add(2*time.Minute)) {
+				t.Errorf("digest retry = %+v", got)
+			}
+		})
+	}
+}
+
 func TestNotificationMailRecoveryAfterFailedSave(t *testing.T) {
 	p := newNoticePeers(t)
 	now := time.Now().UTC()
