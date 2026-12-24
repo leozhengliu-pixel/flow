@@ -202,7 +202,7 @@ func legacyIntegrationFixture(t *testing.T, repo *SQLiteStore, workspace string)
 	t.Helper()
 	ctx := WithColdWork(t.Context(), "legacy integration fixture")
 	connectionID = "integration_slack_legacy"
-	if err := repo.MutateWorkspace(ctx, workspace, "integration.connected", connectionID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(ctx, workspace, "integration.updated", connectionID, nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: connectionID, Provider: "slack", Name: "Slack", Status: "connected", Config: map[string]string{}, Scopes: []string{}, Channels: []string{}})
 		return nil
 	}); err != nil {
