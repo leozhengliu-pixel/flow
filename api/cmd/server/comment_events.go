@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Comment writes and their domain events. Every write path (the REST routes,
@@ -161,6 +162,7 @@ func canModerateComment(data *domain.Bootstrap, comment domain.Comment) bool {
 // front of the REST route for it (authorizeCommentTool). The check of the
 // comment itself is made in the write.
 type commentToolWrite struct {
+	key domain.APIKey
 	// person, role and teams are set when an application acts for a person.
 	person *domain.User
 	role   string
@@ -172,7 +174,7 @@ type commentToolWrite struct {
 // and the changes of comments on updates, have no such route; they follow the
 // comments of their project or initiative.
 func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data domain.Bootstrap, comment domain.Comment, eventType, resource, update, method string, input any) (commentToolWrite, error) {
-	var write commentToolWrite
+	write := commentToolWrite{key: actor.APIKey}
 	kind := "issue-records"
 	switch {
 	case strings.HasPrefix(eventType, "project."):
@@ -246,11 +248,14 @@ func (write commentToolWrite) allows(s *server, data *domain.Bootstrap, resource
 		return true
 	}
 	adds := operation == "create" || operation == "reply"
+	if document, err := documentByID(data, resource); err == nil && !canCommentDocument(store.DocumentRole(*data, *document, &write.key)) {
+		return false
+	}
 	if write.person != nil && (adds || !ownComment(data, comment)) {
 		view := *data
 		view.Viewer, view.ViewerRole = *write.person, write.role
 		// The memberships in the write are the application's.
-		view.ViewerTeamIDs, view.TeamMembers = nil, write.teams
+		view.ViewerTeamIDs, view.TeamMembers, view.DocumentRoles = nil, write.teams, nil
 		data = &view
 	}
 	if document, err := documentByID(data, resource); err == nil {

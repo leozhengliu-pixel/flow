@@ -309,7 +309,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			}
 		}
 		if doc, err := documentByID(&data, task.ResourceID); err == nil && task.ResourceType == "document" {
-			role = documentRole(s, data, *doc) // before the key's filter takes teams out of the rows
+			role = s.requestDocumentRole(r.Context(), data, *doc) // before the key's filter takes teams out of the rows
 		}
 		if filterCredential {
 			filterBootstrapForAPIKey(&data, r)
@@ -330,7 +330,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			return data, errNotFound
 		}
 		if role == "" {
-			role = documentRole(s, data, *doc)
+			role = s.requestDocumentRole(r.Context(), data, *doc)
 		}
 		if role == "none" || editing && !data.Viewer.App && !canCommentDocument(role) {
 			return data, store.ErrAuthForbidden
