@@ -27,8 +27,9 @@ function page(items: Project[] = [first, second], version = '1') {
 }
 function pendingPage() {
   let resolve!: (value: ReturnType<typeof page>) => void
-  const promise = new Promise<ReturnType<typeof page>>(finish => { resolve = finish })
-  return { promise, resolve }
+  let reject!: (error: Error) => void
+  const promise = new Promise<ReturnType<typeof page>>((finish, fail) => { resolve = finish; reject = fail })
+  return { promise, resolve, reject }
 }
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
@@ -257,4 +258,70 @@ it('keeps a failed milestone read pending and clears on a denied retry', async (
   await tick(30000)
   expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(6)
   expect(result.current.page).toBeUndefined()
+})
+
+it.each([400, 404, 409, 422, 425, 499])('stops after a permanent milestone refusal (%i)', async status => {
+  const { result, send } = await open()
+  api.listIssueRecordGroups.mockRejectedValue(new ApiError('refused', status))
+  await send()
+  await tick(2000)
+  await tick(30000)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(4)
+  expect(result.current.progress).toBe(50)
+})
+
+it.each([408, 429, 500, 503, 599])('retries a transient milestone failure (%i) on the shared timer', async status => {
+  const { send } = await open()
+  api.listIssueRecordGroups.mockRejectedValueOnce(new ApiError('temporary', status))
+  await send()
+  await tick(2000)
+  await tick(29999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(1)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(6)
+})
+
+it('retries a failed urgent read within two seconds even during the issue cooldown, then spaces retries', async () => {
+  const { result, send } = await open()
+  await send()
+  await tick(2000)
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new ApiError('unavailable', 503))
+  await send({ upserts: [summary(first)] })
+  await send()
+  await act(async () => pending.reject(new TypeError('offline')))
+  expect(result.current.loading).toBe(false)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  await tick(2000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+  await tick(29999)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+  await tick(1)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
+})
+
+it('navigates normally while a failed urgent read awaits retry', async () => {
+  const { result, send } = await open()
+  api.readQueryWindow.mockResolvedValueOnce({ ...page(), total: 3, hasMore: true, nextCursor: 'next' })
+  await send({ upserts: [summary(first)] })
+  api.readQueryWindow.mockRejectedValueOnce(new TypeError('offline'))
+  await send({ invalidations: ['projects'] })
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  let navigation!: Promise<unknown>
+  await act(async () => { navigation = result.current.load(1) })
+  expect(result.current.loading).toBe(true)
+  await tick(2500)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+  await act(async () => { pending.resolve(page([second])); await navigation })
+  expect(result.current.loading).toBe(false)
+  expect(result.current.page?.index).toBe(1)
+  expect(result.current.page?.items.map(item => item.id)).toEqual([second.id])
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
 })
