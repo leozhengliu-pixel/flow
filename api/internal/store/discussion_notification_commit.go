@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -82,7 +83,7 @@ func selectCommentHistory(ctx context.Context, tx *sqlTx, workspace, issue strin
 
 // A locking lookup by parent can filesort and lock every matching
 // delivery before LIMIT. Discover keys without locks, then lock only
-// those primary keys in order. Parent notifications are already locked.
+// those primary keys in order.
 // Recheck membership after waiting, before reading any worker state.
 func mysqlCommentDeliveryLocks(ctx context.Context, rows *issueMutationRows, parents []string, limit int) (map[string]bool, error) {
 	byParent, args := bindList("parent_id", parents)
@@ -117,7 +118,7 @@ func mysqlCommentDeliveryLocks(ctx context.Context, rows *issueMutationRows, par
 
 // Lock the exact delivery candidates before the payload reader runs. Keep
 // the key set: a missing delivery must use INSERT, never overwrite a worker.
-// The notification rows themselves are already locked under every status.
+// The caller checks the selection again after locking the notifications.
 func lockNativeDeliveries(ctx context.Context, rows *issueMutationRows, items []domain.Notification) (map[string]bool, error) {
 	if len(items) == 0 {
 		return nil, nil
@@ -140,7 +141,7 @@ func lockNativeDeliveries(ctx context.Context, rows *issueMutationRows, items []
 	where, values := bindList("parent_id", ids)
 	query := "SELECT CASE WHEN " + rows.owner.byteLength("id") + "<=764 THEN id ELSE NULL END" +
 		" FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND " + where +
-		" ORDER BY parent_id,id LIMIT " + strconv.Itoa(limit)
+		" ORDER BY resource_id,id LIMIT " + strconv.Itoa(limit)
 	if rows.tx.dialect != "sqlite" {
 		query += " FOR UPDATE"
 	}
@@ -204,11 +205,40 @@ func insertNativeCommentRow(ctx context.Context, tx *sqlTx, workspace, kind, res
 	return nil
 }
 
+// Discover only the active groups. The issue lock serializes comment writers,
+// but inbox actions can still change which groups are active.
+func discoverCommentGroups(ctx context.Context, rows *issueMutationRows, issue, cutoff string, audience map[string]bool) (map[string]bool, error) {
+	store := rows.owner.store
+	where := "workspace_key=? AND kind='notification' AND resource_id=? AND status='unread' AND " + store.timestampTextKey(store.jsonText("data", "updatedAt")) + ">=?"
+	var groups map[string]bool
+	err := visitDiscussionAudience(where, []any{rows.workspace, issue, cutoff}, audience, func(filter string, args []any) error {
+		query := "SELECT CASE WHEN " + rows.owner.byteLength("id") + "<=764 THEN id ELSE NULL END FROM workspace_content_records WHERE " + filter + " LIMIT " + strconv.Itoa(commentHistoryLimit+1)
+		var err error
+		groups, err = readCommentDeliveryKeys(ctx, rows.tx, query, args, commentHistoryLimit+1)
+		return err
+	})
+	return groups, err
+}
+
 func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, audience map[string]bool, merge nativeCommentNotify) error {
 	data, store := r.data, r.owner.store
 	rows := store.newIssueMutationRows(tx, workspace)
 	r.owner.release = append(r.owner.release, rows.Close)
-	if err := rows.owner.reserve(ctx, (commentHistoryLimit+1)*4096); err != nil {
+	cutoff := formatStoredTime(time.Now().Add(-6 * time.Hour))
+	// Own both the discovered and the locked group keys.
+	if err := rows.owner.reserve(ctx, 2*(commentHistoryLimit+1)*4096); err != nil {
+		return err
+	}
+	groups, err := discoverCommentGroups(ctx, rows, issue, cutoff, audience)
+	if err != nil {
+		return err
+	}
+	parents := make([]domain.Notification, 0, len(groups))
+	for id := range groups {
+		parents = append(parents, domain.Notification{ID: id})
+	}
+	known, err := lockNativeDeliveries(ctx, rows, parents)
+	if err != nil {
 		return err
 	}
 	locked := make(map[string]bool)
@@ -223,7 +253,7 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 	if len(locked) > 0 {
 		where, args := bindBootstrapRecordKeys("id", sortedKeys(locked), tx.dialect == "sqlite")
 		where = "workspace_key=? AND kind='notification' AND resource_id=? AND status='unread' AND " + store.timestampTextKey(store.jsonText("data", "updatedAt")) + ">=? AND " + where
-		args = append([]any{workspace, issue, formatStoredTime(time.Now().Add(-6 * time.Hour))}, args...)
+		args = append([]any{workspace, issue, cutoff}, args...)
 		err := visitDiscussionAudience(where, args, audience, func(filter string, args []any) error {
 			return discussionSelectedRows(ctx, rows, "notification", filter, args, " ORDER BY created_at,id", commentHistoryLimit, func(n domain.Notification) error {
 				if !locked[n.ID] {
@@ -238,13 +268,26 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 		}
 	}
 	for _, n := range data.Notifications {
-		if n.ID == "" || n.IssueID != issue || !audience[n.RecipientID] {
+		if !groups[n.ID] || n.IssueID != issue || !audience[n.RecipientID] {
 			return errCommentAudienceChanged
 		}
 	}
-	known, err := lockNativeDeliveries(ctx, rows, data.Notifications)
-	if err != nil {
-		return err
+	if len(data.Notifications) != len(groups) {
+		return errCommentAudienceChanged
+	}
+	if len(groups) > 0 {
+		// A channel can appear while waiting for its group. Restart with
+		// the complete selection instead of acquiring a late delivery lock.
+		byParent, args := bindList("parent_id", sortedKeys(groups))
+		limit := 4*len(groups) + 1
+		query := "SELECT CASE WHEN " + rows.owner.byteLength("id") + "<=764 AND resource_id='' THEN id ELSE NULL END FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND " + byParent + " LIMIT " + strconv.Itoa(limit)
+		current, err := readCommentDeliveryKeys(ctx, tx, query, append([]any{workspace}, args...), limit)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(current, known) {
+			return errCommentAudienceChanged
+		}
 	}
 	if len(known) > 0 {
 		where, args := bindBootstrapRecordKeys("id", sortedKeys(known), tx.dialect == "sqlite")
@@ -314,7 +357,25 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 	if tx.dialect != "sqlite" {
 		query += " FOR UPDATE"
 	}
-	for i, body := range raw {
+	if err := r.owner.reserve(ctx, uint64(len(raw))*8); err != nil {
+		return err
+	}
+	order := make([]int, 0, len(raw))
+	for i := range channels {
+		order = append(order, groups+i)
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		return cmp.Compare(r.data.NotificationDeliveries[i-groups].ID, r.data.NotificationDeliveries[j-groups].ID)
+	})
+	for i := range groups {
+		order = append(order, i)
+	}
+	slices.SortFunc(order[channels:], func(i, j int) int {
+		return cmp.Compare(r.data.Notifications[i].ID, r.data.Notifications[j].ID)
+	})
+	var conflict error
+	for _, i := range order {
+		body := raw[i]
 		var kind, resource, id string
 		if i < groups {
 			n := r.data.Notifications[i]
@@ -336,13 +397,14 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 		err = tx.QueryRowContext(ctx, query, workspace, kind, resource, id, body).Scan(&present)
 		release()
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrConcurrentWrite
+			conflict = ErrConcurrentWrite
+			continue
 		}
 		if err != nil {
 			return err
 		}
 	}
-	return nil
+	return conflict
 }
 
 func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, base, deliveries int) error {

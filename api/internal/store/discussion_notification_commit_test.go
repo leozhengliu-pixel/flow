@@ -18,7 +18,7 @@ import (
 // Interleave the peer change synchronously at the end of the business callback.
 // No sleeps, no externally held database lock and no test-only write hooks.
 func TestNativeCommentNotificationBoundary(t *testing.T) {
-	for _, name := range []string{"self", "64", "65", "reopen", "departure", "grow", "revoked", "delivery", "worker"} {
+	for _, name := range []string{"self", "64", "65", "reopen", "departure", "grow", "revoked", "delivery", "worker", "native-delivery"} {
 		t.Run(name, func(t *testing.T) {
 			f := journalScaleDatabase(t)
 			if name == "worker" && f.dialect == "sqlite" {
@@ -52,7 +52,7 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 				defer tx.Rollback()
 				for i := start; i < end; i++ {
 					n := domain.Notification{ID: fmt.Sprintf("group_%03d", i), IssueID: issue.ID, RecipientID: recipient, Category: "comments", GroupKey: recipient + ":" + issue.ID + ":comments", Type: "comment", Actor: actor, OccurrenceCount: 1, ReadAt: &stamp, CreatedAt: stamp, UpdatedAt: stamp}
-					if deliveryCase && i == 0 {
+					if (deliveryCase || name == "native-delivery") && i == 0 {
 						n.ReadAt = nil
 						d := domain.NotificationDelivery{ID: channel, NotificationID: n.ID, RecipientID: recipient, Channel: "email", Attempts: 1, Status: "pending", CreatedAt: stamp, UpdatedAt: stamp}
 						if err := writeContentRecord(ctx, tx, ws, "delivery", "", d); err != nil {
@@ -124,9 +124,18 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 				t.Fatal("native declaration refused")
 			}
 			var probes, comparisons atomic.Int64
-			ctx = WithSQLStatementObserver(ctx, func(q string) {
+			var lockOrder []string
+			ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if strings.Contains(q, "FOR UPDATE") && strings.Contains(q, "workspace_content_records") {
+					if strings.Contains(q, "kind='delivery'") {
+						lockOrder = append(lockOrder, "delivery")
+					} else if strings.Contains(q, "kind='notification'") {
+						lockOrder = append(lockOrder, "notification")
+					}
+				}
 				if strings.Contains(q, "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?") {
 					comparisons.Add(1)
+					lockOrder = append(lockOrder, args[1].(string))
 				}
 				if strings.Contains(q, "kind='notification' AND resource_id=? ORDER BY id LIMIT 65") {
 					probes.Add(1)
@@ -198,6 +207,9 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 			}
 			if name != "revoked" && err != nil {
 				t.Fatal(err)
+			}
+			if (name == "native-delivery" && f.dialect != "sqlite" || name == "delivery") && !slices.Equal(lockOrder, []string{"delivery", "notification"}) {
+				t.Fatalf("inbox lock order %v", lockOrder)
 			}
 			if deliveryCase {
 				var raw []byte
