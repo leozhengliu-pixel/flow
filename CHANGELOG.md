@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team.
 - A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.
 - Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests invited as members become members unless the directory manages their role.

@@ -187,7 +187,18 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		return result, err
 	}
 	var currentRole, currentOrigin string
-	currentErr := tx.QueryRowContext(ctx, `SELECT role,origin FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID).Scan(&currentRole, &currentOrigin)
+	var currentErr error
+	var parent sql.NullString
+	if request.Member && !request.DryRun && workspaceRole != "guest" && len(chain) == 1 {
+		// The child row is already locked. Check a planned root alongside
+		// the existing membership so a role-only edit needs no extra read.
+		currentErr = tx.QueryRowContext(ctx, `SELECT m.role,m.origin,`+s.jsonText("t.data", "parentTeamId")+`
+			FROM team_memberships m LEFT JOIN workspace_metadata_records t
+			ON t.workspace_key=? AND t.field='teamSettings' AND t.record_key=m.team_id
+			WHERE m.workspace_id=? AND m.team_id=? AND m.user_id=?`, workspaceKey, workspaceID, teamID, userID).Scan(&currentRole, &currentOrigin, &parent)
+	} else {
+		currentErr = tx.QueryRowContext(ctx, `SELECT role,origin FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID).Scan(&currentRole, &currentOrigin)
+	}
 	if currentErr != nil && !errors.Is(currentErr, sql.ErrNoRows) {
 		return result, currentErr
 	}
@@ -279,11 +290,11 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			return result, err
 		}
 	}
-	// The permission check below also checks the chain. An unchecked
-	// addition, or a creator with no planned parent gains, still needs
-	// the current chain before inserting any membership.
+	// The permission check below also checks the chain. Otherwise
+	// confirm every link, even when all planned parents already have
+	// this member. An existing root was checked with the child row.
 	checksGains := request.Allow != nil && (!inTeam || len(missing) > 0)
-	if !checksGains && !request.DryRun && workspaceRole != "guest" && (!exists || len(missing) > 0) {
+	if !checksGains && !request.DryRun && workspaceRole != "guest" && (!exists || len(chain) > 1 || parent.String != "") {
 		settings, err := s.lockTeamParentLinks(ctx, tx, workspaceKey, data.TeamSettings, chain, false)
 		if err != nil {
 			return result, err

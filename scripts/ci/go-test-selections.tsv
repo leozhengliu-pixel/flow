@@ -2560,6 +2560,7 @@ dialect	./internal/store	TestTeamProjectionOrdinaryTyped
 dialect	./internal/store	TestTeamProjectionTypedCorpus
 dialect	./internal/store	TestTeamProjectionTypedProperties
 dialect	./internal/store	TestTeamReferenceOrder
+dialect	./internal/store	TestTeamRejoinUsesCurrentParents
 dialect	./internal/store	TestTeamResourceTypedDefaults
 dialect	./internal/store	TestTeamResourceVisitors
 dialect	./internal/store	TestTeamSettingsFirstWritePeers
