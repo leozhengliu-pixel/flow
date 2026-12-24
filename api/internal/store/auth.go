@@ -1729,8 +1729,26 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				return ErrConcurrentWrite
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=?`, formatStoredTime(now), id)
-		return err
+		// Claim the invitation once. Check the expiry after any wait for
+		// the row lock, while all membership changes can still roll back.
+		result, err := tx.ExecContext(ctx, `UPDATE workspace_invitations SET status='accepted',accepted_at=? WHERE id=? AND status='pending'`, formatStoredTime(time.Now()), id)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrAuthExpired
+		}
+		var deadline string
+		if err := tx.QueryRowContext(ctx, `SELECT expires_at FROM workspace_invitations WHERE id=?`, id).Scan(&deadline); err != nil {
+			return err
+		}
+		expires, err := time.Parse(time.RFC3339Nano, deadline)
+		if err != nil || !time.Now().Before(expires) {
+			return ErrAuthExpired
+		}
+		return nil
 	})
 	if err != nil {
 		return InvitationAcceptance{}, err

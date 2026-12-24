@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
+
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
 
 - Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
