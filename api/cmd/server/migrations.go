@@ -894,8 +894,25 @@ func (s *server) rollbackMigration(w http.ResponseWriter, r *http.Request) {
 		data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return created("state", item.ID) })
 		data.Labels = slices.DeleteFunc(data.Labels, func(item domain.IssueLabel) bool { return created("label", item.ID) })
 		data.LabelGroups = slices.DeleteFunc(data.LabelGroups, func(item domain.LabelGroup) bool { return created("labelGroup", item.ID) })
-		data.Projects = slices.DeleteFunc(data.Projects, func(item domain.Project) bool { return created("project", item.ID) })
-		data.Cycles = slices.DeleteFunc(data.Cycles, func(item domain.Cycle) bool { return created("cycle", item.ID) })
+		removeTarget := func(kind, id string, removed map[string]bool) bool {
+			if !created(kind, id) {
+				return false
+			}
+			removed[id] = true
+			return true
+		}
+		removedProjects, removedCycles := map[string]bool{}, map[string]bool{}
+		data.Projects = slices.DeleteFunc(data.Projects, func(item domain.Project) bool { return removeTarget("project", item.ID, removedProjects) })
+		data.Cycles = slices.DeleteFunc(data.Cycles, func(item domain.Cycle) bool { return removeTarget("cycle", item.ID, removedCycles) })
+		for i := range data.Issues {
+			issue := &data.Issues[i]
+			if issue.Project != nil && removedProjects[issue.Project.ID] {
+				issue.Project, issue.ProjectMilestoneID = nil, nil
+			}
+			if issue.CycleID != nil && removedCycles[*issue.CycleID] {
+				issue.CycleID = nil
+			}
+		}
 		data.Initiatives = slices.DeleteFunc(data.Initiatives, func(item domain.Initiative) bool { return created("initiative", item.ID) })
 		data.Releases = slices.DeleteFunc(data.Releases, func(item domain.Release) bool { return created("release", item.ID) })
 		data.ReleasePipelines = slices.DeleteFunc(data.ReleasePipelines, func(item domain.ReleasePipeline) bool { return created("releasePipeline", item.ID) })
