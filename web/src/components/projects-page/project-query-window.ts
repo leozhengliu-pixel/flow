@@ -1,4 +1,4 @@
-import { retryAfter, stopWithReadSession } from '@/lib/read-retry'
+import { readRefused, retryAfter, stopWithReadSession } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ApplicationStoreContext, EntityStoreContext } from '@/store/application-store-contexts'
@@ -193,6 +193,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const groupRefresh = useMemo(() => live && enabled ? {
     revision: refreshRevision,
     onError(error: unknown) {
+      if (client?.disposed) return
       if (error instanceof ApiError && [401, 403].includes(error.status)) client?.requestReset()
       else if (isConnectivityError(error) || error instanceof ApiError && (error.status === 429 || error.status >= 500 && error.status < 600)) watcher.current?.mark()
     },
@@ -231,6 +232,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
         return true
       }
     } catch (error) {
+      if (mounted.current && !client?.disposed && readRefused(operation.signal.reason)) client?.requestReset()
       if (operation.signal.aborted || !mounted.current || error instanceof DOMException && error.name === 'AbortError') return
       // Revoked access reloads the workspace, as does a reset the sync client already started itself.
       if (error instanceof ApiError && [401, 403].includes(error.status)) { client?.requestReset(); return }
@@ -263,8 +265,8 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       return load(index ?? requestedPage.current, index === undefined)
     })
     void watcher.current.navigate(requestedPage.current)
-    return stopWithReadSession(sessionEnded => {
-      request.current?.abort()
+    return stopWithReadSession((sessionEnded, reason) => {
+      request.current?.abort(reason)
       window.cancel()
       // The next query loads its own page, but may show the same milestones.
       if (watcher.current?.stop() && mounted.current && !sessionEnded) setRefreshRevision(value => value + 1)

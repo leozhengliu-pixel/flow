@@ -222,7 +222,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     init.signal = AbortSignal.any([init.signal, session])
   }
   const fetchResponse = () => send(url, init, headers, quiet, workspaceKey, onUploadProgress).then(response => {
-    session?.throwIfAborted()
+    if (session) init.signal?.throwIfAborted()
     if (response.status === 401 && session && session === currentReadSession()) cancelPendingReads(new ApiError('Unauthorized', 401))
     onResponse?.(response)
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')

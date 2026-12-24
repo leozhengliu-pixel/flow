@@ -392,12 +392,13 @@ export function ProjectsPage({
         pages.forEach((page, index) => mergeDirectoryCustomers(page, !more && index === 0))
         setDirectoryHasMore(Boolean(cursor))
       } catch (error) {
-        if (controller.signal.aborted) return
-        if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        const failure = controller.signal.aborted ? controller.signal.reason : error
+        if (failure instanceof ApiError && [401, 403].includes(failure.status)) {
           clear()
           setDirectoryDenied(true)
           setDirectoryLoading(false)
-        } else if (more) {
+        } else if (controller.signal.aborted) return
+        else if (more) {
           toast.error(error instanceof Error ? error.message : 'Could not load projects')
         } else {
           if (!loaded) {
@@ -497,7 +498,7 @@ export function ProjectsPage({
     if (frame === undefined) schedule()
     document.addEventListener('visibilitychange', schedule)
     window.addEventListener('online', reconnect)
-    return stopWithReadSession(() => {
+    return stopWithReadSession((_, reason) => {
       document.removeEventListener('visibilitychange', schedule)
       window.removeEventListener('online', reconnect)
       window.removeEventListener('flow:project-directory', onEdit)
@@ -506,7 +507,7 @@ export function ProjectsPage({
       loadMoreDirectory.current = undefined
       if (frame !== undefined) cancelAnimationFrame(frame)
       clearTimeout(timer)
-      current?.abort()
+      current?.abort(reason)
     })
   }, [customerData?.issueCollectionPaged, directoryDenied, directoryKey, directoryRetry, directoryRows, mergeDirectoryCustomers, projectFilterQuery, projectWindow.client, projectWindow.enabled, seedProjects.length, scopeTeamId, workspaceKey])
   const loadMoreProjects = useCallback(async () => {

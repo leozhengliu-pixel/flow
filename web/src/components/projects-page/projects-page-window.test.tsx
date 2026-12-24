@@ -802,3 +802,35 @@ it.each(['loss', 'gain'])('reconciles descendant team access on a parent project
   expect(ids()).toEqual(losing ? [] : [nested.id])
   if (!losing) expect(customers()).toContain('Leaf customer')
 })
+
+async function useDirectoryHttp() {
+  api.listProjectRecords.mockImplementation((await vi.importActual<typeof import('@/lib/api')>('@/lib/api')).listProjectRecords)
+  vi.useFakeTimers()
+}
+
+it.each(['open', 'next'])('clears the fallback directory on an HTTP 401 during %s', async stage => {
+  await useDirectoryHttp()
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const fetch = vi.fn(async () => new Response(null, { status: 401 }))
+  if (stage === 'next') fetch.mockResolvedValueOnce(Response.json({
+    items: [project], total: 2, hasMore: true, nextCursor: 'second',
+    customers: [{ id: 'former', name: 'Former customer' }],
+    customerSummaries: { [project.id]: { customers: [{ id: 'former' }] } },
+  }))
+  vi.stubGlobal('fetch', fetch)
+  render(page(data))
+  await advance(30)
+  const customers = () => JSON.stringify(captured.surface!.customerFilterOptions)
+  if (stage === 'next') {
+    expect(ids()).toEqual([project.id])
+    expect(customers()).toContain('Former customer')
+    await act(async () => { await captured.data!.onLoadMore!() })
+  }
+  expect(ids()).toEqual([])
+  expect(customers()).not.toContain('Former customer')
+  expect(captured.data!.loading).toBe(false)
+  expect(captured.data!.loadingMore).toBe(false)
+  expect(captured.data!.hasMore).toBe(false)
+  await advance(60_000)
+  expect(fetch).toHaveBeenCalledTimes(stage === 'open' ? 1 : 2)
+})
