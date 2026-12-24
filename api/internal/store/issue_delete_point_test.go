@@ -176,7 +176,16 @@ func TestIssueDeleteSessionAssociationFallback(t *testing.T) {
 		return nil
 	})
 	stop := errors.New("selected prior association")
-	err := f.remove(f.ctx, func(data *domain.Bootstrap) error {
+	locks := 0
+	ctx := WithSQLStatementObserver(f.ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_content_records") && strings.HasSuffix(q, "ORDER BY resource_id,id FOR UPDATE") {
+			locks++
+		}
+	})
+	err := f.remove(ctx, func(data *domain.Bootstrap) error {
+		if f.store.dialect != "sqlite" && locks != 3 {
+			t.Fatalf("expected activity, comment and notification locks before the family callback, got %d", locks)
+		}
 		if f.store.writeMu.TryLock() {
 			f.store.writeMu.Unlock()
 			return errors.New("associated issue used fast path")

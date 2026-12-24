@@ -265,6 +265,33 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 	return records, nil
 }
 
+// The issue and permission rows are already held. Take existing child
+// rows by primary key before a deletion can move the workspace epoch.
+func lockIssueDeleteContent(ctx context.Context, tx *sqlTx, workspace string, resources []string, deliveries map[string]bool) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	table := "workspace_content_records"
+	if tx.dialect == "mysql" {
+		table += " FORCE INDEX (PRIMARY)"
+	}
+	resources = slices.Sorted(slices.Values(resources))
+	for _, kind := range []string{"activity", "comment", "delivery", "notification"} {
+		keys, column, prefix := resources, "resource_id", ""
+		if kind == "delivery" {
+			keys, column, prefix = sortedKeys(deliveries), "id", "resource_id='' AND "
+		}
+		for batch := range slices.Chunk(keys, recordFenceBatch) {
+			where, args := bindList(column, batch)
+			query := "SELECT id FROM " + table + " WHERE workspace_key=? AND kind=? AND " + prefix + where + " ORDER BY resource_id,id FOR UPDATE"
+			if err := lockRows(ctx, tx, query, append([]any{workspace, kind}, args...)...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // lockIssuePermissions takes the grants of already locked issues in primary
 // key order, before a family deletion can move the authorization epoch.
 func lockIssuePermissions(ctx context.Context, tx *sqlTx, workspace string, ids []string) error {

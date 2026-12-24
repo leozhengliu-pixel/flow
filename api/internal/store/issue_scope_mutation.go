@@ -431,6 +431,11 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		for _, delivery := range data.NotificationDeliveries {
 			oldDeliveries[delivery.ID] = true
 		}
+		if deleting {
+			if err := lockIssueDeleteContent(ctx, tx, workspace, keys, oldDeliveries); err != nil {
+				return err
+			}
+		}
 		if discussionOnly {
 			traceLoadMark(ctx, "notification_records")
 		}
@@ -499,7 +504,8 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			}
 		}
 		removed := 0
-		for id, issue := range loaded {
+		for _, id := range sortedKeys(loaded) {
+			issue := loaded[id]
 			if remaining[id] {
 				continue
 			}
