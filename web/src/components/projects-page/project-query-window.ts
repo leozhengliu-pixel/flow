@@ -165,7 +165,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       const byId = new Map(records.map(record => [record.key.id, record]))
       const result: VersionedPage = { ...page, items: page.items.map(item => {
         const record = byId.get(item.id), current = client.get({ kind: 'project', id: item.id })
-        if (!record || current?.completeness === 'deleted') throw new ApiError('Project window changed while loading', 409)
+        if (!record || current?.completeness === 'deleted' && compareSyncVersions(current.version, record.version) >= 0) throw new ApiError('Project window changed while loading', 409)
         const value = current?.value && compareSyncVersions(current.version, record.version) > 0 ? current.value : record.value!
         return projectWindowSummary(value as unknown as Project)
       }) }

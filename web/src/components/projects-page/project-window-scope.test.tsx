@@ -46,6 +46,19 @@ describe('scope and authorization barriers', () => {
     expect(api.listProjectRecords.mock.calls[0][2]).toBe('workspace')
   })
 
+  it.each(['1', '2', '3'])('compares deletion version %s with the directory summary before accepting it', async version => {
+    const { wrapper, client, manifest } = scope()
+    const key = { kind: 'project', id: project.id }
+    client.install([{ key, version, completeness: 'deleted' }])
+    api.listProjectRecords.mockResolvedValueOnce({ items: [project], total: 1, hasMore: false })
+      .mockResolvedValue({ items: [], total: 0, hasMore: false })
+    api.fetchSyncBatch.mockResolvedValue({ authzEpoch: manifest.authzEpoch, items: [{ key, version: '2', completeness: 'summary', value: project }] })
+    const hook = renderHook(() => useProjectQueryWindow('workspace', {}), { wrapper })
+    await waitFor(() => expect(hook.result.current.page).toBeDefined())
+    expect(hook.result.current.page!.items).toEqual(version === '1' ? [projectWindowSummary(project)] : [])
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(version === '1' ? 1 : 2)
+  })
+
   it('rejects a late page after revocation, even if its request returned rows', async () => {
     const { wrapper, client, manifest } = scope()
     let finish!: (value: unknown) => void
