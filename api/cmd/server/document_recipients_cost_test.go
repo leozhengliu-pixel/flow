@@ -15,10 +15,36 @@ import (
 	"flow/api/internal/store"
 )
 
-// Exercise both requests on a fresh document so that each edit starts
-// a revision and each subscriber receives both notices.
+type documentCostStep struct{ name, method, path, body, kind string }
+
+// Exercise fresh documents so each edit starts a revision. Check all 200
+// notifications after every timed write, before moving to the next sample.
 func TestDocumentRecipientsCostMeasured(t *testing.T) {
+	t.Run("one team", func(t *testing.T) { measureDocumentRecipients(t, false) })
+	t.Run("many teams", func(t *testing.T) { measureDocumentRecipients(t, true) })
+}
+
+func measureDocumentRecipients(t *testing.T, manyTeams bool) {
 	f := newInitiativeLinkFixture(t)
+	teams := []string{f.public}
+	if manyTeams {
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.teams", "", nil, func(data *domain.Bootstrap) error {
+			for len(data.Teams) < 300 {
+				id := fmt.Sprintf("%s-team-%d", f.key, len(data.Teams))
+				data.Teams = append(data.Teams, domain.Team{ID: id, Name: id, Key: fmt.Sprintf("T%d", len(data.Teams))})
+				data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Access: "public"}
+				if len(teams) < 50 {
+					teams = append(teams, id)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(teams) != 50 {
+			t.Fatalf("fixture has %d subscriber teams", len(teams))
+		}
+	}
 	const people = 200
 	reader := scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t), repo: f.repository}
 	db := reader.sqlDB(t)
@@ -28,7 +54,7 @@ func TestDocumentRecipientsCostMeasured(t *testing.T) {
 	for i := 1; i <= people; i++ {
 		user := reader.register(t, fmt.Sprintf("Recipient %03d", i))
 		f.resources.users = append(f.resources.users, user)
-		invite, err := f.repository.Invite(t.Context(), f.data.Workspace.ID, f.data.Viewer.ID, user.Email, "member", []string{f.public})
+		invite, err := f.repository.Invite(t.Context(), f.data.Workspace.ID, f.data.Viewer.ID, user.Email, "member", teams)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,6 +68,7 @@ func TestDocumentRecipientsCostMeasured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var eventDocument string
 	for sample := 0; sample <= 5; sample++ {
 		var doc domain.Document
 		if !t.Run(fmt.Sprintf("create-%d", sample), func(t *testing.T) {
@@ -60,6 +87,7 @@ func TestDocumentRecipientsCostMeasured(t *testing.T) {
 		}) {
 			t.FailNow()
 		}
+		eventDocument = doc.ID
 		path := "/api/documents/" + doc.ID
 		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.subscribers", doc.ID, nil, func(data *domain.Bootstrap) error {
 			d, err := documentByID(data, doc.ID)
@@ -71,22 +99,24 @@ func TestDocumentRecipientsCostMeasured(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		for _, step := range []struct{ name, method, path, body, kind string }{
+		for _, step := range []documentCostStep{
 			{"comment", http.MethodPost, path + "/comments", `{"body":"New comment"}`, notificationDocumentNewComment},
 			{"edit", http.MethodPatch, path, `{"content":"Edited"}`, notificationDocumentChanges},
 		} {
-			var count atomic.Int64
+			if manyTeams {
+				if step.name == "comment" {
+					continue
+				}
+				step.name = "edit50"
+			}
 			r := httptest.NewRequest(step.method, step.path, strings.NewReader(step.body))
-			r = r.WithContext(store.WithSQLStatementObserver(t.Context(), func(string) { count.Add(1) }))
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("X-Workspace-Key", f.key)
 			for _, cookie := range f.admin.Jar.Cookies(origin) {
 				r.AddCookie(cookie)
 			}
 			w := httptest.NewRecorder()
-			start := time.Now()
-			handler.ServeHTTP(w, r)
-			elapsed := time.Since(start)
+			measureDocumentStep(t, sample, step, r, func(r *http.Request) { handler.ServeHTTP(w, r) })
 			if w.Code < 200 || w.Code >= 300 {
 				t.Fatalf("%s: %d %.160s", step.name, w.Code, w.Body)
 			}
@@ -113,9 +143,87 @@ func TestDocumentRecipientsCostMeasured(t *testing.T) {
 			if len(recipients) != people {
 				t.Fatalf("%s recipients = %d, want %d", step.name, len(recipients), people)
 			}
-			if sample > 0 {
-				t.Logf("SAMPLE %s %d %d", step.name, elapsed.Microseconds(), count.Load())
-			}
 		}
+	}
+	if manyTeams {
+		measureDocumentEvents(t, f, eventDocument, ids)
+	}
+}
+
+// Resolve the 200 distinct viewers outside the timed projection, as on open
+// streams. Each sample has a new event ID so it cannot reuse earlier frames.
+func measureDocumentEvents(t *testing.T, f initiativeLinkFixture, id string, ids []string) {
+	type viewer struct {
+		access store.EventAccess
+		data   domain.Bootstrap
+		query  store.IssueRecordQuery
+	}
+	version, err := f.repository.RealtimeSourceVersion(t.Context(), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := f.repository.ReadEventPolicySource(t.Context(), f.key, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewers := make([]viewer, 0, len(ids))
+	for _, user := range ids {
+		access, err := f.repository.ResolveEventAccessFromSource(t.Context(), policy, user, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, query, err := access.RealtimePolicy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data.Teams) != 300 || len(data.TeamMembers) != 50 || data.Viewer.ID != user {
+			t.Fatalf("unexpected viewer policy: %d teams, %d memberships", len(data.Teams), len(data.TeamMembers))
+		}
+		viewers = append(viewers, viewer{access, data, query})
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/realtime/events", nil)
+	r.Header.Set("X-Workspace-Key", f.key)
+	for sample := 0; sample <= 5; sample++ {
+		now := time.Now().UTC()
+		roster := []domain.Presence{{User: f.data.Viewer, DocumentID: id, ClientID: "writer", LastSeenAt: now}}
+		measureDocumentStep(t, sample, documentCostStep{name: "presence200"}, r, func(r *http.Request) {
+			for i := range viewers {
+				v := &viewers[i]
+				shown, err := f.service.pagedPresenceFor(r, v.data, v.query, roster)
+				if err != nil || len(shown) != 1 || shown[0].DocumentID != id {
+					t.Fatalf("presence viewer %d: %v, rows %d", i, err, len(shown))
+				}
+			}
+		})
+		event := domain.RealtimeEvent{ID: fmt.Sprintf("%s-event-%d", id, sample), Type: "document.updated", ActorID: f.data.Viewer.ID, AggregateID: id, CreatedAt: now, Payload: json.RawMessage("{}")}
+		measureDocumentStep(t, sample, documentCostStep{name: "document200"}, r, func(r *http.Request) {
+			source, err := f.service.BuildEventSource(r.Context(), f.key, event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if source.document == nil || source.document.ID != id {
+				t.Fatal("missing event document")
+			}
+			for i := range viewers {
+				frame, err := ProjectEvent(r.Context(), source, viewers[i].access)
+				visible := frame.Visible()
+				frame.Close()
+				if err != nil || !visible {
+					t.Fatalf("document viewer %d: visible=%t err=%v", i, visible, err)
+				}
+			}
+		})
+	}
+}
+
+func measureDocumentStep(t *testing.T, sample int, step documentCostStep, r *http.Request, run func(*http.Request)) {
+	t.Helper()
+	var count atomic.Int64
+	r = r.WithContext(store.WithSQLStatementObserver(t.Context(), func(string) { count.Add(1) }))
+	start := time.Now()
+	run(r)
+	elapsed := time.Since(start)
+	if sample > 0 {
+		t.Logf("SAMPLE %s %d %d", step.name, elapsed.Microseconds(), count.Load())
 	}
 }
