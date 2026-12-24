@@ -101,6 +101,16 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		r.mu.Unlock()
 		return candidate
 	}
+	// Concurrent writers on different revision shards can capture the same
+	// sum. Without a checked base the exact prefix need not include the
+	// commit already installed at that sum.
+	if expected == nil && previous != nil && committed.revision >= 0 && previous.committedStamp() == committed &&
+		previous.Stamp().revision < 0 && candidate.Stamp() == committed {
+		previous.behind.Store(true)
+		r.markUnpublishedLocked(workspace, unpublishedWrite{})
+		r.mu.Unlock()
+		return candidate
+	}
 	if expected != nil {
 		if previous != expected {
 			// Only a reloaded snapshot has evidence for the whole revision.

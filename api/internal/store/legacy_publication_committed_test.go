@@ -115,6 +115,7 @@ func TestMetadataShardPrefixCollision(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	ws := f.data.Workspace.URLKey
+	view := coldIncrementalReloadedView(t, f, ws)
 	for shard := range 2 {
 		if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_cache_revisions(workspace_key,kind,shard,revision) VALUES(?,?,?,0) ON CONFLICT(workspace_key,kind,shard) DO NOTHING", ws, cacheKindMetadata, shard); err != nil {
 			t.Fatal(err)
@@ -163,10 +164,32 @@ func TestMetadataShardPrefixCollision(t *testing.T) {
 	if first := read(f.db); first != images[1] || first == images[0] {
 		t.Fatalf("wrong first prefix: committed=%v candidates=%v", first, images)
 	}
+	prefix, err := readMetadataStamp(ctx, f.db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := captureMetadataLogicalSource(ctx, collectionMetadata(f.data), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := writers[0].Tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	if final, err := readMetadataStamp(ctx, f.db, ws); err != nil || final.revision != base.revision+2 {
 		t.Fatalf("postcommit sum=%v base=%v err=%v", final, base, err)
 	}
+	second, err := captureMetadataLogicalSource(ctx, collectionMetadata(f.data), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.stampCommitted(prefix, false, true)
+	view.installMetadataLogicalSource(ws, second)
+	view.installMetadataLogicalSource(ws, first)
+	if view.metadataResidency.logical[ws] != second || !view.WorkspaceUnpublished(ws) {
+		t.Fatal("equal shard sums must retain the partial copy and require refresh")
+	}
+	if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "equal shard sums")
 }
