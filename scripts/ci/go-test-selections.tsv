@@ -654,8 +654,11 @@ dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestRoutesDifferential
 dialect	./cmd/server	TestRuntimeTypedSourceHold
+dialect	./cmd/server	TestSCIMAuditChangedMapping
+dialect	./cmd/server	TestSCIMAuditCommittedGroup
 dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
 dialect	./cmd/server	TestSCIMFullListResolution
+dialect	./cmd/server	TestSCIMGroupCanceledCreateCleanup
 dialect	./cmd/server	TestSCIMGroupOrTeamDifferential
 dialect	./cmd/server	TestSCIMLastAdminResponse
 dialect	./cmd/server	TestSCIMMemberRemovalConflict
@@ -2040,6 +2043,7 @@ dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMGroupAccountIDCase
 dialect	./internal/store	TestSCIMGroupLockedLists
+dialect	./internal/store	TestSCIMGroupReadAfterCommit
 dialect	./internal/store	TestSCIMGroupReadBatches
 dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMInvitationLifecycle

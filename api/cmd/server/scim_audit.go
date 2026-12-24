@@ -166,6 +166,9 @@ func scimGroupAuditSubject(group store.SCIMGroup) map[string]any {
 }
 
 func scimCappedList(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
 	if len(values) > scimAuditListCap {
 		return values[:scimAuditListCap]
 	}
@@ -174,45 +177,14 @@ func scimCappedList(values []string) []string {
 
 // scimGroupMemberAudit is a members_changed entry for a group's net member
 // change (user ids, at most scimAuditListCap of each listed).
-func scimGroupMemberAudit(group store.SCIMGroup, before []store.SCIMGroupMember) (scimAuditEntry, bool) {
-	previous, next := map[string]bool{}, map[string]bool{}
-	for _, member := range before {
-		previous[member.UserID] = true
-	}
-	added, removed := []string{}, []string{}
-	for _, member := range group.Members {
-		next[member.UserID] = true
-		if !previous[member.UserID] {
-			added = append(added, member.UserID)
-		}
-	}
-	for _, member := range before {
-		if !next[member.UserID] {
-			removed = append(removed, member.UserID)
-		}
-	}
-	if len(added) == 0 && len(removed) == 0 {
-		return scimAuditEntry{}, false
-	}
+func scimGroupMemberAudit(changes store.SCIMGroupChanges) scimAuditEntry {
+	group := changes.After
+	added, removed := changes.Added, changes.Removed
 	metadata := scimGroupAuditSubject(group)
 	metadata["added"], metadata["addedCount"] = scimCappedList(added), len(added)
 	metadata["removed"], metadata["removedCount"] = scimCappedList(removed), len(removed)
-	metadata["memberCount"] = len(group.Members)
-	return scimAuditEntry{action: "members_changed", resourceType: scimAuditGroupResource, resourceID: group.ID, metadata: metadata}, true
-}
-
-func scimGroupMemberIDs(members ...[]store.SCIMGroupMember) []string {
-	seen := map[string]bool{}
-	ids := []string{}
-	for _, list := range members {
-		for _, member := range list {
-			if !seen[member.UserID] {
-				seen[member.UserID] = true
-				ids = append(ids, member.UserID)
-			}
-		}
-	}
-	return ids
+	metadata["memberCount"] = changes.MembersBefore + len(added) - len(removed)
+	return scimAuditEntry{action: "members_changed", resourceType: scimAuditGroupResource, resourceID: group.ID, metadata: metadata}
 }
 
 // scimDeprovisionAction is the workspace's deprovisioning setting.

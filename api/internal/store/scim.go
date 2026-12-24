@@ -967,7 +967,7 @@ func (s *SQLiteStore) CreateSCIMGroup(ctx context.Context, workspaceID, external
 	if err != nil {
 		return SCIMGroup{}, err
 	}
-	return s.SCIMGroup(ctx, workspaceID, id)
+	return s.SCIMGroup(context.WithoutCancel(ctx), workspaceID, id)
 }
 
 func (s *SQLiteStore) checkSCIMGroupUnique(ctx context.Context, workspaceID, groupID, externalID, displayName string) error {
@@ -1068,20 +1068,41 @@ func (s *SQLiteStore) UpdateSCIMGroup(ctx context.Context, workspaceID, id, exte
 type SCIMGroupMemberEdit struct {
 	Replace     bool
 	Add, Remove []string
+	// Attributes also sets the group role, name and external ID. Empty
+	// names and external IDs keep their previous values unless cleared.
+	Attributes      *SCIMGroup
+	ClearExternalID bool
 }
 
 // UpdateSCIMGroupWithMembers applies a group edit and its member list before
 // calculating the final role of anyone in the old or new group.
 func (s *SQLiteStore) UpdateSCIMGroupWithMembers(ctx context.Context, workspaceID, id, externalID, displayName, role string, edit SCIMGroupMemberEdit) (SCIMGroup, error) {
+	edit.Attributes = &SCIMGroup{ExternalID: externalID, DisplayName: displayName, Role: role}
+	group, _, err := s.EditSCIMGroup(ctx, workspaceID, id, edit)
+	return group, err
+}
+
+// EditSCIMGroup returns the committed changes even if the subsequent
+// resource read fails.
+func (s *SQLiteStore) EditSCIMGroup(ctx context.Context, workspaceID, id string, edit SCIMGroupMemberEdit) (SCIMGroup, SCIMGroupChanges, error) {
+	var externalID, displayName, role string
+	if attr := edit.Attributes; attr != nil {
+		externalID, displayName, role = attr.ExternalID, attr.DisplayName, attr.Role
+	}
 	if err := checkSCIMGroupLengths(externalID, displayName); err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
 	group, err := s.SCIMGroup(ctx, workspaceID, id)
 	if err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
+	}
+	if edit.Attributes == nil {
+		return s.applySCIMGroupMembers(ctx, workspaceID, group, edit, nil)
 	}
 	previous := group
-	if strings.TrimSpace(externalID) != "" {
+	if edit.ClearExternalID {
+		group.ExternalID = ""
+	} else if strings.TrimSpace(externalID) != "" {
 		group.ExternalID = strings.TrimSpace(externalID)
 	}
 	if strings.TrimSpace(displayName) != "" {
@@ -1089,36 +1110,32 @@ func (s *SQLiteStore) UpdateSCIMGroupWithMembers(ctx context.Context, workspaceI
 	}
 	role = strings.ToLower(strings.TrimSpace(role))
 	if role != "" && !validSCIMRole(role) {
-		return SCIMGroup{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
+		return SCIMGroup{}, SCIMGroupChanges{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
 	}
 	group.Role = role
 	if err := s.checkSCIMGroupUnique(ctx, workspaceID, group.ID, group.ExternalID, group.DisplayName); err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
 	return s.applySCIMGroupMembers(ctx, workspaceID, previous, edit, &group)
-}
-
-// ClearSCIMGroupExternalID removes a group's externalId (PATCH remove).
-func (s *SQLiteStore) ClearSCIMGroupExternalID(ctx context.Context, workspaceID, id string) (SCIMGroup, error) {
-	if _, err := s.db.ExecContext(ctx, `UPDATE scim_groups SET external_id='',updated_at=? WHERE workspace_id=? AND id=?`, formatStoredTime(time.Now()), workspaceID, id); err != nil {
-		return SCIMGroup{}, err
-	}
-	return s.SCIMGroup(ctx, workspaceID, id)
 }
 
 // DeleteSCIMGroup removes a group and its memberships, recomputes its
 // members' roles, and unlinks the team memberships it managed: they stay on
 // the team as ordinary memberships.
 func (s *SQLiteStore) DeleteSCIMGroup(ctx context.Context, workspaceID, id string) error {
+	_, err := s.DeleteSCIMGroupWithChanges(ctx, workspaceID, id)
+	return err
+}
+
+func (s *SQLiteStore) DeleteSCIMGroupWithChanges(ctx context.Context, workspaceID, id string) (SCIMGroupChanges, error) {
 	group, err := s.SCIMGroup(ctx, workspaceID, id)
 	if err != nil {
-		return err
+		return SCIMGroupChanges{}, err
 	}
 	return s.writeSCIMGroup(ctx, workspaceID, group.ID, nil, nil, nil, true, true)
 }
 
-// A single group request resolves the same references for PATCH, audit
-// and storage. Keep the mapping local to that request and workspace.
+// A single group request resolves the same references for PATCH and storage. Keep the mapping local to that request and workspace.
 type scimMemberLookupKey struct{}
 type scimMemberLookup struct {
 	workspace string
@@ -1226,40 +1243,36 @@ func (s *SQLiteStore) resolveSCIMMembers(ctx context.Context, ws string, values 
 // membership timestamp, so re-sending the same list does not change which
 // role group is the latest for anyone.
 func (s *SQLiteStore) ReplaceSCIMGroupMembers(ctx context.Context, workspaceID, id string, userIDs []string) (SCIMGroup, error) {
-	group, err := s.SCIMGroup(ctx, workspaceID, id)
-	if err != nil {
-		return SCIMGroup{}, err
-	}
-	return s.applySCIMGroupMembers(ctx, workspaceID, group, SCIMGroupMemberEdit{Replace: true, Add: userIDs}, nil)
+	group, _, err := s.EditSCIMGroup(ctx, workspaceID, id, SCIMGroupMemberEdit{Replace: true, Add: userIDs})
+	return group, err
 }
 
 // PatchSCIMGroupMembers adds and removes members in one step. Adding a
 // current member or removing a non-member changes nothing; removing an
 // unknown user is ignored.
 func (s *SQLiteStore) PatchSCIMGroupMembers(ctx context.Context, workspaceID, id string, add, remove []string) (SCIMGroup, error) {
-	group, err := s.SCIMGroup(ctx, workspaceID, id)
-	if err != nil {
-		return SCIMGroup{}, err
-	}
-	return s.applySCIMGroupMembers(ctx, workspaceID, group, SCIMGroupMemberEdit{Add: add, Remove: remove}, nil)
+	group, _, err := s.EditSCIMGroup(ctx, workspaceID, id, SCIMGroupMemberEdit{Add: add, Remove: remove})
+	return group, err
 }
 
-func (s *SQLiteStore) applySCIMGroupMembers(ctx context.Context, workspaceID string, group SCIMGroup, edit SCIMGroupMemberEdit, update *SCIMGroup) (SCIMGroup, error) {
+func (s *SQLiteStore) applySCIMGroupMembers(ctx context.Context, workspaceID string, group SCIMGroup, edit SCIMGroupMemberEdit, update *SCIMGroup) (SCIMGroup, SCIMGroupChanges, error) {
 	add, err := s.resolveSCIMMembers(ctx, workspaceID, edit.Add, false)
 	if err != nil {
-		return SCIMGroup{}, err
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
 	var remove []string
 	if !edit.Replace {
 		remove, err = s.resolveSCIMMembers(ctx, workspaceID, edit.Remove, true)
 		if err != nil {
-			return SCIMGroup{}, err
+			return SCIMGroup{}, SCIMGroupChanges{}, err
 		}
 	}
-	if err := s.writeSCIMGroup(ctx, workspaceID, group.ID, add, remove, update, edit.Replace, false); err != nil {
-		return SCIMGroup{}, err
+	changes, err := s.writeSCIMGroup(ctx, workspaceID, group.ID, add, remove, update, edit.Replace, false)
+	if err != nil {
+		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
-	return s.SCIMGroup(ctx, workspaceID, group.ID)
+	updated, err := s.SCIMGroup(context.WithoutCancel(ctx), workspaceID, group.ID)
+	return updated, changes, err
 }
 
 // SyncSCIMGroupTeam mirrors a mapped IdP group into Flow team membership.
@@ -1596,11 +1609,7 @@ func (s *SQLiteStore) SCIMUsersByID(ctx context.Context, ws string, ids []string
 	return users, nil
 }
 
-// SCIMAdministrators includes administrators retained after leaving a role
-// group. A later group sync can complete their role change and audit it.
-func (s *SQLiteStore) SCIMAdministrators(ctx context.Context, workspaceID string) ([]string, error) {
-	return scimAdministrators(ctx, s.db, workspaceID)
-}
+// Include administrators retained after leaving a role group.
 func scimAdministrators(ctx context.Context, reader metadataReader, workspaceID string) ([]string, error) {
 	return queryStrings(ctx, reader, `SELECT m.user_id FROM workspace_memberships m
  WHERE m.workspace_id=? AND m.status='active' AND m.role IN ('owner','admin')

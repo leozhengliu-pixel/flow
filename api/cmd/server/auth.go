@@ -3001,6 +3001,7 @@ func (s *server) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	accepted, err := s.store.AcceptInvitationWithChanges(r.Context(), input.Token, authUser(r).ID)
 	membership := accepted.Membership
 	if err == nil {
+		r = r.WithContext(context.WithoutCancel(r.Context()))
 		actor := requestTeamMemberActor(r, "")
 		actor.source = teamMemberSourceInvitation
 		s.recordTeamMemberAudit(r.Context(), membership.Workspace.URLKey, actor, teamMemberReasonInvitationAccepted, accepted.Changes, map[string]any{"invitationId": accepted.InvitationID, "inviterId": accepted.InviterID})

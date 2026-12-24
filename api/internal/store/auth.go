@@ -1906,7 +1906,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 		return InvitationAcceptance{}, err
 	}
 	// After the commit: the directory write takes the workspace lock.
-	s.syncMemberDirectoryLogged(ctx, metadata.Workspace.URLKey, userID)
+	s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), metadata.Workspace.URLKey, userID)
 	return InvitationAcceptance{Membership: domain.WorkspaceMembership{Workspace: metadata.Workspace, Role: titleRole(role), JoinedAt: now, IssueCount: len(metadata.Issues)}, InvitationID: id, InviterID: inviterID, Changes: changes}, nil
 }
 
