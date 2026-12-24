@@ -353,3 +353,20 @@ func TestRealtimeReplayFinalPage(t *testing.T) {
 		}
 	})
 }
+
+func TestRealtimeReplayRestoredStream(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			for _, query := range []string{"?issues=paged", "?issues=paged&sync=2"} {
+				stream := openScopeStream(t, f.admin, f.host.URL, f.data.Workspace.URLKey, query, "9007199254740991")
+				defer stream.close()
+				stream.waitFor(t, "workspace.resync_required")
+				scopeWait(t, "a fresh connection after restoring the workspace", stream.ended)
+				if len(stream.all()) != 2 {
+					t.Fatalf("expected greeting and reset, got %d frames", len(stream.all()))
+				}
+			}
+		})
+	}
+}
