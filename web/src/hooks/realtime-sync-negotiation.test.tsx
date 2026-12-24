@@ -33,10 +33,11 @@ describe('realtime negotiation', () => {
   })
 
   it.each(['projects-page', 'initiatives-page'])('keeps the %s stream separate from open issue history', surface => {
-    const snapshot = { workspace: { id: 'workspace-id' }, sync: { surface } } as BootstrapData
+    const snapshot = { workspace: { id: 'workspace-id' }, sync: { surface, authzEpoch: 'current' } } as BootstrapData
     const view = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'workspace', viewerId: 'viewer', route: '/workspace/projects', snapshot, syncV2: true, syncCursor: '10', onRemoteSync: async () => {} }))
     const options = transport.connect.mock.calls[0][0]
     const { searchParams } = new URL(options.url(), 'http://localhost')
+    expect(searchParams.get('authzEpoch')).toBe('current')
     expect(searchParams.get('surface')).toBe(surface)
     expect(searchParams.get('workspaceId')).toBe('workspace-id')
     expect(options.schema).not.toBe(SYNC_V2_STREAM_SCHEMA)
@@ -77,4 +78,24 @@ describe('realtime negotiation', () => {
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidation)
     }
   })
+})
+
+it('signals directory edits and scope changes before queued metadata reads', () => {
+  vi.useFakeTimers()
+  const received: unknown[] = []
+  const collect = (e: Event) => { received.push((e as CustomEvent).detail) }
+  const workspaceKey = 'workspace'
+  const view = renderHook(() => useWorkspaceRealtime({ workspaceKey, viewerId: 'viewer', route: '/workspace/projects', onRemoteSync: async () => {} }))
+  window.addEventListener('flow:project-directory', collect)
+  try {
+    const { onMessage } = transport.connect.mock.calls[0][0]
+    const emit = (type: string, aggregateId?: string, payload?: unknown) => onMessage({ data: JSON.stringify({ id: String(received.length), type, aggregateId, payload }) }, vi.fn())
+    emit('issue.updated', 'issue')
+    for (const type of ['project.created', 'project.updated', 'project.update_created', 'project.update_updated', 'project.update_deleted']) emit(type, 'project')
+    emit('project.deleted')
+    emit('project.updated')
+    emit('project.updated', 'project', { scopeChanged: true })
+    emit('team_member.removed', 'member')
+    expect(received).toEqual([...Array(5).fill({ workspaceKey, force: false }), ...Array(4).fill({ workspaceKey, force: true })])
+  } finally { window.removeEventListener('flow:project-directory', collect); view.unmount() }
 })

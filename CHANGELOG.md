@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open project lists follow teammates’ renames, new projects, health updates, archives, restores and deletions.
+- Projects disappear from open lists as soon as access changes.
+
 - Projects keeps its place and refreshes counts when an issue is deleted.
 - Projects continues to update when creating or editing issues also changes their SLAs or triage suggestions.
 - Closing a project list or picker cancels its pending reads.

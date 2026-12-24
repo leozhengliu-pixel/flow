@@ -41,7 +41,7 @@ const ids = () => captured.data!.groups.flatMap(group => group.projects.map(proj
 beforeEach(() => {
   localStorage.clear()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  api.listProjectRecords.mockImplementation(async (query: { cursor?: string; limit?: number }) => {
+  api.listProjectRecords.mockReset().mockImplementation(async (query: { cursor?: string; limit?: number }) => {
     const start = Number(query.cursor ?? 0)
     return { items: Array.from({ length: query.limit ?? 100 }, (_, index) => ({ ...project, id: `p-${start + index}`, name: `Project ${start + index}`, position: start + index })), total: 23210, hasMore: true, nextCursor: String(start + 100) }
   })
@@ -280,4 +280,66 @@ describe('ProjectsPage integration', () => {
     await waitFor(() => expect(api.readQueryWindow.mock.calls.some(([, , query]) => query.insight?.value === 'at-risk')).toBe(true))
     expect(client.legacyRequired).toBe(false)
   })
+})
+
+function announce(data: BootstrapData, force = false) {
+  window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force } }))
+}
+
+it('refreshes loaded directory pages once per burst and follows edits during the read', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  const mounted = render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  await act(async () => { await captured.data!.onLoadMore!() })
+  expect(ids()).toHaveLength(200)
+  vi.useFakeTimers()
+  try {
+    let finish!: (value: ProjectQueryPage) => void
+    api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+    for (let i = 0; i < 20; i++) {
+      await act(async () => { announce(data); await vi.advanceTimersByTimeAsync(50) })
+    }
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(3)
+    await act(async () => finish({ items: [{ ...project, id: 'new' }], total: 101, hasMore: true, nextCursor: '100' }))
+    expect(ids()).toContain('new')
+    expect(ids()).toContain('p-199')
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(4)
+    api.listProjectRecords.mockResolvedValueOnce({ items: [{ ...project, id: 'final' }], total: 1, hasMore: false })
+    await act(async () => vi.advanceTimersByTimeAsync(1100))
+    expect(ids()).toEqual(['final'])
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(5)
+
+    api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+    await act(async () => { announce(data); await vi.advanceTimersByTimeAsync(2000) })
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+    act(() => announce(data))
+    mounted.unmount()
+    await act(async () => { finish({ items: [], total: 0, hasMore: false }); await vi.advanceTimersByTimeAsync(3000) })
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(6)
+  } finally { vi.useRealTimers() }
+})
+
+it('clears immediately on a scope change and discards an older directory response', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  let finish!: (value: ProjectQueryPage) => void
+  api.listProjectRecords.mockReturnValueOnce(new Promise<ProjectQueryPage>(resolve => { finish = resolve }))
+  let more!: Promise<unknown>
+  act(() => { more = Promise.resolve(captured.data!.onLoadMore!()) })
+  api.listProjectRecords.mockRejectedValueOnce(new ApiError('Denied', 403))
+  act(() => announce(data, true))
+  expect(ids()).toEqual([])
+  await act(async () => { finish({ items: [project], total: 1, hasMore: false }); await more })
+  await waitFor(() => expect(api.listProjectRecords).toHaveBeenCalledTimes(3))
+  expect(ids()).toEqual([])
+})
+
+it('drops the directory on a refused background refresh', async () => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await waitFor(() => expect(ids()).toHaveLength(100))
+  api.listProjectRecords.mockRejectedValueOnce(new ApiError('Denied', 401))
+  act(() => announce(data))
+  await waitFor(() => expect(ids()).toEqual([]))
 })

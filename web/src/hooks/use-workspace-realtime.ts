@@ -10,6 +10,7 @@ import { canApplyRealtimePatch } from '@/store/apply-realtime-patch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { connectSharedRealtime, type RealtimeAcknowledge, type RealtimeMessage } from '@/lib/shared-realtime'
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
+import { syncClientFor } from '@/lib/sync-client'
 import { QUERY_WINDOW_STREAM_SCHEMA, queryWindowStreamSurface, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -56,6 +57,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const baselineRef = useLatestRef(baselineCursor)
   const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
   const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
+  const authzEpoch = surface && snapshot?.sync?.authzEpoch
+  const windowClient = surface ? syncClientFor(snapshot) : undefined
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
 
@@ -139,6 +142,17 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         schedule({ id: message.lastEventId, type: 'resync', createdAt: new Date().toISOString() }, 0, acknowledge)
         return
       }
+      if (windowClient && !windowClient.disposed && (event.type === 'workspace.resync_required' ||
+          event.type === 'sync.delta' && event.payload?.authzEpoch && event.payload.authzEpoch !== authzEpoch)) {
+        windowClient.requestReset()
+        return
+      }
+      const project = /^(project|project_update|project_relation)\./.test(event.type)
+      const force = forcedInvalidation.test(event.type) || event.type === 'project.deleted' ||
+        project && (!event.aggregateId || (event.payload as { scopeChanged?: boolean })?.scopeChanged === true)
+      if (!syncV2 && (project || force || event.type === 'trash.restored')) {
+        window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey, force } }))
+      }
       const checkResourceBaseline = resourceWindow && message.followerBaseline
       if (['label.deleted', 'issue_label.deleted', 'label_group.deleted'].includes(event.type)) {
         const ids = (event.payload as { labelIds?: unknown } | undefined)?.labelIds
@@ -210,6 +224,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (syncV2) params.set('sync', '2')
         if (workspaceId) params.set('workspaceId', workspaceId)
         if (surface) params.set('surface', surface)
+        if (authzEpoch) params.set('authzEpoch', authzEpoch)
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
@@ -227,7 +242,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return
