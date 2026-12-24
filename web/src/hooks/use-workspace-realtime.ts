@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { realtimeClientId, updatePresence } from '@/lib/api'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
@@ -13,7 +13,6 @@ import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
 import { QUERY_WINDOW_STREAM_SCHEMA, queryWindowStreamSurface, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { LocalStoreDB, localStoreGeneration } from '@/lib/local-store-db'
 import { connectLocalOutbox, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { localStoreOwnerName } from '@/lib/local-store-notice'
 import type { ApiError } from '@/lib/api-client'
@@ -23,7 +22,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -34,12 +33,13 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   syncCursor?: string
   /** An authorized snapshot's domain-event cursor. It differs from the record-journal cursor. */
   baselineCursor?: string
+  committedCursor?: () => string | undefined
   resourceWindow?: boolean
   localWorkspaceId?: string
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
-  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string) => void
+  onJournalActivity?: (viewerId: string | undefined, workspaceKey: string, verify?: boolean, cursor?: string) => void
   /** A successful resync can return the cursor covered by this tab's reload. */
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
@@ -50,22 +50,32 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const ownerRef = useLatestRef(onStoreOwner)
   const errorRef = useLatestRef(onReplayError)
   const pendingRef = useLatestRef(onPendingEdits)
-  // A local owner reads the committed cursor on promotion. Advancing that
-  // cursor must not tear down an active stream or release the ownership lock.
+  // Advancing the list snapshot must not release the ownership lock.
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
-  const baselineRef = useLatestRef(baselineCursor)
+  const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
+  const baselineRef = useLatestRef(() => (issueView ? committedCursor?.() : undefined) ?? baselineCursor)
   const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
   const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
   const cursorSchema = surface ? QUERY_WINDOW_STREAM_SCHEMA : syncV2 ? SYNC_V2_STREAM_SCHEMA : APPLIED_CURSOR_SCHEMA
   useEffect(() => retainOpenIssueDetail(issueId), [issueId, workspaceKey, viewerId])
+
+  // Pending edits belong to the workspace across list and stream refreshes.
+  const outboxRef = useRef<ReturnType<typeof connectLocalOutbox> | undefined>(undefined)
+  useEffect(() => {
+    if (!viewerId || !workspaceKey || !localWorkspaceId) return
+    const scope = { viewerId, workspaceKey, workspaceId: localWorkspaceId }
+    const outbox = connectLocalOutbox(scope,
+      () => journalRef.current?.(viewerId, workspaceKey), error => errorRef.current?.(error), view => pendingRef.current?.(view))
+    outboxRef.current = outbox
+    return () => { outboxRef.current = undefined; outbox.close() }
+  }, [workspaceKey, viewerId, localWorkspaceId, journalRef, errorRef, pendingRef])
 
   // Presence starts empty and the previous subscription's cleanup empties it again, so there is nothing to
   // reset here before subscribing.
   useEffect(() => {
     if (!workspaceKey) return
     const scope = viewerId && localWorkspaceId ? { viewerId, workspaceKey, workspaceId: localWorkspaceId } : undefined
-    const outbox = scope && connectLocalOutbox(scope,
-      () => journalRef.current?.(scope.viewerId, scope.workspaceKey), error => errorRef.current?.(error), view => pendingRef.current?.(view))
+    const outbox = outboxRef.current
     let disposed = false
     let timer: number | undefined
     let syncing = false
@@ -125,7 +135,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       queue.push(event, wireLength, acknowledge)
       if (timer === undefined && !syncing) timer = window.setTimeout(() => void drain(), 80)
     }
-    // One tab per origin/workspace/user holds the EventSource and rebroadcasts
+    // One tab per origin/workspace/user/schema holds the EventSource and rebroadcasts
     // it; every tab (leader or not) receives the same raw messages here.
     const onMessage = (message: RealtimeMessage, acknowledge: RealtimeAcknowledge) => {
       if (disposed) return
@@ -181,7 +191,10 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       }
       if (event.type === 'presence.updated') { acknowledge(); return }
       // The journal mirror needs a wakeup for this tab's edits too.
-      journalRef.current?.(viewerId, workspaceKey)
+      const verify = forcedInvalidation.test(event.type)
+      if (scope && !syncV2 && acknowledge.cursor && /^\d+$/.test(acknowledge.cursor)) journalRef.current?.(viewerId, workspaceKey, verify, acknowledge.cursor)
+      else if (verify) journalRef.current?.(viewerId, workspaceKey, true)
+      else journalRef.current?.(viewerId, workspaceKey)
       schedule(checkResourceBaseline ? { ...event, type: 'sync.resource_baseline' } : event, message.data.length, acknowledge)
     }
     const disconnect = connectSharedRealtime({
@@ -191,14 +204,10 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       schema: cursorSchema,
       localStore: scope && {
         name: localStoreOwnerName(scope),
+        issueView,
         // EventSource does not expose an HTTP refusal. Check the journal
         // when the connection fails so an idle owner can revoke its store.
         onDisconnect: () => journalRef.current?.(scope.viewerId, scope.workspaceKey),
-        async cursor() {
-          const db = await LocalStoreDB.openRetained(scope.viewerId, scope.workspaceId, scope.workspaceKey, localStoreGeneration())
-          try { return (await db?.readMeta())?.resume?.eventCursor }
-          finally { db?.close() }
-        },
       },
       onRole: scope && (role => {
         const owned = role === 'leader'
@@ -213,7 +222,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
-      cursor: () => syncV2 ? syncCursor : scope ? baselineRef.current : legacyBaseline,
+      cursor: () => syncV2 ? syncCursor : scope ? baselineRef.current() : legacyBaseline,
       onAppliedCursor: checkpoint,
       onStatus: connected => { if (!disposed) setConnected(connected) },
       onMessage,
@@ -221,13 +230,12 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     return () => {
       disposed = true
       disconnect()
-      outbox?.close()
       window.clearTimeout(timer)
       window.clearTimeout(cursorTimer)
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

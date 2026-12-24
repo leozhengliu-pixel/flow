@@ -1,7 +1,8 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
-import { flushBeforeSessionEnd } from "@/lib/session-cache-registry";
+import { clearSessionCaches, flushBeforeSessionEnd } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
-import { clearLocalStores } from '@/lib/local-store-db'
+import { confirmAuthSession } from './api-startup'
+import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -121,7 +122,7 @@ import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
 import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
-import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
+import { holdIssueWrites, queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
 export { ApiError, realtimeClientId } from "@/lib/api-client";
@@ -205,12 +206,20 @@ export function loginAccount(
   email: string,
   password: string,
 ): Promise<AuthSession> {
-  return request("/api/auth/login", jsonRequest("POST", { email, password }));
+  return request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })).then(confirmAuthSession);
 }
 export async function logoutAccount(): Promise<void> {
   // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
-  await flushBeforeSessionEnd();
-  await request("/api/auth/logout", { method: "POST" });
+  let release: (() => void) | undefined;
+  await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
+  try {
+    await request("/api/auth/logout", { method: "POST" });
+    announceSessionChange();
+    clearSessionCaches();
+  } finally {
+    // Success already retired this queue. On failure the same viewer continues.
+    release?.();
+  }
   await clearLocalStores('session-ended');
   const { ClientStorage } = await import("@/lib/client-storage");
   ClientStorage.clearAllNonAuthData();
@@ -237,7 +246,7 @@ export function tokenAuthLogin(input: {
   inviteLink?: string
   forceReauth?: boolean
 }): Promise<AuthSession> {
-  return request('/api/auth/token-login', jsonRequest('POST', input))
+  return request<AuthSession>('/api/auth/token-login', jsonRequest('POST', input)).then(confirmAuthSession)
 }
 
 export function requestMagicLink(email: string): Promise<{ sent: boolean; loginToken?: string }> {
