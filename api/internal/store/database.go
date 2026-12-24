@@ -369,6 +369,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			return err
 		}
 	}
+	// Keep the keys through COMMIT. Some writers advance workspaces
+	// for which they have no publication stamp.
+	revisions := tx.cacheRevisions
 	if err := tx.flushCacheRevisions(); err != nil {
 		_ = tx.Rollback()
 		if write != nil {
@@ -418,6 +421,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		tx.commitStarted = !commitRolledBack(err)
+		if tx.commitStarted && tx.database != nil && tx.database.store != nil {
+			tx.markUnpublishedWorkspaces(tx.database.store, revisions)
+		}
 		return err
 	}
 	if write != nil {

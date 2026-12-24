@@ -318,7 +318,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		if total > limit {
 			return ErrMetadataWorkBudget
 		}
-		if err := tx.Commit(); err != nil {
+		if err := s.commitOrMark(tx, workspace); err != nil {
 			return err
 		}
 		finalStamp, ready := capture.result()

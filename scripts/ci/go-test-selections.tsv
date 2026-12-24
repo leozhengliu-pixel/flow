@@ -1984,6 +1984,7 @@ dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
 dialect	./internal/store	TestMemberGroupSharedScope
+dialect	./internal/store	TestMetadataCommitMarksEachWorkspace
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
@@ -2840,6 +2841,7 @@ dialect	./internal/store	TestTypedAggregateFieldMigration
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUserSettingsRefreshOffLock
 dialect	./internal/store	TestUserSettingsRefreshRefusal
+dialect	./internal/store	TestUserSettingsWithLostCommitAnswer
 dialect	./internal/store	TestWebhookDeletionTakesConcurrentFailure
 dialect	./internal/store	TestWebhookDeletionWaitsForFailure
 dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters

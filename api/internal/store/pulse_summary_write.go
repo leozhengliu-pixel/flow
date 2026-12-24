@@ -364,7 +364,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return err
 		}
 		capture := tx.captureMetadataCommitStampFrom(workspace, baseStamp)
-		if err := tx.Commit(); err != nil {
+		if err := s.commitOrMark(tx, workspace); err != nil {
 			return err
 		}
 		finalStamp := capture.value // Commit made every registered capture ready.

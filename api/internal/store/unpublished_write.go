@@ -35,6 +35,19 @@ func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 	return err
 }
 
+// A checked commit can cover several workspaces, including writes without
+// an install callback. Mark each affected serving copy on an unknown outcome.
+func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool) {
+	for workspace := range tx.metadataCommitStamps {
+		s.markUnpublished(workspace)
+	}
+	for key := range revisions {
+		if key.kind == cacheKindMetadata && tx.metadataCommitStamps[key.workspace] == nil {
+			s.markUnpublished(key.workspace)
+		}
+	}
+}
+
 // DefaultWorkspaceKey is the workspace a request without a key reads when
 // authentication is disabled.
 func (s *SQLiteStore) DefaultWorkspaceKey() string {

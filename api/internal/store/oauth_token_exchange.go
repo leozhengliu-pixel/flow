@@ -362,7 +362,7 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 			}
 		}()
 		capture := tx.captureMetadataCommitStamp(workspace)
-		if err := tx.Commit(); err != nil {
+		if err := s.commitOrMark(tx, workspace); err != nil {
 			if sqliteBusy(err) {
 				return errors.Join(ErrConcurrentWrite, err)
 			}

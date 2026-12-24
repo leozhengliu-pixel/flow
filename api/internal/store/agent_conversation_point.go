@@ -451,7 +451,7 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		}
 		defer publication.Close()
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitOrMark(tx, workspace); err != nil {
 		return err
 	}
 	if publication != nil {

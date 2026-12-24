@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Refresh affected workspaces when the database cannot confirm a write’s outcome.
 - Refresh workspace copies marked behind even when their revision matches.
 - Return 403 when the session expires during a project summary edit.
 - Retry a document edit when access changes while reading the open editor’s version.
