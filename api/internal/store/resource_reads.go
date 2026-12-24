@@ -184,6 +184,9 @@ func (s *SQLiteStore) readCanonicalRecordHeaders(ctx context.Context, tx *sqlTx,
 			reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: RecordKey{Kind: collection, ID: item.id}, size: item.size}
 			iter := jsoniter.Parse(jsoniter.ConfigCompatibleWithStandardLibrary, reader, 4096)
 			raw, err := projectLegacyRecordHeader(iter, reader, keep)
+			if collection == "trash" && keep("permissions") && err == ErrMetadataPageBudget {
+				continue
+			}
 			if err != nil {
 				return err
 			}

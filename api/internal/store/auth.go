@@ -1343,7 +1343,6 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	if !isWorkspaceAdminRole(role) {
 		data.AuditLog = []domain.AuditLogEntry{}
 	}
-	var grantErr error
 	var window ResourceWindowRead
 	data.Trash = slices.DeleteFunc(data.Trash, scope.trashHidden(data, true, func(payload json.RawMessage) json.RawMessage {
 		if body == nil {
@@ -1351,15 +1350,15 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 		}
 		// Read only the stored header. Keep the original token on the entry for streaming.
 		origin := body.rawOrigins[string(payload)]
-		if origin == nil || grantErr != nil {
+		if origin == nil {
 			return nil
 		}
 		window.owner = body.owner
-		payload, grantErr = window.trashHeader(ctx, origin.node)
-		return payload
+		header, _ := window.trashHeader(ctx, origin.node)
+		return header
 	}))
-	if grantErr != nil {
-		return domain.Bootstrap{}, false, grantErr
+	if err := ctx.Err(); err != nil {
+		return domain.Bootstrap{}, false, err
 	}
 	stripTrashLinks(&data)
 	if role == "guest" {

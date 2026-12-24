@@ -216,17 +216,16 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 		}
 		if err := r.owner.nativeArray(ctx, node, func(index int, child metadataLogicalNode) error {
 			item, err := r.windowHeader(ctx, child, selected)
-			if err != nil {
-				return err
-			}
-			if name == "trash" {
-				payload, err := r.trashPayload(ctx, child)
-				if err != nil {
-					return err
-				}
+			if name == "trash" && err == nil {
 				entry := item.Interface().(domain.TrashEntry)
-				entry.Payload = payload
+				entry.Payload, err = r.trashPayload(ctx, child)
 				item = reflect.ValueOf(entry)
+			}
+			if err != nil {
+				if name == "trash" && userID != "" && (errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrMetadataWorkBudget)) {
+					return nil
+				}
+				return err
 			}
 			value.Index(index).Set(item)
 			return nil
@@ -234,6 +233,7 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 			return err
 		}
 	}
+	r.Data.Trash = slices.DeleteFunc(r.Data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == "" })
 	next, err := nextNode.Value(ctx, int(nextNode.cost))
 	if err != nil {
 		return err
@@ -387,16 +387,23 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 			if !ok {
 				return nil
 			}
+			target := reflect.ValueOf(&result).Elem().Field(field.Index[0])
 			if field.Name == "Issue" {
-				// The issue body can be large. Select just the grant subjects and roles.
-				parser := taskIssueJSON{ctx: ctx, owner: r.owner, input: node.source, fields: map[reflect.Type][]string{
-					field.Type.Elem():                         {"Permissions"},
-					reflect.TypeFor[domain.IssuePermission](): {"SubjectType", "SubjectID", "Role"},
-				}}
-				value.offset += offset
-				return parser.project(value, reflect.ValueOf(&result.Issue).Elem(), 0)
+				// Bound the permissions separately from the issue body.
+				body := io.NewSectionReader(node.source, offset+value.offset, value.size)
+				var grants metadataCollectionRange
+				err := visitCredentialFields(ctx, body, value.size, field.Type.Elem(), func(_ int, part metadataCollectionRange) error {
+					grants = part
+					return nil
+				})
+				if err != nil || grants.size == 0 {
+					return err
+				}
+				target.Set(reflect.New(field.Type.Elem()))
+				target = target.Elem().FieldByName("Permissions")
+				value = metadataCollectionRange{value.offset + grants.offset, grants.size}
 			}
-			if value.size < 0 || uint64(value.size) > resourceWindowMaxWork/4 {
+			if value.size < 0 || uint64(value.size) > resourceWindowMaxWork/4 || field.Name == "Issue" && value.size > metadataSummaryMaxBytes {
 				return ErrMetadataWorkBudget
 			}
 			if err := r.reserve(ctx, uint64(value.size)*4+2048); err != nil {
@@ -406,10 +413,10 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 			if _, err := node.source.ReadAt(raw, offset+value.offset); err != nil {
 				return err
 			}
-			if err := r.admitJSON(ctx, raw, field.Type); err != nil {
+			if err := r.admitJSON(ctx, raw, target.Type()); err != nil {
 				return err
 			}
-			return json.Unmarshal(raw, reflect.ValueOf(&result).Elem().Field(field.Index[0]).Addr().Interface())
+			return json.Unmarshal(raw, target.Addr().Interface())
 		}, 0)
 	}
 	if err == nil {
@@ -638,6 +645,9 @@ func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, works
 			}
 			for _, item := range candidates {
 				raw, err := r.canonicalSummary(ctx, tx, workspace, RecordKey{Kind: collection, ID: item.id}, item.size)
+				if collection == "trash" && errors.Is(err, ErrMetadataPageBudget) {
+					continue
+				}
 				if err != nil {
 					return err
 				}
