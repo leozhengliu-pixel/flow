@@ -3147,6 +3147,8 @@ dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
 dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
+dialect	./internal/store	TestSQLiteRootVersionDifferential
+dialect	./internal/store	TestSQLiteRootVersionMigration
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
