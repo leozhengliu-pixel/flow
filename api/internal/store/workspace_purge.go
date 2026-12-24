@@ -1410,7 +1410,8 @@ func (s *SQLiteStore) deleteWorkspaceRows(ctx context.Context, target WorkspaceP
 	case "mysql":
 		statement = `DELETE FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch)
 	case "postgres":
-		statement = `DELETE FROM ` + table + ` WHERE ctid IN (SELECT ctid FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch) + `)`
+		// Count live rows toward the limit after waiting for a concurrent batch.
+		statement = `DELETE FROM ` + table + ` WHERE ctid IN (SELECT ctid FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch) + ` FOR UPDATE)`
 	default:
 		statement = `DELETE FROM ` + table + ` WHERE rowid IN (SELECT rowid FROM ` + table + ` WHERE ` + column + `=? LIMIT ` + fmt.Sprint(workspacePurgeBatch) + `)`
 		if primary := recordJournalPrimaryKey(table); primary != "" {
