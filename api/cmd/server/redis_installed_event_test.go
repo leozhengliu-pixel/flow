@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -15,7 +16,7 @@ import (
 // distinguish the two.
 func TestLegacyEventInstalledProject(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
-	for _, mode := range []string{"installed", "behind", "failure", "unsequenced", "unseen", "covered"} {
+	for _, mode := range []string{"installed", "behind", "failure", "unsequenced", "unseen", "covered", "joined", "joined unseen"} {
 		t.Run(mode, func(t *testing.T) {
 			f := scaleNewFixture(t, 1)
 			s, ws := f.service, f.workspace
@@ -25,13 +26,14 @@ func TestLegacyEventInstalledProject(t *testing.T) {
 				t.Fatal("expected a sequenced event")
 			}
 			event.ClientID = "peer-client"
-			if mode != "behind" && mode != "failure" {
+			joined := mode == "joined" || mode == "joined unseen"
+			if mode != "behind" && mode != "failure" && !joined {
 				if err := s.store.ReloadWorkspace(ctx, ws); err != nil {
 					t.Fatal(err)
 				}
 			}
 			state, err := s.store.WorkspacePeerState(ctx, ws)
-			wantCurrent := mode != "behind" && mode != "failure"
+			wantCurrent := mode != "behind" && mode != "failure" && !joined
 			if err != nil || state.Current != wantCurrent || state.Pending || state.EventHead < event.Seq {
 				t.Fatalf("fixture state=%+v event=%d err=%v", state, event.Seq, err)
 			}
@@ -41,7 +43,7 @@ func TestLegacyEventInstalledProject(t *testing.T) {
 			switch mode {
 			case "unsequenced":
 				event.Seq = 0
-			case "unseen":
+			case "unseen", "joined unseen":
 				event.Seq = state.EventHead + 1
 			case "covered":
 				s.workspaceVersions.record(ws, 1)
@@ -56,7 +58,32 @@ func TestLegacyEventInstalledProject(t *testing.T) {
 			}
 			remote, stop := s.realtime.subscribe(ws)
 			defer stop()
-			s.remoteEvents.push(ws, event, false, s.applyLegacyRemoteEvents)
+			push := func() { s.remoteEvents.push(ws, event, false, s.applyLegacyRemoteEvents) }
+			if joined {
+				v := &s.workspaceVersions
+				load := &workspaceReload{done: make(chan struct{}), reader: make(chan struct{}, 1)}
+				v.mu.Lock()
+				v.loading = map[string]*workspaceReload{ws: load}
+				v.mu.Unlock()
+				finished := make(chan struct{})
+				go func() { defer close(finished); push() }()
+				select {
+				case <-load.reader:
+					err = s.store.ReloadWorkspace(ctx, ws)
+				case <-time.After(5 * time.Second):
+					err = errors.New("event listener did not join")
+				}
+				v.mu.Lock()
+				delete(v.loading, ws)
+				close(load.done)
+				v.mu.Unlock()
+				<-finished
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				push()
+			}
 			got := drainRealtime(remote)
 			if len(got) != 1 {
 				t.Fatalf("delivered %d events", len(got))
@@ -71,7 +98,7 @@ func TestLegacyEventInstalledProject(t *testing.T) {
 				t.Fatal("lost event, version or installation")
 			}
 			want := int32(1)
-			if mode == "installed" || mode == "covered" {
+			if mode == "installed" || mode == "covered" || mode == "joined" {
 				want = 0
 			}
 			if calls.Load() != want {
