@@ -80,7 +80,18 @@ func TestSettingsPatchKeyCase(t *testing.T) {
 	if saved.Username != "chosen" {
 		t.Errorf("normalized username = %q", saved.Username)
 	}
+	condition := map[string]string{"ExpectedInterfaceTheme": "Dark", "InterfaceTheme": "Light"}
+	if normalizedInterfaceTheme(saved.InterfaceTheme) == "dark" {
+		condition["ExpectedInterfaceTheme"] = "Light"
+	}
+	unchanged := authRequest[domain.UserSettings](t, f.admin, http.MethodPatch, account, condition, ws, http.StatusOK)
+	if unchanged.InterfaceTheme != saved.InterfaceTheme {
+		t.Error("theme changed despite a different expected theme")
+	}
 	prefs := f.host.URL + "/api/workspace/preferences"
+	if status := authRequestStatus(t, f.admin, http.MethodPatch, prefs, map[string]bool{"MCPConnectors": true, "mcpconnectors": false}, ws); status != http.StatusBadRequest {
+		t.Errorf("ambiguous workspace choice returned %d, want 400", status)
+	}
 	policy := authRequest[domain.WorkspaceSettings](t, f.admin, http.MethodPatch, prefs, map[string]bool{"AgentWebAccess": false, "MCPConnectors": false}, ws, http.StatusOK)
 	if !policy.AgentWebSearchDisabled || policy.MCPConnectorsEnabled {
 		t.Error("workspace choices and legacy flags disagree")

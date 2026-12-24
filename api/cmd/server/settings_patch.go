@@ -3,7 +3,39 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"reflect"
+	"strings"
 )
+
+// Both settings structs have explicit JSON names. Match the decoder before
+// choosing the write scope, checking conditions or removing server fields.
+func decodeSettingsPatch[T any](w http.ResponseWriter, r *http.Request, names ...string) (map[string]json.RawMessage, bool) {
+	var raw map[string]json.RawMessage
+	if !decodeJSON(w, r, &raw) {
+		return nil, false
+	}
+	typ := reflect.TypeFor[T]()
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		names = append(names, name)
+	}
+	patch := make(map[string]json.RawMessage, len(raw))
+	for key, value := range raw {
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				key = name
+				break
+			}
+		}
+		if _, exists := patch[key]; exists {
+			writeError(w, http.StatusBadRequest, errInvalid.Error())
+			return nil, false
+		}
+		patch[key] = value
+	}
+	return patch, true
+}
 
 // Merge objects recursively so independent preference updates do not reset
 // unrelated fields. Arrays remain atomic selections rather than index patches.
