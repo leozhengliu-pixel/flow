@@ -103,6 +103,13 @@ func newLinkTestEnv(t *testing.T) *linkTestEnv {
 
 func (e *linkTestEnv) callback(t *testing.T, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
 	t.Helper()
+	req := e.callbackRequest(claims, state, session)
+	rec := httptest.NewRecorder()
+	e.mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *linkTestEnv) callbackRequest(claims map[string]any, state externalAuthState, session string) *http.Request {
 	claims["iss"], claims["aud"], claims["exp"], claims["iat"] = linkTestIssuer, "cid", 4102444800, 1700000000
 	claims["nonce"] = state.Nonce
 	e.idp.claims = claims
@@ -111,9 +118,7 @@ func (e *linkTestEnv) callback(t *testing.T, claims map[string]any, state extern
 	if session != "" {
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})
 	}
-	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, req)
-	return rec
+	return req
 }
 
 func (e *linkTestEnv) identities(t *testing.T, userID string) []domain.AuthIdentity {
@@ -267,9 +272,13 @@ func (e *linkTestEnv) victimToken(t *testing.T) string {
 	return token
 }
 
-func samlAssertion(e *linkTestEnv, attributes samlsp.Attributes) *httptest.ResponseRecorder {
+func samlAssertionRequest(attributes samlsp.Attributes) *http.Request {
 	req := httptest.NewRequest(http.MethodGet, "/api/auth/saml/complete", nil)
-	req = req.WithContext(samlsp.ContextWithSession(req.Context(), samlsp.JWTSessionClaims{Attributes: attributes}))
+	return req.WithContext(samlsp.ContextWithSession(req.Context(), samlsp.JWTSessionClaims{Attributes: attributes}))
+}
+
+func samlAssertion(e *linkTestEnv, attributes samlsp.Attributes) *httptest.ResponseRecorder {
+	req := samlAssertionRequest(attributes)
 	rec := httptest.NewRecorder()
 	e.s.finishSAML(rec, req)
 	return rec
@@ -315,5 +324,55 @@ func TestSAMLSignInOutsideAllowedDomainIsRefused(t *testing.T) {
 	rec := samlAssertion(e, samlsp.Attributes{"email": {"victim@example.com"}, "uid": {"attacker-uid"}, "name": {"Attacker"}})
 	if rec.Code != http.StatusForbidden || hasSessionCookie(rec) || len(e.identities(t, e.victim.User.ID)) != 0 {
 		t.Fatalf("outside the allowed domains: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestExternalSignInBusyDoesNotAuditRefusal(t *testing.T) {
+	for _, provider := range []string{"oidc", "saml"} {
+		t.Run(provider, func(t *testing.T) {
+			e := newLinkTestEnv(t)
+			e.s.externalAuth.config.AutoProvision = false
+			e.mux.HandleFunc("GET /api/auth/saml/complete", e.s.finishSAML)
+			const email = "new@example.test"
+			request := func() *http.Request {
+				if provider == "saml" {
+					return samlAssertionRequest(samlsp.Attributes{"email": {email}, "uid": {"new"}})
+				}
+				return e.callbackRequest(map[string]any{"sub": "new", "email": email, "email_verified": true}, loginState(false), "")
+			}
+
+			// An unknown account with provisioning disabled is a real refusal.
+			e.mux.ServeHTTP(httptest.NewRecorder(), request())
+			entries, err := e.repo.ListAuditEntries(t.Context(), store.InstanceAuditWorkspace, store.AuditQuery{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failed, ok := findAudit(entries, "account", "sign_in_failed"); !ok || failed.Result != store.AuditResultFailure || failed.Metadata["email"] != email {
+				t.Fatal("expected the refused sign-in in the audit log")
+			}
+
+			// The observer sees attempted statements even after the pool closes.
+			if err := e.repo.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, accept := range []string{"text/html", "application/json"} {
+				req := request()
+				req.Header.Set("Accept", accept)
+				queries := 0
+				ctx := store.WithSQLStatementObserver(req.Context(), func(string) { queries++ })
+				rec := httptest.NewRecorder()
+				e.mux.ServeHTTP(rec, req.WithContext(ctx))
+				if queries != 1 || hasSessionCookie(rec) {
+					t.Errorf("%s: expected only the identity lookup and no session, saw %d statements", accept, queries)
+				}
+				if accept == "application/json" {
+					if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+						t.Errorf("API response %d without busy retry", rec.Code)
+					}
+				} else if loc, err := rec.Result().Location(); err != nil || rec.Code != http.StatusFound || loc.Path != "/auth/error" || !strings.Contains(loc.Query().Get("error"), "busy") {
+					t.Errorf("browser response %d without busy redirect", rec.Code)
+				}
+			}
+		})
 	}
 }

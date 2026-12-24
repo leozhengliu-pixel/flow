@@ -439,6 +439,7 @@ dialect	./cmd/server	TestEventAccessWaiters
 dialect	./cmd/server	TestEventStartsLoopAddedOnAnotherServer
 dialect	./cmd/server	TestExportCompletionSourceHold
 dialect	./cmd/server	TestExportNamespaceSourceDifferential
+dialect	./cmd/server	TestExternalSignInBusyDoesNotAuditRefusal
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary

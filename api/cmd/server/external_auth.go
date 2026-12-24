@@ -343,10 +343,10 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 	policy := store.ExternalLinkPolicy{TrustedEmail: email != "" && emailVerified, MFAVerified: verifiedMFAClaim(claims), UnverifiedEmail: !emailVerified}
 	session, sessionToken, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), providerID, issuer, subject, username, email, name, picture, string(claimsJSON), s.externalAuth.config.AutoProvision, policy)
 	if err != nil {
-		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if writeExternalAuthBusy(w, r, appURL, err) {
 			return
 		}
+		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if errors.Is(err, store.ErrIdentityConflict) {
 			redirectAuthError(w, r, appURL, identityConflictMessage)
 			return
@@ -447,10 +447,10 @@ func (s *server) finishSAML(w http.ResponseWriter, r *http.Request) {
 	}
 	flowSession, token, err := s.store.LoginExternalIdentityWithPolicy(r.Context(), "saml", identityIssuer, subject, subject, email, name, "", string(claims), s.externalAuth.config.AutoProvision, store.ExternalLinkPolicy{TrustedEmail: email != "", SessionIssuer: &issuer})
 	if err != nil {
-		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if writeExternalAuthBusy(w, r, s.externalAuth.appURL, err) {
 			return
 		}
+		s.recordSignInFailure(r, email, signInFailureReason(err))
 		if errors.Is(err, store.ErrIdentityConflict) {
 			redirectAuthError(w, r, s.externalAuth.appURL, identityConflictMessage)
 			return
