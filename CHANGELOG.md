@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The Inbox checks access again before returning notifications and retries once if the policy changes.
 - Realtime issue comment events include the comment ID when the viewer can read the issue.
 
 - Removing a person from a workspace no longer locks other people's Inbox items on MySQL.
