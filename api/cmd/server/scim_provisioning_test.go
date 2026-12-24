@@ -404,44 +404,68 @@ func TestSCIMDeprovisionSuspendIsDefault(t *testing.T) {
 }
 
 func TestSCIMAuditsAdministratorHandover(t *testing.T) {
-	f := newSCIMFixture(t)
-	const base = "/scim/v2/test-workspace/"
-	person := func(email string) string {
-		return f.call(t, http.MethodPost, base+"Users", map[string]any{"userName": email}, http.StatusCreated)["id"].(string)
-	}
-	a, b := person("first@example.test"), person("second@example.test")
-	group := f.call(t, http.MethodPost, base+"Groups", map[string]any{"displayName": "flow-admins", "members": []map[string]string{{"value": a}}}, http.StatusCreated)
-	ws := f.seed.Workspace.ID
-	members, err := f.repository.ListMembers(t.Context(), ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range members {
-		if m.User.ID != a && (strings.EqualFold(m.Role, "owner") || strings.EqualFold(m.Role, "admin")) {
-			if err := f.repository.UpdateMemberRole(t.Context(), ws, m.User.ID, "member"); err != nil {
+	for name, repo := range favoriteTabTestStores(t) {
+		t.Run(name, func(t *testing.T) {
+			db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
+			handler := db.handler(t, true)
+			token := requestJSON[store.SCIMToken](t, handler, http.MethodPost, "/api/scim/tokens?workspace="+db.key, map[string]any{"name": "idp"}, http.StatusCreated)
+			f := scimFixture{handler: handler, repository: repo, token: token.Secret}
+			base := "/scim/v2/" + db.key + "/"
+			person := func(email string) string {
+				user := f.call(t, http.MethodPost, base+"Users", map[string]any{"userName": db.key + email}, http.StatusCreated)
+				db.trackSCIMUser(t, user)
+				return user["id"].(string)
+			}
+			a, b := person("first@example.test"), person("second@example.test")
+			group := f.call(t, http.MethodPost, base+"Groups", map[string]any{"displayName": "flow-admins", "members": []map[string]string{{"value": a}}}, http.StatusCreated)
+			ws := db.workspaceID
+			members, err := f.repository.ListMembers(t.Context(), ws)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-	}
-	f.call(t, http.MethodPatch, base+"Users/"+a, `{"Operations":[{"op":"replace","path":"displayName","value":"First"}]}`, http.StatusOK)
-	path := base + "Groups/" + group["id"].(string)
-	replace := func(members []map[string]string) {
-		f.call(t, http.MethodPut, path, map[string]any{"displayName": "flow-admins", "members": members}, http.StatusOK)
-	}
-	replace(nil)
-	replace([]map[string]string{{"value": b}})
-	actions := scimAuditActions(scimAuditEntries(t, f.repository, scimAuditGroupResource), group["id"].(string))
-	if !slices.Equal(actions, []string{"created", "members_changed", "members_changed", "members_changed"}) {
-		t.Fatalf("group audit %v", actions)
-	}
-	roles := map[string]int{}
-	for _, e := range scimAuditEntries(t, f.repository, scimAuditMemberResource) {
-		if e.Action == "role_changed" {
-			roles[e.ResourceID]++
-		}
-	}
-	if roles[a] != 2 || roles[b] != 1 {
-		t.Fatalf("role audits %v", roles)
+			for _, m := range members {
+				if m.User.ID != a && (strings.EqualFold(m.Role, "owner") || strings.EqualFold(m.Role, "admin")) {
+					if err := f.repository.UpdateMemberRole(t.Context(), ws, m.User.ID, "member"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			f.call(t, http.MethodPatch, base+"Users/"+a, `{"Operations":[{"op":"replace","path":"displayName","value":"First"}]}`, http.StatusOK)
+			path := base + "Groups/" + group["id"].(string)
+			replace := func(members []map[string]string) {
+				f.call(t, http.MethodPut, path, map[string]any{"displayName": "flow-admins", "members": members}, http.StatusOK)
+			}
+			replace([]map[string]string{})
+			replace([]map[string]string{{"value": b}})
+			var groups, people []domain.AuditLogEntry
+			for _, entry := range auditLogOf(t, repo, db.key) {
+				if entry.Metadata["source"] != "scim" {
+					continue
+				}
+				switch entry.ResourceType {
+				case scimAuditGroupResource:
+					groups = append(groups, entry)
+				case scimAuditMemberResource:
+					people = append(people, entry)
+				}
+			}
+			if !slices.Contains(scimAuditActions(people, a), "updated") {
+				t.Error("missing profile audit")
+			}
+			actions := scimAuditActions(groups, group["id"].(string))
+			if !slices.Equal(actions, []string{"created", "members_changed", "members_changed", "members_changed"}) {
+				t.Fatalf("group audit %v", actions)
+			}
+			roles := map[string]int{}
+			for _, e := range people {
+				if e.Action == "role_changed" {
+					roles[e.ResourceID]++
+				}
+			}
+			if roles[a] != 2 || roles[b] != 1 {
+				t.Fatalf("role audits %v", roles)
+			}
+		})
 	}
 }
 

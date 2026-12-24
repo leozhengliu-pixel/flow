@@ -2110,8 +2110,6 @@ dialect	./internal/store	TestScaleColdFullWriteNativePublication
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestScaleColdFullWriteRefreshAndStamps
 dialect	./internal/store	TestScaleColdFullWriteRollbackAndRejectedDispatch
-dialect	./internal/store	TestSoleOwnerBecomesAdmin
-dialect	./internal/store	TestTeamMoveAfterRecordLocks
 dialect	./internal/store	TestTeamRemovalGoesOnAfterAFailedCleanup
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestScaleColdLegacyWriteRetriesBusyWorkspaceLock
@@ -2524,6 +2522,7 @@ dialect	./internal/store	TestSnapshotRepeatableRead
 dialect	./internal/store	TestSnapshotRetriesChangedAccessMetadata
 dialect	./internal/store	TestSnapshotRootOnly
 dialect	./internal/store	TestSnapshotStampPinAndOwnership
+dialect	./internal/store	TestSoleOwnerBecomesAdmin
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupMigratesHistoricalCycleAndPreferencesOnce
@@ -2542,6 +2541,7 @@ dialect	./internal/store	TestSyncRequestSnapshot
 dialect	./internal/store	TestTeamJoinParentReadCount
 dialect	./internal/store	TestTeamJoinReadsMembershipInWrite
 dialect	./internal/store	TestTeamJoinUsesCurrentParents
+dialect	./internal/store	TestTeamMoveAfterRecordLocks
 dialect	./internal/store	TestTeamMoveLocksLateMember
 dialect	./internal/store	TestTeamNativeReads
 dialect	./internal/store	TestTeamParentLoadsMissingWorkspace
