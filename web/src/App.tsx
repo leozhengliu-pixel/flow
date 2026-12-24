@@ -2230,6 +2230,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     baselineCursor: resourceWindowCursor ?? localBaselineCursor,
     resourceWindow: resourceWindowCursor !== undefined,
     localWorkspaceId: localRealtimeScope?.workspaceId,
+    localAppliedCursor: localIssueRoute && localCheckpoint && localBaselineCursor !== undefined
+      ? () => localStoreShadow.appliedCursor(localCheckpoint.baseline) : undefined,
     onStoreOwner: localStoreShadow.owner,
     onReplayError: error => toast.error(translateTitle(error.status === 409 ? 'Issue changed in another session' : 'Could not update issue')),
     onPendingEdits: setPendingEdits,

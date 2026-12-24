@@ -75,7 +75,7 @@ export interface SharedRealtimeOptions {
   onAppliedCursor?(cursor: string): void
   onStatus(connected: boolean): void
   onRole?(role: 'leader' | 'follower'): void
-  localStore?: { name: string; cursor(): Promise<string | undefined>; onDisconnect(): void }
+  localStore?: { name: string; cursor(): Promise<string | undefined>; appliedCursor?(): string | undefined; onDisconnect(): void }
   env?: Partial<SharedRealtimeEnv>
 }
 
@@ -150,7 +150,7 @@ function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cu
   } catch { return { cursor: fallback } }
 }
 
-type PendingDelivery = { cursor?: string; recoveredCursor?: string; done: boolean }
+type PendingDelivery = { cursor?: string; recoveredCursor?: string; resetHead?: string; done: boolean }
 
 class SharedRealtime {
   private readonly env: SharedRealtimeEnv
@@ -307,7 +307,9 @@ class SharedRealtime {
     this.options.onStatus(false)
     this.post({ k: 'status', from: this.tabId, connected: false })
     this.retry = 0
-    if (this.options.localStore && (!useStartupCursor || !this.initialSince)) {
+    // A local issue tab follows its own journal reader. Another tab can
+    // have written a newer checkpoint before this one takes over.
+    if (this.options.localStore && !this.options.localStore.appliedCursor && (!useStartupCursor || !this.initialSince)) {
       const generation = ++this.generation
       this.pending = []
       void this.options.localStore.cursor().catch(() => undefined).then(cursor => {
@@ -325,7 +327,7 @@ class SharedRealtime {
   private stepDown() {
     if (this.role !== 'leader') return
     this.role = 'follower'
-    if (this.options.localStore) ++this.generation
+    if (this.options.localStore && !this.options.localStore.appliedCursor) ++this.generation
     clearTimeout(this.reconnectTimer)
     this.closeStream()
     this.options.onRole?.('follower')
@@ -337,6 +339,7 @@ class SharedRealtime {
 
   private connect() {
     if (this.disposed || this.role !== 'leader') return
+    this.advance()
     this.greetingHead = undefined
     const stream = this.env.createStream(this.options.url(this.cursor ?? this.initialSince))
     this.stream = stream
@@ -361,6 +364,7 @@ class SharedRealtime {
       // retry: it resends a `connected_*` marker as Last-Event-ID (no replay)
       // and gives up for good on a non-2xx response.
       this.closeStream()
+      this.advance()
       this.options.onStatus(false)
       this.post({ k: 'status', from: this.tabId, connected: false })
       this.options.localStore?.onDisconnect()
@@ -418,12 +422,17 @@ class SharedRealtime {
     const cursor = position?.cursor
     // Sparse numeric sequences are valid: continuity refers to deliveries,
     // including ignored messages, rather than every integer in the journal.
+    // A restored workspace can send live rows below the old position
+    // while the reset is still being applied.
     const held = this.cursor ?? this.initialSince
     // The greeting precedes the first list read. A mid-stream resync has no
     // position of its own, so keep the last applied delivery in that case.
     const limit = resync ? this.greetingHead : undefined
     this.greetingHead = position.head
-    if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) return
+    if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) {
+      const reset = this.pending.findLast(item => item.resetHead)?.resetHead
+      if (!reset || BigInt(cursor) <= BigInt(reset)) return
+    }
     let delivery = message
     if (this.pending.length >= replayMaxEvents) {
       this.generation++
@@ -431,7 +440,7 @@ class SharedRealtime {
       delivery = this.resyncMessage()
     }
     const generation = this.generation
-    const item: PendingDelivery = { cursor, done: false }
+    const item: PendingDelivery = { cursor, resetHead: limit, done: false }
     this.pending.push(item)
     const acknowledge: RealtimeAcknowledge = recoveredCursor => {
       if (this.disposed || generation !== this.generation || item.done) return
@@ -439,23 +448,36 @@ class SharedRealtime {
         item.recoveredCursor = BigInt(limit) < BigInt(recoveredCursor) ? limit : recoveredCursor
       }
       item.done = true
-      let advanced = false
-      while (this.pending[0]?.done) {
-        const completed = this.pending.shift()!
-        // A replacement snapshot can be behind a previous server's position.
-        if (completed.recoveredCursor) {
-          this.cursor = completed.recoveredCursor
-          advanced = true
-        } else if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
-          this.cursor = completed.cursor
-          advanced = true
-        }
-      }
-      if (advanced && this.cursor) this.options.onAppliedCursor?.(this.cursor)
+      this.advance()
     }
     acknowledge.pending = () => !this.disposed && generation === this.generation && !item.done
     try { this.options.onMessage(delivery, acknowledge) }
     catch { /* An unacknowledged delivery is replayed or recovered, never skipped. */ }
+  }
+
+  private advance() {
+    let advanced = false
+    while (this.pending[0]?.done) {
+      const completed = this.pending[0]
+      if (completed.resetHead && !completed.recoveredCursor && this.options.localStore?.appliedCursor) {
+        // Empty journal pages also move the event checkpoint. Until this
+        // tab has applied it, later acknowledgements stay behind the reset.
+        const applied = this.options.localStore.appliedCursor()
+        if (!applied || !/^\d+$/.test(applied) || BigInt(applied) < BigInt(completed.resetHead)) break
+        completed.recoveredCursor = completed.resetHead
+      }
+      this.pending.shift()
+      // A replacement snapshot can be behind a previous server's position.
+      if (completed.recoveredCursor) {
+        if (completed.recoveredCursor !== (this.cursor ?? this.initialSince)) this.retry = 0
+        this.cursor = completed.recoveredCursor
+        advanced = true
+      } else if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
+        this.cursor = completed.cursor
+        advanced = true
+      }
+    }
+    if (advanced && this.cursor) this.options.onAppliedCursor?.(this.cursor)
   }
 
   private resyncMessage(followerBaseline = false): RealtimeMessage {

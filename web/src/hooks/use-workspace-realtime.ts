@@ -23,7 +23,7 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, resourceWindow = false, localWorkspaceId, localAppliedCursor, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
@@ -36,6 +36,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   baselineCursor?: string
   resourceWindow?: boolean
   localWorkspaceId?: string
+  localAppliedCursor?: () => string | undefined
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
   onReplayError?: (error: ApiError) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
@@ -47,6 +48,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const [connected, setConnected] = useState(false)
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
+  const appliedRef = useLatestRef(localAppliedCursor)
+  const followsLocalIssues = Boolean(localAppliedCursor)
   const ownerRef = useLatestRef(onStoreOwner)
   const errorRef = useLatestRef(onReplayError)
   const pendingRef = useLatestRef(onPendingEdits)
@@ -191,6 +194,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       schema: cursorSchema,
       localStore: scope && {
         name: localStoreOwnerName(scope),
+        appliedCursor: followsLocalIssues ? () => appliedRef.current?.() : undefined,
         // EventSource does not expose an HTTP refusal. Check the journal
         // when the connection fails so an idle owner can revoke its store.
         onDisconnect: () => journalRef.current?.(scope.viewerId, scope.workspaceKey),
@@ -227,7 +231,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       setConnected(false)
       setPresence([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, appliedRef, followsLocalIssues, ownerRef, errorRef, pendingRef, baselineRef, cursorSchema, surface, syncV2, syncCursor, legacyBaseline, resourceWindow, localWorkspaceId])
 
   useEffect(() => {
     if (!workspaceKey) return

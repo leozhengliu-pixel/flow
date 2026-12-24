@@ -126,6 +126,10 @@ class ShadowRun {
     }
   }
 
+  appliedCursor(baseline: string) {
+    if (this.db?.valid && !this.controller.signal.aborted && this.meta?.baseline === baseline) return this.meta.resume?.eventCursor
+  }
+
   watches(viewerId: string, workspaceKey: string) {
     return !this.controller.signal.aborted && this.viewerId === viewerId && this.workspaceKey === workspaceKey
   }
@@ -706,6 +710,7 @@ export function createLocalStoreShadow(onReset?: ResumeReset, onCommit?: ResumeC
     schedule(viewerId?: string, workspaceKey?: string) {
       if (run?.viewerId === viewerId && run?.workspaceKey === workspaceKey) run?.schedule()
     },
+    appliedCursor(baseline: string) { return run?.appliedCursor(baseline) },
     owner(viewerId: string, workspaceKey: string, owned: boolean) {
       ownership = { viewerId, workspaceKey, owned }
       if (run) coordinate(run)
