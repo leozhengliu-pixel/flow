@@ -133,9 +133,12 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 	if err := f.peers.stores[0].SetTeamMembership(t.Context(), f.data.Workspace.ID, archived, formerUser.ID, "member", true); err != nil {
 		t.Fatal(err)
 	}
+	titles := map[string]string{}
 	create := func(t *testing.T, team, subject, subjectID, role string) string {
 		t.Helper()
-		id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": "Title of the team", "content": "First text", "teamIds": []string{team}}, f.key, http.StatusCreated).ID
+		title := idgen.New("Team document ")
+		id := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": title, "content": "First text", "teamIds": []string{team}}, f.key, http.StatusCreated).ID
+		titles[id] = title
 		f.patch(t, "/api/documents/"+id, map[string]any{"content": "Text of the team"})
 		if role != "" {
 			authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/documents/"+id+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": subject, "subjectId": subjectID, "role": role}}}, f.key, http.StatusOK)
@@ -173,7 +176,7 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 			return caller.send(t, http.MethodPut, "/api/favorites/document/"+id, nil)
 		}},
 		{"saves the title", edits, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
-			return own(caller, id, "")(http.MethodPatch, map[string]any{"title": "Changed title"})
+			return own(caller, id, "")(http.MethodPatch, map[string]any{"title": titles[id] + " changed"})
 		}},
 		{"publishes a draft", edits, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
 			return caller.each(t, id,
@@ -187,10 +190,10 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 				documentRequest{http.MethodDelete, "/drafts/{id}", nil})
 		}},
 		{"saves the document with a tool", edits, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
-			return caller.tool(t, "save_document", map[string]any{"id": id, "title": "Changed title"})
+			return caller.tool(t, "save_document", map[string]any{"id": id, "title": titles[id] + " changed"})
 		}},
 		{"saves the same title with a tool", edits, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
-			return caller.tool(t, "save_document", map[string]any{"id": id, "title": "Title of the team"})
+			return caller.tool(t, "save_document", map[string]any{"id": id, "title": titles[id]})
 		}},
 		{"attaches a link with a tool", edits, func(t *testing.T, caller linkEditor, _ domain.User, id string) (int, string) {
 			return caller.tool(t, "save_attachment", map[string]any{"document": id, "url": "https://example.test/link"})
@@ -317,8 +320,24 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 					}
 					return
 				}
-				if status != http.StatusForbidden && status != http.StatusNotFound {
+				if door.needs == imports && test.user.ID == formerUser.ID && test.caller.token != "" {
+					// Admin-only routes reject a member's key at authentication.
+					if status != http.StatusUnauthorized || !strings.Contains(body, "AUTHENTICATION_ERROR") {
+						t.Errorf("import with a non-admin key: %d %.200s", status, body)
+					}
+				} else if status != http.StatusForbidden && status != http.StatusNotFound {
 					t.Errorf("answers %d, want a refusal: %.200s", status, body)
+				}
+				// A tool may suggest other documents or name a read-only target.
+				// Check each title with this caller's own credential.
+				for other, title := range titles {
+					if strings.Contains(body, title) {
+						code, raw := own(test.caller, other, "")(http.MethodGet, nil)
+						var visible domain.Document
+						if code != http.StatusOK || json.Unmarshal([]byte(raw), &visible) != nil || !strings.Contains(body, visible.Title) || visible.ID != other {
+							t.Errorf("refusal names %q, GET %s returned %d", title, other, code)
+						}
+					}
 				}
 				if strings.Contains(body, "of the team") || strings.Contains(body, "First text") {
 					t.Errorf("the refusal shows the document: %.200s", body)
@@ -342,7 +361,7 @@ func TestDocumentRequestsAskForPresentRole(t *testing.T) {
 		if status, body := own(leaving, id, "")(http.MethodGet, nil); status != http.StatusNotFound {
 			t.Errorf("reads: %d %.200s", status, body)
 		}
-		if status, body := own(leaving, id, "/restore")(http.MethodPost, nil); status != http.StatusForbidden || strings.Contains(body, "of the team") {
+		if status, body := own(leaving, id, "/restore")(http.MethodPost, nil); status != http.StatusForbidden || strings.Contains(body, titles[id]) || strings.Contains(body, "of the team") {
 			t.Errorf("restores: %d %.200s", status, body)
 		}
 		if status, body := own(inside, id, "/restore")(http.MethodPost, nil); status != http.StatusOK {
@@ -408,8 +427,11 @@ func TestDocumentCheckpointAsksForPresentRole(t *testing.T) {
 		{"an admin in the team", "", inside, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			document := f.create(t, "Title of the team")
-			authRequest[any](t, f.owner, http.MethodPatch, f.path(document.ID), map[string]any{"teamIds": []string{team}}, f.db.key, http.StatusOK)
+			// A teamless document starts with a workspace editor grant.
+			document := authRequest[domain.Document](t, f.owner, http.MethodPost, f.address+"/api/documents", map[string]any{
+				"title": "Title of the team", "teamIds": []string{team},
+				"content": checkpointHTTPBase, "contentData": checkpointHTTPRich(checkpointHTTPBase), "contentState": f.state,
+			}, f.db.key, http.StatusCreated)
 			if test.role != "" {
 				authRequest[any](t, f.owner, http.MethodPut, f.path(document.ID)+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": outsideUser.ID, "role": test.role}}}, f.db.key, http.StatusOK)
 			}
