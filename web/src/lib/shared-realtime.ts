@@ -153,7 +153,7 @@ function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cu
   } catch { return { cursor: fallback } }
 }
 
-type PendingDelivery = { cursor?: string; recoveredCursor?: string; resetHead?: string; done: boolean }
+type PendingDelivery = { fresh?: boolean; cursor?: string; recoveredCursor?: string; resetHead?: string; done: boolean }
 
 class SharedRealtime {
   private readonly env: SharedRealtimeEnv
@@ -171,12 +171,11 @@ class SharedRealtime {
   /** The server sends keepalive events (see STALE_STREAM_MS). */
   private keepalives = false
   private cursor?: string
-  private readonly initialSince?: string
+  private startCursor?: string
   private generation = 0
   private baselineStarted = false
   private pending: PendingDelivery[] = []
   private greetingHead?: string
-  private resumeFromReset = false
   private connectedNow = false
   private presence?: RealtimeMessage
   private replay: Array<{ at: number; bytes: number; message: RealtimeMessage }> = []
@@ -197,7 +196,7 @@ class SharedRealtime {
       + (options.authzEpoch ? ':epoch:' + encodeURIComponent(options.authzEpoch) : '')
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
-    this.initialSince = options.cursor?.()
+    this.startCursor = options.cursor?.()
   }
 
   start() {
@@ -297,16 +296,21 @@ class SharedRealtime {
 
   // ---- leader stream ---------------------------------------------------
 
+  private captureStart() {
+    this.advance()
+    // Resume from this tab's commit. A reset holds the old position until
+    // this tab covers the opening head, then retries at that head only
+    // until the next live delivery or a fresh connection answers.
+    if (this.options.localStore?.issueView && !this.pending.some(item => item.resetHead)) {
+      this.startCursor = this.cursor ?? this.options.cursor?.()
+    }
+  }
+
   private connect() {
     if (this.disposed || this.role !== 'leader') return
-    this.advance()
     this.greetingHead = undefined
-    // A reset holds the previous position until the list catches up, then
-    // uses the greeting position until a connection actually answers.
-    if (this.options.localStore?.issueView && !this.resumeFromReset && !this.pending.some(item => item.resetHead)) {
-      this.cursor = this.options.cursor?.()
-    }
-    const stream = this.env.createStream(this.options.url(this.cursor ?? this.initialSince))
+    this.captureStart()
+    const stream = this.env.createStream(this.options.url(this.cursor ?? this.startCursor))
     this.stream = stream
     // Stale-stream watchdog, armed by the first keepalive any stream of this
     // tab received (a server without them is never timed out). A reconnected
@@ -320,7 +324,7 @@ class SharedRealtime {
       this.post({ k: 'status', from: this.tabId, connected: true })
       // Subscribe first, then recover the baseline. A disk cursor alone is
       // never evidence that this tab holds the entities through that cursor.
-      if (!this.cursor && !this.initialSince) this.accept(this.resyncMessage(), this.baselineStarted)
+      if (!this.cursor && !this.startCursor) this.accept(this.resyncMessage(), this.baselineStarted)
     }
     const fail = () => {
       if (this.stream !== stream) return
@@ -357,6 +361,7 @@ class SharedRealtime {
   }
 
   private closeStream() {
+    this.greetingHead = undefined
     clearInterval(this.staleTimer)
     this.staleTimer = undefined
     const stream = this.stream
@@ -368,7 +373,7 @@ class SharedRealtime {
 
   // ---- delivery --------------------------------------------------------
 
-  private accept(message: RealtimeMessage, broadcast: boolean) {
+  private accept(message: RealtimeMessage, broadcast: boolean, historical = false) {
     const position = appliedMessagePosition(message, this.options.schema)
     const resync = position.type === 'resync' || position.type === 'workspace.resync_required'
     // Opening and receiving a greeting can still end in an immediate resync.
@@ -378,7 +383,7 @@ class SharedRealtime {
       // A live broadcast can precede the leader's hello replay. Recover once
       // before acknowledging either, so that a late replay cannot fall behind
       // an already acknowledged live cursor during a subsequent failover.
-      const ownedLeaderBaseline = this.role === 'leader' && (this.cursor || this.initialSince)
+      const ownedLeaderBaseline = this.role === 'leader' && (this.cursor || this.startCursor)
       if (!ownedLeaderBaseline && !resync) this.accept(this.resyncMessage(this.role === 'follower'), false)
     }
     if (presenceMessage.test(message.data)) this.presence = message
@@ -389,13 +394,15 @@ class SharedRealtime {
     // including ignored messages, rather than every integer in the journal.
     // A restored workspace can send live rows below the old position
     // while the reset is still being applied.
-    const held = this.cursor ?? this.initialSince
-    // The greeting precedes the first list read. A mid-stream resync has no
-    // position of its own, so keep the last applied delivery in that case.
-    let limit = resync ? this.greetingHead : undefined
-    this.greetingHead = position.head
-    // A follower can also receive a copy of the previous greeting on join.
-    if (broadcast && position.head) this.resumeFromReset = false
+    if (!historical && !broadcast && position.type === 'connected') this.captureStart()
+    const held = this.cursor ?? this.startCursor
+    // A copied greeting is presence only. A gap can end replay after
+    // several pages, but once live delivery starts the greeting is stale.
+    let limit = position.type === 'workspace.resync_required' ? this.greetingHead : undefined
+    if (!historical) {
+      if (position.type === 'connected') this.greetingHead = position.head
+      else if (resync || this.greetingHead && cursor && (!/^\d+$/.test(cursor) || BigInt(cursor) >= BigInt(this.greetingHead))) this.greetingHead = undefined
+    }
     if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) {
       const reset = this.pending.findLast(item => item.resetHead)?.resetHead
       if (!reset || BigInt(cursor) <= BigInt(reset)) return
@@ -410,7 +417,7 @@ class SharedRealtime {
       delivery = this.resyncMessage()
     }
     const generation = this.generation
-    const item: PendingDelivery = { cursor, resetHead: limit, done: false }
+    const item: PendingDelivery = { fresh: !historical && (position.type === 'connected' || !!cursor), cursor, resetHead: limit, done: false }
     this.pending.push(item)
     const acknowledge: RealtimeAcknowledge = recoveredCursor => {
       if (this.disposed || generation !== this.generation || item.done) return
@@ -435,16 +442,20 @@ class SharedRealtime {
         // tab has applied it, later acknowledgements stay behind the reset.
         const applied = this.options.cursor?.()
         if (!applied || !/^\d+$/.test(applied) || BigInt(applied) < BigInt(completed.resetHead)) break
-        this.resumeFromReset = true
+        // A pre-restore checkpoint cannot confirm a smaller head.
+        const held = this.cursor ?? this.startCursor
+        if (held && /^\d+$/.test(held) && BigInt(held) > BigInt(completed.resetHead) && BigInt(applied) >= BigInt(held)) break
         completed.recoveredCursor = completed.resetHead
       }
       this.pending.shift()
       // A replacement snapshot can be behind a previous server's position.
       if (completed.recoveredCursor) {
-        if (completed.recoveredCursor !== (this.cursor ?? this.initialSince)) this.retry = 0
+        if (completed.recoveredCursor !== (this.cursor ?? this.startCursor)) this.retry = 0
         this.cursor = completed.recoveredCursor
         advanced = true
-      } else if (!this.options.localStore?.issueView && completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
+      } else if (this.options.localStore?.issueView) {
+        if (completed.fresh) this.cursor = undefined
+      } else if (completed.cursor && (!this.cursor || !/^\d+$/.test(this.cursor) || !/^\d+$/.test(completed.cursor) || BigInt(completed.cursor) > BigInt(this.cursor))) {
         this.cursor = completed.cursor
         advanced = true
       }
@@ -495,7 +506,7 @@ class SharedRealtime {
         return
       case 'msg':
         if (this.role === 'leader' && !wire.to) return
-        this.accept({ data: wire.data, lastEventId: wire.lastEventId }, false)
+        this.accept({ data: wire.data, lastEventId: wire.lastEventId }, false, !!wire.to)
         return
       case 'status':
         if (this.role !== 'leader') {

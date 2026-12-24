@@ -676,6 +676,89 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it.each([false, true])('resumes from live issue commits after a reset (promotion=%s)', async promote => {
+      let applied = '100'
+      const tab = () => openTab({ stored: '100', localCursor: '25000', committedCursor: () => applied })
+      const leader = tab()
+      const follower = promote ? tab() : undefined
+      const stream = FakeStream.live()[0]
+      stream.open()
+      stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+      stream.emit('resync_1', { type: 'workspace.resync_required' })
+      applied = '10200'
+      stream.emit('10201', { type: 'issue.updated', seq: 10201 })
+      await settle()
+      applied = '21200'
+      stream.emit('21201', { type: 'issue.updated', seq: 21201 })
+      await settle()
+      if (promote) leader.dispose()
+      else stream.fail()
+      await settle(1000)
+      const resumed = since(FakeStream.live()[0])
+      follower?.dispose()
+      leader.dispose()
+      expect(resumed).toBe('21200')
+    })
+
+    it.each([false, true])('does not use a pre-restore journal to confirm a lower reset (promotion=%s)', async promote => {
+      let applied = '5000'
+      const tab = openTab({ stored: applied, localCursor: applied, committedCursor: () => applied })
+      let followerCommit = '100'
+      const follower = promote ? openTab({ stored: followerCommit, localCursor: applied, committedCursor: () => followerCommit }) : undefined
+      followerCommit = applied
+      const stream = FakeStream.live()[0]
+      stream.open()
+      stream.emit('connected_1', { type: 'connected', payload: { cursor: 10 } })
+      stream.emit('resync_1', { type: 'workspace.resync_required' })
+      await settle()
+      if (promote) tab.dispose()
+      else stream.fail()
+      await settle(1000)
+      applied = followerCommit = '10'
+      FakeStream.live()[0].fail()
+      await settle(2000)
+      follower?.dispose()
+      tab.dispose()
+      expect(FakeStream.all.map(since)).toEqual(['5000', '5000', '10'])
+    })
+
+    it('never treats cached presence on join as the reset position', async () => {
+      const leader = openTab({ stored: '100', localCursor: '100' })
+      const stream = FakeStream.live()[0]
+      stream.open()
+      stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
+      await settle(SHARED_REPLAY_WINDOW_MS + 1)
+      const follower = openTab({ stored: '25000', localCursor: '25000' })
+      await settle()
+      stream.emit('resync_1', { type: 'workspace.resync_required' })
+      await settle()
+      leader.dispose()
+      await settle()
+      const resumed = since(FakeStream.live()[0])
+      follower.dispose()
+      expect(resumed).toBe('25000')
+    })
+
+    it('uses the opening head after a gap partway through replay', async () => {
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', baselineCursor: '100',
+        onRemoteSync: async event => event.type === 'workspace.resync_required' ? '160' : undefined,
+      }))
+      await act(async () => {
+        const stream = FakeStream.live()[0]
+        stream.open()
+        stream.emit('connected_1', { type: 'connected', payload: { cursor: 150 } })
+        stream.emit('101', { type: 'issue.updated', seq: 101 })
+        await settle(200)
+        stream.emit('resync_1', { type: 'workspace.resync_required' })
+        await settle(200)
+        stream.fail()
+        await settle(1000)
+      })
+      view.unmount()
+      expect(FakeStream.all.map(since)).toEqual(['100', '150'])
+    })
+
     it('waits for this tab to apply the local journal before retrying from the greeting', async () => {
       const random = vi.spyOn(Math, 'random').mockReturnValue(1)
       let applied = '100'
@@ -745,13 +828,15 @@ describe('shared realtime stream', () => {
     })
 
     it.each(['100', '10500'])('promotes a local follower using its own progress at %s', async applied => {
-      const leader = openTab({ stored: '100', localCursor: '10500', committedCursor: () => '10500' })
-      const follower = openTab({ stored: '100', localCursor: '10500', committedCursor: () => applied })
+      let committed = '100'
+      const leader = openTab({ stored: '100', localCursor: '10500' })
+      const follower = openTab({ stored: '100', localCursor: '10500', committedCursor: () => committed })
       const stream = FakeStream.live()[0]
       stream.open()
       stream.emit('connected_1', { type: 'connected', payload: { cursor: 10200 } })
       stream.emit('resync_1', { type: 'workspace.resync_required' })
       await settle()
+      committed = applied
       leader.dispose()
       await settle()
       const promoted = since(FakeStream.live()[0])
