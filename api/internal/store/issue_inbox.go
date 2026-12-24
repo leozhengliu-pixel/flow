@@ -121,7 +121,9 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 			return err
 		}
 		key := contentRecordKey{resource, id}
-		if before, ok := base[key]; !ok || before.stored != sha256.Sum256(raw) {
+		// The callback can write outside the loaded window, including
+		// notices for a parent. Only loaded rows have a preimage to check.
+		if before, ok := base[key]; ok && before.stored != sha256.Sum256(raw) {
 			return ErrConcurrentWrite
 		}
 		delete(base, key)
