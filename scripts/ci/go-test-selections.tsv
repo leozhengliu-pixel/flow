@@ -241,6 +241,7 @@ dialect	./cmd/server	TestDMPointOutputDifferential
 dialect	./cmd/server	TestDefaultColdRouteTable
 dialect	./cmd/server	TestDefaultViewerAuthenticationDifferential
 dialect	./cmd/server	TestDeferredAuditsDifferential
+dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryRetryOutcomes
@@ -296,6 +297,8 @@ dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
+dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueToolConcurrentReleaseAdds
@@ -1012,7 +1015,9 @@ dialect	./cmd/server	TestToolStoredTargets
 dialect	./cmd/server	TestToolsNeedWhatTheirRoutesNeed
 dialect	./cmd/server	TestToolsNeedWorkspacePermission
 dialect	./cmd/server	TestToolsOfAnApplicationNeedThePersonsPermission
+dialect	./cmd/server	TestTrashAsksForPresentTeam
 dialect	./cmd/server	TestTrashAuthorizationGolden
+dialect	./cmd/server	TestTrashKeepsDirectIssueShare
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
