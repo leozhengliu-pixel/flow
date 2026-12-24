@@ -756,3 +756,29 @@ func TestDiscussionFirstSubscriptionLocksRootBeforeIssue(t *testing.T) {
 		t.Fatalf("saved %+v: %v", saved, err)
 	}
 }
+
+func TestDiscussionSubscriptionRefreshAfterPeerWrite(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "peer rename"), f.ws, "test.peer_rename", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams[0].Name = "Renamed by a peer"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if f.view.WorkspaceNeedsRefresh(f.ws) {
+		t.Fatal("peer write marked a local commit")
+	}
+	issue := f.issues[0]
+	ops := f.operations(issue)
+	i := slices.IndexFunc(ops, func(op discussionOperation) bool { return op.event == "comment.thread_subscription" })
+	if err := f.run(t, scaleResourceOutputContext(t), issue, ops[i], true); err != nil {
+		t.Fatal(err)
+	}
+	assertUnpublishedThenRefreshed(t, f.scaleFixture, f.view, f.ws)
+	subs := scaleColdTeamNative(t, f.view, f.ws).ThreadSubscriptions
+	if !slices.ContainsFunc(subs, func(sub domain.ThreadSubscription) bool {
+		return sub.IssueID == issue.ID && sub.UserID == f.actor.ID && sub.State == "muted"
+	}) {
+		t.Fatal("missing committed mute after refresh")
+	}
+}

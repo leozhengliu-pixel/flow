@@ -1738,6 +1738,7 @@ dialect	./internal/store	TestDiscussionMetadataAtomicPublication
 dialect	./internal/store	TestDiscussionMetadataFailureLeavesCallerTransaction
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
 dialect	./internal/store	TestDiscussionRows
+dialect	./internal/store	TestDiscussionSubscriptionRefreshAfterPeerWrite
 dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
 dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
 dialect	./internal/store	TestDiscussionWriteHoldsSession

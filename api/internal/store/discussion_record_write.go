@@ -260,6 +260,11 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	install := func() error { return nil }
 	if publication != nil {
 		install = publication.Install
+	} else if tx.metadataWritten {
+		install = func() error {
+			s.markUnpublished(workspace)
+			return nil
+		}
 	}
 	if err := tx.commit(install); err != nil {
 		return nil, err
