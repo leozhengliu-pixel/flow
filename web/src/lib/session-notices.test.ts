@@ -114,6 +114,35 @@ function tellViewer(id: string) {
   window.dispatchEvent(new StorageEvent('storage', { key: viewerKey, newValue: id }))
 }
 
+it.each([
+  ['different', '503', 'end'],
+  ['different', 'offline', 'end'],
+  ['different', 'unreadable', 'end'],
+  ['same', '503', 'keep'],
+  ['different', 'same', 'keep'],
+  ['503', 'different', 'end'],
+] as const)('uses the last answered viewer check (%s then %s) to %s the session', async (first, second, verdict) => {
+  for (const answer of [first, second]) {
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      if (answer === '503') return new Response(null, { status: 503 })
+      if (answer === 'offline') throw new TypeError('offline')
+      if (answer === 'unreadable') return new Response('{')
+      return Response.json({ user: { id: answer } })
+    })
+  }
+  const end = vi.fn(() => clearSessionCaches())
+  const stop = onLocalStoreSessionEnd(end, () => 'same')
+  const send = vi.fn(async () => {})
+  try {
+    tellViewer('different')
+    const result = await queueIssueWrite('issue', send).catch(error => error)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(end).toHaveBeenCalledTimes(verdict === 'end' ? 1 : 0)
+    expect(send).toHaveBeenCalledTimes(verdict === 'keep' ? 1 : 0)
+    if (verdict === 'end') expect(result).toMatchObject({ status: 401 })
+  } finally { stop() }
+})
+
 it.each(['C', '503', 'explicit end'])('holds writes through a later sign-in while checking B (second check: %s)', async outcome => {
   let first!: (response: Response) => void
   let second!: (response: Response) => void

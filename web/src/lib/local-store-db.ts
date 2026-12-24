@@ -388,7 +388,8 @@ export function announceSessionChange(viewerId?: string) {
 async function sessionViewerChanged(current: string, signal: AbortSignal) {
   const response = await fetch('/api/auth/session', { cache: 'no-store', signal })
   if (response.status === 401 || response.status === 204) return true
-  return response.ok && (await response.json())?.user?.id !== current
+  if (!response.ok) return undefined
+  return (await response.json())?.user?.id !== current
 }
 
 export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => void, currentViewer?: () => string | undefined) {
@@ -411,10 +412,11 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
     checking = check
     try {
       // Notices during a read share one follow-up under the same write hold.
-      let different: boolean
+      let different = false
       do {
         checkAgain = false
-        different = await sessionViewerChanged(current, check.signal).catch(() => false)
+        const verdict = await sessionViewerChanged(current, check.signal).catch(() => undefined)
+        if (verdict !== undefined) different = verdict
         if (check.signal.aborted || currentViewer?.() !== current) return
       } while (checkAgain)
       if (different) callback(current)
