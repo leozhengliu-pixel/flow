@@ -283,7 +283,7 @@ func (s *server) agentSessionTarget(ctx context.Context, app domain.ApplicationI
 }
 
 // sendAgentSessionEvent reports the endpoint outcome, or an empty result when
-// the event could not be prepared or claimed.
+// the event could not be prepared or sent.
 func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap, target agentSessionTarget) string {
 	now := time.Now().UTC()
 	body, eventID, action := s.agentSessionEventBody(ctx, app, task, data, target, now)
@@ -296,15 +296,14 @@ func (s *server) sendAgentSessionEvent(ctx context.Context, app domain.Applicati
 		delivery := domain.WebhookDelivery{
 			ID: webhookDeliveryID(target.webhook.ID, fmt.Sprintf("%s:%s", eventID, idgen.Stamp())), WorkspaceKey: app.WorkspaceKey, WebhookID: target.webhook.ID,
 			SecretRef: webhookSecretRef(*target.webhook), Kind: domain.WebhookDeliveryKindEvent, EventID: eventID, EventType: "AgentSessionEvent",
-			Action: action, URL: target.url, Payload: body, PublicTeamIDs: []string{task.TeamID}, MaxAttempts: 1, CreatedAt: now, NextAttemptAt: &now,
+			Action: action, URL: target.url, Payload: body, PublicTeamIDs: []string{task.TeamID}, MaxAttempts: 1, CreatedAt: now,
 		}
-		// Claim on insert so the task owner observes this attempt's outcome.
-		delivery.Status, delivery.LeaseUntil = domain.WebhookDeliveryDelivering, now.Add(webhookDeliveryLease).UnixMilli()
-		if inserted, err := s.store.EnqueueWebhookDelivery(ctx, delivery); err != nil || !inserted {
-			return ""
-		}
-		completed, err := s.attemptWebhookDelivery(ctx, delivery, now)
-		if err != nil && ctx.Err() == nil {
+		completed, err := s.sendWebhookAttempt(ctx, delivery, now, func(ctx context.Context, d domain.WebhookDelivery, outcome store.WebhookDeliveryOutcome) (domain.WebhookDelivery, error) {
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryTimeout)
+			defer cancel()
+			return s.store.RecordApplicationWebhook(save, d, outcome)
+		})
+		if err != nil {
 			log.Printf("Application delivery %s: %v", delivery.ID, err)
 		}
 		return completed.SendResult

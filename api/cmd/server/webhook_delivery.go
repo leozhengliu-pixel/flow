@@ -1297,26 +1297,30 @@ func (s *server) runWebhookDelivery(ctx context.Context, id string, now time.Tim
 
 // attemptWebhookDelivery sends a claimed delivery once and records the result.
 func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, now time.Time) (domain.WebhookDelivery, error) {
+	return s.sendWebhookAttempt(ctx, delivery, now, s.store.CompleteWebhookDeliveryAttempt)
+}
+
+func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.WebhookDelivery, now time.Time, record func(context.Context, domain.WebhookDelivery, store.WebhookDeliveryOutcome) (domain.WebhookDelivery, error)) (domain.WebhookDelivery, error) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "webhook")
 	defer timing.End()
 	var webhook *domain.Webhook
 	if delivery.Kind != domain.WebhookDeliveryKindLifecycle {
 		item, err := s.store.WebhookForDelivery(ctx, delivery.WorkspaceKey, delivery.WebhookID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
+			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}
 		if err != nil {
 			return delivery, err
 		}
 		if !item.Enabled && delivery.Kind != domain.WebhookDeliveryKindTest {
-			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
+			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}
 		reason, err := s.webhookDeliveryRejection(ctx, item, delivery)
 		if err != nil {
 			return delivery, err
 		}
 		if reason != "" {
-			return s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now, Error: reason})
+			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now, Error: reason})
 		}
 		webhook = &item
 		// A webhook's URL can change while a retry waits.
@@ -1336,7 +1340,7 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 			outcome.NextAttemptAt = &next
 		}
 	}
-	completed, err := s.store.CompleteWebhookDeliveryAttempt(ctx, delivery, outcome)
+	completed, err := record(ctx, delivery, outcome)
 	if err != nil {
 		return completed, err
 	}
