@@ -260,7 +260,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		traceMark(ctx, "load")
 		id, err := mutate(&data)
 		releaseCallback()
-		data.FormerMembers, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil, nil
 		if err != nil {
 			return err
 		}

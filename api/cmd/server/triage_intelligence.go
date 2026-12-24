@@ -209,7 +209,7 @@ func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, worksp
 	if user, ok := ctx.Value(authUserContextKey{}).(domain.User); ok {
 		actor.User = user
 	}
-	if actor.User.ID == "" {
+	if actor.User.ID == "" && triageOnlyTeam(ctx) == "" {
 		if metadata, ok := s.store.WorkspaceMetadata(workspace); ok {
 			actor.User = metadata.Viewer
 		}
@@ -217,7 +217,7 @@ func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, worksp
 	if key, ok := ctx.Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		actor.APIKey = key
 	}
-	query, err := s.mcpIssueQuery(ctx, actor)
+	query, err := s.triageIssueQuery(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, worksp
 	if triageTeamAutoMove(metadata.WorkspaceSettings.FeatureSettings.TriageIntelligence) {
 		ctx = store.WithIssueRenumbering(ctx)
 	}
-	err = s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, issueIDs...), workspace, "issue.suggestions_generated", "issue_suggestions_batch", nil, generateTriageMutation(issueIDs, candidateSets, &updated, &results, &generated))
+	err = s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, issueIDs...), workspace, "issue.suggestions_generated", "issue_suggestions_batch", nil, generateTriageMutation(ctx, issueIDs, candidateSets, &updated, &results, &generated))
 	if err == nil && !generated {
 		return nil, store.ErrNoMutation
 	}
@@ -285,7 +285,8 @@ func (s *server) generateTriageIntelligenceForIssues(ctx context.Context, worksp
 
 // generateTriageMutation stores heuristic suggestions for the scoped triage
 // issues, scoring each against its candidate issues.
-func generateTriageMutation(issueIDs []string, candidateSets map[string][]domain.Issue, updated *domain.Issue, results *[]domain.Issue, generated *bool) func(*domain.Bootstrap) error {
+func generateTriageMutation(ctx context.Context, issueIDs []string, candidateSets map[string][]domain.Issue, updated *domain.Issue, results *[]domain.Issue, generated *bool) func(*domain.Bootstrap) error {
+	team := triageOnlyTeam(ctx)
 	return func(data *domain.Bootstrap) error {
 		// A write that lost a race to another server runs the callback
 		// again: the results are those of the attempt that commits.
@@ -300,7 +301,7 @@ func generateTriageMutation(issueIDs []string, candidateSets map[string][]domain
 			if err != nil {
 				continue
 			}
-			if !triageIntelligenceEnabled(data.WorkspaceSettings) || !isTriageIssue(data, issue) {
+			if !triageIntelligenceEnabled(data.WorkspaceSettings) || !isTriageIssue(data, issue) || team != "" && issue.Team.ID != team {
 				continue
 			}
 			data.Issues = append(data.Issues, candidateSets[issueID]...)
@@ -313,7 +314,7 @@ func generateTriageMutation(issueIDs []string, candidateSets map[string][]domain
 			now := time.Now().UTC()
 			if triageIntelligenceEnabled(data.WorkspaceSettings) && isTriageIssue(data, issue) {
 				candidates := index.similarTriageIssues(data, issue)
-				storeTriageSuggestions(data, issue, generateIssueSuggestionsCached(data, issue, now, candidates, cache), now, triageSourceHeuristic, "")
+				storeTriageSuggestions(data, issue, generateTeamIssueSuggestions(team, data, issue, now, candidates, cache), now, triageSourceHeuristic, "")
 			}
 			*updated = *issue
 			*results = append(*results, *updated)

@@ -64,6 +64,8 @@ type mcpActor struct {
 	AuthorizationUserID string
 	// requester holds the person's role and teams for checks on stored records.
 	requester *domain.Bootstrap
+	// Public status of the key's teams before filtering out their parents.
+	mentionPublicTeams map[string]bool
 	// Run is set for an agent run token (agent_run_tokens.go): tool calls then act as the run's principal.
 	Run *agentRunGrant
 }

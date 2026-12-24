@@ -3162,8 +3162,8 @@ export interface TeamMemberInput {
 /** TeamMemberKept is a member a removal or sync left in place (or did not add), and why. */
 export interface TeamMemberKept {
   origin?: string
-  /** Reason is owner, origin_mismatch, scim_managed, last_owner, sub_team_member, not_a_member or unknown_user. */
-  reason: "owner" | "origin_mismatch" | "scim_managed" | "last_owner" | "sub_team_member" | "not_a_member" | "unknown_user"
+  /** Reason is owner, origin_mismatch, scim_managed, last_owner, sub_team_member, not_a_member, unknown_user or not_allowed. */
+  reason: "owner" | "origin_mismatch" | "scim_managed" | "last_owner" | "sub_team_member" | "not_a_member" | "unknown_user" | "not_allowed"
   role?: string
   teamId: string
   userId: string

@@ -9,6 +9,7 @@ import { SettingsNavGlyph } from '@/components/settings/settings-nav-glyphs';
 import { refreshResourcePreferences } from '@/lib/resource-preferences';
 import { teamHierarchy, teamIndentPx, teamRowTree, type TeamRowNode } from '@/lib/team-hierarchy';
 import { roleAllowed } from '@/lib/settings-access';
+import { teamJoinRefused } from '@/lib/team-access';
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Select from "@radix-ui/react-select";
 import {
@@ -261,7 +262,7 @@ export function Sidebar({
   const visibleTeams = useMemo(() => sidebarTeams.map(row => row.team), [sidebarTeams]);
   const triageCounts = useTriageCounts(data, visibleTeams);
   const canCreateTeam = roleAllowed(data.viewerRole, data.workspaceSettings?.teamCreatePermission);
-  const canJoinTeam = data.viewerRole !== 'guest' && data.teams.some(team => !team.retiredAt && !team.private && !data.teamMembers.some(member => member.teamId === team.id && member.userId === data.viewer.id) && data.teamSettings[team.id]?.access !== 'private' && (!data.teamSettings[team.id]?.membershipRestriction || data.teamSettings[team.id]?.membershipRestriction === 'open'));
+  const canJoinTeam = data.viewerRole !== 'guest' && data.teams.some(team => !team.retiredAt && !team.private && !data.teamMembers.some(member => member.teamId === team.id && member.userId === data.viewer.id) && data.teamSettings[team.id]?.access !== 'private' && (!data.teamSettings[team.id]?.membershipRestriction || data.teamSettings[team.id]?.membershipRestriction === 'open') && !teamJoinRefused(data, team));
   const emptyTeamsLabel = canCreateTeam && canJoinTeam ? 'Join or create a team' : canCreateTeam ? 'Create a team' : canJoinTeam ? 'Join a team' : undefined;
   const currentCycleTeamIds = useMemo(() => new Set(data.cycles.filter(cycle => cycle.status === "current").map(cycle => cycle.teamId)), [data.cycles]);
   const upcomingCycleTeamIds = useMemo(() => new Set(data.cycles.filter(cycle => cycle.status === "upcoming").map(cycle => cycle.teamId)), [data.cycles]);

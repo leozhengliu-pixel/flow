@@ -317,7 +317,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		if err != nil {
 			return err
 		}
-		data.FormerMembers = attempt.lookups.formerMembers
+		data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
 		data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		// Match the discussion writer's read-only parent inputs. Only the
 		// target belongs to the set of records persisted after the callback.
@@ -359,7 +359,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		transferred = true
 		stopWorkRetry()
 		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
-		data.FormerMembers, data.CollaborationUpdates = nil, nil
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
 		}

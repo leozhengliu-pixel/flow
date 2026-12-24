@@ -158,3 +158,73 @@ func TestApplicationStreamReadsItsInstallationOnce(t *testing.T) {
 		}
 	}
 }
+
+// "All public teams" are the teams that people without membership can read.
+// Another team is read only when it is selected for the application.
+func TestApplicationPublicTeamsAreOpenTeams(t *testing.T) {
+	type fixture struct {
+		host         string
+		admin        *http.Client
+		token        string
+		workspace    string
+		installation domain.ApplicationInstallation
+	}
+	check := func(t *testing.T, f fixture, visible func(t *testing.T, issue domain.Issue) bool) {
+		t.Helper()
+		team := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host+"/api/workspaces/"+f.workspace+"/teams", map[string]any{"name": "Changing", "key": "CHG"}, "", http.StatusCreated)
+		issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host+"/api/issues", map[string]any{"title": "Changing", "teamId": team.ID}, f.workspace, http.StatusCreated)
+		give := func(t *testing.T, allPublic bool, teams ...string) {
+			t.Helper()
+			authRequest[map[string]any](t, f.admin, http.MethodPatch, f.host+"/api/application-installations/"+f.installation.ID, map[string]any{"scopes": f.installation.Scopes, "allPublicTeams": allPublic, "teamIds": append([]string{}, teams...), "active": true}, f.workspace, http.StatusOK)
+		}
+		for _, spec := range []struct {
+			name, restriction string
+			allPublic         bool
+			teams             []string
+			want              bool
+		}{
+			{"open", "open", true, nil, true},
+			{"members", "members", true, nil, false},
+			{"owners", "owners", true, nil, false},
+			{"members, selected beside the public teams", "members", true, []string{team.ID}, true},
+			{"owners, selected alone", "owners", false, []string{team.ID}, true},
+			{"open again", "open", true, nil, true},
+		} {
+			t.Run(spec.name, func(t *testing.T) {
+				give(t, spec.allPublic, spec.teams...)
+				authRequest[any](t, f.admin, http.MethodPatch, f.host+"/api/teams/"+team.ID+"/settings", map[string]any{"membershipRestriction": spec.restriction}, f.workspace, http.StatusOK)
+				if listed := slices.Contains(applicationVisibleTeams(t, f.host, f.token), team.ID); listed != spec.want {
+					t.Errorf("team listed=%t, want %t", listed, spec.want)
+				}
+				if status := applicationStatus(t, f.host, f.token, http.MethodGet, "/api/issue-records/"+issue.ID, ""); (status == http.StatusOK) != spec.want {
+					t.Errorf("issue status=%d, want readable=%t", status, spec.want)
+				}
+				if visible != nil {
+					if got := visible(t, issue); got != spec.want {
+						t.Errorf("issue on the stream=%t, want %t", got, spec.want)
+					}
+				}
+			})
+		}
+	}
+	t.Run("one server", func(t *testing.T) {
+		_, host, admin, data := applicationHTTPFixture(t)
+		workspace := data.Workspace.URLKey
+		app := authRequest[domain.OAuthApplication](t, admin, http.MethodPost, host.URL+"/api/oauth-applications", map[string]any{"name": "Reader", "scopes": []string{"read"}, "supportsClientCredentials": true}, workspace, http.StatusCreated)
+		token := applicationFormToken(t, host, app, "read", http.StatusOK).Token
+		installed := authRequest[[]domain.ApplicationInstallation](t, admin, http.MethodGet, host.URL+"/api/application-installations", nil, workspace, http.StatusOK)
+		index := slices.IndexFunc(installed, func(a domain.ApplicationInstallation) bool { return a.ClientID == app.ClientID })
+		if index < 0 {
+			t.Fatalf("the application is not installed: %+v", installed)
+		}
+		check(t, fixture{host.URL, admin, token, workspace, installed[index]}, nil)
+	})
+	t.Run("servers that share events", func(t *testing.T) {
+		f := newApplicationTokenFixture(t)
+		check(t, fixture{f.peers.first.URL, f.admin, f.secret, f.workspace, f.installation}, func(t *testing.T, issue domain.Issue) bool {
+			w := httptest.NewRecorder()
+			f.peers.servers[0].writeSharedEventFrame(w, f.request(t), domain.RealtimeEvent{ID: idgen.New("event-"), Type: "issue.updated", AggregateID: issue.ID, Payload: json.RawMessage(`{}`), CreatedAt: time.Now().UTC()})
+			return strings.Contains(w.Body.String(), issue.ID)
+		})
+	})
+}

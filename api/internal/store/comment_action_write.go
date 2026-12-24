@@ -527,14 +527,14 @@ func (s *SQLiteStore) mutateBoundedCommentActionProposal(ctx context.Context, wo
 			}
 		}
 		beforeCallback := cloneCallbackInput(data)
-		data.FormerMembers = attempt.lookups.formerMembers
+		data.FormerMembers, data.IssueReaders = attempt.lookups.formerMembers, attempt.lookups.issueReaders
 		data.CollaborationUpdates = attempt.lookups.collaborationUpdates
 		if !registerMetadataOutputClose(ctx, attempt.Close) {
 			return ErrBoundedMetadataCoverage
 		}
 		transferred = true
 		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
-		data.FormerMembers, data.CollaborationUpdates = nil, nil
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
 		}

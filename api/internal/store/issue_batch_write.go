@@ -674,7 +674,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		traceMark(ctx, "load")
 		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
 		releaseCallbackEncoding()
-		data.FormerMembers, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil
+		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates, data.CollaborationWork = nil, nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
 		}

@@ -3,11 +3,11 @@ import { ApiError } from '@/lib/api-client'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { RecordLoader, recordKey } from '@/lib/record-loader'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
-import { modelChanges, modelRecordKind, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
+import { modelChanges, modelRecordKind, queryWindowStreamSurface, syncCollections, SyncWireVersionError } from '@/lib/sync-wire'
 import { queryCoreSupported, initiativeCatalogSupported, queryWindowManifestMatches, queryWindowCoreSupported } from '@/lib/query-window-surfaces'
 import { queryWindowNeedsCore, queryWindowChanges } from '@/lib/query-window-invalidation'
 import { releaseQueryWindowBytes, retainQueryWindowCore } from '@/lib/query-window-budget'
-import type { BootstrapData, FlowDocument, RecordKey, SyncChanges, SyncManifest, SyncPageRequest, SyncRecord, SyncRecordBatch, SyncRecordPage, WorkspaceSyncState } from '@/types/flow'
+import type { BootstrapData, FlowDocument, RecordKey, SyncChanges, SyncManifest, SyncPageRequest, SyncRecord, SyncRecordBatch, SyncRecordPage, SyncTransaction, WorkspaceSyncState } from '@/types/flow'
 
 export type SyncSurface = 'issue-detail' | 'document-detail' | 'document-directory' | 'people-directory' | 'trash-directory' | 'projects-page' | 'initiatives-page'
 
@@ -64,7 +64,32 @@ export function migratedSyncSignal(type: string, surface?: SyncSurface) {
 const arrayFields = 'users teams customers states labels issues cycles issueTemplates projectTemplates documentTemplates documents documentContentDrafts customerRequests customerStatuses customerTiers releases releasePipelines releaseNotes releaseHistory customEmojis asks loops slaRules issueSlas slaEvents drafts favorites favoriteFolders subscriptions auditLog trash importJobs exportJobs migrationJobs projects projectRelations projectStatuses initiatives initiativeRelations savedViews notifications notificationDeliveries pushSubscriptions triageResponsibilities triageRoutingRules triageAssignments workflowDefinitions workflowRuns emailIntakeAddresses emailIntakeMessages teamResourceSections teamPinnedResources agentActivities aiConversations aiPromptProgress issueSuggestions labelGroups apiKeys oauthApplications oauthAuthorizations webhooks integrationConnections identityProviders integrationDeliveries gitAutomationStates targetBranches reviews agentSessions agentSkills members teamMembers invitations'.split(' ')
 const objectFields = 'cycleSettings teamSettings projectUpdates initiativeUpdates comments activities notificationPreferences userSettings workspaceSettings'.split(' ')
 
+// The window holds more than the wire summary. Compare every incoming field
+// plus optional fields that a project edit can clear by omission.
+const optionalProjectFields = ['previousSlugIds', 'icon', 'creator', 'lead', 'startDate', 'targetDate', 'archivedAt']
+
+function issueOnlyChange(tx: SyncTransaction, client: SyncClient) {
+  let issue = false
+  for (const kind of [...tx.invalidations, ...tx.removals.map(row => row.key.kind)]) {
+    if (modelRecordKind(kind) !== 'issue') return false
+    issue = true
+  }
+  for (const row of tx.upserts) {
+    const kind = modelRecordKind(row.key.kind)
+    if (kind === 'issue') { issue = true; continue }
+    if (kind !== 'project' || row.completeness !== 'summary' || !row.value) return false
+    const held = client.get(row.key)?.value
+    if (!held || !row.value.name || !row.value.updatedAt) return false
+    for (const field of [...Object.keys(row.value), ...optionalProjectFields]) {
+      if (JSON.stringify(held[field]) !== JSON.stringify(row.value[field])) return false
+    }
+  }
+  return issue
+}
+
 export class SyncClient {
+  projectWindowRevision = 0
+  projectIssueRevision = 0
   readonly manifest: SyncManifest
   surface?: SyncSurface
   legacyRequired = false
@@ -103,7 +128,7 @@ export class SyncClient {
     this.transport = transport ?? {
       batch: (keys, signal) => fetchSyncBatch(workspaceKey, keys, 'detail', signal),
       page: (query, signal) => fetchSyncRecords(workspaceKey, query, signal),
-      changes: (after, signal) => fetchSyncChanges(workspaceKey, after, signal),
+      changes: (after, signal) => fetchSyncChanges(workspaceKey, after, signal, queryWindowStreamSurface(this.surface)),
     }
     this.loader = new RecordLoader({ authzEpoch: manifest.authzEpoch, fetch: this.transport.batch, onEpochChange: () => this.requestReset() })
   }
@@ -235,6 +260,7 @@ export class SyncClient {
     this.checkEpoch(page.authzEpoch)
     if (page.resyncRequired) { this.requestReset(); throw new SyncResetRequired('Sync baseline expired') }
     if (compareSyncVersions(page.next, this.cursor) < 0 || compareSyncVersions(page.next, page.head) > 0 || page.hasMore && page.next === this.cursor) throw new Error('Invalid sync cursor')
+    const transactions = page.transactions
     if (this.hasQueryWindows) {
       if (queryWindowNeedsCore(page) && !this.pendingCore) { this.requestReset(); throw new SyncResetRequired('Core refresh required') }
       page = queryWindowChanges(page)
@@ -259,6 +285,14 @@ export class SyncClient {
       this.manifest.core = next.core
       this.coreRevision = this.revision + 1
       this.collections = { ...this.collections, ...next.collections }
+    }
+    // Both catch-up and live frames arrive here, before install merges the
+    // summaries. A separate settings invalidation already refreshed the core.
+    if (this.surface === 'projects-page') for (const tx of transactions) {
+      if (compareSyncVersions(tx.seq, this.cursor) <= 0) continue
+      if (!tx.upserts.length && !tx.removals.length && tx.invalidations.every(kind => kind === 'settings')) continue
+      if (issueOnlyChange(tx, this)) this.projectIssueRevision = this.revision + 1
+      else this.projectWindowRevision = this.revision + 1
     }
     this.install(rows, invalidations, page.next)
     if (compareSyncVersions(page.head, this.targetHead) > 0) this.targetHead = page.head

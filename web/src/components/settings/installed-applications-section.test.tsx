@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { makeBootstrap, viewer } from '@/test/fixtures'
+import type { TeamSettings } from '@/types/flow'
 import { InstalledApplicationPage, InstalledApplicationsPage } from './installed-applications-section'
 
 const apps = vi.hoisted(() => ({ listApplications: vi.fn(), uninstallApplication: vi.fn(), saveApplication: vi.fn() }))
@@ -175,6 +176,25 @@ describe('InstalledApplicationPage', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(apps.saveApplication).toHaveBeenCalledWith('workspace', expect.objectContaining({ id: 'installation_a', allPublicTeams: true, teamIds: ['team-secret'] })))
     expect(toasts.toast.success).toHaveBeenCalledWith('Team access updated', { description: 'The application’s team access has been updated.' })
+  })
+
+  it('offers a team that takes members only by invitation beside all public teams and keeps the saved choice', async () => {
+    const user = userEvent.setup()
+    const invited = { ...data.teams[0], id: 'team-invited', name: 'Invited', key: 'INV' }
+    const closed = { ...data, teams: [...data.teams, invited], teamSettings: { [invited.id]: { teamId: invited.id, access: 'public', membershipRestriction: 'members' } as TeamSettings } }
+    renderAt(<InstalledApplicationPage data={closed} clientId="client_b" onReload={vi.fn().mockResolvedValue(undefined)}/>)
+    const access = await screen.findByRole('radiogroup', { name: 'Team access' })
+    expect(within(access).getByRole('radio', { name: 'All public teams' })).toBeChecked()
+    expect(within(access).getByRole('button', { name: 'Update' })).toBeDisabled()
+    await user.click(within(access).getByRole('radio', { name: 'All public teams and select other teams…' }))
+    await user.click(within(access).getByRole('combobox', { name: 'Select other teams…' }))
+    expect(within(access).getAllByRole('option').map(option => option.textContent)).toEqual(['Invited'])
+    await user.click(within(access).getByRole('option', { name: 'Invited' }))
+    await user.click(within(access).getByRole('button', { name: 'Update' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Update team access for Triage agent?' })
+    expect(dialog).toHaveTextContent('The application will now have access to all public teams and these other teams:Invited')
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(apps.saveApplication).toHaveBeenCalledWith('workspace', expect.objectContaining({ allPublicTeams: true, teamIds: ['team-invited'] })))
   })
 
   // Reference (measured 2026-12-04): Settings › Applications offers "No team access"; the confirmation reads

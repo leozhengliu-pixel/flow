@@ -317,11 +317,11 @@ func (s *realtimeSubscriber) close() {
 	s.retained, s.base, s.pending, s.held = 0, 0, nil, nil
 }
 
-func (h *realtimeHub) subscribeTransport(workspace, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, durable bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, since, true, acquire)
+	return h.subscribeLockedMode(workspace, workspaceID, since, true, acquire)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps

@@ -416,11 +416,16 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if creation == nil {
 			data.FormerMembers = s.formerMemberLookup(ctx, tx, &data)
 		}
+		readers := s.newIssueReadersLookup(ctx, tx, workspace, current)
+		data.IssueReaders = readers.readers
 		data.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		commentCount := len(data.Comments[ids[0]])
 		aggregate, err := tx.mutateWithIssueInbox(&data, mutate)
 		data.CollaborationUpdates = nil
-		data.FormerMembers = nil
+		data.FormerMembers, data.IssueReaders = nil, nil
+		if readers.err != nil {
+			return readers.err
+		}
 		traceMark(ctx, "mutate")
 		data.Members, data.TeamMembers = storedMembers, storedTeamMembers
 		if len(fields) > 0 {

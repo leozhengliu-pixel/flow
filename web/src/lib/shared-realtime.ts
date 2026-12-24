@@ -19,7 +19,7 @@
  */
 
 import { APPLIED_CURSOR_SCHEMA } from '@/lib/realtime-cache-limits'
-import { SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
+import { QUERY_WINDOW_STREAM_SCHEMA, SYNC_V2_STREAM_SCHEMA } from '@/lib/sync-wire'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { holdRealtimeLease, storageChannel } from './realtime-storage'
 
@@ -63,6 +63,7 @@ export interface SharedRealtimeEnv {
 
 export interface SharedRealtimeOptions {
   workspaceKey: string
+  workspaceId?: string
   /** Session owner. Tabs of different users never share a stream. */
   userId?: string
   schema?: number
@@ -125,8 +126,8 @@ function newTabId() {
   return `${Date.now().toString(36).padStart(9, '0')}-${random}`
 }
 
-export function realtimeChannelName(workspaceKey: string, userId?: string, schema?: number) {
-  return `flow:realtime:${encodeURIComponent(workspaceKey)}:${encodeURIComponent(userId || 'anonymous')}${schema === undefined ? '' : `:applied:${schema}`}`
+export function realtimeChannelName(workspaceKey: string, userId?: string, schema?: number, workspaceId?: string) {
+  return `flow:realtime:${encodeURIComponent(workspaceKey)}:${encodeURIComponent(userId || 'anonymous')}${schema === undefined ? '' : `:applied:${schema}`}${workspaceId ? `:${encodeURIComponent(workspaceId)}` : ''}`
 }
 
 function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cursor?: string; type?: string; head?: string } {
@@ -137,7 +138,8 @@ function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cu
     const type = typeof event.type === 'string' ? event.type : undefined
     if (type === 'connected') {
       const head = event.payload?.cursor
-      if ((schema === SYNC_V2_STREAM_SCHEMA) !== (event.payload?.schema === 2)) return { type }
+      const syncV2 = schema === SYNC_V2_STREAM_SCHEMA || schema === QUERY_WINDOW_STREAM_SCHEMA
+      if (syncV2 !== (event.payload?.schema === 2)) return { type }
       if (typeof head === 'string' && /^\d+$/.test(head) || Number.isSafeInteger(head) && head >= 0) return { type, head: String(head) }
       return { type }
     }
@@ -188,7 +190,7 @@ class SharedRealtime {
   constructor(options: SharedRealtimeOptions) {
     this.options = options
     this.env = { ...defaultEnv(), ...options.env }
-    this.name = options.localStore?.name ?? realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA)
+    this.name = options.localStore?.name ?? realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA, options.workspaceId)
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
     this.initialSince = options.cursor?.()

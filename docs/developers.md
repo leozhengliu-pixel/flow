@@ -106,7 +106,8 @@ the example values with properly URL-encoded values:
 The administrator chooses a workspace, reviews the permissions, and selects:
 
 1. All public teams, including public teams created later.
-2. All public teams plus explicitly selected private teams.
+2. All public teams plus explicitly selected teams that are private or take
+   members only by invitation.
 3. Only selected teams.
 
 Third-party application review, when enabled, must approve the requested scopes

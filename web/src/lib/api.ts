@@ -436,8 +436,9 @@ export function fetchSyncBatch(workspaceKey: string, keys: import('@/types/flow'
   return request<Omit<import('@/types/flow').SyncRecordBatch, 'items'> & { items: SyncWireRecord[] }>('/api/sync/batch', { ...init, headers: { 'X-Workspace-Key': workspaceKey, 'Content-Type': 'application/json' }, signal }).then(batch => modelRecordBatch(batch, projection))
 }
 
-export function fetchSyncChanges(workspaceKey: string, after: string, signal?: AbortSignal): Promise<import('@/types/flow').SyncChanges> {
+export function fetchSyncChanges(workspaceKey: string, after: string, signal?: AbortSignal, surface?: 'projects-page' | 'initiatives-page'): Promise<import('@/types/flow').SyncChanges> {
   const params = new URLSearchParams({ after, limit: '100', maxBytes: String(256 * 1024) })
+  if (surface) params.set('surface', surface)
   return request<import('@/types/flow').SyncChanges>(`/api/sync/changes?${params}`, { headers: { 'X-Workspace-Key': workspaceKey }, signal }).then(modelChanges)
 }
 

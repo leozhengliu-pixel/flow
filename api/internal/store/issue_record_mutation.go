@@ -402,10 +402,15 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if err != nil {
 			return err
 		}
+		var readers *issueReadersLookup
 		if editor != nil {
 			editor.install(&metadata)
 		} else {
 			metadata.FormerMembers = s.formerMemberLookup(ctx, tx, &metadata)
+			if !s.BoundedMetadataEnabled() {
+				readers = s.newIssueReadersLookup(ctx, tx, workspace, storedMetadata)
+				metadata.IssueReaders = readers.readers
+			}
 			metadata.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		}
 		if len(fields) > 0 && !slices.Contains(fields, "projects") {
@@ -420,8 +425,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		stopWorkRetry()
 		err = mutate(&metadata, target)
 		metadata.CollaborationUpdates = nil
-		metadata.FormerMembers = nil
+		metadata.FormerMembers, metadata.IssueReaders = nil, nil
 		metadata.CollaborationWork = nil
+		if readers != nil && readers.err != nil {
+			return readers.err
+		}
 		if editor != nil && editor.err != nil {
 			// A budget, coverage or cancellation failure of a bounded lookup
 			// the callback used; SQL errors keep the legacy warning.
