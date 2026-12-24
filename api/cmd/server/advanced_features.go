@@ -3560,6 +3560,22 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if index := issueIndexByID(data, issue.ID); index >= 0 {
 				issue = data.Issues[index]
 			}
+			// Return only visible links, without changing the links saved for other readers.
+			hiddenIssue := func(id string) bool {
+				if id == "" || id == issue.ID {
+					return false
+				}
+				target, err := issueByID(data, id)
+				return err != nil || !editors.allow(s, *target, data.Issues, "viewer")
+			}
+			if issue.ParentID != nil && hiddenIssue(*issue.ParentID) {
+				issue.ParentID = nil
+			}
+			issue.SubIssueIDs = slices.DeleteFunc(slices.Clone(issue.SubIssueIDs), hiddenIssue)
+			issue.SuggestedRelatedIDs = slices.DeleteFunc(slices.Clone(issue.SuggestedRelatedIDs), hiddenIssue)
+			issue.Relations = slices.DeleteFunc(slices.Clone(issue.Relations), func(link domain.IssueRelation) bool {
+				return hiddenIssue(link.IssueID) || hiddenIssue(link.RelatedIssueID)
+			})
 			restored = issue
 		case "project":
 			var value deletedProjectPayload

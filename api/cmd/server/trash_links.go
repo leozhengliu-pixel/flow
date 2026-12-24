@@ -152,7 +152,7 @@ func captureIssueLinks(data *domain.Bootstrap, id string) domain.TrashLinks {
 // its record, content, notifications, asks, SLAs and preferences go into the
 // entry, and its links on other records are detached (and recorded so a
 // restore re-attaches them). deletedWith names the issue whose deletion
-// cascaded to this sub-issue; children lists the root's sub-issues trashed
+// cascaded to this sub-issue; children lists its direct sub-issues trashed
 // before it. It returns the issue's collaboration document id.
 func trashIssue(data *domain.Bootstrap, id, deletedWith string, children []string) (string, error) {
 	documentID := "document_content_" + id
@@ -315,7 +315,7 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 	}
 	restoreIssueReferences(data, &data.Issues[index])
 	if parentID := data.Issues[index].ParentID; parentID != nil {
-		if parent := issueIndexByID(data, *parentID); parent >= 0 {
+		if parent := issueIndexByID(data, *parentID); parent >= 0 && !issueParentCreatesCycle(data, id, *parentID) {
 			data.Issues[parent].SubIssueIDs = appendUnique(data.Issues[parent].SubIssueIDs, id)
 		} else {
 			data.Issues[index].ParentID = nil
@@ -332,6 +332,9 @@ func restoreIssueLinks(data *domain.Bootstrap, id string, links *domain.TrashLin
 			continue
 		}
 		if data.Issues[child].ParentID == nil {
+			if issueParentCreatesCycle(data, childID, id) {
+				continue
+			}
 			parent := id
 			data.Issues[child].ParentID = &parent
 		}

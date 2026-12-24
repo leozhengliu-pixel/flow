@@ -52,14 +52,14 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		// Trash sub-issues deepest first. Keep detaches direct children.
-		var children []string
+		children := map[string][]string{}
 		if !keep {
 			if !bounded || !records {
 				descendants = issueDescendants(data, id, s.familyEditor(r))
 			}
 			for _, issue := range data.Issues {
-				if issue.ParentID != nil && *issue.ParentID == id {
-					children = append(children, issue.ID)
+				if issue.ParentID != nil {
+					children[*issue.ParentID] = append(children[*issue.ParentID], issue.ID)
 				}
 			}
 		}
@@ -69,13 +69,13 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		delete(payload, "issueAccess")
 		access := deletedIssueAccessEntries(data, append([]string{id}, descendants...))
 		for index := len(descendants) - 1; index >= 0; index-- {
-			documentID, err := trashIssue(data, descendants[index], id, nil)
+			documentID, err := trashIssue(data, descendants[index], id, children[descendants[index]])
 			if err != nil {
 				return err
 			}
 			trashed, documentIDs = append(trashed, descendants[index]), append(documentIDs, documentID)
 		}
-		documentID, err := trashIssue(data, id, "", children)
+		documentID, err := trashIssue(data, id, "", children[id])
 		if err != nil {
 			return err
 		}
