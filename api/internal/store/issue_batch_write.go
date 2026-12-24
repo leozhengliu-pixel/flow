@@ -748,6 +748,9 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err != nil {
 			return err
 		}
+		if err := lockCallbackCycles(ctx, tx, workspace, update.CycleID, loaded, data.Issues); err != nil {
+			return err
+		}
 		if _, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, rawBefore); err != nil {
 			return err
 		}

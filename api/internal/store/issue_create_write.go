@@ -347,6 +347,9 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			created.Project == nil || created.Project.ID != binding.target.project || created.State.ID != binding.target.state) {
 			return ErrAuthForbidden
 		}
+		if err := lockCallbackCycles(ctx, tx, workspace, input.CycleID, previous, changed); err != nil {
+			return err
+		}
 		if err := s.writeIssueCreateRows(ctx, tx, workspace, attempt.rows, changed, data); err != nil {
 			return err
 		}
@@ -496,11 +499,6 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		if session {
 			if err := binding.lock(ctx, point, actor, expires); err != nil {
 				return err
-			}
-			if cycle := optionalString(created.CycleID); cycle != "" && tx.dialect != "sqlite" {
-				if err := lockWorkflowTarget(ctx, tx, workspace, "cycles", cycle); err != nil {
-					return err
-				}
 			}
 			if binding.target.project != "" {
 				if err := binding.lockWorkflow(ctx, tx, workflowVersions); err != nil {

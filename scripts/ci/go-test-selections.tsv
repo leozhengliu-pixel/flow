@@ -2006,6 +2006,7 @@ dialect	./internal/store	TestIssueBatchEncodingOwnership
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete
 dialect	./internal/store	TestIssueBatchTargetReadOnlyBoundary
+dialect	./internal/store	TestIssueCallbackCycleEdit
 dialect	./internal/store	TestIssueCanonicalDifferential
 dialect	./internal/store	TestIssueCanonicalLargeAndRelease
 dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth

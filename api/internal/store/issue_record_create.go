@@ -190,6 +190,9 @@ func (s *SQLiteStore) createIssueRecords(ctx context.Context, workspace string, 
 		if err != nil {
 			return err
 		}
+		if err := lockCallbackCycles(ctx, tx, workspace, parent.CycleID, previous, metadata.Issues); err != nil {
+			return err
+		}
 		newCount := 0
 		var created domain.Issue
 		for _, issue := range metadata.Issues {

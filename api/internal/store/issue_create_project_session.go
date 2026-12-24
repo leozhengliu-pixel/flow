@@ -144,6 +144,26 @@ func (b issueCreateSession) readWorkflowVersions(ctx context.Context, reader met
 	return versions, rows.Err()
 }
 
+// Explicit targets were checked before the callback. Use NOWAIT for
+// automatic assignments because the issue rows can already be locked.
+func lockCallbackCycles(ctx context.Context, tx *sqlTx, workspace string, explicit *string, before map[string]domain.Issue, after []domain.Issue) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	held := map[string]bool{optionalString(explicit): true}
+	for i := range after {
+		id := optionalString(after[i].CycleID)
+		if id == "" || held[id] || id == optionalString(before[after[i].ID].CycleID) {
+			continue
+		}
+		if err := lockWorkflowTarget(ctx, tx, workspace, "cycles", id); err != nil {
+			return err
+		}
+		held[id] = true
+	}
+	return nil
+}
+
 // Check the selected state or cycle without waiting on a writer that may
 // itself need our authorization epoch.
 func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, field, id string) error {

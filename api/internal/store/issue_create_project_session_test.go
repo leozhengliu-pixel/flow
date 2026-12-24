@@ -464,10 +464,10 @@ func TestIssueCreateInlineWorkflowTargets(t *testing.T) {
 }
 
 func TestIssueCreateSessionCycleLock(t *testing.T) {
-	for _, shape := range []string{"simple", "project"} {
+	for _, shape := range []string{"simple", "project", "unbound"} {
 		t.Run(shape, func(t *testing.T) {
 			f, p := projectIssueFixture(t)
-			if shape == "simple" {
+			if shape != "project" {
 				p.input.ProjectID, p.input.StateID = nil, nil
 			}
 			ws := p.data.Workspace.URLKey
@@ -481,7 +481,11 @@ func TestIssueCreateSessionCycleLock(t *testing.T) {
 			if err := p.store.ReloadWorkspace(t.Context(), ws); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(p.bind(t), 15*time.Second)
+			ctx := ContextWithActor(t.Context(), p.data.Viewer)
+			if shape != "unbound" {
+				ctx = p.bind(t)
+			}
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
 			callback := func(data *domain.Bootstrap) error {
 				index := slices.IndexFunc(data.Cycles, func(c domain.Cycle) bool {
@@ -517,6 +521,17 @@ func TestIssueCreateSessionCycleLock(t *testing.T) {
 			}
 			if _, err := p.create(ctx, callback); err != nil || p.events.Load() != 1 {
 				t.Fatalf("cycle released: events=%d err=%v", p.events.Load(), err)
+			}
+			if shape == "unbound" {
+				p.input.CycleID = &cycle.ID
+				explicit := WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "field='cycles' AND record_key=?") {
+						t.Error("explicit cycle checked again")
+					}
+				})
+				if _, err := p.create(explicit, callback); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if shape == "simple" {
 				plain := WithSQLStatementObserver(ctx, func(q string) {

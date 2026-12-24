@@ -706,6 +706,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			!pointStatePostimage(previous, metadata.Issues, target, original, nextState)) {
 			return ErrBoundedMetadataCoverage
 		}
+		if err := lockCallbackCycles(ctx, tx, workspace, input.CycleID, previous, metadata.Issues); err != nil {
+			return err
+		}
 		target.Version = original.Version + 1
 		target.UpdatedAt = time.Now().UTC()
 		result = *target
