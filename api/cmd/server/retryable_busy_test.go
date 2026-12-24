@@ -326,6 +326,18 @@ func TestProtocolWriteErrors(t *testing.T) {
 	}
 }
 
+func TestUnknownCommitDoesNotRestartWrite(t *testing.T) {
+	restart, retry := &writeRestart{}, &authorizationRetry{}
+	ctx := context.WithValue(t.Context(), writeRestartKey{}, restart)
+	ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: &routeWriteRule{restarts: 1}})
+	ctx = context.WithValue(ctx, authorizationRetryKey{}, retry)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issues", nil)
+	err := errors.Join(store.ErrCommitOutcomeUnknown, store.ErrResourceAccessChanged, sql.ErrConnDone)
+	if (&server{}).restartWrite(r, err) || deferAuthorizationRetry(r, err) || restart.rolledBack || storeBusyRetryAfter(err) != 0 {
+		t.Fatal("unknown commit invited another write")
+	}
+}
+
 func TestBusyWriteKeepsRetryAfter(t *testing.T) {
 	restart, retry := &writeRestart{}, &authorizationRetry{}
 	ctx := context.WithValue(t.Context(), writeRestartKey{}, restart)

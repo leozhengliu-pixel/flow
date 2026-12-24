@@ -127,7 +127,7 @@ func deferAuthorizationRetry(r *http.Request, err error) bool {
 		return false // restartWrite repeats these, and never reloads the workspace.
 	}
 	retry, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry)
-	if retry == nil || errors.Is(err, store.ErrDatabaseWriteBusy) || !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrAccessChanged) {
+	if retry == nil || errors.Is(err, store.ErrCommitOutcomeUnknown) || errors.Is(err, store.ErrDatabaseWriteBusy) || !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrAccessChanged) {
 		return false
 	}
 	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold != nil {

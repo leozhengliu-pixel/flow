@@ -231,7 +231,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
-		"../../cmd/server/issue_record_authorization_read.go": "ca2e4d70494f5c96dcb9f4c2a7b23d99633e4642f7f529cab6c3e4271af7cdbf",
+		"../../cmd/server/issue_record_authorization_read.go": "834916ea5316fa8ab934a9d4e3929f57b2557fb79d18b1f3a3b8fd58bafdd6bc",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		// Reject a delayed profile edit using the existing callback image before changing the workspace.
@@ -245,7 +245,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Remember explicit read-only repeatable reads on network transactions without retaining or borrowing a source.
 		// The load-test hook samples the selected pool without retaining the caller or its source.
 		// The numbering pool choice preserves the rejection of bound workspace reads.
-		"database.go":               "ab7df23891efae82a85bace34fb9429b353e3ef6549456820f77f9bb0ccf0775",
+		"database.go":               "2494b917bec554c8ddc63fa0adb4897340c221b70b7b3dfd739eb9339c5bb6f7",
 		"issue_access_metadata.go":  "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":        "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":         "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",

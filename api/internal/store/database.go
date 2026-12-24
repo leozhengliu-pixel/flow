@@ -153,6 +153,7 @@ type commitHooks struct {
 
 type sqlTx struct {
 	*sql.Tx
+	readOnly bool
 	// Only native read-only network transactions with explicitly requested
 	// snapshot isolation. Keep manually wrapped or moving readers conservative.
 	repeatableRead      bool
@@ -439,6 +440,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		tx.commitStarted = !commitRolledBack(err)
 		if tx.commitStarted && tx.database != nil && tx.database.store != nil {
 			tx.markUnpublishedWorkspaces(tx.database.store, revisions)
+		}
+		if tx.commitStarted && !tx.readOnly {
+			return fmt.Errorf("%w: %w", ErrCommitOutcomeUnknown, err)
 		}
 		return err
 	}
@@ -1035,7 +1039,8 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 		return nil, err
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
-	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && options != nil && options.ReadOnly && options.Isolation == sql.LevelRepeatableRead
+	read.readOnly = options != nil && options.ReadOnly
+	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && read.readOnly && options.Isolation == sql.LevelRepeatableRead
 	read.watchMySQLRead(options)
 	return read, nil
 }

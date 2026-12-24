@@ -278,7 +278,7 @@ func (a *writeAdmission) sameWrite(b *writeAdmission) bool {
 // call it only when its writer has rolled back; it then returns at once.
 func (s *server) restartWrite(r *http.Request, err error) bool {
 	restart, admitted := writeRestartFrom(r), writeAdmissionFrom(r.Context())
-	if restart == nil || admitted == nil || !errors.Is(err, store.ErrResourceAccessChanged) {
+	if restart == nil || admitted == nil || errors.Is(err, store.ErrCommitOutcomeUnknown) || !errors.Is(err, store.ErrResourceAccessChanged) {
 		return false
 	}
 	restart.rolledBack = true

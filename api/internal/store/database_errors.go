@@ -51,6 +51,10 @@ func IsDatabaseError(err error) bool {
 	return false
 }
 
+// ErrCommitOutcomeUnknown keeps a failed COMMIT without a confirmed rollback
+// out of the retry paths used for errors from statements before COMMIT.
+var ErrCommitOutcomeUnknown = errors.New("commit outcome unknown")
+
 // ErrDatabaseWriteBusy means a database lock conflict prevented a mutation
 // from committing. Callers can retry the entire operation.
 var ErrDatabaseWriteBusy = errors.New("database write is busy")
@@ -61,7 +65,7 @@ var ErrDatabaseUnavailable = errors.New("database temporarily unavailable")
 
 // PreWriteDatabaseError marks retryable SQL read errors before a write starts.
 func PreWriteDatabaseError(err error) error {
-	if errors.Is(err, ErrDatabaseUnavailable) || (!errors.Is(err, context.DeadlineExceeded) && !IsDatabaseConnectionError(err)) {
+	if errors.Is(err, ErrCommitOutcomeUnknown) || errors.Is(err, ErrDatabaseUnavailable) || (!errors.Is(err, context.DeadlineExceeded) && !IsDatabaseConnectionError(err)) {
 		return err
 	}
 	return errors.Join(ErrDatabaseUnavailable, err)
@@ -191,6 +195,9 @@ func DatabaseErrorCode(err error) string {
 // databaseLockWait matches server replies that explicitly refuse a lock,
 // excluding connection failures and client-side commit timeouts.
 func databaseLockWait(err error) bool {
+	if errors.Is(err, ErrCommitOutcomeUnknown) {
+		return false
+	}
 	var mysqlErr *mysql.MySQLError
 	var pgErr *pgconn.PgError
 	switch {
@@ -243,6 +250,9 @@ func commitRolledBack(err error) bool {
 // lock cycle or a serialization conflict (MySQL 1213, PostgreSQL 40P01 and
 // 40001): nothing of it was written, so the whole attempt can run again.
 func databaseDeadlock(err error) bool {
+	if errors.Is(err, ErrCommitOutcomeUnknown) {
+		return false
+	}
 	var mysqlErr *mysql.MySQLError
 	var pgErr *pgconn.PgError
 	switch {

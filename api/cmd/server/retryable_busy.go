@@ -161,6 +161,8 @@ func logReadRefusal(w http.ResponseWriter, err error, retryAfter time.Duration) 
 
 func storeBusyRetryAfter(err error) time.Duration {
 	switch {
+	case errors.Is(err, store.ErrCommitOutcomeUnknown):
+		return 0
 	case errors.Is(err, store.ErrColdMetadataBusy):
 		return store.ColdMetadataBusyRetryAfter
 	case errors.Is(err, coordination.ErrWorkspaceLockBusy):

@@ -225,6 +225,37 @@ func (c commitErrorConn) Begin() (driver.Tx, error) { return c, nil }
 func (c commitErrorConn) Commit() error             { return c.failure }
 func (c commitErrorConn) Rollback() error           { return nil }
 
+func TestCommitRetryRequiresConfirmedRollback(t *testing.T) {
+	for _, tc := range []struct {
+		failure error
+		want    int
+	}{
+		{&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}, 2},
+		{&pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"}, 1},
+		{&mysql.MySQLError{Number: 1213, SQLState: [5]byte{'4', '0', '0', '0', '1'}}, 2},
+		{&mysql.MySQLError{Number: 1213}, 1},
+		{&mysql.MySQLError{Number: 1205}, 1},
+	} {
+		db := sql.OpenDB(commitErrorConnector{failure: tc.failure})
+		calls := 0
+		err := mutationAttempts(t.Context(), 2, func(ctx context.Context) error {
+			calls++
+			if calls > 1 {
+				return nil
+			}
+			raw, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			return (&sqlTx{Tx: raw, ctx: ctx}).Commit()
+		}, nil)
+		db.Close()
+		if calls != tc.want || tc.want == 2 && err != nil || tc.want == 1 && (!errors.Is(err, tc.failure) || errors.Is(err, ErrDatabaseWriteBusy)) {
+			t.Errorf("%v: attempts=%d, want %d, err=%v", tc.failure, calls, tc.want, err)
+		}
+	}
+}
+
 func TestCommitRolledBack(t *testing.T) {
 	rolledBack := []error{
 		&pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40001"}, &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "40P01"},
