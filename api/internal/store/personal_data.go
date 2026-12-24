@@ -295,58 +295,50 @@ func accountSignInEventsByTime(rows []accountSignInEventRow) []AccountSignInEven
 // AccountWorkspaces lists every workspace userID has a membership row in
 // (any status) or left, by key.
 func (s *SQLiteStore) AccountWorkspaces(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT workspace_id FROM workspace_memberships WHERE user_id=? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=?`, userID, userID)
-	if err != nil {
-		return nil, err
-	}
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	keys := []string{}
-	for _, id := range ids {
-		if _, key, ok := s.workspaceByID(id); ok {
-			keys = append(keys, key)
-		}
-	}
-	return keys, nil
+	return s.accountWorkspaceKeys(ctx, `SELECT workspace_id FROM workspace_memberships WHERE user_id=? UNION SELECT workspace_id FROM workspace_departures WHERE user_id=?`, userID, userID)
 }
 
 // SoleAdminWorkspaces lists the workspaces (by key) in which userID is the
 // only active owner or admin: deleting the account there would leave the
 // workspace without anyone who can manage it.
 func (s *SQLiteStore) SoleAdminWorkspaces(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.workspace_id FROM workspace_memberships m WHERE m.user_id=? AND m.status='active' AND m.role IN ('admin','owner')
+	return s.accountWorkspaceKeys(ctx, `SELECT m.workspace_id FROM workspace_memberships m WHERE m.user_id=? AND m.status='active' AND m.role IN ('admin','owner')
 		AND NOT EXISTS (SELECT 1 FROM workspace_memberships o JOIN auth_users u ON u.id=o.user_id
  WHERE o.workspace_id=m.workspace_id AND o.user_id<>m.user_id AND o.status='active' AND o.role IN ('owner','admin') AND u.active=1 AND u.deleted_at IS NULL)`, userID)
+}
+
+func (s *SQLiteStore) accountWorkspaceKeys(ctx context.Context, ids string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT workspace_id, workspace_key FROM workspace_states WHERE workspace_id IN (`+ids+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
+	type workspace struct{ ID, Key string }
+	var workspaces []workspace
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var w workspace
+		if err := rows.Scan(&w.ID, &w.Key); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		ids = append(ids, id)
+		workspaces = append(workspaces, w)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	keys := []string{}
-	for _, id := range ids {
-		if _, key, ok := s.workspaceByID(id); ok {
-			keys = append(keys, key)
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(workspaces))
+	for _, w := range workspaces {
+		if _, key, ok := s.workspaceByID(w.ID); !ok || key != w.Key {
+			if err := s.ReloadWorkspace(ctx, w.Key); err != nil {
+				return nil, errors.Join(ErrDatabaseWriteBusy, err)
+			}
+			if _, key, ok := s.workspaceByID(w.ID); !ok || key != w.Key {
+				return nil, ErrDatabaseWriteBusy
+			}
 		}
+		keys = append(keys, w.Key)
 	}
 	return keys, nil
 }
