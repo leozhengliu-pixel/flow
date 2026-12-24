@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -56,11 +57,12 @@ func noticeTestView(t *testing.T, f scaleFixture) *SQLiteStore {
 }
 
 type documentNoticeResult struct {
-	Content, Versions                   [][]string
-	Signals                             []notificationSignal
-	Change                              CommittedChange
-	Event, Aggregate, Payload, Previous string
-	Unread                              int
+	Document, Content, Versions [][]string
+	Signals                     []notificationSignal
+	Change                      CommittedChange
+	Event, Aggregate, Payload   string
+	Previous                    sql.NullString
+	Unread                      int
 }
 
 func noticeResultRows(t *testing.T, tx *sqlTx, workspace, query string) [][]string {
@@ -103,14 +105,13 @@ func noticeResult(t *testing.T, e *residentDocumentEdit, scalar bool) documentNo
 	}
 	defer tx.Rollback()
 	if scalar {
-		err = e.writeNotificationDelta(ctx, tx)
-	} else {
-		err = e.writeNotifications(ctx, tx)
+		if err = e.writeRows(ctx, tx); err == nil {
+			err = e.writeNotificationDelta(ctx, tx)
+		}
+	} else if err = e.writeNotifications(ctx, tx); err == nil {
+		err = e.writeRows(ctx, tx)
 	}
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.writeRows(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	var outcome residentWriteOutcome
@@ -121,11 +122,12 @@ func noticeResult(t *testing.T, e *residentDocumentEdit, scalar bool) documentNo
 		t.Fatal(err)
 	}
 	var result documentNoticeResult
+	result.Document = noticeResultRows(t, tx, e.workspace, `SELECT record_key,collection_order,data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' ORDER BY record_key`)
 	result.Content = noticeResultRows(t, tx, e.workspace, `SELECT kind,resource_id,id,created_at,data,owner_id,parent_id,status,next_attempt_at,record_version FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,id`)
 	result.Versions = noticeResultRows(t, tx, e.workspace, `SELECT field,record_key,version,deleted FROM record_versions WHERE workspace_key=? ORDER BY field,record_key`)
 	result.Signals = slices.Clone(tx.signals)
 	var journal []byte
-	if err := tx.QueryRowContext(ctx, `SELECT j.payload,d.event_type,d.aggregate_id,d.payload,COALESCE(d.previous_values,d.payload)
+	if err := tx.QueryRowContext(ctx, `SELECT j.payload,d.event_type,d.aggregate_id,d.payload,d.previous_values
  FROM domain_events d JOIN record_journal_events l ON l.event_id=d.id AND l.workspace_id=d.workspace_id
  JOIN record_journal j ON j.id=l.journal_id AND j.workspace_id=l.workspace_id WHERE d.id=?`, outcome.event.ID).Scan(&journal, &result.Event, &result.Aggregate, &result.Payload, &result.Previous); err != nil {
 		t.Fatal(err)
@@ -149,7 +151,7 @@ func compareNoticeResults(t *testing.T, e *residentDocumentEdit) {
 	want, got := noticeResult(t, e, true), noticeResult(t, e, false)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("scalar comparison: rows=%t versions=%t signals=%t journal=%t event=%t unread=%d/%d",
-			reflect.DeepEqual(got.Content, want.Content), reflect.DeepEqual(got.Versions, want.Versions), slices.Equal(got.Signals, want.Signals), reflect.DeepEqual(got.Change, want.Change),
+			reflect.DeepEqual(got.Document, want.Document) && reflect.DeepEqual(got.Content, want.Content), reflect.DeepEqual(got.Versions, want.Versions), slices.Equal(got.Signals, want.Signals), reflect.DeepEqual(got.Change, want.Change),
 			got.Event == want.Event && got.Payload == want.Payload && got.Aggregate == want.Aggregate && got.Previous == want.Previous, got.Unread, want.Unread)
 	}
 }
@@ -332,6 +334,50 @@ func TestDocumentNoticeCollision(t *testing.T) {
 	if err := view.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery')`, e.workspace).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("remaining=%d err=%v", remaining, err)
 	}
+	if view.dialect != "sqlite" {
+		t.Run("peer insert", func(t *testing.T) {
+			edit := prepareNoticeEdit(t, f, view, func(data *domain.Bootstrap) { addDocumentNotices(data, 201, "email") })
+			writer, err := view.db.BeginTx(t.Context(), view.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback()
+			// The peer commits after the locking read and the first insert pages.
+			committed := false
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if !strings.HasPrefix(q, contentRecordUpsertPrefix) || args[1] != "notification" || args[len(args)-7] != "notice-00201" {
+					return
+				}
+				peer, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer peer.Rollback()
+				n := edit.data.Notifications[0]
+				n.ReadAt = &n.CreatedAt
+				if err := writeContentRecord(t.Context(), peer, edit.workspace, "notification", noticeDocument, n); err != nil {
+					t.Fatal(err)
+				}
+				if err := peer.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				committed = true
+			})
+			if err := edit.writeNotifications(ctx, writer); !committed || err != residentFallback("content rows changed") || len(writer.signals) != 0 {
+				t.Fatalf("peer committed=%t err=%v signals=%d", committed, err, len(writer.signals))
+			}
+			if err := writer.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			compareNoticeResults(t, prepareNoticeEdit(t, f, view, func(data *domain.Bootstrap) {
+				if len(data.Notifications) != 1 || data.Notifications[0].ReadAt == nil || len(data.NotificationDeliveries) != 0 {
+					t.Fatal("expected only the peer's read notice")
+				}
+				addDocumentNotices(data, 8, "email")
+			}))
+		})
+	}
+
 }
 
 func TestDocumentNoticeRetry(t *testing.T) {
