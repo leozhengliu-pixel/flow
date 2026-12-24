@@ -275,5 +275,12 @@ func (s *SQLiteStore) lockSCIMUserRoles(ctx context.Context, tx *sqlTx, ws, user
 		}
 	}
 	v, err := s.lockViewerAfterMemberships(ctx, tx, ws, user)
-	return v, admins, err
+	if err != nil {
+		return v, nil, err
+	}
+	current, err := scimAdministrators(ctx, tx, ws)
+	if err == nil && !slices.Equal(current, admins) {
+		return v, nil, ErrConcurrentWrite
+	}
+	return v, slices.DeleteFunc(admins, func(id string) bool { return id == user }), err
 }

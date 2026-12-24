@@ -1943,6 +1943,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	if err != nil {
 		return InvitationAcceptance{}, err
 	}
+	if isWorkspaceAdminRole(role) {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
+	}
 	// After the commit: the directory write takes the workspace lock.
 	s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), metadata.Workspace.URLKey, userID)
 	return InvitationAcceptance{Membership: domain.WorkspaceMembership{Workspace: metadata.Workspace, Role: titleRole(role), JoinedAt: now, IssueCount: len(metadata.Issues)}, InvitationID: id, InviterID: inviterID, Changes: changes}, nil
@@ -2021,9 +2024,35 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 		return err
 	}
 	s.reloadReplacedViewer(ctx, replaced)
+	if isWorkspaceAdminRole(role) {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
+	}
 	// A member who becomes a guest may lose teams' issues.
 	s.accountAccessChanged(userID)
 	return nil
+}
+
+// Restart at the account lock after the membership commits.
+func (s *SQLiteStore) releaseSCIMAdministrators(ctx context.Context, ws, user string) {
+	ctx = context.WithoutCancel(ctx)
+	var changes SCIMGroupChanges
+	var replaced string
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		v, admins, err := s.lockSCIMUserRoles(ctx, tx, ws, user)
+		if err != nil {
+			return err
+		}
+		replaced, err = s.applySCIMRoles(ctx, tx, v, admins, &changes)
+		return err
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "directory administrator update deferred", "workspace", ws, "error", err)
+		return
+	}
+	s.reloadReplacedViewer(ctx, replaced)
+	for id := range changes.RolesAfter {
+		s.accountAccessChanged(id)
+	}
 }
 
 func (s *SQLiteStore) SuspendMember(ctx context.Context, workspaceID, userID string) error {
@@ -2084,6 +2113,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		return err
 	}
 	if status == "active" {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	} else {
 		s.accountAccessChanged(userID)

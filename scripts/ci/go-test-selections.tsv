@@ -2065,6 +2065,7 @@ dialect	./internal/store	TestRetainedUploadWarmReloadBound
 dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
+dialect	./internal/store	TestSCIMAdministratorAfterWorkspaceChange
 dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMEmailVerificationOnActivation
 dialect	./internal/store	TestSCIMGroupAccountIDCase

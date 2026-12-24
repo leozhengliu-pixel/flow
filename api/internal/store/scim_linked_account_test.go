@@ -328,3 +328,65 @@ func TestSCIMEmailVerificationOnActivation(t *testing.T) {
 		})
 	}
 }
+
+func TestSCIMAdministratorAfterWorkspaceChange(t *testing.T) {
+	for _, action := range []string{"accept", "appoint", "resume"} {
+		t.Run(action, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			ctx, ws := t.Context(), f.data.Workspace.ID
+			if err := f.MutateWorkspace(WithColdWork(ctx, "directory fixture"), f.data.Workspace.URLKey, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error { data.WorkspaceSettings.SCIMEnabled = true; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.CreateSCIMToken(ctx, ws, "directory"); err != nil {
+				t.Fatal(err)
+			}
+			in := SCIMUserInput{UserName: ws + "-first@example.test", Role: "admin", RoleExplicit: true, Active: true}
+			first, err := f.CreateSCIMUser(ctx, ws, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.SuspendMember(ctx, ws, f.data.Viewer.ID); err != nil {
+				t.Fatal(err)
+			}
+			in.Role = "member"
+			if _, err := f.UpdateSCIMUser(ctx, ws, first.User.ID, in); err != nil {
+				t.Fatal(err)
+			}
+			check := func(id, want string) {
+				t.Helper()
+				if role, status, err := f.WorkspaceRole(ctx, ws, id); err != nil || role != want || status != "active" {
+					t.Fatalf("want %s, got %s %s: %v", want, role, status, err)
+				}
+			}
+			check(first.User.ID, "admin")
+			switch action {
+			case "accept":
+				u, _, err := f.Register(ctx, "Joining", ws+"-next@example.test", "test-password")
+				if err != nil {
+					t.Fatal(err)
+				}
+				next, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: u.Email, Active: true, RoleExplicit: true, Role: "admin"})
+				if err != nil || next.Invitation == nil {
+					t.Fatalf("invitation: %v", err)
+				}
+				check(first.User.ID, "admin")
+				if _, err := f.AcceptInvitation(ctx, next.Invitation.Token, u.ID); err != nil {
+					t.Fatal(err)
+				}
+				check(u.ID, "admin")
+			case "appoint":
+				u := originTestMember(t, f.SQLiteStore, f.data, "Next "+ws)
+				if err := f.UpdateMemberRole(ctx, ws, u.ID, "admin"); err != nil {
+					t.Fatal(err)
+				}
+				check(u.ID, "admin")
+			case "resume":
+				if err := f.ResumeMember(ctx, ws, f.data.Viewer.ID); err != nil {
+					t.Fatal(err)
+				}
+				check(f.data.Viewer.ID, "owner")
+			}
+			check(first.User.ID, "member")
+		})
+	}
+}
