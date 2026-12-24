@@ -24,6 +24,7 @@ type mentionAppPolicy struct {
 	teamIDs       []string // teams of the commented resource; nil when unknown (the store decides)
 	notes         []string
 	mentionedApps []domain.User
+	publicTeams   map[string]bool
 }
 
 func (m *mentionResolver) addApp(user domain.User) {
@@ -120,14 +121,10 @@ func (m *mentionResolver) appRefusal(app domain.User) string {
 	}
 	if policy.teamIDs != nil {
 		covered := slices.ContainsFunc(policy.teamIDs, func(id string) bool {
-			if slices.Contains(app.AppTeamIDs, id) {
-				return true
+			if policy.publicTeams != nil {
+				return slices.Contains(app.AppTeamIDs, id) || app.AppAllPublicTeams && policy.publicTeams[id]
 			}
-			if !app.AppAllPublicTeams {
-				return false
-			}
-			index := slices.IndexFunc(m.data.Teams, func(team domain.Team) bool { return team.ID == id })
-			return index >= 0 && !m.data.Teams[index].Private && m.data.Teams[index].RetiredAt == nil
+			return app.WorksInTeam(id, m.data.Teams, m.data.TeamSettings)
 		})
 		if !covered {
 			return "the app has no access to this team"
@@ -201,6 +198,7 @@ func mentionTeamIDs(data domain.Bootstrap, targetID string) []string {
 func (s *server) mcpCommentMentionDocument(ctx context.Context, actor mcpActor, data *domain.Bootstrap, targetID, body string) (map[string]any, *mentionAppPolicy) {
 	resolver := s.mcpMentionResolver(ctx, actor, data, body)
 	resolver.enableAppMentions(actor.User, data.ViewerRole, data.WorkspaceSettings.PreventGuestAgents, mentionTeamIDs(*data, targetID))
+	resolver.appPolicy.publicTeams = actor.mentionPublicTeams
 	document := resolver.companionDocument(body)
 	if document == nil && !mentionMarkdownRepresentable(body) {
 		// Tables, images, nested lists and HTML keep the markdown authoritative, so no node is stored.
