@@ -17,8 +17,9 @@ type issueReadRetryKey struct{}
 
 type issueReadAttempt struct {
 	*store.IssueReadSnapshot
-	request http.Request
-	detail  issueDetailStart
+	request     http.Request
+	collections store.WriteCollections
+	detail      issueDetailStart
 }
 
 func pinnedProjectList(r *http.Request) bool {
@@ -27,7 +28,18 @@ func pinnedProjectList(r *http.Request) bool {
 }
 
 func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace string) bool {
-	read, err := s.store.BeginIssueReadSnapshot(r.Context(), workspace)
+	var fields store.WriteCollections
+	if body := requestDocumentBody(r); body != nil && documentBodyRoute(r) {
+		fields.Documents = true
+		fields.Projects = r.Method == http.MethodPatch || body.input.ProjectIDs != nil
+	} else if boundedIssuePointPatchRequest(r) {
+		var input domain.IssueUpdateInput
+		if peekStrictRequestJSON(r, &input) {
+			fields.Projects = input.ProjectID != nil && *input.ProjectID != ""
+			fields.Cycles = input.CycleID != nil && *input.CycleID != ""
+		}
+	}
+	read, err := s.store.BeginIssueReadSnapshot(r.Context(), workspace, &fields)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return false
@@ -46,7 +58,7 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		issueRecordsErrorFor(w, r, store.ErrBoundedMetadataCoverage)
 		return false
 	}
-	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, detail: startIssueDetail()}
+	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
 	ctx := read.Context()
 	if r.URL.Path == "/api/search" {
 		ctx = read.SearchContext()

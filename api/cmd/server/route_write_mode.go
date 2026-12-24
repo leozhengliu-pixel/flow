@@ -152,8 +152,9 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	read := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	pinned, epoch := read.Authority()
 	admitted.epoch = epoch
+	installed := read.collections.NeedsInstalledWrite()
 	allowed, err := false, error(nil)
-	if workspaceID != "" && pinned == workspaceID {
+	if !installed && workspaceID != "" && pinned == workspaceID {
 		allowed, err = admitted.rule.grant(s, r, admitted)
 	}
 	var authority *store.WriteAuthority
@@ -177,6 +178,14 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	*r = *r.WithContext(context.WithValue(live, writeAdmissionKey{}, admitted))
 	if err == nil {
 		err = endErr
+	}
+	if err == nil && installed && workspaceID != "" && pinned == workspaceID {
+		if !s.authorizeInstalledWrite(w, r) {
+			return false
+		}
+		// The handler now uses the ordinary writer, including on a document create.
+		*r = *r.WithContext(context.WithValue(r.Context(), writeAdmissionKey{}, nil))
+		return true
 	}
 	if err == nil && allowed {
 		if admitted.key == nil {

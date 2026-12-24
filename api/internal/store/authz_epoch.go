@@ -236,6 +236,12 @@ func (s *SQLiteStore) accessStampAndEpochFrom(ctx context.Context, reader metada
 // The optional coverage result belongs to this statement's snapshot. Only
 // live delivery consumes it, within the read transaction that requested it.
 func (s *SQLiteStore) readAccessStamp(ctx context.Context, reader metadataRowReader, workspace string, gaps *int) (copyStamp, string, error) {
+	return s.readAccessStampForWrite(ctx, reader, workspace, gaps, nil)
+}
+
+// Check collection storage alongside the stamp before granting a row write.
+// Old workspace rows can also lack a documents manifest until the first create.
+func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metadataRowReader, workspace string, gaps *int, fields *WriteCollections) (copyStamp, string, error) {
 	var stamp copyStamp
 	if !s.db.journalReady.Load() {
 		err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, []any{workspace, cacheKindMetadata, workspace}, &stamp.workspaceID, &stamp.revision)
@@ -247,6 +253,21 @@ func (s *SQLiteStore) readAccessStamp(ctx context.Context, reader metadataRowRea
 	query := `SELECT ` + metadataStampColumns + `,COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=` + recordJournalIdentitySQL(s.dialect, "workspace_states.workspace_id") + `),0),m.generation,m.enabled`
 	args := []any{workspace, cacheKindMetadata}
 	dest := []any{&stamp.workspaceID, &stamp.revision, &epoch, &generation, &enabled}
+	if fields != nil {
+		if fields.Documents {
+			query += "," + s.jsonText("data", metadataCollectionsKey+".documents")
+			query += ",CASE WHEN " + journalNoInlineDocumentsSQL(s.dialect, "data") + " THEN 0 ELSE 1 END"
+			dest = append(dest, &fields.documents, &fields.inlineDocuments)
+		}
+		if fields.Projects {
+			query += ",CASE WHEN " + journalNoInlineArraySQL(s.dialect, "data", "projects") + " THEN 0 ELSE 1 END"
+			dest = append(dest, &fields.projects)
+		}
+		if fields.Cycles {
+			query += ",CASE WHEN " + journalNoInlineArraySQL(s.dialect, "data", "cycles") + " THEN 0 ELSE 1 END"
+			dest = append(dest, &fields.cycles)
+		}
+	}
 	if gaps != nil {
 		coverage, values := recordJournalCoverageSQL(reader, workspace)
 		query += ", (" + coverage + ")"

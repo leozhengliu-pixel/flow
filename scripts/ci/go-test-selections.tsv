@@ -300,6 +300,7 @@ dialect	./cmd/server	TestDocumentUpdateLargePeerMergeLimitedDifferential
 dialect	./cmd/server	TestDocumentUpdatePeerDifferential
 dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
 dialect	./cmd/server	TestDocumentWithAnEmptyProject
+dialect	./cmd/server	TestDocumentWritesOfInlineDocuments
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange
 dialect	./cmd/server	TestEditAnswerOfToolRecordsNamedFields
@@ -326,6 +327,7 @@ dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestFirstDocumentOfAnOldWorkspaceRow
 dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxListWhileAWriteHoldsTheWorkspace
@@ -1220,6 +1222,7 @@ dialect	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
 dialect	./cmd/server	TestWriteChainHotBoundaries
 dialect	./cmd/server	TestWritePolicyReadStalled
 dialect	./cmd/server	TestWritesMovePolicyEpochOnlyForAccess
+dialect	./cmd/server	TestWritesNamingInlineProjectsAndCycles
 dialect	./internal/store	TestAPIKeyUseDifferential
 dialect	./internal/store	TestAccountCancellationAdmissionAndStageFailure
 dialect	./internal/store	TestAccountCollectionAdmission

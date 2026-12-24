@@ -50,7 +50,22 @@ func issueRecordSQLSnapshot(ctx context.Context) bool {
 	return pinned
 }
 
-func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace string) (_ *IssueReadSnapshot, err error) {
+// WriteCollections names the arrays a write needs as individual rows.
+type WriteCollections struct {
+	Documents, Projects, Cycles       bool
+	documents                         sql.NullString
+	inlineDocuments, projects, cycles int
+}
+
+func (c WriteCollections) NeedsInstalledWrite() bool {
+	return c.Documents && (c.documents.String != "array" || c.inlineDocuments != 0) || c.projects != 0 || c.cycles != 0
+}
+
+func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace string, requested ...*WriteCollections) (_ *IssueReadSnapshot, err error) {
+	var fields *WriteCollections
+	if len(requested) > 0 {
+		fields = requested[0]
+	}
 	if !s.BoundedMetadataEnabled() || !s.RecordJournalReady() || workspace == "" {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -82,7 +97,7 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	read.hold.begin(started, &cost)
 	snapshot := workspaceRead{database: s.db, workspace: workspace, reader: read.tx}
 	pinned := context.WithValue(ctx, workspaceReadKey{}, snapshot)
-	stamp, epoch, err := s.accessStampAndEpoch(pinned, workspace)
+	stamp, epoch, err := s.readAccessStampForWrite(pinned, s.db, workspace, nil, fields)
 	if err != nil {
 		return nil, err
 	}
