@@ -254,3 +254,41 @@ func TestRealtimeReplayLimitLiveHandoff(t *testing.T) {
 		t.Fatal("expected a resync for a gap")
 	}
 }
+
+func TestRealtimeReplayAboveHead(t *testing.T) {
+	for _, journal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("journal=%t", journal), func(t *testing.T) {
+			d := newScaleDatabase(t)
+			head := seedReplayRows(t, d, 1, journal) + 1
+			since := head + 100
+			s := &server{store: d.repo, realtime: newTestRealtimeHub(t)}
+			r := scaleRequest(d.key, d.users[0])
+			if journal {
+				r.URL.RawQuery += "&sync=2"
+				r = s.attachSyncStream(r, d.workspaceID, since)
+			}
+			sub, stop := s.realtime.subscribeTransport(d.key, d.workspaceID, "", true, s.realtime.budget.acquire)
+			defer stop()
+			w := httptest.NewRecorder()
+			cursor, ok := s.replayChanges(w, r, d.workspaceID, since, w)
+			if !ok || bytes.Count(w.Body.Bytes(), []byte("data: ")) != 1 || !bytes.Contains(w.Body.Bytes(), []byte(`"type":"workspace.resync_required"`)) {
+				t.Fatal("expected a single resync")
+			}
+			if cursor != head {
+				t.Errorf("cursor=%d, want head %d", cursor, head)
+			}
+			w.Body.Reset()
+			seq := seedReplayRows(t, d, 1, journal) + 1
+			event := domain.RealtimeEvent{ID: fmt.Sprintf("%s-%d", d.workspaceID, seq), Seq: seq, Type: "workspace_preferences.updated"}
+			want := fmt.Sprintf(`"seq":%d,`, seq)
+			if journal {
+				event.Type = "issue.updated"
+				want = fmt.Sprintf("id: %d\n", seq)
+			}
+			s.realtime.publish(d.key, event)
+			if !s.writeRealtimeBatch(w, r, sub, drainRealtime(sub.channel), true, cursor) || bytes.Count(w.Body.Bytes(), []byte("data: ")) != 1 || !bytes.Contains(w.Body.Bytes(), []byte(want)) {
+				t.Fatalf("expected one live change at %d, got %.300s", seq, w.Body.String())
+			}
+		})
+	}
+}

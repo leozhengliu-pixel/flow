@@ -543,6 +543,7 @@ dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
 dialect	./cmd/server	TestRealtimeNotificationFollowsKeyTeams
+dialect	./cmd/server	TestRealtimeReplayAboveHead
 dialect	./cmd/server	TestRealtimeReplayLimit
 dialect	./cmd/server	TestRealtimeReplayLimitJournal
 dialect	./cmd/server	TestRealtimeReplayLimitLiveHandoff
