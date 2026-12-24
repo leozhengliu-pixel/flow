@@ -614,7 +614,7 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		// A checkpoint can arrive on a newer base after authorization.
 		// Only an unversioned metadata edit can follow that base again.
-		if round == 3 || round == 2 && (input.ExpectedVersion != nil || input.ExpectedContentVersion != nil || installedDocumentTextSave(r)) {
+		if round == 3 || round == 2 && (input.ExpectedVersion != nil || input.ExpectedContentVersion != nil || documentCarriesText(input)) {
 			writeVersionConflict(w, nil)
 			return
 		}
@@ -641,12 +641,16 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func documentCarriesText(input documentInput) bool {
+	return input.Title != nil || documentBodyFields(input) || input.SnapshotDelta != nil || input.TemplateID != nil || len(input.DocumentUpdateIDs) != 0
+}
+
 func retryDocumentCheckpoint(r *http.Request, input documentInput, err error) bool {
 	if !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) || errors.Is(err, store.ErrCommitOutcomeUnknown) {
 		return false
 	}
 	a := writeAdmissionFrom(r.Context())
-	return installedDocumentTextSave(r) || a != nil && !a.installed && !a.documentReadOnly && a.documentID != "" && !documentTextSave(input)
+	return installedDocumentTextSave(r) || a != nil && !a.installed && !a.documentReadOnly && a.documentID != ""
 }
 
 type documentCheckpointInstall struct {
@@ -1028,7 +1032,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
-		if errors.Is(err, store.ErrDatabaseWriteBusy) {
+		if errors.Is(err, store.ErrDatabaseWriteBusy) && (errors.Is(err, store.ErrCommitOutcomeUnknown) || !errors.Is(err, store.ErrDocumentSavePendingCheckpoint)) {
 			writeStoreBusy(w, err)
 		} else if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
