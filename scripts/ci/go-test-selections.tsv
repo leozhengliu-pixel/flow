@@ -321,6 +321,7 @@ dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestIssueInboxMergedActivity
+dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
 dialect	./cmd/server	TestIssueReleaseProjection

@@ -3,6 +3,9 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,5 +129,84 @@ func TestAdvancedScheduleReplacesDeletedReminder(t *testing.T) {
 	}
 	if got := oneUnreadNotice(t, f, f.admin, project.ID); got.ID != first.ID || !got.UpdatedAt.After(first.UpdatedAt) {
 		t.Fatalf("expected refreshed reminder %s, got %+v", first.ID, got)
+	}
+}
+
+// Delivery selection follows the notice read and precedes the first issue
+// write. Commit a read on a second connection at exactly that point.
+func TestIssueInboxReadBeforeEditLock(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	cfg := scaleTestDatabaseConfig(t, store.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "inbox.db")}, 4)
+	open := func() *store.SQLiteStore {
+		repo, err := store.OpenDatabase(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = repo.Close() })
+		return repo
+	}
+	f := scaleNewServerFixture(t, open())
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	recipient, user := f.join(t, "Subscriber", "member", team)
+	peer := open()
+	api := f.host.URL + "/api/"
+	for _, action := range []string{"single", "markRead", "markAllRead"} {
+		t.Run(action, func(t *testing.T) {
+			issue := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"teamId": team, "title": action}, workspace, 201)
+			path := api + "issue-records/" + issue.ID
+			authRequest[domain.Issue](t, f.admin, "PATCH", path, map[string]string{"title": "First"}, workspace, 200)
+			first := oneUnreadNotice(t, f, recipient, issue.ID)
+			authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
+			method, body := "PATCH", `{"title":"Second"}`
+			if action == "markAllRead" {
+				method, path, body = "POST", api+"issues/batch", fmt.Sprintf(`{"issueIds":[%q],"update":{"title":"Second"}}`, issue.ID)
+			}
+			r := httptest.NewRequest(method, path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Workspace-Key", workspace)
+			for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+				r.AddCookie(cookie)
+			}
+			read, locks := false, 0
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.HasPrefix(q, "SELECT id,data") && len(args) > 1 && args[1] == "notification" {
+					locks++
+				}
+				if read || !strings.Contains(q, "kind='delivery' AND parent_id IN (") {
+					return
+				}
+				read = true
+				if action == "single" {
+					n, err := peer.UpdateNotificationRecord(t.Context(), workspace, user.ID, first.ID, "notification.updated", nil, func(n *domain.Notification) {
+						now := time.Now().UTC()
+						n.ReadAt, n.UpdatedAt = &now, now
+					})
+					if err != nil || n.ReadAt == nil {
+						t.Errorf("single read: %v", err)
+					}
+					return
+				}
+				input := domain.NotificationBatchInput{Action: action}
+				if action == "markRead" {
+					input.IDs = []string{first.ID}
+				}
+				if count, err := peer.BatchNotificationRecords(t.Context(), workspace, user.ID, input, nil); err != nil || count < 1 {
+					t.Errorf("batch matched %d: %v", count, err)
+				}
+			})
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+			if w.Code != 200 || !read || locks == 0 || cfg.Driver != "sqlite" && locks != 1 {
+				t.Fatalf("status %d, read %t, locks %d", w.Code, read, locks)
+			}
+			got := oneUnreadNotice(t, f, recipient, issue.ID)
+			if got.ID != first.ID || got.OccurrenceCount != 1 || !got.CreatedAt.After(first.CreatedAt) || !got.Favorite || got.FavoritedAt == nil {
+				t.Fatal("expected one fresh unread occurrence with its favorite")
+			}
+			next := authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+got.ID, map[string]bool{"read": true}, workspace, 200)
+			if next.ReadAt == nil {
+				t.Fatal("later read missing")
+			}
+		})
 	}
 }
