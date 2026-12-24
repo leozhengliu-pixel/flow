@@ -41,17 +41,7 @@ function addRequestShortcut(mac = isMacPlatform()) {
   return mac ? 'Ctrl R' : 'Ctrl Alt R'
 }
 
-/**
- * The reference app's customer page (CustomerPage.Zn): header with the "Customers ›" breadcrumb, favorite and
- * customer menu, copy-URL and notification buttons; the top section (logo, name, domains, edit,
- * Status / Tier / Revenue / Size / Owner); and the Requests list.
- */
-export function CustomerDetailPage({
-  data,
-  customer,
-  onBack,
-  onReload,
-}: {
+interface CustomerDetailPageProps {
   data: BootstrapData
   customer: Customer
   onBack: () => void
@@ -59,7 +49,19 @@ export function CustomerDetailPage({
   onReload: (issueIds?: string[]) => Promise<void>
   /** Kept for callers; rows link to issues and projects directly. */
   onOpenResource?: (type: 'issue' | 'project', id: string) => void
-}) {
+}
+
+/**
+ * The reference app's customer page (CustomerPage.Zn): header with the "Customers ›" breadcrumb, favorite and
+ * customer menu, copy-URL and notification buttons; the top section (logo, name, domains, edit,
+ * Status / Tier / Revenue / Size / Owner); and the Requests list.
+ */
+export function CustomerDetailPage(props: CustomerDetailPageProps) {
+  const { workspace, viewer } = props.data
+  return <CustomerPage key={JSON.stringify([workspace.id, workspace.urlKey, viewer.id, props.customer.id])} {...props}/>
+}
+
+function CustomerPage({ data, customer, onBack, onReload }: CustomerDetailPageProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const workspace = data.workspace.urlKey
@@ -70,8 +72,6 @@ export function CustomerDetailPage({
   const [view, setViewState] = useState<CustomerPageViewPreferences>(readCustomerPageView)
   const setView = (next: CustomerPageViewPreferences) => { setViewState(next); writeCustomerPageView(next) }
   const [showArchived, setShowArchivedState] = useState(() => readFlag(showArchivedStorageKey(customer.id)))
-  const [seenCustomerId, setSeenCustomerId] = useState(customer.id)
-  if (seenCustomerId !== customer.id) { setSeenCustomerId(customer.id); setShowArchivedState(readFlag(showArchivedStorageKey(customer.id))) }
   const toggleShowArchived = () => setShowArchivedState(current => { writeFlag(showArchivedStorageKey(customer.id), !current); return !current })
 
   const requests = useMemo(() => data.customerRequests.filter(request => request.customerId === customer.id), [data.customerRequests, customer.id])
@@ -249,7 +249,13 @@ function writeFlag(key: string, value: boolean) {
  */
 function useCustomerRequestIssues(data: BootstrapData, requests: BootstrapData['customerRequests']) {
   const [fetched, setFetched] = useState<ReadonlyMap<string, Issue>>(() => new Map())
+  // Pending lookups belong to this customer page even as individual issues arrive in the bootstrap.
   const requested = useRef(new Set<string>())
+  const active = useRef(false)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
   const loaded = useMemo(() => new Map(data.issues.map(issue => [issue.id, issue])), [data.issues])
   const ids = useMemo(() => [...new Set(requests.map(request => request.issueId).filter((id): id is string => Boolean(id)))], [requests])
   const missingKey = ids.filter(id => !loaded.has(id)).join(',')
@@ -257,17 +263,15 @@ function useCustomerRequestIssues(data: BootstrapData, requests: BootstrapData['
     const missing = missingKey ? missingKey.split(',').filter(id => !requested.current.has(id)) : []
     if (!missing.length) return
     missing.forEach(id => requested.current.add(id))
-    let active = true
     void (async () => {
-      for (let start = 0; start < missing.length; start += 200) {
+      for (let start = 0; active.current && start < missing.length; start += 200) {
         const chunk = missing.slice(start, start + 200)
         try {
           const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length })
-          if (active) setFetched(current => new Map([...current, ...page.items.map(issue => [issue.id, issue] as const)]))
+          if (active.current) setFetched(current => new Map([...current, ...page.items.map(issue => [issue.id, issue] as const)]))
         } catch { chunk.forEach(id => requested.current.delete(id)) }
       }
     })()
-    return () => { active = false }
   }, [missingKey])
   return useCallback((id: string) => loaded.get(id) ?? fetched.get(id), [loaded, fetched])
 }
