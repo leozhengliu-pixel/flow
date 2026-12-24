@@ -562,6 +562,7 @@ func (a *smallRecordAttempt) commitResolvedEvent(ctx context.Context, candidate 
 	if committing == nil && (eventType == "project.resource_created" || eventType == "project.resource_deleted") {
 		// A resource edit can have a complete SQL patch but no full project
 		// for publication. Leave the retained generation for reader catch-up.
+		a.tx.captureMetadataCommitStampFrom(a.workspace, a.base).recordFenced = true
 		if err := a.tx.commitChecked(func() error {
 			a.source.behind.Store(true)
 			a.store.markUnpublished(a.workspace)

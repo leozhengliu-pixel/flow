@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/coordination"
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 
@@ -116,5 +118,43 @@ func TestProjectSummaryAdmissionRace(t *testing.T) {
 				t.Fatalf("status=%d checks=%d events=%d refreshes=%d", w.Code, checks.Load(), events.Load(), refreshes.Load())
 			}
 		})
+	}
+}
+
+func TestProjectSummaryFallbackAfterEpochChange(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	id := f.project(t, "Summary fallback", f.public)
+	move := f.policyMoves(t)
+	// Inline statuses require the installed writer after the summary header read.
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.inline_status", "", nil, func(data *domain.Bootstrap) error {
+		data.ProjectStatuses = append(data.ProjectStatuses,
+			domain.ProjectStatus{ID: "inline", Name: "First", Type: "planned"},
+			domain.ProjectStatus{ID: "inline", Name: "Second", Type: "planned"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.epoch(t)
+	var admissions, inputs, events atomic.Int64
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_states w CROSS JOIN record_journal_mode m") && strings.Contains(q, "LEFT JOIN auth_sessions s") {
+			admissions.Add(1)
+		}
+		if strings.Contains(q, "FROM workspace_states w LEFT JOIN metadata_field_versions u") && strings.Contains(q, "p.field='projectStatuses'") && inputs.Add(1) == 1 {
+			move()
+		}
+		if strings.Contains(q, "INSERT INTO domain_events(") && len(args) >= 3 && args[1] == "project.updated" && args[2] == id {
+			events.Add(1)
+		}
+	})
+	path := "/api/projects/" + id
+	w := f.serve(ctx, f.admin, "", http.MethodPatch, path, `{"summary":"Rechecked"}`)
+	var got domain.Project
+	if w.Code != http.StatusOK || admissions.Load() != 1 || inputs.Load() == 0 || before == f.epoch(t) || events.Load() != 1 ||
+		json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != id || got.Summary != "Rechecked" {
+		t.Fatalf("status=%d admissions=%d inputs=%d events=%d summary=%q", w.Code, admissions.Load(), inputs.Load(), events.Load(), got.Summary)
+	}
+	if stored := authRequest[domain.Project](t, f.admin, http.MethodGet, f.host.URL+path, nil, f.key, http.StatusOK); stored.Summary != got.Summary {
+		t.Fatal("stored summary differs from the response")
 	}
 }

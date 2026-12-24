@@ -744,6 +744,7 @@ dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectProgressHistoryDuringPeerLag
 dialect	./cmd/server	TestProjectSummaryAdmissionRace
 dialect	./cmd/server	TestProjectSummaryDisplayCommitBoundary
+dialect	./cmd/server	TestProjectSummaryFallbackAfterEpochChange
 dialect	./cmd/server	TestProjectSummaryHTTPDuringPeerLag
 dialect	./cmd/server	TestProjectSummarySessionBoundary
 dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
