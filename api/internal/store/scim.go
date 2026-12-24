@@ -77,6 +77,8 @@ type SCIMUser struct {
 	Invitation *domain.Invitation
 	// InvitationWorkspace is the workspace's name, for the invitation email.
 	InvitationWorkspace string
+
+	ParentChanges []domain.TeamMemberChange `json:"-"`
 }
 
 // Active is the SCIM active attribute: the account is active and is an
@@ -779,22 +781,9 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 			}
 			return err
 		}
-		if input.Active && isWorkspaceAdminRole(role) {
-			current, err := scimAdministrators(ctx, tx, workspaceID)
-			if err != nil {
-				return err
-			}
-			subject := func(id string) bool { return id == userID }
-			admins = slices.DeleteFunc(admins, subject)
-			if !slices.Equal(admins, slices.DeleteFunc(current, subject)) {
-				return ErrConcurrentWrite
-			}
-		} else {
-			admins = nil
-		}
 		// Provisioning does not count as activity.
 		_, err = tx.ExecContext(ctx, "INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,NULL) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role,status=excluded.status", workspaceID, userID, role, status, formatStoredTime(now))
-		if err == nil && len(admins) > 0 {
+		if err == nil && len(admins) > 0 && replaced == "" {
 			replaced, err = s.applySCIMRoles(ctx, tx, v, admins, &released)
 		}
 		return err
@@ -829,6 +818,9 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 		for id := range released.RolesAfter {
 			s.accountAccessChanged(id)
 		}
+	}
+	if !newAccount && item.Active() && domain.InheritsParentTeams(item.Role) {
+		item.ParentChanges = s.restoreSCIMParents(ctx, workspaceID, userID)
 	}
 	if input.Active {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)

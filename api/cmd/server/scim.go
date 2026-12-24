@@ -944,6 +944,7 @@ func (s *server) auditSCIMGroupWrite(r *http.Request, workspaceKey, workspaceID,
 		entries = append(entries, scimGroupMemberAudit(changes))
 	}
 	if len(changes.RolesAfter) > 0 {
+		s.recordTeamMemberAudit(r.Context(), workspaceKey, s.scimTeamMemberActor(r, subject.ID, subject.DisplayName), teamMemberReasonSCIMGroupSync, changes.ParentChanges, nil)
 		entries = append(entries, s.scimRoleChangeAudits(r.Context(), workspaceID, changes.RolesBefore, changes.RolesAfter, map[string]any{"scimGroupId": subject.ID, "scimGroupName": subject.DisplayName})...)
 	}
 	s.recordSCIMAudit(r, workspaceKey, entries)

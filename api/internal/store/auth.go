@@ -1966,6 +1966,9 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 	if err != nil {
 		return InvitationAcceptance{}, err
 	}
+	if isWorkspaceAdminRole(role) {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
+	}
 	// After the commit: the directory write takes the workspace lock.
 	s.syncMemberDirectoryLogged(context.WithoutCancel(ctx), metadata.Workspace.URLKey, userID)
 	return InvitationAcceptance{Membership: domain.WorkspaceMembership{Workspace: metadata.Workspace, Role: titleRole(role), JoinedAt: now, IssueCount: len(metadata.Issues)}, InvitationID: id, InviterID: inviterID, Changes: changes}, nil
@@ -2044,9 +2047,59 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 		return err
 	}
 	s.reloadReplacedViewer(ctx, replaced)
+	if isWorkspaceAdminRole(role) {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
+	}
 	// A member who becomes a guest may lose teams' issues.
 	s.accountAccessChanged(userID)
 	return nil
+}
+
+// Restart at the account lock after the membership commits.
+func (s *SQLiteStore) releaseSCIMAdministrators(ctx context.Context, ws, user string) {
+	ctx = context.WithoutCancel(ctx)
+	var changes SCIMGroupChanges
+	var replaced string
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		v, admins, err := s.lockSCIMUserRoles(ctx, tx, ws, user)
+		if err != nil || len(admins) == 0 {
+			return err
+		}
+		// Check the stored setting under the workspace lock. A peer may
+		// have turned provisioning off since this server loaded the workspace.
+		scope := MetadataRecordScope{Read: []RecordKey{{Kind: "workspaceSettings", ID: "scimEnabled"}}}
+		budget := newMetadataHydrationBudget()
+		rows, err := s.loadScopedMetadataRecordRows(context.WithValue(ctx, scopedMetadataWriteKey{}, true), v.workspace, tx, map[string]string{"workspaceSettings": "map"}, scope, &budget, nil)
+		if err != nil {
+			return err
+		}
+		var enabled bool
+		if len(rows) > 0 {
+			err = json.Unmarshal(rows[0].Data, &enabled)
+		} else {
+			// Legacy workspaces can still have inline settings.
+			var inline sql.NullBool
+			err = tx.QueryRowContext(ctx, "SELECT "+s.jsonText("data", "workspaceSettings.scimEnabled")+" FROM workspace_states WHERE workspace_key=?", v.workspace).Scan(&inline)
+			enabled = inline.Bool
+		}
+		if err != nil || !enabled {
+			return err
+		}
+		var live int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM scim_tokens WHERE workspace_id=? AND revoked_at IS NULL", ws).Scan(&live); err != nil || live == 0 {
+			return err
+		}
+		replaced, err = s.applySCIMRoles(ctx, tx, v, admins, &changes)
+		return err
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "directory administrator update deferred", "workspace", ws, "error", err)
+		return
+	}
+	s.reloadReplacedViewer(ctx, replaced)
+	for id := range changes.RolesAfter {
+		s.accountAccessChanged(id)
+	}
 }
 
 func (s *SQLiteStore) SuspendMember(ctx context.Context, workspaceID, userID string) error {
@@ -2107,6 +2160,7 @@ func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userI
 		return err
 	}
 	if status == "active" {
+		s.releaseSCIMAdministrators(ctx, workspaceID, userID)
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	} else {
 		s.accountAccessChanged(userID)
@@ -3238,4 +3292,29 @@ func (s *SQLiteStore) ViewerVisibilityKeys(ctx context.Context, workspace string
 		}
 	}
 	return keys, nil
+}
+
+func (s *SQLiteStore) restoreSCIMParents(ctx context.Context, ws, user string) []domain.TeamMemberChange {
+	planned := map[string]bool{}
+	var changes []domain.TeamMemberChange
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		changes = nil
+		if err := s.lockMembershipsOf(ctx, tx, ws, user); err != nil {
+			return err
+		}
+		var role, status string
+		if err := tx.QueryRowContext(ctx, "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws, user).Scan(&role, &status); err != nil || status != "active" || !domain.InheritsParentTeams(role) {
+			return err
+		}
+		data, _, err := s.invitationTeamPolicy(ctx, tx, domain.Workspace{ID: ws}, "", user, "", planned, true)
+		if err != nil {
+			return err
+		}
+		changes, err = addExistingTeamParents(ctx, tx, data, user, role)
+		return err
+	}); err != nil {
+		slog.WarnContext(ctx, "directory parent membership update failed", "workspace", ws, "error", err)
+		return nil
+	}
+	return changes
 }

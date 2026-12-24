@@ -137,6 +137,10 @@ func apiErrorEnvelopePath(path string) bool {
 	return strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/uploads/")
 }
 
+func realtimeOpeningPath(path string) bool {
+	return path == "/api/realtime/events" || path == "/api/realtime/socket"
+}
+
 // apiErrorEnvelope normalizes every error response under /api/ (handler
 // writeError calls, direct JSON errors, plain-text mux 404/405 responses and
 // http.Error calls) into the documented envelope. Only error bodies are
@@ -144,7 +148,7 @@ func apiErrorEnvelopePath(path string) bool {
 func apiErrorEnvelope(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Realtime openings can return an HTTP error before streaming or upgrading.
-		if !apiErrorEnvelopePath(r.URL.Path) || r.Header.Get("Upgrade") != "" && r.URL.Path != "/api/realtime/events" && r.URL.Path != "/api/realtime/socket" {
+		if !apiErrorEnvelopePath(r.URL.Path) || r.Header.Get("Upgrade") != "" && !realtimeOpeningPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -189,7 +193,7 @@ func (w *apiErrorWriter) WriteHeader(status int) {
 		return
 	}
 	w.status = status
-	if status == http.StatusServiceUnavailable && w.request.URL.Path == "/api/realtime/events" && w.Header().Get("Retry-After") == "" {
+	if status == http.StatusServiceUnavailable && realtimeOpeningPath(w.request.URL.Path) && w.Header().Get("Retry-After") == "" {
 		setRetryAfter(w, busyDeadlineRetryAfter)
 	}
 	if status >= 400 {

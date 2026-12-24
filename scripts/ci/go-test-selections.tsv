@@ -669,6 +669,7 @@ dialect	./cmd/server	TestSCIMAuditCommittedGroup
 dialect	./cmd/server	TestSCIMAuditsAdministratorHandover
 dialect	./cmd/server	TestSCIMCommittedUserDisconnect
 dialect	./cmd/server	TestSCIMCreateUserUniquenessAtCommit
+dialect	./cmd/server	TestSCIMExistingTeamParents
 dialect	./cmd/server	TestSCIMFirstGroupWriteAtomic
 dialect	./cmd/server	TestSCIMFullListResolution
 dialect	./cmd/server	TestSCIMGroupCanceledCreateCleanup
@@ -2077,6 +2078,8 @@ dialect	./internal/store	TestRetainedUploadWarmReloadBound
 dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
+dialect	./internal/store	TestSCIMAdministratorAfterProvisioningEnds
+dialect	./internal/store	TestSCIMAdministratorAfterWorkspaceChange
 dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMEmailVerificationOnActivation
 dialect	./internal/store	TestSCIMGroupAccountIDCase

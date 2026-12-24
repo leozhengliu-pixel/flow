@@ -28,7 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.
-- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role.
+- Directory changes apply group roles to profiles and assign new administrators before changing the last administrator’s role. Once provisioning is off or all directory tokens are revoked, adding or restoring another administrator leaves manually assigned roles in place.
 - Issue views offer Try again when loading fails and show progress while a new read runs.
 - Workspaces and issue lists load in background tabs. After a failure they wait for a visible tab and follow the server’s retry delay. Retry shows loading progress again.
 - During an outage, issue reads retry after 30 seconds and then once a minute. They keep completed pages and respect longer server delays.
@@ -42,8 +42,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workspaces keep trying to load after a temporary outage and try again when you return to the tab or reconnect.
 - Tabs reconnect together if the realtime stream goes quiet before the first keepalive.
 - If sign-in expires or access ends while live updates are connecting, the server returns a 401 or 403 error. If the server cannot read the latest change, it returns 503 with a retry delay and a JSON error.
-- Open project lists keep your place as team changes add or remove projects you can see.
-- Projects keeps the current rows after a failed background refresh and tries again when another edit arrives.
+- A team’s project list includes projects from its active sub-teams that you can see. It starts over when that set of teams changes. Other team changes keep your place in the list.
+- Projects keeps the current rows after a temporary refresh failure and tries again when another edit arrives. If your session expires, the list clears or the workspace reloads.
 - Project lists that load more as you scroll now refresh issue counts and hide deleted projects even when the refresh fails.
 - A tab still opening when you sign out elsewhere checks your session again before showing your workspace.
 - After a refresh, live updates resume from the current workspace position even when the page remembers a later one. Open issue history and the inbox badge also refresh on pages that store issues locally.
