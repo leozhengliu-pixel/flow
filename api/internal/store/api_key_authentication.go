@@ -286,7 +286,7 @@ func (s *SQLiteStore) runAPIKeyUses() {
 }
 
 func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}

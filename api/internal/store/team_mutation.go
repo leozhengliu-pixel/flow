@@ -365,7 +365,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		} else if prepare != nil {
 			// The original still installs in-memory callback changes when no
 			// tracked rows changed. Admit that exact image before publication.
-			tx, err := s.db.BeginTx(ctx, nil)
+			tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 			if err != nil {
 				return err
 			}
@@ -1153,7 +1153,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	}
 	if tx == nil {
 		var err error
-		if tx, err = s.db.BeginTx(ctx, nil); err != nil {
+		if tx, err = s.db.BeginTx(ctx, s.recordTxOptions()); err != nil {
 			return 0, err
 		}
 		defer tx.Rollback()
