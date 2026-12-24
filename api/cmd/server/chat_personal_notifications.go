@@ -271,6 +271,9 @@ func (s *server) processChatPersonalNotification(ctx context.Context, record dom
 	}
 	job.WorkspaceKey = record.WorkspaceKey
 	fail := func(code string) error {
+		if chatErrorCode("Chat delivery: "+job.LastError) == chatPersonalUnconfirmed {
+			return &chatPlatformError{SendTimedOut: true}
+		}
 		s.finishChatPersonalDelivery(ctx, job, payload.DeliveryID, "failed", code)
 		return nil
 	}

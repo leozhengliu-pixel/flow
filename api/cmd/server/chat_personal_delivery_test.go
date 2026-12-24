@@ -739,7 +739,7 @@ func TestChatPersonalUnconfirmedRetry(t *testing.T) {
 }
 
 func TestChatPersonalFinalReceipt(t *testing.T) {
-	for _, mode := range []string{"refused", "unavailable", "stop"} {
+	for _, mode := range []string{"refused", "unavailable", "stop", "last-lease"} {
 		t.Run(mode, func(t *testing.T) {
 			f, db, issue := personalNoticeFixture(t)
 			chatPersonalNotify(t, f, f.identity.UserID, "final", "assignments", issue.ID)
@@ -777,7 +777,16 @@ func TestChatPersonalFinalReceipt(t *testing.T) {
 				}
 				job = personalClaim(t, db, time.Now().Add(time.Minute))
 			}
-			if err := f.s.processChatClaimedJob(ctx, job); err != nil {
+			if mode == "last-lease" {
+				for job.Attempts < 8 {
+					job = personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+				}
+				if jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatPersonalJobKind, 1, job.LeaseUntil.Add(time.Second)); err != nil || len(jobs) != 0 {
+					t.Fatal("lease", err)
+				}
+				current, _ := chatPersonalDelivery(t, f, "final")
+				f.s.recoverChatPersonalDelivery(ctx, db.key, current, time.Now())
+			} else if err := f.s.processChatClaimedJob(ctx, job); err != nil {
 				t.Fatal(err)
 			}
 			rows := db.query(t, "SELECT status,last_error FROM chat_jobs WHERE id=?", job.ID)
@@ -797,7 +806,7 @@ func TestChatPersonalFinalReceipt(t *testing.T) {
 			data, _ := db.repo.WorkspaceMetadataFields(db.key, "integrationConnections")
 			for _, c := range data.IntegrationConnections {
 				if c.ID == f.record.ConnectionID {
-					if mode == "stop" && c.LastError != "Chat delivery: previous failure" || mode != "stop" && chatErrorCode(c.LastError) != chatPersonalUnconfirmed {
+					if mode == "stop" && c.LastError != "Chat delivery: previous failure" || mode != "stop" && mode != "last-lease" && chatErrorCode(c.LastError) != chatPersonalUnconfirmed {
 						t.Error("health", c.LastError)
 					}
 					return

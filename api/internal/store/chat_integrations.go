@@ -576,7 +576,7 @@ func (s *SQLiteStore) EnqueueChatJobAfterCooldown(ctx context.Context, item doma
 
 func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string, limit int, now time.Time) ([]domain.ChatJob, error) {
 	limit = max(1, min(limit, 100))
-	if _, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='failed',last_error='Attempt limit reached after expired worker lease',lease_until=0,run_at=? WHERE workspace_key=? AND kind=? AND kind<>'dm_reply' AND status='processing' AND attempts>=8 AND lease_until<=?`, now.UnixMilli(), workspace, kind, now.UnixMilli()); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='failed',last_error=CASE WHEN kind='personal' AND last_error LIKE '%is unconfirmed.%' THEN last_error ELSE 'Attempt limit reached after expired worker lease' END,lease_until=0,run_at=? WHERE workspace_key=? AND kind=? AND kind<>'dm_reply' AND status='processing' AND attempts>=8 AND lease_until<=?`, now.UnixMilli(), workspace, kind, now.UnixMilli()); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,connection_id,dedup_key,payload,status,attempts,run_at,lease_until,last_error FROM chat_jobs WHERE workspace_key=? AND kind=? AND (attempts<8 OR kind='dm_reply') AND run_at<=? AND (status='pending' OR (status='processing' AND lease_until<=?)) ORDER BY run_at,id LIMIT ?`, workspace, kind, now.UnixMilli(), now.UnixMilli(), limit)

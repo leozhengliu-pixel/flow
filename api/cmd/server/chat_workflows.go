@@ -555,10 +555,12 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 		message = processing
 	}
 	if job.Kind == chatPersonalJobKind {
+		if status != "completed" && chatErrorCode("Chat delivery: "+job.LastError) == chatPersonalUnconfirmed {
+			message = job.LastError
+			platform = &chatPlatformError{SendTimedOut: true}
+		}
 		if status == "failed" {
 			s.endChatPersonalDelivery(ctx, job, platform)
-		} else if status == "pending" && chatErrorCode("Chat delivery: "+job.LastError) == chatPersonalUnconfirmed {
-			message = job.LastError
 		}
 		var cancelFinish context.CancelFunc
 		ctx, cancelFinish = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
