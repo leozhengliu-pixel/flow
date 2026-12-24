@@ -212,6 +212,7 @@ dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentToolsFollowTheAPI
 dialect	./cmd/server	TestCommentToolsKeepTheLimitsOfAnApplication
 dialect	./cmd/server	TestCommentToolsOfAnApplicationActingForAPerson
+dialect	./cmd/server	TestCommitPolicyReadStalled
 dialect	./cmd/server	TestCompatibilityBootstrapConcurrentAdmission
 dialect	./cmd/server	TestConcurrentCreationDifferential
 dialect	./cmd/server	TestConcurrentWorkers
@@ -246,6 +247,8 @@ dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliveryTeamsAreNotDecidedByAFailedRead
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
+dialect	./cmd/server	TestDepartedMemberIsReplacedAsStoredViewer
+dialect	./cmd/server	TestDepartedStoredViewerIsReplacedByTheNextEditor
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
 dialect	./cmd/server	TestDirectCommentBaseline
@@ -308,6 +311,7 @@ dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestNotificationDeliveriesFollowCurrentAccess
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
+dialect	./cmd/server	TestPeerFollowsTheReplacedStoredViewer
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
 dialect	./cmd/server	TestProjectEditAnswersWithoutUnreadLinks
@@ -315,7 +319,9 @@ dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
+dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
+dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
@@ -880,6 +886,7 @@ dialect	./cmd/server	TestScaleResourceRequestLifetime
 dialect	./cmd/server	TestScaleResourceRequestWireOutcomes
 dialect	./cmd/server	TestScaleReusedBootstrapPermissionDifferential
 dialect	./cmd/server	TestScaleRevokeWhileDeltaReadAndDurableReplay
+dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestScaleRoutineCredentialEventsStaySilent
 dialect	./cmd/server	TestScaleSCIMProfileAndAudit
@@ -947,6 +954,10 @@ dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestStoredViewerAfterPolicyChange
+dialect	./cmd/server	TestStoredViewerStaysWhenEditorsTakeTurns
+dialect	./cmd/server	TestStoredViewerWithApplicationActor
+dialect	./cmd/server	TestStoredViewerWithoutSignIn
 dialect	./cmd/server	TestStreamCredentialReadsAreShared
 dialect	./cmd/server	TestStreamCredentialReadOnABusyServer
 dialect	./cmd/server	TestStreamEndsAfterAnotherServersSignOut
@@ -1077,6 +1088,7 @@ dialect	./internal/store	TestAccountLiteralCountErrorsAndNativeValues
 dialect	./internal/store	TestAccountOrphanAndBodyGrowth
 dialect	./internal/store	TestAccountOutputTransferAndBorrowedValues
 dialect	./internal/store	TestActorRetryIsolation
+dialect	./internal/store	TestActorRoleReadUnderTheStoreLock
 dialect	./internal/store	TestActualDeliveryWriterWarmReload
 dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
@@ -1246,6 +1258,7 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
