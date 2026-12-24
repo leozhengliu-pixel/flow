@@ -5,9 +5,20 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
+
+// SetResidentImageWaitCapForTesting changes the shared build wait for a non-parallel test.
+func SetResidentImageWaitCapForTesting(t testing.TB, wait time.Duration) {
+	if !testing.Testing() {
+		panic("resident image wait fixture used outside a test")
+	}
+	previous := residentImageWaitCap
+	residentImageWaitCap = wait
+	t.Cleanup(func() { residentImageWaitCap = previous })
+}
 
 // SetDefaultViewerForTesting selects this test server's viewer until cleanup.
 func (s *SQLiteStore) SetDefaultViewerForTesting(t testing.TB, viewer domain.User) {
