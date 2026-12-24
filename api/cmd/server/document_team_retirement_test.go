@@ -40,7 +40,14 @@ func TestDocumentRetiredTeamAccess(t *testing.T) {
 			title := "Retirement" + test.name
 			live := create(title)
 			f.patch(t, "/api/documents/"+live, map[string]any{"content": "Second"})
-			deleted := []string{create("One"), create("Two")}
+			deleted := []string{create("One"), create("Two"), create("Restore one"), create("Restore two")}
+			if test.removed {
+				project := f.project(t, "Project of the removed team", team.ID)
+				for _, title := range []string{"Linked one", "Linked two"} {
+					doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{"title": title, "projectIds": []string{project}}, f.key, http.StatusCreated)
+					deleted = append(deleted, doc.ID)
+				}
+			}
 			for _, id := range deleted {
 				authRequest[any](t, deleter.client, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
 			}
@@ -94,6 +101,17 @@ func TestDocumentRetiredTeamAccess(t *testing.T) {
 					}
 					if list() != (listed && !visible) {
 						t.Error("unexpected trash after permanent deletion")
+					}
+					if test.removed {
+						entry := entries[deleted[i+4]]
+						if code, _ := caller.send(t, http.MethodDelete, "/api/trash/"+entry, nil); code != http.StatusNoContent {
+							t.Errorf("permanent deletion of project document returned %d", code)
+						}
+					}
+					restore := deleted[i+2]
+					code, _ = caller.send(t, http.MethodPost, "/api/documents/"+restore+"/restore", nil)
+					if visible && code != http.StatusOK || !visible && code != http.StatusForbidden {
+						t.Errorf("restore returned %d", code)
 					}
 				})
 			}
