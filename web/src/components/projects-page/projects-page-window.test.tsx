@@ -724,3 +724,17 @@ it('keeps known deletions out of fallback rows through a failed refresh and a st
   act(() => client.install([{ key: { kind: 'project', id: 'p-2' }, version: '3', completeness: 'deleted' }]))
   expect(ids()).not.toContain('p-2')
 })
+
+it.each(['window', 'directory'])('loads the first Projects page while hidden without waiting for a frame (%s)', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const data = mode === 'window' ? scope().data : makeBootstrap({ projects: [], issueCollectionPaged: true })
+  render(page(data))
+  await advance(0)
+  expect(ids()).toHaveLength(100)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(mode === 'window' ? 1 : 0)
+  expect(api.listProjectRecords).toHaveBeenCalledOnce()
+  act(() => announce(data))
+  await advance(60_000)
+  expect(api.listProjectRecords).toHaveBeenCalledOnce()
+})

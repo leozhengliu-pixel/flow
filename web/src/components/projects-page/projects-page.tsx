@@ -324,7 +324,7 @@ export function ProjectsPage({
     }
     function schedule() {
       clearTimeout(timer)
-      if (current || hidden()) return
+      if (current || started && hidden()) return
       if (moreRequested && cursor && !retry) return void load(true)
       if (!pending && started && !issueDue) return
       const delay = Math.max(finished + Math.max(retry, 2000), started && !pending ? issueDue : 0) - Date.now()
@@ -339,7 +339,7 @@ export function ProjectsPage({
     }
     async function load(more: boolean) {
       if (client?.disposed || more && !cursor) return
-      if (current || retry && more || hidden()) {
+      if (current || retry && more || started && hidden()) {
         if (more) moreRequested = true
         return
       }
@@ -362,7 +362,7 @@ export function ProjectsPage({
         const pages: ProjectQueryPage[] = []
         let after = more ? cursor : undefined
         do {
-          if (hidden()) await waitForVisibility(controller.signal)
+          if ((more || background) && hidden()) await waitForVisibility(controller.signal)
           const page: ProjectQueryPage = await listProjectRecords({ teamId: scopeTeamId, archived: 'false', filter: projectFilterQuery, limit: DIRECTORY_PAGE_SIZE, cursor: after }, controller.signal, workspaceKey)
           if (controller.signal.aborted) return
           // All active teams can be readable while this page still includes
@@ -484,7 +484,9 @@ export function ProjectsPage({
     })
     if (customerData?.issueCollectionPaged) window.addEventListener('flow:project-directory', onEdit)
     loadMoreDirectory.current = () => load(true)
-    const frame = requestAnimationFrame(() => schedule())
+    // A hidden tab may not receive an animation frame until it becomes visible.
+    const frame = hidden() ? undefined : requestAnimationFrame(schedule)
+    if (frame === undefined) schedule()
     document.addEventListener('visibilitychange', schedule)
     window.addEventListener('online', reconnect)
     return () => {
@@ -494,7 +496,7 @@ export function ProjectsPage({
       unsubscribe?.()
       reconcileDirectory.current = undefined
       loadMoreDirectory.current = undefined
-      cancelAnimationFrame(frame)
+      if (frame !== undefined) cancelAnimationFrame(frame)
       clearTimeout(timer)
       current?.abort()
     }
