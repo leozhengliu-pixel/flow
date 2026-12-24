@@ -3086,6 +3086,9 @@ type Bootstrap struct {
 	// records while a mutation's authorization callback runs; the stored
 	// snapshot's TeamMembers can lag those records. Not serialized.
 	ViewerTeamIDs []string `json:"-"`
+	// ArchivedDocumentTeamIDs distinguishes archived teams from permanently
+	// removed ones when a trash reader has already filtered team rows.
+	ArchivedDocumentTeamIDs []string `json:"-"`
 	// DocumentRoles holds decisions made before credential redaction removes team links.
 	DocumentRoles         map[string]string        `json:"-"`
 	ActivityHistoryLoader ActivityHistoryLoader    `json:"-"`

@@ -1240,6 +1240,9 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 		}
 	}
 	scope := viewerTeamScope(data, allowed, userID, role)
+	if len(data.Trash) > 0 && isWorkspaceAdminRole(role) {
+		data.ArchivedDocumentTeamIDs = ArchivedTeamIDs(data)
+	}
 	filterBootstrapTeams(&data, scope, role == "guest")
 	filterAgentActivities(&data, userID)
 	hasSpecificStates := map[string]bool{}

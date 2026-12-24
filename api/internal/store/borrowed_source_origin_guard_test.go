@@ -24,7 +24,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The document role checks read the request's membership and the
 	// mutation's document in place. Credential projections in main.go and
 	// collaboration_document_read.go retain only document IDs and roles
-	// for the life of the same read.
+	// for the life of the same read. The trash readers retain archived team
+	// IDs from that directory until the same response is complete.
 	// server/advanced_features.go folds a verified receipt in the owned
 	// document mutation scope. The export barrier runs before snapshot inputs.
 	// Re-audited with main's progress-history change merged: its document
@@ -132,7 +133,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
-		"document_detail_read.go": "45c0924d300503ce9fbfb09fa81c59292d9ce222feb05bf7c5c087366d4d7f37",
+		"document_detail_read.go": "3e500e57b870866ba82465adc42839f7bbcc4f6abf929bd0efbfffe25584676c",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "e576511be26e3f0bf8baaeeee7f1cd647259e9e0795dd4fdbb68eea826cd6024",
@@ -146,13 +147,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "a218dc6cc9740031ec28babb3ae3ef60a8c1300f553a6bcae9aebcaffe791849",
+		"auth.go":                                "3e004c8e03f1effb2aeb1bec40634b0ca5d3a13117b3d58123753b52c7fd7ed5",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "99fa5f871f4c4f8fa0ec48a6cf60dc0d43a68c1f2ba4a8d51f260a5c4f89efee",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "63a389bec065d380e1f8ae9028b8ef3d2705b2509fb19c07b311308a44905153",
+		"../../cmd/server/main.go":               "622ed1bfa3f6a8ae9c53cfe1dd15c0733fa2cdcdc12998d10df21d2b93e47110",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",

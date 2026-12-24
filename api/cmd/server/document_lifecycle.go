@@ -245,7 +245,7 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	// The projection has judged a live document, but only the trash entry of a deleted one.
 	shown := s.projectedDocumentVisible(data, *document)
 	if lookupErr != nil {
-		shown = s.requestDocumentRole(r.Context(), data, *document) != "none"
+		shown = s.requestDocumentRole(r.Context(), data, deletedDocumentPolicy(data, *document)) != "none"
 	}
 	if !shown || apiKeyDocumentOutsideScope(r, data, *document) {
 		writeError(w, http.StatusNotFound, "document not found")
@@ -345,12 +345,21 @@ func adminMayRestoreDocument(s *server, r *http.Request, data domain.Bootstrap, 
 	if !workspaceAdminRole(data.ViewerRole) {
 		return false
 	}
+	return canEditDocument(s.requestDocumentRole(r.Context(), data, deletedDocumentPolicy(data, document)))
+}
+
+// Only a complete administrator team directory can identify a permanent removal.
+// A selected key gets its decision before the directory is narrowed.
+func deletedDocumentPolicy(data domain.Bootstrap, document domain.Document) domain.Document {
+	if !workspaceAdminRole(data.ViewerRole) {
+		return document
+	}
 	removed := func(id string) bool {
-		return !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+		return !slices.Contains(data.ArchivedDocumentTeamIDs, id) && !slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
 	}
 	document.TeamIDs = slices.DeleteFunc(slices.Clone(document.TeamIDs), removed)
 	document.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(document.InheritedTeamIDs), removed)
-	return canEditDocument(s.requestDocumentRole(r.Context(), data, document))
+	return document
 }
 
 // restoreDeletedDocument backs "Restore document" on a deleted document and

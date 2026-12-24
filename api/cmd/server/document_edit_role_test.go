@@ -321,6 +321,17 @@ func TestDocumentRestoreAsksForPresentTeam(t *testing.T) {
 					return "", nil
 				}
 				entry, before := trashed()
+				if test.after != nil {
+					want := http.StatusNotFound
+					if test.restores {
+						want = http.StatusOK
+					}
+					for _, suffix := range []string{"", "/history"} {
+						if code, _ := test.caller.send(t, http.MethodGet, "/api/documents/"+id+suffix, nil); code != want {
+							t.Errorf("read before restore %q returned %d, want %d", suffix, code, want)
+						}
+					}
+				}
 				if entry == "" {
 					t.Fatal("no trash entry is stored")
 				}

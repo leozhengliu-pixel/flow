@@ -224,6 +224,9 @@ func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID
 	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID); err != nil {
 		return err
 	}
+	if request.Trash && isWorkspaceAdminRole(r.Data.ViewerRole) {
+		r.Data.ArchivedDocumentTeamIDs = ArchivedTeamIDs(r.Data)
+	}
 	scope, visible := r.documentDetailVisibility(userID, key)
 	choice, err := r.documentDetailChoice(ctx, request, visible)
 	if err != nil {

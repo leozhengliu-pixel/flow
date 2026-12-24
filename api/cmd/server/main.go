@@ -1661,7 +1661,7 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 			var document domain.Document
 			if json.Unmarshal(entry.Payload, &document) == nil && document.ID != "" {
 				if _, live := data.DocumentRoles[document.ID]; !live {
-					data.DocumentRoles[document.ID] = store.DocumentRole(*data, document, &key)
+					data.DocumentRoles[document.ID] = store.DocumentRole(*data, deletedDocumentPolicy(*data, document), &key)
 				}
 			}
 		}

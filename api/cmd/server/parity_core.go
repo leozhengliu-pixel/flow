@@ -616,7 +616,7 @@ func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) 
 			document = &deleted
 		}
 	}
-	if document == nil || live && !s.projectedDocumentVisible(data, *document) || !live && s.requestDocumentRole(r.Context(), data, *document) == "none" {
+	if document == nil || live && !s.projectedDocumentVisible(data, *document) || !live && s.requestDocumentRole(r.Context(), data, deletedDocumentPolicy(data, *document)) == "none" {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
