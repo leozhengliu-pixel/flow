@@ -255,9 +255,10 @@ func (s *server) sessionEventFallback(r *http.Request, session *realtimeSession,
 			if err == nil && (id == "" || id != session.workspaceID) {
 				err = errStreamAccessRefused
 			}
-			// Projection reads the installed policy. A matching workspace
-			// may lag, but a missing or different one needs a retry.
+			// A matching policy may lag. A snapshot-only reconnect needs
+			// the shared installer to supply a missing or replaced workspace.
 			if err == nil && s.store.MustWorkspaceID(workspaceKey(r)) != id {
+				s.startWorkspacePeerRefresh(workspaceKey(r))
 				err = store.ErrEventAccessStale
 			}
 			return store.EventSourceVersion{WorkspaceID: id}, epoch, err

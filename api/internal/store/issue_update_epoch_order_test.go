@@ -310,12 +310,14 @@ func TestIssueUpdateChecksPolicyAfterLocks(t *testing.T) {
 	w := f.data.Workspace.URLKey
 	s := scaleIssuePersistenceView(t, f, true, false)
 	count, epochs, last := 0, 0, 0
+	locked := false
 	ctx := WithSQLStatementObserver(priorityTestPolicy(t, s, w), func(query string) {
 		count++
 		if strings.Contains(query, "FROM workspace_authz_epochs") {
 			epochs++
 		}
 		if strings.Contains(query, "FROM issue_records") && strings.Contains(query, "FOR UPDATE") {
+			locked = true
 			last = epochs
 		}
 	})
@@ -329,6 +331,9 @@ func TestIssueUpdateChecksPolicyAfterLocks(t *testing.T) {
 	// One less than with a lock of its own for the parents.
 	if limit := map[string]int{"sqlite": 22, "mysql": 44, "postgres": 35}[f.dialect]; count > limit {
 		t.Errorf("%d statements, want at most %d", count, limit)
+	}
+	if f.dialect != "sqlite" && !locked {
+		t.Fatal("missing issue row lock")
 	}
 	if epochs == 0 || last != 0 {
 		t.Fatalf("%d of %d epoch reads came before the last issue lock", last, epochs)

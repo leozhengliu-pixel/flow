@@ -815,7 +815,7 @@ dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
 dialect	./cmd/server	TestRealtimeFanoutMeasurements
 dialect	./cmd/server	TestRealtimeNotificationFollowsKeyTeams
-dialect	./cmd/server	TestRealtimeNotificationReadOrder
+dialect	./cmd/server	TestRealtimePersonalStreamReconnect
 dialect	./cmd/server	TestRealtimePersonalWorkspaceIdentity
 dialect	./cmd/server	TestRealtimeRegistrationProjectJournal
 dialect	./cmd/server	TestRealtimeReplayAboveHead
