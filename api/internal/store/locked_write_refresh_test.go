@@ -21,9 +21,9 @@ func lockedWrite(ctx context.Context, view *SQLiteStore, workspace, id string, a
 	})
 }
 
-// A server that was behind when it created a project serves it from a copy
-// that lacks the other server's change. The next write that takes the
-// workspace lock refreshes that copy; it is not refused.
+// A project insert can leave the local copy missing another server's change.
+// A coordinated write refreshes it first. A standalone write can proceed
+// and leave the refresh until afterward.
 func TestLockedWriteRefreshesStaleCopy(t *testing.T) {
 	for _, mode := range []string{"lost-install", "no-base", "lost-install-single", "no-base-single"} {
 		t.Run(mode, func(t *testing.T) {
@@ -65,17 +65,14 @@ func TestLockedWriteRefreshesStaleCopy(t *testing.T) {
 				t.Fatalf("%v, reloads=%+v", err, trace)
 			}
 			if single {
-				// Without a coordinator the write merges with the stored
-				// rows and leaves the copy to the next refresh.
 				if trace.DeltaAttempts != 0 || trace.FullAttempts != 0 {
 					t.Fatalf("unexpected reloads: %+v", trace)
 				}
+				// The partial copy keeps the write's commit revision. If the
+				// original copy is still known, the delta starts before both inserts.
 				if err := view.refreshCoordinatedSource(WithWorkspaceReloadTrace(ctx, &trace), ws); err != nil {
 					t.Fatal(err)
 				}
-				// Its copy does not say which commit it holds, so no delta
-				// can prove what is missing.
-				wantFull = 1
 			}
 			if trace.DeltaAttempts != wantDelta || trace.FullAttempts != wantFull {
 				t.Fatalf("unexpected reloads: %+v", trace)
