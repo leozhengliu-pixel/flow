@@ -63,6 +63,7 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool) {
 		}
 		ids = append(ids, user.ID)
 	}
+	logs := captureServerLogs(t)
 	handler := f.host.Config.Handler
 	origin, err := url.Parse(f.host.URL)
 	if err != nil {
@@ -109,6 +110,9 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool) {
 				}
 				step.name = "edit50"
 			}
+			// The editor save skips the normal workspace freshness check.
+			// Finish installing the fixture or preceding comment outside the timer.
+			prepareDocumentSample(t, f)
 			r := httptest.NewRequest(step.method, step.path, strings.NewReader(step.body))
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("X-Workspace-Key", f.key)
@@ -116,9 +120,21 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool) {
 				r.AddCookie(cookie)
 			}
 			w := httptest.NewRecorder()
-			measureDocumentStep(t, sample, step, r, func(r *http.Request) { handler.ServeHTTP(w, r) })
+			elapsed, statements := measureDocumentStep(t, sample, step, r, func(r *http.Request) { handler.ServeHTTP(w, r) })
 			if w.Code < 200 || w.Code >= 300 {
-				t.Fatalf("%s: %d %.160s", step.name, w.Code, w.Body)
+				var response struct {
+					RequestID string `json:"requestId"`
+				}
+				_ = json.Unmarshal(w.Body.Bytes(), &response)
+				for line := range strings.SplitSeq(logs.String(), "\n") {
+					if response.RequestID != "" && strings.Contains(line, "request_id="+response.RequestID) {
+						if _, tail, ok := strings.Cut(line, "point_fallback_reason="); ok {
+							reason, _, _ := strings.Cut(tail, " ")
+							t.Logf("document save fallback %s", reason)
+						}
+					}
+				}
+				t.Fatalf("%s sample %d after %s, %d SQL, timing %v: %d %.160s", step.name, sample, elapsed, statements, w.Header().Values("Server-Timing"), w.Code, w.Body)
 			}
 			recipients := map[string]bool{}
 			rows := reader.query(t, `SELECT data FROM workspace_content_records WHERE kind='notification' AND resource_id=?`, doc.ID)
@@ -142,6 +158,9 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool) {
 			}
 			if len(recipients) != people {
 				t.Fatalf("%s recipients = %d, want %d", step.name, len(recipients), people)
+			}
+			if sample > 0 {
+				t.Logf("SAMPLE %s %d %d", step.name, elapsed.Microseconds(), statements)
 			}
 		}
 	}
@@ -216,14 +235,42 @@ func measureDocumentEvents(t *testing.T, f initiativeLinkFixture, id string, ids
 	}
 }
 
-func measureDocumentStep(t *testing.T, sample int, step documentCostStep, r *http.Request, run func(*http.Request)) {
+func prepareDocumentSample(t *testing.T, f initiativeLinkFixture) {
+	t.Helper()
+	ctx := t.Context()
+	state, err := f.repository.WorkspacePeerState(ctx, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := &f.service.workspaceVersions
+	versions.mu.Lock()
+	loading := versions.loading[f.key] != nil
+	versions.mu.Unlock()
+	if state.Current && !loading {
+		return
+	}
+	t.Logf("before sample: installed %d, stored %d, reload in flight %t", state.InstalledRevision, state.MetadataRevision, loading)
+	// Join the existing reload or install the directly written revision.
+	if err := f.service.reloadWorkspaceTo(ctx, f.key, 0); err != nil {
+		t.Fatal(err)
+	}
+	state, err = f.repository.WorkspacePeerState(ctx, f.key)
+	if err != nil || !state.Current {
+		t.Fatalf("fixture not current: installed %d, stored %d, err %v", state.InstalledRevision, state.MetadataRevision, err)
+	}
+}
+
+func measureDocumentStep(t *testing.T, sample int, step documentCostStep, r *http.Request, run func(*http.Request)) (time.Duration, int64) {
 	t.Helper()
 	var count atomic.Int64
 	r = r.WithContext(store.WithSQLStatementObserver(t.Context(), func(string) { count.Add(1) }))
 	start := time.Now()
 	run(r)
 	elapsed := time.Since(start)
-	if sample > 0 {
+	// Event callbacks validate delivery inline. HTTP samples are reported
+	// by the caller after checking the response and the saved notifications.
+	if sample > 0 && step.method == "" {
 		t.Logf("SAMPLE %s %d %d", step.name, elapsed.Microseconds(), count.Load())
 	}
+	return elapsed, count.Load()
 }
