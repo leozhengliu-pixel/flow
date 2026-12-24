@@ -631,9 +631,16 @@ func TestStoredViewerErasureOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db := newScaleDatabaseForStore(t, repo, store.DatabaseConfig{}, false)
 			person := db.users[1]
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.viewer", "", nil, func(data *domain.Bootstrap) error {
+				data.Notifications = append(data.Notifications, domain.Notification{ID: "erase-order", RecipientID: person.ID, CreatedAt: time.Now().UTC()})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			setStoredViewer(t, repo, db.key, person)
 			var steps []string
 			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				q = strings.Replace(q, " FORCE INDEX (PRIMARY)", "", 1)
 				switch {
 				case strings.Contains(q, "FROM workspace_states WHERE workspace_id=?") && strings.Contains(q, "workspace_key,"):
 					steps = append(steps, "root")
