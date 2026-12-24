@@ -1,4 +1,4 @@
-import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -14,7 +14,6 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
   const workspaceKey = data.workspace.urlKey
   const paged = Boolean(data.issueCollectionPaged)
   const teamKey = useMemo(() => teams.filter(team => teamSettings?.[team.id]?.triageEnabled).map(team => team.id).sort().join(','), [teams, teamSettings])
-  const scope = JSON.stringify([navigationCacheGeneration(), workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
   const { local, signature } = useMemo(() => {
     const local = new Map<string, number>()
     const candidates: string[] = []
@@ -31,6 +30,8 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
   const backlogStates = useMemo(() => paged ? states.filter(state => state.type === 'backlog').map(state => state.id).sort().join(',') : '', [paged, states])
   const [remote, setRemote] = useState<{ scope: string; teamKey: string; counts: ReadonlyMap<string, number> }>()
   const [tick, setTick] = useState(0)
+  const generation = useIssueReadGeneration(Boolean(remote), [tick, issueCollectionRevision])
+  const scope = JSON.stringify([generation, workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
   useEffect(() => {
     if (!teamKey || !paged) return
     const refresh = () => setTick(value => value + 1)

@@ -99,3 +99,54 @@ it('keeps the saved view counts until a busy refresh succeeds', async () => {
     expect(screen.getByRole('button', { name: 'No assignee 5' })).toBeVisible()
   } finally { vi.useRealTimers() }
 })
+
+it.each(['automatic', 'manual', 'hidden'])('reports the third summary failure and recovers once (%s)', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  const read = vi.mocked(listIssueRecordGroups).mockRejectedValue(new ApiError('busy', 503))
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    render(<I18nProvider><SavedViewDetailsPanel inline favorite={false} menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users} view={view} workspace={data.workspace} summaryQuery={{}}/></I18nProvider>)
+    await advance(2249)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('Could not load view summary')).toBeNull()
+    if (mode === 'hidden') {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      await advance(60_000)
+      expect(read).toHaveBeenCalledTimes(2)
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    await advance(1)
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(screen.getByText('Could not load view summary')).toBeVisible()
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    read.mockResolvedValue({ groups: [{ value: '', count: 9 }] })
+    if (mode === 'manual') fireEvent.click(retry)
+    await advance(mode === 'manual' ? 0 : 3000)
+    expect(screen.getByRole('button', { name: 'No assignee 9' })).toBeVisible()
+    expect(screen.queryByText('Could not load view summary')).toBeNull()
+    await advance(60_000)
+    expect(read).toHaveBeenCalledTimes(4)
+  } finally { vi.useRealTimers() }
+})
+
+it('keeps saved counts through three busy refresh attempts and clears them on refusal', async () => {
+  const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: '', count: 4 }] })
+  render(<I18nProvider><SavedViewDetailsPanel inline favorite={false} menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users} view={view} workspace={data.workspace} summaryQuery={{}}/></I18nProvider>)
+  await screen.findByRole('button', { name: 'No assignee 4' })
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  try {
+    read.mockRejectedValue(new ApiError('busy', 503))
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2250) })
+    expect(read).toHaveBeenCalledTimes(4)
+    expect(screen.getByRole('button', { name: 'No assignee 4' })).toBeVisible()
+    expect(screen.queryByText('Could not load view summary')).toBeNull()
+    read.mockRejectedValue(new ApiError('refused', 403))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(screen.queryByRole('button', { name: 'No assignee 4' })).toBeNull()
+    expect(read).toHaveBeenCalledTimes(5)
+  } finally { vi.useRealTimers() }
+})

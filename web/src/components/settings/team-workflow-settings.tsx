@@ -1,4 +1,4 @@
-import { retryRead } from "@/lib/read-retry";
+import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { useIssueQueryRefresh } from '@/hooks/use-issue-record-groups';
@@ -525,7 +525,9 @@ function TeamOverview({
     const controller = new AbortController();
     void retryRead(controller.signal, () => listRecurringIssues(team.id, controller.signal)).then(({ issues }) => {
       if (!controller.signal.aborted) setRecurringCount({ team: team.id, count: issues.length });
-    }).catch(() => undefined);
+    }).catch(error => {
+      if (!controller.signal.aborted && readRefused(error)) setRecurringCount(undefined);
+    });
     return () => controller.abort();
   }, [data.issueCollectionPaged, data.issueCollectionRevision, data.viewer.id, data.workspace.id, recurringRefresh, team.id]);
   // The reference app "dangerousOperations": hierarchy, retire and delete are team-owner only.

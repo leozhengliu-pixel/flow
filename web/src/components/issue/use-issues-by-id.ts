@@ -1,4 +1,4 @@
-import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead, transientReadFailure } from '@/lib/read-retry'
 import { useEffect, useMemo, useState } from 'react'
 import { fetchIssueRecord } from '@/lib/api'
@@ -10,8 +10,9 @@ export function useIssuesById(ids: (string | undefined)[], data?: { issues: Issu
   const idsKey = JSON.stringify([...new Set(ids.filter((id): id is string => Boolean(id)))])
   const workspaceKey = data?.workspace.urlKey ?? ''
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(data?.issueCollectionPaged) && idsKey !== '[]')
-  const scope = JSON.stringify([navigationCacheGeneration(), workspaceKey, data?.viewer?.id, data?.issueCollectionPaged, idsKey, full])
   const [result, setResult] = useState<{ scope: string; issues: Map<string, Issue> }>()
+  const generation = useIssueReadGeneration(Boolean(result?.issues.size), [refresh, idsKey])
+  const scope = JSON.stringify([generation, workspaceKey, data?.viewer?.id, data?.issueCollectionPaged, idsKey, full])
   const local = useMemo(() => new Map(data?.issues.flatMap(issue => full && issue.isSummary ? [] : [[issue.id, issue], [issue.identifier, issue]])), [data?.issues, full])
   const missing = JSON.stringify((JSON.parse(idsKey) as string[]).filter(id => !local.has(id)))
   useEffect(() => {

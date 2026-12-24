@@ -1,6 +1,6 @@
-import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead } from '@/lib/read-retry'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useReducer, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
@@ -61,9 +61,11 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const workspaceKey = data?.workspace.urlKey ?? ''
   const localIssues = data?.issues ?? EMPTY_ISSUES
   const queryKey = paged ? JSON.stringify(query) : ''
-  const scope = JSON.stringify([navigationCacheGeneration(), data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
   const refresh = useIssueQueryRefresh(workspaceKey, paged)
+  const [attempt, retry] = useReducer((value: number) => value + 1, 0)
   const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
+  const generation = useIssueReadGeneration(Boolean(remote && !remote.error), [refresh, data?.issueCollectionRevision, queryKey, attempt])
+  const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
   useEffect(() => {
     if (!paged) return
     const controller = new AbortController()
@@ -71,13 +73,15 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
       const issues = await readScopedIssueRecords(JSON.parse(queryKey), workspaceKey, controller.signal)
       const related = includeHierarchy ? await readIssueHierarchy(issues, workspaceKey, controller.signal, includeHierarchy === 'tree') : undefined
       return { scope, issues, related }
+    }, error => {
+      setRemote(current => current?.scope === scope ? current : { scope, issues: [], error })
     }).then(result => {
       if (!controller.signal.aborted) setRemote(result)
     }).catch(error => {
       if (!controller.signal.aborted) setRemote({ scope, issues: [], error: String(error.message ?? error) })
     })
     return () => controller.abort()
-  }, [workspaceKey, scope, queryKey, paged, refresh, includeHierarchy, data?.issueCollectionRevision])
+  }, [workspaceKey, scope, queryKey, paged, refresh, attempt, includeHierarchy, data?.issueCollectionRevision])
   const result = remote?.scope === scope ? remote : undefined
   const issues = useMemo(() => {
     if (!enabled || (paged && !result)) return EMPTY_ISSUES
@@ -89,5 +93,5 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     }).filter(predicate)
   }, [localIssues, enabled, paged, predicate, result])
   const hierarchy = useMemo(() => !paged ? localIssues : [...issues, ...(result?.related ?? [])], [paged, localIssues, issues, result?.related])
-  return { issues, hierarchy, loading: paged && !result, error: result?.error }
+  return { issues, hierarchy, loading: paged && !result, error: result?.error, retry }
 }

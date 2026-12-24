@@ -1,4 +1,4 @@
-import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead, transientReadFailure } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useEffect, useState } from 'react'
@@ -37,9 +37,10 @@ export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: 
 export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }) {
   const workspaceKey = data?.workspace.urlKey ?? ''
   const queryKey = data?.issueCollectionPaged && queries ? JSON.stringify(queries) : undefined
-  const scope = JSON.stringify([navigationCacheGeneration(), data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey])
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
   const [result, setResult] = useState<{ scope: string; groups: IssueRecordGroup[][] }>()
+  const generation = useIssueReadGeneration(Boolean(result), [refresh, data?.issueCollectionRevision, queryKey])
+  const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = new AbortController()

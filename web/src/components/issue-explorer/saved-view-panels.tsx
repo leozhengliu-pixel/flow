@@ -1,5 +1,5 @@
-import { retryRead } from '@/lib/read-retry'
-import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
+import { readRefused, retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Building2, LockKeyhole, Star, X } from 'lucide-react'
 import { NoAssigneeIcon, TeamIcon } from '@/components/issue/issue-icons'
@@ -51,13 +51,16 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
   const queryKey = summaryQuery ? JSON.stringify({ ...summaryQuery, groupBy: tab, groupCases: undefined, labelGroupId: undefined }) : undefined
   const workspaceKey = workspace.urlKey
   const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
-  const scope = JSON.stringify([workspace.id, navigationCacheGeneration(), queryKey])
-  const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [retry, setRetry] = useState(0)
+  const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
+  const generation = useIssueReadGeneration(Boolean(remote.groups), [refresh, summaryRevision, queryKey, retry])
+  const scope = JSON.stringify([workspace.id, generation, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = new AbortController()
-    void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey)).then(result => {
+    void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey), () => {
+      setRemote(current => current.key === scope ? current : { key: scope, error: true })
+    }).then(result => {
       if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
     }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
     return () => abort.abort()
@@ -93,7 +96,9 @@ export function SavedViewDetailsPanel({ belowFilterBar = false, favorite, inline
         if (total !== undefined) values[group.value] = total
       }
       if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, values })
-    }).catch(() => undefined)
+    }).catch(error => {
+      if (!abort.signal.aborted && readRefused(error)) setRemotePoints({})
+    })
     return () => abort.abort()
   }, [estimatesKey, refresh, remote.refresh, remote.revision, summaryRevision, tab, workspaceKey])
   const scopeLabel = view.scope === 'personal' ? t('Personal') : view.scope === 'team' ? team?.name ?? t('Team') : workspace.name

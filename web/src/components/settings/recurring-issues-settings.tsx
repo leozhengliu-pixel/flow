@@ -1,4 +1,4 @@
-import { retryRead } from "@/lib/read-retry";
+import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { TeamDocsLink } from "./team-page-copy";
 import { GitBranch, MoreHorizontal, Pencil, Plus, Repeat2, SquareArrowOutUpRight, X } from "lucide-react";
@@ -73,18 +73,21 @@ function errorMessage(error: unknown) {
  * changes touch this team's recurring issues (paged workspaces never hold every issue).
  */
 function useRecurringIssues(data: BootstrapData, teamId: string) {
-  const [state, setState] = useState<{ teamId: string; issues: Issue[]; loaded: boolean; error?: string }>({ teamId, issues: [], loaded: false });
+  const scope = JSON.stringify([data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
+  const [state, setState] = useState<{ scope: string; issues: Issue[]; loaded: boolean; error?: string }>({ scope, issues: [], loaded: false });
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   useEffect(() => {
     const abort = new AbortController();
-    void retryRead(abort.signal, () => listRecurringIssues(teamId, abort.signal))
-      .then((result) => { if (!abort.signal.aborted) setState({ teamId, issues: result.issues ?? [], loaded: true }); })
+    void retryRead(abort.signal, () => listRecurringIssues(teamId, abort.signal), error => {
+      setState(current => current.scope === scope && current.loaded ? current : { scope, issues: [], loaded: true, error });
+    })
+      .then((result) => { if (!abort.signal.aborted) setState({ scope, issues: result.issues ?? [], loaded: true }); })
       .catch((error) => {
-        if (!abort.signal.aborted) setState((current) => ({ teamId, issues: current.teamId === teamId ? current.issues : [], loaded: true, error: errorMessage(error) }));
+        if (!abort.signal.aborted) setState((current) => ({ scope, issues: current.scope === scope && !readRefused(error) ? current.issues : [], loaded: true, error: errorMessage(error) }));
       });
     return () => abort.abort();
-  }, [teamId, revision, data.viewer.id, data.workspace.id]);
+  }, [teamId, revision, scope]);
   // Schedule owners and series instances of this team held by the client cache;
   // a change (new instance, edited or stopped schedule) refetches the list.
   const signature = useMemo(
@@ -126,7 +129,7 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   const replace = useCallback((issue: Issue) => {
     setState((current) => ({ ...current, issues: issue.recurrence ? current.issues.map((item) => (item.id === issue.id ? { ...item, ...issue } : item)) : current.issues.filter((item) => item.id !== issue.id) }));
   }, []);
-  return { ...(state.teamId === teamId ? state : { issues: [], loaded: false, error: undefined }), refresh, replace };
+  return { ...(state.scope === scope ? state : { issues: [], loaded: false, error: undefined }), refresh, replace };
 }
 
 function RecurringIssuesList({ data, team, onBack, onNavigateSubPath }: Props) {

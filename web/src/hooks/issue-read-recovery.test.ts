@@ -34,11 +34,11 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 const hooks = {
-  scoped: () => useScopedIssueRecords(data, {}).issues[0]?.title,
-  groups: () => useIssueRecordGroupBatch(data, [{ groupBy: 'team' }])?.[0][0].count.toString(),
-  linked: () => useIssuesById(['issue-1'], data).get('issue-1')?.title,
-  insights: () => useInsightSource(data, {}, 0).rows[0]?.title,
-  triage: () => useTriageCounts(data, data.teams).get('team-1')?.toString(),
+  useScoped: () => useScopedIssueRecords(data, {}).issues[0]?.title,
+  useGroups: () => useIssueRecordGroupBatch(data, [{ groupBy: 'team' }])?.[0][0].count.toString(),
+  useLinked: () => useIssuesById(['issue-1'], data).get('issue-1')?.title,
+  useInsights: () => useInsightSource(data, {}, 0).rows[0]?.title,
+  useTriage: () => useTriageCounts(data, data.teams).get('team-1')?.toString(),
 }
 
 it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with increasing waits', async (_, useRead) => {
@@ -106,7 +106,7 @@ it('keeps estimate totals through a busy revision', async () => {
 })
 
 it('discards protected rows when access is invalidated before a busy read', async () => {
-  const { result } = renderHook(hooks.scoped)
+  const { result } = renderHook(hooks.useScoped)
   await advance(0)
   expect(result.current).toBe('1')
   status = 503
@@ -114,4 +114,94 @@ it('discards protected rows when access is invalidated before a busy read', asyn
   invalidate()
   await advance(0)
   expect(result.current).toBeUndefined()
+})
+
+it.each(['automatic', 'manual', 'hidden'])('reports the third scoped failure and recovers once (%s)', async mode => {
+  status = 503
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(2249)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(result.current).toMatchObject({ loading: true, error: undefined })
+  if (mode === 'hidden') {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await advance(60_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  await advance(1)
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(result.current).toMatchObject({ loading: false, error: 'unavailable' })
+  status = 200
+  if (mode === 'manual') act(() => result.current.retry())
+  await advance(mode === 'manual' ? 0 : 3000)
+  expect(result.current.error).toBeUndefined()
+  expect(result.current.issues[0]?.title).toBe('4')
+  await advance(60_000)
+  expect(read).toHaveBeenCalledTimes(4)
+})
+
+it('counts each busy response with Retry-After once and pauses while hidden', async () => {
+  const busy = vi.fn(async () => Response.json({ error: 'busy' }, { status: 503, headers: { 'Retry-After': '1' } }))
+  vi.stubGlobal('fetch', busy)
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(0)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await advance(5000)
+  expect(busy).toHaveBeenCalledTimes(1)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(2000)
+  expect(busy).toHaveBeenCalledTimes(3)
+  expect(result.current.error).toBe('busy')
+})
+
+it('replaces the initial insights error on recovery', async () => {
+  status = 503
+  const { result } = renderHook(() => useInsightSource(data, {}, 0))
+  await advance(2250)
+  expect(result.current).toMatchObject({ loading: false, error: 'unavailable' })
+  status = 200
+  await advance(3000)
+  expect(result.current.error).toBeUndefined()
+  expect(result.current.rows[0]?.title).toBe('4')
+})
+
+it.each([401, 403, 404])('keeps the scoped rows through three failures and clears them on %i', async refusal => {
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(0)
+  status = 503
+  invalidate()
+  await advance(2250)
+  expect(result.current.error).toBeUndefined()
+  expect(result.current.issues[0]?.title).toBe('1')
+  status = refusal
+  await advance(60_000)
+  expect(result.current.issues).toEqual([])
+  expect(result.current.error).toBe('unavailable')
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+it('drops displayed rows on a cache clear before the next refresh event', async () => {
+  const { result, rerender } = renderHook(hooks.useScoped)
+  await advance(0)
+  expect(result.current).toBe('1')
+  status = 503
+  clearNavigationCache(data.viewer.id, data.workspace.urlKey)
+  rerender()
+  expect(result.current).toBeUndefined()
+})
+
+it.each(Object.entries(hooks))('stops %s on a session refusal during a refresh', async (_, useRead) => {
+  const { result } = renderHook(useRead)
+  await advance(150)
+  expect(result.current).toBe('1')
+  status = 503
+  invalidate()
+  await advance(150)
+  expect(result.current).toBe('1')
+  status = 401
+  await advance(60_000)
+  expect(result.current).toBeUndefined()
+  expect(read).toHaveBeenCalledTimes(3)
 })

@@ -1,4 +1,4 @@
-import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead } from '@/lib/read-retry'
 import { useEffect, useState } from 'react'
 import { listIssueRecordGroups, type IssueQueryInput } from '@/lib/api'
@@ -18,8 +18,9 @@ type Context = Pick<BootstrapData, 'states' | 'teams' | 'teamSettings'>
  */
 export function useBoardEstimateTotals(query: IssueQueryInput | undefined, groups: { value: string }[], data: Context, revision: number) {
   const estimating = data.teams.some(team => teamUsesEstimates(resolvedTeamSettings(data.teamSettings ?? {}, team.id)))
-  const key = query && groups.length && estimating ? JSON.stringify({ query, groups: groups.map(group => group.value), data: { states: data.states, teams: data.teams, teamSettings: data.teamSettings }, generation: navigationCacheGeneration() }) : undefined
   const [result, setResult] = useState<{ key?: string; values?: Record<string, number> }>({})
+  const generation = useIssueReadGeneration(Boolean(result.values), [revision])
+  const key = query && groups.length && estimating ? JSON.stringify({ query, groups: groups.map(group => group.value), data: { states: data.states, teams: data.teams, teamSettings: data.teamSettings }, generation }) : undefined
   useEffect(() => {
     if (!key) return
     const abort = new AbortController()

@@ -1,4 +1,4 @@
-import { navigationCacheGeneration } from '@/lib/navigation-cache'
+import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead } from '@/lib/read-retry'
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
@@ -27,9 +27,10 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
 
 export function useInsightSource(data: BootstrapData, query: IssueQueryInput | undefined, refresh: number) {
   const enabled = Boolean(query)
-  const key = JSON.stringify([navigationCacheGeneration(), data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
   const [revision, setRevision] = useState(0)
   const [state, setState] = useState<{ key: string; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
+  const generation = useIssueReadGeneration(Boolean(state?.page), [refresh, revision, data.issueCollectionRevision])
+  const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
   const queryRef = useRef(query)
   useInsertionEffect(() => { queryRef.current = query })
   useEffect(() => {
@@ -47,7 +48,9 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
     const query = queryRef.current
     if (!query) return
     const abort = new AbortController()
-    void retryRead(abort.signal, () => readInsightPages(query, abort.signal, data.workspace.urlKey))
+    void retryRead(abort.signal, () => readInsightPages(query, abort.signal, data.workspace.urlKey), error => {
+      setState(current => current?.key === key ? current : { key, error })
+    })
       .then(page => { if (!abort.signal.aborted) setState({ key, page }) })
       .catch(error => { if (!abort.signal.aborted) setState({ key, error: String(error.message ?? error) }) })
     return () => abort.abort()
