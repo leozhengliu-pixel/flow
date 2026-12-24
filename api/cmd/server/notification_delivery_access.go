@@ -185,7 +185,7 @@ func (s *server) recipientDocumentRoles(ctx context.Context, workspace, recipien
 		if !wanted[document.ID] {
 			return
 		}
-		if s.authDisabled || data.DocumentRoles != nil || len(ids) == 1 {
+		if s.authDisabled || data.DocumentRolesProjected || len(ids) == 1 {
 			roles[document.ID] = documentRole(s, data, document)
 			return
 		}

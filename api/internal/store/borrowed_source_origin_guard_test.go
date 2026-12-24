@@ -153,9 +153,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "a5bc16379873011316c28d0e1e699af631aed63743414704692ce1f18eda3fd8",
+		"../../cmd/server/advanced_features.go":  "0d7788257ca226ee8d3f1aaf06f4317ec2fc3f8ec2c8214c84f8fe500c781193",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "04db516ef83029b53734f955259b0ce8ea597e9f0e85a038ff5934fdcebe1a12",
+		"../../cmd/server/main.go":               "0ee7f4e7f362f21a357650efa94378fe5f555de39f6df43eec51c057362e163c",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -214,7 +214,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// residentImageFrom decodes the changed fields of that generation.
 		// No new origin, scope filter or carrier.
 		"bootstrap_projection_read.go":   "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
-		"collaboration_document_read.go": "59ea38ac51f25088eda4cc3394b4a09e715d123d09fac9baa9e26297da6591f1",
+		"collaboration_document_read.go": "6cd4921d32407dbf7d12249448026b7908fda9174caf3d11689968b31142f2bd",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":        "268599130e8b5e5ea8a3742b03477d1d5831c7dab8f4762caefb3397ba504d3c",
 		// Re-audited: a notification also carries its projectId and the updates

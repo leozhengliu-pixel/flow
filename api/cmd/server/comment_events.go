@@ -255,7 +255,7 @@ func (write commentToolWrite) allows(s *server, data *domain.Bootstrap, resource
 		view := *data
 		view.Viewer, view.ViewerRole = *write.person, write.role
 		// The memberships in the write are the application's.
-		view.ViewerTeamIDs, view.TeamMembers, view.DocumentRoles = nil, write.teams, nil
+		view.ViewerTeamIDs, view.TeamMembers, view.DocumentRolesProjected = nil, write.teams, false
 		data = &view
 	}
 	if document, err := documentByID(data, resource); err == nil {

@@ -206,7 +206,8 @@ func (s *SQLiteStore) beginCollaborationDocumentRead(ctx context.Context, worksp
 		}
 		if userID != "" {
 			if (&resourceAccessPolicy{key: key}).selected() {
-				read.Data.DocumentRoles = map[string]string{header.ID: DocumentRole(policy.data, header, key)}
+				read.Data.DocumentRolesProjected = true
+				header.ProjectedRole = DocumentRole(policy.data, header, key)
 			}
 			var allowed bool
 			header, allowed = collaborationCredentialDocument(header, key, credentialScope)

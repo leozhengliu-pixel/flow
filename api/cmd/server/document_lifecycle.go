@@ -332,6 +332,7 @@ func trashedDocument(data *domain.Bootstrap, id string) (domain.Document, domain
 			continue
 		}
 		if document.ID == id || document.SlugID == id || slices.Contains(document.PreviousSlugIDs, id) {
+			document.ProjectedRole = entry.ProjectedDocumentRole
 			return document, entry, true
 		}
 	}

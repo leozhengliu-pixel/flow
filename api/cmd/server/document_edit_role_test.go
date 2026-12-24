@@ -512,8 +512,8 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 		}
 		data.Documents = []domain.Document{dropped}
 		filterBootstrapForAPIKey(&data, r)
-		if len(data.Documents) != 0 || len(data.Trash) != 1 || len(data.DocumentRoles) != 1 || data.DocumentRoles[kept.ID] != want || want != "viewer" {
-			t.Fatalf("kept %d documents, %d trash, roles %v, want %q", len(data.Documents), len(data.Trash), data.DocumentRoles, want)
+		if len(data.Documents) != 0 || len(data.Trash) != 1 || !data.DocumentRolesProjected || data.Trash[0].ProjectedDocumentRole != want || want != "viewer" {
+			t.Fatalf("kept %d documents, %d trash, want the deleted copy to retain %q", len(data.Documents), len(data.Trash), want)
 		}
 		dropped.TeamIDs = []string{"open"}
 		if documentRole(s, data, dropped) != "none" || s.requestDocumentRole(r.Context(), data, dropped) != "none" {

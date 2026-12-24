@@ -1620,42 +1620,44 @@ func workspaceScope(scope string) bool {
 // previously projected read already has its decisions from the original rows.
 func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, allowed func(string) bool) {
 	roles := store.NewDocumentRoleEvaluator(*data, &key)
-	save := data.DocumentRoles == nil
-	if save {
-		data.DocumentRoles = make(map[string]string)
-	}
-	data.Documents = slices.DeleteFunc(data.Documents, func(doc domain.Document) bool {
+	save := !data.DocumentRolesProjected
+	data.DocumentRolesProjected = true
+	kept := data.Documents[:0]
+	for _, doc := range data.Documents {
 		if !roles.WithinKeyTeams(doc) {
-			return true
+			continue
 		}
 		if save {
-			data.DocumentRoles[doc.ID] = roles.Role(doc)
+			doc.ProjectedRole = roles.Role(doc)
 		}
-		return false
-	})
+		kept = append(kept, doc)
+	}
+	clear(data.Documents[len(kept):])
+	data.Documents = kept
 	var policy func(domain.Document) domain.Document
-	data.Trash = slices.DeleteFunc(data.Trash, func(entry domain.TrashEntry) bool {
+	trash := data.Trash[:0]
+	for _, entry := range data.Trash {
 		if len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, allowed) {
-			return true
+			continue
 		}
-		if entry.ResourceType != "document" {
-			return false
-		}
-		var doc domain.Document
-		if json.Unmarshal(entry.Payload, &doc) != nil {
-			return false
-		}
-		if !roles.WithinKeyTeams(doc) {
-			return true
-		}
-		if _, live := data.DocumentRoles[doc.ID]; save && !live && doc.ID != "" {
-			if policy == nil {
-				policy = deletedDocumentPolicies(*data)
+		if entry.ResourceType == "document" {
+			var doc domain.Document
+			if json.Unmarshal(entry.Payload, &doc) == nil {
+				if !roles.WithinKeyTeams(doc) {
+					continue
+				}
+				if save {
+					if policy == nil {
+						policy = deletedDocumentPolicies(*data)
+					}
+					entry.ProjectedDocumentRole = roles.Role(policy(doc))
+				}
 			}
-			data.DocumentRoles[doc.ID] = roles.Role(policy(doc))
 		}
-		return false
-	})
+		trash = append(trash, entry)
+	}
+	clear(data.Trash[len(trash):])
+	data.Trash = trash
 }
 
 func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {

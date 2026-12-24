@@ -49,13 +49,12 @@ func (s *server) projectedDocumentVisibility(data domain.Bootstrap) func(domain.
 	}
 }
 
-// A credential projection stores only retained IDs. An absent ID has no
-// role and must never be judged again on the reduced rows.
-func projectedDocumentRole(roles map[string]string, id string) string {
-	if role, ok := roles[id]; ok {
-		return role
+// A dropped row has no decision. Never recompute from redacted links.
+func projectedDocumentRole(document domain.Document) string {
+	if document.ProjectedRole == "" {
+		return "none"
 	}
-	return "none"
+	return document.ProjectedRole
 }
 
 // documentRole is for a viewer without a request credential.
@@ -63,8 +62,8 @@ func documentRole(s *server, data domain.Bootstrap, document domain.Document) st
 	if s.authDisabled {
 		return "owner"
 	}
-	if data.DocumentRoles != nil {
-		return projectedDocumentRole(data.DocumentRoles, document.ID)
+	if data.DocumentRolesProjected {
+		return projectedDocumentRole(document)
 	}
 	return store.DocumentRole(data, document, nil)
 }
@@ -85,8 +84,8 @@ func (s *server) resolveDocumentRole(ctx context.Context, data domain.Bootstrap,
 	if s.authDisabled {
 		return "owner"
 	}
-	role := projectedDocumentRole(data.DocumentRoles, document.ID)
-	if data.DocumentRoles == nil {
+	role := projectedDocumentRole(document)
+	if !data.DocumentRolesProjected {
 		key, _ := ctx.Value(apiKeyContextKey{}).(domain.APIKey)
 		if batch == nil {
 			role = store.DocumentRole(data, document, &key)

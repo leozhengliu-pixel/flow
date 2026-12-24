@@ -224,7 +224,7 @@ func documentRecipientRoles(s *server, data *domain.Bootstrap, directory memberD
 		}
 		view := policy
 		view.Viewer = *user
-		view.DocumentRoles = nil
+		view.DocumentRolesProjected = false
 		// ViewerTeamIDs are the acting viewer's own memberships, read for the
 		// callback; anyone else is judged by their own memberships, never the
 		// actor's or stale snapshot TeamMembers rows.
