@@ -24,9 +24,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// Team visibility indexes contain flags and IDs. Document role and
 	// grant evaluators borrow team rows only within the current projection.
 	// The document role checks read the request's membership and the
-	// mutation's document in place. Credential projections in main.go and
-	// collaboration_document_read.go retain only document IDs and roles
-	// for the life of the same read. The document projections retain only
+	// mutation's document in place. In main.go the key projection owns
+	// its document and trash rows for the life of the same read. The
+	// collaboration projection copies its policy. Both projections retain only
 	// archived team IDs and the viewer's privacy decision for those rows.
 	// server/advanced_features.go folds a verified receipt in the owned
 	// document mutation scope. The export barrier runs before snapshot inputs.
@@ -155,7 +155,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "0d7788257ca226ee8d3f1aaf06f4317ec2fc3f8ec2c8214c84f8fe500c781193",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "01177d702dfa1c1815bc50df6284c270c57511c3e7f81f8397ccb1120d91ba6b",
+		"../../cmd/server/main.go":               "90331711a2b314a19dcfd86eebff2ff439b7faf17b4ebc6dc81539d8a24417be",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",

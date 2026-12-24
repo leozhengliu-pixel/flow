@@ -1616,6 +1616,22 @@ func workspaceScope(scope string) bool {
 	return scope == "" || strings.EqualFold(scope, "workspace")
 }
 
+// Count candidates by team ID before allocating the projection. This leaves
+// the handoff's rows untouched without copying a whole workspace for a small
+// key. Inherited links and trash payloads are checked in the fill pass.
+func keyProjectionBuffer[T any](rows []T, ids func(*T) []string, allowed func(string) bool) []T {
+	if len(rows) == 0 {
+		return slices.Clip(rows)
+	}
+	n := 0
+	for i := range rows {
+		if teams := ids(&rows[i]); len(teams) == 0 || slices.ContainsFunc(teams, allowed) {
+			n++
+		}
+	}
+	return make([]T, 0, n)
+}
+
 // Decide roles while all parent links and grants are still present. A
 // previously projected read already has its decisions from the original rows.
 func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[string]bool) {
@@ -1634,7 +1650,7 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[str
 	}
 	save := !data.DocumentRolesProjected
 	data.DocumentRolesProjected = true
-	kept := data.Documents[:0]
+	kept := keyProjectionBuffer(data.Documents, func(doc *domain.Document) []string { return doc.TeamIDs }, allowed)
 	for _, doc := range data.Documents {
 		evaluator := forDocument(doc)
 		if save {
@@ -1648,10 +1664,9 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[str
 		}
 		kept = append(kept, doc)
 	}
-	clear(data.Documents[len(kept):])
 	data.Documents = kept
 	var policy func(domain.Document) domain.Document
-	trash := data.Trash[:0]
+	trash := keyProjectionBuffer(data.Trash, func(entry *domain.TrashEntry) []string { return entry.TeamIDs }, allowed)
 	for _, entry := range data.Trash {
 		if len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, allowed) {
 			continue
@@ -1672,7 +1687,6 @@ func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[str
 		}
 		trash = append(trash, entry)
 	}
-	clear(data.Trash[len(trash):])
 	data.Trash = trash
 }
 

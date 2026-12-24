@@ -499,6 +499,12 @@ func apiKeyTrashOutsideScope(r *http.Request, data domain.Bootstrap, entry domai
 // projection. API keys are often narrower than the creator's membership, so
 // returning the unrestricted bootstrap would expose unrelated resources.
 func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
+	if !apiKeyTeamRestrictionSelected(key) {
+		filterApplicationScopeProjection(data, key)
+		return
+	}
+	// Direct callers have not run filterKeyDocuments to own the rows.
+	data.Documents = slices.Clone(data.Documents)
 	applyAPIKeyProjectionWithTeams(data, key, apiKeyTeamSet(key))
 }
 
@@ -578,13 +584,15 @@ func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, a
 		return visibleIssues[id] || (data.IssueCollectionPaged && len(data.Issues) == 0)
 	}
 	if len(data.Documents) > 0 {
-		data.Documents = slices.Clone(data.Documents)
 		for index := range data.Documents {
 			doc := &data.Documents[index]
+			// Reference redaction below also filters these nested slices.
+			doc.InheritedTeamIDs = slices.Clone(doc.InheritedTeamIDs)
+			doc.Permissions = slices.Clone(doc.Permissions)
 			if len(doc.TeamIDs) > 0 {
 				doc.TeamIDs = slices.DeleteFunc(slices.Clone(doc.TeamIDs), func(id string) bool { return !allowed[id] })
 			}
-			if data.Projects != nil && len(doc.ProjectIDs) > 0 {
+			if len(doc.ProjectIDs) > 0 {
 				doc.ProjectIDs = slices.DeleteFunc(slices.Clone(doc.ProjectIDs), func(id string) bool { return !visibleProjects[id] })
 			}
 			if doc.IssueID != "" && !visibleIssue(doc.IssueID) {
