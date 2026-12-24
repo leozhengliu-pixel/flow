@@ -298,6 +298,7 @@ dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
+dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueReleaseProjection
 dialect	./cmd/server	TestIssueReleaseRouteVisibility
@@ -322,6 +323,7 @@ dialect	./cmd/server	TestProjectToolsNeedAccessToEveryTeam
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
+dialect	./cmd/server	TestRemovedRelationChecksEpoch
 dialect	./cmd/server	TestRemovedRelationNeedsSightOfBothIssues
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestReviewToolMembers
@@ -1015,11 +1017,14 @@ dialect	./cmd/server	TestToolStoredTargets
 dialect	./cmd/server	TestToolsNeedWhatTheirRoutesNeed
 dialect	./cmd/server	TestToolsNeedWorkspacePermission
 dialect	./cmd/server	TestToolsOfAnApplicationNeedThePersonsPermission
+dialect	./cmd/server	TestTrashAdminIssueShare
 dialect	./cmd/server	TestTrashAdminTeamAccess
 dialect	./cmd/server	TestTrashAsksForPresentTeam
 dialect	./cmd/server	TestTrashAuthorizationGolden
+dialect	./cmd/server	TestTrashIsolatesIssueHeaders
 dialect	./cmd/server	TestTrashKeepsDirectIssueShare
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
+dialect	./cmd/server	TestTrashRestoreFamilyLinks
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite

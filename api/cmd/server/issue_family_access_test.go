@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +13,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // trashed gives the caller's trash entry of a resource, from the start answer
@@ -385,5 +388,198 @@ func TestTrashAdminTeamAccess(t *testing.T) {
 				t.Errorf("purge %d, want %d: %.200s", status, wantPurge, body)
 			}
 		})
+	}
+}
+
+func TestIssueDeleteForRequester(t *testing.T) {
+	f := newParentRelationFixture(t)
+	_, key := f.applicationIn(t, []string{f.public, f.private}, "read", "write")
+	s := f.peers.servers[0]
+	ctx, finish := beginMetadataOutputReads(store.WithColdWork(t.Context(), "flow tool"))
+	defer finish()
+	app, err := f.repository.UserByID(ctx, key.SubjectUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := mcpActor{WorkspaceKey: f.key, User: app, APIKey: key, AuthorizationUserID: f.user.ID}
+	ctx = context.WithValue(mcpRouteContext(ctx, actor), internalRequesterAuthorizationKey{}, internalRequesterAuthorization{service: s, actor: actor})
+	for _, restore := range []bool{false, true} {
+		parent := f.issue(t, f.person.client, "Parent", nil)
+		child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent, "teamId": f.private})
+		membership := func(join bool) {
+			authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/workspaces/"+f.key+"/teams/"+f.private+"/members/"+f.user.ID, map[string]any{"member": join}, "", 204)
+		}
+		if restore {
+			membership(true)
+		}
+		if _, err := s.invokeMCPRoute(ctx, actor, http.MethodDelete, "/api/issue-records/"+parent, map[string]string{"id": parent}, nil, s.issueRecordAlias(s.deleteIssue)); err != nil {
+			t.Fatal(err)
+		}
+		if f.exists(t, child) == restore {
+			t.Errorf("child after deletion, member %t", restore)
+		}
+		if !restore {
+			continue
+		}
+		membership(false)
+		if err := s.restoreAgentChangeEntity(ctx, actor, domain.AgentChange{EntityType: "issue", EntityID: parent}); err != nil {
+			t.Fatal(err)
+		}
+		if !f.exists(t, parent) || f.exists(t, child) {
+			t.Error("restore must check the person’s current teams")
+		}
+	}
+}
+
+func TestTrashRestoreFamilyLinks(t *testing.T) {
+	f := newParentRelationFixture(t)
+	admin := linkEditor{f.initiativeLinkFixture, f.admin, ""}
+	restore := func(caller linkEditor, id string) string {
+		t.Helper()
+		entry, _ := f.trashed(t, admin, id)
+		if entry == nil {
+			t.Fatal("missing trash entry")
+		}
+		status, body := caller.send(t, http.MethodPost, "/api/trash/"+entry.ID+"/restore", nil)
+		if status != http.StatusOK {
+			t.Fatalf("restore %d %.200s", status, body)
+		}
+		return body
+	}
+	t.Run("cycle through an ancestor", func(t *testing.T) {
+		above := f.issue(t, f.admin, "Above", nil)
+		parent := f.issue(t, f.admin, "Parent", map[string]any{"parentId": above})
+		child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
+		if code, _ := admin.send(t, http.MethodDelete, "/api/issue-records/"+parent+"?subIssues=keep", nil); code != 204 {
+			t.Fatal(code)
+		}
+		middle := f.issue(t, f.admin, "Middle", map[string]any{"parentId": child})
+		f.patch(t, "/api/issue-records/"+above, map[string]any{"parentId": middle})
+		restore(admin, parent)
+		if f.stored(t, child).ParentID != nil || optionalID(f.stored(t, parent).ParentID) != above {
+			t.Error("restored a cyclic parent link")
+		}
+	})
+	t.Run("partial undo followed by the missing parent", func(t *testing.T) {
+		parent := f.issue(t, f.admin, "Parent", nil)
+		child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent, "teamId": f.private})
+		grandchild := f.issue(t, f.admin, "Grandchild", map[string]any{"parentId": child})
+		if code, _ := admin.send(t, http.MethodDelete, "/api/issue-records/"+parent, nil); code != 204 {
+			t.Fatal(code)
+		}
+		limited := linkEditor{f.initiativeLinkFixture, http.DefaultClient, scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})}
+		restore(limited, parent)
+		if f.exists(t, child) || f.stored(t, grandchild).ParentID != nil {
+			t.Fatal("unexpected partial restore")
+		}
+		restore(admin, child)
+		if optionalID(f.stored(t, grandchild).ParentID) != child {
+			t.Error("missing grandchild link")
+		}
+	})
+	t.Run("hidden links stay out of the answer", func(t *testing.T) {
+		above := f.issue(t, f.admin, "Above", map[string]any{"teamId": f.private})
+		parent := f.issue(t, f.admin, "Parent", map[string]any{"parentId": above})
+		child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent, "teamId": f.private})
+		other := f.issue(t, f.admin, "Other", map[string]any{"teamId": f.private})
+		f.relate(t, parent, "related", other)
+		if code, _ := admin.send(t, http.MethodDelete, "/api/issue-records/"+parent+"?subIssues=keep", nil); code != 204 {
+			t.Fatal(code)
+		}
+		limited := linkEditor{f.initiativeLinkFixture, http.DefaultClient, scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})}
+		body := restore(limited, parent)
+		for _, id := range []string{above, child, other} {
+			if strings.Contains(body, id) {
+				t.Errorf("returned hidden link %s", id)
+			}
+		}
+		if optionalID(f.stored(t, child).ParentID) != parent {
+			t.Error("lost stored link")
+		}
+	})
+}
+
+func TestTrashAdminIssueShare(t *testing.T) {
+	f := newParentRelationFixture(t)
+	client, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Administrator", idgen.New("trash-admin-")+"@example.test", "admin", f.public, f.private)
+	admin := linkEditor{f.initiativeLinkFixture, client, ""}
+	var entries []string
+	for i := range 3 {
+		id := f.issue(t, client, "Private issue", map[string]any{"teamId": f.private})
+		if i != 2 {
+			authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/issue-records/"+id+"/permissions", map[string]any{"permissions": []map[string]string{{"subjectType": "user", "subjectId": user.ID, "role": "editor"}}}, f.key, http.StatusOK)
+		}
+		if status, _ := admin.send(t, http.MethodDelete, "/api/issue-records/"+id, nil); status != 204 {
+			t.Fatal(status)
+		}
+		entry, _ := f.trashed(t, admin, id)
+		if entry == nil {
+			t.Fatal("missing entry")
+		}
+		entries = append(entries, entry.ID)
+	}
+	authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/workspaces/"+f.key+"/teams/"+f.private+"/members/"+user.ID, map[string]any{"member": false}, "", 204)
+	if code, _ := admin.send(t, http.MethodPost, "/api/trash/"+entries[0]+"/restore", nil); code != 200 {
+		t.Errorf("restore %d", code)
+	}
+	if code, _ := admin.send(t, http.MethodDelete, "/api/trash/"+entries[1], nil); code != 204 {
+		t.Errorf("purge %d", code)
+	}
+	if code, _ := admin.send(t, http.MethodDelete, "/api/trash/"+entries[2], nil); code != 403 {
+		t.Errorf("unshared purge %d", code)
+	}
+}
+
+func TestTrashIsolatesIssueHeaders(t *testing.T) {
+	f := newParentRelationFixture(t)
+	id := f.issue(t, f.person.client, "Readable", nil)
+	if code, _ := f.person.send(t, http.MethodDelete, "/api/issue-records/"+id, nil); code != 204 {
+		t.Fatal(code)
+	}
+	for _, payload := range []string{`{"issue":{"permissions":[{"role":"` + strings.Repeat("x", 40000) + `"}]}}`, `{"issue":42}`} {
+		err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.trash_headers", "", nil, func(data *domain.Bootstrap) error {
+			issue := domain.Issue{ID: idgen.New("trash-issue-"), Team: domain.Team{ID: f.private}}
+			if err := appendTrash(data, "issue", issue.ID, "Other", deletedIssuePayload{Issue: issue}); err != nil {
+				return err
+			}
+			data.Trash[0].DeletedBy = f.user
+			data.Trash[0].Payload = json.RawMessage(payload)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start, window := f.trashed(t, f.person, id); start == nil || window == nil {
+			t.Fatal("missing good entry")
+		}
+	}
+}
+
+func TestRemovedRelationChecksEpoch(t *testing.T) {
+	f := newParentRelationFixture(t)
+	parent := f.issue(t, f.admin, "Parent", nil)
+	child := f.issue(t, f.admin, "Child", nil)
+	relation := f.relate(t, parent, "related", child)
+	ctx, finish := beginMetadataOutputReads(workspaceFixtureContext(t.Context()))
+	defer finish()
+	view, err := f.repository.ResolveAccess(ctx, f.key, f.user.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.share(t, child, "viewer")
+	ctx = store.WithExpectedAuthzEpoch(store.WithIssueRecordMutations(ctx, parent), view.AuthzEpoch)
+	err = f.repository.MutateWorkspace(ctx, f.key, "issue.relation_removed", parent, map[string]string{"relationId": relation}, func(data *domain.Bootstrap) error {
+		issue, err := issueByID(data, parent)
+		if err != nil {
+			return err
+		}
+		issue.Relations = nil
+		return nil
+	})
+	if !errors.Is(err, store.ErrResourceAccessChanged) {
+		t.Errorf("stale relation decision: %v", err)
+	}
+	if len(f.stored(t, parent).Relations) == 0 {
+		t.Error("lost relation")
 	}
 }
