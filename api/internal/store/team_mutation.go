@@ -136,27 +136,43 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 		}
 		var tx *sqlTx
-		if scopedSettings && !patch.development() {
-			// Begin the write transaction before taking mu, as in lockWorkspaceWritesTx.
+		var moveMembers map[string]bool
+		parent, moving := teamParentChange(eventType, payload)
+		authorize := scopedSettings && !patch.development()
+		actor, hasActor := actorFromContext(ctx)
+		if authorize || moving && s.dialect != "sqlite" {
+			// Take the account, session and membership locks before mu.
+			var data domain.Bootstrap
+			if moving && s.dialect != "sqlite" {
+				var ok bool
+				data, ok = s.storedWorkspace(workspaceKey)
+				if !ok {
+					return ErrAuthForbidden
+				}
+			}
 			var err error
 			tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
 			if err != nil {
 				return PreWriteDatabaseError(err)
 			}
 			defer tx.Rollback()
-			if settingsInput.ParentTeamID != nil && tx.dialect != "sqlite" {
-				data, ok := s.storedWorkspace(workspaceKey)
-				if !ok {
-					return ErrAuthForbidden
-				}
-				if err := lockTeamMoveAccounts(ctx, tx, data, mutationAggregateID(ctx)); err != nil {
+			var accounts []string
+			if moving && tx.dialect != "sqlite" {
+				accounts, err = lockTeamMoveAccounts(ctx, tx, data, mutationAggregateID(ctx), actor.ID)
+				if err != nil {
 					return err
 				}
 			}
-			if check := patch.authorization.CheckCredential; check != nil {
+			if authorize && patch.authorization.CheckCredential != nil {
 				bound := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspaceKey, reader: tx})
-				if err := check(bound); err != nil {
+				if err := patch.authorization.CheckCredential(bound); err != nil {
 					return PreWriteDatabaseError(err)
+				}
+			}
+			if moving && tx.dialect != "sqlite" {
+				moveMembers, err = lockTeamMoveMemberships(ctx, tx, data, mutationAggregateID(ctx), parent, accounts)
+				if err != nil {
+					return err
 				}
 			}
 		}
@@ -172,11 +188,12 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		// mu holds the copy (and its revision) until the install.
 		base, baseKnown := s.copyRevisionLocked(workspaceKey)
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspaceKey, base, baseKnown)
-		actor, hasActor := actorFromContext(ctx)
 		var settingsMembership issueQueryMembership
 		var allowMoved movedTeamMembers
 		if tx != nil {
 			tx.ctx = ctx
+		}
+		if authorize {
 			var err error
 			settingsMembership, err = s.authorizeTeamSettingsWrite(ctx, tx, &current, mutationAggregateID(ctx), settingsInput, actor, patch.authorization)
 			if err != nil {
@@ -192,7 +209,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		originalViewerRole, originalViewer := next.ViewerRole, next.Viewer
 		if hasActor {
 			next.Viewer = actor
-			if tx != nil {
+			if authorize {
 				next.ViewerRole = settingsMembership.Role
 			} else {
 				role, err := s.mutationWorkspaceRole(ctx, next.Workspace.ID, actor.ID)
@@ -226,17 +243,6 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 			next.TeamMembers = read
 			memberInputCount = len(read)
-		}
-		if tx == nil && s.dialect != "sqlite" && teamParentChange(eventType, payload) {
-			var err error
-			tx, err = s.db.BeginTx(ctx, s.recordTxOptions())
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback()
-			if err := lockTeamMoveAccounts(ctx, tx, next, snap.hintID); err != nil {
-				return err
-			}
 		}
 		// The issues a settings write may rewrite are loaded (and locked) in
 		// the transaction that writes them back.
@@ -331,7 +337,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			}
 			event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregateID, Payload: payloadRaw, PreviousValues: previousValues, CreatedAt: time.Now().UTC()}
 			realtimePayload = enrichRealtimePayload(payloadRaw, teamMutationEntity(&next, aggregateID, snap.teamsLen), eventType)
-			removedIssues, err := s.persistTeamMetadata(ctx, tx, workspaceKey, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade, allowMoved)
+			removedIssues, err := s.persistTeamMetadata(ctx, tx, workspaceKey, next, &event, upserts, membersChanged, teamMembersChanged, prepare, cascade, allowMoved, moveMembers)
 			if snap.deletion != nil {
 				snap.deletion.removedIssues = removedIssues
 			}
@@ -1130,7 +1136,7 @@ func (s *SQLiteStore) prepareColdTeamWrite(ctx context.Context, tx *sqlTx, works
 // write's) also writes back, in the transaction that loaded them, the issue
 // records its cascades changed. allowMoved decides about the parent teams that
 // the members of a moved team join; nil lets them join.
-func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, workspaceKey string, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade, allowMoved movedTeamMembers) (int64, error) {
+func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, workspaceKey string, next domain.Bootstrap, event *domain.DomainEvent, upserts []metadataRecordChange, membersChanged, teamMembersChanged bool, prepare func(*sqlTx) error, cascade *teamIssueCascade, allowMoved movedTeamMembers, moveMembers map[string]bool) (int64, error) {
 	if cascade != nil {
 		tx = cascade.tx
 	}
@@ -1142,25 +1148,10 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 		defer tx.Rollback()
 	}
 	var err error
-	if cascade != nil && len(cascade.issues) > 0 {
-		metadata := next
-		metadata.Issues = nil
-		// A record the cascade changed moves to its next version, as other
-		// writers' cascades do, so a write based on the old one is refused.
-		refs := newIssueReferences(metadata)
-		for index := range cascade.issues {
-			if !refs.equalOwned(cascade.base[cascade.issues[index].ID], cascade.issues[index]) {
-				cascade.issues[index].Version++
-			}
-		}
-		if cascade.written, err = s.writeIssueRecordBatch(ctx, tx, workspaceKey, cascade.issues, metadata, cascade.base); err != nil {
-			return 0, err
-		}
-	}
 	if event != nil && event.Type == "team.settings_updated" {
 		var change map[string]json.RawMessage
 		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			gained, err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID)
+			gained, err := syncTeamAncestorMembers(ctx, tx, next, event.AggregateID, moveMembers)
 			if err != nil {
 				return 0, err
 			}
@@ -1176,6 +1167,21 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 					}
 				}
 			}
+		}
+	}
+	if cascade != nil && len(cascade.issues) > 0 {
+		metadata := next
+		metadata.Issues = nil
+		// A record the cascade changed moves to its next version, as other
+		// writers' cascades do, so a write based on the old one is refused.
+		refs := newIssueReferences(metadata)
+		for index := range cascade.issues {
+			if !refs.equalOwned(cascade.base[cascade.issues[index].ID], cascade.issues[index]) {
+				cascade.issues[index].Version++
+			}
+		}
+		if cascade.written, err = s.writeIssueRecordBatch(ctx, tx, workspaceKey, cascade.issues, metadata, cascade.base); err != nil {
+			return 0, err
 		}
 	}
 	if event != nil && event.Type == "team.created" {

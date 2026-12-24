@@ -188,42 +188,18 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	if chain == nil {
 		chain = teamChain(data.TeamSettings, teamID)
 	}
-	workspaceRole, err := s.mutationWorkspaceRole(ctx, workspaceID, userID)
-	if err != nil {
-		return result, err
-	}
-	// Serialize local writers, while row locks below coordinate separate
-	// application instances on databases that support SELECT ... FOR UPDATE.
+	// Read the role in the same transaction as the addition, including
+	// on SQLite where the write must use the snapshot that read it.
 	s.teamMembershipMu.Lock()
 	defer s.teamMembershipMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback()
-	if s.dialect != "sqlite" && !request.DryRun {
-		// Both the requested team and any ancestors reference this account.
-		if request.Member {
-			if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=? FOR SHARE`, userID); err != nil {
-				return result, err
-			}
-			// A departure may have finished since the initial role read.
-			var status string
-			err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&workspaceRole, &status)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && status != "active" {
-				return result, ErrAuthForbidden
-			}
-			if err != nil {
-				return result, err
-			}
-		}
-		asking := ""
-		if request.Member && request.Allow != nil {
-			asking = request.ActorID
-		}
-		if err := lockTeamMembers(ctx, tx, workspaceID, teamID, asking); err != nil {
-			return result, err
-		}
+	workspaceRole, err := lockTeamMembers(ctx, tx, request, chain)
+	if err != nil {
+		return result, err
 	}
 	var currentRole, currentOrigin string
 	currentErr := tx.QueryRowContext(ctx, `SELECT role,origin FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, teamID, userID).Scan(&currentRole, &currentOrigin)

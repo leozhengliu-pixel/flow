@@ -1321,6 +1321,17 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			}
 			lock = " FOR UPDATE"
 		}
+		members := make(map[string]bool, len(nextMembers))
+		for batch := range slices.Chunk(users, 500) {
+			clause, args := bindList("user_id", batch)
+			ids, err := queryStrings(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id`+lock, append([]any{workspaceID}, args...)...)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				members[id] = true
+			}
+		}
 		roles := make(map[string]string, len(users))
 		for _, id := range users {
 			var role string
@@ -1344,11 +1355,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			if _, exists := roles[userID]; !exists {
 				// A user removed from the workspace (deprovisioning set to remove)
 				// stays in their IdP groups but gets no team membership.
-				var memberships int
-				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&memberships); err != nil {
-					return err
-				}
-				if memberships == 0 {
+				if !members[userID] {
 					continue
 				}
 				if _, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?)`, workspaceID, teamID, userID, "member", stamp, domain.TeamMemberOriginSCIM); err != nil {

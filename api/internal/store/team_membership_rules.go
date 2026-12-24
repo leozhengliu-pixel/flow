@@ -110,18 +110,63 @@ func (s *SQLiteStore) readTeamChain(ctx context.Context, tx *sqlTx, workspace st
 	return settings, nil
 }
 
-// lockTeamMembers locks the membership rows of the team, and before them the
-// workspace membership of whoever asks: a team settings write takes the rows of
-// its actor in the same order. These are two statements, because a planner may
-// change the order within one. Their team roles are read after this: two people
-// who ask about one team would each hold a row the other needs.
-func lockTeamMembers(ctx context.Context, tx *sqlTx, workspaceID, teamID, askingID string) error {
-	if askingID != "" {
-		if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, workspaceID, askingID); err != nil {
-			return err
+// Lock the target and the person asking in primary key order. The team
+// owner check needs the whole first team. On ancestors only the two
+// people's grants can be read or changed.
+func lockTeamMembers(ctx context.Context, tx *sqlTx, request TeamMembershipChangeRequest, chain []string) (string, error) {
+	ws, user := request.WorkspaceID, request.UserID
+	locking := !request.DryRun && tx.dialect != "sqlite"
+	asking := ""
+	if request.Member && request.Allow != nil {
+		asking = request.ActorID
+	}
+	users := []string{user}
+	if asking != "" && asking != user {
+		users = append(users, asking)
+		slices.Sort(users)
+	}
+	if locking && request.Member {
+		clause, args := bindList("id", users)
+		if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE `+clause+` ORDER BY id FOR SHARE`, args...); err != nil {
+			return "", err
 		}
 	}
-	return lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND team_id=? ORDER BY user_id FOR UPDATE`, workspaceID, teamID)
+	var role, status string
+	for _, id := range users {
+		if id != user {
+			if locking {
+				if err := lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=? FOR UPDATE`, ws, id); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		lock := ""
+		if locking && request.Member {
+			lock = " FOR SHARE"
+			if asking == user {
+				lock = " FOR UPDATE"
+			}
+		}
+		err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`+lock, ws, user).Scan(&role, &status)
+		if databaseDeadlock(err) || databaseLockWait(err) {
+			return "", err
+		}
+		if _, err := activeMutationRole(role, status, err); err != nil {
+			return "", err
+		}
+	}
+	if !locking {
+		return role, nil
+	}
+	where, args := "team_id=?", []any{ws, request.TeamID}
+	if request.Member && len(chain) > 1 {
+		teams, parents := bindList("team_id", chain[1:])
+		people, ids := bindList("user_id", users)
+		where = "(" + where + " OR (" + teams + " AND " + people + "))"
+		args = append(append(args, parents...), ids...)
+	}
+	return role, lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE workspace_id=? AND `+where+` ORDER BY team_id,user_id FOR UPDATE`, args...)
 }
 
 // lockMembershipsOf takes the account, workspace membership and all team
@@ -132,8 +177,8 @@ func (s *SQLiteStore) lockMembershipsOf(ctx context.Context, tx *sqlTx, workspac
 	}
 	lock := " FOR UPDATE"
 	if tx.dialect == "postgres" {
-		// Keep an exclusive writer lock compatible with key references for
-		// anyone who joined the subtree after its account scan.
+		// Keep the account writer lock compatible with key references.
+		// Team additions also hold the workspace membership below.
 		lock = " FOR NO KEY UPDATE"
 	}
 	if err := lockRows(ctx, tx, `SELECT id FROM auth_users WHERE id=?`+lock, userID); err != nil {

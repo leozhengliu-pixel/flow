@@ -2248,8 +2248,12 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 			return err
 		}
 	}
+	moving := false
+	if event != nil {
+		_, moving = teamParentChange(event.Type, event.Payload)
+	}
 	var options *sql.TxOptions
-	if base != nil && len(base.progressProjects) > 0 || before != nil && before.Viewer.ID != data.Viewer.ID {
+	if moving || base != nil && len(base.progressProjects) > 0 || before != nil && before.Viewer.ID != data.Viewer.ID {
 		// A viewer change reads current memberships after locking the root.
 		// Progress rebuilt in the transaction counts issue rows other servers
 		// commit while it runs (see recordWriteTxOptions).
@@ -2260,8 +2264,19 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
-	if event != nil && teamParentChange(event.Type, event.Payload) {
-		if err := lockTeamMoveAccounts(ctx, tx, *data, event.AggregateID); err != nil {
+	if moving {
+		var members map[string]bool
+		if tx.dialect != "sqlite" {
+			accounts, err := lockTeamMoveAccounts(ctx, tx, *data, event.AggregateID, "")
+			if err != nil {
+				return err
+			}
+			members, err = lockTeamMoveMemberships(ctx, tx, *data, event.AggregateID, "", accounts)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := syncTeamAncestorMembers(ctx, tx, *data, event.AggregateID, members); err != nil {
 			return err
 		}
 	}
@@ -2341,14 +2356,6 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	}
 	if err := writeImportInputs(ctx, tx, workspaceKey, inputData); err != nil {
 		return err
-	}
-	if event != nil && event.Type == "team.settings_updated" {
-		var change map[string]json.RawMessage
-		if json.Unmarshal(event.Payload, &change) == nil && change["parentTeamId"] != nil {
-			if _, err := syncTeamAncestorMembers(ctx, tx, data, event.AggregateID); err != nil {
-				return err
-			}
-		}
 	}
 	if event != nil && event.Type == "pulse.summary_scheduled" {
 		if len(notifications) == 0 && len(deliveries) == 0 {

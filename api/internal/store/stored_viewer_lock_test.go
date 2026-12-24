@@ -195,3 +195,71 @@ func TestSCIMRetainsLastAdmin(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamJoinReadsMembershipInWrite(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, user := f.data.Workspace.ID, f.data.Viewer.ID
+	createScopedTeam(t, f.SQLiteStore, f.data.Workspace.URLKey, "join-team")
+	var checked bool
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM workspace_memberships") && strings.Contains(q, "role,status") {
+			if f.teamMembershipMu.TryLock() {
+				f.teamMembershipMu.Unlock()
+				t.Error("role read before entering the membership write")
+			}
+			checked = f.dialect == "sqlite" || strings.Contains(q, "FOR SHARE") || strings.Contains(q, "FOR UPDATE")
+		}
+		if strings.HasPrefix(q, "INSERT INTO team_memberships") && !checked {
+			t.Error("team insert before checking the workspace membership")
+		}
+	})
+	if err := f.SetTeamMembership(ctx, ws, "join-team", user, "member", true); err != nil || !checked {
+		t.Fatalf("membership checked %v: %v", checked, err)
+	}
+}
+
+func TestTeamMoveLocksLateMember(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, key := f.data.Workspace.ID, f.data.Workspace.URLKey
+	const child, parent = "late-child", "late-parent"
+	createScopedTeam(t, f.SQLiteStore, key, child)
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	person := originTestMember(t, f.SQLiteStore, f.data, "Late "+ws)
+	joined, locked := false, false
+	join := func() error {
+		joined = true
+		_, err := f.db.ExecContext(t.Context(), `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,'member',?)`, ws, child, person.ID, formatStoredTime(time.Now()))
+		return err
+	}
+	if f.dialect == "sqlite" {
+		if err := join(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_memberships") && slices.Contains(args, any(person.ID)) &&
+			(strings.Contains(q, "FOR SHARE") || strings.Contains(q, "FOR UPDATE")) {
+			locked = true
+		}
+		if strings.HasPrefix(q, "INSERT INTO team_memberships") && f.dialect != "sqlite" && !locked {
+			t.Error("parent insert before locking the late member")
+		}
+	})
+	err := f.MutateWorkspace(WithColdWork(ctx, "team fixture"), key, "team.settings_updated", child, map[string]string{"parentTeamId": parent}, func(next *domain.Bootstrap) error {
+		if !joined {
+			if err := join(); err != nil {
+				return err
+			}
+		}
+		settings := next.TeamSettings[child]
+		settings.ParentTeamID = parent
+		next.TeamSettings[child] = settings
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := originOf(t, f.SQLiteStore, ws, parent, person.ID); !found {
+		t.Error("late member did not move with the team")
+	}
+}
