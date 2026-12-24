@@ -1304,6 +1304,7 @@ dialect	./internal/store	TestAuthzEpochLockPolicyWriterExcludesSharedWriters
 dialect	./internal/store	TestAuthzEpochLockPolicyWritersDoNotDeadlock
 dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
+dialect	./internal/store	TestBehindCopyWithMatchingRevision
 dialect	./internal/store	TestBootstrapBodyProjectionAdmission
 dialect	./internal/store	TestBootstrapPolicyWorkWhileProjected
 dialect	./internal/store	TestBoundedSavedViewReauthorizesUnderTheWriteLock

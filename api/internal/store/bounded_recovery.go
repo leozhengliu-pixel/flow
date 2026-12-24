@@ -1245,7 +1245,7 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 	}
 	if !optimistic {
 		if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
-			exact := current.Stamp() == storedStamp && s.checkColdProjectReuse(ctx, tx, storedStamp) == nil
+			exact := !current.behind.Load() && current.Stamp() == storedStamp && s.checkColdProjectReuse(ctx, tx, storedStamp) == nil
 			current.Release()
 			if exact {
 				return tx.Commit()

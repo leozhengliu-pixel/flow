@@ -384,7 +384,7 @@ func (s *SQLiteStore) refreshColdFullWriteLocked(ctx context.Context) (string, e
 			selected = parent.lastWorkspaceKey
 		}
 		parent.metadataResidency.mu.Lock()
-		unchanged := selected == state.workspace && parent.metadataResidency.logical[selected] == state.source
+		unchanged := selected == state.workspace && parent.metadataResidency.logical[selected] == state.source && !state.source.behind.Load()
 		parent.metadataResidency.mu.Unlock()
 		parent.mu.RUnlock()
 		if unchanged {
@@ -432,9 +432,9 @@ func (s *SQLiteStore) refreshColdFullWriteLocked(ctx context.Context) (string, e
 	state.workspace = workspace
 	stamp := source.Stamp()
 	s.mu.Lock()
-	if stamp.revision >= 0 {
+	if stamp.revision >= 0 && !source.behind.Load() {
 		s.setCopyRevisionLocked(workspace, stamp)
-		if checks := source.progressChecks.Load(); checks != nil && !source.behind.Load() {
+		if checks := source.progressChecks.Load(); checks != nil {
 			revision := s.copyRevisions[workspace]
 			revision.progressChecks = checks
 			s.copyRevisions[workspace] = revision

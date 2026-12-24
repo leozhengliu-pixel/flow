@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Refresh workspace copies marked behind even when their revision matches.
 - Return 403 when the session expires during a project summary edit.
 - Retry a document edit when access changes while reading the open editor’s version.
 - Count one request against the rate limit when the server retries a write after a change of access.
