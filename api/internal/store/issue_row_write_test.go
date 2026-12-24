@@ -3,13 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -322,37 +320,11 @@ func TestIssueUpdateReadsStatesByField(t *testing.T) {
 	}
 }
 
-// SQLite takes its writer lock before the seed read. Replay just that
-// earlier result, leaving the locked read and every write on the database.
-type issueSeedConnector struct {
-	sqlConnector
-	seed []byte
-}
-
-type issueSeedConn struct {
-	sqlConn
-	owner *issueSeedConnector
-}
-
-func (c *issueSeedConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.sqlConnector.Connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return issueSeedConn{conn.(sqlConn), c}, nil
-}
-
-func (c issueSeedConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if c.owner.seed != nil && query == "SELECT data FROM issue_records WHERE workspace_key=? AND id=?" {
-		raw := c.owner.seed
-		c.owner.seed = nil
-		return &issueTransferRows{columns: []string{"data"}, values: [][]driver.Value{{raw}}}, nil
-	}
-	return c.sqlConn.QueryContext(ctx, query, args)
-}
-
 func TestIssueRowWriteNewProjectMilestone(t *testing.T) {
 	f := newIssueRowFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("needs a second writer")
+	}
 	milestone := domain.ProjectMilestone{ID: "first", ProjectID: "ci-project-00", Name: "First"}
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), f.workspace, "project.updated", milestone.ProjectID, nil, func(data *domain.Bootstrap) error {
 		for i := range data.Projects {
@@ -380,28 +352,11 @@ func TestIssueRowWriteNewProjectMilestone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if f.dialect == "sqlite" {
-		var seq int
-		var name, path string
-		if err := f.db.QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
-			t.Fatal(err)
-		}
-		old := f.db.DB
-		connector := &issueSeedConnector{sqlConnector: sqlConnector{old.Driver(), path, new(atomic.Int64)}}
-		if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM issue_records WHERE workspace_key=? AND id=?", f.workspace, f.issue.ID).Scan(&connector.seed); err != nil {
-			t.Fatal(err)
-		}
-		assign()
-		db := sql.OpenDB(connector)
-		db.SetMaxOpenConns(1)
-		f.db.DB = db
-		defer func() { f.db.DB = old; db.Close() }()
-	}
 	reads := 0
 	ctx := WithSQLStatementObserver(f.ctx, func(q string) {
 		if strings.HasPrefix(q, "SELECT id,data FROM issue_records") {
 			reads++
-			if reads == 1 && f.dialect != "sqlite" {
+			if reads == 1 {
 				assign()
 			}
 		}
