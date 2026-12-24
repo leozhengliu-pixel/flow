@@ -2463,7 +2463,7 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		notification := domain.Notification{ID: "notification_" + activity.ID + "_" + recipientID + "_" + category, RecipientID: recipientID, Type: kind, Category: category, GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{activity.Actor.ID}, SourceType: sourceType, SourceID: sourceID, IssueID: issue.ID, CommentID: commentID, ActivityID: activity.ID, Actor: activity.Actor, CreatedAt: activity.CreatedAt, UpdatedAt: activity.CreatedAt}
 		// Only the sole eligible group has a known result if a read
 		// commits after selection. Match the recipient independently of the group key.
-		var existing, read *domain.Notification
+		var existing *domain.Notification
 		multiple := false
 		for i := len(data.Notifications) - 1; i >= 0; i-- {
 			item := &data.Notifications[i]
@@ -2476,8 +2476,6 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 					break
 				}
 				existing = item
-			} else if read == nil && item.ID == notification.ID && item.ReadAt != nil && item.ArchivedAt == nil && item.DeletedAt == nil {
-				read = item
 			}
 		}
 		if existing != nil {
@@ -2493,9 +2491,6 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 			}
 			notification = *existing
 		} else {
-			if read != nil && len(plans) > 0 {
-				notification.Favorite, notification.FavoritedAt, notification.SnoozedUntil = read.Favorite, read.FavoritedAt, read.SnoozedUntil
-			}
 			data.Notifications = append(data.Notifications, notification)
 		}
 		enqueueNotificationDeliveries(data, notification, preferences)

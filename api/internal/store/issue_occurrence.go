@@ -38,8 +38,8 @@ func (p *PostCommitPlan) RecordIssueOccurrence(merged, fresh domain.Notification
 	}
 	_, multiple := p.occurrences[key]
 	p.occurrences[key] = [32]byte{}
-	fresh.Favorite, fresh.FavoritedAt, fresh.SnoozedUntil = merged.Favorite, merged.FavoritedAt, merged.SnoozedUntil
-	if multiple || !reflect.DeepEqual(freshOccurrence(merged), fresh) {
+	// A read followed by a new occurrence starts without recipient settings.
+	if multiple || merged.Favorite || merged.FavoritedAt != nil || merged.SnoozedUntil != nil || !reflect.DeepEqual(freshOccurrence(merged), fresh) {
 		return
 	}
 	if _, hash, err := contentRecordHash(merged); err == nil {
