@@ -1342,13 +1342,8 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	}
 	if !isWorkspaceAdminRole(role) {
 		data.AuditLog = []domain.AuditLogEntry{}
-	} else if len(scope.AdminClosed) > 0 {
-		data.Trash = slices.DeleteFunc(data.Trash, func(item domain.TrashEntry) bool {
-			return item.ResourceType == "document" && item.DeletedBy.ID != userID && len(item.TeamIDs) > 0 && slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) &&
-				!slices.ContainsFunc(item.TeamIDs, func(teamID string) bool { return scope.Content[teamID] })
-		})
 	}
-	data.Trash = slices.DeleteFunc(data.Trash, TrashHidden(data))
+	data.Trash = slices.DeleteFunc(data.Trash, scope.trashHidden(data, true))
 	stripTrashLinks(&data)
 	if role == "guest" {
 		visibleUsers := map[string]bool{userID: true}
@@ -2689,14 +2684,18 @@ func filterSettingsByVisibility(data *domain.Bootstrap, allowed map[string]bool)
 	holdContentFeed(data.Settings)
 }
 
-// TrashHidden checks the deleter and present access, including direct issue shares.
 func TrashHidden(data domain.Bootstrap) func(domain.TrashEntry) bool {
-	scope := viewerTeamScope(data, visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole), data.Viewer.ID, data.ViewerRole)
+	return viewerTeamScope(data, visibleTeamSet(&data, data.Viewer.ID, data.ViewerRole), data.Viewer.ID, data.ViewerRole).trashHidden(data, false)
+}
+
+func (scope bootstrapTeamScope) trashHidden(data domain.Bootstrap, listing bool) func(domain.TrashEntry) bool {
 	return func(entry domain.TrashEntry) bool {
-		other := !isWorkspaceAdminRole(data.ViewerRole) && entry.DeletedBy.ID != data.Viewer.ID
-		outside := entry.ResourceType != "document" && len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
+		outside := len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
+		if isWorkspaceAdminRole(data.ViewerRole) {
+			return outside && (entry.ResourceType != "document" || listing && entry.DeletedBy.ID != data.Viewer.ID) && slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.AdminClosed[id] })
+		}
 		var header resourceWindowTrashHeader
-		return other || outside && (entry.ResourceType != "issue" || json.Unmarshal(entry.Payload, &header) != nil || header.Issue == nil || !slices.ContainsFunc(header.Issue.Permissions, func(p domain.IssuePermission) bool {
+		return entry.DeletedBy.ID != data.Viewer.ID || outside && entry.ResourceType != "document" && (entry.ResourceType != "issue" || json.Unmarshal(entry.Payload, &header) != nil || header.Issue == nil || !slices.ContainsFunc(header.Issue.Permissions, func(p domain.IssuePermission) bool {
 			return p.Role != "" && !strings.EqualFold(p.Role, "none") && issueFacetGrant(data, scope, p.SubjectType, p.SubjectID)
 		}))
 	}
