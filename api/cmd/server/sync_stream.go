@@ -100,12 +100,18 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		writeRealtimeRetry(w, err)
 		return cursor, false, false
 	}
+	// A reset starts a new stream position, even if the journal was
+	// restored to an earlier head. Only ordinary pages must advance.
+	if page.ResyncRequired {
+		head, err := strconv.ParseInt(page.Head, 10, 64)
+		if err != nil || head < 0 {
+			return cursor, false, false
+		}
+		return head, false, s.writeReplayResync(w)
+	}
 	next, err := strconv.ParseInt(page.Next, 10, 64)
 	if err != nil || next < cursor || page.HasMore && next == cursor {
 		return cursor, false, false
-	}
-	if page.ResyncRequired {
-		return next, false, s.writeReplayResync(w)
 	}
 	for _, tx := range page.Transactions {
 		frame, err := syncTransactionFrame(r.Context(), s.realtime.budget, tx, page.AuthzEpoch)
@@ -151,7 +157,7 @@ func (s *server) writeSyncV2Batch(w http.ResponseWriter, r *http.Request, state 
 	}
 	if hasChanges {
 		next, ok := s.replaySyncJournal(w, r, journal, state.cursor)
-		if !ok || next < state.cursor {
+		if !ok {
 			return false
 		}
 		state.cursor = next

@@ -493,7 +493,7 @@ func (s *server) replayBudgetedChanges(w http.ResponseWriter, r *http.Request, w
 	const pageSize = 64
 	const pages = (maxReplayPages*maxChangesLimit + pageSize - 1) / pageSize
 	if window.ResyncRequired || window.Head-since > pages*pageSize {
-		return max(cursor, window.Head), s.writeReplayResync(w)
+		return window.Head, s.writeReplayResync(w)
 	}
 	for range pages {
 		next, more, ok := s.replayBudgetedPage(w, r, window, cursor)
@@ -546,7 +546,7 @@ func (s *server) replayBudgetedPage(w http.ResponseWriter, r *http.Request, wind
 		return cursor, false, false
 	}
 	if page.ResyncRequired {
-		return max(cursor, page.Head), false, s.writeReplayResync(w)
+		return page.Head, false, s.writeReplayResync(w)
 	}
 	for _, record := range page.Records {
 		cursor = record.Seq
