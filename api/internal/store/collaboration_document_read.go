@@ -359,6 +359,9 @@ func (r *collaborationProjectionCapture) capture(ctx context.Context, data domai
 	if err := r.owner.reserve(ctx, cost); err != nil {
 		return err
 	}
+	// Apply archive status while the full team directory is still available.
+	// The socket uses this same membership snapshot on join and on recheck.
+	data = withoutArchivedMemberships(data)
 	scope := viewerTeamScope(data, allowed, data.Viewer.ID, data.ViewerRole)
 	r.scope = bootstrapTeamScope{
 		Teams: maps.Clone(scope.Teams), Content: maps.Clone(scope.Content),

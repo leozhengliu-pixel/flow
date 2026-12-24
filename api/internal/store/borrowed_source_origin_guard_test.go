@@ -214,7 +214,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// residentImageFrom decodes the changed fields of that generation.
 		// No new origin, scope filter or carrier.
 		"bootstrap_projection_read.go":   "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
-		"collaboration_document_read.go": "1746ee0fa331f03952232da2a4b0e45f151e03d8cac4c741e4ce6656ed769f0f",
+		"collaboration_document_read.go": "59ea38ac51f25088eda4cc3394b4a09e715d123d09fac9baa9e26297da6591f1",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":        "268599130e8b5e5ea8a3742b03477d1d5831c7dab8f4762caefb3397ba504d3c",
 		// Re-audited: a notification also carries its projectId and the updates
