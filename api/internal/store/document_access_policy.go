@@ -28,17 +28,6 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 	if isWorkspaceAdminRole(data.ViewerRole) && !slices.ContainsFunc(document.TeamIDs, func(id string) bool {
 		return scope.AdminClosed[id] || scope.archivedDocumentTeams[id] || data.ArchivedDocumentTeams[id]
 	}) {
-		// An archived team is absent from the link graph. Its saved privacy
-		// decision applies only to that team, never to another closed link.
-		if !linkOpen && (len(scope.archivedDocumentTeams) != 0 || len(data.ArchivedDocumentTeams) != 0) {
-			linkOpen = !slices.ContainsFunc(links.ClosedTeams(document), func(id string) bool {
-				if closed, archived := scope.archivedDocumentTeams[id]; archived {
-					return closed
-				}
-				closed, archived := data.ArchivedDocumentTeams[id]
-				return !archived || closed
-			})
-		}
 		return linkOpen || documentGrantAllows(data, document, allowed, false)
 	}
 	if document.Restricted {
