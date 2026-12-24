@@ -2025,6 +2025,7 @@ dialect	./internal/store	TestIssueCreateSessionAuthority
 dialect	./internal/store	TestIssueCreateSessionBeforeEpoch
 dialect	./internal/store	TestIssueCreateSessionCancelledAfterCommit
 dialect	./internal/store	TestIssueCreateSessionCommitUncertain
+dialect	./internal/store	TestIssueCreateSessionCycleLock
 dialect	./internal/store	TestIssueCreateSessionFailureClassification
 dialect	./internal/store	TestIssueCreateSessionInstallFailure
 dialect	./internal/store	TestIssueCreateSessionMissingWorkspace

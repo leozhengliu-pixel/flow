@@ -144,17 +144,16 @@ func (b issueCreateSession) readWorkflowVersions(ctx context.Context, reader met
 	return versions, rows.Err()
 }
 
-// The state deleter locks the catalog before counting references. A field
-// version alone cannot detect a deletion between that count and its write.
-// Do not wait on a deleter that may itself need our authorization epoch.
-func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, stateID string) error {
+// Check the selected state or cycle without waiting on a writer that may
+// itself need our authorization epoch.
+func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, field, id string) error {
 	lock := fenceLock(tx, false)
 	if lock != "" {
 		lock += " NOWAIT"
 	}
 	var raw []byte
 	var key string
-	err := tx.QueryRowContext(ctx, "SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='states' AND record_key=?"+lock, workspace, stateID).Scan(&key, &raw)
+	err := tx.QueryRowContext(ctx, "SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='"+field+"' AND record_key=?"+lock, workspace, id).Scan(&key, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errFieldVersionConflict
 	}
@@ -167,7 +166,7 @@ func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, stateID strin
 	if err := json.Unmarshal(raw, &actual); err != nil {
 		return err
 	}
-	if key != stateID || stateID == "" || actual.ID != stateID {
+	if key != id || id == "" || actual.ID != id {
 		return errFieldVersionConflict
 	}
 	return nil
@@ -186,7 +185,7 @@ func workflowLockError(tx *sqlTx, err error) error {
 // A settings trigger can already own the field counter and be waiting
 // for our authorization epoch. Never wait on either counter here.
 func (b issueCreateSession) lockWorkflow(ctx context.Context, tx *sqlTx, expected map[string]int64) error {
-	if err := lockWorkflowTarget(ctx, tx, b.workspace, b.target.state); err != nil {
+	if err := lockWorkflowTarget(ctx, tx, b.workspace, "states", b.target.state); err != nil {
 		return err
 	}
 	lock := fenceLock(tx, false)

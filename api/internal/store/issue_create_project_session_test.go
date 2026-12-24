@@ -340,16 +340,16 @@ func TestIssueCreateProjectStateIdentity(t *testing.T) {
 	b := ctx.Value(issueCreateSessionKey{}).(issueCreateSession)
 	tx := beginFenceTx(t, f.SQLiteStore)
 	defer tx.Rollback()
-	if err := lockWorkflowTarget(ctx, tx, b.workspace, b.target.state); err != nil {
+	if err := lockWorkflowTarget(ctx, tx, b.workspace, "states", b.target.state); err != nil {
 		t.Fatal(err)
 	}
-	if err := lockWorkflowTarget(ctx, tx, b.workspace, "missing"); !errors.Is(err, errFieldVersionConflict) {
+	if err := lockWorkflowTarget(ctx, tx, b.workspace, "states", "missing"); !errors.Is(err, errFieldVersionConflict) {
 		t.Fatalf("missing state: %v", err)
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='states' AND record_key=?", `{"id":"different"}`, b.workspace, b.target.state); err != nil {
 		t.Fatal(err)
 	}
-	if err := lockWorkflowTarget(ctx, tx, b.workspace, b.target.state); !errors.Is(err, errFieldVersionConflict) {
+	if err := lockWorkflowTarget(ctx, tx, b.workspace, "states", b.target.state); !errors.Is(err, errFieldVersionConflict) {
 		t.Fatalf("mismatched state: %v", err)
 	}
 }
@@ -419,5 +419,74 @@ func TestIssueCreateProjectRetiredRoot(t *testing.T) {
 	tx := beginFenceTx(t, f.SQLiteStore)
 	if err := b.lockInlineProject(ctx, tx); !errors.Is(err, ErrAuthForbidden) {
 		t.Fatalf("retired root: %v", err)
+	}
+}
+
+func TestIssueCreateSessionCycleLock(t *testing.T) {
+	for _, shape := range []string{"simple", "project"} {
+		t.Run(shape, func(t *testing.T) {
+			f, p := projectIssueFixture(t)
+			if shape == "simple" {
+				p.input.ProjectID, p.input.StateID = nil, nil
+			}
+			ws := p.data.Workspace.URLKey
+			cycle := domain.Cycle{ID: "active-cycle", Status: "current", TeamID: p.input.TeamID}
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "cycles.seeded", "", nil, func(data *domain.Bootstrap) error {
+				data.Cycles = append(data.Cycles, cycle)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.store.ReloadWorkspace(t.Context(), ws); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(p.bind(t), 15*time.Second)
+			defer cancel()
+			callback := func(data *domain.Bootstrap) error {
+				index := slices.IndexFunc(data.Cycles, func(c domain.Cycle) bool {
+					return c.ID == cycle.ID && c.TeamID == p.input.TeamID && c.Status == "current"
+				})
+				if index < 0 {
+					return errors.New("current cycle missing from creation inputs")
+				}
+				data.Issues[0].CycleID = &data.Cycles[index].ID
+				if shape == "project" {
+					return projectIssueCallback(data)
+				}
+				return nil
+			}
+			if f.dialect != "sqlite" {
+				writer := beginFenceTx(t, f.SQLiteStore)
+				defer writer.Rollback()
+				var id string
+				if err := writer.QueryRowContext(ctx, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND record_key=? FOR UPDATE", ws, cycle.ID).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				attempts := 0
+				_, err := p.create(ctx, func(data *domain.Bootstrap) error {
+					attempts++
+					return callback(data)
+				})
+				if !errors.Is(err, ErrConcurrentWrite) || databaseLockWait(err) || attempts != fullMutationAttempts || p.events.Load() != 0 {
+					t.Fatalf("cycle held: attempts=%d events=%d err=%v", attempts, p.events.Load(), err)
+				}
+				if err := writer.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := p.create(ctx, callback); err != nil || p.events.Load() != 1 {
+				t.Fatalf("cycle released: events=%d err=%v", p.events.Load(), err)
+			}
+			if shape == "simple" {
+				plain := WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "field='cycles'") {
+						t.Error("cycle lookup on plain creation")
+					}
+				})
+				if _, err := p.create(plain, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
