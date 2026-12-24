@@ -472,7 +472,15 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if state != nil && subject.Category == apiRateSession {
+		if restart := writeRestartFrom(r); restart != nil {
+			if restart.rate == nil || restart.rateSubject.Category != subject.Category || restart.rateSubject.Key != subject.Key {
+				decision := limiter.check(r.Context(), r, subject)
+				restart.rate, restart.rateSubject = &decision, subject
+			}
+			if !restart.rate.write(w) {
+				return
+			}
+		} else if state != nil && subject.Category == apiRateSession {
 			if state.retry == nil || state.rate == nil {
 				decision := limiter.check(r.Context(), r, subject)
 				state.rate = &decision

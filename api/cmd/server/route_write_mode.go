@@ -231,10 +231,12 @@ type writeRestartKey struct{}
 // writeRestart outlives the attempts of one request. It keeps the identity of
 // the first admission and none of its reads.
 type writeRestart struct {
-	admitted   *writeAdmission
-	count      int
-	requested  bool
-	rolledBack bool // The last attempt's writer rolled back: it stored nothing.
+	admitted    *writeAdmission
+	count       int
+	requested   bool
+	rolledBack  bool // The last attempt's writer rolled back: it stored nothing.
+	rate        *apiRateDecision
+	rateSubject apiRateSubject
 }
 
 func writeRestartFrom(r *http.Request) *writeRestart {

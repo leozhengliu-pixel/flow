@@ -371,6 +371,7 @@ dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
+dialect	./cmd/server	TestRestartedWriteSpendsOneRequest
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
 dialect	./cmd/server	TestSaveOfAMissingDocument
