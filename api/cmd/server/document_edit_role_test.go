@@ -535,6 +535,14 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 						TeamIDs: slices.Clone(teams), InheritedTeamIDs: slices.Clone(inherited), ProjectIDs: []string{"visible", "other"},
 						IssueID: "issue", IssueTeamID: "open", Permissions: []domain.DocumentPermission{grant("team", "private", "editor"), grant("user", viewer, "viewer")}}
 					got, ok := project(doc)
+					// Directory responses only project the row. Check the bootstrap's
+					// additional private decision against the original point policy.
+					if got.ProjectedRole != "" {
+						t.Fatal("directory retained a role")
+					}
+					if ok {
+						got.ProjectedRole = store.DocumentRole(policy, doc, &key)
+					}
 					view := policy
 					view.Documents = []domain.Document{doc}
 					filterBootstrapForAPIKey(&view, r)
