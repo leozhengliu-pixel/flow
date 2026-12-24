@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Renaming a workspace retries briefly when an edit is saving at the same time.
 - Updating several Inbox notifications retries briefly when another change is saving the same notifications.
 - Signing in and signing out now retry when a workspace change briefly blocks them.
+- The Projects list now ignores results and errors from a previous team or filter.
 - The Projects list keeps a saved summary when a directory refresh overlaps the edit.
 - Projects retries an interrupted list immediately, then waits two seconds between retries and keeps requests to load more.
 - Comment notifications check former members and issue readers together when saving.

@@ -834,3 +834,35 @@ it.each([false, true])('spaces repeated retirements and finishes the requested d
     more ? [undefined, 'old', undefined, undefined, undefined, 'fresh'] : [undefined, undefined, undefined, undefined],
   )
 })
+
+it.each(['rows', 'error', 'denied'])('checks the committed team or filter before applying directory %s', async outcome => {
+  const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
+  let finish!: (value: ProjectQueryPage) => void
+  let fail!: (error: Error) => void
+  api.listProjectRecords
+    .mockReturnValueOnce(new Promise<ProjectQueryPage>((resolve, reject) => { finish = resolve; fail = reject }))
+    .mockResolvedValueOnce({ items: [{ ...project, id: 'current' }], hasMore: false })
+  vi.useFakeTimers()
+  const mounted = render(page(data))
+  await advance(20)
+  // Model the interval after commit but before passive cleanup aborts this request.
+  const signal = api.listProjectRecords.mock.calls[0][1]
+  const abort = AbortController.prototype.abort
+  vi.spyOn(AbortController.prototype, 'abort').mockImplementation(function (this: AbortController, reason) {
+    if (this.signal !== signal) abort.call(this, reason)
+  })
+  if (outcome === 'rows') mounted.rerender(page(data, [], { scopeTeamId: 'team-1' }))
+  else act(() => captured.surface!.onAddFilter!('Status', { id: 'In progress', label: 'In progress' }))
+  expect(signal.aborted).toBe(false)
+  await act(async () => {
+    if (outcome === 'rows') finish({ items: [project], customers: [{ id: 'old', name: 'Old customer' }], total: 2, hasMore: true, nextCursor: 'old' } as ProjectQueryPage)
+    else fail(new ApiError('Old request', outcome === 'denied' ? 403 : 500))
+  })
+  expect(ids()).toEqual([])
+  expect(JSON.stringify(captured.surface!.customerFilterOptions)).not.toContain('Old customer')
+  expect(captured.data!.hasMore).toBe(false)
+  expect(captured.data!.error).toBeNull()
+  expect(captured.data!.loading).toBe(true)
+  await advance(20)
+  expect(ids()).toEqual(['current'])
+})
