@@ -263,3 +263,18 @@ it('cancels hidden project filter counts when signing out', async () => {
     expect(projectWindowsFellBack(client)).toBe(false)
   } finally { visibility.mockRestore() }
 })
+
+it('opens the new workspace window on a hidden workspace switch', async () => {
+  let data = scope().client.adapt()
+  const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+  api.listProjectRecords.mockResolvedValue({ items: [project], total: 1, hasMore: false })
+  const hook = renderHook((key: string) => useProjectQueryWindow(key, {}), { wrapper, initialProps: 'workspace' })
+  await waitFor(() => expect(hook.result.current.page).toBeDefined())
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    data = scope('member', 'epoch-2', 'next').client.adapt()
+    await act(async () => hook.rerender('next'))
+    expect(api.listProjectRecords.mock.calls.map(call => call[2])).toEqual(['workspace', 'next'])
+    expect(hook.result.current.page?.items).toHaveLength(1)
+  } finally { visibility.mockRestore() }
+})

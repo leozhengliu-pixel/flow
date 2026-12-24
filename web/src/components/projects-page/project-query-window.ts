@@ -110,17 +110,17 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
   const key = JSON.stringify(query)
   const stableQuery = useMemo<ProjectWindowQuery>(() => JSON.parse(key), [key])
   // The opening read includes the page, its summaries and both manifest checks.
-  const opening = useRef(true)
+  const opened = useRef<ProjectQueryWindow | undefined>(undefined)
   const window = useMemo(() => {
     const retained = new Map<string, { count: number; release: () => void }>()
-    return new ProjectQueryWindow(workspace, async (query, signal, workspace) => {
-      if (!opening.current && document.visibilityState === 'hidden') await waitForVisibility(signal)
+    return new ProjectQueryWindow(workspace, async (query, signal, workspace, opening) => {
+      if (!opening && document.visibilityState === 'hidden') await waitForVisibility(signal)
       if (query.window) {
         if (!client?.manifest.capabilities.includes(QUERY_WINDOWS_CAPABILITY)) throw new ApiError('Query windows unavailable', 501)
         const page = await readQueryWindow<ProjectServerWindowPage>(workspace, 'projects', query.window, query.cursor, client.requestSignal(signal))
         if (page.authzEpoch !== client.manifest.authzEpoch) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
         signal.throwIfAborted()
-        if (!opening.current && document.visibilityState === 'hidden') await waitForVisibility(signal)
+        if (!opening && document.visibilityState === 'hidden') await waitForVisibility(signal)
         const manifest = await fetchSyncManifest(workspace, client.requestSignal(signal))
         if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
         const result: VersionedPage = { ...page, items: page.items.map(project => {
@@ -136,7 +136,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       if (!client) return page
       const records: SyncRecord[] = []
       for (let offset = 0; offset < page.items.length; offset += 50) {
-        if (!opening.current && document.visibilityState === 'hidden') await waitForVisibility(signal)
+        if (!opening && document.visibilityState === 'hidden') await waitForVisibility(signal)
         const batch = await fetchSyncBatch(workspace, page.items.slice(offset, offset + 50).map(item => ({ kind: 'project', id: item.id })), 'summary', client.requestSignal(signal))
         if (batch.authzEpoch !== client.manifest.authzEpoch) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
         signal.throwIfAborted()
@@ -146,7 +146,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
           records.push({ ...item, completeness: 'summary' })
         }
       }
-      if (!opening.current && document.visibilityState === 'hidden') await waitForVisibility(signal)
+      if (!opening && document.visibilityState === 'hidden') await waitForVisibility(signal)
       const manifest = await fetchSyncManifest(workspace, client.requestSignal(signal), undefined, 'projects-page')
       if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); throw new DOMException('Authorization changed', 'AbortError') }
       if (!manifest.capabilities.includes('sync-v2')) throw new ApiError('Sync unavailable', 501)
@@ -207,18 +207,18 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
     try {
       let page: ProjectWindowPage
       for (let attempt = 0; ; attempt++) {
-        if (!opening.current && document.visibilityState === 'hidden') await waitForVisibility(signal)
+        const opening = attempt === 0 && opened.current !== window
+        if (!opening && document.visibilityState === 'hidden') await waitForVisibility(signal)
         if (client) {
           const manifest = await fetchSyncManifest(workspace, signal)
           if (!queryWindowManifestMatches(client.manifest, manifest)) { client.requestReset(); return }
         }
         if (signal.aborted || !mounted.current) return
         try {
-          page = await window.readThrough(stableQuery, index, signal)
+          page = await window.readThrough(stableQuery, index, signal, opening)
           break
         } catch (error) {
           if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
-          opening.current = false
           // Rebuild once immediately. If the revision keeps changing, space out fresh reads.
           if (attempt > 0) await abortableDelay(projectWindowRetryDelay(attempt - 1), signal)
           window.restartCursors()
@@ -240,7 +240,7 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
       if (error instanceof ApiError && error.status === 400) return
       return false
     } finally {
-      if (!operation.signal.aborted) opening.current = false
+      if (!operation.signal.aborted) opened.current = window
     }
   }, [client, key, stableQuery, window, workspace])
   useEffect(() => {
