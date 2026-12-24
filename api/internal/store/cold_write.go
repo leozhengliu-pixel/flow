@@ -533,22 +533,27 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 		exact = write.exact && write.base.workspaceID == stamp.workspaceID && write.next == stamp.revision
 		write.mu.Unlock()
 	}
-	prepared.source.stampCommitted(stamp, exact, !exact || prepared.capture.behind)
-	if write != nil {
-		prepared.source.rememberProjectProgressChecks(write.progressChecks)
-	}
 	parent := state.parent
 	parent.mu.Lock()
 	r := parent.metadataResidency
 	r.mu.Lock()
 	previous := r.logical[workspace]
-	if metadataStampPrecedes(stamp, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(stamp, previous.committedStamp()) {
+	// A newer partial editor publication still needs this write's policy.
+	if previous != nil && metadataStampPrecedes(stamp, previous.committedStamp()) && (previous.Stamp().revision < 0 || previous.behind.Load()) {
+		stamp, exact = previous.committedStamp(), false
+	}
+	prepared.source.stampCommitted(stamp, exact, !exact || prepared.capture.behind)
+	if metadataStampPrecedes(stamp, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(stamp, previous.committedStamp()) ||
+		preferExactMetadata(previous, prepared.source, stamp) {
 		markDroppedCommit(previous)
 		r.mu.Unlock()
 		parent.mu.Unlock()
 		prepared.source.Release()
 		state.prepared = nil
 		return
+	}
+	if write != nil {
+		prepared.source.rememberProjectProgressChecks(write.progressChecks)
 	}
 	parent.workspaces[workspace] = prepared.policy
 	parent.lastWorkspaceKey = workspace
