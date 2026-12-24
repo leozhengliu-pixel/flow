@@ -421,3 +421,35 @@ func TestDocumentSaveSlugBytes(t *testing.T) {
 	check("spec-a  ", "")
 	check("\xff", "")
 }
+
+func TestDocumentSaveInstalledCommitBudget(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	const ref = "ci-doc-2"
+	ctx := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
+	var sources []bool
+	request := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true, InstalledCopy: true}
+	request.PrepareEditorSave = func(_ context.Context, _ domain.Bootstrap, epoch string) error {
+		sources = append(sources, epoch != "")
+		return nil
+	}
+	var refused bool
+	f.view.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if !refused && len(sources) == 1 {
+			refused = true
+			tx.writeErr = ErrMetadataWorkBudget
+		}
+	}})
+	defer f.view.db.commitHooks.Store(nil)
+	out := &residentWriteOutcome{}
+	handled, err := f.view.writeResidentDocument(ctx, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: request}, func(data *domain.Bootstrap) (string, error) {
+		data.Documents[0].Title = "Saved with SQL"
+		return ref, nil
+	}, false, out)
+	if err != nil || !handled || !refused || !out.written || !slices.Equal(sources, []bool{true, false}) {
+		t.Fatalf("sources=%v refused=%t written=%t handled=%t err=%v", sources, refused, out.written, handled, err)
+	}
+	var n int
+	if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND aggregate_id=? AND event_type='document.updated'", f.data.Workspace.ID, ref).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("events=%d err=%v", n, err)
+	}
+}

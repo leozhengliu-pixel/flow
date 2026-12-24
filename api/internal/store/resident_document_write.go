@@ -311,6 +311,12 @@ func (s *SQLiteStore) writeResidentDocumentOnce(ctx context.Context, workspace, 
 			(*hook)()
 		}
 		err = edit.commit(ctx, outcome)
+		if outcome.commitUnknown {
+			return true, "", err
+		}
+		if optimistic && !outcome.written && edit.saveFence.installed && errors.Is(err, ErrMetadataWorkBudget) {
+			err = residentFallback(residentCopyBudget)
+		}
 		if optimistic && !outcome.written && edit.saveFence.installed && errors.Is(err, ErrConcurrentWrite) {
 			// A changed input gets the full SQL retry allowance.
 			err = residentFallback(residentStampMoved)
@@ -524,7 +530,10 @@ func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mut
 		if err := e.checkEditorCheckpoint(ctx, reader); err != nil {
 			callbackErr = err
 		}
-	} else if e.optimistic && e.saveFence.installed && !errors.Is(callbackErr, ErrMetadataWorkBudget) {
+	} else if e.optimistic && e.saveFence.installed {
+		if errors.Is(callbackErr, ErrMetadataWorkBudget) {
+			return residentFallback(residentCopyBudget)
+		}
 		// Only the SQL callback can return a refusal and its current document.
 		return residentFallback(residentCopyRefused)
 	}

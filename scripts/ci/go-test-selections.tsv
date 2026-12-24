@@ -1729,6 +1729,7 @@ dialect	./internal/store	TestDocumentSaveIndexesAfterUnknownCommitOutcome
 dialect	./internal/store	TestDocumentSaveIndexesWhenRequestEndsAfterCommit
 dialect	./internal/store	TestDocumentSaveInlineInputs
 dialect	./internal/store	TestDocumentSaveInlineProjects
+dialect	./internal/store	TestDocumentSaveInstalledCommitBudget
 dialect	./internal/store	TestDocumentSaveInstalledFallback
 dialect	./internal/store	TestDocumentSaveKeepsIndexes
 dialect	./internal/store	TestDocumentSaveKeepsIndexesAcrossLinkChanges

@@ -1255,6 +1255,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			default:
 				outcome := residentWriteOutcome{}
 				resident, err = s.writeResidentDocument(attemptCtx, workspace, eventType, payload, document, mutate, webhookEnabled, &outcome)
+				if outcome.commitUnknown {
+					return err
+				}
 				if outcome.written {
 					written, committed, realtime = true, outcome.event, outcome.realtime
 				}
@@ -1298,6 +1301,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if written || !errors.Is(err, ErrMetadataWorkBudget) || !s.awaitMetadataWork(ctx, demand, deadline) {
 			break
+		}
+		if updatingDocument && document.request.InstalledCopy {
+			// A work wait must not restart preparation from the discarded copy.
+			document = &documentUpdateImageProfile{request: document.request, scope: document.scope}
+			document.request.InstalledCopy = false
 		}
 		traceMark(ctx, "work-wait")
 	}
