@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,29 +32,23 @@ func TestTeamAccessSurvivesConcurrentRevisionChange(t *testing.T) {
 }
 
 func testTeamAccessSurvivesConcurrentRevisionChange(t *testing.T, repository *store.SQLiteStore) {
+	db := newScaleDatabaseForStore(t, repository, store.DatabaseConfig{}, false)
 	serving, err := repository.BoundedMetadataViewForTesting(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := httptest.NewServer(newHandler(&server{store: serving, uploadPath: t.TempDir()}))
+	host := httptest.NewServer(newTestHandler(t, &server{store: serving, uploadPath: t.TempDir()}))
 	defer host.Close()
 	t.Cleanup(func() { store.SetTeamAccessReadHookForTesting(nil) })
-	const workspace = "test-workspace"
+	workspace := db.key
 	url := func(path string) string { return host.URL + path }
 	suffix := fmt.Sprint(time.Now().UnixNano())
 
-	admin := authClient(t)
-	authRequest[domain.AuthSession](t, admin, http.MethodPost, url("/api/auth/login"), map[string]string{"email": "admin@example.test", "password": "test-password"}, "", http.StatusOK)
+	admin := db.login(t, host.URL, db.users[0])
 	authRequest[domain.WorkspaceSettings](t, admin, http.MethodPatch, url("/api/workspace/preferences"), map[string]any{"featureFlags": map[string]bool{"loops": true}}, workspace, http.StatusOK)
-	join := func(name, role string) (*http.Client, domain.User) {
-		client, user := verifiedAuthClient(t, host.URL, name, "team-race-"+strings.ToLower(name)+"-"+suffix+"@example.com")
-		invitation := authRequest[[]domain.Invitation](t, admin, http.MethodPost, url("/api/workspaces/"+workspace+"/invitations"), map[string]any{"emails": []string{user.Email}, "role": role}, "", http.StatusCreated)
-		authRequest[domain.WorkspaceMembership](t, client, http.MethodPost, url("/api/invitations/accept"), map[string]string{"token": invitation[0].Token}, "", http.StatusOK)
-		return client, user
-	}
-	member, memberUser := join("Member", "member")
-	_, joinerUser := join("Joiner", "member")
-	deputy, deputyUser := join("Deputy", "admin")
+	member, memberUser := db.join(t, host.URL, admin, "Member", "member")
+	_, joinerUser := db.join(t, host.URL, admin, "Joiner", "member")
+	deputy, deputyUser := db.join(t, host.URL, admin, "Deputy", "admin")
 	bootstrap := authRequest[domain.Bootstrap](t, admin, http.MethodGet, url("/api/bootstrap"), nil, workspace, http.StatusOK)
 	workspaceID := bootstrap.Workspace.ID
 	key := "TR" + suffix[len(suffix)-4:]

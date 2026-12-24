@@ -22,6 +22,7 @@ import (
 // private Flow Agent conversation.
 type personalDataFixture struct {
 	baseURL string
+	db      *scaleDatabase
 	repo    *store.SQLiteStore
 	admin   *http.Client
 	member  *http.Client
@@ -33,29 +34,29 @@ type personalDataFixture struct {
 func newPersonalDataFixture(t *testing.T, repo *store.SQLiteStore, label string) personalDataFixture {
 	t.Helper()
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
-	server := newAuthServerForStore(t, repo)
+	server, admin, db := newOwnedAuthServerForStore(t, repo)
 	// Shared external databases keep earlier runs: names and keys are unique per run.
 	suffix := fmt.Sprint(time.Now().UnixNano() / 1000)
-	admin := peerAdmin(t, server.URL)
 	team := authRequest[domain.Team](t, admin, http.MethodPost, server.URL+"/api/workspaces/test-workspace/teams", map[string]any{"name": "Personal Data " + suffix, "key": "PD" + suffix[len(suffix)-6:]}, "", http.StatusCreated)
 	member, user := joinByInvitation(t, server.URL, admin, "Pat "+label+" "+suffix[len(suffix)-6:], "pat-"+label+"-"+suffix+"@example.com", "member", team.ID)
+	db.users = append(db.users, user)
 	issue := authRequest[domain.Issue](t, member, http.MethodPost, server.URL+"/api/issues", map[string]any{"title": "Written for the " + label + " check", "teamId": team.ID}, "test-workspace", http.StatusCreated)
 	mention := map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "mention", "attrs": map[string]any{"id": user.ID, "label": user.DisplayName}}}}}}
 	comment := authRequest[domain.Comment](t, member, http.MethodPost, server.URL+"/api/issues/"+issue.ID+"/comments", map[string]any{"body": "Pat's own comment", "bodyData": mention}, "test-workspace", http.StatusCreated)
 	ctx := context.Background()
-	metadata, _ := repo.WorkspaceMetadataFields("test-workspace", "workspace")
+	metadata, _ := repo.WorkspaceMetadataFields(db.key, "workspace")
 	if err := repo.RecordSearch(ctx, metadata.Workspace.ID, user.ID, "pat's private search"); err != nil {
 		t.Fatal(err)
 	}
 	session := domain.AgentSession{ID: "agent_session_pd_" + suffix, UserID: user.ID, Title: "Pat's private chat", Messages: []domain.AgentMessage{{ID: "msg_" + suffix, Role: "user", Content: "Only Pat may read this"}}, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(ctx, user)), "test-workspace", "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
+	err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(ctx, user)), db.key, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
 		data.AgentSessions = append(data.AgentSessions, session)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return personalDataFixture{baseURL: server.URL, repo: repo, admin: admin, member: member, user: user, issue: issue, comment: comment}
+	return personalDataFixture{db: db, baseURL: server.URL, repo: repo, admin: admin, member: member, user: user, issue: issue, comment: comment}
 }
 
 func personalDataRequest(t *testing.T, client *http.Client, method, url string, input any, workspaceKey string) (int, []byte) {
@@ -149,13 +150,13 @@ func testPersonalDataExport(t *testing.T, repo *store.SQLiteStore) {
 		}
 	}
 	expect("README.txt", "Deleted user")
-	expect("account.json", f.user.Email, "test-workspace")
+	expect("account.json", f.user.Email, f.db.key)
 	expect("identities.json")
 	expect("sessions.json")
-	expect("workspaces/test-workspace/issues.json", f.issue.ID, "Written for the export check")
-	expect("workspaces/test-workspace/comments.json", f.comment.ID, "Pat's own comment")
-	expect("workspaces/test-workspace/agent-chats.json", "Only Pat may read this")
-	expect("workspaces/test-workspace/search-history.json", "pat's private search")
+	expect("workspaces/"+f.db.key+"/issues.json", f.issue.ID, "Written for the export check")
+	expect("workspaces/"+f.db.key+"/comments.json", f.comment.ID, "Pat's own comment")
+	expect("workspaces/"+f.db.key+"/agent-chats.json", "Only Pat may read this")
+	expect("workspaces/"+f.db.key+"/search-history.json", "pat's private search")
 	for name, content := range files {
 		for _, secret := range []string{"secretHash", "passwordHash", "password_hash", "credentialJson", "claimsJson\": \"{"} {
 			if strings.Contains(content, secret) {
@@ -284,11 +285,12 @@ func testAccountDeletionErasesPersonalData(t *testing.T, repo *store.SQLiteStore
 		}
 	}
 	// Nothing at rest keeps the name or email either.
-	if leaks := repo.PersonalDataLeaks(context.Background(), "test-workspace", f.user.Email, f.user.DisplayName); len(leaks) > 0 {
+	if leaks := repo.PersonalDataLeaks(context.Background(), f.db.key, f.user.Email, f.user.DisplayName); len(leaks) > 0 {
 		t.Fatalf("stored copies keep personal data: %v", leaks)
 	}
 	// The address can sign up again, as a new account.
 	_, again := verifiedAuthClient(t, f.baseURL, "Pat Again", f.user.Email)
+	f.db.users = append(f.db.users, again)
 	if again.ID == f.user.ID {
 		t.Fatal("the new sign-up reused the deleted account")
 	}
@@ -310,6 +312,7 @@ func TestAccountDeletionRefusesTheLastAdmin(t *testing.T) {
 	f := newPersonalDataFixture(t, openPersonalDataStore(t), "owner")
 	key := "pat-owned-" + fmt.Sprint(time.Now().UnixNano()%100000)
 	authRequest[domain.Bootstrap](t, f.member, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Pat's own", "urlKey": key}, "", http.StatusCreated)
+	f.db.workspaces = append(f.db.workspaces, key)
 	refused := authRequest[struct {
 		Code       string              `json:"code"`
 		Workspaces []map[string]string `json:"workspaces"`
@@ -328,6 +331,7 @@ func TestAdminErasesAMemberInTheirWorkspaceOnly(t *testing.T) {
 	// the account lives on.
 	key := "pat-elsewhere-" + fmt.Sprint(time.Now().UnixNano()%100000)
 	authRequest[domain.Bootstrap](t, f.member, http.MethodPost, f.baseURL+"/api/workspaces", map[string]string{"name": "Pat elsewhere", "urlKey": key}, "", http.StatusCreated)
+	f.db.workspaces = append(f.db.workspaces, key)
 
 	// Members cannot erase anyone, and admins confirm with the email.
 	authRequest[map[string]any](t, f.member, http.MethodPost, erase, map[string]string{"confirmation": f.user.Email}, "test-workspace", http.StatusForbidden)
@@ -339,7 +343,7 @@ func TestAdminErasesAMemberInTheirWorkspaceOnly(t *testing.T) {
 
 	// The account and its other workspace remain, with its name.
 	account := authRequest[domain.AccountBootstrap](t, f.member, http.MethodGet, f.baseURL+"/api/account/bootstrap", nil, "", http.StatusOK)
-	if account.Viewer.DisplayName != f.user.DisplayName || slices.ContainsFunc(account.Workspaces, func(item domain.WorkspaceMembership) bool { return item.Workspace.URLKey == "test-workspace" }) {
+	if account.Viewer.DisplayName != f.user.DisplayName || slices.ContainsFunc(account.Workspaces, func(item domain.WorkspaceMembership) bool { return item.Workspace.URLKey == f.db.key }) {
 		t.Fatalf("account = %+v", account)
 	}
 	// In the workspace, their content shows the pseudonymous identity.
@@ -347,12 +351,12 @@ func TestAdminErasesAMemberInTheirWorkspaceOnly(t *testing.T) {
 	if issue.Creator.DisplayName != domain.DeletedUserDisplayName || issue.Creator.Email != "" {
 		t.Fatalf("creator = %+v", issue.Creator)
 	}
-	if leaks := f.repo.PersonalDataLeaks(context.Background(), "test-workspace", f.user.Email, f.user.DisplayName); len(leaks) > 0 {
+	if leaks := f.repo.PersonalDataLeaks(context.Background(), f.db.key, f.user.Email, f.user.DisplayName); len(leaks) > 0 {
 		t.Fatalf("stored copies keep personal data: %v", leaks)
 	}
 	// This workspace's audit log no longer names them (their own workspace's
 	// still does: the account lives on there), and every chain verifies.
-	metadata, _ := f.repo.WorkspaceMetadataFields("test-workspace", "workspace")
+	metadata, _ := f.repo.WorkspaceMetadataFields(f.db.key, "workspace")
 	if chains := auditMentions(t, f.repo, f.user.Email, f.user.DisplayName); slices.Contains(chains, metadata.Workspace.ID) {
 		t.Fatalf("the workspace's audit log still names the person: %v", chains)
 	}
