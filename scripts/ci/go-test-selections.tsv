@@ -2963,6 +2963,7 @@ dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestRowWritesRecoverLostPublication
 dialect	./internal/store	TestSCIMAdministratorHandover
+dialect	./internal/store	TestSCIMDeprovisionAccountBeforeSuspension
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
 dialect	./internal/store	TestSQLStageCancellationAndRollback

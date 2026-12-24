@@ -112,3 +112,31 @@ func TestLogoutRetriesDeadlock(t *testing.T) {
 		t.Fatalf("deletes %d, error %v", connector.deletes, err)
 	}
 }
+
+func (c *logoutRetryConnection) Begin() (driver.Tx, error) { return c, nil }
+func (*logoutRetryConnection) Commit() error               { return nil }
+func (*logoutRetryConnection) Rollback() error             { return nil }
+
+func TestSCIMDeprovisionAccountBeforeSuspension(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.ID
+	user, err := f.ProvisionSCIMUser(t.Context(), ws, "account-order", "order-"+ws, "Order", "account-order-"+ws+"@example.test", "", "member", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, suspended := false, false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "UPDATE auth_users SET active=0") {
+			account = true
+		}
+		if strings.Contains(q, "UPDATE workspace_memberships SET status='suspended'") {
+			suspended = true
+			if !account {
+				t.Error("suspended before account epochs")
+			}
+		}
+	})
+	if _, err := f.DeprovisionSCIMUser(ctx, ws, user.User.ID); err != nil || !suspended {
+		t.Fatalf("suspended=%v err=%v", suspended, err)
+	}
+}

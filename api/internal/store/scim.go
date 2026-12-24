@@ -842,16 +842,26 @@ func (s *SQLiteStore) DeprovisionSCIMUser(ctx context.Context, workspaceID, id s
 		if err != nil {
 			return err
 		}
+		// PostgreSQL's account trigger orders its workspace updates. On
+		// MySQL take the existing epoch rows in the same order explicitly.
+		if tx.dialect == "mysql" {
+			ids, err := txStrings(ctx, tx, "SELECT workspace_id FROM workspace_memberships WHERE user_id=? ORDER BY BINARY workspace_id", item.User.ID)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if err := lockRows(ctx, tx, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE", id); err != nil {
+					return err
+				}
+			}
+		}
 		statements := []struct {
 			query string
 			args  []any
 		}{
-			// The account's row, then the membership, and only then the changes of
-			// access: the holder of the membership may be waiting for the epoch
-			// that they move.
-			{`UPDATE auth_users SET updated_at=? WHERE id=?`, []any{stamp, item.User.ID}},
+			// Advance the account's epochs before the single workspace change.
+			{`UPDATE auth_users SET active=0,updated_at=? WHERE id=?`, []any{stamp, item.User.ID}},
 			{`UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, []any{workspaceID, item.User.ID}},
-			{`UPDATE auth_users SET active=0 WHERE id=?`, []any{item.User.ID}},
 			{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, item.User.ID}},
 			{`UPDATE auth_identities SET provider=? WHERE provider='scim' AND issuer=? AND ` + s.scimExactEquals("subject"), []any{scimDeletedProvider, workspaceID, item.ExternalID}},
 		}
