@@ -721,6 +721,12 @@ func (s *SQLiteStore) ChatMessageRetryDeadline(ctx context.Context, jobID, uuid 
 	return time.UnixMilli(until), nil
 }
 
+// DeferChatRequests shares the platform's retry time across workers and new notices.
+func (s *SQLiteStore) DeferChatRequests(ctx context.Context, scope string, until time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_request_limits SET next_at=? WHERE scope_key=? AND next_at<?`, until.UnixMilli(), scope, until.UnixMilli())
+	return err
+}
+
 // ReserveChatRequest serializes an application's outbound message requests
 // across replicas. The conservative application-wide limit also protects the
 // platform's lower per-group quota without storing group membership data.
@@ -743,7 +749,7 @@ func (s *SQLiteStore) ReserveChatRequest(ctx context.Context, scope string, inte
 		}
 		next := max(now.UnixMilli(), previous)
 		if next > now.Add(15*time.Second).UnixMilli() {
-			return time.Time{}, errors.New("Chat message rate queue is full")
+			return time.UnixMilli(next), errors.New("Chat message rate queue is full")
 		}
 		result, err = s.db.ExecContext(ctx, `UPDATE chat_request_limits SET next_at=? WHERE scope_key=? AND next_at=?`, next+interval.Milliseconds(), scope, previous)
 		if err != nil {
