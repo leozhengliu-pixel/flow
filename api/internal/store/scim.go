@@ -949,31 +949,42 @@ var ErrSCIMMemberNotFound = errors.New("SCIM group member not found")
 // A second group with the same displayName or externalId is
 // ErrSCIMUniqueness.
 func (s *SQLiteStore) CreateSCIMGroup(ctx context.Context, workspaceID, externalID, displayName, role string) (SCIMGroup, error) {
-	externalID, displayName, role = strings.TrimSpace(externalID), strings.TrimSpace(displayName), strings.ToLower(strings.TrimSpace(role))
-	if err := checkSCIMGroupLengths(externalID, displayName); err != nil {
-		return SCIMGroup{}, err
-	}
-	if displayName == "" {
-		return SCIMGroup{}, fmt.Errorf("%w: SCIM group displayName is required", ErrSCIMInvalid)
-	}
-	if role != "" && !validSCIMRole(role) {
-		return SCIMGroup{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
-	}
-	if err := s.checkSCIMGroupUnique(ctx, workspaceID, "", externalID, displayName); err != nil {
-		return SCIMGroup{}, err
-	}
-	now := time.Now().UTC()
-	id := idgen.New("scimg_")
-	_, err := s.db.ExecContext(ctx, `INSERT INTO scim_groups(id,workspace_id,external_id,display_name,role,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, id, workspaceID, externalID, displayName, role, formatStoredTime(now), formatStoredTime(now))
-	if err != nil {
-		return SCIMGroup{}, err
-	}
-	return s.SCIMGroup(context.WithoutCancel(ctx), workspaceID, id)
+	group, _, err := s.createSCIMGroup(ctx, workspaceID, externalID, displayName, role, nil, false)
+	return group, err
 }
 
-func (s *SQLiteStore) checkSCIMGroupUnique(ctx context.Context, workspaceID, groupID, externalID, displayName string) error {
+// CreateSCIMGroupWithMembers commits the initial list and its role changes with the group.
+func (s *SQLiteStore) CreateSCIMGroupWithMembers(ctx context.Context, workspaceID, externalID, displayName, role string, values []string) (SCIMGroup, SCIMGroupChanges, error) {
+	return s.createSCIMGroup(ctx, workspaceID, externalID, displayName, role, values, true)
+}
+
+func (s *SQLiteStore) createSCIMGroup(ctx context.Context, workspaceID, externalID, displayName, role string, values []string, replace bool) (SCIMGroup, SCIMGroupChanges, error) {
+	externalID, displayName, role = strings.TrimSpace(externalID), strings.TrimSpace(displayName), strings.ToLower(strings.TrimSpace(role))
+	if err := checkSCIMGroupLengths(externalID, displayName); err != nil {
+		return SCIMGroup{}, SCIMGroupChanges{}, err
+	}
+	if displayName == "" {
+		return SCIMGroup{}, SCIMGroupChanges{}, fmt.Errorf("%w: SCIM group displayName is required", ErrSCIMInvalid)
+	}
+	if role != "" && !validSCIMRole(role) {
+		return SCIMGroup{}, SCIMGroupChanges{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
+	}
+	add, err := s.resolveSCIMMembers(ctx, workspaceID, values, false)
+	if err != nil {
+		return SCIMGroup{}, SCIMGroupChanges{}, err
+	}
+	group := SCIMGroup{ID: idgen.New("scimg_"), WorkspaceID: workspaceID, ExternalID: externalID, DisplayName: displayName, Role: role}
+	changes, err := s.writeSCIMGroup(ctx, workspaceID, group.ID, add, nil, nil, replace, false, &group)
+	if err != nil {
+		return SCIMGroup{}, SCIMGroupChanges{}, err
+	}
+	updated, err := s.SCIMGroup(context.WithoutCancel(ctx), workspaceID, group.ID)
+	return updated, changes, err
+}
+
+func (s *SQLiteStore) checkSCIMGroupUnique(ctx context.Context, reader metadataRowReader, workspaceID, groupID, externalID, displayName string) error {
 	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scim_groups WHERE workspace_id=? AND id<>? AND (lower(display_name)=? OR (external_id<>'' AND `+s.scimExactEquals("external_id")+`))`, workspaceID, groupID, strings.ToLower(displayName), externalID).Scan(&count); err != nil {
+	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM scim_groups WHERE workspace_id=? AND id<>? AND (lower(display_name)=? OR (external_id<>'' AND `+s.scimExactEquals("external_id")+`))`, workspaceID, groupID, strings.ToLower(displayName), externalID).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
@@ -1114,7 +1125,7 @@ func (s *SQLiteStore) EditSCIMGroup(ctx context.Context, workspaceID, id string,
 		return SCIMGroup{}, SCIMGroupChanges{}, fmt.Errorf("%w: invalid SCIM group role", ErrSCIMInvalid)
 	}
 	group.Role = role
-	if err := s.checkSCIMGroupUnique(ctx, workspaceID, group.ID, group.ExternalID, group.DisplayName); err != nil {
+	if err := s.checkSCIMGroupUnique(ctx, s.db, workspaceID, group.ID, group.ExternalID, group.DisplayName); err != nil {
 		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}
 	return s.applySCIMGroupMembers(ctx, workspaceID, previous, edit, &group)
@@ -1133,7 +1144,7 @@ func (s *SQLiteStore) DeleteSCIMGroupWithChanges(ctx context.Context, workspaceI
 	if err != nil {
 		return SCIMGroupChanges{}, err
 	}
-	return s.writeSCIMGroup(ctx, workspaceID, group.ID, nil, nil, nil, true, true)
+	return s.writeSCIMGroup(ctx, workspaceID, group.ID, nil, nil, nil, true, true, nil)
 }
 
 // A single group request resolves the same references for PATCH and storage. Keep the mapping local to that request and workspace.
@@ -1268,7 +1279,7 @@ func (s *SQLiteStore) applySCIMGroupMembers(ctx context.Context, workspaceID str
 			return SCIMGroup{}, SCIMGroupChanges{}, err
 		}
 	}
-	changes, err := s.writeSCIMGroup(ctx, workspaceID, group.ID, add, remove, update, edit.Replace, false)
+	changes, err := s.writeSCIMGroup(ctx, workspaceID, group.ID, add, remove, update, edit.Replace, false, nil)
 	if err != nil {
 		return SCIMGroup{}, SCIMGroupChanges{}, err
 	}

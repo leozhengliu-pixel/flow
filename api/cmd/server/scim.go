@@ -687,18 +687,9 @@ func (s *server) scimGroups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		role := scimGroupRole(s.scimWorkspaceSettings(workspaceKey), input.DisplayName)
-		group, err := s.store.CreateSCIMGroup(r.Context(), workspaceID, input.ExternalID, input.DisplayName, role)
-		if err != nil {
-			writeSCIMStoreError(w, err)
-			return
-		}
-		createdID := group.ID
-		group, changes, err := s.store.EditSCIMGroup(r.Context(), workspaceID, createdID, store.SCIMGroupMemberEdit{Replace: true, Add: input.memberValues()})
+		group, changes, err := s.store.CreateSCIMGroupWithMembers(r.Context(), workspaceID, input.ExternalID, input.DisplayName, role, input.memberValues())
 		r = r.WithContext(context.WithoutCancel(r.Context()))
 		if changes.Before.ID == "" {
-			if cleanupErr := s.store.DeleteSCIMGroup(r.Context(), workspaceID, createdID); cleanupErr != nil {
-				log.Printf("SCIM group cleanup: %v", cleanupErr)
-			}
 			writeSCIMStoreError(w, err)
 			return
 		}
@@ -864,11 +855,8 @@ func (s *server) scimGroup(w http.ResponseWriter, r *http.Request) {
 		case scimPreconditionFailed(w, r, version):
 			return
 		}
-		// The first write to a team links a SCIM group to it.
-		if group, _, err = s.scimGroupOrTeam(r.Context(), workspaceKey, workspaceID, team.ID, true); err != nil {
-			writeSCIMStoreError(w, err)
-			return
-		}
+		// Use the team's defaults until the first edit commits.
+		group = store.SCIMGroup{WorkspaceID: workspaceID, ExternalID: team.ID, DisplayName: team.Name}
 		linkedTeam = true
 	} else {
 		version := scimGroupVersion(group)
@@ -990,14 +978,27 @@ func (s *server) applySCIMGroupChange(r *http.Request, workspaceKey, workspaceID
 	}
 	role := scimGroupRole(s.scimWorkspaceSettings(workspaceKey), displayName)
 	var changes store.SCIMGroupChanges
-	linkedTeam, err := s.scimTeamForGroupContext(ctx, workspaceKey, group)
-	if err != nil {
-		return store.SCIMGroup{}, changes, err
-	}
 	edit := store.SCIMGroupMemberEdit{Add: change.add, Remove: change.remove}
 	if change.replaceMembers {
 		edit.Replace = true
 		edit.Add = change.members
+	}
+	if group.ID == "" {
+		externalID := group.ExternalID
+		if change.clearExternalID {
+			externalID = ""
+		} else if strings.TrimSpace(change.externalID) != "" {
+			externalID = change.externalID
+		}
+		created, changes, err := s.store.CreateSCIMGroupWithMembers(ctx, workspaceID, externalID, displayName, role, edit.Add)
+		if err != nil {
+			return created, changes, err
+		}
+		return created, changes, s.syncSCIMGroupTeamIfLinked(r.WithContext(context.WithoutCancel(ctx)), workspaceKey, workspaceID, created)
+	}
+	linkedTeam, err := s.scimTeamForGroupContext(ctx, workspaceKey, group)
+	if err != nil {
+		return store.SCIMGroup{}, changes, err
 	}
 	if displayName != group.DisplayName || role != group.Role || change.externalID != "" && change.externalID != group.ExternalID || change.clearExternalID && group.ExternalID != "" {
 		edit.Attributes = &store.SCIMGroup{DisplayName: displayName, ExternalID: change.externalID, Role: role}

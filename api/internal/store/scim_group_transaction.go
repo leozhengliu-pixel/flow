@@ -21,7 +21,7 @@ type SCIMGroupChanges struct {
 // The group row serializes comparisons, including an empty replacement.
 // Only group edits lock this row. Profile writes read roles without a group
 // lock after taking the same membership and workspace locks as this writer.
-func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, remove []string, update *SCIMGroup, replace, drop bool) (SCIMGroupChanges, error) {
+func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, remove []string, update *SCIMGroup, replace, drop bool, create *SCIMGroup) (SCIMGroupChanges, error) {
 	var changes SCIMGroupChanges
 	var replaced string
 	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -35,12 +35,18 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			lock = " FOR UPDATE"
 		}
 		before := &changes.Before
-		if err := tx.QueryRowContext(ctx, "SELECT role,display_name,external_id FROM scim_groups WHERE workspace_id=? AND id=?"+lock, ws, id).Scan(&before.Role, &before.DisplayName, &before.ExternalID); err != nil {
-			return err
-		}
-		members, err := queryStrings(ctx, tx, "SELECT user_id FROM scim_group_memberships WHERE workspace_id=? AND group_id=? ORDER BY user_id", ws, id)
-		if err != nil {
-			return err
+		var members []string
+		var err error
+		if create != nil {
+			*before = *create
+		} else {
+			if err := tx.QueryRowContext(ctx, "SELECT role,display_name,external_id FROM scim_groups WHERE workspace_id=? AND id=?"+lock, ws, id).Scan(&before.Role, &before.DisplayName, &before.ExternalID); err != nil {
+				return err
+			}
+			members, err = queryStrings(ctx, tx, "SELECT user_id FROM scim_group_memberships WHERE workspace_id=? AND group_id=? ORDER BY user_id", ws, id)
+			if err != nil {
+				return err
+			}
 		}
 		changes.After = changes.Before
 		if update != nil {
@@ -73,7 +79,7 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			}
 		}
 		ids := slices.Sorted(maps.Keys(affected))
-		roles := before.Role != "" || update != nil && update.Role != ""
+		roles := (create == nil || replace) && (before.Role != "" || update != nil && update.Role != "")
 		var viewer lockedViewer
 		var targets []string
 		if roles {
@@ -94,12 +100,22 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 					}
 				}
 			}
+		}
+		if roles || create != nil {
 			viewer, err = s.lockViewerAfterMemberships(ctx, tx, ws, "")
 			if err != nil {
 				return err
 			}
 		}
 		stamp := formatStoredTime(time.Now())
+		if create != nil {
+			if err := s.checkSCIMGroupUnique(ctx, tx, ws, "", before.ExternalID, before.DisplayName); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO scim_groups(id,workspace_id,external_id,display_name,role,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, id, ws, before.ExternalID, before.DisplayName, before.Role, stamp, stamp); err != nil {
+				return err
+			}
+		}
 		modified := false
 		for _, user := range ids {
 			if desired[user] == current[user] {
@@ -134,7 +150,7 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			_, err = tx.ExecContext(ctx, "DELETE FROM scim_groups WHERE workspace_id=? AND id=?", ws, id)
 		case update != nil:
 			_, err = tx.ExecContext(ctx, "UPDATE scim_groups SET external_id=?,display_name=?,role=?,updated_at=? WHERE workspace_id=? AND id=?", update.ExternalID, update.DisplayName, update.Role, stamp, ws, id)
-		case modified:
+		case modified && create == nil:
 			_, err = tx.ExecContext(ctx, "UPDATE scim_groups SET updated_at=? WHERE workspace_id=? AND id=?", stamp, ws, id)
 		}
 		if err != nil || !roles {

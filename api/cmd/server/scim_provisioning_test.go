@@ -903,3 +903,63 @@ func TestSCIMCommittedUserDisconnect(t *testing.T) {
 		t.Fatal("missing removal audit")
 	}
 }
+
+func TestSCIMFirstGroupWriteAtomic(t *testing.T) {
+	f, db := scimAuditDatabase(t)
+	base := "/scim/v2/" + db.key + "/"
+	user := f.call(t, http.MethodPost, base+"Users", map[string]string{"userName": db.key + "-first@example.test"}, http.StatusCreated)
+	db.trackSCIMUser(t, user)
+	id := user["id"].(string)
+	if err := db.repo.UpdateMemberRole(t.Context(), db.workspaceID, id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := db.repo.WorkspaceMetadata(db.key)
+	if !ok || len(data.Teams) == 0 {
+		t.Fatal("missing team")
+	}
+	groups := base + "Groups"
+	team := groups + "/" + data.Teams[0].ID
+	check := func() {
+		t.Helper()
+		items, err := db.repo.ListSCIMGroups(t.Context(), db.workspaceID, false)
+		if err != nil || len(items) != 0 {
+			t.Fatalf("groups after refusal: %v, %v", items, err)
+		}
+		member, err := db.repo.WorkspaceMember(t.Context(), db.workspaceID, id)
+		if err != nil || member.Role != "admin" {
+			t.Fatalf("role after refusal: %s, %v", member.Role, err)
+		}
+	}
+	bad := `{"displayName":"flow-admins","members":[{"value":"missing"}]}`
+	f.call(t, http.MethodPost, groups, bad, http.StatusBadRequest)
+	check()
+	f.call(t, http.MethodPut, team, bad, http.StatusBadRequest)
+	check()
+	if res := f.raw(t, http.MethodPatch, team, "{", nil); res.Code != http.StatusBadRequest {
+		t.Fatalf("patch: %d", res.Code)
+	}
+	check()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	hit := false
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "INSERT INTO scim_group_memberships") {
+			hit = true
+			cancel()
+		}
+	})
+	body := fmt.Sprintf(`{"displayName":"flow-admins","members":[{"value":%q}]}`, id)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, groups, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/scim+json")
+	f.handler.ServeHTTP(httptest.NewRecorder(), req)
+	if !hit {
+		t.Fatal("missing initial member write")
+	}
+	check()
+	f.call(t, http.MethodPut, team, body, http.StatusOK)
+	linked, err := db.repo.SCIMGroup(t.Context(), db.workspaceID, data.Teams[0].ID)
+	if err != nil || len(linked.Members) != 1 {
+		t.Fatalf("first edit: %v, %v", linked, err)
+	}
+}
