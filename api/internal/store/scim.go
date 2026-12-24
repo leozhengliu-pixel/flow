@@ -734,7 +734,11 @@ func (s *SQLiteStore) writeSCIMUser(ctx context.Context, workspaceID, userID str
 			if !membership.Valid {
 				pending = true
 				if input.linkedExisting && input.Active && !input.KeepInvitation {
-					invitation, err = s.inviteSCIMLinkedAccount(ctx, tx, workspaceID, userID, address.String, direct, now)
+					effective, roleErr := scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
+					if roleErr != nil {
+						return roleErr
+					}
+					invitation, err = s.inviteSCIMLinkedAccount(ctx, tx, workspaceID, userID, address.String, effective, now)
 				}
 				return err
 			}

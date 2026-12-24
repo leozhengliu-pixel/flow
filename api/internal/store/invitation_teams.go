@@ -13,7 +13,7 @@ import (
 // The account and workspace memberships are locked before this call. Take
 // both people's team rows together, then read the teams and their settings
 // before writing any membership (which can advance the authorization epoch).
-func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.Workspace, actor, user, role, senderRole string, ids []string, planned map[string]bool) (domain.Bootstrap, []string, error) {
+func (s *SQLiteStore) invitationTeamPolicy(ctx context.Context, tx *sqlTx, ws domain.Workspace, actor, user, senderRole string, planned map[string]bool) (domain.Bootstrap, issueQueryMembership, error) {
 	data := domain.Bootstrap{Workspace: ws, TeamSettings: map[string]domain.TeamSettings{}}
 	asking := issueQueryMembership{Role: senderRole}
 	keys := slices.Sorted(maps.Keys(planned))
@@ -24,27 +24,31 @@ func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT team_id,user_id,role FROM team_memberships WHERE workspace_id=? AND user_id IN (?,?) AND "+clause+" ORDER BY team_id,user_id"+lock, append([]any{ws.ID, actor, user}, args...)...)
 	if err != nil {
-		return data, nil, err
+		return data, asking, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var m domain.TeamMember
 		if err := rows.Scan(&m.TeamID, &m.UserID, &m.Role); err != nil {
-			return data, nil, err
+			return data, asking, err
 		}
 		if m.UserID == actor {
 			asking.Teams = append(asking.Teams, m)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return data, nil, err
+		return data, asking, err
 	}
 	if err := s.lockInvitationTeams(ctx, tx, &data, keys); err != nil {
 		if databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572" {
-			return data, nil, ErrDatabaseWriteBusy
+			return data, asking, ErrDatabaseWriteBusy
 		}
-		return data, nil, err
+		return data, asking, err
 	}
+	return data, asking, nil
+}
+
+func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, data domain.Bootstrap, asking issueQueryMembership, actor, user, role string, ids []string, planned map[string]bool) ([]string, error) {
 	open := map[string]bool{}
 	for _, team := range data.Teams {
 		open[team.ID] = team.ArchivedAt == nil && !directoryExcludedTeam(team)
@@ -55,14 +59,14 @@ func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.
 		for _, part := range chain {
 			if !planned[part] {
 				// Discover the rest of a moved chain without taking locks out of order.
-				settings, err := s.readTeamChain(ctx, tx, ws.URLKey, &data, []string{part}, true)
+				settings, err := s.readTeamChain(ctx, tx, data.Workspace.URLKey, &data, []string{part}, true)
 				if err != nil {
-					return data, nil, err
+					return nil, err
 				}
 				for parent := range settings {
 					planned[parent] = true
 				}
-				return data, nil, ErrConcurrentWrite
+				return nil, ErrConcurrentWrite
 			}
 		}
 		if !domain.InheritsParentTeams(role) {
@@ -74,7 +78,7 @@ func (s *SQLiteStore) invitationTeams(ctx context.Context, tx *sqlTx, ws domain.
 			allowed = append(allowed, id)
 		}
 	}
-	return data, allowed, nil
+	return allowed, nil
 }
 
 func (s *SQLiteStore) lockInvitationTeams(ctx context.Context, tx *sqlTx, data *domain.Bootstrap, ids []string) error {

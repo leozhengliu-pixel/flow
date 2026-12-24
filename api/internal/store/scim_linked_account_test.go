@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 // SCIM must not enrol an account it does not control: an existing account
@@ -191,5 +193,68 @@ func TestSCIMInvitationWithoutAdministrator(t *testing.T) {
 	}
 	if _, _, err := f.InvitationPreview(ctx, item.Invitation.Token); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSCIMInvitationEffectiveRole(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	if err := f.MutateWorkspace(WithColdWork(ctx, "directory fixture"), f.data.Workspace.URLKey, "scim.test", "workspace", nil, func(data *domain.Bootstrap) error { data.WorkspaceSettings.SCIMEnabled = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateSCIMToken(ctx, ws, "directory"); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"manual", "demotion", "group"} {
+		u, _, err := f.Register(ctx, "Joining", ws+"-"+kind+"@example.test", "test-password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var token string
+		input := SCIMUserInput{UserName: u.Email, Role: "member", RoleExplicit: true, Active: kind != "group"}
+		if kind == "manual" {
+			inv, err := f.Invite(ctx, ws, f.data.Viewer.ID, u.Email, "owner", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token = inv.Token
+		}
+		if kind == "demotion" {
+			input.Role = "admin"
+		}
+		person, err := f.CreateSCIMUser(ctx, ws, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "Member"
+		switch kind {
+		case "demotion":
+			if person.Invitation == nil {
+				t.Fatal("missing invitation")
+			}
+			token = person.Invitation.Token
+			input.Role = "member"
+			if _, err := f.UpdateSCIMUser(ctx, ws, u.ID, input); err != nil {
+				t.Fatal(err)
+			}
+		case "group":
+			g, err := f.CreateSCIMGroup(ctx, ws, "", "Operators", "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, g.ID, []string{u.ID}); err != nil {
+				t.Fatal(err)
+			}
+			input.Active = true
+			person, err = f.UpdateSCIMUser(ctx, ws, u.ID, input)
+			if err != nil || person.Invitation == nil || person.Invitation.Role != "admin" {
+				t.Fatalf("activation role: %v", err)
+			}
+			token = person.Invitation.Token
+			want = "Admin"
+		}
+		if got, err := f.AcceptInvitation(ctx, token, u.ID); err != nil || got.Role != want {
+			t.Errorf("%s role %s, want %s: %v", kind, got.Role, want, err)
+		}
 	}
 }

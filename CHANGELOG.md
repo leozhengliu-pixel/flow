@@ -21,7 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team.
 - A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.
-- Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests invited as members become members unless the directory manages their role.
+- New members managed by the directory join with their current directory role, including group assignments. Existing managed members keep their role.
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
 - When a team is moving, accepting an invitation can ask you to try again and leaves the invitation available.

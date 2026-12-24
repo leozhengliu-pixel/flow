@@ -1828,9 +1828,37 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 			role = invitationRole(current, state, role, directoryManaged)
 		}
 		var policy domain.Bootstrap
+		var asking issueQueryMembership
+		checkTeams := len(teamIDs) > 0 && senderRole != "" && !fallback
+		if checkTeams {
+			policy, asking, err = s.invitationTeamPolicy(ctx, tx, metadata.Workspace, inviterID, userID, senderRole, planned)
+			if err != nil {
+				return err
+			}
+		}
+		if joining && metadata.WorkspaceSettings.SCIMEnabled {
+			var direct string
+			err := tx.QueryRowContext(ctx, "SELECT m.role FROM scim_user_roles m WHERE m.workspace_id=? AND m.user_id=? AND "+scimManagedMemberSQL, workspaceID, userID).Scan(&direct)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				// Group role edits take the workspace lock even before the
+				// person joins. Team policy already holds it when needed.
+				if !checkTeams && tx.dialect != "sqlite" {
+					if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_id=? FOR SHARE", workspaceID); err != nil {
+						return err
+					}
+				}
+				role, err = scimEffectiveRole(ctx, tx, workspaceID, userID, direct)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		var allowed []string
-		if len(teamIDs) > 0 && senderRole != "" && !fallback {
-			policy, allowed, err = s.invitationTeams(ctx, tx, metadata.Workspace, inviterID, userID, role, senderRole, teamIDs, planned)
+		if checkTeams {
+			allowed, err = s.invitationTeams(ctx, tx, policy, asking, inviterID, userID, role, teamIDs, planned)
 			if err != nil {
 				return err
 			}
