@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -740,5 +741,83 @@ func TestStoredViewerEditStatements(t *testing.T) {
 				t.Errorf("viewer changed to %s", got)
 			}
 		})
+	}
+}
+
+// The suspension has locked the workspace when the policy transaction takes
+// the epoch. Only the committed suspension may publish an event and audit.
+func TestStoredViewerSuspensionDeadlock(t *testing.T) {
+	if httpAllocationDatabaseFixtureScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("the cycle needs two concurrent row writers")
+	}
+	db := newScaleDatabase(t)
+	handler := db.handler(t, true)
+	user := db.users[1].ID
+	peer := scaleDB{DB: db.sqlDB(t), driver: db.config.Driver}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	policy, err := peer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer policy.Rollback()
+	// Make the policy writer the larger transaction for the row-count
+	// victim selection. Its changes are rolled back.
+	attempts := 0
+	done := make(chan error, 1)
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		if !strings.HasPrefix(query, "UPDATE workspace_memberships SET status=?") {
+			return
+		}
+		attempts++
+		if attempts != 1 {
+			return
+		}
+		updates := 1
+		if db.config.Driver == "mysql" {
+			updates = 32
+		}
+		for range updates {
+			result, err := policy.ExecContext(ctx, peer.rebind("UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?"), db.workspaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+				t.Fatalf("policy update: rows=%d err=%v", rows, err)
+			}
+		}
+		go func() {
+			// Let the suspension start waiting first so it runs the first
+			// deadlock check on databases with a per-wait timer.
+			time.Sleep(150 * time.Millisecond)
+			var id string
+			err := policy.QueryRowContext(ctx, peer.rebind("SELECT workspace_id FROM workspace_states WHERE workspace_id=? FOR UPDATE"), db.workspaceID).Scan(&id)
+			done <- errors.Join(err, policy.Rollback())
+		}()
+	})
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/workspaces/"+db.key+"/members/"+user+"/suspend", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if attempts == 0 {
+		t.Fatalf("suspension did not run, status %d", response.Code)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusNoContent || attempts != 2 {
+		t.Fatalf("status %d after %d suspension attempts", response.Code, attempts)
+	}
+	var events int
+	if err := peer.QueryRowContext(ctx, peer.rebind("SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='workspace_member.suspended' AND aggregate_id=?"), db.workspaceID, user).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	audits := 0
+	for _, entry := range auditLogEntries(db.repo, db.key) {
+		if entry.Action == "suspended" && entry.ResourceType == "workspace_member" && entry.ResourceID == user {
+			audits++
+		}
+	}
+	if events != 1 || audits != 1 {
+		t.Errorf("got %d events, %d audits, want one each", events, audits)
 	}
 }

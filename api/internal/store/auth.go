@@ -1754,34 +1754,32 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
 func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string, administrative bool) error {
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	replaced := ""
-	if role == "guest" || role == "app" {
-		replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, administrative)
+	var replaced string
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		if role == "guest" || role == "app" {
+			replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, administrative)
+			if err != nil {
+				return err
+			}
+		} else if administrative && !isWorkspaceAdminRole(role) {
+			v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
+			if err != nil {
+				return err
+			}
+			if err := v.requireOtherAdmin(ctx, tx); err != nil {
+				return err
+			}
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
 		if err != nil {
 			return err
 		}
-	} else if administrative && !isWorkspaceAdminRole(role) {
-		v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
-		if err != nil {
-			return err
+		if count, _ := result.RowsAffected(); administrative && count == 0 {
+			return ErrAuthForbidden
 		}
-		if err := v.requireOtherAdmin(ctx, tx); err != nil {
-			return err
-		}
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
-	if err != nil {
-		return err
-	}
-	if count, _ := result.RowsAffected(); administrative && count == 0 {
-		return ErrAuthForbidden
-	}
-	if err := tx.Commit(); err != nil {
+		return nil
+	}); err != nil {
 		return err
 	}
 	s.reloadReplacedViewer(ctx, replaced)
@@ -1802,33 +1800,29 @@ func (s *SQLiteStore) ResumeMember(ctx context.Context, workspaceID, userID stri
 }
 
 func (s *SQLiteStore) changeMemberStatus(ctx context.Context, workspaceID, userID, status string) error {
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	replaced := ""
-	if status == "suspended" {
-		if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true); err != nil {
+	var replaced string
+	var event domain.DomainEvent
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		if status == "suspended" {
+			if replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true); err != nil {
+				return err
+			}
+		}
+		previous := "active"
+		if status == "active" {
+			previous = "suspended"
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=? AND status=?`, status, workspaceID, userID, previous)
+		if err != nil {
 			return err
 		}
-	}
-	previous := "active"
-	if status == "active" {
-		previous = "suspended"
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET status=? WHERE workspace_id=? AND user_id=? AND status=?`, status, workspaceID, userID, previous)
-	if err != nil {
+		if count, _ := result.RowsAffected(); count == 0 {
+			return ErrAuthForbidden
+		}
+		event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, status)
 		return err
-	}
-	if count, _ := result.RowsAffected(); count == 0 {
-		return ErrAuthForbidden
-	}
-	event, err := recordMemberStatusTx(ctx, tx, workspaceID, userID, status)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+	}); err != nil {
 		return err
 	}
 	if status == "active" {

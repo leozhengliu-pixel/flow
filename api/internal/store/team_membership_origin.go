@@ -429,64 +429,62 @@ func (s *SQLiteStore) RemoveMemberWithChanges(ctx context.Context, workspaceID, 
 		return nil, err
 	}
 	data, _, _ := s.workspaceByID(workspaceID)
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	replaced, err := s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.role,m.origin,
+	var replaced string
+	var event domain.DomainEvent
+	var changes []domain.TeamMemberChange
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		var err error
+		replaced, err = s.replaceDepartingViewerTx(ctx, tx, workspaceID, userID, true)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT m.team_id,m.role,m.origin,
 		CASE WHEN EXISTS (SELECT 1 FROM scim_team_memberships sm WHERE sm.workspace_id=m.workspace_id AND sm.team_id=m.team_id AND sm.user_id=m.user_id AND sm.managed=1) THEN 1 ELSE 0 END
 		FROM team_memberships m WHERE m.workspace_id=? AND m.user_id=? ORDER BY m.team_id`, workspaceID, userID)
-	if err != nil {
-		return nil, err
-	}
-	changes := []domain.TeamMemberChange{}
-	for rows.Next() {
-		var teamID, role, origin string
-		var managed int
-		if err := rows.Scan(&teamID, &role, &origin, &managed); err != nil {
+		if err != nil {
+			return err
+		}
+		changes = []domain.TeamMemberChange{}
+		for rows.Next() {
+			var teamID, role, origin string
+			var managed int
+			if err := rows.Scan(&teamID, &role, &origin, &managed); err != nil {
+				rows.Close()
+				return err
+			}
+			origin = domain.TeamMemberOriginOrDefault(origin)
+			if managed == 1 {
+				origin = domain.TeamMemberOriginSCIM
+			}
+			change := domain.TeamMemberChange{TeamID: teamID, UserID: userID, Action: domain.TeamMemberRemoved, RoleBefore: role, Origin: origin}
+			if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
+				change.TeamKey = data.Teams[index].Key
+			}
+			changes = append(changes, change)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
-			return nil, err
+			return err
 		}
-		origin = domain.TeamMemberOriginOrDefault(origin)
-		if managed == 1 {
-			origin = domain.TeamMemberOriginSCIM
+		if err := rows.Close(); err != nil {
+			return err
 		}
-		change := domain.TeamMemberChange{TeamID: teamID, UserID: userID, Action: domain.TeamMemberRemoved, RoleBefore: role, Origin: origin}
-		if index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == teamID }); index >= 0 {
-			change.TeamKey = data.Teams[index].Key
+		if _, err = tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID); err != nil {
+			return err
 		}
-		changes = append(changes, change)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID); err != nil {
-		return nil, err
-	}
-	if err = recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, time.Now()); err != nil {
-		return nil, err
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID)
-	if err != nil {
-		return nil, err
-	}
-	if count, err := result.RowsAffected(); err != nil || count == 0 {
-		return nil, ErrAuthForbidden
-	}
-	event, err := recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed")
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+		if err = recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, time.Now()); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count == 0 {
+			return ErrAuthForbidden
+		}
+		event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed")
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	s.accountAccessChanged(userID)

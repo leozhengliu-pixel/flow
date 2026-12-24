@@ -10,6 +10,22 @@ import (
 	"flow/api/internal/domain"
 )
 
+// membershipWrite retries only the transaction. Each attempt reads the
+// locked rows again. Callers publish the committed result once.
+func (s *SQLiteStore) membershipWrite(ctx context.Context, write func(context.Context, *sqlTx) error) error {
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}, nil)
+}
+
 // A viewer change holds the membership rows and then the workspace row.
 // Erasure also takes the content rows before updating the root version.
 type lockedViewer struct {

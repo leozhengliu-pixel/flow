@@ -387,65 +387,63 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 	}
 	workspaceID := data.Workspace.ID
 	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
-	if err != nil {
-		return err
-	}
-	// Content deletes advance their record versions. Do these before the
-	// root update and before membership changes advance the access epoch.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {
-		return fmt.Errorf("erase workspace member: %w", err)
-	}
-	replaced, err := s.replaceLockedViewer(ctx, tx, v)
-	if err != nil {
-		return err
-	}
-	var member int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&member); err != nil {
-		return err
-	}
-	if err := recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, now); err != nil {
-		return err
-	}
-	stamp := formatStoredTime(now)
-	statements := []struct {
-		query string
-		args  []any
-	}{
-		// People who were never a member here keep a departure too (with the
-		// person's account still present), so they stay former members.
-		{`INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) SELECT ?,id,?,?,? FROM auth_users WHERE id=? ON CONFLICT(workspace_id,user_id) DO UPDATE SET role='erased'`, []any{workspaceID, DepartureRoleErased, stamp, stamp, userID}},
-		{`DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM scim_team_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM scim_user_roles WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM auth_identities WHERE user_id=? AND provider IN ('scim',?) AND issuer=?`, []any{userID, scimDeletedProvider, workspaceID}},
-		{`DELETE FROM search_history WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM recently_viewed WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
-		{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE workspace_key=? AND user_id=? AND id LIKE 'chat_oauth_%')`, []any{workspaceKey, userID}},
-		{`DELETE FROM chat_actions WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
-		{`DELETE FROM chat_identities WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
-		// Invitations to the person's address name them too.
-		{`DELETE FROM workspace_invitations WHERE workspace_id=? AND email=(SELECT email FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
-	}
-	for _, statement := range statements {
-		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
-			return fmt.Errorf("erase workspace member: %w", err)
-		}
-	}
+	var replaced string
 	var event domain.DomainEvent
-	if member > 0 {
-		if event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed"); err != nil {
+	var member int
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		v, err := s.lockViewerTx(ctx, tx, workspaceID, userID)
+		if err != nil {
 			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		// Content deletes advance their record versions. Do these before the
+		// root update and before membership changes advance the access epoch.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind IN ('notification','delivery') AND owner_id=?`, workspaceKey, userID); err != nil {
+			return fmt.Errorf("erase workspace member: %w", err)
+		}
+		replaced, err = s.replaceLockedViewer(ctx, tx, v)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&member); err != nil {
+			return err
+		}
+		if err := recordWorkspaceDepartureTx(ctx, tx, workspaceID, userID, now); err != nil {
+			return err
+		}
+		stamp := formatStoredTime(now)
+		statements := []struct {
+			query string
+			args  []any
+		}{
+			// People who were never a member here keep a departure too (with the
+			// person's account still present), so they stay former members.
+			{`INSERT INTO workspace_departures(workspace_id,user_id,role,joined_at,left_at) SELECT ?,id,?,?,? FROM auth_users WHERE id=? ON CONFLICT(workspace_id,user_id) DO UPDATE SET role='erased'`, []any{workspaceID, DepartureRoleErased, stamp, stamp, userID}},
+			{`DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
+			{`DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
+			{`DELETE FROM scim_group_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
+			{`DELETE FROM scim_team_memberships WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
+			{`DELETE FROM scim_user_roles WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
+			{`DELETE FROM auth_identities WHERE user_id=? AND provider IN ('scim',?) AND issuer=?`, []any{userID, scimDeletedProvider, workspaceID}},
+			{`DELETE FROM search_history WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
+			{`DELETE FROM recently_viewed WHERE workspace_id=? AND user_id=?`, []any{workspaceID, userID}},
+			{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE workspace_key=? AND user_id=? AND id LIKE 'chat_oauth_%')`, []any{workspaceKey, userID}},
+			{`DELETE FROM chat_actions WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
+			{`DELETE FROM chat_identities WHERE workspace_key=? AND user_id=?`, []any{workspaceKey, userID}},
+			// Invitations to the person's address name them too.
+			{`DELETE FROM workspace_invitations WHERE workspace_id=? AND email=(SELECT email FROM auth_users WHERE id=?)`, []any{workspaceID, userID}},
+		}
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+				return fmt.Errorf("erase workspace member: %w", err)
+			}
+		}
+		if member > 0 {
+			if event, err = recordMemberStatusTx(ctx, tx, workspaceID, userID, "removed"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	s.accountAccessChanged(userID)
