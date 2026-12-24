@@ -153,7 +153,8 @@ function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cu
   } catch { return { cursor: fallback } }
 }
 
-type PendingDelivery = { fresh?: boolean; cursor?: string; recoveredCursor?: string; resetHead?: string; restoreFrom?: string; done: boolean }
+type PendingReset = { head: string; restoreFrom?: string }
+type PendingDelivery = { fresh?: boolean; cursor?: string; recoveredCursor?: string; reset?: PendingReset; done: boolean }
 
 class SharedRealtime {
   private readonly env: SharedRealtimeEnv
@@ -301,7 +302,7 @@ class SharedRealtime {
     // Hold the last applied position until this tab covers the reset.
     // Retry at that head until a fresh delivery hands the position back
     // to this tab's journal, including after a restore or promotion.
-    if (this.options.localStore?.issueView && !this.pending.some(item => item.resetHead)) {
+    if (this.options.localStore?.issueView && !this.pending.some(item => item.reset)) {
       this.startCursor = this.cursor ?? this.options.cursor?.()
     }
   }
@@ -398,40 +399,41 @@ class SharedRealtime {
     const held = this.cursor ?? this.startCursor
     // A copied greeting is presence only. A gap can end replay after
     // several pages, but once live delivery starts the greeting is stale.
-    let limit = position.type === 'workspace.resync_required' ? this.greetingHead : undefined
+    const limit = position.type === 'workspace.resync_required' ? this.greetingHead : undefined
     if (!historical) {
       if (position.type === 'connected') this.greetingHead = position.head
       else if (resync || this.greetingHead && cursor && (!/^\d+$/.test(cursor) || BigInt(cursor) >= BigInt(this.greetingHead))) this.greetingHead = undefined
     }
     if (cursor && held && /^\d+$/.test(cursor) && /^\d+$/.test(held) && BigInt(cursor) <= BigInt(held)) {
-      const reset = this.pending.findLast(item => item.resetHead)?.resetHead
-      if (!reset || BigInt(cursor) <= BigInt(reset)) return
+      const reset = this.pending.findLast(item => item.reset)?.reset
+      if (!reset || BigInt(cursor) <= BigInt(reset.head)) return
     }
     if (limit && this.options.localStore?.issueView) {
       // An earlier, higher head no longer exists after a restore.
       for (const item of this.pending) {
-        if (item.resetHead && BigInt(item.resetHead) > BigInt(limit)) item.resetHead = undefined
+        if (item.reset && BigInt(item.reset.head) > BigInt(limit)) item.reset = undefined
       }
     }
+    // Compare with the position at receipt. An earlier reset may finish
+    // while this one waits and move the journal past both heads.
+    const restoreFrom = limit && held && /^\d+$/.test(held) && BigInt(held) > BigInt(limit) ? held : undefined
+    let reset: PendingReset | undefined = limit ? { head: limit, restoreFrom } : undefined
     let delivery = message
     if (this.pending.length >= replayMaxEvents) {
-      // Folding the queue into a new snapshot must preserve any journal
-      // checkpoint this tab still needs to apply.
-      if (this.options.localStore?.issueView) limit ??= this.pending.findLast(item => item.resetHead)?.resetHead
+      // The replacement snapshot inherits the last outstanding reset,
+      // even when the frame that fills the queue has no cursor.
+      reset ??= this.pending.findLast(item => item.reset)?.reset
       this.generation++
       this.pending = []
       delivery = this.resyncMessage()
     }
     const generation = this.generation
-    // Compare with the position at receipt. An earlier reset may finish
-    // while this one waits and move the journal past both heads.
-    const restoreFrom = limit && held && /^\d+$/.test(held) && BigInt(held) > BigInt(limit) ? held : undefined
-    const item: PendingDelivery = { fresh: !historical && (position.type === 'connected' || !!cursor), cursor, resetHead: limit, restoreFrom, done: false }
+    const item: PendingDelivery = { fresh: !historical && (position.type === 'connected' || !!cursor), cursor: reset ? undefined : cursor, reset, done: false }
     this.pending.push(item)
     const acknowledge: RealtimeAcknowledge = recoveredCursor => {
       if (this.disposed || generation !== this.generation || item.done) return
-      if (!this.options.localStore?.issueView && limit && recoveredCursor && /^\d+$/.test(recoveredCursor)) {
-        item.recoveredCursor = BigInt(limit) < BigInt(recoveredCursor) ? limit : recoveredCursor
+      if (!this.options.localStore?.issueView && item.reset && recoveredCursor && /^\d+$/.test(recoveredCursor)) {
+        item.recoveredCursor = BigInt(item.reset.head) < BigInt(recoveredCursor) ? item.reset.head : recoveredCursor
       }
       item.done = true
       this.advance()
@@ -446,14 +448,15 @@ class SharedRealtime {
     let advanced = false
     while (this.pending[0]?.done) {
       const completed = this.pending[0]
-      if (completed.resetHead && this.options.localStore?.issueView) {
+      const reset = completed.reset
+      if (reset && this.options.localStore?.issueView) {
         // Empty journal pages also move the event checkpoint. Until this
         // tab has applied it, later acknowledgements stay behind the reset.
         const applied = this.options.cursor?.()
-        if (!applied || !/^\d+$/.test(applied) || BigInt(applied) < BigInt(completed.resetHead)) break
+        if (!applied || !/^\d+$/.test(applied) || BigInt(applied) < BigInt(reset.head)) break
         // A pre-restore checkpoint cannot confirm a smaller head.
-        if (completed.restoreFrom && BigInt(applied) >= BigInt(completed.restoreFrom)) break
-        completed.recoveredCursor = completed.resetHead
+        if (reset.restoreFrom && BigInt(applied) >= BigInt(reset.restoreFrom)) break
+        completed.recoveredCursor = reset.head
       }
       this.pending.shift()
       // A replacement snapshot can be behind a previous server's position.

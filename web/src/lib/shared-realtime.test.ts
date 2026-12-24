@@ -938,6 +938,33 @@ describe('shared realtime stream', () => {
       }
     })
 
+    it.each([
+      { type: 'presence.updated', recovered: '20256', expected: '20000' },
+      { type: 'issue.updated', recovered: '20256', expected: '20000' },
+      { type: 'issue.updated', recovered: undefined, expected: '100' },
+    ])('keeps the snapshot limit when $type folds a pending reset with recovery at $recovered', async ({ type, recovered, expected }) => {
+      const view = renderHook(() => useWorkspaceRealtime({
+        workspaceKey: 'workspace', route: '/', baselineCursor: '100',
+        onRemoteSync: async event => event.type === 'resync' ? recovered : undefined,
+      }))
+      try {
+        await act(async () => {
+          const stream = FakeStream.live()[0]
+          stream.open()
+          stream.emit('connected_1', { type: 'connected', payload: { cursor: 20000 } })
+          stream.emit('resync_1', { type: 'workspace.resync_required' })
+          for (let seq = 20001; seq <= 20255; seq++) stream.emit(String(seq), { type: 'issue.updated', seq })
+          stream.emit('20256', { type, seq: 20256 })
+          await settle(200)
+          stream.fail()
+          await settle(1000)
+        })
+        expect(FakeStream.all.map(since)).toEqual(['100', expected])
+      } finally {
+        view.unmount()
+      }
+    })
+
     it('keeps local recovery pending when a burst folds into another reset', async () => {
       let applied = '100'
       const tab = openTab({ stored: applied, localCursor: '10500', committedCursor: () => applied })
