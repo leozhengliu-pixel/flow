@@ -282,6 +282,7 @@ dialect	./cmd/server	TestDocumentDetailDuringPeerLag
 dialect	./cmd/server	TestDocumentDetailSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentEditByPreviousSlug
 dialect	./cmd/server	TestDocumentEditOutsideItsTeam
+dialect	./cmd/server	TestDocumentInlineStandaloneSave
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback

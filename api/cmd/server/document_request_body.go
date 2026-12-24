@@ -124,6 +124,7 @@ type documentRequestBody struct {
 	// contentData, as a JSON object, for peeks into other types.
 	fields           []byte
 	invalidProjectID bool
+	installedSave    bool
 	err              error
 }
 

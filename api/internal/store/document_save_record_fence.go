@@ -81,13 +81,12 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	defer tx.Rollback()
 	e.base = &documentPointBase{best: -1, documentsPresent: true, projectsPresent: true}
 	e.saveFence = &documentSaveFence{versions: make(map[RecordKey]int64)}
-	if err := e.readSaveSnapshot(ctx, tx); err != nil {
-		if errors.Is(err, ErrMetadataFieldInline) {
-			if writeAuthorityFrom(ctx) != nil {
-				return ErrResourceAccessChanged
-			}
-			return ErrConcurrentWrite
-		}
+	err = e.readSaveSnapshot(ctx, tx)
+	inline := errors.Is(err, ErrMetadataFieldInline)
+	if inline && writeAuthorityFrom(ctx) != nil {
+		return ErrResourceAccessChanged
+	}
+	if err != nil && !inline {
 		return err
 	}
 	if initial.workspaceID != e.saveFence.stamp.workspaceID {
@@ -119,6 +118,14 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 		if err := prepare(ctx, policy, ""); err != nil {
 			return err
 		}
+	}
+	if inline {
+		// A standalone edit also checks its credential before switching writers.
+		// No mutation callback or write transaction has started.
+		if e.eventType == "document.updated" && e.profile.request.InstalledCopy {
+			return ErrDocumentSaveInline
+		}
+		return ErrConcurrentWrite
 	}
 	traceMark(ctx, "point_read")
 	return e.runCallback(ctx, payload, mutate, webhook, data.ViewerRole, data.ViewerTeamIDs, e.actor.ID != "")
@@ -221,7 +228,8 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 	}
 	var err error
 	// The root and recipient rows must come from the same snapshot.
-	var selection rootRecordSelection
+	var needsInstalled bool
+	selection := rootRecordSelection{needsInstalled: &needsInstalled}
 	if e.eventType != "document.created" {
 		selection.inline = []string{"users", "subscriptions", "notificationPreferences", "pushSubscriptions"}
 		selection.required = []string{"documents", "projects"}
@@ -248,6 +256,9 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 	a := newSmallRecordAttempt(s, tx, e.owner, e.workspace, f.stamp, nil)
 	if err := e.readSavePrincipal(ctx, tx); err != nil {
 		return err
+	}
+	if needsInstalled {
+		return ErrMetadataFieldInline
 	}
 	if e.eventType == "document.created" {
 		f.create, err = a.beginDocumentCreateFence(ctx)

@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrDocumentSaveInline            = errors.New("document save needs inline collections")
 	ErrDocumentSavePendingCheckpoint = errors.Join(ErrDocumentCheckpointConflict, errors.New("document has a pending checkpoint"))
 	errDocumentSaveDeadline          = errors.Join(ErrDatabaseWriteBusy, errors.New("document transaction deadline exceeded"))
 )

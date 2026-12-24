@@ -511,6 +511,7 @@ func residentMetadataRoot(raw []byte) ([]byte, map[string]string, error) {
 
 type rootRecordSelection struct {
 	inline, required []string
+	needsInstalled   *bool
 }
 
 func residentMetadataRootForPolicy(raw []byte, legacyInlineTeams bool) ([]byte, map[string]string, error) {
@@ -532,7 +533,7 @@ func selectResidentRoot(raw []byte, legacyInlineTeams bool, selection rootRecord
 	for _, name := range selection.required {
 		value := strings.TrimSpace(string(root[name]))
 		if name == "documents" && shapes[name] != "array" || value != "" && value != "null" && value != "[]" {
-			return nil, nil, ErrMetadataFieldInline
+			*selection.needsInstalled = true
 		}
 	}
 	for name, shape := range shapes {

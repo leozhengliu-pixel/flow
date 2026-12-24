@@ -593,6 +593,12 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	store.TraceMutationStage(ctx, "edit_check")
 	_, err = s.applyDocumentUpdate(w, r, input, nil)
+	if errors.Is(err, store.ErrDocumentSaveInline) {
+		requestDocumentBody(r).installedSave = true
+		if s.authorizeInstalledWrite(w, r) {
+			_, err = s.applyDocumentUpdate(w, r, input, nil)
+		}
+	}
 }
 
 type documentCheckpointInstall struct {
@@ -611,7 +617,7 @@ func (s *server) canUseDocumentPointSave(r *http.Request) bool {
 	body := requestDocumentBody(r)
 	// In-process tool calls carry a delegated actor instead of a session or
 	// bearer token. They retain their existing authorization and writer.
-	return body != nil && body.w != nil && s.store.DocumentPointSaveEnabled()
+	return body != nil && body.w != nil && !body.installedSave && s.store.DocumentPointSaveEnabled()
 }
 
 // applyDocumentUpdate also installs a checkpoint whose actor, base and
@@ -947,7 +953,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		return nil
 	})
 	store.TraceMutationStage(r.Context(), "write")
-	if request.EditorSave && s.restartWrite(r, err) {
+	if request.EditorSave && (errors.Is(err, store.ErrDocumentSaveInline) || s.restartWrite(r, err)) {
 		return domain.Document{}, err
 	}
 	if err == nil && checkpoint != nil && unchanged {
