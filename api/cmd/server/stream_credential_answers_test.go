@@ -77,7 +77,6 @@ func (f *streamCredentialFixture) openingStatus(t *testing.T, service *server, h
 // An opening that is refused answers as the same credential's requests do: 401
 // asks for a new sign-in and is for a session or key that has ended.
 func TestStreamOpeningIsRefusedLikeARequest(t *testing.T) {
-	f := newStreamCredentialFixture(t)
 	endings := append(credentialEndings[:len(credentialEndings):len(credentialEndings)], struct {
 		name  string
 		start func(*streamCredentialFixture, *testing.T) (*http.Client, func(server int))
@@ -93,6 +92,8 @@ func TestStreamOpeningIsRefusedLikeARequest(t *testing.T) {
 	}})
 	statuses := map[int]int{}
 	for _, waiting := range []bool{true, false} {
+		// The last case in each pass changes the whole workspace's sign-in rules.
+		f := newStreamCredentialFixture(t)
 		for _, ending := range endings {
 			t.Run(fmt.Sprintf("%s/waiting=%t", ending.name, waiting), func(t *testing.T) {
 				client, end := ending.start(f, t)

@@ -297,10 +297,18 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 			if cookie.Name == sessionCookieName {
 				var logoutErr error
 				whenHead = func() { logoutErr = writer.Logout(t.Context(), cookie.Value) }
-				connect(t, http.StatusForbidden)
+				connect(t, http.StatusUnauthorized)
 				if whenHead != nil || logoutErr != nil {
 					t.Fatalf("logout at head: %v", logoutErr)
 				}
+				// An already ended session must be refused even with no room to open.
+				budget := peer.realtime.budget
+				held := budget.limit - budget.used.Load()
+				if !budget.acquire(held) {
+					t.Fatal("could not hold the remaining stream budget")
+				}
+				defer budget.release(held)
+				connect(t, http.StatusUnauthorized)
 				return
 			}
 		}
