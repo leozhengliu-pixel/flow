@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -297,5 +298,62 @@ func TestTrashUndoUsesRecordedChildren(t *testing.T) {
 		if got := data.Issues[0].SubIssueIDs; len(got) != len(want) || slices.Contains(got, "stale") {
 			t.Errorf("children %v, want %v", got, want)
 		}
+	}
+}
+
+func TestTrashAdminTeamAccess(t *testing.T) {
+	f := newParentRelationFixture(t)
+	client, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Administrator", idgen.New("trash-admin-")+"@example.test", "admin", f.public)
+	admin := linkEditor{f.initiativeLinkFixture, client, ""}
+	now := time.Now().UTC()
+	retired := domain.Team{ID: idgen.New("team-"), Key: "RET", Name: "Retired", RetiredAt: &now}
+	archived := domain.Team{ID: idgen.New("team-"), Key: "ARC", Name: "Archived", ArchivedAt: &now}
+	for _, test := range []struct {
+		name    string
+		teams   []string
+		visible bool
+	}{
+		{"deleted team", []string{idgen.New("gone-")}, true},
+		{"retired team", []string{retired.ID}, true},
+		{"archived team", []string{archived.ID}, true},
+		{"own deletion in a private team", []string{f.private}, false},
+		{"private and open teams", []string{f.private, f.public}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var restore, purge domain.TrashEntry
+			err := f.peers.stores[0].MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.trash_teams", "", nil, func(data *domain.Bootstrap) error {
+				for _, team := range []domain.Team{retired, archived} {
+					if !slices.ContainsFunc(data.Teams, func(item domain.Team) bool { return item.ID == team.ID }) {
+						data.Teams = append(data.Teams, team)
+					}
+				}
+				for _, entry := range []*domain.TrashEntry{&restore, &purge} {
+					project := domain.Project{ID: idgen.New("project-"), Name: test.name, TeamIDs: test.teams}
+					if err := appendTrash(data, "project", project.ID, project.Name, deletedProjectPayload{Project: project}); err != nil {
+						return err
+					}
+					data.Trash[0].DeletedBy = user
+					*entry = data.Trash[0]
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, window := f.trashed(t, admin, restore.ResourceID)
+			if (start != nil) != test.visible || (window != nil) != test.visible {
+				t.Errorf("listed at start %t, in window %t, want %t", start != nil, window != nil, test.visible)
+			}
+			wantRestore, wantPurge := http.StatusOK, http.StatusNoContent
+			if !test.visible {
+				wantRestore, wantPurge = http.StatusForbidden, http.StatusForbidden
+			}
+			if status, body := admin.send(t, http.MethodPost, "/api/trash/"+restore.ID+"/restore", nil); status != wantRestore {
+				t.Errorf("restore %d, want %d: %.200s", status, wantRestore, body)
+			}
+			if status, body := admin.send(t, http.MethodDelete, "/api/trash/"+purge.ID, nil); status != wantPurge {
+				t.Errorf("purge %d, want %d: %.200s", status, wantPurge, body)
+			}
+		})
 	}
 }

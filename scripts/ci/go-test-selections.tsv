@@ -1015,6 +1015,7 @@ dialect	./cmd/server	TestToolStoredTargets
 dialect	./cmd/server	TestToolsNeedWhatTheirRoutesNeed
 dialect	./cmd/server	TestToolsNeedWorkspacePermission
 dialect	./cmd/server	TestToolsOfAnApplicationNeedThePersonsPermission
+dialect	./cmd/server	TestTrashAdminTeamAccess
 dialect	./cmd/server	TestTrashAsksForPresentTeam
 dialect	./cmd/server	TestTrashAuthorizationGolden
 dialect	./cmd/server	TestTrashKeepsDirectIssueShare
