@@ -117,6 +117,10 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.issue_targets", "", nil, func(data *domain.Bootstrap) error {
 			now := time.Now().UTC()
 			if writer == "triage" {
+				if data.WorkspaceSettings.FeatureFlags == nil {
+					data.WorkspaceSettings.FeatureFlags = map[string]bool{}
+				}
+				data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
 				data.IssueSuggestions = append(data.IssueSuggestions, domain.IssueSuggestion{ID: "assign-project", IssueID: issueID, State: "active", Type: "project", SuggestedProjectID: target, CreatedAt: now, UpdatedAt: now, StateChangedAt: now})
 			} else {
 				data.IssueTemplates = append(data.IssueTemplates, domain.IssueTemplate{ID: "project-template", Scope: "team", Name: "Project template", TeamID: team, ProjectID: target, Creator: data.Viewer, CreatedAt: now, UpdatedAt: now})
