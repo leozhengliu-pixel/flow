@@ -51,8 +51,8 @@ async function open(pin?: 'favorite' | 'detail') {
     useEffect(() => client.subscribe(() => setData(old => client.disposed ? null : client.adapt(old))), [])
     return <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
   }
-  const hook = renderHook(() => {
-    const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1 } })
+  const hook = renderHook((search?: string) => {
+    const list = useProjectQueryWindow(core.workspace.urlKey, { window: { schema: 1, search } })
     const progress = useMilestoneIssueProgress(list.enabled ? core : undefined, [], [first.id], list.groupRefresh)
     return { ...list, progress: progress(first.id, 'm') }
   }, { wrapper: Wrapper })
@@ -333,4 +333,98 @@ it('does not retry malformed milestone responses', async () => {
   await tick(2000)
   await tick(30000)
   expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+})
+
+it('finishes a refresh through repeated issue edits with project summaries', async () => {
+  const { result, send, client, unmount } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockReturnValueOnce(pending.promise)
+  await send()
+  await tick(2000)
+  const signal: AbortSignal = api.readQueryWindow.mock.calls[1][4]
+  for (const version of ['2', '3', '4']) {
+    await send({ upserts: [issue, { ...summary(first), version }, { ...summary(second), version }] })
+  }
+  expect(signal.aborted).toBe(false)
+  expect(client.projectWindowRevision).toBe(0)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await act(async () => pending.resolve(page([{ ...first, issueCount: 3 }], '4')))
+  expect(result.current.page?.items[0].issueCount).toBe(3)
+  expect(client.get(summary(second).key)).toBeUndefined()
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  unmount()
+  expect(client.get(summary(first).key)).toBeUndefined()
+})
+
+it('keeps the shown records across failure, cursor recovery and cancellation', async () => {
+  const { result, send, client, unmount } = await open()
+  const pending = pendingPage()
+  api.readQueryWindow.mockRejectedValueOnce(new TypeError('offline'))
+    .mockRejectedValueOnce(new ApiError('cursor changed', 409))
+    .mockReturnValueOnce(pending.promise)
+  await send()
+  await tick(2000)
+  expect(client.get(summary(first).key)).toBeDefined()
+  await tick(30000)
+  await send({ upserts: [issue, summary(first)] })
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(4)
+  unmount()
+  await act(async () => pending.resolve(page()))
+  expect(client.get(summary(first).key)).toBeUndefined()
+  expect(client.get(summary(second).key)).toBeUndefined()
+  expect(result.current.window.retainedProjects).toBe(0)
+})
+
+it.each(['filter', 'retry', 'same page', 'next page'])('refreshes pending milestone progress on %s', async action => {
+  const { result, send, rerender } = await open()
+  api.readQueryWindow.mockResolvedValue({ ...page(), hasMore: true, nextCursor: 'next', total: 4 })
+  await send({ upserts: [summary(first)] })
+  expect(result.current.progress).toBe(50)
+  api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'm', count: 1 }] })
+  await send()
+  api.readQueryWindow.mockResolvedValue(page())
+  await act(async () => {
+    if (action === 'filter') rerender('other')
+    else if (action === 'retry') await result.current.retry()
+    else await result.current.load(action === 'next page' ? 1 : 0)
+  })
+  expect(result.current.page?.index).toBe(action === 'next page' ? 1 : 0)
+  expect(result.current.progress).toBe(100)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+  expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(6)
+})
+
+it.each(['favorite', 'detail'] as const)('uses the full directory row over a same-version %s after a project edit', async pin => {
+  const { result, send, client } = await open(pin)
+  const old = { ...first, position: 2, startDate: '2026-01-01', targetDate: '2026-03-01' }
+  await act(async () => client.install([{ ...summary(old), version: '2', value: old }]))
+  const fresh = { ...first, position: 9, labelIds: ['label'], customers: ['c'], milestones: [
+    { id: 'm', projectId: first.id, name: 'Release', description: '', createdAt: first.createdAt, updatedAt: first.updatedAt },
+  ] }
+  delete fresh.lead
+  api.readQueryWindow.mockResolvedValue(page([fresh], '3'))
+  const next = summary(fresh)
+  delete next.value.lead
+  await send({ upserts: [{ ...next, version: '3' }] })
+  const row = result.current.page!.items[0]
+  expect(row).toMatchObject({ position: 9, labelIds: ['label'], customers: ['c'], milestones: [{ id: 'm' }] })
+  expect(row.lead).toBeUndefined()
+  expect(row.startDate).toBeUndefined()
+  expect(row.targetDate).toBeUndefined()
+})
+
+it.each(['total', 'completed'])('keeps both milestone counts together when the %s read fails', async failed => {
+  const { result, send } = await open()
+  api.listIssueRecordGroups.mockImplementation(query => {
+    if (Boolean(query.filter) === (failed === 'completed')) return Promise.reject(new TypeError('offline'))
+    return Promise.resolve({ groups: [{ value: 'm', count: query.filter ? 2 : 4 }] })
+  })
+  await send()
+  await tick(2000)
+  expect(result.current.progress).toBe(50)
+  api.listIssueRecordGroups.mockResolvedValue({ groups: [{ value: 'm', count: 3 }] })
+  await tick(30000)
+  expect(result.current.progress).toBe(100)
 })
