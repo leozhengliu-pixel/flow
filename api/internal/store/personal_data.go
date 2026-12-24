@@ -521,74 +521,71 @@ func (s *SQLiteStore) DeleteAgentSessionRuns(ctx context.Context, workspaceKey s
 // in object storage and behind provider credentials (personal connections,
 // code host accounts) through their own helpers.
 func (s *SQLiteStore) EraseAccount(ctx context.Context, userID string) error {
-	user, err := s.authUserByID(ctx, userID)
-	if err != nil {
-		return err
-	}
 	// Created on first use; the transaction below must not fail on it.
 	if err := s.ensureAccountEmailEvents(ctx); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := lockAccountForErasure(ctx, tx, userID); err != nil {
-		return err
-	}
-	memberships, err := queryStrings(ctx, tx, "SELECT workspace_id FROM workspace_memberships WHERE user_id=? ORDER BY workspace_id", userID)
-	if err != nil {
-		return err
-	}
-	for _, workspaceID := range memberships {
-		v := lockedViewer{workspaceID: workspaceID, userID: userID}
-		if err := v.requireOtherAdmin(ctx, tx); err != nil {
+	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := lockAccountForErasure(ctx, tx, userID); err != nil {
 			return err
 		}
-	}
-	if len(memberships) > 0 {
-		return fmt.Errorf("erase the account from its %d workspaces first", len(memberships))
-	}
-	if tx.dialect != "sqlite" {
-		if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
+		var email sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT email FROM auth_users WHERE id=?", userID).Scan(&email); err != nil {
 			return err
 		}
-	}
-	anonymous := domain.DeletedUserIdentity(userID)
-	stamp := formatStoredTime(time.Now())
-	statements := []struct {
-		query string
-		args  []any
-	}{
-		{`DELETE FROM auth_session_security WHERE token_hash IN (SELECT token_hash FROM auth_sessions WHERE user_id=?)`, []any{userID}},
-		{`DELETE FROM auth_sessions WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_identities WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_tokens WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_account_state WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM auth_email_events WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM search_history WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM recently_viewed WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE user_id=? AND id LIKE 'chat_oauth_%')`, []any{userID}},
-		{`DELETE FROM chat_actions WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM chat_identities WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM coding_signing_keys WHERE user_id=?`, []any{userID}},
-		{`DELETE FROM personal_data_exports WHERE user_id=?`, []any{userID}},
-		{`UPDATE workspace_departures SET role=? WHERE user_id=?`, []any{DepartureRoleErased, userID}},
-		{`UPDATE auth_users SET email=NULL,name=?,display_name=?,avatar_url='',password_hash='',email_verified_at=NULL,active=0,deleted_at=?,updated_at=? WHERE id=?`, []any{anonymous.Name, anonymous.DisplayName, stamp, stamp, userID}},
-	}
-	if user.Email != "" {
-		statements = append(statements, struct {
+		memberships, err := queryStrings(ctx, tx, "SELECT workspace_id FROM workspace_memberships WHERE user_id=? ORDER BY workspace_id", userID)
+		if err != nil {
+			return err
+		}
+		for _, workspaceID := range memberships {
+			v := lockedViewer{workspaceID: workspaceID, userID: userID}
+			if err := v.requireOtherAdmin(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if len(memberships) > 0 {
+			return fmt.Errorf("erase the account from its %d workspaces first", len(memberships))
+		}
+		if tx.dialect != "sqlite" {
+			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
+				return err
+			}
+		}
+		anonymous := domain.DeletedUserIdentity(userID)
+		stamp := formatStoredTime(time.Now())
+		statements := []struct {
 			query string
 			args  []any
-		}{`DELETE FROM workspace_invitations WHERE lower(email)=?`, []any{normalizeEmail(user.Email)}})
-	}
-	for _, statement := range statements {
-		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
-			return fmt.Errorf("erase account: %w", err)
+		}{
+			{`DELETE FROM auth_session_security WHERE token_hash IN (SELECT token_hash FROM auth_sessions WHERE user_id=?)`, []any{userID}},
+			{`DELETE FROM auth_sessions WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM auth_identities WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM auth_tokens WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM auth_email_events WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM search_history WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM recently_viewed WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM connector_secrets WHERE id IN (SELECT id FROM chat_actions WHERE user_id=? AND id LIKE 'chat_oauth_%')`, []any{userID}},
+			{`DELETE FROM chat_actions WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM chat_identities WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM coding_signing_keys WHERE user_id=?`, []any{userID}},
+			{`DELETE FROM personal_data_exports WHERE user_id=?`, []any{userID}},
+			{`UPDATE workspace_departures SET role=? WHERE user_id=?`, []any{DepartureRoleErased, userID}},
+			{`UPDATE auth_users SET email=NULL,name=?,display_name=?,avatar_url='',password_hash='',email_verified_at=NULL,active=0,deleted_at=?,updated_at=? WHERE id=?`, []any{anonymous.Name, anonymous.DisplayName, stamp, stamp, userID}},
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		if email.String != "" {
+			statements = append(statements, struct {
+				query string
+				args  []any
+			}{`DELETE FROM workspace_invitations WHERE lower(email)=?`, []any{normalizeEmail(email.String)}})
+		}
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+				return fmt.Errorf("erase account: %w", err)
+			}
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM auth_account_state WHERE user_id=?`, userID)
+		return err
+	}); err != nil {
 		return err
 	}
 	s.accountAccessChanged(userID)

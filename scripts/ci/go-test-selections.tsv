@@ -1506,6 +1506,7 @@ dialect	./internal/store	TestDocumentSaveStaleInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
+dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
 dialect	./internal/store	TestExpiredTeamPolicyParentLease
 dialect	./internal/store	TestExpiredTeamPolicySelectedBudget
@@ -1855,6 +1856,7 @@ dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
 dialect	./internal/store	TestLoopRunStartReadLifetimes
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
+dialect	./internal/store	TestMembershipWriteUnconfirmedCommit
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
