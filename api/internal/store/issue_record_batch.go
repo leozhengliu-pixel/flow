@@ -25,11 +25,9 @@ type storedIssueRecord struct {
 func (s *SQLiteStore) loadIssueRecordsByID(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock bool) (map[string]storedIssueRecord, error) {
 	table, suffix := "issue_records", ""
 	if lock && s.dialect != "sqlite" {
-		suffix = " ORDER BY id FOR UPDATE"
-		if s.dialect == "mysql" {
-			// Row locks follow the index scan.
-			table += " FORCE INDEX (PRIMARY)"
-		}
+		var order string
+		table, order = issueLockOrder(s.dialect)
+		suffix = " ORDER BY " + order + " FOR UPDATE"
 	}
 	result := make(map[string]storedIssueRecord, len(ids))
 	pending := make([]string, 0, len(ids))

@@ -125,7 +125,7 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 		args := append([]any{workspace}, keys...)
 		choice, needles := initiativeProjectLinkCase(batch, "record_key", func(key string) string { return edits[key].before })
 		query := `SELECT record_key,` + length + `,` + strings.Replace(shape, "$link", choice, 1) +
-			` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND ` + where + ` ORDER BY record_key` + lock
+			` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND ` + where + ` ORDER BY ` + rowLockOrder(tx.dialect, "record_key") + lock
 		params := append([]any{initiativeProjectLinkRowBytes}, needles...)
 		rows, err := tx.QueryContext(ctx, query, append(params, args...)...)
 		if err != nil {

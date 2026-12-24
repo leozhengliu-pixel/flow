@@ -88,7 +88,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			}
 		}
 		teamClause, teamArgs := bindList("team_id", teams)
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='states'`+lock, workspace)
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='states' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace)
 		if err != nil {
 			return err
 		}

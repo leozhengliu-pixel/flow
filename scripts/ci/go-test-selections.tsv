@@ -1518,6 +1518,7 @@ dialect	./internal/store	TestAuthzEpochLockPolicyWriterExcludesSharedWriters
 dialect	./internal/store	TestAuthzEpochLockPolicyWritersDoNotDeadlock
 dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
+dialect	./internal/store	TestBatchRowLockOrder
 dialect	./internal/store	TestBehindCopyWithMatchingRevision
 dialect	./internal/store	TestBootstrapBodyProjectionAdmission
 dialect	./internal/store	TestBootstrapBodyProjectionAuditedTimestamps

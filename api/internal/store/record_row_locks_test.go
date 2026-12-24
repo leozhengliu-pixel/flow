@@ -273,3 +273,57 @@ func TestLockRecordRowsKeyValidity(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchRowLockOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	workspace := f.data.Workspace.URLKey
+	keys := []string{"Z-key", "a-key"}
+	var orders []string
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, " FOR UPDATE") || strings.Contains(q, " FOR SHARE") {
+			_, order, _ := strings.Cut(q, " ORDER BY ")
+			orders = append(orders, order)
+		}
+	})
+	if _, err := lockStoredMetadataRecords(ctx, tx, workspace, "projects", keys); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oauthPolicyMetadata(ctx, tx, workspace, fenceLock(tx, false)); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNewIssueLabelReferences(ctx, tx, workspace, slices.Clone(keys)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.loadIssueRecordsByID(ctx, tx, workspace, keys, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockIssuePermissions(ctx, tx, workspace, keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockProgressJobsForMove(ctx, tx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	switch f.dialect {
+	case "postgres":
+		want = []string{
+			`record_key COLLATE "C" FOR UPDATE`,
+			`field COLLATE "C",record_key COLLATE "C" FOR SHARE`,
+			`record_key COLLATE "C" FOR SHARE`,
+			`label_id COLLATE "C" FOR SHARE`,
+			`id COLLATE "C" FOR UPDATE`,
+			`issue_id COLLATE "C",subject_type COLLATE "C",subject_id COLLATE "C" FOR UPDATE`,
+			`id COLLATE "C" FOR UPDATE NOWAIT`,
+		}
+	case "mysql":
+		want = []string{
+			"record_key FOR UPDATE", "field,record_key FOR SHARE", "record_key FOR SHARE", "label_id FOR SHARE",
+			"id FOR UPDATE", "issue_id,subject_type,subject_id FOR UPDATE", "id FOR UPDATE NOWAIT",
+		}
+	}
+	if !slices.Equal(orders, want) {
+		t.Errorf("row lock orders %q, want %q", orders, want)
+	}
+}

@@ -26,7 +26,7 @@ func (s *SQLiteStore) admitIssueMetadataRows(ctx context.Context, tx *sqlTx, wor
 		length = "LENGTH(CAST(data AS BLOB))"
 	}
 	clause, args := bindList("record_key", ids)
-	rows, err := tx.QueryContext(ctx, `SELECT `+length+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace, field}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT `+length+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace, field}, args...)...)
 	if err != nil {
 		return err
 	}

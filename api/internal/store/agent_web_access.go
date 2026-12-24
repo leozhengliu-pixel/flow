@@ -57,7 +57,7 @@ func (s *SQLiteStore) migrateWorkspaceAgentWebAccessBounded(ctx context.Context,
 	keys := []string{"agentWebAccess", "agentWebSearch", "agentWebSearchDisabled", "updatedAt"}
 	clause, values := bindList("record_key", keys)
 	args := append([]any{MetadataRecordPageMaxBytes, workspace, "workspaceSettings"}, values...)
-	rows, err := tx.QueryContext(ctx, `SELECT record_key,collection_order,CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+lock, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,collection_order,CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, args...)
 	if err != nil {
 		return false, false, err
 	}

@@ -226,7 +226,7 @@ func lockProgressJobsForMove(ctx context.Context, tx *sqlTx, workspace string) e
 		return nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM post_commit_jobs
-		WHERE workspace_key=? AND kind=? ORDER BY id FOR UPDATE NOWAIT`, workspace, PostCommitProjectProgress)
+		WHERE workspace_key=? AND kind=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` FOR UPDATE NOWAIT`, workspace, PostCommitProjectProgress)
 	if err == nil {
 		for rows.Next() {
 			var id string
@@ -261,7 +261,7 @@ func takeProgressJobs(ctx context.Context, tx *sqlTx, job PostCommitJob, sibling
 		if tx.dialect == "mysql" {
 			table += " FORCE INDEX (PRIMARY)"
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT id FROM "+table+" WHERE "+where+" ORDER BY id FOR UPDATE", args...)
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM "+table+" WHERE "+where+" ORDER BY "+rowLockOrder(tx.dialect, "id")+" FOR UPDATE", args...)
 		if err != nil {
 			return err
 		}

@@ -374,8 +374,9 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 				matches = "(" + matches + strings.Repeat(" OR "+matches, len(part)-1) + ")"
 			}
 		}
+		field, key := rowLockOrder(tx.dialect, "field"), rowLockOrder(tx.dialect, "record_key")
 		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-			` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
+			` AND (` + field + `>? OR (` + field + `=? AND ` + key + `>?)) AND ` + matches + ` ORDER BY ` + field + "," + key + ` LIMIT 100` + scanLock
 		last := metadataRecordKey{}
 		for {
 			args := append([]any{workspace}, fieldArgs...)

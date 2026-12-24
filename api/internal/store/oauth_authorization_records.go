@@ -62,6 +62,9 @@ func (s *SQLiteStore) oauthClientLookup(client, clientID string) (table, predica
 }
 
 func readOAuthPolicy(ctx context.Context, tx metadataReader, workspace, appClause string, args []any, lock string) (domain.Bootstrap, error) {
+	if writer, ok := tx.(*sqlTx); ok && lock != "" {
+		lock = " ORDER BY " + rowLockOrder(writer.dialect, "field,record_key") + lock
+	}
 	return decodeOAuthPolicy(tx.QueryContext(ctx, `SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND ((field='workspaceSettings' AND record_key='reviewThirdPartyApplications') OR (field='settings' AND record_key='applicationPolicies') OR `+appClause+`)`+lock, append([]any{workspace}, args...)...))
 }
 
@@ -452,7 +455,7 @@ func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, works
 		if s.dialect == "postgres" {
 			text = "flow_utf8(data)"
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND `+text+` LIKE ? ESCAPE '!'`+lock, workspace, labelReferencePattern(id))
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND `+text+` LIKE ? ESCAPE '!' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace, labelReferencePattern(id))
 		if err != nil {
 			return current, err
 		}

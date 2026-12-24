@@ -572,7 +572,7 @@ func (s *SQLiteStore) issueCreateFamilyIDs(ctx context.Context, tx *sqlTx, works
 		length = "LENGTH(CAST(id AS BLOB))"
 	}
 	var count, size int64
-	query := `SELECT id,` + length + ` AS size FROM issue_records WHERE workspace_key=? AND ` + column + `=? ORDER BY id LIMIT 1001`
+	query := `SELECT id,` + length + ` AS size FROM issue_records WHERE workspace_key=? AND ` + column + `=? ORDER BY ` + rowLockOrder(tx.dialect, "id") + ` LIMIT 1001`
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(size),0) FROM (`+query+`) AS selected`, workspace, parent).Scan(&count, &size); err != nil {
 		return nil, err
 	}
@@ -582,7 +582,7 @@ func (s *SQLiteStore) issueCreateFamilyIDs(ctx context.Context, tx *sqlTx, works
 	if err := owner.reserve(ctx, uint64(size)*8+uint64(count)*512+4096); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+column+`=? ORDER BY id LIMIT 1001`+lock, workspace, parent)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+column+`=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, workspace, parent)
 	if err != nil {
 		return nil, err
 	}

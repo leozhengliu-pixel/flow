@@ -318,7 +318,7 @@ func (s *SQLiteStore) lockIssueLabelProjections(ctx context.Context, tx *sqlTx, 
 	columns := "id,version," + applied + "," + hints + `,
 		CASE WHEN state_type='backlog' AND archived=0 AND creator_id<>'' AND ` + triaged + ` IS NULL AND ` +
 		generated + ` IS NULL THEN team_id ELSE '' END`
-	return tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND `+where+` ORDER BY id`+lock, args...)
+	return tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "id")+lock, args...)
 }
 
 func (p *issueLabelPatch) removeReferences(applied, hints []byte, deleted map[string]bool, now time.Time) error {

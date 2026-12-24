@@ -196,7 +196,7 @@ func (b *legacyMetadataDeltaReadBudget) lockRecords(ctx context.Context, tx *sql
 			defer bodyWire.Close()
 			payloadArgs := append([]any{maximum}, values...)
 			rows, err := tx.QueryContext(ctx, "SELECT "+b.headerColumn("record_key", MetadataRecordPageMaxBytes)+
-				",CASE WHEN "+length+"<=? THEN data ELSE NULL END,"+length+",collection_order"+where+" ORDER BY record_key"+lock,
+				",CASE WHEN "+length+"<=? THEN data ELSE NULL END,"+length+",collection_order"+where+" ORDER BY "+rowLockOrder(tx.dialect, "record_key")+lock,
 				payloadArgs...)
 			if err != nil {
 				return err

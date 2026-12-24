@@ -82,11 +82,15 @@ func TestLoopContractParentContention(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer holder.Rollback()
+			historyOrder := "ORDER BY record_key FOR UPDATE"
+			if view.dialect == "postgres" {
+				historyOrder = `ORDER BY record_key COLLATE "C" FOR UPDATE`
+			}
 			var history, parents, waits, callbacks, emitted int
 			view.SetRealtimeSink(func(_ string, _ domain.RealtimeEvent) { emitted++ })
 			ctx = WithSQLStatementObserver(ctx, func(query string) {
 				switch {
-				case strings.Contains(query, "field='loopVersions'") && strings.HasSuffix(query, "ORDER BY record_key FOR UPDATE"):
+				case strings.Contains(query, "field='loopVersions'") && strings.HasSuffix(query, historyOrder):
 					history++
 				case strings.HasSuffix(query, "field='loops' AND record_key=? FOR UPDATE NOWAIT"):
 					parents++

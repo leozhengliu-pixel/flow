@@ -122,8 +122,12 @@ func (b issueCreateSession) seedWorkflowVersions(ctx context.Context, versions m
 }
 
 func (b issueCreateSession) readWorkflowVersions(ctx context.Context, reader metadataReader, lock string) (map[string]int64, error) {
+	order := "field"
+	if tx, ok := reader.(*sqlTx); ok {
+		order = rowLockOrder(tx.dialect, order)
+	}
 	rows, err := reader.QueryContext(ctx, `SELECT field,version FROM metadata_field_versions
-		WHERE workspace_key=? AND field IN ('states','teamSettings') ORDER BY field`+lock, b.workspace)
+		WHERE workspace_key=? AND field IN ('states','teamSettings') ORDER BY `+order+lock, b.workspace)
 	if err != nil {
 		return nil, err
 	}

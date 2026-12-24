@@ -304,7 +304,7 @@ func lockIssuePermissions(ctx context.Context, tx *sqlTx, workspace string, ids 
 	}
 	for batch := range slices.Chunk(ids, issueRecordBatchSize) {
 		clause, args := bindList("issue_id", batch)
-		if err := lockRows(ctx, tx, "SELECT issue_id FROM issue_permission_records"+index+" WHERE workspace_key=? AND "+clause+" ORDER BY issue_id,subject_type,subject_id FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
+		if err := lockRows(ctx, tx, "SELECT issue_id FROM issue_permission_records"+index+" WHERE workspace_key=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "issue_id,subject_type,subject_id")+" FOR UPDATE", append([]any{workspace}, args...)...); err != nil {
 			return err
 		}
 	}
@@ -338,7 +338,7 @@ func issueDeleteChildren(ctx context.Context, tx *sqlTx, workspace string, paren
 	for start := 0; start < len(parents) && len(ids) < limit; start += 500 {
 		where, args := bindList("parent_id", parents[start:min(start+500, len(parents))])
 		args = append(append([]any{workspace}, args...), limit-len(ids))
-		found, err := issueDeleteIDs(ctx, tx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY parent_id,id LIMIT ?`+lock, args...)
+		found, err := issueDeleteIDs(ctx, tx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+where+` ORDER BY `+rowLockOrder(tx.dialect, "parent_id,id")+` LIMIT ?`+lock, args...)
 		if err != nil {
 			return nil, deleteLockError(err)
 		}

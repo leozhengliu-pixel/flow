@@ -121,7 +121,7 @@ func (s *SQLiteStore) prepareMetadataAppends(ctx context.Context, tx *sqlTx, wor
 		if tx.dialect != "sqlite" {
 			lock = " FOR UPDATE"
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+lock, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, args...)
 		if err != nil {
 			return scope, nil, err
 		}

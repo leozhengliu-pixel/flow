@@ -419,7 +419,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 		}
 		for _, lookup := range lookups {
-			rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+lookup.where+` ORDER BY id LIMIT 1001`+lock, append([]any{workspace}, lookup.args...)...)
+			rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+lookup.where+` ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, append([]any{workspace}, lookup.args...)...)
 			if err != nil {
 				if stateID != "" {
 					return workflowLockError(tx, err)

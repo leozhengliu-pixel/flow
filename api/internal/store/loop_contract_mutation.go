@@ -151,7 +151,7 @@ func (s *SQLiteStore) writeLoopContractRows(ctx context.Context, tx *sqlTx, work
 	if s.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='loopVersions' AND `+s.jsonText("data", "loopId")+`=? ORDER BY record_key`+lock, workspace, loopID)
+	rows, err := tx.QueryContext(ctx, `SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='loopVersions' AND `+s.jsonText("data", "loopId")+`=? ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace, loopID)
 	if err != nil {
 		return err
 	}

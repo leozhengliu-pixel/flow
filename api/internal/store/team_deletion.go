@@ -714,5 +714,5 @@ func lockTeamDeletionChildren(ctx context.Context, tx *sqlTx, workspace string, 
 	}
 	slices.Sort(fields)
 	clause, args := bindList("field", slices.Compact(fields))
-	return lockRows(ctx, tx, "SELECT field FROM metadata_field_versions WHERE workspace_key=? AND "+clause+" ORDER BY field FOR UPDATE", append([]any{workspace}, args...)...)
+	return lockRows(ctx, tx, "SELECT field FROM metadata_field_versions WHERE workspace_key=? AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "field")+" FOR UPDATE", append([]any{workspace}, args...)...)
 }

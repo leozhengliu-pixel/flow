@@ -1543,7 +1543,7 @@ func lockStoredMetadataRecords(ctx context.Context, tx *sqlTx, workspace, field 
 	}
 	for start := 0; start < len(keys); start += 500 {
 		clause, args := bindList("record_key", keys[start:min(start+500, len(keys))])
-		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace, field}, args...)...)
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace, field}, args...)...)
 		if err != nil {
 			return nil, err
 		}

@@ -1058,7 +1058,7 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 		}
 		slices.Sort(parentIDs)
 		for _, id := range slices.Compact(parentIDs) {
-			found, err := selectIDs(`SELECT id FROM issue_records WHERE workspace_key=? AND parent_id=? ORDER BY id LIMIT 1001`+lock, workspace, id)
+			found, err := selectIDs(`SELECT id FROM issue_records WHERE workspace_key=? AND parent_id=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, workspace, id)
 			if err != nil {
 				return nil, nil, nil, err
 			}
