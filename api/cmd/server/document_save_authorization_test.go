@@ -382,6 +382,9 @@ func TestDocumentMetadataLateCheckpoint(t *testing.T) {
 	f := newCheckpointHTTPFixture(t)
 	doc := f.create(t, "Before")
 	peer := documentDetailPeer(t, f.db.config, f.db.key)
+	// The fold uses the store's coordinator to catch up before its callback.
+	// Keep the server's background refresh blocked throughout the edit.
+	peer.store.SetWorkspaceCoordinator(peer.coordinator)
 	mux := http.NewServeMux()
 	changed := false
 	mux.HandleFunc("PATCH /api/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
