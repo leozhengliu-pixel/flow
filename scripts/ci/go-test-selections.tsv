@@ -1927,6 +1927,7 @@ dialect	./internal/store	TestIssueCreateProjectConcurrentChange
 dialect	./internal/store	TestIssueCreateProjectExpiry
 dialect	./internal/store	TestIssueCreateProjectLockOrder
 dialect	./internal/store	TestIssueCreateProjectMissingCounters
+dialect	./internal/store	TestIssueCreateProjectRetiredRoot
 dialect	./internal/store	TestIssueCreateProjectStateDeletion
 dialect	./internal/store	TestIssueCreateProjectStateIdentity
 dialect	./internal/store	TestIssueCreateProjectWorkflowContention

@@ -198,3 +198,30 @@ func (b issueCreateSession) lockWorkflow(ctx context.Context, tx *sqlTx, expecte
 	}
 	return nil
 }
+
+// Split projects only need the shape probe. For inline progress,
+// take both identity locks before taking the workspace root.
+func (b issueCreateSession) lockInlineProject(ctx context.Context, tx *sqlTx) error {
+	var split bool
+	err := tx.QueryRowContext(ctx, "SELECT "+journalNoInlineArraySQL(tx.dialect, "data", "projects")+" FROM workspace_states WHERE workspace_key=?", b.workspace).Scan(&split)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAuthForbidden
+	}
+	if err != nil || split {
+		return err
+	}
+	var id string
+	err = tx.QueryRowContext(ctx, "SELECT id FROM auth_users WHERE id=? FOR SHARE", b.actor).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAuthForbidden
+	}
+	if err != nil {
+		return err
+	}
+	if err := lockDocumentEditorSession(ctx, tx, b.session.token, b.actor); errors.Is(err, ErrAuthExpired) {
+		return ErrAuthForbidden
+	} else if err != nil {
+		return err
+	}
+	return b.store.lockIssueMetadataTargets(ctx, tx, b.workspace, nil)
+}

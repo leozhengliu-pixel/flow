@@ -395,3 +395,17 @@ func TestIssueCreateInlineProjectLockOrder(t *testing.T) {
 		t.Fatalf("locks=%v err=%v", got, err)
 	}
 }
+
+func TestIssueCreateProjectRetiredRoot(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("single writer")
+	}
+	ctx := p.bind(t)
+	b := ctx.Value(issueCreateSessionKey{}).(issueCreateSession)
+	b.workspace = "retired-" + b.workspace
+	tx := beginFenceTx(t, f.SQLiteStore)
+	if err := b.lockInlineProject(ctx, tx); !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("retired root: %v", err)
+	}
+}
