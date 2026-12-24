@@ -1,6 +1,6 @@
 import { compareLocalStoreSeq, createLocalIssueView, decimal, lazyLocalKinds, localKinds, localRowFingerprint, localStoreEnabled, localStoreEraseReason, LocalStoreReset, markLocalStoreDisabled, markLocalStoreErase, LOCAL_STORE_DISABLED, LOCAL_STORE_HEADER, type LocalChange, type LocalKind, type LocalRow, type LocalStoreAuthority, type LocalStoreEraseReason } from './local-store-model'
 import { clearStoredNavigation } from './navigation-cache'
-import { registerSessionCacheClearer } from './session-cache-registry'
+import { holdIssueWrites, registerSessionCacheClearer } from './session-cache-registry'
 import { activeBrowserTelemetry } from './browser-telemetry'
 import { selectSlicesToEvict, type LocalSlice, type LocalSliceEntry, type LocalSliceKind } from './local-store-slice-model'
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
@@ -394,7 +394,9 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
   const changed = async (viewerId: string) => {
     const current = currentViewer?.()
     if (!current || current === viewerId || checking) return
-    const check = checking = new AbortController()
+    const release = holdIssueWrites()
+    const check = new AbortController()
+    checking = check
     let confirmed: string | undefined
     try {
       // One quiet check. The normal request path retries busy reads and announces a 401.
@@ -407,6 +409,7 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
       return
     } finally {
       if (checking === check) checking = undefined
+      release()
     }
     if (!check.signal.aborted && currentViewer?.() === current && confirmed !== current) callback(current)
   }

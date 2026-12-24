@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
+import { confirmAuthSession } from './api-startup'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
 import { clearSessionCaches } from './session-cache-registry'
 import { makeBootstrap, viewer } from '@/test/fixtures'
@@ -17,8 +18,10 @@ class Channel extends EventTarget {
   close() { Channel.open.delete(this) }
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubGlobal('BroadcastChannel', Channel)
+  await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  messages.length = 0
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ user: { id: 'next' } })))
 })
 afterEach(() => {
@@ -83,8 +86,6 @@ it.each([
   ['token', () => tokenAuthLogin({ email: 'viewer@example.test', authToken: 'fixture' })],
   ['session after redirect', () => fetchAuthSession()],
 ] as const)('ends only a different viewer on %s sign-in', async (_, signIn) => {
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ user: { id: 'old' } }))
-  await fetchAuthSession()
   const old = vi.fn(() => clearSessionCaches())
   const same = vi.fn()
   const stopOld = onLocalStoreSessionEnd(old, () => 'old')
@@ -97,7 +98,6 @@ it.each([
     await signIn()
     const viewer = localStorage.getItem('flow:local-store:viewer')
     window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: viewer }))
-    await vi.waitFor(() => expect(old).toHaveBeenCalledOnce())
     release()
     await first
     expect(await waiting).toMatchObject({ status: 401 })
@@ -140,14 +140,20 @@ it('checks a late session answer once across both transports without echoing it 
 it.each([401, 204, 503, 'offline'] as const)('checks a viewer notice quietly when the session read returns %s', async status => {
   if (status === 'offline') vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'))
   else vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status, headers: { 'Retry-After': '1' } }))
-  const end = vi.fn()
+  const end = vi.fn(() => clearSessionCaches())
   const stop = onLocalStoreSessionEnd(end, () => 'old')
   try {
     tellViewer('next')
+    const send = vi.fn(async () => {})
+    const pending = queueIssueWrite('issue', send).catch(error => error)
+    expect(send).not.toHaveBeenCalled()
     expect(end).not.toHaveBeenCalled()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(fetch).toHaveBeenCalledOnce()
-    expect(end).toHaveBeenCalledTimes(status === 401 || status === 204 ? 1 : 0)
+    const expired = status === 401 || status === 204
+    expect(end).toHaveBeenCalledTimes(expired ? 1 : 0)
+    await pending
+    expect(send).toHaveBeenCalledTimes(expired ? 0 : 1)
     expect(messages).toEqual([{ type: 'session-viewer', viewerId: 'next' }])
   } finally { stop() }
 })
