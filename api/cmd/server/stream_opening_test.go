@@ -425,3 +425,27 @@ func TestStreamOpeningLegacyHeadAndSocketShutdown(t *testing.T) {
 		checkStreamOpeningRetry(t, r, s.realtimeSocket, "Realtime is temporarily unavailable")
 	})
 }
+
+func TestStreamOpeningSocketPolicyRetry(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/realtime/socket", nil)
+	r.Header.Set("Connection", "Upgrade")
+	r.Header.Set("Upgrade", "websocket")
+	failure := (&server{}).workspaceAuthenticationFailure(r.Context(), "", domain.Bootstrap{}, "", policyPrincipal{err: context.Canceled}, false)
+	checkStreamOpeningRetry(t, r, func(w http.ResponseWriter, _ *http.Request) { failure.write(w) }, "could not validate authentication policy")
+	for _, delay := range []string{"", "7"} {
+		w := httptest.NewRecorder()
+		apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if delay != "" {
+				w.Header().Set("Retry-After", delay)
+			}
+			failure.write(w)
+		})).ServeHTTP(w, r)
+		want := delay
+		if want == "" {
+			want = fmt.Sprint(int(busyDeadlineRetryAfter / time.Second))
+		}
+		if got := w.Result().Header.Get("Retry-After"); got != want {
+			t.Fatalf("retry delay %q, want %q", got, want)
+		}
+	}
+}
