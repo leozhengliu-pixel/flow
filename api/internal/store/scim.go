@@ -1145,6 +1145,14 @@ func (s *SQLiteStore) ResolveSCIMMembers(ctx context.Context, workspaceID string
 		}
 	}
 	slices.Sort(missing)
+	// Account IDs follow the account column's comparison. External IDs
+	// are always exact, even when they match another person's account ID.
+	accountKey := func(id string) string {
+		if s.dialect == "mysql" {
+			return strings.ToLower(id)
+		}
+		return id
+	}
 	for batch := range slices.Chunk(slices.Compact(missing), 500) {
 		ids, args := bindList("u.id", batch)
 		subjects, more := bindList("i.subject", batch)
@@ -1152,19 +1160,15 @@ func (s *SQLiteStore) ResolveSCIMMembers(ctx context.Context, workspaceID string
 		if err != nil {
 			return nil, err
 		}
-		found := map[string]SCIMGroupMember{}
+		byID, bySubject := map[string]SCIMGroupMember{}, map[string]SCIMGroupMember{}
 		for rows.Next() {
 			var member SCIMGroupMember
 			if err := rows.Scan(&member.UserID, &member.ExternalID); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			// Filter collation matches by the exact input bytes. Only cache a
-			// subject when this batch also checked its possible account ID.
-			found[member.UserID] = member
-			if found[member.ExternalID].UserID != member.ExternalID {
-				found[member.ExternalID] = member
-			}
+			byID[accountKey(member.UserID)] = member
+			bySubject[member.ExternalID] = member
 		}
 		if err := rows.Close(); err != nil {
 			return nil, err
@@ -1173,7 +1177,10 @@ func (s *SQLiteStore) ResolveSCIMMembers(ctx context.Context, workspaceID string
 			return nil, err
 		}
 		for _, value := range batch {
-			member := found[value]
+			member, ok := byID[accountKey(value)]
+			if !ok {
+				member = bySubject[value]
+			}
 			refs[value] = member
 			if member.UserID != "" {
 				refs[member.UserID] = member

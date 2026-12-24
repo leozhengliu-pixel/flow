@@ -50,3 +50,41 @@ func TestSCIMGroupReadBatches(t *testing.T) {
 		t.Fatalf("members %d, resolution %d, roles %d: %v", len(group.Members), resolve, roles, err)
 	}
 }
+
+func TestSCIMGroupAccountIDCase(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.ID
+	first, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "-one@example.test", ExternalID: "Exact-Subject", Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := strings.ToUpper(first.User.ID)
+	second, err := f.CreateSCIMUser(ctx, ws, SCIMUserInput{UserName: ws + "-two@example.test", ExternalID: alias, Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := f.SCIMUser(ctx, ws, alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect == "mysql" && want.User.ID != first.User.ID || f.dialect != "mysql" && want.User.ID != second.User.ID {
+		t.Fatal("unexpected account lookup")
+	}
+	group, err := f.CreateSCIMGroup(ctx, ws, "", "Case", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM auth_identities i JOIN auth_users") {
+			reads++
+		}
+	})
+	updated, err := f.ReplaceSCIMGroupMembers(observed, ws, group.ID, []string{alias, alias})
+	if err != nil || len(updated.Members) != 1 || updated.Members[0].UserID != want.User.ID || reads != 1 {
+		t.Fatalf("replacement: %d members, %d reads, %v", len(updated.Members), reads, err)
+	}
+	if got, err := f.ResolveSCIMMembers(ctx, ws, []string{"exact-subject"}, true); err != nil || len(got) != 0 {
+		t.Fatalf("external ID: %v", err)
+	}
+}
