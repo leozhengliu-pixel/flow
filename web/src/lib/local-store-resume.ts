@@ -417,7 +417,7 @@ export type LocalStartup = NonNullable<Awaited<ReturnType<typeof prepareLocalSta
 
 export function localStoreCursor(checkpoint?: LocalMeta) {
   if (!checkpoint?.resume) return undefined
-  return { viewerId: checkpoint.viewerId, workspaceKey: checkpoint.workspaceKey, cursor: checkpoint.resume.eventCursor, baseline: checkpoint.baseline }
+  return { viewerId: checkpoint.viewerId, workspaceKey: checkpoint.workspaceKey, workspaceId: checkpoint.workspaceId, cursor: checkpoint.resume.eventCursor, baseline: checkpoint.baseline }
 }
 
 export async function loadLocalWorkspace(account: AccountBootstrap | null, workspaceKey: string, signal?: AbortSignal) {

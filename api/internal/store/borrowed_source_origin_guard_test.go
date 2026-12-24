@@ -45,6 +45,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// database-wide marker, with no workspace snapshot or reader to borrow.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
+	// Consent visits team policy while its installed read is open. Only the
+	// closed IDs survive under the output budget. Task validation returns a
+	// retryable error on change and delegation shares only its refusal text.
 	// Application access indexes belong to the retained collection frames.
 	// Neither the read transaction nor a workspace snapshot enters the indexes.
 	// The startup OAuth client index migration retains no workspace reader.
@@ -102,6 +105,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// server/main.go adds triageRunState (a mutex and scalar sequence counters;
 	// no snapshot, source or origin). triage_suggestions.go closes its owned
 	// reads before re-reading if a concurrent triage run completed.
+	// The lookup of who can open an issue is installed and cleared with the
+	// former members' lookup, before any result can be published.
 	// main.go and advanced_features.go take the comment author checks from
 	// comment_events.go. They read the mutation's data and keep nothing.
 	// internal_record_requirements.go names the route of a team's label, so that
@@ -115,9 +120,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// write context. The writers compare it
 	// with a scalar read in their own transaction. The links themselves change
 	// in the data the mutation owns.
+	// A team's move and creation, and a new membership, read the parent teams'
+	// settings and the caller's roles with their own transaction and keep only
+	// these values until it ends.
 	contracts := map[string]string{
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
-		"workflow_run_write.go": "3d3112f9d8bf82f190cf9a2ea7c22fe558c2b7c2bf488c86021d91740605e022",
+		"workflow_run_write.go": "d918540e782a3d0c9906ff504d286fe96f44b9826bb718f68ac525719dbc1910",
 		"issue_records.go":      "7bbc9ef2e7d50997dd5bb6fe83456fd713731b5f3caf1977bfbd28400452721c",
 		"issue_query.go":        "13ab0524f3d8bedb588472ad7be3e48816f682c9904054e0069fd4efba7e049e",
 		// Reads the actor index only for the authorized page's IDs.
@@ -142,13 +150,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "a218dc6cc9740031ec28babb3ae3ef60a8c1300f553a6bcae9aebcaffe791849",
+		"auth.go":                                "bd0779ae21f26dc2f22b017a4c74d3f0e74fb1229130679bdd036b58a2ae482d",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "a916414706671260fad7394052c25451d3247fa42ade3ec62709d342eaa2f914",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "f291f3945d6d54971d8b4362820354eff1e216b32e02c802b596f0e93ea4661a",
+		"../../cmd/server/main.go":               "db4552259810688614b5d832254fa09df3d5131c5646acca2590968b40c86845",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -169,17 +177,17 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A point PATCH refreshes from the outer context after the failed read closes.
 		"../../cmd/server/issue_record_authorization_read.go": "b37c7ebc6913a6050d36bb06dd8ff551859ee877c8ea780f837ccbbcd9726079",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
-		"../../cmd/server/triage_suggestions.go":              "48b2e811a8f6ef5f5133493fce1d56fa77c95fc98307cac52ef3e03dd24ddbcb",
+		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		"../../cmd/server/settings_features.go":               "0b5142ddbf4f4692e5ea0acec014b4a8b6b36e2d85ac1ded824e82be76306287",
 		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "28a0ff83118f2099fe81d7a00e3d19113af323915c2528bc79d7962e477ef51c",
+		"database.go":                                         "bf1793f86d1d0ef4dcd53d3fb1aaae9e2a7d778838c1a65b29123a2fa5fb65cd",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "8f37beba9fe0d11948ddced8c29ab457ac59feb44b7fce4b8ec7f385fc4506c1",
 		"metadata_copy_revision.go":                           "d3c185fc277bf158202d584382310a6fc5dad5fae8ab010353613d02637748b8",
 		"metadata_mutation.go":                                "905159711c2de3b893acda444fe8e95f8ca19e8651b6600fd8c2311b3d441f4d",
-		"metadata_record_scope.go":                            "9abfe30bcaa4776eba4716c066c64f7d279b695a1e8837133955a2bd95bc63c2",
+		"metadata_record_scope.go":                            "dcd4cd515740832caf2e9f25434b7fdc81e181114e51da92e6bce97b25d9407c",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
 		"resource_access.go":                                  "cd5dbca71ab02663259d87b34c52f41b7ec9d4a3a2d747f743a1a022cd3c0337",
 		"record_peer_state.go":                                "aabfdf46597e6f84410c9eb70367cc7d3bde01ac0dcd3510b761d8c7feaa173e",
@@ -195,9 +203,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "6f8158f72b939dadc5a948dbc759a5c59e6243977ec7457ef2b0a21c37e13814",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
-		"application_access.go":                 "bff25efc2e775f567eafc62d9dce378e9fe20843a86b801f78231f8de61c7a97",
+		"application_access.go":                 "e0e1cdb0a17841655f17f93590c572d71925e98711f10a9ca4adfcc54960d4cf",
 		// The record check moved to record_json_check.go. Origins and selections are unchanged.
-		"application_task_context_read.go": "5177378558481698a20b10785c7b61712596945073f5ff88d591b7ed8613bccf",
+		"application_task_context_read.go": "0270d3a25c4f951fe57896fa77b5afd242bd02c00a24e6302a28d6f115a24c41",
 		"bootstrap_content_walk.go":        "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
 		"bootstrap_issue_walk.go":          "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
 		// The paged bootstrap's body omission is a projection option of the
@@ -209,7 +217,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"bootstrap_projection_read.go":   "fbe23f1c6a3c028e6009ce7f4748d4f0781e26e216773863918fd8d44dd000dd",
 		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "268599130e8b5e5ea8a3742b03477d1d5831c7dab8f4762caefb3397ba504d3c",
+		"cycle_schedule_write.go":        "797def618f191a838a839a2293a4dc78bad87975bf17f136d83fc3be79ff5578",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -231,7 +239,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// database. Otherwise an owned connection measures the pool acquisition.
 		"presence_read_timing.go":     "ac8e95ed3557883392921ee12388272a153c06ff57862e6b6997833c16c9846d",
 		"issue_facet_read.go":         "98b02b88f014f186111efe99880444e103e3b85b2e8ec94e83e2ce1c197f73af",
-		"legacy_discussion_write.go":  "2972d58ed7ab7c2b8de8c905e8afede70582d35a660623bb77e61876dc39e4e8",
+		"legacy_discussion_write.go":  "55473e2af1e5e010664041b3b349d945e27d9bcf41228f467f27ec7e254377f7",
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "49cf50ee1b6ffa13c8be9f8257dba853b3a073ca48efa3f217d8f5de1b54fbda",
@@ -296,7 +304,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "5d2bd375a1495cbbc3aa6c2be1846de311b080ceeecf4f84ef8483ce3dcf7930",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
-		"team_mutation.go": "e3f5e5541d249a1364b92b78cf8cffe73d019136293aec179c90d35ac09d5903",
+		"team_mutation.go": "5973c241758ec0f0d1a7872e5095ee40ff809e627016be4331f352bf4117c7b8",
 		// Borrows policy from the same database and workspace, then returns
 		// an owned copy of the viewer and team settings required by the route.
 		"legacy_comment_action_read.go": "aaa7405d4c4e7d493a72bde40bd3f575a2ac8aa08274b75998b1f787cbad11ed",

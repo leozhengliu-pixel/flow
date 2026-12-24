@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
 import { AGENT_TASK_ACTIVITY_EVENT } from '@/lib/application-agents'
 import { CODING_SESSION_EVENT } from '@/components/coding-sessions/coding-session-events'
+import { loadRealtimeCursor } from '@/lib/realtime-cache'
+import type { BootstrapData } from '@/types/flow'
 import { updatePresence } from '@/lib/api'
 
 vi.mock('@/lib/api', () => ({
@@ -79,6 +81,28 @@ describe('useWorkspaceRealtime', () => {
       act(() => FakeEventSource.all[0].emit('11', { type: 'issue.unshared', aggregateId: 'i1' }))
       expect(onJournalActivity).toHaveBeenCalledWith('u1', 'acme', true)
     } finally { unmount() }
+  })
+
+  it('reconnects with the loaded ID and keeps the cursor with that workspace', async () => {
+    const { rerender, unmount } = renderHook(({ id }) => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: 'u1', route: '/acme', baselineCursor: '7',
+      snapshot: { workspace: { id, urlKey: 'acme' } } as BootstrapData, onRemoteSync: vi.fn(),
+    }), { initialProps: { id: 'first' } })
+    const stream = FakeEventSource.all[0]
+    expect(stream.url).toContain('workspaceId=first')
+    act(() => stream.emit('8', { type: 'issue.updated', seq: 8 }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    act(() => stream.onerror?.())
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    const resumed = FakeEventSource.all[1]
+    expect(resumed.url).toContain('workspaceId=first')
+    expect(resumed.url).toContain('since=8')
+    rerender({ id: 'second' })
+    expect(resumed.closed).toBe(true)
+    expect(FakeEventSource.all[2].url).toContain('workspaceId=second')
+    expect(loadRealtimeCursor('acme', 'u1', 2, 'first')).toBe('8')
+    expect(loadRealtimeCursor('acme', 'u1', 2, 'second')).toBeUndefined()
+    unmount()
   })
 
   it('ignores the stored cursor and reopens for another workspace on switch', async () => {

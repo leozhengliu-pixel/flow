@@ -5,7 +5,7 @@
     "committedTriageActor": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "A queued request resolves its user and API key against live state. For jobs without a user, bounded mode reads the installed viewer under an owned scope. Off mode selects the viewer field from workspace metadata.",
+      "reason": "A queued request resolves its user and API key against live state. For jobs without a user on a server without sign-in, bounded mode reads the installed viewer under an owned scope. Off mode selects the viewer field from workspace metadata.",
       "accessors": [
         "WorkspaceMetadataFields"
       ],

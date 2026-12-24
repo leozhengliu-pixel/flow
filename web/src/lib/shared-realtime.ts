@@ -64,6 +64,7 @@ export interface SharedRealtimeEnv {
 
 export interface SharedRealtimeOptions {
   workspaceKey: string
+  workspaceId?: string
   /** Session owner. Tabs of different users never share a stream. */
   userId?: string
   schema?: number
@@ -127,8 +128,8 @@ function newTabId() {
   return `${Date.now().toString(36).padStart(9, '0')}-${random}`
 }
 
-export function realtimeChannelName(workspaceKey: string, userId?: string, schema?: number) {
-  return `flow:realtime:${encodeURIComponent(workspaceKey)}:${encodeURIComponent(userId || 'anonymous')}${schema === undefined ? '' : `:applied:${schema}`}`
+export function realtimeChannelName(workspaceKey: string, userId?: string, schema?: number, workspaceId?: string) {
+  return `flow:realtime:${encodeURIComponent(workspaceKey)}:${encodeURIComponent(userId || 'anonymous')}${schema === undefined ? '' : `:applied:${schema}`}${workspaceId ? `:${encodeURIComponent(workspaceId)}` : ''}`
 }
 
 function appliedMessagePosition(message: RealtimeMessage, schema?: number): { cursor?: string; type?: string; head?: string } {
@@ -190,7 +191,7 @@ class SharedRealtime {
   constructor(options: SharedRealtimeOptions) {
     this.options = options
     this.env = { ...defaultEnv(), ...options.env }
-    this.name = realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA)
+    this.name = realtimeChannelName(options.workspaceKey, options.userId, options.schema ?? APPLIED_CURSOR_SCHEMA, options.workspaceId)
     // Capture a caller-owned baseline once; a follower must not read a newer
     // localStorage checkpoint belonging to a faster tab when it is promoted.
     this.initialSince = options.cursor?.()

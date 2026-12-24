@@ -167,7 +167,7 @@ func metadataRecordMutationAdapter(ctx context.Context, mutate func(*domain.Boot
 		// adapter narrows only workspace metadata, never its loaded records.
 		selected.Issues, selected.Comments, selected.Activities = data.Issues, data.Comments, data.Activities
 		selected.Notifications, selected.NotificationDeliveries = data.Notifications, data.NotificationDeliveries
-		selected.ViewerTeamIDs, selected.FormerMembers, selected.CollaborationUpdates = data.ViewerTeamIDs, data.FormerMembers, data.CollaborationUpdates
+		selected.ViewerTeamIDs, selected.FormerMembers, selected.IssueReaders, selected.CollaborationUpdates = data.ViewerTeamIDs, data.FormerMembers, data.IssueReaders, data.CollaborationUpdates
 		aggregate, err := mutate(&selected)
 		if err != nil {
 			return aggregate, err

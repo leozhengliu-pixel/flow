@@ -123,7 +123,7 @@ describe('shared realtime stream', () => {
   })
   afterEach(() => { vi.useRealTimers() })
 
-  function openTab({ workspace = 'acme', user = 'user-1', useLocks = true, stored, localCursor, schema = APPLIED_CURSOR_SCHEMA }: { schema?: number; workspace?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string } = {}): Tab {
+  function openTab({ workspace = 'acme', workspaceId, user = 'user-1', useLocks = true, stored, localCursor, schema = APPLIED_CURSOR_SCHEMA }: { schema?: number; workspace?: string; workspaceId?: string; user?: string; useLocks?: boolean; stored?: string; localCursor?: string } = {}): Tab {
     const messages: RealtimeMessage[] = []
     const status: boolean[] = []
     const roles: string[] = []
@@ -137,6 +137,7 @@ describe('shared realtime stream', () => {
     const localStore = localCursor ? { name: localStoreOwnerName({ viewerId: user, workspaceId: workspace, workspaceKey: workspace }), cursor: async () => localCursor, onDisconnect: () => {} } : undefined
     const dispose = connectSharedRealtime({
       workspaceKey: workspace,
+      workspaceId,
       userId: user,
       schema,
       url: cursor => `/api/realtime/events?workspace=${workspace}${schema === APPLIED_CURSOR_SCHEMA ? '' : '&sync=2'}${cursor ? `&since=${cursor}` : ''}`,
@@ -1077,6 +1078,19 @@ describe('shared realtime stream', () => {
     await settle(1_000)
     expect(FakeStream.live()).toHaveLength(1)
     tab.dispose()
+  })
+
+  it.each([true, false])('separates tabs by workspace ID at the same address (locks %s)', async useLocks => {
+    const a = openTab({ workspaceId: 'first', useLocks })
+    const b = openTab({ workspaceId: 'second', useLocks })
+    await settle(1000)
+    expect(FakeStream.live()).toHaveLength(2)
+    FakeStream.live()[0].open()
+    FakeStream.live()[0].emit('evt_1', { type: 'issue.created' })
+    await settle()
+    expect([types(a), types(b)].filter(list => list.includes('issue.created'))).toHaveLength(1)
+    a.dispose()
+    b.dispose()
   })
 
   it('keeps separate streams for different workspaces and different users', async () => {

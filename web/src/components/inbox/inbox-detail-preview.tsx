@@ -11,7 +11,7 @@ import { FlowBellCheckIcon, FlowBellIcon, FlowBranchIcon, FlowFavoriteFilledIcon
 import { configuredIssueBranch } from '@/lib/issue-work-actions'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { DeleteInboxIcon } from './inbox-page-shell'
-import type { Issue, IssueRelationType, IssueUpdateInput } from '@/types/flow'
+import type { BootstrapData, Issue, IssueRelationType, IssueUpdateInput } from '@/types/flow'
 
 import { useCurrentTime } from '@/hooks/use-current-time'
 import { snoozePresetItems } from './snooze-presets'
@@ -27,6 +27,7 @@ export interface InboxDetailPreviewProps {
   notification: InboxNotificationRowData
   issue?: Issue
   issues?: Issue[]
+  data?: BootstrapData
   children: ReactNode
   fullBleed?: boolean
   chromeless?: boolean
@@ -114,7 +115,7 @@ export function InboxDetailPreview(props: InboxDetailPreviewProps) {
         {props.fullBleed ? props.children : <div className="flow-inbox-detail__scroll">{props.children}</div>}
         {props.pending ? <div className="flow-inbox-detail__pending" role="status" aria-label="Updating notification"><GridLoader size={14} /></div> : null}
       </div>
-      {relationType && props.issue && props.issues && props.onCreateRelation ? <RelationPicker open onOpenChange={open => { if (!open) setRelationType(null) }} type={relationType} issueId={props.issue.id} issues={props.issues} onSelect={relatedIssueId => props.onCreateRelation?.(relationType, relatedIssueId)}/>: null}
+      {relationType && props.issue && props.issues && props.onCreateRelation ? <RelationPicker open onOpenChange={open => { if (!open) setRelationType(null) }} type={relationType} issueId={props.issue.id} issues={props.issues} data={props.data} onSelect={relatedIssueId => props.onCreateRelation?.(relationType, relatedIssueId)}/>: null}
       <InboxDescriptionHistoryDialog issue={props.issue} open={historyOpen} onOpenChange={setHistoryOpen}/>
     </article>
   )
