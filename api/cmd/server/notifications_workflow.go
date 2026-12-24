@@ -312,19 +312,32 @@ func (s *server) retryNotificationDelivery(w http.ResponseWriter, r *http.Reques
 }
 
 // The delivery scheduler also sweeps persisted pending rows. Keep at most
-// one immediate dispatch in flight so a slow mailer cannot queue up work
+// one immediate dispatch in flight so a slow mailer cannot start extra workers
 // or delay a mutation response.
 func (s *server) queueNotificationEmails(workspace string) {
 	if s.mailer == nil {
 		// The scheduler marks pending deliveries disabled when email is unconfigured.
 		return
 	}
+	s.deliverySchedulerMu.Lock()
+	defer s.deliverySchedulerMu.Unlock()
 	if !s.notificationEmailPending.CompareAndSwap(false, true) {
+		s.notificationEmailQueue = appendUnique(s.notificationEmailQueue, workspace)
 		return
 	}
 	if !s.goBackground(func(ctx context.Context) {
-		defer s.notificationEmailPending.Store(false)
-		s.dispatchNotificationEmails(s.coldWorkerContext(ctx), workspace)
+		for {
+			s.dispatchNotificationEmails(s.coldWorkerContext(ctx), workspace)
+			s.deliverySchedulerMu.Lock()
+			if len(s.notificationEmailQueue) == 0 {
+				s.notificationEmailQueue = nil
+				s.notificationEmailPending.Store(false)
+				s.deliverySchedulerMu.Unlock()
+				return
+			}
+			workspace, s.notificationEmailQueue = s.notificationEmailQueue[0], s.notificationEmailQueue[1:]
+			s.deliverySchedulerMu.Unlock()
+		}
 	}) {
 		s.notificationEmailPending.Store(false)
 	}
@@ -371,8 +384,9 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 		}
 		claimed := false
 		claimErr := s.store.MutateNotificationDelivery(ctx, key, delivery.ID, func(next *domain.NotificationDelivery) error {
-			if next.Status != "pending" {
-				return nil
+			// A refresh can reuse this delivery ID with new content.
+			if next.Status != "pending" || !next.UpdatedAt.Equal(delivery.UpdatedAt) {
+				return store.ErrNoMutation
 			}
 			next.Status = "delivering"
 			next.UpdatedAt = time.Now().UTC()
@@ -396,7 +410,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				var deliverable map[string]bool
 				deliverable, accessErr = s.deliverableNotifications(ctx, key, delivery.RecipientID, notification, data.Issues...)
 				if accessErr == nil && !deliverable[delivery.NotificationID] {
-					s.dropNotificationDelivery(ctx, key, delivery.ID)
+					s.dropNotificationDelivery(ctx, key, delivery)
 					continue
 				}
 			}
@@ -410,18 +424,18 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message = "failed", err.Error()
 			}
 		}
-		s.finishNotificationEmail(key, delivery.ID, status, message, accessErr)
+		s.finishNotificationEmail(key, delivery, status, message, accessErr)
 	}
 }
 
 // finishNotificationEmail stores the outcome of one email. A failed one is
 // retried later, unless its access check failed for the last time.
-func (s *server) finishNotificationEmail(key, id, status, message string, accessErr error) {
+func (s *server) finishNotificationEmail(key string, claim domain.NotificationDelivery, status, message string, accessErr error) {
 	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = s.store.MutateNotificationDelivery(persistCtx, key, id, func(item *domain.NotificationDelivery) error {
-		if item.Status != "delivering" {
-			return nil
+	_ = s.store.MutateNotificationDelivery(persistCtx, key, claim.ID, func(item *domain.NotificationDelivery) error {
+		if item.Status != "delivering" || !item.UpdatedAt.Equal(claim.UpdatedAt) {
+			return store.ErrNoMutation
 		}
 		now := time.Now().UTC()
 		item.Attempts++
@@ -2537,8 +2551,12 @@ func enqueueNotificationDeliveries(data *domain.Bootstrap, notification domain.N
 		id := "delivery_" + notification.ID + "_" + channel
 		index := slices.IndexFunc(data.NotificationDeliveries, func(item domain.NotificationDelivery) bool { return item.ID == id })
 		if index >= 0 {
-			if channel == "chat" && status == "pending" {
+			if (channel == "chat" || channel == "email") && status == "pending" {
 				data.NotificationDeliveries[index].NextAttemptAt = nil
+				if channel == "email" {
+					// The new content is sent at once and gets all its attempts.
+					data.NotificationDeliveries[index].Attempts = 0
+				}
 			}
 			data.NotificationDeliveries[index].Status, data.NotificationDeliveries[index].UpdatedAt = status, now
 			return
