@@ -45,6 +45,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// database-wide marker, with no workspace snapshot or reader to borrow.
 	// database.go opens a durable checkpoint connection after the
 	// same-database snapshot check and releases it with the transaction.
+	// Consent visits team policy while its installed read is open. Only the
+	// closed IDs survive under the output budget. Task validation returns a
+	// retryable error on change and delegation shares only its refusal text.
 	// Application access indexes belong to the retained collection frames.
 	// Neither the read transaction nor a workspace snapshot enters the indexes.
 	// The startup OAuth client index migration retains no workspace reader.
@@ -148,7 +151,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "a916414706671260fad7394052c25451d3247fa42ade3ec62709d342eaa2f914",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "33cdd66abe6f7b876ed83955e9ea642b9f8231f822c53c07f9f66faa1908a325",
+		"../../cmd/server/main.go":               "417218efd3fc6762e263d8f5091a64f4dfd86940dd18fcd30e944a71f10e6e22",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "d8c7e1b578dd52051e2138eedb9cf6a4356899b687b069bbf2899b893c3e61db",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -195,9 +198,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "6f8158f72b939dadc5a948dbc759a5c59e6243977ec7457ef2b0a21c37e13814",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
-		"application_access.go":                 "2cb6797ef960e00b565d7ef27973ffe91b6bdbfb0b211b5c8b13e15cad86f65f",
+		"application_access.go":                 "e7676e2479fcb36d38c22c39b4e5ccd82c9d724cdb3b40c44ac76cd5397ba15c",
 		// The record check moved to record_json_check.go. Origins and selections are unchanged.
-		"application_task_context_read.go": "5177378558481698a20b10785c7b61712596945073f5ff88d591b7ed8613bccf",
+		"application_task_context_read.go": "0270d3a25c4f951fe57896fa77b5afd242bd02c00a24e6302a28d6f115a24c41",
 		"bootstrap_content_walk.go":        "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
 		"bootstrap_issue_walk.go":          "9c8f1ce6ae3e68c1a5226744227ed655e2794da70bda1f86502ab8b81a84251b",
 		// The paged bootstrap's body omission is a projection option of the
