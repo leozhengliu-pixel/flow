@@ -11,7 +11,7 @@ import (
 	"flow/api/internal/store"
 )
 
-// Refuse the provider aggregate after the notification read owns the only
+// Refuse the provider aggregate after the issue list read owns the only
 // SQL connection. Waiting for work belongs outside the authorization attempt.
 func TestNotificationProviderWorkAfterPin(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
@@ -62,18 +62,18 @@ func TestNotificationProviderWorkAfterPin(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-			req := httptest.NewRequestWithContext(observe, http.MethodGet, f.host.URL+"/api/notifications", nil)
+			req := httptest.NewRequestWithContext(observe, http.MethodGet, f.host.URL+"/api/issue-records?stateId=empty-test-state", nil)
 			req.Header.Set("X-Workspace-Key", workspace)
 			for _, cookie := range f.admin.Jar.Cookies(req.URL) {
 				req.AddCookie(cookie)
 			}
 			mux := http.NewServeMux()
-			mux.HandleFunc("GET /api/notifications", func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("GET /api/issue-records", func(w http.ResponseWriter, r *http.Request) {
 				dispatched++
 				if _, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !ok {
-					t.Fatal("notification handler lost its snapshot")
+					t.Fatal("issue list handler lost its snapshot")
 				}
-				peer.listNotifications(w, r)
+				peer.listIssueRecords(w, r)
 			})
 			auth := peer.projectionGate.holdProjections(peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)))
 			handler := peer.waitForContendedReads(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -104,10 +104,10 @@ func TestNotificationProviderWorkAfterPin(t *testing.T) {
 				if w.Code != http.StatusOK || retry != "" || attempts != 2 || dispatched != 1 || providers != 2 || sessions != 3 {
 					t.Fatalf("status=%d retry=%q attempts=%d dispatched=%d providers=%d sessions=%d", w.Code, retry, attempts, dispatched, providers, sessions)
 				}
-				decodeRecorder[store.NotificationPage](t, w, http.StatusOK)
+				decodeRecorder[store.IssueRecordPage](t, w, http.StatusOK)
 				return
 			}
-			if w.Code != http.StatusServiceUnavailable || attempts != 1 || dispatched != 0 || strings.Contains(w.Body.String(), "unreadCount") {
+			if w.Code != http.StatusServiceUnavailable || attempts != 1 || dispatched != 0 || strings.Contains(w.Body.String(), `"items"`) {
 				t.Fatalf("status=%d attempts=%d dispatched=%d", w.Code, attempts, dispatched)
 			}
 			if mode == "occupied" && retry != "2" {

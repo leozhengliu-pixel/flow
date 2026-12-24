@@ -11,6 +11,7 @@ import (
 	"flow/api/internal/store"
 )
 
+// Use the issue list for the pinned read. The Inbox waits for installed policy.
 // The snapshot must fit the read share. The additional provider check can
 // use the reserve. A retry should respect both limits, as a fresh GET does.
 func TestNotificationProviderRetryReadShare(t *testing.T) {
@@ -23,7 +24,7 @@ func TestNotificationProviderRetryReadShare(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/notifications", peer.listNotifications)
+	mux.HandleFunc("GET /api/issue-records", peer.listIssueRecords)
 	auth := peer.withColdMetadataRouteMux(mux, peer.authenticate(mux))
 	hold := func(size int) func() {
 		t.Helper()
@@ -61,7 +62,7 @@ func TestNotificationProviderRetryReadShare(t *testing.T) {
 				}
 			}
 		})
-		req := httptest.NewRequestWithContext(attempt, http.MethodGet, f.host.URL+"/api/notifications", nil)
+		req := httptest.NewRequestWithContext(attempt, http.MethodGet, f.host.URL+"/api/issue-records?stateId=empty-test-state", nil)
 		req.Header.Set("X-Workspace-Key", workspace)
 		for _, cookie := range f.admin.Jar.Cookies(req.URL) {
 			req.AddCookie(cookie)
