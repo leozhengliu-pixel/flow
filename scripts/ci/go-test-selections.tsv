@@ -78,6 +78,7 @@ bounded-activation	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetad
 dialect	./cmd/server	TestAPIKeyAndMCPSettingsRoutes
 dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
+dialect	./cmd/server	TestAccountDeletionErasesPersonalData
 dialect	./cmd/server	TestAccountNativeIconProducerWitness
 dialect	./cmd/server	TestAccountProductionCallset
 dialect	./cmd/server	TestAccountRoutesDifferential
@@ -94,6 +95,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
+dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
 dialect	./cmd/server	TestAgentReplyIncludesIssueReadersWhoJoinBeforeTheWrite
 dialect	./cmd/server	TestAgentReplyNotifiesOnlyCurrentReaders
@@ -275,6 +277,7 @@ dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
+dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
 dialect	./cmd/server	TestDocumentDirectorySigningFallback
 dialect	./cmd/server	TestDocumentEventSourceDifferential
@@ -312,12 +315,16 @@ dialect	./cmd/server	TestEscapedTeamFamilyBoundary
 dialect	./cmd/server	TestExportCompletionSourceHold
 dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
+dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFirstStoredSettings
+dialect	./cmd/server	TestFormerMembersAreNotNewlyAssignedOrNotified
+dialect	./cmd/server	TestFormerMembersAreNotNewlyMentioned
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
+dialect	./cmd/server	TestInlineDocumentEditorSnapshot
 dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
@@ -333,14 +340,17 @@ dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
+dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
 dialect	./cmd/server	TestNotificationDeliveriesFollowCurrentAccess
 dialect	./cmd/server	TestOAuthConsentLargeTeamSettings
+dialect	./cmd/server	TestOverlongIssueTitlesAreRefusedOnEveryPath
 dialect	./cmd/server	TestParentByIssueToolNeedsEditorOfSubIssue
 dialect	./cmd/server	TestParentRelationKeepsInheritedEditors
 dialect	./cmd/server	TestParentRelationKeepsRoles
 dialect	./cmd/server	TestParentRelationNeedsEditorOfSubIssue
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
+dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
 dialect	./cmd/server	TestProjectEditAnswersWithoutUnreadLinks
@@ -351,6 +361,7 @@ dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
@@ -1001,6 +1012,7 @@ dialect	./cmd/server	TestSyncProjectIssueSummaries
 dialect	./cmd/server	TestSyncReadRetriesChangedAccessMetadata
 dialect	./cmd/server	TestSyncSummaryNegotiationRequiresJournal
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
+dialect	./cmd/server	TestTeamAccessSurvivesConcurrentRevisionChange
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
@@ -1049,6 +1061,7 @@ dialect	./cmd/server	TestTrashAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
+dialect	./cmd/server	TestTriageCandidatesForLongTitles
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
 dialect	./cmd/server	TestTriagePassesOverPeopleWithoutAccess
@@ -1060,6 +1073,7 @@ dialect	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
 dialect	./cmd/server	TestTriageSuggestionListReorderGolden
 dialect	./cmd/server	TestTriageSuggestionListReorderReloadedGolden
 dialect	./cmd/server	TestTriageSuggestionReorderOverPeerRows
+dialect	./cmd/server	TestTriageSuggestionsWithLongTargetIdsAreStored
 dialect	./cmd/server	TestTriageTeamMoveKeepsStaleMemberSnapshots
 dialect	./cmd/server	TestTriageTeamMoveMemberSnapshots
 dialect	./cmd/server	TestTriageTeamMoveMembershipRemovedConcurrently
@@ -1126,6 +1140,7 @@ dialect	./internal/store	TestAccountOrphanAndBodyGrowth
 dialect	./internal/store	TestAccountOutputTransferAndBorrowedValues
 dialect	./internal/store	TestActorRetryIsolation
 dialect	./internal/store	TestActualDeliveryWriterWarmReload
+dialect	./internal/store	TestAgentConversationPointDifferential
 dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
 dialect	./internal/store	TestAgentWebAccessFreshPolicyAndCapacity
@@ -1703,6 +1718,9 @@ dialect	./internal/store	TestMetadataCommitStampPublication
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
+dialect	./internal/store	TestMetadataSearchCatalogPageRunsOncePerPage
+dialect	./internal/store	TestMetadataSearchCatalogPagesReadNoSummaryJSON
+dialect	./internal/store	TestMetadataSearchPagesKeepSortAndTieOrder
 dialect	./internal/store	TestMetadataSearchProjectionDifferential
 dialect	./internal/store	TestMetadataSearchRepairKeepsApplicationText
 dialect	./internal/store	TestMetadataWorkOversizeReadRunsAlone
