@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Changing a team's parent now loads the workspace if the server hasn't seen it yet.
+- Changing a team's parent loads the workspace if the server hasn't seen it yet. If the workspace disappears during the change, the server asks the client to retry.
 - Concurrent additions of the same person to a team record one addition. If the second request changes the role, the audit log records that change separately.
 - Team joins, invitations and parent changes now check current memberships and parent teams in the transaction that adds people.
 - Directory role changes now check that another active administrator remains in the workspace.

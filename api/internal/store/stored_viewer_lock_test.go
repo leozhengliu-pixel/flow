@@ -460,3 +460,37 @@ func TestTeamJoinParentReadCount(t *testing.T) {
 	request.Role = "owner"
 	check(0, 1)
 }
+
+func TestTeamParentWorkspaceDroppedAfterPin(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	child, parent := "pin-child", "pin-parent"
+	createScopedTeam(t, f.SQLiteStore, key, child)
+	createScopedTeam(t, f.SQLiteStore, key, parent)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "parent change fixture")
+	ctx = WithTeamSettingsPatch(ctx, &TeamSettingsPatchAuthorization{WorkspaceID: f.data.Workspace.ID}, nil)
+	input := domain.TeamSettingsMutationInput{ParentTeamID: &parent}
+	err := f.coldLegacyWrite(ctx, key, func(ctx context.Context, facade *SQLiteStore) error {
+		if !facade.HasWorkspace(key) {
+			t.Fatal("expected a pinned workspace")
+		}
+		// The parent loses its copy while the pinned request waits to write.
+		f.writeMu.Lock()
+		f.dropResidentWorkspace(key)
+		f.writeMu.Unlock()
+		return facade.MutateWorkspace(ctx, key, "team.settings_updated", child, input, func(*domain.Bootstrap) error {
+			t.Fatal("called the mutation on a withdrawn workspace")
+			return nil
+		})
+	})
+	// TestMutationConflictResponses checks this result through respondMutation.
+	if !errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("expected a retryable workspace change, got %v", err)
+	}
+	if err := f.ReloadWorkspace(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if data, ok := f.WorkspaceMetadata(key); !ok || data.TeamSettings[child].ParentTeamID != "" {
+		t.Fatal("workspace changed during the refused attempt")
+	}
+}

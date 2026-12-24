@@ -120,7 +120,13 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			return err
 		}
 		defer s.writeMu.Unlock()
+		parent, moving := teamParentChange(eventType, payload)
 		if s.coldWrite != nil {
+			// The workspace may have been withdrawn after the request
+			// pinned its copy. The caller needs a fresh access decision.
+			if moving && !s.coldWrite.parent.HasWorkspace(workspaceKey) {
+				return ErrResourceAccessChanged
+			}
 			var err error
 			workspaceKey, err = s.refreshColdFullWriteLocked(ctx)
 			if err != nil {
@@ -131,13 +137,15 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			s.mu.Lock()
 			err := s.refreshWorkspaceCopyLocked(ctx, workspaceKey)
 			s.mu.Unlock()
+			if moving && errors.Is(err, sql.ErrNoRows) {
+				return ErrResourceAccessChanged
+			}
 			if err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
 		}
 		var tx *sqlTx
 		var moveMembers map[string]bool
-		parent, moving := teamParentChange(eventType, payload)
 		authorize := scopedSettings && !patch.development()
 		actor, hasActor := actorFromContext(ctx)
 		if authorize || moving && s.dialect != "sqlite" {
@@ -147,7 +155,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				var ok bool
 				data, ok = s.storedWorkspace(workspaceKey)
 				if !ok {
-					return fmt.Errorf("workspace %q: %w", workspaceKey, errors.New("not found"))
+					return ErrResourceAccessChanged
 				}
 			}
 			var err error
@@ -183,6 +191,9 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		event, realtimePayload, changedIssues = domain.DomainEvent{}, nil, nil
 		current, ok := s.workspaces[workspaceKey]
 		if !ok {
+			if moving {
+				return ErrResourceAccessChanged
+			}
 			return fmt.Errorf("workspace %q: %w", workspaceKey, errors.New("not found"))
 		}
 		// mu holds the copy (and its revision) until the install.

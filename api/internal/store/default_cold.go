@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"os"
@@ -647,6 +648,9 @@ func (s *SQLiteStore) coldLegacyMutation(ctx context.Context, workspace, eventTy
 	// subtree. Load a newly created workspace before pinning its image.
 	if _, moving := teamParentChange(eventType, payload); moving && workspace != "" && !s.HasWorkspace(workspace) {
 		if err := s.ReloadWorkspace(ctx, workspace); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrResourceAccessChanged
+			}
 			return PreWriteDatabaseError(err)
 		}
 	}
