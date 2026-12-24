@@ -514,29 +514,29 @@ func (n metadataLogicalNode) isNil(ctx context.Context) (bool, error) {
 
 // setStamp is only legal on an unpublished candidate owned by its writer.
 func (s *metadataLogicalSource) setStamp(stamp copyStamp) error {
-	return s.setPublicationStamp(stamp, stamp)
+	return s.setPublicationStamp(stamp, stamp, false, false)
 }
 
-func (s *metadataLogicalSource) setPublicationStamp(stamp, committed copyStamp, behind ...bool) error {
+func (s *metadataLogicalSource) setPublicationStamp(stamp, committed copyStamp, behind, confirmed bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refs != 1 {
 		return ErrMetadataRecordQuery
 	}
-	if len(behind) != 0 && behind[0] {
+	if behind {
 		stamp.revision = -1
 		s.behind.Store(true)
 	}
-	s.stamp, s.committed = stamp, committed
+	s.stamp, s.committed, s.confirmed = stamp, committed, confirmed
 	return nil
 }
 
 // stampCommitted finishes a private candidate whose ownership was checked
 // before commit. Every commit orders installs, even for a partial image.
-func (s *metadataLogicalSource) stampCommitted(final copyStamp, exact, behind bool) {
+func (s *metadataLogicalSource) stampCommitted(final copyStamp, exact, behind, confirmed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stamp, s.committed = final, final
+	s.stamp, s.committed, s.confirmed = final, final, confirmed
 	if !exact || behind {
 		s.stamp.revision = -1
 	}

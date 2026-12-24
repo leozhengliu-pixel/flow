@@ -62,7 +62,7 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // without the use the row has. Its memory is bounded without the budget: one
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
-func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, behind bool) error {
+func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, behind, confirmed bool) error {
 	serving := base.workspaceID != ""
 	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || !behind && final.revision != base.revision+1) {
 		return nil
@@ -146,7 +146,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	} else {
 		stamp.revision = -1
 	}
-	if err := candidate.setPublicationStamp(stamp, committed, behind); err != nil {
+	if err := candidate.setPublicationStamp(stamp, committed, behind, confirmed); err != nil {
 		candidate.Release()
 		return err
 	}

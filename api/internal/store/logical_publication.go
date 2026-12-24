@@ -146,7 +146,7 @@ func (p *metadataLogicalPublication) Install() error {
 	if p.exact {
 		stamp = final
 	}
-	if err := p.candidate.setPublicationStamp(stamp, final, p.capture.behind); err != nil {
+	if err := p.candidate.setPublicationStamp(stamp, final, p.capture.behind, p.capture.confirmed); err != nil {
 		return err
 	}
 	p.store.installMetadataLogicalSourceTimed(p.ctx, p.workspace, p.candidate, p.last)

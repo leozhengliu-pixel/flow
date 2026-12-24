@@ -369,7 +369,7 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 			return err
 		}
 		if final, ready := capture.result(); ready && capture.ownAdvance > 0 && final.workspaceID == base.workspaceID {
-			if candidate != nil && (capture.behind || final.revision == base.revision+capture.ownAdvance) && candidate.setPublicationStamp(final, final, capture.behind) == nil {
+			if candidate != nil && (capture.behind || final.revision == base.revision+capture.ownAdvance) && candidate.setPublicationStamp(final, final, capture.behind, capture.confirmed) == nil {
 				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
 				candidate = nil
 			} else if err := s.ReloadWorkspace(ctx, workspace); err != nil {

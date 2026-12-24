@@ -14,6 +14,7 @@ type metadataCommitStamp struct {
 	value      copyStamp
 	ready      bool
 	behind     bool
+	confirmed  bool
 	base       *copyStamp
 	ownAdvance int64
 }
@@ -89,5 +90,6 @@ func (tx *sqlTx) checkCommittedMetadata(workspace string, capture *metadataCommi
 	capture.behind = err != nil || live != capture.value
 	if err == nil && live.workspaceID == capture.value.workspaceID {
 		capture.value = live
+		capture.confirmed = true
 	}
 }
