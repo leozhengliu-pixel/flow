@@ -1055,6 +1055,7 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 		delete(residency.applied, workspaceKey)
 		removedSource := residency.logical[workspaceKey]
 		delete(residency.logical, workspaceKey)
+		residency.unpublished.Delete(workspaceKey)
 		delete(residency.documentDisplay, workspaceKey)
 		for key, element := range residency.cache {
 			if key.workspace == workspaceKey {
@@ -1062,6 +1063,7 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 			}
 		}
 		residency.mu.Unlock()
+		forgetColdPublications(residency, workspaceKey)
 		if removedSource != nil {
 			removedSource.Release()
 		}

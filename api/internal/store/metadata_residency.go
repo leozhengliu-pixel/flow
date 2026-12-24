@@ -185,7 +185,7 @@ type metadataResidency struct {
 	// unpublished: workspaces whose installed copy lacks a write this server
 	// committed (unpublished_write.go).
 	unpublished sync.Map
-	saveCatchUp atomic.Pointer[func(string)]
+	saveCatchUp atomic.Pointer[saveCatchUpSink]
 	// journalRepairFailed holds when a refresh last failed to repair a
 	// workspace's record journal; see RefreshUnpublishedWorkspace.
 	journalRepairFailed sync.Map

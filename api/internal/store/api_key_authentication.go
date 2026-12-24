@@ -321,6 +321,7 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 	if base.workspaceID != "" && len(written) > 0 {
 		capture = tx.captureMetadataCommitStamp(use.workspace)
 		capture.saveCatchUp = s
+		capture.keyUseWorkspaceID = base.workspaceID
 	}
 	return tx.commit(func() error {
 		defer s.dropMetadataCache(ctx, use.workspace)

@@ -13,7 +13,8 @@ type metadataCommitStamp struct {
 	base       *copyStamp
 	ownAdvance int64
 	// A save or key use whose copy needs a refresh on an unknown outcome.
-	saveCatchUp *SQLiteStore
+	saveCatchUp       *SQLiteStore
+	keyUseWorkspaceID string
 	// For a write fenced independently by record and policy, only the
 	// publication (not the transaction) depends on a contiguous revision.
 	recordFenced bool

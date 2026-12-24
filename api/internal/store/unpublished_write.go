@@ -11,7 +11,29 @@ import (
 // the reload. The request already succeeded, so readers must be told instead:
 // without a coordinator nothing else compares the copy with SQL, and the
 // legacy version counter already includes this server's own event.
-type unpublishedWrite struct{ _ byte }
+type unpublishedWrite struct {
+	keyOnly bool
+	passive bool // The commit outcome is unknown. Leave the check to a reader.
+}
+
+type saveCatchUpSink struct {
+	wake         func(string)
+	followsPeers func() bool
+}
+
+// Record the mark under the same lock that removes the installed source.
+// Each missed write gets its own identity for CompareAndDelete.
+func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) {
+	if r.logical[workspace] == nil {
+		return
+	}
+	if old, ok := r.unpublished.Load(workspace); ok {
+		prior := old.(*unpublishedWrite)
+		mark.keyOnly = mark.keyOnly && prior.keyOnly
+		mark.passive = mark.passive || prior.passive
+	}
+	r.unpublished.Store(workspace, &mark)
+}
 
 // markUnpublished records that a write to workspace committed but did not reach
 // the installed copy. Every writer that keeps its success response in that case
@@ -21,31 +43,47 @@ func (s *SQLiteStore) markUnpublished(workspace string) {
 		s = s.coldParent
 	}
 	if r := s.metadataResidency; r != nil {
-		r.unpublished.Store(workspace, &unpublishedWrite{})
+		r.mu.Lock()
+		r.markUnpublishedLocked(workspace, unpublishedWrite{})
+		r.mu.Unlock()
 	}
 }
 
 // SetSaveCatchUpSink connects missed save and key-use installs to the
 // server that owns the workspace refresh workers.
-func (s *SQLiteStore) SetSaveCatchUpSink(sink func(string)) {
+func (s *SQLiteStore) SetSaveCatchUpSink(sink func(string), followsPeers func() bool) {
 	if r := s.metadataResidency; r != nil {
 		if sink == nil {
 			r.saveCatchUp.Store(nil)
 		} else {
-			r.saveCatchUp.Store(&sink)
+			r.saveCatchUp.Store(&saveCatchUpSink{sink, followsPeers})
 		}
 	}
 }
 
-func (s *SQLiteStore) markSaveUnpublished(workspace string) {
+func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, passive bool) {
 	for s.coldParent != nil {
 		s = s.coldParent
 	}
-	s.markUnpublished(workspace)
-	if r := s.metadataResidency; r != nil && r.requireCoverage {
-		if wake := r.saveCatchUp.Load(); wake != nil {
-			(*wake)(workspace)
-		}
+	r := s.metadataResidency
+	if r == nil {
+		return
+	}
+	sink := r.saveCatchUp.Load()
+	keyOnly := keyWorkspaceID != ""
+	if keyOnly && sink != nil && sink.followsPeers != nil && sink.followsPeers() {
+		return
+	}
+	r.mu.Lock()
+	source := r.logical[workspace]
+	if source == nil || keyOnly && source.Stamp().workspaceID != keyWorkspaceID {
+		r.mu.Unlock()
+		return
+	}
+	r.markUnpublishedLocked(workspace, unpublishedWrite{keyOnly: keyOnly && !source.lacksOwnCommit(), passive: passive})
+	r.mu.Unlock()
+	if !passive && r.requireCoverage && sink != nil {
+		sink.wake(workspace)
 	}
 }
 
@@ -57,7 +95,7 @@ func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool
 		return false
 	}
 	mark, marked := r.unpublished.Load(workspace)
-	if !marked {
+	if !marked || mark.(*unpublishedWrite).passive {
 		return true
 	}
 	ctx = context.WithValue(ctx, documentSaveCatchUpKey{}, workspace)
@@ -97,10 +135,11 @@ func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool) {
 	for workspace, capture := range tx.metadataCommitStamps {
 		if target := capture.saveCatchUp; target != nil {
-			target.markSaveUnpublished(workspace)
-			if target.metadataResidency == s.metadataResidency {
-				continue
+			target.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, true)
+			if target.metadataResidency != s.metadataResidency {
+				s.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, true)
 			}
+			continue
 		}
 		s.markUnpublished(workspace)
 	}
@@ -162,6 +201,15 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) {
+			if marked && mark.(*unpublishedWrite).keyOnly && !gap {
+				// Readers can wait for the incremental slot. Telemetry alone
+				// must never request a full workspace decode.
+				err = s.reloadPublication(context.WithValue(ctx, documentSaveCatchUpKey{}, workspace), workspace, false)
+				if err != nil {
+					return errors.Join(ErrDatabaseWriteBusy, err)
+				}
+				continue
+			}
 			err = s.ReloadWorkspace(ctx, workspace)
 			if err != nil && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				r.journalRepairFailed.Store(workspace, time.Now())

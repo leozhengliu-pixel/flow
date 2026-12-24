@@ -17,17 +17,12 @@ import (
 func queuedSaveCatchUp(t *testing.T, view *SQLiteStore, ws string) func(context.Context) bool {
 	t.Helper()
 	var run func(context.Context) bool
-	if store, ok := any(view).(interface {
-		SetSaveCatchUpSink(func(string))
-		TrySaveCatchUp(context.Context, string) bool
-	}); ok {
-		store.SetSaveCatchUpSink(func(workspace string) {
-			if workspace != ws {
-				t.Errorf("unexpected catch-up for %q", workspace)
-			}
-			run = func(ctx context.Context) bool { return store.TrySaveCatchUp(ctx, workspace) }
-		})
-	}
+	view.SetSaveCatchUpSink(func(workspace string) {
+		if workspace != ws {
+			t.Errorf("unexpected catch-up for %q", workspace)
+		}
+		run = func(ctx context.Context) bool { return view.TrySaveCatchUp(ctx, workspace) }
+	}, nil)
 	return func(ctx context.Context) bool { return run != nil && run(ctx) }
 }
 
@@ -133,7 +128,7 @@ func TestDocumentSaveCatchUpLostKeyAnswer(t *testing.T) {
 		if workspace != ws || !view.WorkspaceUnpublished(ws) {
 			t.Errorf("expected a mark for %q before catch-up", ws)
 		}
-	})
+	}, nil)
 	old := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
 		if tx.metadataCommitStamps[ws] != nil {
 			tx.ctx = &lostCommitAnswer{tx.context(), tx}
@@ -251,7 +246,7 @@ func TestDocumentSaveCatchUpRemoved(t *testing.T) {
 		if view.WorkspaceUnpublished(ws) {
 			t.Errorf("mark retained after removal, purge %t", purge)
 		}
-		view.SetSaveCatchUpSink(func(string) { t.Error("worker for missing workspace") })
+		view.SetSaveCatchUpSink(func(string) { t.Error("worker for missing workspace") }, nil)
 		if !purge {
 			if err := view.writeAPIKeyUse(t.Context(), apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()}); err != nil {
 				t.Fatal(err)

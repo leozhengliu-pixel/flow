@@ -933,7 +933,7 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 		outcome.written = true
 		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
 			countSaveLookup("save-unpublished." + lost)
-			e.store.markSaveUnpublished(e.workspace)
+			e.store.markSaveUnpublished(e.workspace, "", false)
 		}
 		return nil
 	}, func() error {

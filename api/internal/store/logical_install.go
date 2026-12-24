@@ -96,7 +96,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	committed := candidate.committedStamp()
 	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
 		if markDroppedCommit(previous) {
-			s.markUnpublished(workspace)
+			r.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 		r.mu.Unlock()
 		return candidate
@@ -109,7 +109,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 				state := previous.fenceState.Load()
 				if state == nil || state.stamp != committed || previous.Stamp() != committed || candidate.behind.Load() {
 					previous.behind.Store(true)
-					s.markUnpublished(workspace)
+					r.markUnpublishedLocked(workspace, unpublishedWrite{})
 				}
 			}
 			r.mu.Unlock()
@@ -120,7 +120,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 				// Another workspace used the remaining capacity after our
 				// preflight. Keep the previous image and require catch-up.
 				previous.behind.Store(true)
-				s.markUnpublished(workspace)
+				r.markUnpublishedLocked(workspace, unpublishedWrite{})
 				r.mu.Unlock()
 				return candidate
 			}
@@ -131,7 +131,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		// A patch of a generation that lacks a peer's commit still lacks it.
 		candidate.behind.Store(true)
 		if previous.lacksOwnCommit() {
-			s.markUnpublished(workspace)
+			r.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 	}
 	if policy != nil {

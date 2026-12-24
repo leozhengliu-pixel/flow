@@ -419,6 +419,7 @@ func TestDocumentSaveKeepsIndexesWhenSavesRace(t *testing.T) {
 func TestDocumentSaveIndexesAfterUnknownCommitOutcome(t *testing.T) {
 	f := newKeptIndexFixture(t)
 	const doc, linked = "ci-doc-2", "ci-project-10"
+	f.view.SetSaveCatchUpSink(func(string) { t.Error("unknown save outcome started a worker") }, nil)
 	hooks := &commitHooks{beforeCommit: func(tx *sqlTx) {
 		capture := tx.metadataCommitStamps[f.ws]
 		if capture == nil {
@@ -442,6 +443,10 @@ func TestDocumentSaveIndexesAfterUnknownCommitOutcome(t *testing.T) {
 	if err == nil {
 		t.Fatal("the lost answer was reported as a success")
 	}
+	if !f.view.WorkspaceUnpublished(f.ws) {
+		t.Fatal("missing passive save mark")
+	}
+	f.view.SetSaveCatchUpSink(nil, nil)
 	if got := checkSaveProjectIndex(t, f.view, f.ws, domain.Document{ID: doc}, "other-revision"); !slices.Equal(got, []string{linked}) {
 		t.Fatalf("the next save finds %q", got)
 	}
