@@ -11,11 +11,17 @@ import (
 // Keep only hashes in this transaction. Readers record the SQL bytes before
 // display refresh, then fingerprintLoaded records what the callback sees.
 func (tx *sqlTx) beginIssueInbox() {
+	if p := issueOccurrencePlan(tx.ctx); p != nil {
+		p.unread = make(map[contentRecordKey][32]byte)
+	}
 	tx.issueInbox = &recordBase{content: map[string]map[contentRecordKey]recordFingerprint{"delivery": {}, "notification": {}}}
 }
 
 func (tx *sqlTx) recordInboxRow(kind, resource, id string, raw []byte) {
 	if records := tx.issueInbox.contentKind(kind); records != nil {
+		if p := issueOccurrencePlan(tx.ctx); kind == "notification" && p != nil && p.unread != nil {
+			p.unread[contentRecordKey{resource, id}] = occurrenceFingerprint(raw, false)
+		}
 		records[contentRecordKey{resource, id}] = recordFingerprint{stored: sha256.Sum256(raw)}
 	}
 }
@@ -103,8 +109,15 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, reso
 	}
 	for _, id := range part {
 		key := contentRecordKey{resource, id}
-		if _, missing := base[key]; missing {
-			return ErrConcurrentWrite
+		if _, conflict := base[key]; conflict {
+			index := changes[key]
+			if kind != "notification" || index < 0 || !locked[id].exists {
+				return ErrConcurrentWrite
+			}
+			n, ok := any(&items[resource][index]).(*domain.Notification)
+			if !ok || !resolveIssueRead(ctx, key, locked[id].raw, n) {
+				return ErrConcurrentWrite
+			}
 		}
 		if index := changes[key]; index >= 0 {
 			if err := writeContentRecord(ctx, tx, workspace, kind, resource, items[resource][index], locked[id]); err != nil {
@@ -144,8 +157,8 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 		key := contentRecordKey{resource, id}
 		// The callback can write outside the loaded window, including
 		// notices for a parent. Only loaded rows have a preimage to check.
-		if before, ok := base[key]; ok && before.stored != sha256.Sum256(raw) {
-			return ErrConcurrentWrite
+		if before, ok := base[key]; ok && before.stored == sha256.Sum256(raw) {
+			delete(base, key)
 		}
 		if owner != nil {
 			if len(raw) > metadataWorkBytes()/8 {
@@ -156,7 +169,6 @@ func lockChanged(ctx context.Context, tx *sqlTx, workspace, kind, resource strin
 			}
 		}
 		locked[id] = lockedContentRow{raw: raw, version: version, exists: true}
-		delete(base, key)
 	}
 	return rows.Err()
 }

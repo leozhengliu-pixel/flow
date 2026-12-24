@@ -2398,7 +2398,7 @@ func advanceCycleSchedule(data *domain.Bootstrap, teamID string, now time.Time) 
 	ensureUpcomingCycles(data, teamID, now)
 }
 
-func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activity domain.ActivityEvent, comment *domain.Comment) {
+func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activity domain.ActivityEvent, comment *domain.Comment, plans ...*store.PostCommitPlan) {
 	if activity.ID == "" {
 		return
 	}
@@ -2461,7 +2461,26 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		}
 		groupKey := recipientID + ":" + issue.ID + ":" + category
 		notification := domain.Notification{ID: "notification_" + activity.ID + "_" + recipientID + "_" + category, RecipientID: recipientID, Type: kind, Category: category, GroupKey: groupKey, OccurrenceCount: 1, LatestActorIDs: []string{activity.Actor.ID}, SourceType: sourceType, SourceID: sourceID, IssueID: issue.ID, CommentID: commentID, ActivityID: activity.ID, Actor: activity.Actor, CreatedAt: activity.CreatedAt, UpdatedAt: activity.CreatedAt}
-		if existing := aggregatableNotification(data, groupKey, activity.CreatedAt); existing != nil {
+		// Only the sole eligible group has a known result if a read
+		// commits after selection. Match the recipient independently of the group key.
+		var existing, read *domain.Notification
+		multiple := false
+		for i := len(data.Notifications) - 1; i >= 0; i-- {
+			item := &data.Notifications[i]
+			if item.RecipientID != recipientID || item.IssueID != issue.ID || item.GroupKey != groupKey {
+				continue
+			}
+			if canAggregateNotification(item, groupKey, activity.CreatedAt) {
+				if existing != nil {
+					multiple = true
+					break
+				}
+				existing = item
+			} else if read == nil && item.ID == notification.ID && item.ReadAt != nil && item.ArchivedAt == nil && item.DeletedAt == nil {
+				read = item
+			}
+		}
+		if existing != nil {
 			existing.OccurrenceCount++
 			existing.Actor = activity.Actor
 			existing.LatestActorIDs = appendUnique(existing.LatestActorIDs, activity.Actor.ID)
@@ -2469,8 +2488,14 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 				existing.LatestActorIDs = existing.LatestActorIDs[len(existing.LatestActorIDs)-3:]
 			}
 			existing.SourceType, existing.SourceID, existing.CommentID, existing.ActivityID, existing.UpdatedAt = sourceType, sourceID, commentID, activity.ID, activity.CreatedAt
+			if !multiple && len(plans) > 0 {
+				plans[0].RecordIssueOccurrence(*existing, notification)
+			}
 			notification = *existing
 		} else {
+			if read != nil && len(plans) > 0 {
+				notification.Favorite, notification.FavoritedAt, notification.SnoozedUntil = read.Favorite, read.FavoritedAt, read.SnoozedUntil
+			}
 			data.Notifications = append(data.Notifications, notification)
 		}
 		enqueueNotificationDeliveries(data, notification, preferences)
@@ -2518,10 +2543,14 @@ func categoryEnabled(channel domain.NotificationChannelPreferences, category str
 	enabled, ok := channel.Categories[category]
 	return !ok || enabled
 }
+func canAggregateNotification(item *domain.Notification, groupKey string, now time.Time) bool {
+	return item.GroupKey == groupKey && item.ReadAt == nil && item.DeletedAt == nil && item.ArchivedAt == nil && now.Sub(item.UpdatedAt) <= 6*time.Hour
+}
+
 func aggregatableNotification(data *domain.Bootstrap, groupKey string, now time.Time) *domain.Notification {
 	for index := len(data.Notifications) - 1; index >= 0; index-- {
 		item := &data.Notifications[index]
-		if item.GroupKey == groupKey && item.ReadAt == nil && item.DeletedAt == nil && item.ArchivedAt == nil && now.Sub(item.UpdatedAt) <= 6*time.Hour {
+		if canAggregateNotification(item, groupKey, now) {
 			return item
 		}
 	}

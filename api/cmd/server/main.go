@@ -5333,7 +5333,7 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 		updated = *issue
 		payload.Issue = updated
 		activity := appendIssueUpdateActivity(data, id, changes)
-		appendIssueNotifications(data, *issue, activity, nil)
+		appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		s.stageTriageWork(postCommit, r, data, []domain.Issue{updated})
 		stageIssueCollaborationWork(postCommit, workspace, updated, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
@@ -5497,7 +5497,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			issue.Version++
 			updated = append(updated, *issue)
 			activity := appendIssueUpdateActivity(data, id, changes)
-			appendIssueNotifications(data, *issue, activity, nil)
+			appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		}
 		if !changed {
 			if bounded {
