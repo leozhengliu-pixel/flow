@@ -300,3 +300,37 @@ func TestDocumentSaveCommittedStamp(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentSaveWithDefaultTeamSettings(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	const team, id = "team-defaults", "document-defaults"
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "team fixture"), ws, "test.teams", team, nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, domain.Team{ID: team, Key: "DEF", Name: "Defaults"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	check := func() {
+		t.Helper()
+		var rows int
+		if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND record_key=?", ws, team).Scan(&rows); err != nil || rows != 0 {
+			t.Fatalf("expected derived settings, rows=%d err=%v", rows, err)
+		}
+	}
+	check()
+	projectLinkWrite(t, func(ctx context.Context) error {
+		ctx = WithDocumentUpdateWrite(ContextWithActor(ctx, f.data.Viewer), DocumentUpdateWriteRequest{EditorSave: true})
+		return view.CreatePortfolioDocument(ctx, ws, PortfolioDocumentCreate{}, nil, func(data *domain.Bootstrap) (string, error) {
+			if data.TeamSettings[team].TeamID != team {
+				t.Fatal("missing team defaults")
+			}
+			data.Documents = []domain.Document{{ID: id, SlugID: id, Title: "Team log", TeamIDs: []string{team}, Creator: data.Viewer}}
+			return id, nil
+		})
+	})
+	check()
+	if doc := readFencedAttachment(t, f, ws, id); len(doc.TeamIDs) != 1 || doc.TeamIDs[0] != team {
+		t.Fatal("missing filing team")
+	}
+}

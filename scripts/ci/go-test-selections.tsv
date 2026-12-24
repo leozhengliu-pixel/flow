@@ -1718,6 +1718,7 @@ dialect	./internal/store	TestDocumentSaveRejectsRevokedSessionBeforeCommit
 dialect	./internal/store	TestDocumentSaveSessionExpiresDuringFlush
 dialect	./internal/store	TestDocumentSaveSeveralProjectsAfterSave
 dialect	./internal/store	TestDocumentSaveStaleInstalledSourceRefusesScopedWriter
+dialect	./internal/store	TestDocumentSaveWithDefaultTeamSettings
 dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
