@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -999,24 +1000,45 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 	if !ok {
 		return fmt.Errorf("workspace not found")
 	}
-	remaining := map[string]domain.Bootstrap{}
-	for key, value := range s.workspaces {
-		if key != workspaceKey {
-			remaining[key] = value
-		}
-	}
+	remaining := maps.Clone(s.workspaces)
+	delete(remaining, workspaceKey)
 	nextWorkspaceKey := firstWorkspaceKey(remaining)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if tx.dialect != "sqlite" {
+		user, team := "user_id", "team_id"
+		if tx.dialect == "postgres" {
+			user, team = `user_id COLLATE "C"`, `team_id COLLATE "C"`
+		}
+		if err := lockRows(ctx, tx, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? ORDER BY "+user+" FOR UPDATE", data.Workspace.ID); err != nil {
+			return err
+		}
+		if err := lockRows(ctx, tx, "SELECT user_id FROM team_memberships WHERE workspace_id=? ORDER BY "+team+","+user+" FOR UPDATE", data.Workspace.ID); err != nil {
+			return err
+		}
+	}
 	deleted := map[string]int64{}
-	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ?`, workspaceKey)
+	result, err := tx.ExecContext(ctx, `DELETE FROM workspace_states WHERE workspace_key = ? AND workspace_id = ?`, workspaceKey, data.Workspace.ID)
 	if err != nil {
 		return err
 	}
-	deleted["workspace_states"] = rowsAffected(result)
+	if rowsAffected(result) != 1 {
+		return ErrWorkspaceKeyReused
+	}
+	deleted["workspace_states"] = 1
+	// Withdraw exports while the catalog still names their owners. Keep
+	// object keys until storage maintenance confirms archive deletion.
+	if _, err := tx.ExecContext(ctx, `UPDATE personal_data_exports SET status='expired'
+		WHERE status IN ('queued','running','completed') AND user_id IN (
+			SELECT user_id FROM workspace_memberships WHERE workspace_id=?
+			UNION SELECT user_id FROM workspace_departures WHERE workspace_id=?
+			UNION SELECT user_id FROM scim_user_roles WHERE workspace_id=?
+		)`, data.Workspace.ID, data.Workspace.ID, data.Workspace.ID); err != nil {
+		return err
+	}
 	for _, table := range []string{"team_memberships", "workspace_memberships", "workspace_departures", "workspace_invitations"} {
 		result, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE workspace_id = ?`, data.Workspace.ID)
 		if err != nil {
@@ -1040,6 +1062,13 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 			counts[table] += n
 		}
 	}
+	s.forgetCatalogWorkspaceLocked(workspaceKey, remaining, nextWorkspaceKey)
+	return nil
+}
+
+// Both the deleting server and a peer finishing the purge discard the same
+// installed state under the workspace write locks.
+func (s *SQLiteStore) forgetCatalogWorkspaceLocked(workspaceKey string, remaining map[string]domain.Bootstrap, nextWorkspaceKey string) {
 	s.forgetChatSnapshotFlag(workspaceKey)
 	s.issueGroupCounts.drop(workspaceKey)
 	s.workspaces = remaining
@@ -1068,7 +1097,6 @@ func (s *SQLiteStore) removeWorkspaceFromCatalog(ctx context.Context, workspaceK
 		}
 	}
 	s.lastWorkspaceKey = nextWorkspaceKey
-	return nil
 }
 
 // ---------------------------------------------------------------- rows
@@ -1082,28 +1110,40 @@ func (s *SQLiteStore) PurgeWorkspaceRows(ctx context.Context, target WorkspacePu
 	if target.Key == "" || target.ID == "" {
 		return fmt.Errorf("purge needs the workspace URL key and ID")
 	}
-	var data domain.Bootstrap
-	var ok bool
+	// The catalog commit can precede delivery of the deletion event.
+	id, err := s.WorkspaceIDForKey(ctx, target.Key)
+	if err == nil {
+		if id != target.ID {
+			return ErrWorkspaceKeyReused
+		}
+		return fmt.Errorf("workspace %s is still in the catalog", target.ID)
+	}
+	if !errors.Is(err, ErrAuthForbidden) {
+		return err
+	}
+	if s.HasWorkspace(target.Key) {
+		if err := s.lockWorkspaceWritesContext(ctx); err != nil {
+			return err
+		}
+		if data, ok := s.workspaces[target.Key]; ok {
+			if data.Workspace.ID != target.ID {
+				s.unlockWorkspaceWrites()
+				return ErrWorkspaceKeyReused
+			}
+			remaining := maps.Clone(s.workspaces)
+			delete(remaining, target.Key)
+			s.forgetCatalogWorkspaceLocked(target.Key, remaining, firstWorkspaceKey(remaining))
+		}
+		s.unlockWorkspaceWrites()
+		s.publishWorkspaceEvent(ctx, target.Key, "workspace.deleted", target.ID, map[string]string{"urlKey": target.Key})
+	}
 	if s.BoundedMetadataEnabled() {
 		var release func()
-		var err error
 		ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
 		if err != nil {
 			return err
 		}
 		defer release()
-		data, ok, err = s.WorkspaceMetadataScoped(ctx, target.Key, MetadataRecordScope{})
-		if err != nil {
-			return err
-		}
-	} else {
-		data, ok = s.BootstrapFor(target.Key)
-	}
-	if ok {
-		if data.Workspace.ID != target.ID {
-			return ErrWorkspaceKeyReused
-		}
-		return fmt.Errorf("workspace %s is still in the catalog", target.ID)
 	}
 	add := func(name string, n int64) {
 		if n != 0 {

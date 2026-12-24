@@ -202,12 +202,12 @@ func (s *SQLiteStore) FinishPersonalDataExport(ctx context.Context, id, objectKe
 }
 
 // LivePersonalDataExports lists the exports of userIDs that are queued,
-// being built or downloadable (every one that has or will have an archive).
+// being built, downloadable or awaiting removal of their archive.
 func (s *SQLiteStore) LivePersonalDataExports(ctx context.Context, userIDs []string) ([]PersonalDataExportRecord, error) {
 	items := []PersonalDataExportRecord{}
 	for start := 0; start < len(userIDs); start += 500 {
 		clause, args := bindList("user_id", userIDs[start:min(start+500, len(userIDs))])
-		page, err := s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE `+clause+` AND status IN ('queued','running','completed') ORDER BY created_at`, args...)
+		page, err := s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE `+clause+` AND (status IN ('queued','running','completed') OR (status='expired' AND object_key<>'')) ORDER BY created_at`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -220,7 +220,7 @@ func (s *SQLiteStore) LivePersonalDataExports(ctx context.Context, userIDs []str
 // object is still kept, and exports stuck before completion past cutoff.
 func (s *SQLiteStore) ExpiredPersonalDataExports(ctx context.Context, now time.Time, limit int) ([]PersonalDataExportRecord, error) {
 	stamp := formatStoredTime(now)
-	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?) ORDER BY created_at LIMIT ?`, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
+	return s.queryPersonalDataExports(ctx, `SELECT `+personalDataExportColumns+` FROM personal_data_exports WHERE (status='expired' AND object_key<>'') OR (status='completed' AND expires_at<?) OR (status IN ('queued','running') AND created_at<?) ORDER BY created_at LIMIT ?`, stamp, formatStoredTime(now.Add(-24*time.Hour)), limit)
 }
 
 // ExpirePersonalDataExport marks an export expired once its object is gone.
