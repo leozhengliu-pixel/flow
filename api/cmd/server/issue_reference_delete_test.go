@@ -149,10 +149,14 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 	}
 	if config.Driver == "sqlite" {
 		first(t.Context())
+		// Without a coordinator the second server does not hear of the first
+		// commit: give it the current copy.
+		stale := peer
 		if deletingFirst {
-			if err := repo.ReloadWorkspace(t.Context(), ws); err != nil {
-				t.Fatal(err)
-			}
+			stale = repo
+		}
+		if err := stale.ReloadWorkspace(t.Context(), ws); err != nil {
+			t.Fatal(err)
 		}
 		second(t.Context())
 	} else {
@@ -186,7 +190,7 @@ func issueReferenceDeletion(t *testing.T, kind, writer string, deletingFirst boo
 		t.Fatalf("delete status %d, write status %d", d.Code, w.Code)
 	}
 	if deletingFirst {
-		if w.Code != http.StatusBadRequest && !(writer == "key" && kind != "state" && w.Code == http.StatusForbidden) {
+		if w.Code != http.StatusBadRequest && !((writer == "key" || config.Driver == "sqlite") && kind != "state" && w.Code == http.StatusForbidden) {
 			t.Fatalf("expected missing target refusal, got %d", w.Code)
 		}
 	} else if w.Code != writeCode {

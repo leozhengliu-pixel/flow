@@ -146,6 +146,8 @@ func TestPinnedReadGuardStoredWorkspaceCallers(t *testing.T) {
 		"team_create_write.go:CreateTeamRecords":                       1,
 		// Only compares the ID of the copy to find the current address.
 		"member_directory.go:memberWorkspaceKey": 2,
+		// Reads the copy just reloaded from SQL and compares its ID.
+		"peer_freshness.go:currentWorkspaceByID": 1,
 		// Under writeMu the directory only plans the subtree's account and
 		// membership locks. syncTeamAncestorMembers rereads eligible members
 		// in SQL and retries if any are outside that set. Authorization uses
