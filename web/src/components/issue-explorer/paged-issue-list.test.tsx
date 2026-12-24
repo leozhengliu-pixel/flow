@@ -763,3 +763,19 @@ it.each(['none', 'counts', 'rows'])('loads counts and rows while hidden and wait
     expect(screen.getByText('Background issue')).toBeVisible()
   } finally { visibility.mockRestore(); vi.useRealTimers() }
 })
+
+it('translates shared issue errors directly, including the session refusal', async () => {
+  localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+  document.body.setAttribute('data-i18n-ignore', '')
+  try {
+    vi.mocked(listIssueRecordGroups).mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+    render(<I18nProvider><PagedIssueList data={makeBootstrap({ issues: [] })} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('无法加载事项')
+    expect(alert).toHaveTextContent('未授权')
+    expect(within(alert).getByRole('button', { name: '重试' })).toBeVisible()
+  } finally {
+    document.body.removeAttribute('data-i18n-ignore')
+    localStorage.removeItem(LOCALE_STORAGE_KEY)
+  }
+})

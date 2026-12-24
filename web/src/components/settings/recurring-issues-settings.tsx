@@ -242,7 +242,7 @@ function RecurringIssuesList({ data, team, onBack, onNavigateSubPath }: Props) {
           {newButton}
         </SettingsRow>
       </SettingsSection>
-      {error && <p className="recurring-issues-error" role="alert">{error} <button type="button" onClick={refresh}>{t("Try again")}</button></p>}
+      {error && <p className="recurring-issues-error" role="alert">{t(error)} <button type="button" onClick={refresh}>{t("Try again")}</button></p>}
       <RecurrenceDialog
         open={Boolean(editing)}
         onOpenChange={(open) => !open && setEditingId("")}

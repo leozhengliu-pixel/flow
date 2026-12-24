@@ -253,7 +253,7 @@ export function RetireTeamForm({
         </p>
 
         {loadingIssues && <p role="status">{t('Loading issues')}</p>}
-        {issuesError && <p role="alert">{issuesError} <button type="button" onClick={retryIssues}>Try again</button></p>}
+        {issuesError && <p role="alert">{t(issuesError)} <button type="button" onClick={retryIssues}>{t("Try again")}</button></p>}
         {openIssues.length > 0 && (
           <section className="retire-team-section">
             <h3>{t("Handle issues")}</h3>

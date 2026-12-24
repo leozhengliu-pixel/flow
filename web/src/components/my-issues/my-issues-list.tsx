@@ -653,7 +653,10 @@ function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[numbe
 }
 
 export function MyIssuesListEmpty() { return <div className={styles.state} role="status"><span className={styles.emptyIcon}><Check size={15}/></span><strong>No issues</strong><p>No issues match this view.</p></div> }
-export function MyIssuesListError({ message, onRetry }: { message: string; onRetry?: () => void }) { return <div className={styles.state} role="alert"><strong>Could not load issues</strong><p>{message}</p>{onRetry && <button type="button" onClick={onRetry}>Try again</button>}</div> }
+export function MyIssuesListError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const t = useOptionalTranslate()
+  return <div className={styles.state} role="alert"><strong>{t('Could not load issues')}</strong><p>{t(message)}</p>{onRetry && <button type="button" onClick={onRetry}>{t('Try again')}</button>}</div>
+}
 
 const EMPTY_SET = new Set<string>()
 const EMPTY_ERRORS = new Map<string, string>()
