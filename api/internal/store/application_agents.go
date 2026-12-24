@@ -335,6 +335,10 @@ func revokeApplicationCredentialsTx(ctx context.Context, tx *sqlTx, workspace, u
 	return data, nil
 }
 
+func isApplicationUserID(id string) bool {
+	return strings.HasPrefix(id, "app_")
+}
+
 func (s *SQLiteStore) decorateAppUser(ctx context.Context, u *domain.User) error {
 	_, err := s.resolveAppUser(ctx, u)
 	return err
@@ -343,7 +347,7 @@ func (s *SQLiteStore) decorateAppUser(ctx context.Context, u *domain.User) error
 // Return the same installation that supplied the user so credential policy
 // can check its workspace, scopes and grants without a second projection.
 func (s *SQLiteStore) resolveAppUser(ctx context.Context, u *domain.User) (domain.ApplicationInstallation, error) {
-	if !strings.HasPrefix(u.ID, "app_") {
+	if !isApplicationUserID(u.ID) {
 		return domain.ApplicationInstallation{}, nil
 	}
 	if s.BoundedMetadataEnabled() {

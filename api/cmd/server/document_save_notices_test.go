@@ -181,11 +181,14 @@ func TestDocumentSaveKeepsAReadNotice(t *testing.T) {
 // must reach the same people as a save that reads all records with SQL.
 func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 	f := newDocumentNoticeFixture(t)
+	_, app := f.applicationIn(t, []string{f.private}, "read", "write")
 	person := func(name, role string, teams ...string) string {
 		_, user := resourceAccessScaleJoin(t, f.scalePlatformFixture, name, strings.ReplaceAll(strings.ToLower(name), " ", "-")+"@people.example.test", role, teams...)
 		return user.ID
 	}
 	names := map[string]string{
+		// Subscribed and mentioned, but applications receive neither notice.
+		app.SubjectUserID:                     "application",
 		person("Member", "member", f.private): "member",
 		// Mentioned, but not subscribed.
 		person("Quiet member", "member", f.private):   "quiet member",
@@ -252,9 +255,16 @@ func TestDocumentSaveReachesTheSamePeople(t *testing.T) {
 			t.Fatalf("%s: %d %s", label, answer.Code, answer.Body)
 		}
 		check(label)
+		var saved domain.Document
+		if err := json.Unmarshal(answer.Body.Bytes(), &saved); err != nil || saved.UpdatedBy == nil || saved.UpdatedBy.ID != f.data.Viewer.ID {
+			t.Fatalf("%s: unexpected editor %+v: %v", label, saved.UpdatedBy, err)
+		}
 		var got []string
 		for _, notice := range f.notices(t, strings.TrimPrefix(way.saves.path, "/api/documents/")) {
 			if notice.Type == notificationDocumentChanges || notice.Type == notificationDocumentMention {
+				if notice.Actor.ID != saved.UpdatedBy.ID || notice.Actor.App {
+					t.Errorf("%s: notice actor %q, want editor %q", label, notice.Actor.ID, saved.UpdatedBy.ID)
+				}
 				got = append(got, notice.Type+" to "+names[notice.RecipientID])
 			}
 		}

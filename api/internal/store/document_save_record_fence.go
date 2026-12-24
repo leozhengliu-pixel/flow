@@ -495,6 +495,9 @@ func (e *residentDocumentEdit) readSaveMemberships(ctx context.Context, tx *sqlT
 		if err != nil {
 			return err
 		}
+		// Notices skip applications before checking grants. Only the editor
+		// needs the full application lookup, already done by readSavePrincipal.
+		member.User.App = isApplicationUserID(member.User.ID)
 		if err := e.owner.reserve(ctx, uint64(len(member.User.Email)+len(member.User.DisplayName)+len(member.User.Name)+len(member.User.AvatarURL))+2048); err != nil {
 			return err
 		}
