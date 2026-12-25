@@ -2700,6 +2700,7 @@ dialect	./internal/store	TestPointLabelDeleteGroupReadBound
 dialect	./internal/store	TestPointLabelDeleteSessionScratch
 dialect	./internal/store	TestPointLabelDeleteSuspendedMember
 dialect	./internal/store	TestPointPolicyLiveReadPool
+dialect	./internal/store	TestPointProjectAndIssueSessionDefaults
 dialect	./internal/store	TestPointProjectArchiveAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointProjectArchiveBatch
 dialect	./internal/store	TestPointProjectArchiveFallbackSettingsChange
