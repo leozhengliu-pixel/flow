@@ -520,17 +520,33 @@ func (e *toolInternalError) Error() string {
 	return fmt.Sprintf("The change could not be saved because of an internal server error (request id %s). Try again later.", e.requestID)
 }
 
+type toolBusyError struct {
+	cause error
+}
+
+func (e *toolBusyError) Error() string { return "The workspace is busy, retry in a moment" }
+func (e *toolBusyError) Unwrap() error { return e.cause }
+
 // publicToolError is the error a tool call reports to an MCP client or an
 // agent model. Tool errors are written for the caller ("issue not found",
 // "title is required"), except database, driver and object-storage errors
 // (isInternalError) and 500s from REST handlers run in process. Those
 // errors are logged with a safe cause code and a server-generated ID.
 func publicToolError(ctx context.Context, tool string, err error) error {
+	var busy *toolBusyError
+	if err == nil || errors.As(err, &busy) {
+		return err
+	}
+	var projection workspaceProjectionError
+	read := errors.As(err, &projection) || agentChangeToolAccess()[agentToolBaseName(tool)] == "read"
+	if read && (storeReadRetryAfter(err) > 0 || store.InteractiveWrite(ctx) && isRetryableBusy(err)) {
+		return &toolBusyError{cause: err}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return errNotFound
 	}
 	var handlerErr *internalHandlerError
-	if err == nil || !isInternalError(err) && !errors.As(err, &handlerErr) {
+	if !isInternalError(err) && !errors.As(err, &handlerErr) {
 		return err
 	}
 	logger := requestLoggerFrom(ctx)

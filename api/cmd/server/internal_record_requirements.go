@@ -120,7 +120,7 @@ func (s *server) internalAuthorizeRequester(r *http.Request, actor mcpActor) err
 	}
 	user, err := s.store.UserByID(r.Context(), actor.AuthorizationUserID)
 	if err != nil || !user.Active {
-		return fmt.Errorf("requester access was revoked")
+		return toolAccessError(err, "requester access was revoked")
 	}
 	// Both principals and the handler use the same bounded decode.
 	prepareAuthorizationBody(r)
@@ -160,11 +160,11 @@ func (s *server) internalToolActor(ctx context.Context, actor mcpActor) (mcpActo
 	// replace the application's attribution with the requesting person.
 	application, access, err := s.store.IssueQueryAccess(ctx, actor.WorkspaceKey, actor.User.ID)
 	if err != nil || !application.Viewer.Active {
-		return actor, fmt.Errorf("application access was revoked")
+		return actor, toolAccessError(err, "application access was revoked")
 	}
 	requester, _, err := s.store.IssueQueryAccess(ctx, actor.WorkspaceKey, actor.AuthorizationUserID)
 	if err != nil || !requester.Viewer.Active {
-		return actor, fmt.Errorf("requester access was revoked")
+		return actor, toolAccessError(err, "requester access was revoked")
 	}
 	actor.requester = &requester
 	teams := slices.Clone(access.VisibleTeamIDs)

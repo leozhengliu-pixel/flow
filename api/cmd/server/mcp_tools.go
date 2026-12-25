@@ -65,7 +65,7 @@ func (s *server) requesterView(ctx context.Context, actor mcpActor, data domain.
 	}
 	viewer, err := s.store.UserByID(ctx, actor.AuthorizationUserID)
 	if err != nil || !viewer.Active {
-		return data, fmt.Errorf("requester access was revoked")
+		return data, toolAccessError(err, "requester access was revoked")
 	}
 	data.Viewer = viewer
 	data.ViewerRole, _, err = s.store.WorkspaceRole(ctx, data.Workspace.ID, viewer.ID)
@@ -90,7 +90,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if actor.APIKey.ID != "" && actor.APIKey.SecretHash != "" {
 			authentication, authErr := s.recheckAdmittedAPIKey(ctx, actor.WorkspaceKey, authenticatedCredential{userID: actor.User.ID, apiKey: &actor.APIKey})
 			if authErr != nil || known && !mcpToolAllowed(tool, authentication.Key, false, args) {
-				return nil, fmt.Errorf("credential access was revoked")
+				return nil, toolAccessError(authErr, "credential access was revoked")
 			}
 			authentication.User.Via = actor.User.Via
 			actor.User, actor.APIKey = authentication.User, authentication.Key
@@ -545,7 +545,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	}
 	data, access, err := s.store.IssueQueryAccess(ctx, actor.WorkspaceKey, userID)
 	if err != nil {
-		return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
+		return domain.Bootstrap{}, toolAccessError(err, "workspace access denied")
 	}
 	fields := []string{"users", "members", "labels", "cycles", "cycleSettings", "projects", "releases", "issueSuggestions"}
 	if name == "get_team" {
@@ -688,6 +688,17 @@ func accessRole(data domain.Bootstrap, userID string) string {
 
 func (s *server) mcpWorkspaceData(ctx context.Context, actor mcpActor) (domain.Bootstrap, error) {
 	return s.mcpWorkspaceDataFrom(ctx, actor, s.store.PagedWorkspaceMetadata)
+}
+
+// toolAccessError keeps a failed read distinct from an access decision.
+func toolAccessError(err error, denial string) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if storeReadRetryAfter(err) != 0 || isRetryableBusy(err) {
+		return workspaceProjectionError{cause: err}
+	}
+	return errors.New(denial)
 }
 
 // workspaceProjectionError preserves the store cause for classification. Its

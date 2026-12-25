@@ -62,7 +62,7 @@ func TestToolRequestViewWait(t *testing.T) {
 					if !errors.Is(err, context.Canceled) || refused() {
 						t.Fatalf("cancel: %v, refused=%v", err, refused())
 					}
-				} else if !errors.Is(err, store.ErrColdMetadataBusy) || !refused() {
+				} else if !errors.Is(err, store.ErrColdMetadataBusy) || !refused() || !strings.Contains(err.Error(), "retry") {
 					t.Fatalf("wait: %v, refused=%v", err, refused())
 				}
 			case <-time.After(time.Second):
@@ -104,5 +104,32 @@ func TestToolRequestSlotWait(t *testing.T) {
 	}
 	if held.Err() != nil || len(l.slots) != 1 {
 		t.Fatal("slot wait affected the running call")
+	}
+}
+
+func TestToolRequestBusyOrDenied(t *testing.T) {
+	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Time{})
+	for _, err := range []error{store.ErrColdMetadataBusy, store.ErrMetadataWorkBudget, store.ErrDatabaseUnavailable} {
+		got := publicToolError(ctx, "list_views", workspaceProjectionError{cause: err})
+		if !errors.Is(got, err) || !strings.Contains(got.Error(), "busy") || !strings.Contains(got.Error(), "retry") {
+			t.Errorf("read refusal: %v", got)
+		}
+	}
+	if got := publicToolError(ctx, "list_views", workspaceProjectionError{cause: store.ErrAuthForbidden}); got.Error() != "workspace access denied" {
+		t.Fatal(got)
+	}
+}
+
+func TestToolRequestCredentialCheck(t *testing.T) {
+	s, actor := toolWaitFixture(t)
+	actor.APIKey.ID = "missing"
+	actor.APIKey.SecretHash = "missing"
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if _, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{}); err == nil || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("credential read: %v", err)
+	}
+	if _, err := s.callFlowTool(t.Context(), actor, "list_issues", map[string]any{}); err == nil || err.Error() != "credential access was revoked" {
+		t.Fatalf("missing credential: %v", err)
 	}
 }
