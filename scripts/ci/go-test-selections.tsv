@@ -2656,6 +2656,7 @@ dialect	./internal/store	TestPointDocumentRestoreChatChanged
 dialect	./internal/store	TestPointDocumentRestoreCredentials
 dialect	./internal/store	TestPointDocumentRestoreDuringCallback
 dialect	./internal/store	TestPointDocumentRestoreJournalBaseline
+dialect	./internal/store	TestPointDocumentRestorePersistsProjectResources
 dialect	./internal/store	TestPointFencesLockEpochLast
 dialect	./internal/store	TestPointLabelDeleteAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointLabelDeleteCatalogPages
