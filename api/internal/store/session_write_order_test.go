@@ -29,7 +29,7 @@ func TestSummaryFallbackSessionOrder(t *testing.T) {
 		switch {
 		case strings.Contains(q, "email_verified_at,active,deleted_at FROM auth_users WHERE id="):
 			order = append(order, "account")
-		case strings.Contains(q, "SELECT expires_at FROM auth_sessions WHERE token_hash="):
+		case strings.Contains(q, "SELECT created_at,expires_at FROM auth_sessions WHERE token_hash="):
 			order = append(order, "session")
 		case strings.Contains(q, "THEN data ELSE NULL END FROM workspace_states WHERE workspace_key="):
 			order = append(order, "root")
