@@ -468,6 +468,12 @@ function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceData
   return data === current.data && deletedLabels === current.deletedLabels ? current : { data, deletedLabels };
 }
 
+// Server timestamps are UTC. Preserve fractional seconds beyond milliseconds.
+function newerSettings(next?: UserSettings, shown?: UserSettings) {
+  const instant = (value?: UserSettings) => value?.updatedAt?.replace(/Z$/, '') ?? '';
+  return instant(next) > instant(shown);
+}
+
 function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const location = useLocation(),
     navigateTo = useRouteNavigation(),
@@ -2388,8 +2394,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }
           if (personalEdit) {
             const settings = await fetchUserSettings(workspace);
-            if (answerAtStart !== settingsAnswer.current) return;
+            const answered = answerAtStart !== settingsAnswer.current;
             setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, activeSync)
+              && (!answered || newerSettings(settings, current.userSettings[viewerId]))
               ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
               : current);
             return;
@@ -2559,7 +2566,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         let merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
-        if (keepSettings) {
+        if (keepSettings && !newerSettings(merged.userSettings[viewerId], current.userSettings[viewerId])) {
           merged = { ...merged, userSettings: { ...merged.userSettings, [viewerId]: current.userSettings[viewerId] } };
         }
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
