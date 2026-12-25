@@ -239,7 +239,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		"../../cmd/server/settings_features.go":               "6a5385e21ca847b4778f3a254b3f706a91d7e2ddb9e1373dc13ecec4f29e7b3e",
-		"authz_epoch.go":                                      "b27874d74c584cb3cd59c692db0d95be1e9d1c9b903beb67dde7def3f7f0a377",
+		"authz_epoch.go":                                      "17cef29d3a80d6dbc2fa4c4ade10910d9f9cf81319ecb5f5ce42be276d27ad29",
 		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
 		"database.go":                                         "af3dce259e661e04c9b850a30c62d92b5e2e4726a607efabe98208b09a792621",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
@@ -266,7 +266,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "333492e223dc6cac72956d95b78c975e1ecd320a4adbcd7c68b9792a45c42e4a",
+		"issue_delete_point.go":                 "347e249cd82c9ea4aa46003687e9df8008423933e290ec41915321f2d3356aa8",
 		"issue_create_session.go":               "3ec8a19c177bc25ad90d3cb64571b18eb05f6a4e056a7bd35a2250299bbf1cd2",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
@@ -288,7 +288,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "39fff05375dd8e13ad35fc7605a6da9dcd1575df54f6d7a30e86469a9b033c46",
+		"cycle_schedule_write.go":        "a355f4bfe35a387b51f575ee30d5f54b55963d68ae5a8c1e7d3c6f9ccffade72",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -403,7 +403,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
-		"issue_read_snapshot.go": "382e3f31433ff039920ac04c7c19aeea79cf803a820290679b9ee9b30ef00136",
+		"issue_read_snapshot.go": "198b92fed4ff9af36e93be5bfc89e9dbbe1fb17e9f034ee3f59d9d91f884b629",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "49f53c4c464c1454cf55d46fc72fc55ae6190af6f9fdc001ecf1dc8ed6ab918a",
 		// The viewer join requires the same database, workspace and repeatable snapshot.

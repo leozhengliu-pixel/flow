@@ -328,11 +328,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	}
 	deletion, deleting := profile.(*issueDeleteImage)
 	sessionDelete := deleting && deletion.session != nil
-	simpleDelete := sessionDelete
+	simpleDelete := sessionDelete && deletion.session.rowTrashAt.workspaceID != ""
 	// Older metadata writers can add links without locking the issue. Keep
 	// their workspace coordinator. Without one the process lock is still
 	// required. Never dispatch a complex delete after its callback ran.
-	optimisticDelete := sessionDelete && s.coordinator != nil
+	optimisticDelete := simpleDelete && s.coordinator != nil
 	portfolioDocument, pointDocument := profile.(*portfolioDocumentImage)
 	pointDocument = pointDocument && s.SmallRecordWritesEnabled()
 	if pointDocument {
@@ -523,6 +523,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if baseStamp.workspaceID != attempt.data.Workspace.ID {
 			return ErrResourceAccessChanged
+		}
+		if simpleDelete && deletion.session.rowTrashAt != baseStamp {
+			// Trash storage may have changed since session binding. Let
+			// the family writer check the root before it locks any issue.
+			return errIssueDeleteComplex
 		}
 		if !pointDocument && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale

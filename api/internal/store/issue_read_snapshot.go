@@ -55,6 +55,7 @@ type WriteCollections struct {
 	Documents, Projects, Cycles       bool
 	documents                         sql.NullString
 	inlineDocuments, projects, cycles int
+	trash                             *sql.NullString
 }
 
 func (c WriteCollections) NeedsInstalledWrite() bool {

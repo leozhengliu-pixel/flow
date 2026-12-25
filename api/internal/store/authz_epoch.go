@@ -317,6 +317,10 @@ func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metada
 			query += ",CASE WHEN " + journalNoInlineArraySQL(s.dialect, "data", "projects") + " THEN 0 ELSE 1 END"
 			dest = append(dest, &fields.projects)
 		}
+		if fields.trash != nil {
+			query += "," + s.jsonText("data", metadataCollectionsKey+".trash")
+			dest = append(dest, fields.trash)
+		}
 		if fields.Cycles {
 			query += ",CASE WHEN " + journalNoInlineArraySQL(s.dialect, "data", "cycles") + " THEN 0 ELSE 1 END"
 			dest = append(dest, &fields.cycles)
