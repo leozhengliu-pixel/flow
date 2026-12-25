@@ -432,6 +432,12 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 			defer releaseInput()
 			return s.handleBudgetedCollaboration(ctx, r, client, messageType, message)
 		}()
+		// Only text commands join documents. A busy join closes the whole
+		// socket so every editor can resume from its saved updates.
+		if messageType == websocket.MessageText && (storeReadRetryAfter(err) > 0 || errors.Is(err, errRealtimeBudget)) {
+			client.closeForRetry()
+			break
+		}
 		if errors.Is(err, errRealtimeBudget) {
 			break
 		}
@@ -488,7 +494,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	s.realtime.mu.Unlock()
 	if !revoked && client.checkCredential != nil {
 		valid, err := client.checkCredential()
-		if databaseReadUnavailable(err) {
+		if storeReadRetryAfter(err) > 0 {
 			return err
 		}
 		revoked = !valid
@@ -497,6 +503,10 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		sendSocketJSON(client, map[string]any{"type": "document.revoked", "documentId": command.DocumentID, "issueId": command.IssueID})
 		return nil
 	}
+	// Upgrades bypass the normal read middleware. Track each join separately
+	// so the store can distinguish contention from a permanent size refusal.
+	joinCtx, _ := s.store.WithMetadataReadDemand(r.Context())
+	r = r.WithContext(joinCtx)
 	var contentState string
 	var bodyAccess documentBodySocketAccess
 	readOnly := false
@@ -673,7 +683,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		raw := encodeCollaborationSync(message, size)
 		sent := make(chan error, 1)
 		if !client.enqueue(realtimeSocketMessage{data: raw, sent: sent, documentID: command.DocumentID}, false) {
-			return errors.New("collaboration queue exceeded")
+			return fmt.Errorf("%w: collaboration queue exceeded", errRealtimeBudget)
 		}
 		timer := time.NewTimer(6 * time.Second)
 		defer timer.Stop()
@@ -684,7 +694,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 			bytes = 0
 			return err
 		case <-timer.C:
-			return errors.New("collaboration writer timed out")
+			return fmt.Errorf("collaboration writer timed out: %w", context.DeadlineExceeded)
 		case <-r.Context().Done():
 			return r.Context().Err()
 		}
