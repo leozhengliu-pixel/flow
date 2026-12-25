@@ -1658,6 +1658,7 @@ dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
 dialect	./internal/store	TestBatchRowLockOrder
 dialect	./internal/store	TestBehindCopyWithMatchingRevision
+dialect	./internal/store	TestBodyPolicyExclusiveEpochInitialization
 dialect	./internal/store	TestBootstrapBodyProjectionAdmission
 dialect	./internal/store	TestBootstrapBodyProjectionAuditedTimestamps
 dialect	./internal/store	TestBootstrapBodyProjectionDerivedForeignNonceLiteral

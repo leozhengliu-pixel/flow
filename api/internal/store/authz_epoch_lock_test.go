@@ -526,3 +526,49 @@ func TestAuthzEpochLockPolicyWritersDoNotDeadlock(t *testing.T) {
 		}
 	})
 }
+
+func TestBodyPolicyExclusiveEpochInitialization(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	ws := f.data.Workspace
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_authz_epochs WHERE workspace_id=?", ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := readAuthzEpoch(ctx, f.db, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	inserted, rechecked := false, false
+	observe := WithSQLStatementObserver(ctx, func(q string) {
+		switch {
+		case strings.HasPrefix(q, "INSERT INTO workspace_authz_epochs"):
+			if f.dialect != "sqlite" {
+				// A peer wins initialization between the first read and insert.
+				if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0)", ws.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inserted = true
+		case inserted && strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs"):
+			// Check the lock held by the insert itself, before the next read.
+			if f.dialect == "mysql" {
+				probeAttachmentEpoch(t, f.SQLiteStore, ws.ID, true)
+			}
+			rechecked = true
+		}
+	})
+	if err := f.lockBodyPolicy(observe, tx, ws.URLKey, epoch, authzEpochLockClause(tx.dialect, authzEpochExclusive)); err != nil {
+		t.Fatal(err)
+	}
+	if !inserted || !rechecked {
+		t.Fatalf("inserted %t, rechecked %t", inserted, rechecked)
+	}
+	if f.dialect != "sqlite" {
+		probeAttachmentEpoch(t, f.SQLiteStore, ws.ID, true)
+	}
+}
