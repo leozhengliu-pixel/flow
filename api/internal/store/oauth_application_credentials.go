@@ -105,7 +105,7 @@ func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace,
 			actor = "app"
 			issuerID = cmp.Or(app.CredentialsAuthorizedBy, app.CreatorID)
 			if lock != "" && issuerID != plannedIssuer {
-				return current, ErrAuthForbidden
+				return current, errOAuthCredentialPlan
 			}
 			key.ClientSecretHash = tokenHash(app.ClientSecret)
 		} else {
@@ -121,12 +121,13 @@ func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace,
 		if actor != "app" && actor != "user" {
 			return current, ErrAuthForbidden
 		}
-		if requested == nil {
+		wanted := requested
+		if wanted == nil {
 			// admin / timeSchedule:write are user-actor scopes; an app's
 			// default token carries only the scopes an app actor can hold.
-			requested = slices.DeleteFunc(slices.Clone(app.Scopes), domain.UserOnlyOAuthScope)
+			wanted = slices.DeleteFunc(slices.Clone(app.Scopes), domain.UserOnlyOAuthScope)
 		}
-		scopes, err := domain.NormalizeApplicationScopes(requested)
+		scopes, err := domain.NormalizeApplicationScopes(wanted)
 		if err != nil || slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(app.Scopes, scope) }) {
 			return current, ErrAuthForbidden
 		}
@@ -134,37 +135,52 @@ func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace,
 		if err != nil {
 			return current, err
 		}
+		var installation domain.ApplicationInstallation
+		var installed bool
+		if actor == "app" {
+			// Decoding an installation may reuse its scope slice. Keep the token scopes separate.
+			installation = domain.ApplicationInstallation{ClientID: clientID, Name: app.Name, AvatarURL: app.LogoURL, InstalledBy: issuerID, AllPublicTeams: true, Scopes: slices.Clone(scopes), Active: true}
+			var raw []byte
+			installationLock := lock
+			if clientGrant && lock != "" {
+				// Uninstall holds the installation before retiring its account.
+				installationLock += " NOWAIT"
+			}
+			err := tx.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND client_id=?`+installationLock, workspace, clientID).Scan(&raw)
+			switch {
+			case err == nil:
+				installed = true
+				if err := json.Unmarshal(raw, &installation); err != nil {
+					return current, err
+				}
+				if clientGrant && lock != "" && installation.UserID != plannedUser {
+					return current, errOAuthCredentialPlan
+				}
+				if !installation.Active {
+					return current, ErrAuthForbidden
+				}
+				if clientGrant {
+					if err := oauthActiveMembership(ctx, tx, current.Workspace.ID, installation.UserID, lock); err != nil {
+						return current, err
+					}
+				}
+			case IsOAuthNotFound(err):
+				if plannedUser != "" {
+					return current, errOAuthCredentialPlan
+				}
+			case clientGrant && (databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572"):
+				return current, errOAuthCredentialPlan
+			default:
+				return current, err
+			}
+		}
 		if approved != nil && !approved(&policy, clientID, scopes) {
 			return current, ErrAuthForbidden
 		}
 		key.SubjectUserID, key.CreatorID, key.IssuedByUserID = issuerID, issuerID, issuerID
 		key.Actor, key.OAuthClientID, key.Scopes = actor, clientID, scopes
 		if actor == "app" {
-			// A copy: decoding an existing installation below reuses this
-			// slice's backing array, which would overwrite the token's scopes.
-			installation := domain.ApplicationInstallation{ClientID: clientID, Name: app.Name, AvatarURL: app.LogoURL, InstalledBy: issuerID, AllPublicTeams: true, Scopes: slices.Clone(scopes), Active: true}
-			var raw []byte
-			installationLock := lock
-			if plannedUser != "" {
-				// Uninstall holds the installation before retiring its account.
-				installationLock += " NOWAIT"
-			}
-			err := tx.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND client_id=?`+installationLock, workspace, clientID).Scan(&raw)
-			if err == nil {
-				if err := json.Unmarshal(raw, &installation); err != nil {
-					return current, err
-				}
-				if !installation.Active {
-					return current, ErrAuthForbidden
-				}
-				if clientGrant {
-					if lock != "" && installation.UserID != plannedUser {
-						return current, ErrAuthForbidden
-					}
-					if err := oauthActiveMembership(ctx, tx, current.Workspace.ID, installation.UserID, lock); err != nil {
-						return current, err
-					}
-				}
+			if installed {
 				if slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(installation.Scopes, scope) }) {
 					installation.Scopes = slices.Clone(installation.Scopes)
 					for _, scope := range scopes {
@@ -178,16 +194,11 @@ func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace,
 						return current, err
 					}
 				}
-			} else if IsOAuthNotFound(err) {
-				if plannedUser != "" {
-					return current, ErrAuthForbidden
-				}
+			} else {
 				current, installation, err = s.installApplicationTx(ctx, tx, lock, current, installation, "")
 				if err != nil {
 					return current, err
 				}
-			} else {
-				return current, err
 			}
 			key.SubjectUserID, key.CreatorID = installation.UserID, installation.UserID
 			key.TeamRestriction = "application"

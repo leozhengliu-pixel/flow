@@ -625,9 +625,10 @@ func (t *oauthMetadataBoundedTx) close() {
 // the attempt has no side effects yet and may run again.
 var errOAuthMetadataStale = fmt.Errorf("%w: installed OAuth metadata image is stale", ErrConcurrentWrite)
 
-// boundedOAuthMetadataTransaction is oauthMetadataTransaction for the bounded
-// store. The callback runs once at most: only a stale image found before it
-// runs is retried.
+// Credential issuance verifies its lock plan before approval or any writes.
+var errOAuthCredentialPlan = fmt.Errorf("%w: application credential locks need a fresh plan", ErrConcurrentWrite)
+
+// boundedOAuthMetadataTransaction is oauthMetadataTransaction for the bounded store.
 func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	apply := func() error {
@@ -710,6 +711,12 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		}
 		return publication.Install()
 	}
+	return s.oauthMetadataAttempts(ctx, workspace, apply)
+}
+
+// Only repeat checks made before any externally visible callback or write.
+// Each attempt releases the transaction and workspace locks before backing off.
+func (s *SQLiteStore) oauthMetadataAttempts(ctx context.Context, workspace string, apply func() error) error {
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {
@@ -717,7 +724,13 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		} else {
 			err = apply()
 		}
-		if !errors.Is(err, errOAuthMetadataStale) || attempt >= fullMutationAttempts {
+		if attempt >= fullMutationAttempts || err == nil {
+			return err
+		}
+		if errors.Is(err, errOAuthMetadataStale) {
+			continue
+		}
+		if !errors.Is(err, errOAuthCredentialPlan) || concurrentWriteBackoff(ctx, attempt) != nil {
 			return err
 		}
 	}
