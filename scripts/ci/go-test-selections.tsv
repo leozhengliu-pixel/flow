@@ -2285,6 +2285,7 @@ dialect	./internal/store	TestIssueUncertainCommitKeepsUnknownSentinel
 dialect	./internal/store	TestIssueUpdateChecksPolicyAfterLocks
 dialect	./internal/store	TestIssueUpdateConflictRetry
 dialect	./internal/store	TestIssueUpdateContentRows
+dialect	./internal/store	TestIssueUpdateInlineProjectRootOrder
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterFamily
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterInbox
 dialect	./internal/store	TestIssueUpdateLocksParentFirst
