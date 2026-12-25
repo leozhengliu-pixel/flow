@@ -1192,6 +1192,8 @@ func TestIssueRowWriteRetainedGroups(t *testing.T) {
 	for _, path := range []string{"copy", "fallback", "receipt"} {
 		t.Run(path, func(t *testing.T) {
 			f := newIssueRowFixture(t)
+			// A full replacement also retires the incremental refresh base.
+			forgetColdPublications(f.view.metadataResidency, f.workspace)
 			charge := f.view.InstalledSourceChargeForTesting()
 			if charge.Groups != 1 || charge.Sources != 1 {
 				t.Fatalf("installed charge %+v", charge)
