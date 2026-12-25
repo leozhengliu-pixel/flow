@@ -328,17 +328,36 @@ func TestBackgroundRepairDefaultSave(t *testing.T) {
 					t.Cleanup(unlock)
 				}
 			})()
-			// Both requests omit the workspace. The reader checks only local marks.
-			requestJSON[domain.Document](t, handler, http.MethodPatch, d.path, map[string]string{"title": "Default save"}, http.StatusOK)
+			// Read the installed directory immediately after the unkeyed save.
+			saved := requestJSON[domain.Document](t, handler, http.MethodPatch, d.path, map[string]string{"title": "Default save"}, http.StatusOK)
 			if unlock == nil || repo.WorkspaceNeedsRefresh(d.workspace) != (mode == "off") {
 				t.Fatal("unexpected default workspace mark")
 			}
 			unlock()
-			if mode == "on" {
-				// A keyed peer request supplies the covering proof for the default copy.
-				if err := s.ensureCurrentWorkspace(t.Context(), d.workspace); err != nil {
+			docs := requestJSON[[]domain.Document](t, handler, http.MethodGet, "/api/documents", nil, http.StatusOK)
+			if !slices.ContainsFunc(docs, func(doc domain.Document) bool {
+				return doc.ID == saved.ID && doc.Title == "Default save"
+			}) {
+				t.Fatal("default workspace list did not include the save")
+			}
+			if mode == "off" {
+				version, err := coordinator.CacheIncr(t.Context(), s.workspaceVersionKey(d.workspace))
+				if err != nil {
 					t.Fatal(err)
 				}
+				if err := s.ensureCurrentWorkspace(t.Context(), ""); err != nil || s.workspaceVersions.current(d.workspace) != version {
+					t.Fatal("default workspace did not observe the shared version", err)
+				}
+			}
+			probe := s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if workspaceKey(r) != d.workspace {
+					t.Fatal("handler did not retain the checked workspace")
+				}
+			}))
+			w := httptest.NewRecorder()
+			probe.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/documents", nil))
+			if w.Code != http.StatusOK {
+				t.Fatal(w.Code)
 			}
 			if doc := requestJSON[domain.Document](t, handler, http.MethodGet, d.path, nil, http.StatusOK); doc.Title != "Default save" {
 				t.Fatal("default workspace read did not include the save")
