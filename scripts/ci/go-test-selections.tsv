@@ -2508,6 +2508,7 @@ dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
 dialect	./internal/store	TestMetadataInlineConversion
+dialect	./internal/store	TestMetadataInlineExplicitImage
 dialect	./internal/store	TestMetadataInlinePreimage
 dialect	./internal/store	TestMetadataInlineRetry
 dialect	./internal/store	TestMetadataSearchCatalogPageRunsOncePerPage
