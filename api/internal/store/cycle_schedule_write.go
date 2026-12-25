@@ -1643,6 +1643,26 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
 			return err
 		}
+		if tx.expectedEpoch != nil && tx.dialect != "sqlite" && progress != nil {
+			// Stream the same sorted IDs the progress writer will rebase.
+			// The full image can exceed the in-memory scope limit.
+			first := true
+			if err := progress.ForEachProject(ctx, func(id string) error {
+				if id == "" {
+					return nil
+				}
+				if first {
+					if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+						return err
+					}
+					first = false
+				}
+				_, err := lockRecordRows(ctx, tx, workspace, []RecordKey{{"projects", id}}, true)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err
 		}

@@ -272,7 +272,8 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
 			return err
 		}
-		discover := scope.Expand != nil || scope.StatusAutomation
+		expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
+		discover := scope.Expand != nil || scope.StatusAutomation || expected != "" && tx.dialect != "sqlite"
 		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current, !discover)
 		if err != nil {
 			return err
@@ -306,7 +307,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			current.Issues = append(current.Issues, records[id].issue)
 		}
 		if discover {
-			if err := lockIssuePreimages(ctx, tx, workspaceKey, payloads, nil); err != nil {
+			if err := s.lockIssueProgressPreimages(ctx, tx, workspaceKey, loaded, payloads); err != nil {
 				return err
 			}
 		}

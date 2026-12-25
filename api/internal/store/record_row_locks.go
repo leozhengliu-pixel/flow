@@ -185,10 +185,33 @@ func lockIssueIDs(ctx context.Context, tx *sqlTx, workspace string, ids []string
 	return nil
 }
 
+// Synchronous progress can rebase a project after the issue write has
+// claimed the policy epoch. Lock the discovered projects first, then check
+// that the issues still have the same project assignments.
+func (s *SQLiteStore) lockIssueProgressPreimages(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue, raw map[string][]byte) error {
+	if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); expected != "" && tx.dialect != "sqlite" {
+		var keys []RecordKey
+		for _, issue := range loaded {
+			if project := issue.Project; project != nil && project.ID != "" {
+				keys = append(keys, RecordKey{"projects", project.ID})
+			}
+		}
+		if len(keys) > 0 {
+			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+				return err
+			}
+			if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+				return err
+			}
+		}
+	}
+	return lockIssuePreimages(ctx, tx, workspace, raw, nil)
+}
+
 // lockRetiredRecords locks the projects, cycles, states and labels a full
 // replace removes, and reports a conflict when an issue came to reference one
 // after the replace loaded its issues: the callback never saw that issue.
-func lockRetiredRecords(ctx context.Context, tx *sqlTx, workspace string, before, after domain.Bootstrap, base *recordBase) error {
+func (s *SQLiteStore) lockRetiredRecords(ctx context.Context, tx *sqlTx, workspace string, before, after domain.Bootstrap, base *recordBase) error {
 	if base.issues == nil {
 		return nil
 	}
@@ -199,6 +222,18 @@ func lockRetiredRecords(ctx context.Context, tx *sqlTx, workspace string, before
 		"labels":   removedRecordIDs(before.Labels, after.Labels, func(v *domain.IssueLabel) string { return v.ID }),
 	}
 	var keys []RecordKey
+	// Keep progress and retired rows in one field/key order. Only retired
+	// rows need the reference checks below.
+	if tx.expectedEpoch != nil && tx.dialect != "sqlite" && len(base.progressProjects) > 0 {
+		if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+			return err
+		}
+		for _, id := range base.progressProjects {
+			if id != "" {
+				keys = append(keys, RecordKey{"projects", id})
+			}
+		}
+	}
 	for field, ids := range retired {
 		for _, id := range ids {
 			keys = append(keys, RecordKey{Kind: field, ID: id})
