@@ -134,10 +134,21 @@ func TestDocumentBodyDeltaRevokedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	update := DocumentCollaborationUpdate{ID: "collab_" + ws, DocumentID: id, Data: []byte{0, 0}, CreatedAt: time.Now().UTC()}
+	t.Run("expired before commit", func(t *testing.T) {
+		checked := false
+		f.SetWriteCommitForTesting(t, false, func() error {
+			checked = true
+			return ErrAuthExpired
+		}, nil, false)
+		created, err := f.AppendDocumentBodyDelta(WithDocumentBodySession(ctx, token), ws, id, f.data.Viewer.ID, epoch, update)
+		if !checked || created || !errors.Is(err, ErrAuthExpired) {
+			t.Fatalf("checked=%t created=%t err=%v", checked, created, err)
+		}
+	})
 	if err := f.Logout(ctx, token); err != nil {
 		t.Fatal(err)
 	}
-	update := DocumentCollaborationUpdate{ID: "collab_" + ws, DocumentID: id, Data: []byte{0, 0}, CreatedAt: time.Now().UTC()}
 	ok, err := f.AppendDocumentBodyDelta(WithDocumentBodySession(ctx, token), ws, id, f.data.Viewer.ID, epoch, update)
 	if ok || !errors.Is(err, ErrAuthExpired) {
 		t.Fatalf("expired append ok=%t err=%v", ok, err)

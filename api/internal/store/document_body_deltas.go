@@ -251,7 +251,8 @@ func (s *SQLiteStore) AppendDocumentBodyDelta(ctx context.Context, workspace, re
 		update.ID, workspace, update.DocumentID, update.ClientID, update.Data, createdAt); err != nil {
 		return false, err
 	}
-	return true, tx.commitChecked(nil, func() error { return checkDocumentDeadline(deadline) })
+	err = tx.commitChecked(nil, func() error { return checkDocumentDeadline(deadline) })
+	return tx.commitStarted, err
 }
 
 func (s *SQLiteStore) documentBodyReadLock() string {
