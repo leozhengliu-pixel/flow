@@ -479,6 +479,10 @@ func (s *SQLiteStore) RequestOAuthApplicationApproval(ctx context.Context, works
 func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, workspace, id, userID string) error {
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		where := "(field='apiKeys' AND " + oauthRecordMatch(tx) + ") OR (field='oauthAuthorizations' AND record_key=?)"
+		if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, where, labelReferencePattern(id), id); err != nil {
+			return current, err
+		}
 		var raw []byte
 		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthAuthorizations' AND record_key=?`+lock, workspace, id).Scan(&raw); err != nil {
 			return current, err
