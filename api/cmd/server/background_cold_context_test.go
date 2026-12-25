@@ -66,9 +66,6 @@ var reviewed = map[string]string{
 		"with the MCP tool call's context: the /mcp routes run COLD and their tools COLD per operation.",
 	"server/server.mcpResolveSkillDeletion -> server/server.invokeMCPRoute: unknown function literal value": "The deletion's run closure is invoked by deleteMCPResource " +
 		"with the MCP tool call's context: the /mcp routes run COLD and their tools COLD per operation.",
-	"server/server.realtimeSocket -> server/server.handleBudgetedCollaboration: background context.Background()": "The collaboration socket's own lifetime " +
-		"context. Its only store need is PagedWorkspaceMetadata inside store.InstalledMetadataRead's bounded projection (the snapshot scopes the read to the " +
-		"installed records); no COLD consumer is reachable from the socket's commands.",
 	"server/server.runTriageIntelligenceWith -> store/SQLiteStore.MutateWorkspace: unknown call write": "write is the caller's triageRunWrite: bounded " +
 		"(runTriageIntelligenceBounded) it derives the context from ctx with store.ContextWithIssueSuggestionWrite and WithIssueRecordMutations " +
 		"(mutateBoundedIssueSuggestions) and an output owner; flag off it only adds the renumbering marker.",

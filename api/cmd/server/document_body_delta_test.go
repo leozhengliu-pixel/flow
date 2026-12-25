@@ -280,7 +280,7 @@ func testDocumentBodySocketRetriesStaleDenial(t *testing.T, repo *store.SQLiteSt
 	client.documentAccess[doc.ID] = &documentSocketAccess{documentID: doc.ID, canEdit: true,
 		body: documentBodySocketAccess{recordID: doc.ID, registered: true}}
 	checks := 0
-	client.checkDocument = func(string) (string, bool, error) {
+	client.checkDocument = func(context.Context, string) (string, bool, error) {
 		checks++
 		if checks == 1 {
 			// A concurrent ACL change invalidates the role read without
@@ -300,7 +300,7 @@ func testDocumentBodySocketRetriesStaleDenial(t *testing.T, repo *store.SQLiteSt
 		t.Fatalf("stale authorization permanently changed access: %+v, checks=%d, err=%v", access, checks, err)
 	}
 	client.documentAccess[doc.ID].checkedAt = time.Time{}
-	client.checkDocument = func(string) (string, bool, error) { return "", false, store.ErrAuthForbidden }
+	client.checkDocument = func(context.Context, string) (string, bool, error) { return "", false, store.ErrAuthForbidden }
 	if _, err := service.documentBodyAccess(t.Context(), client, doc.ID); !errors.Is(err, store.ErrAuthForbidden) || service.realtime.joinedDocument(client, doc.ID) {
 		t.Fatalf("confirmed authorization denial did not remove the editor: %v", err)
 	}

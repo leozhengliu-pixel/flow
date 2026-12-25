@@ -44,6 +44,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you accept an invitation, you join the workspace. Of the invited teams, you join only those the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.
 - Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.
 - Live updates and local issue sync keep their place when a workspace changes its address.
+- Live editors stay connected when permissions change on another document. If a save takes too long or the workspace is temporarily unavailable, the editor reconnects and resumes syncing.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
 - Re-adding someone to a sub-team checks its current parents. When a guest becomes a member or a suspended member returns, they also join the current parents of their existing teams.

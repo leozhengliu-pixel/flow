@@ -144,7 +144,7 @@ func TestQueuedSocketAccessCheckInvalidatesAtOnce(t *testing.T) {
 	client.documents["doc_1"] = struct{}{}
 	client.issueDocuments["doc_1"] = "issue_1"
 	client.issueAccess["doc_1"] = &issueSocketAccess{teamID: "team_1", canEdit: true, checkedAt: time.Now()}
-	client.checkIssue = func(issueID string) (domain.Issue, bool, bool, error) {
+	client.checkIssue = func(_ context.Context, issueID string) (domain.Issue, bool, bool, error) {
 		started <- struct{}{}
 		<-release
 		return domain.Issue{ID: issueID, Team: domain.Team{ID: "team_1"}}, true, false, nil
@@ -168,11 +168,11 @@ func TestQueuedSocketAccessCheckInvalidatesAtOnce(t *testing.T) {
 	}
 	// The next frame's re-check reads the access again and marks it fresh.
 	s.realtime.mu.Lock()
-	client.checkIssue = func(issueID string) (domain.Issue, bool, bool, error) {
+	client.checkIssue = func(_ context.Context, issueID string) (domain.Issue, bool, bool, error) {
 		return domain.Issue{ID: issueID, Team: domain.Team{ID: "team_1"}}, true, false, nil
 	}
 	s.realtime.mu.Unlock()
-	if allowed, err := s.recheckIssueDocument(client, "doc_1", "issue_1"); err != nil || !allowed {
+	if allowed, err := s.recheckIssueDocument(t.Context(), client, "doc_1", "issue_1"); err != nil || !allowed {
 		t.Fatalf("re-check = %v %v", allowed, err)
 	}
 	if !s.issueDocumentAccessFresh(client, "doc_1") || s.issueDocumentEditable(client, "doc_1") {
