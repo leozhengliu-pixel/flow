@@ -88,7 +88,9 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 			return true, err
 		}
 		view.behind.Store(true)
-		a.store.installLogicalCandidate(a.workspace, view, a.source, nil)
+		if retired := a.store.swapLogicalCandidate(a.workspace, view, a.source, nil, swapMaintenance); retired != nil {
+			retired.Release()
+		}
 		return true, ErrNoMutation
 	}
 	if err != nil {
