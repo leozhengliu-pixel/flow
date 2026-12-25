@@ -1606,12 +1606,8 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	slices.SortFunc(changes, func(a, b domain.TeamMemberChange) int {
 		return strings.Compare(a.Action+"\x00"+a.UserID, b.Action+"\x00"+b.UserID)
 	})
-	// The removals have committed and a repeated sync finds nothing to remove.
-	// Finish the cleanup, at most a minute after the request has ended.
-	request := ctx
-	ctx, cancel := context.WithCancel(context.WithoutCancel(request))
-	defer cancel()
-	defer context.AfterFunc(request, func() { time.AfterFunc(time.Minute, cancel) })()
+	// The HTTP handlers detach cancellation because a repeated sync
+	// finds no memberships left to remove.
 	if len(removed) > 0 && !s.HasWorkspace(workspaceKey) {
 		if err := s.ReloadWorkspace(ctx, workspaceKey); err != nil {
 			return changes, err
