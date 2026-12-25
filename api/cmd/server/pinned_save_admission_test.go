@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -46,13 +47,44 @@ func testPinnedSaveAdmission(t *testing.T, kind pinnedSaveKind) {
 		return string(mustJSON(t, fields))
 	}
 	t.Run("slugs", func(t *testing.T) {
-		f := pinnedRequestWorkspace(t, "redis", false)
+		f := pinnedRequestWorkspace(t, "redis", kind == "title")
 		prefix := "/api/documents/"
-		renamed := decodeRecorder[domain.Document](t, f.patch(t.Context(), prefix+f.doc.ID, `{"title":"Renamed"}`), http.StatusOK)
-		if renamed.SlugID == f.doc.SlugID || !slices.Contains(renamed.PreviousSlugIDs, f.doc.SlugID) {
-			t.Fatal("missing former slug")
+		path := prefix + f.doc.ID
+		before := decodeRecorder[domain.Document](t, f.get(t.Context(), path), http.StatusOK)
+		notices := f.noticeOccurrences(t)
+		const rename = `{"title":"Renamed"}`
+		renamed := decodeRecorder[domain.Document](t, f.patch(t.Context(), path+"?history=summary", rename), http.StatusOK)
+		if renamed.Title != "Renamed" || renamed.Version != before.Version+1 || renamed.Content != before.Content ||
+			renamed.SlugID == before.SlugID || !slices.Contains(renamed.PreviousSlugIDs, before.SlugID) {
+			t.Fatalf("unexpected rename %+v", renamed)
 		}
-		for i, slug := range []string{renamed.SlugID, f.doc.SlugID} {
+		if kind == "title" {
+			f.drainEvents(t)
+			if f.noticeOccurrences(t) <= notices {
+				t.Fatal("missing title change notice")
+			}
+			db := (&scaleDatabase{config: f.config}).sqlDB(t)
+			defer db.Close()
+			var raw []byte
+			ws := f.data.Workspace.URLKey
+			if err := db.QueryRowContext(t.Context(), pinnedRequestRebind(f.config.Driver, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?`), ws, f.project.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var project domain.Project
+			if err := json.Unmarshal(raw, &project); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(project.Resources, func(r domain.ProjectResource) bool {
+				return r.ID == f.doc.ID && r.Title == "Renamed" && r.URL == "/"+ws+"/document/"+renamed.SlugID
+			}) {
+				t.Fatal("project link did not follow the rename")
+			}
+			same := decodeRecorder[domain.Document](t, f.patch(t.Context(), path, rename), http.StatusOK)
+			if same.Version != renamed.Version || same.SlugID != renamed.SlugID || !slices.Equal(same.PreviousSlugIDs, renamed.PreviousSlugIDs) {
+				t.Fatal("repeated title changed the version or slug history")
+			}
+		}
+		for i, slug := range []string{renamed.SlugID, before.SlugID} {
 			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.data.Workspace.URLKey); err != nil {
 				t.Fatal(err)
 			}
