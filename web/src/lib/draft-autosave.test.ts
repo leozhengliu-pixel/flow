@@ -23,6 +23,15 @@ beforeEach(() => { api.calls.length = 0; resetDraftAutosaves(); vi.useFakeTimers
 afterEach(() => { vi.useRealTimers() })
 
 describe('draft autosave', () => {
+  it('parks an unconfirmed save until the draft changes', async () => {
+    const autosave = new DraftAutosave()
+    autosave.schedule(input('a'))
+    await vi.advanceTimersByTimeAsync(350)
+    api.calls[0].reject(new ApiError('Unconfirmed', 503, 'write_unconfirmed'))
+    await vi.runAllTimersAsync()
+    expect(kinds()).toEqual(['create'])
+  })
+
   it('sends one create while it is pending and then only the latest content', async () => {
     const autosave = new DraftAutosave()
     autosave.schedule(input('a'))
