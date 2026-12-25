@@ -68,3 +68,15 @@ func (d *sqlDatabase) withSQLiteSearchReads(ctx context.Context) context.Context
 func (d *sqlDatabase) isSQLiteSearchRead(ctx context.Context) bool {
 	return d.snapshots != nil && ctx.Value(sqliteSearchReadKey{}) == d
 }
+
+// Short snapshots added to prepare a write use the standalone writer's
+// admission queue. They finish before the next transaction starts. Keep
+// long reads, including calendar feeds and progress scans, on snapshots.
+var sqliteWriteSnapshot = metadataReadOptions("sqlite")
+
+func (s *SQLiteStore) writeSnapshotOptions() *sql.TxOptions {
+	if s.dialect == "sqlite" && s.coordinator == nil && s.db.snapshots != nil {
+		return sqliteWriteSnapshot
+	}
+	return metadataReadOptions(s.dialect)
+}

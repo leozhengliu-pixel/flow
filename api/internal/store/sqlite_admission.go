@@ -1,0 +1,77 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sync"
+	"time"
+
+	"flow/api/internal/telemetry"
+)
+
+// The single writer serves interactive requests before queued workers. Return
+// its turn with the connection, before installation or event delivery. An
+// explicitly wider pool can admit concurrent transactions.
+func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptions) (*sql.Tx, func(), error) {
+	admission := WriteAdmissionFrom(ctx)
+	wait := ctx
+	class := writeLockBackground
+	if admission != nil {
+		class = writeLockInteractive
+		var cancel context.CancelFunc
+		wait, cancel = context.WithDeadlineCause(ctx, admission.lockDeadline(), ErrWriteLockBusy)
+		defer cancel()
+	}
+	refused := func(err error) (*sql.Tx, func(), error) {
+		if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(wait), ErrWriteLockBusy) {
+			admission.Refuse(telemetry.WriteLockWait, "write_lock_busy")
+			return nil, nil, ErrWriteLockBusy
+		}
+		return nil, nil, PreWriteDatabaseError(err)
+	}
+	release := func() {}
+	pool := d.Stats()
+	if pool.MaxOpenConnections == 1 {
+		if !d.sqliteWriter.tryLock() {
+			start := time.Now()
+			timing := telemetry.Begin(ctx, telemetry.WriteLockWait)
+			err := d.sqliteWriter.lock(wait.Done(), wait.Err, nil, class, nil)
+			timing.EndKind(class.String())
+			admission.noteLockWait(time.Since(start))
+			if err != nil {
+				return refused(err)
+			}
+		} else if admission != nil && pool.InUse == 0 && time.Now().After(admission.lockDeadline()) {
+			// Like the store lock, the admission deadline only limits waits.
+			// A completed transfer can take an immediately available writer.
+			wait = ctx
+		}
+		release = d.sqliteWriter.unlock
+	}
+	if admission == nil {
+		tx, err := beginBuildPoolTx(ctx, d.DB, options)
+		if err != nil {
+			release()
+			return nil, nil, PreWriteDatabaseError(err)
+		}
+		return tx, sync.OnceFunc(release), nil
+	}
+	// The admission deadline bounds acquisition only. The transaction
+	// itself must retain the original request's lifetime.
+	conn, err := d.DB.Conn(wait)
+	if err != nil {
+		release()
+		return refused(err)
+	}
+	done := sync.OnceFunc(func() {
+		_ = conn.Close()
+		release()
+	})
+	tx, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		done()
+		return nil, nil, PreWriteDatabaseError(err)
+	}
+	return tx, done, nil
+}

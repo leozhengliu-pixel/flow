@@ -375,7 +375,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Live version checks select the critical pool. Sync still calls the snapshot-bound helper directly.
 		// A single issue may take its team and absence of grants from its own SQL row. No borrowed data or transaction escapes.
 		"event_access.go":          "6cfb11ebd92a8ded329a00dc515641197480785abeb493c73711833672348d0c",
-		"record_journal.go":        "968480a536ba517dbeed832c2d046f0117af1af238353dee8ad2facb2a8f4dfd",
+		"record_journal.go":        "b0922005decc569be124c07dcda554a7fed1e6b22a61528bb3208d59f90189c0",
 		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.
@@ -422,7 +422,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "19eb0fe6a37de0e331c7aa0a63f87fc783c92732ab78dbacc61ad89421d3c8bd",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
-		"project_create_fence.go": "5284217fa380192afc232446a5de24138a1e968ab9a370e8d0fd3f1762df4ec8",
+		"project_create_fence.go": "0fb420652716ff8602308ea18cb69fd380deef3d054a57b47675d38ebc4f4b5b",
 		// Summary preparation uses the same pinned reader for three session fields. No new borrowed reader is introduced.
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		// The person an agent run acts for is read through the attempt's own

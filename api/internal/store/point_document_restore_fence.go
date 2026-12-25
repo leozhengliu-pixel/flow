@@ -30,7 +30,7 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 	if audit, ok := AuditRequestFrom(ctx); ok && (audit.ActorType != AuditActorUser || audit.ActorID != actor.ID || audit.UserID != actor.ID) {
 		return nil, nil
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
 	if err != nil {
 		return nil, err
 	}

@@ -139,6 +139,7 @@ func (read *AccountCollectionRead) selectAccount(ctx context.Context, source *me
 		err = ctx.Err()
 	}
 	if err != nil {
+		read.Close()
 		return nil, true, err
 	}
 	return read, true, nil

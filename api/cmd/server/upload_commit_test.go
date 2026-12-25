@@ -201,9 +201,12 @@ func TestPreparedUploadCommit(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			s.receiveFileUpload(w, httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader("file")), name, "asset")
-			want := http.StatusConflict
-			if name == "cancelled" {
-				want = http.StatusNoContent
+			want := http.StatusNoContent
+			if name == "lost" {
+				want = http.StatusServiceUnavailable
+				if w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "write_unconfirmed") {
+					t.Errorf("unconfirmed upload: %d %s", w.Code, w.Body)
+				}
 			}
 			if w.Code != want {
 				t.Errorf("status=%d", w.Code)
@@ -498,4 +501,22 @@ func TestUploadStartRetryAfter(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAgentAttachmentCopyRollback(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	doc := uploadCommitDocument(t, s)
+	const original = "agent_attachment_original.txt"
+	if _, err := objects.Store.Put(t.Context(), original, strings.NewReader("file"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	s.store.SetWriteCommitForTesting(t, true, func() error { return store.ErrRecordJournalCoverage }, nil, false)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	r.Header.Set("X-Workspace-Key", "test-workspace")
+	_, err := s.copyAgentDocumentAttachment(r, doc.ID, original, domain.AgentMessageAttachment{Name: "file.txt"})
+	if !errors.Is(err, store.ErrRecordJournalCoverage) || store.MayHaveCommitted(err) {
+		t.Fatalf("copy outcome: %v", err)
+	}
+	objects.check(t, original, true)
+	objects.check(t, objects.key, false)
 }

@@ -230,8 +230,8 @@ func (tx *sqlTx) Rollback() error {
 	err := tx.Tx.Rollback()
 	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
-	if tx.releaseCheckpointConn != nil {
-		tx.releaseCheckpointConn()
+	if tx.releaseConn != nil {
+		tx.releaseConn()
 	}
 	if err == nil && tx.journalToken != "" {
 		tx.resetRecordJournalParticipant()

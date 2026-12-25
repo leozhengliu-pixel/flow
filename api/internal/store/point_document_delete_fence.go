@@ -41,7 +41,7 @@ func (s *SQLiteStore) beginDocumentDelete(ctx context.Context, owner *ResourceRe
 	if audit, present := AuditRequestFrom(ctx); present && (audit.ActorType != AuditActorUser || audit.ActorID != actor.ID || audit.UserID != actor.ID) {
 		return nil, nil
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
 	if err != nil {
 		return nil, err
 	}

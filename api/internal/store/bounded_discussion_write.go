@@ -254,13 +254,18 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		traceLoadMark(ctx, "actor")
 		options := s.recordTxOptions()
 		if snapshot {
-			options = metadataReadOptions(s.dialect)
+			options = s.writeSnapshotOptions()
 		}
 		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
+		if !snapshot && creation != nil {
+			if err := tx.reserveInboxRetry(ctx); err != nil {
+				return err
+			}
+		}
 		baseStamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
 		if err != nil {
 			return err
@@ -569,6 +574,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 			defer tx.Rollback()
+			if err := tx.reserveInboxRetry(ctx); err != nil {
+				return err
+			}
 			if sessionDeadline, err = s.lockCommentSession(ctx, tx, workspace, session, policy.viewer); err != nil {
 				return err
 			}
@@ -728,6 +736,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		s.dropMetadataCache(ctx, workspace)
 	}
 	if err != nil {
+		if creation != nil && sqliteBusy(err) && !MayHaveCommitted(err) {
+			return errors.Join(ErrDatabaseWriteBusy, err)
+		}
 		if errors.Is(err, ErrNoMutation) {
 			return nil
 		}

@@ -235,6 +235,8 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 			_ = deleteStoredFile(r.Context(), storage, upload.ObjectKey)
 		} else {
 			release = false
+			writeAPIStoreFailure(w, err, "upload unavailable")
+			return
 		}
 		writeAPIError(w, http.StatusConflict, apiErrorConflict, store.ErrFileUploadBusy.Error())
 		return

@@ -99,6 +99,7 @@ dialect	./cmd/server	TestAdvancedScheduleTickerLargeMapGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
+dialect	./cmd/server	TestAgentAttachmentCopyRollback
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
@@ -3066,10 +3067,18 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteCreationBusy
+dialect	./internal/store	TestSQLiteProgressRenewalWaitsForWriter
 dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteRootVersionDifferential
 dialect	./internal/store	TestSQLiteRootVersionMigration
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
+dialect	./internal/store	TestSQLiteUncontendedLateWrite
+dialect	./internal/store	TestSQLiteWritePreparationWithBusySnapshots
+dialect	./internal/store	TestSQLiteWriterAdmission
+dialect	./internal/store	TestSQLiteWriterPoolDeadline
+dialect	./internal/store	TestSQLiteWriterPriority
+dialect	./internal/store	TestSavedSettingsReadReleasesBudget
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
 dialect	./internal/store	TestScaleAccountNoopPreservesTimestampAndWriteBudget

@@ -48,7 +48,7 @@ func (a *smallRecordAttempt) changeProjectCreateTx(ctx context.Context, opts *sq
 // are READ COMMITTED. Release it before the callback and all locking reads.
 func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input domain.ProjectMutationInput, keyed bool) (*projectCreateFence, domain.Bootstrap, float64, error) {
 	var data domain.Bootstrap
-	if err := a.changeProjectCreateTx(ctx, metadataReadOptions(a.tx.dialect)); err != nil {
+	if err := a.changeProjectCreateTx(ctx, a.store.writeSnapshotOptions()); err != nil {
 		return nil, data, 0, err
 	}
 	stamp, err := readMetadataStampWithCoverage(ctx, a.tx, a.workspace)

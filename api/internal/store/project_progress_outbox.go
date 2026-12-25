@@ -162,6 +162,13 @@ func (tx *sqlTx) persistProjectProgressJobs(ctx context.Context, row domainEvent
 // A slow computation can retain its claim, but a previous owner can
 // neither extend nor publish over the lease of a replacement worker.
 func (s *SQLiteStore) renewProgressClaim(ctx context.Context, job PostCommitJob, now time.Time) error {
+	// This single statement has no transaction wrapper to queue it.
+	if s.dialect == "sqlite" && s.coordinator == nil && s.db.Stats().MaxOpenConnections == 1 {
+		if err := s.db.sqliteWriter.lock(ctx.Done(), ctx.Err, nil, writeLockBackground, nil); err != nil {
+			return err
+		}
+		defer s.db.sqliteWriter.unlock()
+	}
 	result, err := s.db.ExecContext(ctx, `UPDATE post_commit_jobs SET due_at=?
 		WHERE id=? AND workspace_key=? AND kind=? AND claim_token=?`,
 		postCommitDue(PostCommitProjectProgress, now.Add(progressClaimLease)), job.ID, job.Workspace, PostCommitProjectProgress, job.Token)
