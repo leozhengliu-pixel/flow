@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A workspace refresh retries when a local write replaces the copy being updated.
 - Writers can refresh a workspace after its storage layout changes.
 - SQLite servers refresh workspace changes after a missed installation or an uncertain commit.
 - Loop output contracts are saved when a server needs to rebuild its workspace copy.
