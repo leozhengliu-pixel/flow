@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,7 +263,38 @@ func TestPinnedRequestStatements(t *testing.T) {
 				t.Fatal(err)
 			}
 			var count requestStatementCounts
-			ctx := store.WithSQLStatementObserver(t.Context(), count.observe)
+			var sessionLocks, joined, drained atomic.Int64
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				count.observe(query)
+				if strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+					sessionLocks.Add(1)
+				}
+				if strings.Contains(query, "FROM record_journal_dirty d LEFT JOIN record_versions v") {
+					joined.Add(1)
+				}
+				if query == "DELETE FROM record_journal_dirty WHERE tx_id=?" || query == "DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE d.tx_id=?" {
+					drained.Add(1)
+				}
+				switch tc.name {
+				case "issue":
+					if strings.Contains(query, "document_checkpoints") {
+						t.Error("plain issue edit probed document checkpoints")
+					}
+					if query == "SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?" {
+						t.Error("issue admission reread the session")
+					}
+					if strings.HasPrefix(query, "DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=?") {
+						t.Error("short issue journal page drained by key")
+					}
+				case "save":
+					if strings.Contains(query, "current_stamp") {
+						t.Error("unchanged save built the link probes")
+					}
+					if f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers && strings.Contains(query, "record_key='sessionDurationDays'") {
+						t.Error("installed save reread the duration")
+					}
+				}
+			})
 			var response *httptest.ResponseRecorder
 			if tc.body == "" {
 				response = f.get(ctx, tc.path)
@@ -278,6 +310,12 @@ func TestPinnedRequestStatements(t *testing.T) {
 				limit = tc.mysql
 			case "postgres", "postgresql":
 				limit = tc.postgres
+			}
+			if tc.name == "project" && sessionLocks.Load() != 1 {
+				t.Errorf("project session locks %d, want one", sessionLocks.Load())
+			}
+			if tc.name == "issue" && (f.config.Driver == "mysql" || strings.HasPrefix(f.config.Driver, "postgres")) && (joined.Load() == 0 || drained.Load() == 0) {
+				t.Errorf("issue journal joins %d, page deletes %d", joined.Load(), drained.Load())
 			}
 			got, sites := count.snapshot()
 			t.Logf("%s %d statements, limit %d", f.config.Driver, got, limit)

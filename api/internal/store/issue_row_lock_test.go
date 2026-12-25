@@ -64,7 +64,7 @@ func TestIssueDirectLockFieldInventory(t *testing.T) {
 	}
 }
 
-// TestLockedIssueBytesInterveningWriteFallback proves falls back to
+// TestLockedIssueBytesInterveningWriteFallback checks the fallback to
 // SELECT data FROM issue_records when an intervening write modifies
 // issue_records inside the same transaction after FOR UPDATE.
 func TestLockedIssueBytesInterveningWriteFallback(t *testing.T) {
