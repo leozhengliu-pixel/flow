@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Preparing or starting a file upload retries database contention and returns a retry delay if the database stays busy.
 - Removing a linked document during a refresh preserves the checks for current project summaries and workspace access.
 - Open documents keep their confirmed sharing details during a reconnect and respect narrower permissions in the refreshed document.
 - Realtime clients connecting with the workspace header now get the required sign-in step when the session check returns a policy refusal.
