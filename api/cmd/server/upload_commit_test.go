@@ -266,15 +266,29 @@ func TestExpiredUploadAttachmentCommit(t *testing.T) {
 	objects.check(t, u.ObjectKey, true)
 }
 
+type uploadUnlockFailure struct{}
+
+func (uploadUnlockFailure) WithWorkspaceLock(_ context.Context, _ string, write func() error) error {
+	if err := write(); err != nil {
+		return err
+	}
+	return driver.ErrBadConn
+}
+
 func TestLogoUploadCommit(t *testing.T) {
 	s, objects := uploadCommitServer(t)
-	for _, stage := range []string{"owner", "workspace"} {
+	for _, stage := range []string{"owner", "workspace", "unlock"} {
 		t.Run(stage, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
 			r.SetPathValue("workspaceKey", "test-workspace")
 			issueAttachmentRoutesMultipart(t, r, true)
 			calls := 0
 			objects.afterPut = func() {
+				if stage == "unlock" {
+					s.store.SetWorkspaceCoordinator(uploadUnlockFailure{})
+					t.Cleanup(func() { s.store.SetWorkspaceCoordinator(nil) })
+					return
+				}
 				s.store.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
 					calls++
 					if stage == "workspace" && calls == 1 {
@@ -293,5 +307,24 @@ func TestLogoUploadCommit(t *testing.T) {
 			}
 			objects.check(t, objects.key, true)
 		})
+	}
+}
+
+func TestUploadCommitLog(t *testing.T) {
+	logs := captureServerLogs(t)
+	for _, key := range []string{"asset_123.png", "document_attachment_collab_123_abcd_private.txt", "agent_attachment_123_zxc_0_private.txt", "mcp_123_gxy_private.txt"} {
+		if uploadCleanupAllowed(t.Context(), "workspace-key", key, errors.Join(store.ErrCommitOutcomeUnknown, errors.New("private title"))) {
+			t.Fatal("unexpected cleanup")
+		}
+		want := key
+		if strings.Contains(key, "private") {
+			want = store.StoredUploadID(key)
+		}
+		if !strings.Contains(logs.String(), want) {
+			t.Error("missing object identifier")
+		}
+	}
+	if got := logs.String(); strings.Contains(got, "private") || strings.Count(got, "workspace=workspace-key") != 4 {
+		t.Fatal("unexpected upload log fields")
 	}
 }
