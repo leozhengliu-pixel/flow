@@ -154,6 +154,11 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	pinned, epoch := read.Authority()
 	admitted.epoch = epoch
 	installed := read.collections.NeedsInstalledWrite()
+	if state := commentRetryFrom(r); state != nil && state.retry != nil {
+		// The remaining attempts belong to the ordinary comment writer.
+		// Rebuild its authorization and notification inputs together.
+		installed = true
+	}
 	allowed, err := false, error(nil)
 	if !installed && workspaceID != "" && pinned == workspaceID {
 		allowed, err = admitted.rule.grant(s, r, admitted)
