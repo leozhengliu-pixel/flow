@@ -60,7 +60,7 @@ func TestColdIncrementalPublicationReplacedBase(t *testing.T) {
 					t.Fatal("reload holds writeMu while preparing")
 				}
 				defer view.writeMu.Unlock()
-				if err := winner.install(view, ws); err != nil {
+				if err := winner.install(view, ws, nil); err != nil {
 					t.Fatal(err)
 				}
 				installed = true

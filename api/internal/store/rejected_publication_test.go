@@ -46,7 +46,7 @@ func TestRejectedPublicationKeepsBase(t *testing.T) {
 			defer winner.source.Release()
 			// Reproduce the final swap losing to a newer installation.
 			view.writeMu.Lock()
-			err = p.install(view, ws)
+			err = p.install(view, ws, nil)
 			view.writeMu.Unlock()
 			if err != nil {
 				t.Fatal(err)
