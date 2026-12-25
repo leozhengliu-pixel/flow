@@ -125,7 +125,7 @@ func checkMySQLProjectCreateMembership(t *testing.T, mode string) {
 			default:
 				t.Errorf("unexpected membership statement: %s", q)
 			}
-		case q == "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE NOWAIT":
+		case q == "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE":
 			steps = append(steps, "lock-epoch")
 		case strings.HasPrefix(q, "INSERT INTO workspace_metadata_records("):
 			steps = append(steps, "project")

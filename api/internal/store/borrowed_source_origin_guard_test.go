@@ -239,7 +239,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		"../../cmd/server/settings_features.go":               "6a5385e21ca847b4778f3a254b3f706a91d7e2ddb9e1373dc13ecec4f29e7b3e",
-		"authz_epoch.go":                                      "5c7fd8a29e76da0046b4d2d90b2d75027431e16b14112df36cce764e9d317abf",
+		"authz_epoch.go":                                      "b27874d74c584cb3cd59c692db0d95be1e9d1c9b903beb67dde7def3f7f0a377",
 		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
 		"database.go":                                         "af3dce259e661e04c9b850a30c62d92b5e2e4726a607efabe98208b09a792621",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
@@ -422,12 +422,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "19eb0fe6a37de0e331c7aa0a63f87fc783c92732ab78dbacc61ad89421d3c8bd",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
-		"project_create_fence.go": "d556ea117c91bd9be9820eaefd290858731a803db73b324e992466b28a69f399",
+		"project_create_fence.go": "5284217fa380192afc232446a5de24138a1e968ab9a370e8d0fd3f1762df4ec8",
 		// Summary preparation uses the same pinned reader for three session fields. No new borrowed reader is introduced.
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		// The person an agent run acts for is read through the attempt's own
 		// transaction, and both policies end with it. No reader is retained.
-		"project_resource_fence.go": "4730485525d2d6dec1d1b44b64002c2df093d4379ab4840e49333092208fb60b",
+		"project_resource_fence.go": "aefe84664345510fc7afbab62f46a0504fba6cd13f78d40ac623f4df67e93690",
 		// Recipient and chat checks use only the attempt's transaction.
 		// The private receiver source owns its pages and is closed before
 		// the predicate returns. Only a boolean reaches publication.

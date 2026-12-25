@@ -191,63 +191,66 @@ func TestWriterPairCycleProjectFields(t *testing.T) {
 	})
 }
 
-// The metadata transaction owns the policy epoch. Its root or directory
-// counter update waits on the project's version fence before lockPolicy.
+// Lock the policy row while a summary takes its version fences. Whichever
+// transaction has to retry must complete, and the edit must commit once.
 func TestWriterPairProjectPolicy(t *testing.T) {
 	for _, kind := range []string{"root", "users"} {
 		t.Run(kind, func(t *testing.T) {
 			f, view, ws := lockOrderFixture(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			ctx, trace := newMutationTrace(ctx, time.Now())
+			write := func() error {
+				return editSummary(summaryEditContext(ctx, f.data.Viewer), view, ws, "ordered", nil)
+			}
 			if f.dialect == "sqlite" {
-				if err := editSummary(summaryEditContext(t.Context(), f.data.Viewer), view, ws, "ordered", nil); err != nil {
+				if err := write(); err != nil {
 					t.Fatal(err)
 				}
 				return
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
+			query := "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'"
 			if kind == "users" {
+				query = "SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='users'"
 				if _, err := f.db.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,'users',0) ON CONFLICT(workspace_key,field) DO NOTHING", ws); err != nil {
 					t.Fatal(err)
 				}
 			}
-			project := beginFenceTx(t, f.SQLiteStore)
-			peer := beginFenceTx(t, f.SQLiteStore)
-			a := newSmallRecordAttempt(view, project, &ResourceRead{store: view}, ws, copyStamp{workspaceID: f.data.Workspace.ID}, nil)
-			var fence projectResourceFence
-			epoch, err := a.authorizationEpoch(ctx, "")
+			var result error
+			var done chan struct{}
+			err := f.membershipWrite(ctx, func(ctx context.Context, peer *sqlTx) error {
+				if _, err := lockAuthzEpochRow(ctx, peer, f.data.Workspace.ID, authzEpochExclusive); err != nil {
+					return err
+				}
+				if done == nil {
+					done = make(chan struct{})
+					go func() {
+						defer close(done)
+						result = write()
+					}()
+					if !awaitRowLockWait(t, f.SQLiteStore, done) {
+						t.Fatalf("missing project wait: %v", result)
+					}
+				}
+				var version int64
+				return peer.QueryRowContext(ctx, query+" FOR UPDATE", ws).Scan(&version)
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			fence.epoch = epoch
-			if !fence.epoch.Valid {
-				t.Fatal("missing policy epoch")
-			}
-			row := rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}}
-			if kind == "users" {
-				row = rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='users'", []any{ws}}
-			}
-			var version int64
-			if err := project.QueryRowContext(ctx, row.query+" FOR SHARE", row.args...).Scan(&version); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := lockAuthzEpochRow(ctx, peer, f.data.Workspace.ID, authzEpochExclusive); err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan struct{})
-			var peerErr error
-			go func() {
-				defer close(done)
-				defer peer.Rollback()
-				peerErr = lockRows(ctx, peer, row.query+" FOR UPDATE", row.args...)
-			}()
-			if !awaitRowLockWait(t, f.SQLiteStore, done) {
-				t.Fatalf("missing version wait: %v", peerErr)
-			}
-			err = fence.lockPolicy(ctx, a, domain.Bootstrap{})
-			_ = project.Rollback()
 			<-done
-			if !errors.Is(err, ErrConcurrentWrite) || peerErr != nil {
-				t.Fatalf("project conflict %v, metadata %v", err, peerErr)
+			if result != nil {
+				t.Fatal(result)
+			}
+			retries := 0
+			for _, stage := range trace.stages {
+				if stage.name == "deadlock-retry" {
+					retries++
+				}
+			}
+			var events int
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='project.updated' AND aggregate_id=?", f.data.Workspace.ID, summaryProjectID).Scan(&events); err != nil || retries != 1 || events != 1 {
+				t.Fatalf("retries=%d events=%d err=%v", retries, events, err)
 			}
 		})
 	}

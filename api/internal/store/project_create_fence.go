@@ -241,8 +241,18 @@ func (f *projectCreateFence) lock(ctx context.Context, a *smallRecordAttempt, id
 		}
 		// Inserting a project may advance this epoch. Avoid a shared lock
 		// upgrade when two creators race for the same first position.
-		if err := a.lockProjectEpoch(ctx, f.auth.epoch, authzEpochExclusiveNoWait); err != nil {
+		if !f.auth.epoch.Valid {
+			if err := a.reserveAuthorizationEpoch(ctx, true); err != nil {
+				return err
+			}
+			f.auth.epoch.Valid = true
+		}
+		epoch, err := a.authorizationEpoch(ctx, a.lock)
+		if err != nil {
 			return err
+		}
+		if epoch != f.auth.epoch {
+			return ErrConcurrentWrite
 		}
 		if err := f.auth.lockRegistration(ctx, a); err != nil {
 			return err

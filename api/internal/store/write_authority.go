@@ -207,8 +207,19 @@ func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode 
 	}
 	err := scan()
 	if errors.Is(err, sql.ErrNoRows) {
-		if (mode == authzEpochSharedNoWait || mode == authzEpochExclusiveNoWait) && tx.dialect != "sqlite" {
-			return "", retryMissingEpoch(ctx, tx, workspaceID)
+		const create = "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING"
+		if mode == authzEpochSharedNoWait && tx.dialect != "sqlite" {
+			// INSERT has no NOWAIT. Release every Pulse lock first and
+			// bound a concurrent first insert, then recheck the winner.
+			if err := tx.Rollback(); err != nil {
+				return "", err
+			}
+			short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+			if _, err := tx.database.ExecContext(short, create, workspaceID); err != nil && short.Err() == nil {
+				return "", err
+			}
+			return "", ErrConcurrentWrite
 		}
 		// A missing row cannot be locked. Create it, then lock the winner's.
 		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch`, workspaceID); err == nil {
@@ -225,19 +236,4 @@ func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode 
 		return "", ErrRecordJournalUnavailable
 	}
 	return generation.String + ":" + strconv.FormatInt(epoch, 10), nil
-}
-
-// INSERT has no NOWAIT. Release all row locks before initializing the
-// counter and recheck the winner in the next attempt.
-func retryMissingEpoch(ctx context.Context, tx *sqlTx, workspaceID string) error {
-	if err := tx.Rollback(); err != nil {
-		return err
-	}
-	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	const create = "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING"
-	if _, err := tx.database.ExecContext(short, create, workspaceID); err != nil && short.Err() == nil {
-		return err
-	}
-	return ErrConcurrentWrite
 }
