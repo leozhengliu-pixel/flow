@@ -38,7 +38,7 @@ func (s *SQLiteStore) beginDirectorySnapshot(ctx context.Context) (*sqlTx, func(
 		conn.Close()
 		return nil, nil, err
 	}
-	read := &sqlTx{Tx: tx, database: s.db, dialect: s.dialect, ctx: ctx}
+	read := &sqlTx{Tx: tx, readOnly: true, database: s.db, dialect: s.dialect, ctx: ctx}
 	read.watchMySQLRead(metadataReadOptions(s.dialect))
 	return read, sync.OnceFunc(func() {
 		read.Rollback()

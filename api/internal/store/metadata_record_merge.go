@@ -1677,6 +1677,9 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 	var err error
 	for number := 1; ; number++ {
 		err = attempt(ctx)
+		if MayHaveCommitted(err) {
+			return err
+		}
 		if databaseDeadlock(err) {
 			// The database rolled the attempt back to break a lock cycle
 			// with a concurrent writer: run it again, as after a lost race.

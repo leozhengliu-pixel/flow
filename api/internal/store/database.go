@@ -204,6 +204,7 @@ type sqlTx struct {
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
+	readOnly               bool
 	commitStarted          bool // COMMIT was sent and a rollback has not been confirmed.
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
@@ -407,6 +408,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		if write != nil {
 			write.fail()
 		}
+		if tx.commitStarted && !tx.readOnly {
+			return &commitFailure{error: err, unknown: true}
+		}
 		return err
 	}
 	for len(pending) != 0 {
@@ -444,7 +448,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		for _, capture := range tx.metadataCommitStamps {
 			capture.ready = true
 		}
-		err = install()
+		err = afterCommitError(install())
 	}
 	if len(tx.sequencing) != 0 {
 		sequencing := telemetry.Begin(tx.ctx, telemetry.CommitEvents)
@@ -1003,6 +1007,7 @@ func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 		return nil, err
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
+	read.readOnly = options != nil && options.ReadOnly
 	read.watchMySQLRead(options)
 	return read, nil
 }
