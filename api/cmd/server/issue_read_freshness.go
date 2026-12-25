@@ -61,6 +61,14 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		issueRecordsErrorFor(w, r, store.ErrBoundedMetadataCoverage)
 		return false
 	}
+	// Only the authenticated browser session can lend its unfiltered
+	// principal and session row to other reads of this snapshot.
+	if !s.authDisabled {
+		var browser writeAdmission
+		if credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); credential.apiKey == nil && browser.bindCredential(r) {
+			read.BindBrowserSession(browser.actor, browser.session)
+		}
+	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
 	ctx := read.Context()
 	if r.URL.Path == "/api/search" {

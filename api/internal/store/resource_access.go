@@ -148,7 +148,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 		}
 		round.remember(ctx, stamp, epoch, data)
 	}
-	user, role, members, err := s.resourceAccessPrincipal(ctx, data.Workspace.ID, principal)
+	user, role, members, err := s.snapshotPrincipal(ctx, workspace, data.Workspace.ID, principal, key)
 	if err != nil {
 		return AccessContext{}, err
 	}
@@ -180,6 +180,21 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 	}
 	policy.epoch = fmt.Sprintf("compat:%x", sha256.Sum256(raw))
 	return AccessContext{data.Workspace.ID, principal, policy.scope, policy.epoch, policy}, nil
+}
+
+func (s *SQLiteStore) snapshotPrincipal(ctx context.Context, workspace, workspaceID, principal string, key *domain.APIKey) (domain.User, string, []domain.TeamMember, error) {
+	var state *issueSnapshotState
+	if key == nil {
+		state = s.pinnedSnapshotState(ctx, workspace, workspaceID)
+	}
+	if user, role, members, ok := state.principalFor(principal); ok {
+		return user, role, members, nil
+	}
+	user, role, members, err := s.resourceAccessPrincipal(ctx, workspaceID, principal)
+	if err == nil {
+		state.rememberPrincipal(user, role, members)
+	}
+	return user, role, members, err
 }
 
 // One statement observes the principal, workspace role and explicit team

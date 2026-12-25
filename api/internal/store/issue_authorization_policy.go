@@ -145,6 +145,9 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 	if err != nil {
 		return err
 	}
+	if borrowed && key == nil {
+		s.pinnedSnapshotState(ctx, workspace, data.Workspace.ID).rememberPrincipal(user, role, members)
+	}
 	data.Viewer, data.ViewerRole, data.TeamMembers = user, role, members
 	if err := r.loadCommentActionPolicy(snapshot, &data, caller, borrowed); err != nil {
 		return err

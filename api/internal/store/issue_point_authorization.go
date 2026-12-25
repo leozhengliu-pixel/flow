@@ -69,6 +69,9 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 	if err != nil {
 		return err
 	}
+	if r.snapshot && key == nil {
+		s.pinnedSnapshotState(ctx, r.query.Workspace, stamp.workspaceID).rememberPrincipal(user, role, members)
+	}
 	r.Data = domain.Bootstrap{Workspace: policy.Workspace, Viewer: user, ViewerRole: role, TeamMembers: members}
 	if request.PathReference != "" {
 		id, err := s.authorizedIssueLookupID(ctx, r.query.Workspace, request.PathReference)

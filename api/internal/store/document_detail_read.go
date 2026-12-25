@@ -252,7 +252,7 @@ func (r *DocumentRead) installedDocumentDetail(ctx context.Context, workspace, u
 func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID string, key *domain.APIKey, request DocumentReadRequest, data domain.Bootstrap) error {
 	r.Data = resourcePolicyMetadata(data)
 	r.Data.Viewer = data.Viewer
-	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID); err != nil {
+	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID, key); err != nil {
 		return err
 	}
 	scope, visible := r.documentDetailVisibility(userID, key)
@@ -285,12 +285,12 @@ func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID
 	return r.finishDocumentDetail(ctx, userID, request.AuthorizationOnly)
 }
 
-func (r *DocumentRead) documentDetailViewer(ctx context.Context, userID string) error {
+func (r *DocumentRead) documentDetailViewer(ctx context.Context, userID string, key *domain.APIKey) error {
 	if userID == "" {
 		r.Data.ViewerRole = "admin"
 		return nil
 	}
-	user, role, teams, err := r.owner.store.resourceAccessPrincipal(ctx, r.Data.Workspace.ID, userID)
+	user, role, teams, err := r.owner.store.snapshotPrincipal(ctx, r.workspace, r.Data.Workspace.ID, userID, key)
 	r.Data.Viewer, r.Data.ViewerRole, r.Data.TeamMembers = user, role, teams
 	return err
 }

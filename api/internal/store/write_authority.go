@@ -46,8 +46,13 @@ func (r *IssueReadSnapshot) WriteAuthority(actor, token string, duration time.Du
 	binding, _ := r.ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
 	authority := &WriteAuthority{workspace: binding.workspace, workspaceID: r.workspaceID, actor: actor, epoch: r.epoch}
 	if key == nil {
-		var created, expires string
-		err := r.tx.QueryRowContext(r.ctx, `SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`, tokenHash(token), actor).Scan(&created, &expires)
+		hash := tokenHash(token)
+		state := r.store.pinnedSnapshotState(r.ctx, binding.workspace, r.workspaceID)
+		created, expires, ok := state.sessionFor(hash, actor)
+		var err error
+		if !ok || state.tx != r.tx {
+			err = r.tx.QueryRowContext(r.ctx, `SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`, hash, actor).Scan(&created, &expires)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAuthForbidden
 		}

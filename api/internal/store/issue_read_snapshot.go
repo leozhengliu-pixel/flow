@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,8 +47,90 @@ type issueSnapshotStateKey struct{ binding issueReadBinding }
 // The original reader owns this state. A retained context must miss once
 // End or Close releases the transaction, even if the binding still matches.
 type issueSnapshotState struct {
-	tx   *sqlTx
-	open atomic.Bool
+	tx                             *sqlTx
+	open                           atomic.Bool
+	mu                             sync.Mutex
+	browserActor, browserTokenHash string
+	user                           domain.User
+	role                           string
+	members                        []domain.TeamMember
+	sessionCreated, sessionExpires string
+}
+
+// BindBrowserSession marks this snapshot as belonging to one ordinary active
+// browser session (never a chat identity, application actor or API key).
+func (r *IssueReadSnapshot) BindBrowserSession(userID, token string) {
+	if r == nil || r.state == nil || !r.state.open.Load() || userID == "" || token == "" || isApplicationUserID(userID) {
+		return
+	}
+	r.state.mu.Lock()
+	defer r.state.mu.Unlock()
+	if r.state.browserActor != "" {
+		return
+	}
+	r.state.browserActor = userID
+	r.state.browserTokenHash = tokenHash(token)
+}
+
+func (st *issueSnapshotState) matchesBrowserActor(userID string) bool {
+	if userID == "" || isApplicationUserID(userID) {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.browserActor != "" && st.browserActor == userID && st.browserTokenHash != ""
+}
+
+func (st *issueSnapshotState) matchesBrowserToken(hash string) bool {
+	if hash == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.browserActor != "" && st.browserTokenHash != "" && st.browserTokenHash == hash
+}
+
+// Store the complete team list before any projection limits it to a route.
+// The snapshot binding already fixes the workspace and transaction.
+func (st *issueSnapshotState) rememberPrincipal(user domain.User, role string, members []domain.TeamMember) {
+	if st == nil || !user.Active || user.Deleted || user.App || !st.matchesBrowserActor(user.ID) {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.user, st.role, st.members = user, role, slices.Clone(members)
+}
+
+func (st *issueSnapshotState) principalFor(userID string) (domain.User, string, []domain.TeamMember, bool) {
+	if st == nil || userID == "" {
+		return domain.User{}, "", nil, false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.open.Load() || st.user.ID != userID || st.browserActor != userID {
+		return domain.User{}, "", nil, false
+	}
+	return st.user, st.role, slices.Clone(st.members), true
+}
+
+func (st *issueSnapshotState) rememberSession(hash, userID, created, expires string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.browserActor == userID && st.browserTokenHash == hash {
+		st.sessionCreated, st.sessionExpires = created, expires
+	}
+}
+
+func (st *issueSnapshotState) sessionFor(hash, userID string) (string, string, bool) {
+	if st == nil {
+		return "", "", false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.open.Load() || st.browserActor != userID || st.browserTokenHash != hash || st.sessionCreated == "" {
+		return "", "", false
+	}
+	return st.sessionCreated, st.sessionExpires, true
 }
 
 func (b issueReadBinding) matches(s *SQLiteStore, held workspaceRead) bool {

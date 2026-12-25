@@ -678,8 +678,17 @@ func (s *SQLiteStore) CheckSessionDuration(ctx context.Context, token string, da
 	if token == "" || days < 1 {
 		return ErrAuthInvalid
 	}
-	var createdRaw string
-	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
+	hash := tokenHash(token)
+	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	state := s.pinnedSnapshotState(ctx, binding.workspace, binding.stamp.workspaceID)
+	query := "SELECT created_at FROM auth_sessions WHERE token_hash=?"
+	var createdRaw, expires, userID string
+	dest := []any{&createdRaw}
+	if state != nil && state.matchesBrowserToken(hash) {
+		query = "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?"
+		dest = append(dest, &expires, &userID)
+	}
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, []any{hash}, dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}
@@ -688,6 +697,9 @@ func (s *SQLiteStore) CheckSessionDuration(ctx context.Context, token string, da
 	created, err := time.Parse(time.RFC3339Nano, createdRaw)
 	if err != nil || time.Now().UTC().After(created.Add(time.Duration(days)*24*time.Hour)) {
 		return ErrAuthExpired
+	}
+	if userID != "" {
+		state.rememberSession(hash, userID, createdRaw, expires)
 	}
 	return nil
 }
