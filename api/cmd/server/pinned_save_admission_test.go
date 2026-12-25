@@ -16,6 +16,41 @@ import (
 )
 
 func TestPinnedSaveAdmission(t *testing.T) {
+	t.Run("text_policy_before_dispatch", func(t *testing.T) {
+		f := newPinnedRequestFixture(t, "redis")
+		ws := f.data.Workspace.URLKey
+		client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-policy-")+"@example.test", "member", f.teamID)
+		d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
+		sign, token := d.session(client)
+		if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", false); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			email bool
+			code  string
+		}{{false, "authentication_method_required"}, {true, "mfa_required"}} {
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.EmailAuthEnabled = tc.email
+				data.WorkspaceSettings.RequireTwoFactor = true
+				data.WorkspaceSettings.FeatureFlags = map[string]bool{"documents": false}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+				t.Fatal(err)
+			}
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "FROM document_body_generations g") {
+					t.Error("handler ran before sign-in refusal")
+				}
+			})
+			w := d.save(ctx, sign, `{"content":"Denied","expectedVersion":-1}`)
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), tc.code) {
+				t.Fatalf("want %s, got %d %s", tc.code, w.Code, w.Body.String())
+			}
+		}
+	})
 	t.Run("text_refusals_before_conflict", func(t *testing.T) {
 		f := newPinnedRequestFixture(t, "redis")
 		ws := f.data.Workspace.URLKey

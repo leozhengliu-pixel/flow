@@ -17,7 +17,7 @@ import (
 
 func TestPinnedCommitRaces(t *testing.T) {
 	t.Run("text_before_lock", func(t *testing.T) {
-		for _, change := range []string{"logout", "suspend", "private", "mfa", "feature"} {
+		for _, change := range []string{"logout", "suspend", "private", "team", "mfa", "factor", "feature"} {
 			t.Run(change, func(t *testing.T) {
 				f := newPinnedRequestFixture(t, "redis")
 				ws := f.data.Workspace.URLKey
@@ -25,10 +25,31 @@ func TestPinnedCommitRaces(t *testing.T) {
 				client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-race-")+"@example.test", "member", f.teamID)
 				d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
 				sign, token := d.session(client)
+				if change == "factor" || change == "team" {
+					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+						if change == "factor" {
+							data.WorkspaceSettings.RequireTwoFactor = true
+						} else {
+							for i := range data.Documents {
+								if data.Documents[i].ID == f.doc.ID {
+									data.Documents[i].Restricted = true
+								}
+							}
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if change == "factor" {
+						if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
 					t.Fatal(err)
 				}
-				before := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK)
+				before := authRequest[domain.Document](t, client, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK)
 				var changed, granted atomic.Bool
 				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 					if strings.Contains(q, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
@@ -43,6 +64,10 @@ func TestPinnedCommitRaces(t *testing.T) {
 					switch change {
 					case "logout":
 						err = peer.Logout(t.Context(), token)
+					case "team":
+						err = peer.SetTeamMembership(t.Context(), f.data.Workspace.ID, f.teamID, member.ID, "member", false)
+					case "factor":
+						err = peer.SetSessionAuthentication(t.Context(), token, "password", "", false)
 					case "suspend":
 						err = peer.SuspendMember(t.Context(), f.data.Workspace.ID, member.ID)
 					case "private":
