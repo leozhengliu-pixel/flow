@@ -32,9 +32,9 @@ func (b *pulseScheduleSnapshot) checkAuthority(ctx context.Context, tx *sqlTx, i
 	if b != nil && b.stamp.workspaceID != id {
 		return ErrResourceAccessChanged
 	}
-	current, err := lockAuthzEpochRow(ctx, tx, id, authzEpochShared)
+	current, err := lockAuthzEpochRow(ctx, tx, id, authzEpochSharedNoWait)
 	if err != nil {
-		return err
+		return deleteLockError(err)
 	}
 	if b != nil && current != b.epoch {
 		return errPulseScheduleChanged
@@ -68,9 +68,15 @@ func (s *SQLiteStore) writePulseRecord(ctx context.Context, workspace string, ba
 		if err := w.reserve(uint64(len(candidates)) * (8 << 10)); err != nil {
 			return err
 		}
+		// Workspace writers can reach the root last. Yield on contention
+		// and leave the cursor for the next tick if retries run out.
+		if a.lock != "" {
+			a.lock += " NOWAIT"
+			a.shareLock += " NOWAIT"
+		}
 		inputs, err := w.lockPulseInputs(a, batch, candidates)
 		if err != nil {
-			return err
+			return deleteLockError(err)
 		}
 		if err := batch.checkCursor(w, a.tx, inputs.cursor, true); err != nil {
 			return err
