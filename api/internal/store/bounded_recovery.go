@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -920,6 +921,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.mu.Lock()
 	buildLogical := r.requireCoverage || len(r.logical) != 0
 	viewerCost := r.policy[""]
+	beforeMarks := r.markSequence
 	r.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
@@ -1149,11 +1151,27 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.policy, r.policyBytes = costs, total
 	r.stamps, r.applied = stamps, heads
 	r.logical, sources = sources, r.logical
-	for key, old := range sources {
-		if current := r.logical[key]; current == nil || current.Stamp().workspaceID != old.Stamp().workspaceID {
-			r.forgetWorkspaceMemos(key, true)
-		}
+	// A missed commit need not acquire writeMu or change the old source.
+	retired := func(key string) bool {
+		old := sources[key]
+		return r.logical[key] == nil || old != nil && old.Stamp().workspaceID != r.logical[key].Stamp().workspaceID
 	}
+	maps.DeleteFunc(r.documentDisplay, func(key string, _ *documentDisplayMemo) bool { return retired(key) })
+	r.journalRepairFailed.Range(func(key, _ any) bool {
+		if retired(key.(string)) {
+			r.journalRepairFailed.Delete(key)
+		}
+		return true
+	})
+	r.unpublished.Range(func(k, value any) bool {
+		key, mark := k.(string), value.(*unpublishedWrite)
+		if retired(key) && mark.sequence <= beforeMarks {
+			r.forgetWorkspaceMemos(key, sources[key] != nil)
+		} else if r.logical[key] != nil && (sources[key] == nil || retired(key)) && !mark.passive {
+			r.wakeRepair(key)
+		}
+		return true
+	})
 	s.lastWorkspaceKey, s.viewer = lastWorkspace, viewer
 	displaced = retireCatalogPublications(r, sources, displaced)
 	for key, state := range states {
@@ -1564,7 +1582,7 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		}
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
-		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.requireCoverage && residency.saveCatchUp.Load() != nil) {
+		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.localRepair() != nil) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		} else if previous == nil && !snapshot && s.SaveCatchUpPending(workspace) {
 			residency.wakeRepair(workspace)

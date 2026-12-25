@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Servers that refresh workspace copies locally can now catch up in the background after overlapping saves.
 - Project summary edits check project access before reporting malformed JSON.
 - Issue creation checks the selected workflow state and labels, including those supplied by a template.
 - When you move issues between teams, the move rechecks which documents are attached.

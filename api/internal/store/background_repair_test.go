@@ -158,7 +158,7 @@ func TestBackgroundRepairCoverage(t *testing.T) {
 				t.Fatal(err)
 			}
 			candidate.stampCommitted(stamp, false, false, true)
-			if path == "logical" {
+			if path == "logical" || path == "peer logical" {
 				view.installMetadataLogicalSource(ws, candidate)
 			} else if err := view.swapResidentPolicy(ws, view.workspaces[ws], stamp, 0, r.policy[ws], false, repair, candidate); err != nil {
 				t.Fatal(err)
@@ -438,12 +438,10 @@ func TestBackgroundRepairNeedsReader(t *testing.T) {
 				t.Fatal("expected a required reader refresh with no worker pending")
 			}
 			view.TrySaveCatchUp(WithSQLStatementObserver(t.Context(), func(string) { t.Error("idle worker ran SQL") }), ws)
-			if mode != "compact" {
-				if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceUnpublished(ws) {
-					t.Fatal("reader failed to settle", err)
-				}
-				coldIncrementalAssertExact(t, f, view, ws, mode)
+			if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceUnpublished(ws) {
+				t.Fatal("reader failed to settle", err)
 			}
+			coldIncrementalAssertExact(t, f, view, ws, mode)
 		})
 	}
 }

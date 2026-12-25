@@ -36,6 +36,8 @@ type workspaceVersions struct {
 	saveRetry map[string]time.Time // next optional refresh after exhaustion
 	retries   map[string]*repairRetry
 	wakes     sync.Map
+	repairs   int
+	queued    map[string]bool
 	dispatch  sync.Once
 	ready     chan struct{}
 }
@@ -338,10 +340,10 @@ func (s *server) catchUpSave(ctx context.Context, workspace string, load *worksp
 		attempt, cancel := context.WithCancel(ctx)
 		load.cancelSave = cancel
 		s.workspaceVersions.mu.Unlock()
-		done := s.store.TrySaveCatchUp(attempt, workspace)
+		s.store.TrySaveCatchUp(attempt, workspace)
 		interrupted := attempt.Err() != nil
 		cancel()
-		if interrupted || done && !s.store.SaveCatchUpPending(workspace) {
+		if interrupted || !s.store.SaveCatchUpPending(workspace) {
 			return ctx.Err()
 		}
 	}
@@ -405,8 +407,18 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 			load.joinReader()
 		}
 	} else {
-		load = &workspaceReload{done: make(chan struct{}), started: time.Now()}
+		// Leave the workspace slot free for a reader until a worker is available.
+		if syncPeer == nil && versions.repairs >= 2 {
+			if versions.queued == nil {
+				versions.queued = make(map[string]bool)
+			}
+			versions.queued[workspace] = true
+			return nil
+		}
+		load = &workspaceReload{done: make(chan struct{}), started: time.Now(), savePending: versions.queued[workspace]}
+		delete(versions.queued, workspace)
 		if syncPeer == nil {
+			versions.repairs++
 			load.reader = make(chan struct{}, 1)
 			if s.store.OnlyKeyUsePending(workspace) {
 				load.saveNow = make(chan struct{}, 1)
@@ -435,10 +447,23 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 			}
 			delete(versions.loading, workspace)
 			s.retryRepairLocked(workspace, load)
+			if load.reader != nil {
+				versions.repairs--
+				for key := range versions.queued {
+					delete(versions.queued, key)
+					s.startPeerRefreshLocked(key, nil)
+					if versions.repairs == 2 {
+						break
+					}
+				}
+			}
 			close(load.done)
 			versions.mu.Unlock()
 		}) {
 			load.err = context.Canceled
+			if load.reader != nil {
+				versions.repairs--
+			}
 			delete(versions.loading, workspace)
 			close(load.done)
 		}
@@ -447,6 +472,7 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 }
 
 func (v *workspaceVersions) clearRetry(workspace string) {
+	delete(v.queued, workspace)
 	if retry := v.retries[workspace]; retry != nil {
 		if retry.timer != nil {
 			retry.timer.Stop()
@@ -483,13 +509,17 @@ func (s *server) retryRepairLocked(workspace string, load *workspaceReload) {
 	// Four attempts take at least 42 ms. Progress resets the pause even
 	// if another commit has already requested the next round.
 	delay := 2 * time.Millisecond
-	if load.progress {
-		retry.delay = 0
-	} else if load.reader != nil {
-		delay = min(time.Second, max(100*time.Millisecond, 2*retry.delay))
-		retry.delay = delay
+	select {
+	case <-load.reader: // Keep a short wake if the reader leaves.
+	default:
+		if load.progress {
+			retry.delay = 0
+		} else if load.reader != nil {
+			delay = min(time.Second, max(100*time.Millisecond, 2*retry.delay))
+			retry.delay = delay
+		}
+		v.saveRetry[workspace] = time.Now().Add(delay)
 	}
-	v.saveRetry[workspace] = time.Now().Add(delay)
 	retry.timer = s.backgroundWork().afterFunc(delay, func() {
 		v.mu.Lock()
 		defer v.mu.Unlock()

@@ -597,10 +597,34 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		}
 		return err
 	}
+	var stamp copyStamp
+	var head int64
+	var generation string
+	// A repair probes off lock. A local handoff during the probe also
+	// limits it to private progress, even if the lock is free again.
+	releases := s.writeMu.releases.Load()
+	if repair {
+		stamp, head, generation, err = s.readPublicationStamp(ctx, workspace, prepared.state.stamp.workspaceID, prepared)
+		if err != nil {
+			return err
+		}
+	}
 	markBuildPhase(ctx, "delta.install-wait")
 	started = time.Now()
 	if ctx.Value(refreshWithoutWaitKey{}) != nil {
-		if !s.writeMu.TryLock() {
+		locked := s.writeMu.TryLock()
+		if !locked || repair && releases != s.writeMu.releases.Load() {
+			if locked {
+				s.writeMu.Unlock()
+			}
+			state := prepared.state
+			prefix := coldPublishBase{workspace: workspace, source: prepared.source, state: state}
+			if repair && !checkpoint && full == nil && prepared.previousBoundary == nil && ctx.Err() == nil &&
+				generation != "" && generation == state.generation && head >= prepared.head &&
+				stamp.workspaceID == state.stamp.workspaceID && stamp.revision >= state.stamp.revision &&
+				(state.projectPhase < projectSplitCompact || prefix.exactProjectBase() && state.journal.head == prepared.head) {
+				advanceColdBuildBase(coldLabelCacheKey{r, workspace}, known, prepared)
+			}
 			return errMutationCopyStale
 		}
 	} else if err := s.writeMu.LockInstall(ctx, reloadInstallKey{workspace, prepared.state.stamp}); err != nil {
@@ -617,9 +641,11 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		}
 		return errResidentReloadRace
 	}
-	stamp, head, generation, err := s.readPublicationStamp(ctx, workspace, prepared.state.stamp.workspaceID, prepared)
-	if err != nil {
-		return err
+	if !repair {
+		stamp, head, generation, err = s.readPublicationStamp(ctx, workspace, prepared.state.stamp.workspaceID, prepared)
+		if err != nil {
+			return err
+		}
 	}
 	if generation == "" || generation != prepared.state.generation || head < prepared.head {
 		if trace != nil {

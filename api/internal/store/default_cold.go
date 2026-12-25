@@ -962,17 +962,20 @@ func SetColdInstallHookForTesting(hook func()) {
 // image after a COLD legacy write removed it from SQL (a rename's old key):
 // the resident copy, its installed logical source, stamps and policy charge.
 // The caller holds the write lock.
-func (s *SQLiteStore) dropResidentWorkspace(workspace string) {
+func (s *SQLiteStore) dropResidentWorkspace(workspace string, expected ...any) bool {
 	r := s.metadataResidency
-	forgetColdPublications(r, workspace)
-	r.forgetColdImage(workspace)
 	s.mu.Lock()
+	r.mu.Lock()
+	if mark, _ := r.unpublished.Load(workspace); len(expected) != 0 && mark != expected[0] {
+		r.mu.Unlock()
+		s.mu.Unlock()
+		return false
+	}
 	delete(s.workspaces, workspace)
 	if s.lastWorkspaceKey == workspace {
 		s.lastWorkspaceKey = firstWorkspaceKey(s.workspaces)
 	}
 	s.forgetCopyRevisionLocked(workspace)
-	r.mu.Lock()
 	source := r.logical[workspace]
 	delete(r.logical, workspace)
 	r.forgetWorkspaceMemos(workspace, source != nil)
@@ -986,6 +989,8 @@ func (s *SQLiteStore) dropResidentWorkspace(workspace string) {
 	}
 	r.mu.Unlock()
 	s.mu.Unlock()
+	forgetColdPublications(r, workspace)
+	r.forgetColdImage(workspace)
 	if err := r.replacePolicyCosts(costs); err != nil {
 		slog.Error("bounded metadata: dropping a renamed workspace's policy charge", "workspace", workspace, "error", err)
 	}
@@ -994,6 +999,7 @@ func (s *SQLiteStore) dropResidentWorkspace(workspace string) {
 	}
 	s.forgetChatSnapshotFlag(workspace)
 	s.issueGroupCounts.drop(workspace)
+	return true
 }
 
 // setLastWorkspaceKey records the workspace the legacy writer last wrote, as

@@ -15,8 +15,11 @@ import (
 // legacy version counter already includes this server's own event.
 type unpublishedWrite struct {
 	keyOnly bool
-	passive bool // An unknown outcome needs a reader to check SQL.
+	passive bool // Only a reader can settle this mark.
 	absent  bool // No copy was installed when the mark was recorded.
+	reload  bool // Recheck the directory even at an equal revision.
+
+	sequence uint64
 }
 
 type settlingWriteKey struct{}
@@ -35,7 +38,10 @@ func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpubli
 		prior := old.(*unpublishedWrite)
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
 		mark.passive = mark.passive || prior.passive
+		mark.reload = prior.reload
 	}
+	r.markSequence++
+	mark.sequence = r.markSequence
 	mark.absent = r.logical[workspace] == nil
 	r.unpublished.Store(workspace, &mark)
 	if !mark.passive && !mark.absent {
@@ -43,8 +49,16 @@ func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpubli
 	}
 }
 
+func (r *metadataResidency) localRepair() *saveCatchUpSink {
+	sink := r.saveCatchUp.Load()
+	if !r.requireCoverage || sink != nil && sink.followsPeers != nil && sink.followsPeers() {
+		return nil
+	}
+	return sink
+}
+
 func (r *metadataResidency) wakeRepair(workspace string) {
-	if sink := r.saveCatchUp.Load(); sink != nil && r.requireCoverage {
+	if sink := r.localRepair(); sink != nil {
 		sink.wake(workspace)
 	}
 }
@@ -151,13 +165,15 @@ func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool
 	}
 	ctx = context.WithValue(ctx, documentSaveCatchUpKey{}, workspace)
 	err := s.tryRefreshKnownMetadataSourceNow(ctx, workspace)
-	if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, errColdPublishInexact) {
+	if err == nil || errors.Is(err, sql.ErrNoRows) {
 		// Confirm the workspace row itself and the installed source.
 		err = s.checkResidentMutationCopy(ctx, workspace)
 	}
-	if errors.Is(err, ErrRecordJournalCoverage) && mark.(*unpublishedWrite).keyOnly {
+	// Only a reader can recover a directory or establish a new boundary.
+	if ctx.Err() == nil && (errors.Is(err, ErrRecordJournalCoverage) || errors.Is(err, errColdPublishInexact) ||
+		errors.Is(err, errMutationCopyStale) && !s.coldPublicationKnown(workspace)) {
 		r.mu.Lock()
-		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{})
+		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{sequence: mark.(*unpublishedWrite).sequence, passive: true, reload: true})
 		r.mu.Unlock()
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -252,7 +268,7 @@ func (r *metadataResidency) deferKeyUse(workspace string, mark *unpublishedWrite
 	source := r.logical[workspace]
 	optional := source != nil && !source.lacksOwnCommit()
 	if optional && mark.passive {
-		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{keyOnly: true})
+		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{keyOnly: true, sequence: mark.sequence})
 	}
 	r.mu.Unlock()
 	if optional {
@@ -290,7 +306,7 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// A server that predates the journal can write during a rolling
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
-		if gap || errors.Is(err, errMutationCopyStale) {
+		if gap || errors.Is(err, errMutationCopyStale) || err == nil && marked && mark.(*unpublishedWrite).reload {
 			err = s.ReloadWorkspace(context.WithValue(ctx, settlingWriteKey{}, mark), workspace)
 			if err != nil && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				// A removal during the reload also retires its retry state.
@@ -320,10 +336,22 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 }
 
 // A reload reads other rows too. Confirm absence on the live catalog
-// while local installations are excluded, before retiring the copy and mark.
+// before taking the lock. A local install or a new mark invalidates the probe.
 func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string, optional bool) error {
 	if workspaceReadPinned(ctx) {
 		return ErrPeerSnapshotRequired
+	}
+	releases := s.writeMu.releases.Load()
+	mark, _ := s.metadataResidency.unpublished.Load(workspace)
+	_, err := readMetadataStamp(ctx, s.db, workspace)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		return errMutationCopyStale
+	}
+	if err != sql.ErrNoRows {
+		return err
 	}
 	if optional {
 		if !s.writeMu.TryLock() {
@@ -333,15 +361,8 @@ func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string
 		return err
 	}
 	defer s.writeMu.Unlock()
-	_, err := readMetadataStamp(ctx, s.db, workspace)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err == nil {
+	if releases != s.writeMu.releases.Load() || !s.dropResidentWorkspace(workspace, mark) {
 		return errMutationCopyStale
-	}
-	if err == sql.ErrNoRows {
-		s.dropResidentWorkspace(workspace)
 	}
 	return err
 }
