@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/coordination"
@@ -49,6 +50,22 @@ func TestDocumentSaveCatchUpWorker(t *testing.T) {
 				return load, unlock
 			}
 			load, unlock := miss(`{"title":"Committed"}`)
+			if mode == "retry" {
+				if load.saveNow != nil {
+					t.Fatal("a document save joined the key-use delay")
+				}
+				// The same missed save must also wake a worker already
+				// waiting out a key interval, even before its timer starts.
+				pending := &workspaceReload{saveNow: make(chan struct{}, 1)}
+				joining := &server{store: repo}
+				joining.workspaceVersions.loading = map[string]*workspaceReload{ws: pending}
+				joining.startSaveCatchUp(ws)
+				select {
+				case <-pending.saveNow:
+				default:
+					t.Fatal("a document save did not interrupt the key-use delay")
+				}
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			if mode == "shutdown" {
@@ -232,4 +249,56 @@ func TestDocumentSaveCatchUpReaders(t *testing.T) {
 	if repo.WorkspaceUnpublished(ws) {
 		t.Fatal("worker left key mark")
 	}
+}
+
+func TestDocumentSaveCatchUpKeyInterval(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	key := scaleKey(t, f, []string{"read", "write"}, []string{f.data.Teams[0].ID})
+	if err := repo.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	repo.SetSaveCatchUpSink(nil, nil)
+	unlock := repo.HoldWriteLockForTesting()
+	defer unlock()
+	scaleWarmCredential(t, repo, ws, key)
+	if !repo.WorkspaceUnpublished(ws) || repo.WorkspaceNeedsRefresh(ws) {
+		t.Fatal("expected only a missed key use")
+	}
+
+	// Hold the install lock so attempts return before touching the database.
+	// The clock and the worker belong to this test alone.
+	synctest.Test(t, func(t *testing.T) {
+		s := &server{}
+		defer s.backgroundWork().stop()
+		s.store = repo
+		load := s.startPeerRefresh(ws, nil)
+		synctest.Wait()
+		time.Sleep(49 * time.Millisecond)
+		s.startSaveCatchUp(ws)
+		synctest.Wait()
+		if load.cancelSave != nil {
+			t.Error("key activity started a refresh before the interval ended")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if load.cancelSave == nil {
+			t.Error("another key use postponed the refresh")
+		}
+		s.startWorkspacePeerRefresh(ws)
+		synctest.Wait()
+		<-load.done
+
+		load = s.startPeerRefresh(ws, nil)
+		synctest.Wait()
+		start := time.Now()
+		if s.startWorkspacePeerRefresh(ws) != load {
+			t.Fatal("reader did not join the pending refresh")
+		}
+		<-load.done
+		if time.Since(start) != 0 || load.cancelSave != nil {
+			t.Error("reader waited for optional work")
+		}
+	})
 }

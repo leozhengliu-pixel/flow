@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -220,7 +221,7 @@ func TestWritePulseSummaryRowsAcrossBatches(t *testing.T) {
 		})
 	}
 	workspace := f.data.Workspace.URLKey
-	if err := writePulseSummaryRows(t.Context(), tx, workspace, notifications, deliveries); err != nil {
+	if _, err := writePulseSummaryRows(t.Context(), tx, workspace, notifications, deliveries); err != nil {
 		t.Fatal(err)
 	}
 	for _, kind := range []string{"notification", "delivery"} {
@@ -592,6 +593,76 @@ func TestScalePulseSummaryCommitStamp(t *testing.T) {
 			raw, err := json.Marshal(read.Snapshot.Settings["pulseDeliveryCursors"])
 			if err != nil || !bytes.Equal(raw, scalePulseSummaryCursor(t, view, ws)) {
 				t.Error("installed schedule differs from committed cursor", err)
+			}
+		})
+	}
+}
+
+func TestPulseSummaryStoredIDs(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprint("fresh=", fresh), func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			ctx, ws := t.Context(), f.data.Workspace.URLKey
+			c := scalePulseSummaryCandidates("stored", 4, true)
+			if !fresh {
+				c = c[:3]
+			}
+			scalePulseSummarySeed(t, f, c, 2)
+			tx, err := f.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			// A read notification alone, one completed pair and a delivery alone.
+			when := c[0].End.Add(time.Hour)
+			ns := []domain.Notification{*c[0].Notification, *c[1].Notification}
+			ns[0].ReadAt = &when
+			var ds []domain.NotificationDelivery
+			for _, v := range c[1:3] {
+				n := v.Notification
+				ds = append(ds, domain.NotificationDelivery{ID: "delivery_" + n.ID + "_email", NotificationID: n.ID, RecipientID: v.UserID, Channel: "email", Status: "delivered", DeliveredAt: &when, Attempts: 1, CreatedAt: when, UpdatedAt: when})
+			}
+			if _, err := writePulseSummaryRows(ctx, tx, ws, ns, ds); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			before := scalePulseSummaryRows(t, f)
+			repo := coldIncrementalReloadedView(t, f, ws)
+			var signals []notificationSignal
+			capture := func(items []notificationSignal) { signals = append(signals, items...) }
+			old := f.db.notified.Swap(&capture)
+			defer f.db.notified.Store(old)
+			events := 0
+			repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+				if e.Type == "pulse.summary_scheduled" {
+					events++
+				}
+			})
+			if err := repo.CommitPulseSummaries(ctx, ws, c, scalePulseSummaryPrepare); err != nil {
+				t.Fatal(err)
+			}
+			got := scalePulseSummaryRows(t, f)
+			want := 0
+			if fresh {
+				want = 1
+				got = slices.DeleteFunc(got, func(row string) bool { return strings.Contains(row, c[3].Notification.ID) })
+				if len(signals) != 1 || signals[0].id != c[3].Notification.ID {
+					t.Fatal("fresh signal", signals)
+				}
+			}
+			if len(signals) != want || events != want || !slices.Equal(before, got) {
+				t.Fatal("stored content or signals changed", len(signals), events)
+			}
+			var cursors map[string]time.Time
+			if err := json.Unmarshal(scalePulseSummaryCursor(t, repo, ws), &cursors); err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range c {
+				if !cursors[v.UserID].Equal(v.End) {
+					t.Fatal("cursor", v.UserID)
+				}
 			}
 		})
 	}

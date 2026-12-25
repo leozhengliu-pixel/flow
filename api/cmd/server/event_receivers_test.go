@@ -427,3 +427,55 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 		t.Fatalf("counted %v", total)
 	}
 }
+
+func TestDocumentWebhookOnReplicaBehind(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	d := newDocumentSaves(t, f.admin, f.host, f.workspace, "scope-public")
+	f.reader.SetSaveCatchUpSink(nil, nil)
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	hook := domain.Webhook{ID: idgen.New("webhook-"), URL: "https://example.test", Enabled: true,
+		ResourceTypes: []string{"documents"}, TeamRestriction: "selected", TeamIDs: []string{"scope-public"}}
+	change := func(hooks ...domain.Webhook) {
+		t.Helper()
+		if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.webhooks", "", nil, func(data *domain.Bootstrap) error {
+			data.Webhooks = hooks
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.checkBehind(t)
+	}
+	var event string
+	f.reader.SetWebhookSink(func(ws string, e domain.DomainEvent) {
+		if e.Type == "document.updated" {
+			event = e.ID
+		}
+		f.peer.dispatchDomainEvent(ws, e)
+	})
+	var seq int64
+	save := func(title string, want bool) {
+		t.Helper()
+		event = ""
+		w := f.send(t.Context(), http.MethodPatch, d.path, `{"title":"`+title+`"}`)
+		if w.Code != http.StatusOK || event == "" {
+			t.Fatalf("%s status=%d event=%q", title, w.Code, event)
+		}
+		next := f.reader.DomainEventSeq(t.Context(), event)
+		if next <= seq || f.queued(t, hook.ID, event) != want {
+			t.Fatalf("%s sequence %d after %d, want queued=%t", title, next, seq, want)
+		}
+		seq = next
+		f.checkBehind(t)
+	}
+	save("Empty", false)
+	change(hook)
+	save("First", true)
+	save("Second", true)
+	hook.Enabled = false
+	change(hook)
+	save("Disabled", false)
+	change()
+	save("Removed", false)
+}

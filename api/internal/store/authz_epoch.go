@@ -17,16 +17,17 @@ import (
 // the epoch check through commit. Every epoch change is an UPDATE of that
 // row (the journal triggers, application capture, a capture-mode switch),
 // so either mode keeps the epoch fixed until the writer commits.
-type authzEpochLock bool
+type authzEpochLock uint8
 
 const (
 	// authzEpochShared is for writers that change no authorization policy.
 	// They check the epoch together; a policy writer waits for all of them.
-	authzEpochShared authzEpochLock = false
+	authzEpochShared authzEpochLock = iota
 	// authzEpochExclusive is for writers whose own statements can bump the
 	// epoch. Two writers that each held the row shared and then bumped it
 	// would deadlock on the upgrade, so they take it exclusively up front.
-	authzEpochExclusive authzEpochLock = true
+	authzEpochExclusive
+	authzEpochSharedNoWait
 )
 
 // authzEpochLockClause is the row-lock suffix of an epoch read. SQLite has
@@ -35,6 +36,8 @@ func authzEpochLockClause(dialect string, mode authzEpochLock) string {
 	switch {
 	case dialect == "sqlite":
 		return ""
+	case mode == authzEpochSharedNoWait:
+		return " FOR SHARE NOWAIT"
 	case mode == authzEpochExclusive:
 		return " FOR UPDATE"
 	default:

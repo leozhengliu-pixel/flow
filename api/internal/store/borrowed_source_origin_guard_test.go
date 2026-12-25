@@ -95,6 +95,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// A coordinated row-conflict retry clears the stamp and reloads the same
 	// workspace from SQL before reacquiring the coordinator.
 	// Record scope validation checks ambiguity within the selected fields.
+	// The saved settings selector returns only the caller's value from its owned SQL snapshot.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
 	// The personal key filter checks only fields on each selected row.
@@ -236,13 +237,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "c9528c8476f1ea31b774208e74f371daf04e8dd77c43148e1da5681ab1769e44",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
-		"../../cmd/server/settings_features.go":               "b14b0238beed508ff1220a456b4eade4a0e98c9cb232b65e351508bb0c58323f",
-		"authz_epoch.go":                                      "63d55437bda4d9f8f27f2d7fdc8ca9d0636c07f7af6f1276482d3817f10165af",
-		"content_records.go":                                  "8835a005ba14b1f8a725eba4407dddf1ac51952f1b1327994f6b31311dcff25e",
+		"../../cmd/server/settings_features.go":               "43ce054f3a76baaafafafebeb83958ee00813da123ab32c661d2f3c56454604d",
+		"authz_epoch.go":                                      "dd456d4418b8a5abc52d10dd35418e8031b8c8408f14531463e83156a38c38ba",
+		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
 		"database.go":                                         "c72547114a1fd1d11faa38e98c29a2b83f09e7d49b837eada27eb5176ac0e352",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
-		"metadata_delta.go":                                   "a2722cb4eed74afe947a6b4b13e26eaff0f5b76285ecbe90de2211fd50dd70bf",
+		"metadata_delta.go":                                   "03cd8a659059cf92e27475a76807996fa0080dc5c9c1dbc4fe41113d85da5fa3",
+		"account_collection_read.go":                          "29c96a3025a78412d4f69eecba7a562d02d1a8f8247ca755428a54a3c68e21fa",
 		"metadata_copy_revision.go":                           "f4aa821a6457e8a2eceaa53e5cc22b64ebfef58e3be9e30c1ce860e64520a450",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",

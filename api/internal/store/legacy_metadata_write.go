@@ -525,6 +525,7 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 		for _, field := range inlineComplete {
 			names = append(names, field.field.name)
 		}
+		writeCtx = context.WithValue(writeCtx, inlinePreimageKey{}, plan.baseStamp)
 		if _, err := s.writeLegacyMetadataSlowFields(writeCtx, tx, workspace, slowBefore, slowTarget, names, refs); err != nil {
 			return nil, err
 		}

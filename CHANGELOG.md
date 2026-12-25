@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Issue edits can finish while a workspace is created or a workflow state is removed.
 - You can edit labels and milestones when a label or project ID is too long for a separate metadata row.
+- Personal settings edits check session expiry and keep the furthest Pulse read position. Tabs read the saved settings again when a refresh overlaps an edit. Account settings include the same defaults while a server catches up. Pulse rechecks the saved cursor and notification preferences when retrying a delivery window. Previously stored digests keep their delivery state while new digests go out.
 - Unknown issue targets now return a validation error without retrying the write.
 - When you roll back a migration, issues added later stay in the workspace without the imported project, milestone, or cycle.
 - You can create issues in workspaces that store workflow states and cycles inline.

@@ -100,7 +100,11 @@ func (s *SQLiteStore) BeginPulseUnreadRead(ctx context.Context, workspace string
 // BeginPulseScheduleRead first loads only identity and feature settings. A
 // disabled scheduler never visits per-user settings or update collections.
 func (s *SQLiteStore) BeginPulseScheduleRead(ctx context.Context, workspace string) (*PulseRead, bool, error) {
-	return s.beginPulseRead(ctx, workspace, false, pulseReadSchedule)
+	read, found, err := s.beginPulseRead(ctx, workspace, false, pulseReadSchedule)
+	if batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot); batch != nil && err == nil && found {
+		batch.read = read
+	}
+	return read, found, err
 }
 
 // pulseReadSelection controls which installed records the read opens.
@@ -139,7 +143,13 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 			read.Close()
 		}
 	}()
-	read.source, err = owner.retainSource(ctx, owner.workspace)
+	if batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot); schedule && batch != nil && batch.owner.source != nil {
+		if err = batch.owner.source.Retain(); err == nil {
+			read.source = batch.owner.source
+		}
+	} else {
+		read.source, err = owner.retainSource(ctx, owner.workspace)
+	}
 	if err != nil {
 		return nil, true, err
 	}
@@ -244,8 +254,20 @@ func (r *PulseRead) ScheduleMembers(ctx context.Context) ([]PulseScheduleMember,
 	if r.Snapshot == nil {
 		return nil, errMetadataLogicalClosed
 	}
-	rows, err := r.store.db.QueryContext(ctx, `SELECT u.id,m.role FROM workspace_memberships m
-		JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.status='active' ORDER BY lower(u.display_name)`, r.Snapshot.Workspace.ID)
+	query := `SELECT u.id,m.role FROM workspace_memberships m
+		JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.status='active'`
+	args := []any{r.Snapshot.Workspace.ID}
+	if batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot); batch != nil {
+		// Directory erasure can precede the final membership removal.
+		deleted := r.store.jsonText("d.data", "deleted")
+		if r.store.dialect == "sqlite" {
+			deleted = "CAST(" + deleted + " AS TEXT)"
+		}
+		query += ` AND u.active=1 AND u.deleted_at IS NULL AND NOT EXISTS (
+			SELECT 1 FROM workspace_metadata_records d WHERE d.workspace_key=? AND d.field='users' AND d.record_key=u.id AND ` + deleted + ` IN ('1','true'))`
+		args = append(args, r.workspace)
+	}
+	rows, err := r.store.db.QueryContext(ctx, query+" ORDER BY lower(u.display_name)", args...)
 	if err != nil {
 		return nil, err
 	}

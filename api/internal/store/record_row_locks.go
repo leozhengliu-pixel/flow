@@ -102,6 +102,15 @@ func metadataRowLockOrder(dialect string) (table, order string) {
 	return table, order
 }
 
+// A single pass across several fields follows the full primary key.
+func metadataFieldsLockOrder(dialect string) (string, string) {
+	table, order := metadataRowLockOrder(dialect)
+	if dialect == "postgres" {
+		return table, `field COLLATE "C",` + order
+	}
+	return table, "field," + order
+}
+
 func lockFieldRows(ctx context.Context, tx *sqlTx, workspace, field string, keys []RecordKey, update bool, present map[RecordKey]bool) error {
 	table, order := metadataRowLockOrder(tx.dialect)
 	args := []any{workspace, field}

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -329,6 +331,134 @@ func TestEventReceiversRefusedWithoutWorkRoom(t *testing.T) {
 		}
 		if used := f.view.metadataResidency.work.used; used != 0 {
 			t.Fatalf("room %d: %d bytes of work left", room, used)
+		}
+	}
+}
+
+// Count a certified read by the actual retained source, independently of
+// which webhooks pass delivery filtering.
+func TestEventReceiversEmptyWebhooks(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	installed := f.view.metadataResidency.logical[f.ws]
+	certified, recovered := 0, 0
+	check := func(view *SQLiteStore, wantCertified bool, ids ...string) {
+		t.Helper()
+		ctx, done := view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
+		defer func() {
+			if err := done(); err != nil {
+				t.Error(err)
+			}
+		}()
+		read, found, err := view.BeginWebhookDeliveryRead(ctx, f.ws, true)
+		if err != nil || !found {
+			t.Fatal(found, err)
+		}
+		defer read.Close()
+		r := view.sharedEventReceivers(ctx)
+		if r.current || r.source == nil || f.view.metadataResidency.logical[f.ws] != installed {
+			t.Fatal("expected a shared read on the original, behind copy")
+		}
+		short := r.source == view.metadataResidency.logical[f.ws]
+		if short {
+			certified++
+			if err := read.LoadUsers(ctx, "peer-user", "", false); err != nil || len(read.Data.Users) != 1 || read.Data.Users[0].Name != "Peer" {
+				t.Error("expected current actor information", err)
+			}
+			if r.names["users"] || r.names["workspace"] {
+				t.Fatal("certified more than webhooks")
+			}
+		} else {
+			recovered++
+		}
+		var got []string
+		for _, h := range read.Data.Webhooks {
+			got = append(got, h.ID)
+		}
+		if short != wantCertified || !reflect.DeepEqual(got, ids) {
+			t.Errorf("certified=%t hooks=%v, want %t %v", short, got, wantCertified, ids)
+		}
+	}
+	f.write(t, func(data *domain.Bootstrap) {
+		data.Users = append(data.Users, domain.User{ID: "peer-user", Name: "Peer", Active: true})
+	})
+	check(f.view, true)
+	f.write(t, func(data *domain.Bootstrap) { data.Webhooks = []domain.Webhook{receiverWebhook("peer", true)} })
+	check(f.view, false, "peer")
+	withHook := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	f.write(t, func(data *domain.Bootstrap) { data.Webhooks[0].Enabled = false })
+	check(f.view, false)
+	f.write(t, func(data *domain.Bootstrap) { data.Webhooks = nil })
+	check(f.view, true)
+	check(withHook, false)
+	if certified != 2 || recovered != 3 {
+		t.Errorf("certified=%d recovered=%d", certified, recovered)
+	}
+	if err := f.DeleteWorkspace(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.CreateWorkspace(ContextWithActor(t.Context(), f.data.Viewer), "Replacement", f.ws, "us")
+	if err != nil || next.Workspace.ID == f.data.Workspace.ID || next.Workspace.URLKey != f.ws {
+		t.Fatal("workspace replacement", err)
+	}
+	check(f.view, false)
+}
+
+func TestEventReceiversInlineWebhooks(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	f.write(t, func(data *domain.Bootstrap) { data.Workspace.Name += " updated" })
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_states WHERE workspace_key=?", f.ws).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	delete(root, "webhooks")
+	base, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hook = `"webhooks":[{"id":"inline","enabled":true,"url":"https://example.test"}]`
+	for _, tc := range []struct {
+		extra string
+		empty bool
+		count int
+	}{
+		{"", true, 0}, {`,"webhooks":null`, true, 0}, {`,"webhooks":[]`, true, 0}, {`,"WEBHOOKS":[]`, true, 0},
+		{"," + hook, false, 1}, {"," + hook + `,"webhooks":[]`, false, 0},
+		{`,"webhooks":null,` + hook, false, 1},
+	} {
+		putInlineRootFixture(t, f.scaleFixture, string(base[:len(base)-1])+tc.extra+"}")
+		ctx, done := f.view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
+		read, ok, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		r := f.view.sharedEventReceivers(ctx)
+		certified := r.source == f.view.metadataResidency.logical[f.ws]
+		if r.current || r.source == nil || certified != tc.empty || len(read.Data.Webhooks) != tc.count {
+			t.Errorf("%s: certified=%t hooks=%d", tc.extra, certified, len(read.Data.Webhooks))
+		}
+		read.Close()
+		if err := done(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Noncanonical names are checked by the scanner too. Normal recovery
+	// reports a coverage error for them, even alongside a canonical field.
+	const mixed = `"WebHooks":[{"id":"inline","enabled":true,"url":"https://example.test"}]`
+	for _, extra := range []string{mixed, mixed + `,"webhooks":[]`, `"webhooks":null,` + mixed} {
+		putInlineRootFixture(t, f.scaleFixture, string(base[:len(base)-1])+","+extra+"}")
+		ctx, done := f.view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
+		read, ok, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		read.Close()
+		if err := done(); !errors.Is(err, ErrBoundedMetadataCoverage) {
+			t.Errorf("%s: expected recovery to report unknown field, got %v", extra, err)
 		}
 	}
 }

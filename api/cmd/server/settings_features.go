@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -32,7 +33,27 @@ func requestActor(s *server, r *http.Request) domain.User {
 }
 
 func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
-	settings, ok, err := s.requestAccountSettings(r.Context(), workspaceKey(r), requestActor(s, r).ID)
+	key := workspaceKey(r)
+	id := requestActor(s, r).ID
+	var settings domain.UserSettings
+	var ok bool
+	var err error
+	coordinated := s.coordinator != nil && s.store.SmallRecordWritesEnabled()
+	if coordinated && key == "" {
+		key = s.store.DefaultWorkspaceKey()
+	}
+	if coordinated && key != "" && s.store.HasWorkspace(key) && !s.store.InstalledWorkspaceCurrent(r.Context(), key) {
+		var read *store.AccountCollectionRead
+		read, ok, err = s.store.BeginSavedSettingsRead(r.Context(), key, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		} else if ok && err == nil {
+			defer read.Close()
+			settings = read.Settings
+		}
+	} else {
+		settings, ok, err = s.requestAccountSettings(r.Context(), key, id)
+	}
 	if err != nil {
 		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read account settings")
 		return
@@ -56,6 +77,28 @@ func normalizedInterfaceTheme(theme string) string {
 	}
 }
 
+func personalSettingsTarget(s *server, r *http.Request) string {
+	if !s.store.SmallRecordWritesEnabled() || r.URL.RawQuery != "" || r.URL.Path != "/api/account/settings" {
+		return ""
+	}
+	var patch map[string]json.RawMessage
+	if !peekRequestJSON(r, &patch) {
+		return ""
+	}
+	for key := range patch {
+		if strings.EqualFold(key, "username") {
+			return ""
+		}
+	}
+	return authUser(r).ID
+}
+
+// Workspace authorization has already checked the active member and role.
+// The only resource this session can change is its own settings row.
+func personalSettingsGrant(_ *server, _ *http.Request, a *writeAdmission) (bool, error) {
+	return a.session != "" && a.target == a.actor, nil
+}
+
 func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	patch, ok := decodeSettingsPatch[domain.UserSettings](w, r, "expectedInterfaceTheme")
 	if !ok {
@@ -75,7 +118,11 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := requestActor(s, r)
 	var updated domain.UserSettings
-	err := s.store.MutateUserSettings(r.Context(), workspaceKey(r), actor.ID, patch, func(data *domain.Bootstrap) error {
+	seen := patch["feedLastSeenTime"]
+	mutate := func(data *domain.Bootstrap) error {
+		if seen != nil {
+			patch["feedLastSeenTime"] = seen
+		}
 		if _, named := patch["username"]; named && workspaceIdentityErased(data, actor.ID) {
 			return store.ErrAuthForbidden
 		}
@@ -87,6 +134,20 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		input, err := mergeSettingsPatch(stored, patch, "userId", "updatedAt", "commitSigningKey", "personalSettingsVersion")
 		if err != nil {
 			return err
+		}
+		// A tab can submit its full settings after another tab marked the
+		// feed seen. Keep the later cursor while applying the other edits.
+		if input.FeedLastSeenTime != stored.FeedLastSeenTime {
+			previous, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(stored.FeedLastSeenTime))
+			next, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(input.FeedLastSeenTime))
+			if err == nil && (parseErr != nil || next.Before(previous)) {
+				input.FeedLastSeenTime = stored.FeedLastSeenTime
+				for key := range patch {
+					if strings.EqualFold(key, "feedLastSeenTime") {
+						delete(patch, key)
+					}
+				}
+			}
 		}
 		if _, ok := patch["username"]; ok && input.Username != stored.Username {
 			input.Username = normalizeUsernameInput(input.Username)
@@ -119,7 +180,35 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 		data.UserSettings[actor.ID] = input
 		updated = input
 		return nil
-	})
+	}
+	ctx := r.Context()
+	admitted := writeAdmissionFrom(ctx)
+	if admitted != nil {
+		ctx = store.WithProjectResourceSession(ctx, admitted.session, allowedAuthenticationMethodPolicy)
+	}
+	err := s.store.MutateUserSettings(ctx, workspaceKey(r), actor.ID, patch, mutate)
+	if admitted != nil && !errors.Is(err, store.ErrCommitOutcomeUnknown) && errors.Is(err, store.ErrSettingsSelection) {
+		if !s.authorizeInstalledWrite(w, r) {
+			return
+		}
+		err = s.store.MutateUserSettings(store.WithWriteAuthority(r.Context(), nil), workspaceKey(r), actor.ID, patch, func(data *domain.Bootstrap) error {
+			if data.Workspace.ID != admitted.workspaceID {
+				return store.ErrResourceAccessChanged
+			}
+			return mutate(data)
+		})
+	}
+	if admitted != nil && !errors.Is(err, store.ErrCommitOutcomeUnknown) && errors.Is(err, store.ErrAuthExpired) {
+		clearSessionCookie(w, r)
+		writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
+		return
+	}
+	if admitted != nil && errors.Is(err, store.ErrResourceAccessChanged) {
+		if !s.restartWrite(r, err) {
+			issueRecordsErrorFor(w, r, err)
+		}
+		return
+	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
 

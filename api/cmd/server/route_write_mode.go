@@ -34,6 +34,7 @@ type routeWriteRule struct {
 }
 
 var routeWriteModes = map[string]*routeWriteRule{
+	"PATCH /api/account/settings":   {target: personalSettingsTarget, grant: personalSettingsGrant, restarts: 1},
 	"POST /api/documents":           {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
 	"PATCH /api/documents/{id}":     {target: documentSaveTarget, grant: documentWriteGrant, restarts: 1},
 	"PATCH /api/issue-records/{id}": {target: issueUpdateTarget, grant: issueUpdateGrant, prepare: prepareAdmittedIssueUpdate, keys: true, restarts: 5},
@@ -208,7 +209,7 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 			err = authority.CheckDeadline()
 		}
 		if admitted.key == nil && !errors.Is(err, store.ErrDatabaseWriteBusy) && errors.Is(err, store.ErrAuthForbidden) && authority.CheckDeadline() != nil &&
-			(admitted.rule == routeWriteModes["POST /api/documents"] || admitted.rule == routeWriteModes["PATCH /api/documents/{id}"]) {
+			(admitted.rule == routeWriteModes["PATCH /api/account/settings"] || admitted.rule == routeWriteModes["POST /api/documents"] || admitted.rule == routeWriteModes["PATCH /api/documents/{id}"]) {
 			clearSessionCookie(w, r)
 			writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
 			return false
