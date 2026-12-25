@@ -635,6 +635,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 	callbackStarted := false
 	var installErr error
 	write := func(ctx context.Context) error {
+		callbackStarted = false
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -719,7 +720,16 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {
+			if !s.HasWorkspace(workspace) {
+				return ErrAuthForbidden
+			}
 			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+				if errors.Is(err, errResidentReloadRace) && attempt < fullMutationAttempts {
+					if err := concurrentWriteBackoff(ctx, attempt); err != nil {
+						return err
+					}
+					continue
+				}
 				return PreWriteDatabaseError(err)
 			}
 			err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)

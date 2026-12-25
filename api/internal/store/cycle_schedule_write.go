@@ -1659,28 +1659,34 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
 			return err
 		}
-		if tx.expectedEpoch != nil && tx.dialect != "sqlite" && progress != nil {
-			// Stream the same sorted IDs the progress writer will rebase.
-			// The full image can exceed the in-memory scope limit.
-			first := true
-			if err := progress.ForEachProject(ctx, func(id string) error {
-				if id == "" {
-					return nil
-				}
-				if first {
-					if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
-						return err
-					}
-					first = false
-				}
-				_, err := lockRecordRows(ctx, tx, workspace, []RecordKey{{"projects", id}}, true)
+		// The full fallback can replace whole collections as well as the
+		// progress projects. Stream their locks in one pass before issue rows.
+		pending := tx.expectedEpoch != nil && tx.dialect != "sqlite"
+		if pending {
+			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
 				return err
-			}); err != nil {
+			}
+			fields := []string{"labels", "projects", "importJobs", "migrationJobs"}
+			for _, field := range persistedMetadataFields() {
+				if stored.fields[field.index] != counted.fields[field.index] && !slices.Contains(fields, field.name) {
+					fields = append(fields, field.name)
+				}
+			}
+			clause, args := bindList("field", fields)
+			if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, clause, args...); err != nil {
+				return err
+			}
+			if err := lockRows(ctx, tx, "SELECT label_id FROM issue_label_tombstones WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "label_id")+" FOR SHARE", workspace); err != nil {
 				return err
 			}
 		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err
+		}
+		if pending {
+			if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
+				return err
+			}
 		}
 		if err := s.persistLegacyImportInputs(ctx, tx, workspace, counted); err != nil {
 			return err

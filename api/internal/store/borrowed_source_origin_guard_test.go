@@ -288,7 +288,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "80456b5db5e23148a8af951ad66e3aca418fbaf6a77445f4e25140d13fc42a49",
+		"cycle_schedule_write.go":        "e7874046ddd9f9f00afa5d4ef2c63bc9a35430f47bea9a95dbe198025a862ca8",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -311,7 +311,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// database. Otherwise an owned connection measures the pool acquisition.
 		"presence_read_timing.go":     "ac8e95ed3557883392921ee12388272a153c06ff57862e6b6997833c16c9846d",
 		"issue_facet_read.go":         "98b02b88f014f186111efe99880444e103e3b85b2e8ec94e83e2ce1c197f73af",
-		"legacy_discussion_write.go":  "dfba85d85a34e54e781a8f32b3225f838e4b397a54269762ca683cc6ae7752c2",
+		"legacy_discussion_write.go":  "03e1f6968208e579b112a4fd2829a7223882934b32bfb23144f89dcd2ebb54ca",
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "7009c118759baaa3a026b543e136a56ffeb9297703a370345a55f8e2fcbe55f9",

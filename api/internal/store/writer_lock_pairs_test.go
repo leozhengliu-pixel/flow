@@ -452,7 +452,7 @@ func TestIssueDeleteQueuesProgressWithBusyProject(t *testing.T) {
 }
 
 func TestIssueProgressBeforePolicy(t *testing.T) {
-	for _, path := range []string{"delete", "scoped", "full", "image"} {
+	for _, path := range []string{"delete", "scoped", "full", "image", "image root"} {
 		t.Run(path, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
 			ws := f.data.Workspace.URLKey
@@ -464,14 +464,19 @@ func TestIssueProgressBeforePolicy(t *testing.T) {
 				t.Fatalf("policy: %v", err)
 			}
 			var view *SQLiteStore
-			if path == "image" {
+			first, later := pairMetadataRow(ws, "projects", issue.Project.ID), epochRow(f)
+			if path == "image" || path == "image root" {
 				view = documentPointView(t, f)
+				if path == "image root" {
+					first = rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}
+					later = pairIssueRow(ws, issue.ID)
+				}
 			}
-			checkWriterPair(t, f, pairMetadataRow(ws, "projects", issue.Project.ID), epochRow(f), func(ctx context.Context) error {
+			checkWriterPair(t, f, first, later, func(ctx context.Context) error {
 				ctx = WithExpectedAuthzEpoch(WithColdWork(ctx, "issue progress"), epoch)
 				event := "issue.updated"
 				switch path {
-				case "image":
+				case "image", "image root":
 					id := issue.Project.ID
 					date := time.Now().UTC().Format("2006-01-02")
 					profile := &portfolioProjectImage{ref: id, input: domain.ProjectMutationInput{StartDate: &date}}
@@ -502,5 +507,25 @@ func TestIssueProgressBeforePolicy(t *testing.T) {
 				})
 			})
 		})
+	}
+}
+
+func TestEmptyIssueFrameEpoch(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+	if err != nil || epoch == "" {
+		t.Fatalf("policy: %v", err)
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	ctx := WithExpectedAuthzEpoch(t.Context(), epoch)
+	if err := checkExpectedAuthzEpoch(ctx, tx, f.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	var batch legacyIssueFrameWriteBatch
+	if err := batch.write(ctx, tx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect != "sqlite" && tx.expectedEpoch == nil {
+		t.Fatal("empty issue batch consumed the epoch check")
 	}
 }

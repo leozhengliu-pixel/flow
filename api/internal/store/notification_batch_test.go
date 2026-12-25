@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,11 @@ func TestNotificationBatchMarkUnreadClearsReadAt(t *testing.T) {
 }
 
 func TestNotificationBatchResourceLockOrder(t *testing.T) {
+	t.Run("lowercase", func(t *testing.T) { checkNotificationBatchOrder(t, "z", "a") })
+	t.Run("mixed", func(t *testing.T) { checkNotificationBatchOrder(t, "Z", "a1") })
+}
+
+func checkNotificationBatchOrder(t *testing.T, many, single string) {
 	f := journalScaleDatabase(t)
 	ctx := t.Context()
 	ws, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
@@ -74,9 +80,9 @@ func TestNotificationBatchResourceLockOrder(t *testing.T) {
 		for i := 0; i <= 500; i++ {
 			id := fmt.Sprintf("batch-%03d", i)
 			ids = append(ids, id)
-			source := "z"
+			source := many
 			if i == 500 {
-				source = "a"
+				source = single
 			}
 			d.Notifications = append(d.Notifications, domain.Notification{ID: id, RecipientID: owner, SourceID: source, IssueID: source, SourceType: "issue", Actor: d.Viewer, Type: "issueComment", CreatedAt: time.Now().UTC()})
 		}
@@ -86,6 +92,13 @@ func TestNotificationBatchResourceLockOrder(t *testing.T) {
 	}
 	row := func(source, id string) rowLock {
 		return rowLock{"SELECT id FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", []any{ws, source, id}}
+	}
+	if f.dialect == "mysql" {
+		ctx = WithSQLStatementObserver(ctx, func(q string) {
+			if strings.HasPrefix(q, "SELECT n.resource_id,n.id,") && !strings.Contains(q, " ORDER BY n.resource_id,n.id ") {
+				t.Error("batch page must follow the primary index")
+			}
+		})
 	}
 	var count int
 	write := func() error {
@@ -98,7 +111,17 @@ func TestNotificationBatchResourceLockOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	} else {
-		requireLockOrder(t, f, row("a", ids[500]), row("z", ids[0]), write)
+		first, later := row(single, ids[500]), row(many, ids[0])
+		if many == "Z" {
+			var source string
+			if err := f.db.QueryRowContext(ctx, "SELECT resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id IN (?,?) ORDER BY "+rowLockOrder(f.dialect, "resource_id")+" LIMIT 1", ws, single, many).Scan(&source); err != nil {
+				t.Fatal(err)
+			}
+			if source == many {
+				first, later = later, first
+			}
+		}
+		requireLockOrder(t, f, first, later, write)
 	}
 	if count != len(ids) {
 		t.Fatalf("updated %d, want %d", count, len(ids))

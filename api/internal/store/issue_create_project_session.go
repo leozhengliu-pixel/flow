@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -90,6 +91,9 @@ func (b issueCreateSession) workflowVersions(ctx context.Context) (map[string]in
 }
 
 func (b issueCreateSession) seedWorkflowVersions(ctx context.Context, versions map[string]int64) error {
+	// This independent counter repair commits no part of the issue.
+	// Keep the request's admission and deadline but give it a private mark.
+	ctx = context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
 	tx, err := b.store.db.BeginTx(ctx, b.store.recordTxOptions())
 	if err != nil {
 		return err
@@ -100,13 +104,13 @@ func (b issueCreateSession) seedWorkflowVersions(ctx context.Context, versions m
 		JOIN workspace_memberships m ON m.workspace_id=w.workspace_id AND m.status='active'
 		JOIN auth_users u ON u.id=m.user_id AND u.active=1 AND u.deleted_at IS NULL
 		JOIN auth_sessions s ON s.user_id=u.id
-		WHERE w.workspace_key=? AND w.workspace_id=? AND u.id=? AND s.token_hash=?`+fenceLock(tx, false),
+		WHERE w.workspace_key=? AND w.workspace_id=? AND u.id=? AND s.token_hash=?`+issueCreateIdentityLock(tx),
 		b.workspace, b.workspaceID, b.actor, tokenHash(b.session.token)).Scan(&expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAuthForbidden
 	}
 	if err != nil {
-		return err
+		return workflowLockError(tx, err)
 	}
 	if expiry, err := time.Parse(time.RFC3339Nano, expires); err != nil || !expiry.After(time.Now()) {
 		return ErrAuthForbidden

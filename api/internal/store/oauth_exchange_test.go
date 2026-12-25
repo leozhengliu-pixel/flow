@@ -216,3 +216,43 @@ func TestOAuthExchangeSweepDifferential(t *testing.T) {
 		})
 	}
 }
+
+func TestOAuthExchangeMetadataOrder(t *testing.T) {
+	for _, field := range []string{"apiKeys", "oauthApplications"} {
+		t.Run(field, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			ws, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+			ctx := ContextWithActor(t.Context(), f.data.Viewer)
+			now := time.Now().UTC()
+			expired := now.Add(-time.Hour)
+			grant := domain.OAuthRefreshGrant{ClientID: "ordered-client", WorkspaceKey: ws, UserID: user, AuthorizationID: "ordered-grant", Scopes: []string{"read"}, ExpiresAt: now.Add(time.Hour)}
+			if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "test.exchange", "", nil, func(d *domain.Bootstrap) error {
+				d.APIKeys = []domain.APIKey{{ID: "ordered-key", CreatorID: user, OAuthClientID: grant.ClientID, ExpiresAt: &expired, CreatedAt: expired}}
+				d.OAuthApplications = []domain.OAuthApplication{{ID: "ordered-app", ClientID: grant.ClientID}}
+				d.OAuthAuthorizations = []domain.OAuthAuthorization{{ID: grant.AuthorizationID, ClientID: grant.ClientID, UserID: user, Scopes: grant.Scopes, CreatedAt: now}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.CreateOAuthRefreshToken(ctx, ws+"-refresh", grant); err != nil {
+				t.Fatal(err)
+			}
+			view := coldIncrementalReloadedView(t, f, ws)
+			write := func() error {
+				_, err := view.ExchangeOAuthGrant(ctx, "refresh_token", ws+"-refresh", grant.ClientID, ws+"-next", domain.APIKey{ID: "ordered-new", SecretHash: ws + "-test", CreatedAt: now}, nil, nil)
+				return err
+			}
+			if f.dialect == "sqlite" {
+				if err := write(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			id := "ordered-key"
+			if field == "oauthApplications" {
+				id = "ordered-app"
+			}
+			requireLockOrder(t, f, pairMetadataRow(ws, field, id), pairMetadataRow(ws, "oauthAuthorizations", grant.AuthorizationID), write)
+		})
+	}
+}

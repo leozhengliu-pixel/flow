@@ -20,7 +20,7 @@ type legacyDiscussionTarget struct {
 // Capture the version in the very same read transaction as the streamed
 // issue fingerprints. Preserve missing targets until after the callback so
 // it can still return its own not-found error or ErrNoMutation.
-func (r *legacyDiscussionAttempt) discussionTarget(ctx context.Context, tx *sqlTx, id string, lock bool) (legacyDiscussionTarget, error) {
+func (r *legacyDiscussionAttempt) discussionTarget(ctx context.Context, tx *sqlTx, id string) (legacyDiscussionTarget, error) {
 	var target legacyDiscussionTarget
 	release, err := r.targetScratch(ctx, id, 0)
 	if err != nil {
@@ -30,9 +30,6 @@ func (r *legacyDiscussionAttempt) discussionTarget(ctx context.Context, tx *sqlT
 	where, args := recordFencePredicate(r.workspace, []RecordKey{{Kind: "issues", ID: id}}, tx.dialect == "sqlite")
 	query := "SELECT version,generation FROM record_versions CROSS JOIN record_journal_mode WHERE " + where +
 		" AND deleted=0 AND id=1 AND enabled=1 AND capturing=1 AND " + r.Owner.byteLength("generation") + "<=64"
-	if lock {
-		query += fenceLock(tx, false)
-	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return target, err
@@ -132,7 +129,22 @@ func (r *legacyDiscussionAttempt) checkDiscussionTarget(ctx context.Context, tx 
 	if [32]byte(hash.Sum(nil)) != base {
 		return errLegacyDiscussionTargetChanged
 	}
-	current, err := r.discussionTarget(ctx, tx, id, true)
+	return nil
+}
+
+func (r *legacyDiscussionAttempt) checkDiscussionVersion(ctx context.Context, tx *sqlTx, id string) error {
+	if tx.dialect != "sqlite" {
+		key := RecordKey{"issues", id}
+		versions, err := tx.lockRecordVersions(r.workspace, []RecordKey{key}, true)
+		if err != nil {
+			return err
+		}
+		if versions[key].deleted || versions[key].version != r.target.version {
+			return errLegacyDiscussionTargetChanged
+		}
+		return nil
+	}
+	current, err := r.discussionTarget(ctx, tx, id)
 	if err != nil {
 		return err
 	}

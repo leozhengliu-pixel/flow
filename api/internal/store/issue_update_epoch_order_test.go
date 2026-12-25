@@ -420,3 +420,25 @@ func TestIssueUpdateLocksEpochAfterInbox(t *testing.T) {
 		t.Fatalf("content=%t locked=%t err=%v", content, locked, err)
 	}
 }
+
+func TestIssueUpdateInlineProjectRootOrder(t *testing.T) {
+	project := domain.Project{ID: "p21-project", Name: "Selected"}
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{project, project}, nil)
+	view := scaleIssuePersistenceView(t, f, true, false)
+	root, target := false, false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM workspace_states") && strings.HasSuffix(q, " FOR UPDATE") {
+			root = true
+		}
+		if strings.Contains(q, "data FROM issue_records") && strings.HasSuffix(q, " FOR UPDATE") {
+			target = true
+			if !root {
+				t.Error("issue locked before inline project root")
+			}
+		}
+	})
+	scaleIssuePersistenceUpdate(t, view, f.data.Workspace.URLKey, issue, false, ctx)
+	if f.dialect != "sqlite" && (!root || !target) {
+		t.Fatalf("root=%t target=%t", root, target)
+	}
+}

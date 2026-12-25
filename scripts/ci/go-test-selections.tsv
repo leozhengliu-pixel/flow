@@ -1969,6 +1969,7 @@ dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDroppedCommitIsUnpublished
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
+dialect	./internal/store	TestEmptyIssueFrameEpoch
 dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
 dialect	./internal/store	TestEventReceiversEmptyWebhooks
@@ -2173,6 +2174,8 @@ dialect	./internal/store	TestIssueCreateSessionParallel
 dialect	./internal/store	TestIssueCreateSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
+dialect	./internal/store	TestIssueCreateWorkflowSeedLock
+dialect	./internal/store	TestIssueCreateWorkflowSeedOutcome
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteCountCommit
@@ -2296,6 +2299,7 @@ dialect	./internal/store	TestIssueUncertainCommitKeepsUnknownSentinel
 dialect	./internal/store	TestIssueUpdateChecksPolicyAfterLocks
 dialect	./internal/store	TestIssueUpdateConflictRetry
 dialect	./internal/store	TestIssueUpdateContentRows
+dialect	./internal/store	TestIssueUpdateInlineProjectRootOrder
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterFamily
 dialect	./internal/store	TestIssueUpdateLocksEpochAfterInbox
 dialect	./internal/store	TestIssueUpdateLocksParentFirst
@@ -2329,8 +2333,10 @@ dialect	./internal/store	TestLabelDeletionCatalogReferences
 dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder
 dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
+dialect	./internal/store	TestLabelDeletionSavedViewPostimage
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
+dialect	./internal/store	TestLabelReferenceDiscovery
 dialect	./internal/store	TestLabelReferencePageLockOrder
 dialect	./internal/store	TestLargeInlineRootCancellation
 dialect	./internal/store	TestLargeInlineRootColdDifferential
@@ -2599,11 +2605,14 @@ dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthCredentialRefreshFailure
+dialect	./internal/store	TestOAuthExchangeMetadataOrder
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthLockOrderRetry
 dialect	./internal/store	TestOAuthRecordOnlyLockOrder
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
+dialect	./internal/store	TestOAuthRefreshInstallRace
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
+dialect	./internal/store	TestOAuthRefreshUnknownWorkspace
 dialect	./internal/store	TestOAuthRevokeLockOrder
 dialect	./internal/store	TestOlderBuildKeepsLocalCommit
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
@@ -2686,11 +2695,13 @@ dialect	./internal/store	TestPointDocumentDeleteCredentials
 dialect	./internal/store	TestPointDocumentDeleteDuringCallback
 dialect	./internal/store	TestPointDocumentDeleteJournalBaseline
 dialect	./internal/store	TestPointDocumentDeleteJournalSQL
+dialect	./internal/store	TestPointDocumentDeleteLastRootOrder
 dialect	./internal/store	TestPointDocumentDeleteLockedReadBound
 dialect	./internal/store	TestPointDocumentDeletePeerBoundary
 dialect	./internal/store	TestPointDocumentDeletePeerDifferential
 dialect	./internal/store	TestPointDocumentDeletePeerReadBound
 dialect	./internal/store	TestPointDocumentDeletePersistenceDifferential
+dialect	./internal/store	TestPointDocumentDeleteTrashVersionOrder
 dialect	./internal/store	TestPointDocumentRestoreAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointDocumentRestoreChatChanged
 dialect	./internal/store	TestPointDocumentRestoreCredentials

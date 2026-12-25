@@ -442,6 +442,25 @@ func TestPointDocumentDeleteJournalSQL(t *testing.T) {
 
 	exec("UPDATE record_journal SET payload=? WHERE id=?", []byte(strings.Repeat(" ", 8192)+string(peer)), peerID)
 	check("oversize peer", false)
+	if f.dialect == "sqlite" {
+		// SQLite journal capture also stores JSON as TEXT. Check the SQL
+		// projection itself, before the independent Go length check.
+		exec("UPDATE record_journal SET payload=? WHERE id=?", strings.Repeat("界", 3000), peerID)
+		var query string
+		var bindings []any
+		observe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.Contains(q, "j.body FROM") {
+				query, bindings = q, append([]any(nil), args...)
+			}
+		})
+		if err := fence.checkJournal(observe, attempt, eventID, 1); !errors.Is(err, ErrConcurrentWrite) || query == "" {
+			t.Fatalf("oversize text window: %v", err)
+		}
+		var omitted int
+		if err := tx.QueryRowContext(ctx, "SELECT body IS NULL FROM ("+query+") WHERE id=?", append(bindings, peerID)...).Scan(&omitted); err != nil || omitted != 1 {
+			t.Fatalf("oversize text omitted=%d err=%v", omitted, err)
+		}
+	}
 	exec("UPDATE record_journal SET payload=? WHERE id=?", peer, peerID)
 	exec("DELETE FROM domain_event_sequencing WHERE workspace_id=? AND event_id=?", wid, peerID)
 	for range 2 * (deleteJournalLimit + 2) {
@@ -590,4 +609,61 @@ func TestPointDocumentDeleteJournalBaseline(t *testing.T) {
 	check("complete again", true)
 	exec("UPDATE workspace_record_journal_heads SET pruned=? WHERE workspace_id=?", fence.head, stamp.workspaceID)
 	check("pruned", false)
+}
+
+func TestPointDocumentDeleteLastRootOrder(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	const id = "document_last"
+	at := time.Now().UTC()
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "last document fixture"), ws, "test.last_document", "", nil, func(data *domain.Bootstrap) error {
+		data.Documents = []domain.Document{{ID: id, SlugID: id, Title: id, Creator: data.Viewer, CreatedAt: at, UpdatedAt: at, Version: 1}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	var order []string
+	ctx := WithSQLStatementObserver(ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer), func(q string) {
+		switch {
+		case strings.Contains(q, "FROM workspace_states WHERE workspace_key=? FOR UPDATE"):
+			order = append(order, "root")
+		case strings.HasPrefix(q, "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=? FOR UPDATE"):
+			order = append(order, "document")
+		case strings.HasPrefix(q, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core'"):
+			if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
+				t.Error("last document requires the exclusive root version")
+			}
+			order = append(order, "version")
+		case strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE"):
+			order = append(order, "epoch")
+		}
+	})
+	if err := projectLinkDelete(view, ws, id, at)(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect != "sqlite" && !strings.HasPrefix(strings.Join(order, ","), "root,document,version,epoch") {
+		t.Fatalf("last document lock order %v", order)
+	}
+}
+
+func TestPointDocumentDeleteTrashVersionOrder(t *testing.T) {
+	f, view, ws, id := deletePeerFixture(t, 0)
+	epoch, trash := false, false
+	ctx := WithSQLStatementArgsObserverForTesting(ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer), func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE") {
+			epoch = true
+		}
+		if strings.HasPrefix(q, "SELECT field,record_key,version,deleted FROM record_versions") && len(args) >= 3 && args[1] == "trash" && args[2] == "trash-"+id {
+			trash = true
+			if epoch {
+				t.Error("trash version locked after the epoch")
+			}
+		}
+	})
+	if err := projectLinkDelete(view, ws, id, time.Now().UTC())(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !trash || f.dialect != "sqlite" && !epoch {
+		t.Fatalf("trash version=%t epoch=%t", trash, epoch)
+	}
 }

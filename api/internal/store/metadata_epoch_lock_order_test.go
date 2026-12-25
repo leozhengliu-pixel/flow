@@ -1,6 +1,8 @@
 package store
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -20,7 +22,7 @@ func TestDocumentRestoreLockOrder(t *testing.T) {
 }
 
 func TestMetadataDeltaEpochLockOrder(t *testing.T) {
-	for _, name := range []string{"root", "removed row", "image row"} {
+	for _, name := range []string{"root", "removed row", "image row", "image reorder", "image root version", "image insert"} {
 		t.Run(name, func(t *testing.T) {
 			f, _, ws := lockOrderFixture(t)
 			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
@@ -32,6 +34,9 @@ func TestMetadataDeltaEpochLockOrder(t *testing.T) {
 			held := rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}
 			if name != "root" {
 				held = rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-0'", []any{ws}}
+			}
+			if name == "image root version" {
+				held = rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}}
 			}
 			requireLockOrder(t, f, held, epochRow(f), func() error {
 				tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
@@ -51,8 +56,18 @@ func TestMetadataDeltaEpochLockOrder(t *testing.T) {
 						break
 					}
 				}
-				if name == "image row" {
+				if strings.HasPrefix(name, "image ") {
 					after.Workspace = before.Workspace
+					switch name {
+					case "image reorder":
+						after.Labels = slices.Clone(before.Labels)
+						slices.Reverse(after.Labels)
+					case "image root version":
+						after.Labels = nil
+					case "image insert":
+						// The logical base omits a row already present on the peer.
+						before.Labels, after.Labels = after.Labels, before.Labels
+					}
 					stamp, err := readMetadataStamp(ctx, tx, ws)
 					if err != nil {
 						return err

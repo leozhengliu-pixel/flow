@@ -7,10 +7,12 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestOAuthRefreshOutsideLocks(t *testing.T) {
-	for _, mode := range []string{"current", "delta", "no-base", "coordinator-race", "cancel", "callback"} {
+	for _, mode := range []string{"current", "delta", "no-base", "coordinator-race", "rollback-race", "cancel", "callback"} {
 		t.Run(mode, func(t *testing.T) {
 			f, writer, ws := projectHistoryFixture(t)
 			view := coldIncrementalReloadedView(t, f, ws)
@@ -72,6 +74,13 @@ func TestOAuthRefreshOutsideLocks(t *testing.T) {
 				if err != nil || state.(*oauthMetadataBoundedTx).inputs.source.Stamp() != stamp {
 					t.Fatal("stale callback", err)
 				}
+				if mode == "rollback-race" && callbacks == 1 {
+					if err := tx.Rollback(); err != nil {
+						t.Fatal(err)
+					}
+					write("peer after rollback")
+					return current, &pgconn.PgError{Code: "40P01"}
+				}
 				if mode == "callback" {
 					return current, errOAuthMetadataStale
 				}
@@ -93,6 +102,12 @@ func TestOAuthRefreshOutsideLocks(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
+			if mode == "rollback-race" {
+				if callbacks != 2 || attempts != 2 {
+					t.Fatalf("callbacks=%d coordinator attempts=%d", callbacks, attempts)
+				}
+				return
+			}
 			if callbacks != 1 {
 				t.Fatalf("callback ran %d times", callbacks)
 			}
@@ -106,5 +121,39 @@ func TestOAuthRefreshOutsideLocks(t *testing.T) {
 				t.Fatal("missed rebuild observation")
 			}
 		})
+	}
+}
+
+func TestOAuthRefreshUnknownWorkspace(t *testing.T) {
+	_, view, ws := coldIncrementalFixture(t)
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	err := view.boundedOAuthMetadataTransaction(t.Context(), ws+"-missing", func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error) {
+		t.Fatal("unexpected callback")
+		return domain.Bootstrap{}, nil
+	})
+	if !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("missing workspace: %v", err)
+	}
+}
+
+func TestOAuthRefreshInstallRace(t *testing.T) {
+	peer, view, ws := coldIncrementalFixture(t)
+	writerPeerChange(t, peer, ws, 1)
+	installs, callbacks := 0, 0
+	hook := func() {
+		installs++
+		if installs <= 2 {
+			writerPeerChange(t, peer, ws, installs+1)
+		}
+	}
+	previous := residentReloadBeforeInstall.Swap(&hook)
+	defer residentReloadBeforeInstall.Store(previous)
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	err := view.boundedOAuthMetadataTransaction(t.Context(), ws, func(_ *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		callbacks++
+		return current, nil
+	})
+	if err != nil || callbacks != 1 || installs != 3 {
+		t.Fatalf("refresh installs=%d callbacks=%d: %v", installs, callbacks, err)
 	}
 }

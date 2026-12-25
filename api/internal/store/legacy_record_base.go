@@ -423,7 +423,7 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	if active["issue"] && b.loaded["issue"] {
+	if active["issue"] && (b.loaded["issue"] || tx.expectedEpoch != nil) {
 		var expected *int
 		if b.checkNumber {
 			expected = &b.lastNumber
@@ -434,7 +434,7 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 	}
 	var kinds []string
 	for _, kind := range []string{"activity", "comment", "delivery", "notification"} {
-		if active[kind] && b.loaded[kind] {
+		if active[kind] && (b.loaded[kind] || tx.expectedEpoch != nil) {
 			kinds = append(kinds, kind)
 		}
 	}
@@ -1006,6 +1006,10 @@ func (b *legacyRecordBase) persistIssues(ctx context.Context, tx *sqlTx, workspa
 			if sha256.Sum256(current) != fingerprint.stored {
 				return fmt.Errorf("issue %s: %w", id, ErrConcurrentWrite)
 			}
+		}
+		// A delete-only replacement may have flushed no issue values.
+		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return err
 		}
 		for _, table := range []string{"issue_subscriber_records", "issue_actor_records", "issue_attribute_records", "issue_attachment_records", "issue_search_documents", "issue_identifier_aliases"} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE workspace_key=? AND issue_id=?", workspace, id); err != nil {

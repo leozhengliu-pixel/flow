@@ -246,8 +246,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		if err != nil || bytes.Equal(updated, before) {
 			return err
 		}
-		logical := updated
-		if err := reserve(4*uint64(len(logical)) + uint64(len(key.key)) + 512); err != nil {
+		if err := reserve(4*uint64(len(updated)) + uint64(len(key.key)) + 512); err != nil {
 			return err
 		}
 		if len(updated) == 0 {
@@ -263,7 +262,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		if err == nil {
-			remember(key.field, key.key, logical)
+			remember(key.field, key.key, updated)
 		}
 		return err
 	}, work); err != nil {
@@ -301,15 +300,47 @@ func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string
 		}
 		canonical = append(canonical, field)
 	}
+	if tx.dialect == "postgres" && len(indexed) > 0 && len(canonical) > 0 {
+		return visitPostgresLabelReferences(ctx, tx, workspace, ids, visit, work, labelReferenceSource{indexed, true}, labelReferenceSource{canonical, false})
+	}
 	if err := visitLabelReferenceCandidates(ctx, tx, workspace, indexed, ids, true, visit, work); err != nil {
 		return err
 	}
 	return visitLabelReferenceCandidates(ctx, tx, workspace, canonical, ids, false, visit, work)
 }
 
+func labelReferenceMatch(dialect string, part []string, indexed bool) (string, string, []any) {
+	table, matches := "workspace_metadata_records", labelReferenceText(dialect)+` LIKE ? ESCAPE '!'`
+	patterns := make([]any, len(part))
+	if indexed {
+		// The catalog can match a key more than once. A page ending
+		// inside that key can skip the remaining matches on the next
+		// page because visit has already processed the complete record.
+		table = "metadata_catalog_relations"
+		matches = "relation='labelIds' AND value_hash=?"
+		if len(part) > 1 {
+			matches = "relation='labelIds' AND value_hash IN (" + strings.Repeat("?,", len(part)-1) + "?)"
+		}
+		for i, id := range part {
+			patterns[i] = metadataFingerprint([]byte(id))
+		}
+	} else {
+		for i, id := range part {
+			patterns[i] = labelReferencePattern(id)
+		}
+		if len(part) > 1 {
+			matches = "(" + matches + strings.Repeat(" OR "+matches, len(part)-1) + ")"
+		}
+	}
+	return table, matches, patterns
+}
+
 func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, indexed bool, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead) error {
 	if len(fields) == 0 || len(ids) == 0 {
 		return nil
+	}
+	if tx.dialect == "postgres" {
+		return visitPostgresLabelReferences(ctx, tx, workspace, ids, visit, work, labelReferenceSource{fields, indexed})
 	}
 	clause, fieldArgs := bindList("field", fields)
 	lock := ""
@@ -318,10 +349,10 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 	}
 	const pageSize = 100
 	columns := "field,record_key,collection_order,data"
-	// PostgreSQL discovers keys in index order. Only the selected page
-	// needs byte-ordered locks, even when its payloads are read together.
+	const cursor = "(field>? OR (field=? AND record_key>?))"
+	const order = "field,record_key"
 	scanLock := lock
-	keysOnly := work != nil || tx.dialect == "postgres"
+	keysOnly := work != nil
 	if keysOnly {
 		columns = "field,record_key"
 		scanLock = ""
@@ -335,30 +366,9 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 	}
 	seen := map[metadataRecordKey]bool{}
 	for part := range slices.Chunk(ids, batchSize) {
-		table, matches := "workspace_metadata_records", labelReferenceText(tx.dialect)+` LIKE ? ESCAPE '!'`
-		patterns := make([]any, len(part))
-		if indexed {
-			// The catalog can match a key more than once. A page ending
-			// inside that key can skip the remaining matches on the next
-			// page because visit has already processed the complete record.
-			table = "metadata_catalog_relations"
-			matches = "relation='labelIds' AND value_hash=?"
-			if len(part) > 1 {
-				matches = "relation='labelIds' AND value_hash IN (" + strings.Repeat("?,", len(part)-1) + "?)"
-			}
-			for i, id := range part {
-				patterns[i] = metadataFingerprint([]byte(id))
-			}
-		} else {
-			for i, id := range part {
-				patterns[i] = labelReferencePattern(id)
-			}
-			if len(part) > 1 {
-				matches = "(" + matches + strings.Repeat(" OR "+matches, len(part)-1) + ")"
-			}
-		}
+		table, matches, patterns := labelReferenceMatch(tx.dialect, part, indexed)
 		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-			` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
+			` AND ` + cursor + ` AND ` + matches + ` ORDER BY ` + order + ` LIMIT 100` + scanLock
 		last := metadataRecordKey{}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
@@ -370,32 +380,7 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 			if len(batch) == 0 {
 				break
 			}
-			// Advance by the discovery order before changing the lock order.
 			last = batch[len(batch)-1].key
-			if tx.dialect == "postgres" {
-				if work == nil {
-					keys := make([]RecordKey, len(batch))
-					for i, item := range batch {
-						keys[i] = RecordKey{item.key.field, item.key.key}
-					}
-					where, bindings := recordFencePredicate(workspace, keys, false)
-					// Recheck the reference on the locked version before visiting it.
-					locked := "SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE " + where +
-						" AND " + matches + " ORDER BY " + rowLockOrder(tx.dialect, "field,record_key") + lock
-					batch, err = readLabelReferencePage(ctx, tx, locked, append(bindings, patterns...), false)
-					if err != nil {
-						return err
-					}
-					if len(batch) != len(keys) {
-						return ErrConcurrentWrite
-					}
-				} else {
-					// The bounded reader locks each exact row before sizing it.
-					slices.SortFunc(batch, func(a, b labelReferenceRow) int {
-						return compareRecordKeys(RecordKey{a.key.field, a.key.key}, RecordKey{b.key.field, b.key.key})
-					})
-				}
-			}
 			for _, item := range batch {
 				key := item.key
 				if !seen[key] {

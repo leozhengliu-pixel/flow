@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -61,6 +62,32 @@ func TestLegacyDiscussionTarget(t *testing.T) {
 			prior := eventIDs(t, view, ws)
 			ctx := ContextWithActor(withMutationAggregateID(scaleResourceOutputContext(t), id), f.data.Viewer)
 			calls := 0
+			modeHeld, issueHeld, versionHeld := false, false, false
+			if mode == "unrelated-orphan" && f.dialect != "sqlite" {
+				ctx = WithSQLStatementObserver(ctx, func(q string) {
+					if calls == 0 || !strings.Contains(q, " FOR ") {
+						return
+					}
+					switch {
+					case strings.Contains(q, "FROM record_versions"):
+						if !issueHeld || !strings.Contains(q, " FOR UPDATE") || strings.Contains(q, "record_journal_mode") {
+							t.Error("expected an exclusive target version lock after the issue")
+						}
+						versionHeld = true
+					case strings.Contains(q, "FROM record_journal_mode"):
+						modeHeld = true
+					case strings.Contains(q, "FROM issue_records"):
+						if !modeHeld {
+							t.Error("expected journal mode before issue")
+						}
+						issueHeld = true
+					case strings.Contains(q, "FROM workspace_content_records"):
+						if !issueHeld {
+							t.Error("expected issue before content")
+						}
+					}
+				})
+			}
 			err := view.mutateBoundedLegacyDiscussion(ctx, ws, "comment.created", nil, func(data *domain.Bootstrap) (string, error) {
 				calls++
 				if calls > 1 {
@@ -100,6 +127,9 @@ func TestLegacyDiscussionTarget(t *testing.T) {
 				wantErr = ErrIssueQuery
 			case "unrelated-orphan":
 				wantErr, events, content = nil, 1, 2
+				if f.dialect != "sqlite" && !versionHeld {
+					t.Error("missing target version lock")
+				}
 				var count int
 				if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND resource_id='old-orphan' AND id='old-comment'", ws).Scan(&count); err != nil || count != 1 {
 					t.Fatalf("old record count %d: %v", count, err)

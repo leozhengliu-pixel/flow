@@ -58,11 +58,11 @@ type notificationPageHookKey struct{}
 
 type notificationTarget struct {
 	contentRecordKey
-	occurrence notificationOccurrence
-	needed     bool
+	occurrence      notificationOccurrence
+	needed, covered bool
 }
 
-func notificationPage(ctx context.Context, tx *sqlTx, query string, args []any, markRead bool, snooze *time.Time) ([]notificationTarget, error) {
+func notificationPage(ctx context.Context, tx *sqlTx, query string, args []any, markRead, checkThrough bool, snooze *time.Time) ([]notificationTarget, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -72,7 +72,11 @@ func notificationPage(ctx context.Context, tx *sqlTx, query string, args []any, 
 	for rows.Next() {
 		var n notificationTarget
 		if markRead {
-			err = rows.Scan(&n.resource, &n.id, &n.occurrence.created, &n.occurrence.activity, &n.occurrence.count, &n.needed)
+			dest := []any{&n.resource, &n.id, &n.occurrence.created, &n.occurrence.activity, &n.occurrence.count, &n.needed}
+			if checkThrough {
+				dest = append(dest, &n.covered)
+			}
+			err = rows.Scan(dest...)
 		} else if snooze != nil {
 			var next string
 			err = rows.Scan(&n.resource, &n.id, &next)
@@ -187,7 +191,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 	var updated int
 	var event domain.DomainEvent
 	markRead := field == "readAt" && !clear
-	resourceOrder, idOrder := s.notificationOrder()
+	resourceOrder, idOrder := rowLockOrder(s.dialect, "n.resource_id"), rowLockOrder(s.dialect, "n.id")
 	columns := "n.resource_id,n.id"
 	if markRead {
 		columns += "," + s.notificationGeneration()
@@ -255,14 +259,22 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 			patch = append(patch, next)
 		}
 		patch = append(patch, workspace, user)
+		// Compare a previous attempt's high water mark in the same collation
+		// as the primary index. Within this attempt each page advances strictly.
+		selection, bindings := selectPage, args
+		checkThrough := s.dialect == "mysql" && markRead && through != (contentRecordKey{})
+		if checkThrough {
+			selection = rows.prefix + "SELECT " + columns + ",(n.resource_id<? OR (n.resource_id=? AND n.id<=?))" + rows.from + where
+			bindings = slices.Insert(slices.Clip(args), len(rows.prefixArgs), through.resource, through.resource, through.id)
+		}
 		var last contentRecordKey
 		for {
-			query, params := selectPage, args
+			query, params := selection, bindings
 			if last != (contentRecordKey{}) {
 				query += " AND (" + resourceOrder + ">? OR (" + resourceOrder + "=? AND " + idOrder + ">?))"
-				params = append(slices.Clip(args), last.resource, last.resource, last.id)
+				params = append(slices.Clip(bindings), last.resource, last.resource, last.id)
 			}
-			page, err := notificationPage(ctx, tx, query+order+" LIMIT 500", params, markRead, snooze)
+			page, err := notificationPage(ctx, tx, query+order+" LIMIT 500", params, markRead, checkThrough, snooze)
 			if err != nil {
 				return err
 			}
@@ -279,7 +291,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 			if markRead {
 				var cost uint64
 				for _, n := range page {
-					if n.resource < through.resource || n.resource == through.resource && n.id <= through.id {
+					if n.covered || s.dialect != "mysql" && (n.resource < through.resource || n.resource == through.resource && n.id <= through.id) {
 						continue
 					}
 					through = n.contentRecordKey
@@ -309,7 +321,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 				// SQLite either promotes this snapshot or retries. On the
 				// other engines lock the entire page before any capture or patch.
 				if s.dialect != "sqlite" {
-					locked, err := notificationPage(ctx, tx, lockPage+keys+order+" FOR UPDATE", append([]any{workspace, user}, values...), markRead, snooze)
+					locked, err := notificationPage(ctx, tx, lockPage+keys+order+" FOR UPDATE", append([]any{workspace, user}, values...), markRead, false, snooze)
 					if err != nil {
 						return err
 					}
