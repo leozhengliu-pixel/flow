@@ -97,17 +97,22 @@ it('keeps the answered theme when an earlier settings refresh finishes last', as
   expect(document.documentElement.dataset.theme).toBe('dark')
 })
 
-it.each(['bootstrap', 'account'])('applies a newer peer edit when the older PATCH answers during the %s refresh', async source => {
+it.each(['bootstrap', 'account'].flatMap(source =>
+  ['002001', '002', '0015'].map(fraction => ({ source, fraction })),
+))('applies a newer peer edit during the $source refresh with timestamp fraction $fraction', async ({ source, fraction }) => {
   const settings = {
     userId: viewer.id, interfaceTheme: 'Light', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     updatedAt: '2026-12-20T00:00:00.001Z',
   } as UserSettings
   const data = makeBootstrap({ userSettings: { [viewer.id]: settings } })
+  const patch = { ...settings, language: 'fr', updatedAt: '2026-12-20T00:00:00.002Z' }
+  const newer = { ...patch, interfaceTheme: 'Dark', updatedAt: `2026-12-20T00:00:00.${fraction}Z` }
   let refresh = false
   let answer: ((value: Response) => void) | undefined
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (answer && url === '/api/account/settings') return Response.json(newer)
     if (source === 'account' && refresh && url === '/api/account/settings') {
       return new Promise<Response>(resolve => { answer = resolve })
     }
@@ -130,7 +135,6 @@ it.each(['bootstrap', 'account'])('applies a newer peer edit when the older PATC
   refresh = true
   const pending = receive({ type: 'user_settings.updated', aggregateId: viewer.id })
   await waitFor(() => expect(answer).toBeDefined())
-  const patch = { ...settings, language: 'fr', updatedAt: '2026-12-20T00:00:00.002Z' }
   await act(async () => {
     window.dispatchEvent(new CustomEvent('flow:user-settings-updated', {
       detail: { workspaceKey: data.workspace.urlKey, settings: patch },
@@ -138,7 +142,6 @@ it.each(['bootstrap', 'account'])('applies a newer peer edit when the older PATC
   })
   expect(document.documentElement.dataset.theme).toBe('light')
   await act(async () => {
-    const newer = { ...patch, interfaceTheme: 'Dark', updatedAt: '2026-12-20T00:00:00.002001Z' }
     answer!(Response.json(source === 'account' ? newer : { ...data, userSettings: { [viewer.id]: newer } }))
     await pending
   })

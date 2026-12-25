@@ -808,6 +808,7 @@ dialect	./cmd/server	TestPublicReadersSeePeerRevocation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseScheduleFencedPeers
 dialect	./cmd/server	TestPulseScheduleIdleReplica
+dialect	./cmd/server	TestPulseSchedulePeerDisabled
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
 dialect	./cmd/server	TestPulseSummaryPeerCommit
@@ -1305,6 +1306,7 @@ dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
+dialect	./cmd/server	TestSettingsReplicaMatchesInstalled
 dialect	./cmd/server	TestSettingsSessionExpiry
 dialect	./cmd/server	TestSettingsStatements
 dialect	./cmd/server	TestSettingsUnavailableWorkspace
@@ -2424,6 +2426,7 @@ dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
 dialect	./internal/store	TestMetadataInlineConversion
+dialect	./internal/store	TestMetadataInlinePreimage
 dialect	./internal/store	TestMetadataSearchCatalogPageRunsOncePerPage
 dialect	./internal/store	TestMetadataSearchCatalogPagesReadNoSummaryJSON
 dialect	./internal/store	TestMetadataSearchDocumentLinkTeams
@@ -3054,6 +3057,7 @@ dialect	./internal/store	TestPulsePolicyLockOrder
 dialect	./internal/store	TestPulsePruneConstantAllocation
 dialect	./internal/store	TestPulsePruneRegistryDifferential
 dialect	./internal/store	TestPulseRecordYields
+dialect	./internal/store	TestPulseScheduleEpoch
 dialect	./internal/store	TestPulseScheduleGeneration
 dialect	./internal/store	TestPulseScheduleReadSource
 dialect	./internal/store	TestPulseSummaryRefresh

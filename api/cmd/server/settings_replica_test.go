@@ -134,3 +134,113 @@ func TestSettingsUnavailableWorkspace(t *testing.T) {
 		t.Fatal("deleted workspace", w.Code)
 	}
 }
+
+func TestSettingsReplicaMatchesInstalled(t *testing.T) {
+	for _, mode := range []string{"missing", "legacy", "inline", "large"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newDiscussionLagFixture(t)
+			id := f.actor.ID
+			if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
+				if !slices.ContainsFunc(data.Users, func(u domain.User) bool { return u.ID == id }) {
+					data.Users = append(data.Users, f.actor)
+				}
+				data.UserSettings[id] = domain.UserSettings{UserID: id, Language: "fr"}
+				switch mode {
+				case "missing":
+					delete(data.UserSettings, id)
+				case "inline", "large":
+					long := strings.Repeat("x", 192)
+					pad := "test"
+					if mode == "large" {
+						pad = strings.Repeat("x", store.MetadataRecordPageMaxBytes+1)
+					}
+					data.UserSettings[long] = domain.UserSettings{UserID: long, Language: pad}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			get := func() string {
+				req := httptest.NewRequest(http.MethodGet, f.host.URL+"/api/account/settings", nil)
+				for _, cookie := range f.member.Jar.Cookies(req.URL) {
+					req.AddCookie(cookie)
+				}
+				w := httptest.NewRecorder()
+				f.handler.ServeHTTP(w, req)
+				if w.Code != http.StatusOK {
+					t.Fatal("settings status", w.Code)
+				}
+				return w.Body.String()
+			}
+			behind := get()
+			f.checkBehind(t)
+			if err := f.reader.ReloadWorkspace(t.Context(), f.workspace); err != nil {
+				t.Fatal(err)
+			}
+			read, found, err := f.reader.BeginAccountCollectionRead(t.Context(), f.workspace, id, false)
+			if err != nil || !found {
+				t.Fatal("installed settings", err)
+			}
+			defer read.Close()
+			w := httptest.NewRecorder()
+			writeJSON(w, http.StatusOK, read.Settings)
+			installed := w.Body.String()
+			var v domain.UserSettings
+			if json.Unmarshal([]byte(installed), &v) != nil || v.UserID != id || v.PersonalSettingsVersion != 1 || !v.CodeReviewsEnabled || v.PulseSchedule != "default" {
+				t.Fatal("expected normalized installed settings")
+			}
+			if behind != installed {
+				t.Fatal("settings changed on reload")
+			}
+		})
+	}
+}
+
+func TestPulseSchedulePeerDisabled(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	ws := f.workspace
+	edit := func(on bool) {
+		t.Helper()
+		if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
+			data.WorkspaceSettings.FeatureFlags["pulse"] = on
+			data.UserSettings[f.actor.ID] = domain.UserSettings{UserID: f.actor.ID, PulseSchedule: "daily", Timezone: "UTC"}
+			delete(data.Settings, "pulseDeliveryCursors")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(true)
+	if err := f.reader.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	edit(false)
+	f.peer.reloadWorkspaceFn = nil
+	tick := func() int {
+		t.Helper()
+		calls := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { calls++ })
+		if err := f.peer.preparePulseSummaries(ctx, ws, time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		return calls
+	}
+	first := tick()
+	versions := &f.peer.workspaceVersions
+	versions.mu.Lock()
+	load := versions.loading[ws]
+	versions.mu.Unlock()
+	if load != nil {
+		select {
+		case <-load.done:
+			if load.err != nil {
+				t.Fatal(load.err)
+			}
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
+	}
+	if second := tick(); first == 0 || second != 0 {
+		t.Fatalf("statements on first and second tick: %d, %d", first, second)
+	}
+}

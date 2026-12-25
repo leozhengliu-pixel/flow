@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +181,163 @@ func TestSettingsRetrySelection(t *testing.T) {
 			}
 			if !rolledBack {
 				t.Fatal("first attempt did not reach commit")
+			}
+		})
+	}
+}
+
+func TestPulseScheduleEpoch(t *testing.T) {
+	for _, mode := range []string{"missing", "held"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws, actor, _ := settingsFenceFixture(t)
+			ctx := t.Context()
+			id := f.data.Workspace.ID
+			var holder *sqlTx
+			if mode == "missing" {
+				if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_authz_epochs WHERE workspace_id=?", id); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if view.dialect == "sqlite" {
+					t.Skip("independent row locks require a network database")
+				}
+				var err error
+				holder, err = f.db.BeginTx(ctx, f.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer holder.Rollback()
+				var epoch int64
+				if err = holder.QueryRowContext(ctx, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE", id).Scan(&epoch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			locks := 0
+			view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(ctx context.Context, workspace string, apply func() error) error {
+				locks++
+				if holder != nil {
+					if err := lockRows(ctx, holder, "SELECT 1 FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", workspace); err != nil {
+						return err
+					}
+					if err := holder.Rollback(); err != nil {
+						return err
+					}
+					holder = nil
+				}
+				return apply()
+			}))
+			c := scalePulseSummaryCandidates("schedule", 1, true)[0]
+			c.UserID, c.Notification.RecipientID = actor.ID, actor.ID
+			c.Notification.ID = fmt.Sprintf("pulse_%s_%d", actor.ID, c.End.Unix())
+			attempts := 0
+			err := view.RunPulseSchedule(ctx, ws, func(ctx context.Context) error {
+				if err := view.PinPulseSchedule(ctx, ws); err != nil {
+					return err
+				}
+				read, found, err := view.BeginPulseScheduleRead(ctx, ws)
+				if err != nil || !found {
+					t.Fatal("schedule", err)
+				}
+				defer read.Close()
+				if err = read.LoadSchedule(ctx); err != nil {
+					return err
+				}
+				return view.CommitPulseSummaries(ctx, ws, []PulseSummaryCandidate{c}, func(PulseSummaryDispatchInput) (PulseSummaryDispatch, error) {
+					attempts++
+					return PulseSummaryDispatch{Send: true}, nil
+				})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "held" && (locks != 1 || attempts < 2) || mode == "missing" && locks != 0 {
+				t.Fatalf("workspace locks %d, callbacks %d", locks, attempts)
+			}
+			var cursor map[string]time.Time
+			if json.Unmarshal(scalePulseSummaryCursor(t, view, ws), &cursor) != nil || !cursor[actor.ID].Equal(c.End) {
+				t.Fatal("window not advanced")
+			}
+			var rows int
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=?", ws, c.Notification.ID).Scan(&rows); err != nil || rows != 1 {
+				t.Fatal("summary count", rows, err)
+			}
+			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_authz_epochs WHERE workspace_id=?", id).Scan(&rows); err != nil || rows != 1 {
+				t.Fatal("epoch count", rows, err)
+			}
+		})
+	}
+}
+
+func TestMetadataInlinePreimage(t *testing.T) {
+	for _, mode := range []string{"default", "legacy", "held"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws, actor, _ := settingsFenceFixture(t)
+			ctx := t.Context()
+			if mode == "default" {
+				if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?", ws, actor.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode == "legacy" {
+				raw, err := json.Marshal(domain.UserSettings{UserID: actor.ID, Language: "fr"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = f.db.ExecContext(ctx, "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='userSettings' AND record_key=?", raw, ws, actor.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			view = coldIncrementalReloadedView(t, f, ws)
+			before := scaleColdTeamNative(t, view, ws)
+			if before.UserSettings[actor.ID].PersonalSettingsVersion != 1 {
+				t.Fatal("fixture lacks normalized settings")
+			}
+			after := cloneBootstrap(before)
+			long := strings.Repeat("x", 192)
+			after.UserSettings[long] = domain.UserSettings{UserID: long}
+			if mode == "held" {
+				if view.dialect == "sqlite" {
+					t.Skip("independent row locks require a network database")
+				}
+				holder, err := f.db.BeginTx(ctx, f.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer holder.Rollback()
+				var key string
+				if err = holder.QueryRowContext(ctx, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=? FOR UPDATE", ws, actor.ID).Scan(&key); err != nil {
+					t.Fatal(err)
+				}
+				for i := range after.Users {
+					if after.Users[i].ID == actor.ID {
+						after.Users[i].DisplayName += " changed"
+					}
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+			}
+			tx, err := view.db.BeginTx(ctx, view.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			_, err = view.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
+			if mode == "held" {
+				if !errors.Is(err, ErrConcurrentWrite) || ctx.Err() != nil {
+					t.Fatal("conversion did not yield", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var raw []byte
+			if err = tx.QueryRowContext(ctx, "SELECT data FROM workspace_states WHERE workspace_key=?", ws).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var saved domain.Bootstrap
+			if err = json.Unmarshal(raw, &saved); err != nil || !reflect.DeepEqual(saved.UserSettings, after.UserSettings) {
+				t.Fatal("inline settings differ", err)
 			}
 		})
 	}
