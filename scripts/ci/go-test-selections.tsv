@@ -3872,6 +3872,7 @@ dialect	./internal/store	TestWorkflowRetryKeepsPeerHistoryChange
 dialect	./internal/store	TestWorkflowRetryStreamDifferential
 dialect	./internal/store	TestWorkflowRetryStreamPeerDifferential
 dialect	./internal/store	TestWorkflowRunFailureBoundaries
+dialect	./internal/store	TestWorkflowRunGivesWayToAnIssueEdit
 dialect	./internal/store	TestWorkflowSQLStageDeclaration
 dialect	./internal/store	TestWorkflowScheduledNotifyInputs
 dialect	./internal/store	TestWorkflowScheduledNotifyMySQLAliases

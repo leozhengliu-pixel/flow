@@ -60,6 +60,7 @@ type workflowRunWrite struct {
 	event                    domain.DomainEvent
 	realtime                 json.RawMessage
 	eventOwner               *ResourceRead
+	attempts                 int
 	written                  bool
 }
 
@@ -113,6 +114,7 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 	ctx = withBackgroundWriteYield(ctx)
 	apply := func(ctx context.Context) error {
 		w.closeEvent()
+		w.attempts++
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -145,6 +147,7 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		// Prepare the peer delta before either lock. A peer can still
 		// commit before apply, so check the installed source there. A
 		// stale check returns before any action and refreshes off lock.
+		w.attempts = 0
 		err = s.scopedWriterAttempts(ctx, workspace, true, fullMutationAttempts, func(ctx context.Context) error {
 			if s.coordinator != nil {
 				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
@@ -382,8 +385,25 @@ func (s *SQLiteStore) workflowRunEvent(ctx context.Context, w *workflowRunWrite,
 // workflowRunCommit persists the metadata image, account row and event, then
 // commits and installs the image. Both attempts end here.
 func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite, attempt *workflowRunAttempt, tx *sqlTx,
-	stored *metadataLogicalSource, stamp copyStamp, target *metadataLogicalSource, payloadRaw, previous json.RawMessage) error {
+	stored *metadataLogicalSource, stamp copyStamp, target *metadataLogicalSource, payloadRaw, previous json.RawMessage) (err error) {
 	workspace := w.workspace
+	// The run holds issues or the number sequence, and now locks the labels
+	// and projects whose counts moved. An issue edit takes them in the other
+	// order, and PostgreSQL looks for a cycle only after a second. Give way to
+	// the edit before that and run again. The last attempts wait as long as
+	// it takes.
+	if tx.dialect == "postgres" && w.attempts < fullMutationAttempts-1 {
+		var limit string
+		if err := tx.QueryRowContext(ctx, "SELECT set_config('lock_timeout','200ms',true)").Scan(&limit); err != nil {
+			return err
+		}
+		defer func() {
+			if databaseLockWait(err) {
+				traceMark(ctx, "lock-order-retry")
+				err = fmt.Errorf("%w: %v", ErrConcurrentWrite, err)
+			}
+		}()
+	}
 	persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, []string{"workflowDefinitions", "workflowRuns"})
 	persistCtx = context.WithValue(persistCtx, workflowRunStreamKey{}, true)
 	merged, err := s.persistLegacyMetadataImage(persistCtx, tx, workspace, stored, target)
