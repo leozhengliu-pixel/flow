@@ -70,6 +70,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 		data, unread = read.Data, read.Unread
 	} else {
 		data, err = s.store.NotificationDeliverySnapshot(ctx, workspace, selection, now)
+		ctx = store.WithDeliveryWorkspace(ctx, data.Workspace.ID)
 		if err != nil {
 			return
 		}

@@ -374,6 +374,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 		}
 	} else {
 		data, snapshotErr = snapshot(ctx, key, selection, now)
+		ctx = store.WithDeliveryWorkspace(ctx, data.Workspace.ID)
 	}
 	if snapshotErr != nil {
 		return

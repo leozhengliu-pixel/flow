@@ -82,6 +82,9 @@ func (s *SQLiteStore) notificationDeliverySnapshot(ctx context.Context, workspac
 	}
 	workspace = data.Workspace.URLKey
 	ownerID := data.Workspace.ID
+	if deliveryWorkspaceChanged(ctx, ownerID) {
+		return domain.Bootstrap{}, ErrResourceAccessChanged
+	}
 	query, args := s.dueNotificationDeliveryQuery(workspace, ownerID, selection, now)
 	rows, err := s.db.QueryContext(ctx, `SELECT data`+query, args...)
 	if err != nil {
@@ -164,7 +167,7 @@ func (s *SQLiteStore) ClaimPersonalChatDelivery(ctx context.Context, pending dom
 		}
 		check := job.RunAt.Add(time.Minute)
 		d.Status, d.UpdatedAt, d.Error, d.DeliveredAt, d.NextAttemptAt = "delivering", job.RunAt, "", nil, &check
-		inserted, err := enqueueChatJob(ctx, tx, job)
+		inserted, err := s.enqueueChatJob(ctx, tx, job)
 		if err != nil {
 			return err
 		}
@@ -177,7 +180,8 @@ func (s *SQLiteStore) ClaimPersonalChatDelivery(ctx context.Context, pending dom
 
 func (s *SQLiteStore) PersonalChatJobStatus(ctx context.Context, workspace, id string) (string, error) {
 	var status string
-	err := s.db.QueryRowContext(ctx, `SELECT status FROM chat_jobs WHERE id=? AND workspace_key=? AND kind='personal'`, id, workspace).Scan(&status)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{id, workspace})
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM chat_jobs WHERE id=? AND workspace_key=? AND kind='personal'`+filter, args...).Scan(&status)
 	return status, err
 }
 

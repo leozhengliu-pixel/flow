@@ -278,6 +278,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 		snapshot.NotificationDeliveries = read.Deliveries
 	} else {
 		snapshot, err = s.store.NotificationDeliveries(ctx, key, selection, now)
+		ctx = store.WithDeliveryWorkspace(ctx, snapshot.Workspace.ID)
 	}
 	if err != nil {
 		return err

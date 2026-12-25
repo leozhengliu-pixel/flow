@@ -431,7 +431,7 @@ func (s *server) queueChatInitiativeBindingEvent(ctx context.Context, workspace 
 		}
 		key := chatKey(record.ConnectionID, "initiative-binding", binding.ID, event.ID)
 		child, _, _ := webhookChildOf(event.Payload)
-		raw, _ := json.Marshal(chatNotificationJob{InitiativeBindingID: binding.ID, InitiativeID: initiative.ID, UpdateID: child.ID, EventAt: event.CreatedAt, Kind: "initiative.update_created"})
+		raw, _ := json.Marshal(chatNotificationJob{WorkspaceID: store.DeliveryWorkspaceID(ctx), InitiativeBindingID: binding.ID, InitiativeID: initiative.ID, UpdateID: child.ID, EventAt: event.CreatedAt, Kind: "initiative.update_created"})
 		if _, err := s.store.EnqueueChatJob(ctx, domain.ChatJob{ID: "chat_job_" + key, WorkspaceKey: workspace, ConnectionID: record.ConnectionID, Kind: "notification", DedupKey: key, Payload: raw, RunAt: time.Now().UTC()}); err != nil {
 			return err
 		}

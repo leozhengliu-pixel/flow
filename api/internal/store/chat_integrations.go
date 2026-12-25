@@ -102,7 +102,8 @@ func (s *SQLiteStore) PutChatIntegration(ctx context.Context, item domain.ChatIn
 func (s *SQLiteStore) ChatIntegration(ctx context.Context, workspace, provider string) (domain.ChatIntegrationRecord, error) {
 	var raw []byte
 	var item domain.ChatIntegrationRecord
-	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_integrations WHERE workspace_key=? AND provider=?`, workspace, provider).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, provider})
+	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_integrations WHERE workspace_key=? AND provider=?`+filter, args...).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &item)
 	}
@@ -112,7 +113,13 @@ func (s *SQLiteStore) ChatIntegration(ctx context.Context, workspace, provider s
 func (s *SQLiteStore) ChatIntegrationByID(ctx context.Context, provider, id string) (domain.ChatIntegrationRecord, error) {
 	var raw []byte
 	var item domain.ChatIntegrationRecord
-	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_integrations WHERE provider=? AND connection_id=?`, provider, id).Scan(&raw)
+	query := `SELECT payload FROM chat_integrations WHERE provider=? AND connection_id=?`
+	args := []any{provider, id}
+	if owner := DeliveryWorkspaceID(ctx); owner != "" {
+		query += " AND EXISTS (SELECT 1 FROM workspace_states w WHERE w.workspace_key=chat_integrations.workspace_key AND " + s.metadataRecordKeyEquals("w.workspace_id", "?") + ")"
+		args = append(args, owner)
+	}
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &item)
 	}
@@ -192,7 +199,8 @@ func (s *SQLiteStore) DeleteChatIntegration(ctx context.Context, workspace, id s
 }
 
 func (s *SQLiteStore) ChatBindings(ctx context.Context, workspace, connection string) ([]domain.ChatBinding, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM chat_bindings WHERE workspace_key=? AND connection_id=? ORDER BY id`, workspace, connection)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, connection})
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM chat_bindings WHERE workspace_key=? AND connection_id=?`+filter+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +360,8 @@ func (s *SQLiteStore) ChatIdentityForOpenID(ctx context.Context, workspace, conn
 func (s *SQLiteStore) chatIdentity(ctx context.Context, workspace, connection, field, value string) (domain.ChatIdentity, error) {
 	var raw []byte
 	var saved persistedChatIdentity
-	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_identities WHERE workspace_key=? AND connection_id=? AND `+field+`=?`, workspace, connection, value).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, connection, value})
+	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_identities WHERE workspace_key=? AND connection_id=? AND `+field+`=?`+filter, args...).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &saved)
 	}
@@ -415,7 +424,8 @@ func (s *SQLiteStore) PutChatAction(ctx context.Context, item domain.ChatAction)
 func (s *SQLiteStore) GetChatAction(ctx context.Context, workspace, connection, id string) (domain.ChatAction, error) {
 	var raw []byte
 	var item domain.ChatAction
-	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_actions WHERE workspace_key=? AND connection_id=? AND id=? AND expires_at>?`, workspace, connection, id, time.Now().UnixMilli()).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, connection, id, time.Now().UnixMilli()})
+	err := s.db.QueryRowContext(ctx, `SELECT payload FROM chat_actions WHERE workspace_key=? AND connection_id=? AND id=? AND expires_at>?`+filter, args...).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &item)
 	}
@@ -523,21 +533,22 @@ func (s *SQLiteStore) ChatMessage(ctx context.Context, workspace, connection, me
 }
 
 func (s *SQLiteStore) EnqueueChatJob(ctx context.Context, item domain.ChatJob) (bool, error) {
-	return enqueueChatJob(ctx, s.db, item)
+	return s.enqueueChatJob(ctx, s.db, item)
 }
 
 type chatJobExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func enqueueChatJob(ctx context.Context, exec chatJobExecer, item domain.ChatJob) (bool, error) {
+func (s *SQLiteStore) enqueueChatJob(ctx context.Context, exec chatJobExecer, item domain.ChatJob) (bool, error) {
 	if !validChatKey(item.ID, item.WorkspaceKey, item.ConnectionID, item.Kind, item.DedupKey) || len(item.Payload) > 1<<20 || !json.Valid(item.Payload) {
 		return false, ErrIssueQuery
 	}
 	if item.RunAt.IsZero() {
 		item.RunAt = time.Now().UTC()
 	}
-	result, err := exec.ExecContext(ctx, `INSERT INTO chat_jobs(id,workspace_key,connection_id,kind,dedup_key,payload,status,attempts,run_at,lease_until,last_error) SELECT ?,?,?,?,?,?,'pending',0,?,0,'' WHERE EXISTS(SELECT 1 FROM chat_integrations WHERE workspace_key=? AND connection_id=?) ON CONFLICT DO NOTHING`, item.ID, item.WorkspaceKey, item.ConnectionID, item.Kind, item.DedupKey, []byte(item.Payload), item.RunAt.UnixMilli(), item.WorkspaceKey, item.ConnectionID)
+	filter, args := s.deliveryOwnerFilter(ctx, item.WorkspaceKey, []any{item.ID, item.WorkspaceKey, item.ConnectionID, item.Kind, item.DedupKey, []byte(item.Payload), item.RunAt.UnixMilli(), item.WorkspaceKey, item.ConnectionID})
+	result, err := exec.ExecContext(ctx, `INSERT INTO chat_jobs(id,workspace_key,connection_id,kind,dedup_key,payload,status,attempts,run_at,lease_until,last_error) SELECT ?,?,?,?,?,?,'pending',0,?,0,'' WHERE EXISTS(SELECT 1 FROM chat_integrations WHERE workspace_key=? AND connection_id=?)`+filter+` ON CONFLICT DO NOTHING`, args...)
 	if err != nil {
 		return false, err
 	}
@@ -567,7 +578,7 @@ func (s *SQLiteStore) EnqueueChatJobAfterCooldown(ctx context.Context, item doma
 	if err != nil || n != 1 {
 		return false, err
 	}
-	inserted, err := enqueueChatJob(ctx, tx, item)
+	inserted, err := s.enqueueChatJob(ctx, tx, item)
 	if err != nil || !inserted {
 		return false, err
 	}
@@ -629,7 +640,8 @@ func (s *SQLiteStore) FinishChatJob(ctx context.Context, item domain.ChatJob, st
 		runAt = time.Now().UTC()
 	}
 	lastError = storableText(lastError, 1000) // VARCHAR(1000); bytes <= characters
-	result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status=?,run_at=?,lease_until=0,last_error=? WHERE id=? AND workspace_key=? AND connection_id=? AND status='processing' AND lease_until=? AND attempts=?`, status, runAt.UnixMilli(), lastError, item.ID, item.WorkspaceKey, item.ConnectionID, item.LeaseUntil.UnixMilli(), item.Attempts)
+	filter, args := s.deliveryOwnerFilter(ctx, item.WorkspaceKey, []any{status, runAt.UnixMilli(), lastError, item.ID, item.WorkspaceKey, item.ConnectionID, item.LeaseUntil.UnixMilli(), item.Attempts})
+	result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status=?,run_at=?,lease_until=0,last_error=? WHERE id=? AND workspace_key=? AND connection_id=? AND status='processing' AND lease_until=? AND attempts=?`+filter, args...)
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ func (s *server) processChatIntegrationTick(ctx context.Context, workspace strin
 }
 
 func (s *server) queueCommittedChatEvents(ctx context.Context, workspace string) error {
+	ctx = store.WithDeliveryWorkspace(ctx, s.store.MustWorkspaceID(workspace))
 	records, err := s.store.ChatDomainEventPage(ctx, workspace, 200)
 	if errors.Is(err, store.ErrChatDomainCursorExpired) {
 		from, to, resetErr := s.store.ResetChatDomainCursor(ctx, workspace)
