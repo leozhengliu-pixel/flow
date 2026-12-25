@@ -85,7 +85,7 @@ func (s *server) advanceOwn(workspace string, n int64, event domain.RealtimeEven
 	if v.applied[workspace] != n-1 {
 		return
 	}
-	if (event.Type == "user_settings.updated" || event.Type == "pulse.summary_scheduled") && s.store != nil && s.store.WorkspaceNeedsRefresh(workspace) {
+	if (event.Type == "user_settings.updated" || event.Type == "pulse.summary_scheduled" || event.Type == "oauth_authorization.revoked") && s.store != nil && s.store.WorkspaceNeedsRefresh(workspace) {
 		return
 	}
 	if event.Type == "project.updated" && s.store.BoundedMetadataEnabled() && !s.store.InstalledProjectEvent(workspace, event.ID) {

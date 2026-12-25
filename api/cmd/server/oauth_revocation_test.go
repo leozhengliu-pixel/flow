@@ -90,6 +90,16 @@ func TestOAuthAuthorizationRevocationOnReplicaBehind(t *testing.T) {
 				})
 				f.handler = f.peer.authenticate(mux)
 			}
+			// Count the replica's copy as current: only its own write may miss.
+			shared := func() int64 {
+				version, err := f.peer.sharedWorkspaceVersion(ctx, f.workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return version
+			}
+			covered := shared()
+			f.peer.workspaceVersions.record(f.workspace, covered)
 			w := f.send(ctx, http.MethodDelete, "/api/oauth/authorizations/"+grant.AuthorizationID, "")
 			if w.Code != tc.want || f.reloads.Load() != 0 || f.lock.calls.Load() != 0 {
 				t.Fatalf("revoke status=%d want=%d reloads=%d locks=%d", w.Code, tc.want, f.reloads.Load(), f.lock.calls.Load())
@@ -111,6 +121,9 @@ func TestOAuthAuthorizationRevocationOnReplicaBehind(t *testing.T) {
 			}
 			if found || epoch() == before || !f.reader.WorkspaceNeedsRefresh(f.workspace) {
 				t.Fatal("expected revoked key, changed stream epoch and pending workspace refresh")
+			}
+			if now, applied := shared(), f.peer.workspaceVersions.current(f.workspace); now <= covered || applied != covered {
+				t.Fatalf("shared version %d, applied %d, want a newer one than %d that is not applied", now, applied, covered)
 			}
 			if err := f.peer.streamCredentialError(stream.Context()); !errors.Is(err, errStreamCredentialEnded) {
 				t.Fatalf("stream after revocation: %v", err)
