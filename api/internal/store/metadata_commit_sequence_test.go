@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 // The first writer holds its final shard read while two other writers
@@ -16,7 +19,7 @@ func TestMetadataCommitDelayedWriter(t *testing.T) {
 
 func checkDelayedMetadataWriter(t *testing.T, failCheck bool) {
 	f, view, ws := coldIncrementalFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	prepareMetadataShards(t, ctx, f.db, ws)
 	base := view.metadataResidency.logical[ws].Stamp()
@@ -65,8 +68,13 @@ func checkDelayedMetadataWriter(t *testing.T, failCheck bool) {
 		prev := index
 		index = i
 		defer func() { index = prev }()
-		id := fmt.Sprintf("ci-view-%d", i)
-		renameMetadataView(t, ctx, view, ws, id, true)
+		// The journal locks one catalog checkpoint per collection until
+		// COMMIT. Only the two sequential writers may share a checkpoint.
+		if i == 0 {
+			renameMetadataRecord(t, ctx, view, ws, "apiKeys", "ci-key-0", true)
+		} else {
+			renameMetadataRecord(t, ctx, view, ws, "savedViews", fmt.Sprintf("ci-view-%d", i), true)
+		}
 	}
 	run(0)
 	if !overlap {
@@ -79,14 +87,20 @@ func checkDelayedMetadataWriter(t *testing.T, failCheck bool) {
 		t.Fatal("expected three committed edits", final, err)
 	}
 	src := view.metadataResidency.logical[ws]
-	if overlap && (checks != 3 || !view.WorkspaceUnpublished(ws) || !src.behind.Load()) {
+	if overlap && !view.WorkspaceUnpublished(ws) && !src.behind.Load() {
 		t.Fatalf("delayed commit left an unmarked copy at %v, SQL at %v", src.Stamp(), final)
+	}
+	if overlap && (checks != 3 || !view.WorkspaceUnpublished(ws) || !src.behind.Load()) {
+		t.Fatalf("checks=%d marked=%t behind=%t", checks, view.WorkspaceUnpublished(ws), src.behind.Load())
 	}
 	if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
 	data := coldIncrementalAssertExact(t, f, view, ws, "delayed writer")
-	for i := range 3 {
+	if !slices.ContainsFunc(data.APIKeys, func(k domain.APIKey) bool { return k.ID == "ci-key-0" && k.Name == "Renamed" }) {
+		t.Fatal("missing delayed edit")
+	}
+	for i := 1; i <= 2; i++ {
 		id := fmt.Sprintf("ci-view-%d", i)
 		found := false
 		for _, v := range data.SavedViews {

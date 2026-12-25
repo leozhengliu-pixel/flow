@@ -11,21 +11,35 @@ import (
 	"flow/api/internal/idgen"
 )
 
-func renameMetadataView(t *testing.T, ctx context.Context, view *SQLiteStore, ws, id string, fenced bool) {
+func renameMetadataRecord(t *testing.T, ctx context.Context, view *SQLiteStore, ws, field, id string, fenced bool) {
 	t.Helper()
 	err := view.smallRecordWrite(ctx, ws, true, func(ctx context.Context, a *smallRecordAttempt) error {
-		if err := a.lockArrayRecord(ctx, "savedViews", id); err != nil {
+		if err := a.lockArrayRecord(ctx, field, id); err != nil {
 			return err
 		}
-		scope := MetadataRecordScope{Write: []RecordKey{{Kind: "savedViews", ID: id}}}
+		scope := MetadataRecordScope{Write: []RecordKey{{Kind: field, ID: id}}}
 		old, err := a.source.Select(ctx, scope, 2<<20)
-		if err != nil || len(old.SavedViews) != 1 {
-			t.Fatal("view preimage", err)
+		if err != nil {
+			t.Fatal("record preimage", err)
 		}
 		next := old
-		next.SavedViews = append([]domain.SavedView(nil), old.SavedViews...)
-		next.SavedViews[0].Name = "Renamed"
-		if err := a.patchRecordJSON(ctx, "savedViews", id, []string{"name"}, []any{"Renamed"}); err != nil {
+		switch field {
+		case "savedViews":
+			if len(old.SavedViews) != 1 || old.SavedViews[0].ID != id {
+				t.Fatal("missing view", id)
+			}
+			next.SavedViews = slices.Clone(old.SavedViews)
+			next.SavedViews[0].Name = "Renamed"
+		case "apiKeys":
+			if len(old.APIKeys) != 1 || old.APIKeys[0].ID != id {
+				t.Fatal("missing key", id)
+			}
+			next.APIKeys = slices.Clone(old.APIKeys)
+			next.APIKeys[0].Name = "Renamed"
+		default:
+			t.Fatal("unexpected collection", field)
+		}
+		if err := a.patchRecordJSON(ctx, field, id, []string{"name"}, []any{"Renamed"}); err != nil {
 			return err
 		}
 		a.tx.queueCacheRevision(ws, cacheKindMetadata)
@@ -37,7 +51,7 @@ func renameMetadataView(t *testing.T, ctx context.Context, view *SQLiteStore, ws
 		return a.commit(ctx, candidate)
 	})
 	if err != nil {
-		t.Fatal("view edit", err)
+		t.Fatal("record edit", field, id, err)
 	}
 }
 
@@ -177,7 +191,7 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 	}
 	renameView := func(ctx context.Context) {
 		t.Helper()
-		renameMetadataView(t, ctx, view, workspace, "ci-view-0", false)
+		renameMetadataRecord(t, ctx, view, workspace, "savedViews", "ci-view-0", false)
 	}
 	// SQLite runs serially. Use sequential saves as the editor baseline.
 	overlap := f.dialect != "sqlite" && mode != "serial" && mode != "editors"
@@ -452,6 +466,10 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 		t.Fatalf("next reader %+v", got)
 	}
 	if mode == "read-error" || mode == "read-error-last" {
+		// Start the next pair without the first pair's publication mark.
+		if err := view.RefreshUnpublishedWorkspace(ctx, workspace); err != nil || view.WorkspaceUnpublished(workspace) {
+			t.Fatal("refresh before flag update", err)
+		}
 		checkColdFlagPublication(t, ctx, f, view, workspace, final, mode, func() error { return save(ctx, "ci-doc-1", "Other title") })
 	}
 }
@@ -539,9 +557,13 @@ func checkFailedMetadataInstall(t *testing.T, ctx context.Context, view *SQLiteS
 	defer func() {
 		close(publish)
 		if started {
-			<-done
-			if saveErr != nil {
-				t.Error("editor save", saveErr)
+			select {
+			case <-done:
+				if saveErr != nil {
+					t.Error("editor save", saveErr)
+				}
+			case <-ctx.Done():
+				t.Error("editor publication", ctx.Err())
 			}
 		}
 	}()
@@ -573,23 +595,11 @@ func checkColdFlagPublication(t *testing.T, ctx context.Context, scale scaleFixt
 			t.Fatal(err)
 		}
 	} else {
-		// An editor fences workspaceSettings through COMMIT. Delay the
-		// first install after SQL releases that row. An independent shard
-		// keeps both confirmation checks active, then rolls back.
-		outer, err := view.db.BeginTx(ctx, view.recordTxOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer outer.Rollback()
-		outer.queueCacheRevision(workspace, cacheKindMetadata)
 		first := base
 		first.revision++
 		var editor, flags *metadataCommitStamp
 		hooks := &commitHooks{
 			metadataShard: func(tx *sqlTx, _ string) int {
-				if tx == outer {
-					return 6
-				}
 				if _, ok := documentUpdateWriteFromContext(tx.context()); ok {
 					return 11
 				}
@@ -609,7 +619,7 @@ func checkColdFlagPublication(t *testing.T, ctx context.Context, scale scaleFixt
 					editor = c
 					if mode == "read-error-last" {
 						if err := change(); err != nil {
-							t.Fatal(err)
+							t.Fatal("flag update before editor install", err)
 						}
 					}
 				} else {
@@ -628,26 +638,31 @@ func checkColdFlagPublication(t *testing.T, ctx context.Context, scale scaleFixt
 		}
 		prior := view.db.commitHooks.Swap(hooks)
 		defer view.db.commitHooks.Store(prior)
-		err = outer.commitChecked(nil, func() error {
+		func() {
+			// Hold just the overlap interval. Both writers must check their
+			// stamps after COMMIT, with no third transaction holding rows.
+			slots := &view.db.metadataCommits
+			slot := &slots[uint32(sequencingLockKey(workspace))%uint32(len(slots))]
+			interval := metadataCommitInterval{workspace, slot, slot.Add(1)}
+			defer interval.finish()
 			if mode == "flags" {
 				if err := change(); err != nil {
-					t.Fatal(err)
+					t.Fatal("flag update", err)
 				}
-			} else {
-				if err := save(); err != nil {
-					t.Fatal(err)
-				}
-				if mode == "read-error" {
-					if err := change(); err != nil {
-						t.Fatal(err)
-					}
+				return
+			}
+			if err := save(); err != nil {
+				t.Fatal("editor save", err)
+			}
+			if mode == "read-error" {
+				if err := change(); err != nil {
+					t.Fatal("flag update after editor install", err)
 				}
 			}
-			return ErrConcurrentWrite
-		})
+		}()
 		view.db.commitHooks.Store(prior)
-		if err != ErrConcurrentWrite || editor == nil || flags == nil || !editor.confirmed || editor.behind {
-			t.Fatal("missing committed editor or policy", err)
+		if editor == nil || flags == nil || !editor.confirmed || editor.behind {
+			t.Fatal("missing committed editor or policy", editor, flags)
 		}
 		if mode == "flags" {
 			if flags.value != first || !flags.confirmed || flags.behind || editor.value != final {
@@ -662,8 +677,13 @@ func checkColdFlagPublication(t *testing.T, ctx context.Context, scale scaleFixt
 			if !found || !policy.WorkspaceSettings.FeatureFlags[flag] {
 				t.Fatal("missing flag before refresh")
 			}
+			// We discarded the incremental base before the flag write. Let
+			// the marked workspace reload in full before the writer checks it.
+			if err := view.RefreshUnpublishedWorkspace(ctx, workspace); err != nil || view.WorkspaceUnpublished(workspace) {
+				t.Fatal("refresh after flag update", err)
+			}
 			if err := view.RefreshInstalledMetadataSource(ctx, workspace); err != nil {
-				t.Fatal(err)
+				t.Fatal("writer after flag refresh", err)
 			}
 		}
 	}
@@ -708,14 +728,22 @@ func checkColdFlagPublication(t *testing.T, ctx context.Context, scale scaleFixt
 // policy. Keep the flag visible and refresh the two changes together.
 func checkPartialBeforePolicy(t *testing.T) {
 	f, view, ws := coldIncrementalFixture(t)
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	want := view.metadataResidency.logical[ws].Stamp()
+	want.revision += 2
 	var latest copyStamp
 	SetColdInstallHookForTesting(func() {
-		writerPeerChange(t, f, ws, 1)
+		// The flag writer still owns the cold slot. Commit the peer record
+		// through the journal without acquiring another slot.
+		if _, err := f.db.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='apiKeys' AND record_key='ci-key-1'`,
+			[]byte(`{"id":"ci-key-1","name":"Peer","prefix":"flw_1","scopes":["read"],"teamIds":[]}`), ws); err != nil {
+			t.Fatal(err)
+		}
 		var err error
 		latest, err = readMetadataStamp(ctx, f.db, ws)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || latest != want {
+			t.Fatal("expected flag and peer commits", latest, want, err)
 		}
 		source := view.metadataResidency.logical[ws]
 		patch, err := source.Transform(ctx, func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
@@ -748,13 +776,17 @@ func checkPartialBeforePolicy(t *testing.T) {
 	if err := view.RefreshUnpublishedWorkspace(ctx, ws); err != nil {
 		t.Fatal(err)
 	}
-	coldIncrementalAssertExact(t, f, view, ws, "policy after partial publication")
+	got := coldIncrementalAssertExact(t, f, view, ws, "policy after partial publication")
+	if !got.WorkspaceSettings.FeatureFlags["list-test"] || !slices.ContainsFunc(got.APIKeys, func(k domain.APIKey) bool { return k.ID == "ci-key-1" && k.Name == "Peer" }) {
+		t.Fatal("missing flag or peer edit after refresh")
+	}
 }
 
 func TestMetadataCommitPolicyOrder(t *testing.T) {
 	t.Run("partial-before-policy", checkPartialBeforePolicy)
 	_, view, workspace := coldIncrementalFixture(t)
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 	exact, err := view.retainMetadataLogicalSource(ctx, workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -922,8 +954,14 @@ func checkTwoDelayedMetadataInstalls(t *testing.T) {
 		pending := 2
 		defer func() {
 			cancel()
+			timeout := time.After(5 * time.Second)
 			for range pending {
-				<-done
+				select {
+				case <-done:
+				case <-timeout:
+					t.Error("writers did not stop after cancellation")
+					return
+				}
 			}
 		}()
 		for _, resume := range []chan struct{}{commit, check, publish} {
@@ -953,9 +991,14 @@ func checkTwoDelayedMetadataInstalls(t *testing.T) {
 			close(resume)
 		}
 		for pending > 0 {
-			pending--
-			if err := <-done; err != nil {
-				t.Fatal(err)
+			select {
+			case err := <-done:
+				pending--
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("writer publication", ctx.Err())
 			}
 		}
 	}
