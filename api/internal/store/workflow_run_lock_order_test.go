@@ -91,3 +91,70 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 		t.Fatalf("stored runs: %d, %v", runs, err)
 	}
 }
+
+// The short wait covers only the locks that an edit takes in the other
+// order. A longer wait at the commit must not make the run do its work again.
+func TestWorkflowRunWaitsAtTheCommit(t *testing.T) {
+	f, view, workspace := coldDecodeFixture(t)
+	if f.dialect != "postgres" {
+		t.Skip("only PostgreSQL gives way after a short wait")
+	}
+	for shard := range cacheRevisionShards {
+		if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspace_cache_revisions(workspace_key,kind,shard,revision) VALUES(?,?,?,0) ON CONFLICT(workspace_key,kind,shard) DO NOTHING`, workspace, cacheKindMetadata, shard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	released, started := make(chan error, 1), false
+	ctx := WithSQLStatementObserver(t.Context(), func(string) {
+		if started || !strings.Contains(string(debug.Stack()), ").workflowRunCommit(") {
+			return
+		}
+		started = true
+		tx, err := f.db.DB.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		held, err := tx.ExecContext(t.Context(), rewriteSQL(`UPDATE workspace_cache_revisions SET revision=revision WHERE workspace_key=? AND kind=?`, f.dialect), workspace, cacheKindMetadata)
+		if err != nil {
+			t.Error(err)
+			_ = tx.Rollback()
+			return
+		}
+		if n, err := held.RowsAffected(); err != nil || n != cacheRevisionShards {
+			t.Errorf("held %d revisions: %v", n, err)
+		}
+		go func() {
+			time.Sleep(time.Second)
+			released <- tx.Rollback()
+		}()
+	})
+	var closes []func()
+	output := WithMetadataOutputOwner(ctx, func(close func()) bool {
+		closes = append(closes, close)
+		return true
+	})
+	defer func() {
+		for _, close := range closes {
+			close()
+		}
+	}()
+	calls, begin := 0, time.Now()
+	err := view.MutateWorkflowRun(output, workspace, "ci-flow-0", "", "", nil, func(data *domain.Bootstrap) error {
+		calls++
+		data.WorkflowRuns = append(data.WorkflowRuns, domain.WorkflowRun{ID: "commit-wait-run", WorkflowID: "ci-flow-0", Trigger: "manual", Status: "succeeded", Attempt: 1})
+		return nil
+	})
+	if err != nil || !started {
+		t.Fatalf("run: %v; revisions held: %t", err, started)
+	}
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(begin); calls != 1 || waited < time.Second {
+		t.Fatalf("the run did its work %d times in %v", calls, waited)
+	}
+}

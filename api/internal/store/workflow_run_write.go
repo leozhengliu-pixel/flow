@@ -392,9 +392,12 @@ func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite
 	// order, and PostgreSQL looks for a cycle only after a second. Give way to
 	// the edit before that and run again. The last attempts wait as long as
 	// it takes.
-	if tx.dialect == "postgres" && w.attempts < fullMutationAttempts-1 {
-		var limit string
-		if err := tx.QueryRowContext(ctx, "SELECT set_config('lock_timeout','200ms',true)").Scan(&limit); err != nil {
+	limited, limit := tx.dialect == "postgres" && w.attempts < fullMutationAttempts-1, ""
+	if limited {
+		if err := tx.QueryRowContext(ctx, "SELECT current_setting('lock_timeout')").Scan(&limit); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT set_config('lock_timeout','200ms',true)").Scan(new(string)); err != nil {
 			return err
 		}
 		defer func() {
@@ -411,6 +414,13 @@ func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite
 		return err
 	}
 	defer merged.Release()
+	// The locks from here to the commit are taken in the edit's order too. A
+	// short wait for one must not throw away the finished work.
+	if limited {
+		if err := tx.QueryRowContext(ctx, "SELECT set_config('lock_timeout',?,true)", limit).Scan(new(string)); err != nil {
+			return err
+		}
+	}
 	traceMark(ctx, "metadata")
 	candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
 	if err != nil {
