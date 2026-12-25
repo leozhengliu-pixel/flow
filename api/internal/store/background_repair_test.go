@@ -4,8 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestBackgroundRepairUnknownCommit(t *testing.T) {
@@ -117,7 +122,7 @@ func TestBackgroundRepairPartialInstall(t *testing.T) {
 				}
 				candidate.stampCommitted(stamp, false, false, true)
 				if path == "policy" {
-					if err := view.swapResidentPolicy(ws, view.workspaces[ws], stamp, 0, view.metadataResidency.policy[ws], false, false, candidate); err != nil {
+					if err := view.swapResidentPolicy(ws, view.workspaces[ws], stamp, 0, view.metadataResidency.policy[ws], false, false, nil, candidate); err != nil {
 						t.Fatal(err)
 					}
 				} else {
@@ -160,7 +165,7 @@ func TestBackgroundRepairCoverage(t *testing.T) {
 			candidate.stampCommitted(stamp, false, false, true)
 			if path == "logical" || path == "peer logical" {
 				view.installMetadataLogicalSource(ws, candidate)
-			} else if err := view.swapResidentPolicy(ws, view.workspaces[ws], stamp, 0, r.policy[ws], false, repair, candidate); err != nil {
+			} else if err := view.swapResidentPolicy(ws, view.workspaces[ws], stamp, 0, r.policy[ws], false, repair, nil, candidate); err != nil {
 				t.Fatal(err)
 			}
 			if r.logical[ws] != candidate || candidate.Stamp().revision >= 0 {
@@ -443,5 +448,180 @@ func TestBackgroundRepairNeedsReader(t *testing.T) {
 			}
 			coldIncrementalAssertExact(t, f, view, ws, mode)
 		})
+	}
+}
+
+func repairComment(t *testing.T, f scaleFixture, ws string) {
+	t.Helper()
+	tx := projectSplitTx(t, f)
+	if err := writeContentRecord(t.Context(), tx, ws, "comment", "issue", domain.Comment{ID: "repair-comment", Body: "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackgroundRepairPrivateProject(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		t.Run(fmt.Sprintf("later=%t", later), func(t *testing.T) {
+			f, writer, view, ws := completeProjectInsertFixture(t)
+			ctx := ContextWithActor(t.Context(), f.data.Viewer)
+			other, err := view.CreateWorkspace(ctx, "Other", idgen.New("other-"), "us")
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := other.Workspace.URLKey
+			defer func() {
+				if err := view.DeleteWorkspace(ctx, key); err != nil {
+					t.Error(err)
+				}
+			}()
+			stamp, _, ok := view.residentStamp(key)
+			if !ok {
+				t.Fatal("missing other workspace")
+			}
+			if err := pointProjectCreate(ctx, writer, ws, "private-project", nil); err != nil {
+				t.Fatal(err)
+			}
+			view.markUnpublished(ws)
+			var trace WorkspaceReloadTrace
+			ctx = WithWorkspaceReloadTrace(ctx, &trace)
+			held := false
+			hook := func() {
+				if err := view.writeMu.LockInstall(WithPeerInstall(ctx), reloadInstallKey{key, stamp}); err != nil {
+					t.Fatal(err)
+				}
+				held = true
+			}
+			old := residentReloadBeforeInstall.Swap(&hook)
+			done := view.TrySaveCatchUp(ctx, ws)
+			residentReloadBeforeInstall.Store(old)
+			if !held {
+				t.Fatal("expected a prepared build")
+			}
+			view.writeMu.Unlock()
+			base, ok := knownColdPublication(coldLabelCacheKey{view.metadataResidency, ws})
+			if !ok {
+				t.Fatal("lost private directory")
+			}
+			defer base.source.Release()
+			if done || !base.buildOnly || !trace.RepairAdvanced || base.state.projectPhase != projectSplitComplete || view.InstalledWorkspaceCurrent(ctx, ws) {
+				t.Fatal("expected a private complete project build")
+			}
+			if later {
+				repairComment(t, f, ws)
+			}
+			head, err := residentJournalHeadForRepair(t, f)
+			if err != nil || (head > base.state.journal.head) != later {
+				t.Fatal("unexpected journal head", head, err)
+			}
+			proof := false
+			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				proof = proof || strings.Contains(query, "h.pruned<=? AND j.seq>?")
+			})
+			if !view.TrySaveCatchUp(ctx, ws) || view.WorkspaceUnpublished(ws) || trace.FullAttempts != 0 {
+				t.Fatalf("private build was not installed incrementally: %+v", trace)
+			}
+			if view.metadataResidency.logical[ws] != base.source || proof != later {
+				t.Fatalf("expected retained source and interval proof=%t, got proof=%t", later, proof)
+			}
+			coldIncrementalAssertExact(t, f, view, ws, "private project")
+		})
+	}
+}
+
+func residentJournalHeadForRepair(t *testing.T, f scaleFixture) (int64, error) {
+	t.Helper()
+	tx := projectSplitTx(t, f)
+	defer tx.Rollback()
+	return residentJournalHead(t.Context(), tx, f.data.Workspace.ID)
+}
+
+func TestBackgroundRepairNumbering(t *testing.T) {
+	f, _, view, ws := completeProjectInsertFixture(t)
+	ctx := t.Context()
+	before, _, ok := view.residentStamp(ws)
+	f.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) { tx.sequencing = nil }})
+	defer f.db.commitHooks.Store(nil)
+	repairComment(t, f, ws)
+	f.db.commitHooks.Store(nil)
+	if stamp, err := readMetadataStamp(ctx, f.db, ws); !ok || err != nil || stamp != before {
+		t.Fatal("comment changed metadata", stamp, err)
+	}
+	view.markUnpublished(ws)
+	var trace WorkspaceReloadTrace
+	ctx = WithWorkspaceReloadTrace(ctx, &trace)
+	if f.dialect != "sqlite" {
+		if view.TrySaveCatchUp(ctx, ws) || !view.SaveCatchUpPending(ws) || trace.RaceNumbering != 1 {
+			t.Fatalf("queued commit must retry: %+v", trace)
+		}
+		if err := f.db.sequenceWorkspaceEvents(ctx, before.workspaceID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !view.TrySaveCatchUp(ctx, ws) || view.WorkspaceUnpublished(ws) || trace.FullAttempts != 0 {
+		t.Fatalf("numbered comment did not settle: %+v", trace)
+	}
+}
+
+func TestBackgroundRepairRemovalRace(t *testing.T) {
+	for _, peer := range []bool{false, true} {
+		for _, recreate := range []bool{false, true} {
+			t.Run(fmt.Sprintf("peer=%t/recreate=%t", peer, recreate), func(t *testing.T) {
+				f := journalScaleDatabase(t)
+				ctx := ContextWithActor(t.Context(), f.data.Viewer)
+				ws := idgen.New("removed-")
+				old, err := f.CreateWorkspace(ctx, "Old", ws, "us")
+				if err != nil {
+					t.Fatal(err)
+				}
+				view := coldIncrementalReloadedView(t, f, ws)
+				view.SetSaveCatchUpSink(func(string) {}, func() bool { return peer })
+				view.markUnpublished(ws)
+				if err := f.DeleteWorkspace(ctx, ws); err != nil {
+					t.Fatal(err)
+				}
+				if peer {
+					ctx = WithPeerInstall(ctx)
+				}
+				observed := false
+				newID := ""
+				probe := WithSQLStatementObserver(ctx, func(q string) {
+					if observed || q != "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=?" {
+						return
+					}
+					observed = true
+					if err := view.writeMu.LockInstall(WithPeerInstall(ctx), reloadInstallKey{workspace: f.data.Workspace.URLKey}); err != nil {
+						t.Fatal(err)
+					}
+					view.writeMu.Unlock()
+					if recreate {
+						data, err := f.CreateWorkspace(ctx, "New", ws, "us")
+						if err != nil {
+							t.Fatal(err)
+						}
+						newID = data.Workspace.ID
+						t.Cleanup(func() {
+							if err := f.DeleteWorkspace(context.Background(), ws); err != nil {
+								t.Error(err)
+							}
+						})
+					}
+				})
+				err = view.RefreshUnpublishedWorkspace(probe, ws)
+				if !observed || view.WorkspaceUnpublished(ws) {
+					t.Fatalf("confirmation did not settle: %v", err)
+				}
+				if recreate {
+					data, ok := view.BootstrapFor(ws)
+					if err != nil || !ok || data.Workspace.ID != newID || newID == old.Workspace.ID {
+						t.Fatalf("replacement not served: %v", err)
+					}
+				} else if !errors.Is(err, sql.ErrNoRows) || view.InstalledWorkspaceForTesting(ws) {
+					t.Fatalf("deleted workspace: %v", err)
+				}
+			})
+		}
 	}
 }

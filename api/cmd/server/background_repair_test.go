@@ -140,8 +140,8 @@ func repairAttempts(t *testing.T) *atomic.Int64 {
 }
 
 func TestBackgroundRepairBackoff(t *testing.T) {
-	attempts := repairAttempts(t)
 	f, d := repairFixture(t)
+	attempts := repairAttempts(t)
 	repo := f.repository
 	unlock := missRepairSave(t, f, d, 1)
 	restore := repo.SetMetadataWorkLimitForTesting(1)
@@ -153,11 +153,12 @@ func TestBackgroundRepairBackoff(t *testing.T) {
 	}
 	restore()
 	awaitRepair(t, repo, d.workspace, 2*time.Second)
+	waitRepairRelease(t, f, d.workspace)
 }
 
 func TestBackgroundRepairSteady(t *testing.T) {
-	attempts := repairAttempts(t)
 	f, d := repairFixture(t)
+	attempts := repairAttempts(t)
 	for i := range 50 {
 		missRepairSave(t, f, d, i)()
 		awaitRepair(t, f.repository, d.workspace, time.Second)
@@ -186,9 +187,9 @@ func waitRepairRelease(t *testing.T, f scalePlatformFixture, ws string) {
 func TestBackgroundRepairLifetime(t *testing.T) {
 	for _, mode := range []string{"active", "timer", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
+			f, d := repairFixture(t)
 			prev := diagnoseWorkspaceReload
 			t.Cleanup(func() { diagnoseWorkspaceReload = prev })
-			f, d := repairFixture(t)
 			s, repo, ws := f.service, f.repository, d.workspace
 			b := s.backgroundWork()
 			timers := func() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.timers) }
@@ -256,9 +257,9 @@ func TestBackgroundRepairLifetime(t *testing.T) {
 func TestBackgroundRepairProgress(t *testing.T) {
 	var attempts atomic.Int64
 	installed, next := make(chan struct{}, 1), make(chan struct{})
+	f, d := repairFixture(t)
 	prev := diagnoseWorkspaceReload
 	t.Cleanup(func() { diagnoseWorkspaceReload = prev })
-	f, d := repairFixture(t)
 	release := sync.OnceFunc(func() { close(next) })
 	defer release()
 	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, trace store.WorkspaceReloadTrace, err error) {
@@ -443,5 +444,78 @@ func TestBackgroundRepairIdle(t *testing.T) {
 	}
 	if err := s.refreshUnpublishedWorkspace(t.Context(), d.workspace); err != nil || repo.WorkspaceUnpublished(d.workspace) {
 		t.Fatal("reader did not settle", err)
+	}
+}
+
+func TestBackgroundRepairReusedKey(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late=%t", late), func(t *testing.T) {
+			f, d := repairFixture(t)
+			s, repo, ws := f.service, f.repository, d.workspace
+			v := &s.workspaceVersions
+			release := make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			// Keep the previous owner's slot through the replacement's save.
+			load := s.startPeerRefresh(ws, func(ctx context.Context, _ string) error {
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			if err := repo.DeleteWorkspace(workspaceFixtureContext(t.Context()), ws); err != nil {
+				t.Fatal(err)
+			}
+			f.resources.workspaces = nil
+			if !late {
+				v.forgetSaveRetry(ws)
+			}
+			data, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Replacement", ws, "us")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.resources.workspaces = append(f.resources.workspaces, ws)
+			if data.Workspace.ID == f.data.Workspace.ID || data.Workspace.URLKey != ws {
+				t.Fatal("expected a reused key")
+			}
+			next := newDocumentSaves(t, f.admin, f.host, ws, data.Teams[0].ID)
+			missRepairSave(t, f, next, 1)()
+			if late {
+				v.forgetSaveRetry(ws)
+			}
+			v.mu.Lock()
+			joined := v.loading[ws] == load && load.savePending
+			v.mu.Unlock()
+			if !joined || !repo.SaveCatchUpPending(ws) {
+				t.Fatal("replacement save did not join the old slot")
+			}
+			resume()
+			<-load.done
+			awaitRepair(t, repo, ws, time.Second)
+		})
+	}
+}
+
+// Delayed catalog cleanup can arrive while the replacement waits for a slot.
+func TestBackgroundRepairQueuedKey(t *testing.T) {
+	f, d := repairFixture(t)
+	s := f.service
+	f.repository.SetSaveCatchUpSink(func(string) {}, nil)
+	defer f.repository.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
+	missRepairSave(t, f, d, 1)()
+	v := &s.workspaceVersions
+	v.mu.Lock()
+	v.repairs = 2
+	s.startPeerRefreshLocked(d.workspace, nil)
+	queued := v.queued[d.workspace]
+	v.mu.Unlock()
+	v.forgetSaveRetry(d.workspace)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.repairs = 0
+	if !queued || !v.queued[d.workspace] || !f.repository.SaveCatchUpPending(d.workspace) {
+		t.Fatal("cleanup discarded a queued save")
 	}
 }
