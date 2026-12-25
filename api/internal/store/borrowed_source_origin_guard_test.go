@@ -169,7 +169,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"live_team_reuse.go": "c6ef6be493e5e437eb1e482e20452e1db65626a4bad1bdbbb3ffd4292196135e",
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
-		"workflow_run_write.go": "35064a92a3a68c37f006450715a8cab0e55a0111f62a5b0854ed812d1c5d9b06",
+		"workflow_run_write.go": "a7af59ce6b747cc9bf0cdefbc3e39661c8f9a4138445354a8bb98981ebeeb6cf",
 		"issue_records.go":      "5ad0c5ae056aabeb43e836f29ee82316275bedeaa6eea96d5c86afed847fc558",
 		"issue_query.go":        "efe0e884fd2d20d18424fa3d48b82764cfad3d986e7ac1ab6ec368bddc72e1e5",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
