@@ -90,3 +90,60 @@ func TestIssueDeleteMetadataLockOrder(t *testing.T) {
 		return d.remove(d.ctx, func(data *domain.Bootstrap) error { data.SLAEvents = nil; return nil })
 	})
 }
+
+func TestMetadataRootBeforeRecord(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	ctx := WithColdWork(t.Context(), "lock order fixture")
+	before := scaleColdTeamNative(t, f.SQLiteStore, ws)
+	root := rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}
+	label := rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-0'", []any{ws}}
+	for _, name := range []string{"delta", "full", "image"} {
+		t.Run(name, func(t *testing.T) {
+			after := cloneBootstrap(before)
+			for i := range after.Labels {
+				if after.Labels[i].ID == "ci-label-0" {
+					after.Labels[i].Name += " edited"
+				}
+			}
+			after.Viewer.Name += " edited"
+			requireLockOrder(t, f, root, label, func() error {
+				tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				switch name {
+				case "image":
+					stamp, err := readMetadataStamp(ctx, tx, ws)
+					if err != nil {
+						return err
+					}
+					left, err := captureMetadataLogicalSource(ctx, before, stamp)
+					if err != nil {
+						return err
+					}
+					defer left.Release()
+					right, err := captureMetadataLogicalSource(ctx, after, stamp)
+					if err != nil {
+						return err
+					}
+					defer right.Release()
+					image, err := f.persistLegacyMetadataImage(ctx, tx, ws, left, right)
+					if image != nil {
+						image.Release()
+					}
+					return err
+				case "full":
+					raw, err := f.encodeWorkspaceMetadata(after)
+					if err != nil {
+						return err
+					}
+					return writeWorkspaceMetadata(ctx, tx, ws, after.Workspace.ID, raw)
+				default:
+					_, err := f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
+					return err
+				}
+			})
+		})
+	}
+}
