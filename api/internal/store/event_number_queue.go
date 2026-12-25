@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
 
@@ -23,6 +24,8 @@ type numberGroup struct {
 }
 
 type numberCommitted func(context.Context, string, []string) error
+
+var errNumberGroupIncomplete = errors.New("event numbering did not complete")
 
 func (q *committedNumberQueue) run(ctx context.Context, workspace string, ids []string, number numberCommitted) error {
 	if err := ctx.Err(); err != nil {
@@ -86,18 +89,21 @@ func (q *committedNumberQueue) run(ctx context.Context, workspace string, ids []
 func (q *committedNumberQueue) execute(ctx context.Context, workspace string, g *numberGroup, number numberCommitted) error {
 	// Promotion and closing the predecessor happen under the same mutex.
 	// This group's slice is sealed before the first database call.
-	err := ctx.Err()
-	if err == nil {
-		err = number(ctx, workspace, g.ids)
+	defer func() {
+		q.mu.Lock()
+		if g.next == nil {
+			delete(q.active, workspace)
+		} else {
+			q.active[workspace] = g.next
+		}
+		close(g.done)
+		q.mu.Unlock()
+	}()
+	g.err = ctx.Err()
+	if g.err == nil {
+		// Followers must check their own IDs unless the call returns.
+		g.err = errNumberGroupIncomplete
+		g.err = number(ctx, workspace, g.ids)
 	}
-	q.mu.Lock()
-	if g.next == nil {
-		delete(q.active, workspace)
-	} else {
-		q.active[workspace] = g.next
-	}
-	g.err = err
-	close(g.done)
-	q.mu.Unlock()
-	return err
+	return g.err
 }

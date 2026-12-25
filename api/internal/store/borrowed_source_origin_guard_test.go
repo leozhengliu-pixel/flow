@@ -162,7 +162,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// The scoped worker keeps its job inside the mutation callback.
 	contracts := map[string]string{
 		// A pinned caller never joins another writer's live stamp query.
-		"writer_refresh.go": "44a7f8b04d0d5a9b48be7f10a1b2a3ffcae322ff3ef5f90d76998c8f9ffa88b5",
+		"writer_refresh.go": "5e7c2eed27b0fa84db007e43a8bb67a71cdd1723fd495a7b432cc8cff9eea10e",
 		// The request-local proof requires this database, transaction and
 		// workspace. Only scalar revision and epoch survive in the source.
 		"live_team_reuse.go": "c6ef6be493e5e437eb1e482e20452e1db65626a4bad1bdbbb3ffd4292196135e",

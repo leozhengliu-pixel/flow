@@ -109,9 +109,9 @@ func (s *SQLiteStore) checkWriterRefresh(ctx context.Context, workspace string, 
 		return s.checkResidentMutationCopy(s.writerProbeContext(ctx), workspace)
 	}
 	if p.started.CompareAndSwap(false, true) {
+		defer close(p.done)
 		stamp, err := readMetadataStampWithCoverage(s.db.withCriticalReads(ctx), s.db, workspace)
 		p.stamp, p.valid = stamp, err == nil
-		close(p.done)
 		if err != nil {
 			return PreWriteDatabaseError(err)
 		}
