@@ -128,6 +128,7 @@ dialect	./cmd/server	TestApplicationDeliveriesOfANewPublicTeam
 dialect	./cmd/server	TestApplicationDeliveriesUseCurrentTeams
 dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
 dialect	./cmd/server	TestApplicationDeliveryRetriesReadPresentAccess
+dialect	./cmd/server	TestApplicationDeliveryWithForeignResync
 dialect	./cmd/server	TestApplicationIdentityDifferential
 dialect	./cmd/server	TestApplicationMentionWithChildTeamKey
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
