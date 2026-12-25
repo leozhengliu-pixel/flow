@@ -102,6 +102,9 @@ func coldIncrementalReloadedView(t *testing.T, f scaleFixture, workspace string)
 	if err != nil {
 		t.Fatal("SQL reload", err)
 	}
+	// Dropping this view's only workspace clears its selection. The
+	// fixture simulates a fresh SQL load of the same selected workspace.
+	view.setLastWorkspaceKey(workspace)
 	return view
 }
 
