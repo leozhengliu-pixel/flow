@@ -183,6 +183,11 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
+		if session {
+			if err := lockDocumentJournalMode(ctx, tx); err != nil {
+				return err
+			}
+		}
 		var refs map[RecordKey]bool
 		if tx.dialect != "sqlite" {
 			if binding.target.project != "" {

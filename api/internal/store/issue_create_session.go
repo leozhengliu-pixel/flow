@@ -133,7 +133,7 @@ func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, act
 	if err := b.checkLifetime(ctx, a.tx, expires, lock); err != nil {
 		return err
 	}
-	if err := a.store.lockDocumentBodyEpoch(ctx, a.tx, a.workspace, b.epoch, authzEpochLockClause(a.tx.dialect, authzEpochShared)); err != nil {
+	if err := a.store.lockBodyPolicy(ctx, a.tx, a.workspace, b.epoch, authzEpochLockClause(a.tx.dialect, authzEpochShared)); err != nil {
 		return err
 	}
 	epoch, err := readAuthzEpoch(ctx, a.tx, b.workspaceID)
