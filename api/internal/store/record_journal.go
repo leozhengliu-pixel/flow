@@ -584,13 +584,21 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 				skippedDelete = true
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id); err != nil {
+			if err := tx.deleteJournalDirty(ctx, dirty); err != nil {
 				return err
 			}
 		}
 		if shortPage {
 			if tx.journalPageStable {
-				if skippedDelete {
+				if skippedDelete && tx.dialect == "mysql" && !tx.readCommitted {
+					// A delete by prefix would lock the gap behind the last
+					// row, and with it the marks of every later transaction.
+					for _, entry := range batch {
+						if err := tx.deleteJournalDirty(ctx, entry.recordJournalDirty); err != nil {
+							return err
+						}
+					}
+				} else if skippedDelete {
 					delQuery := `DELETE FROM record_journal_dirty WHERE tx_id=?`
 					if tx.dialect == "mysql" {
 						delQuery = `DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE d.tx_id=?`
@@ -603,7 +611,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			}
 			for _, entry := range batch {
 				dirty := entry.recordJournalDirty
-				if _, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id); err != nil {
+				if err := tx.deleteJournalDirty(ctx, dirty); err != nil {
 					return err
 				}
 			}
@@ -701,6 +709,11 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			_, err = tx.ExecContext(ctx, `SET @flow_record_tx=''`)
 		}
 	}
+	return err
+}
+
+func (tx *sqlTx) deleteJournalDirty(ctx context.Context, dirty recordJournalDirty) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id)
 	return err
 }
 

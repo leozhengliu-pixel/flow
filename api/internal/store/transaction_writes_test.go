@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,45 @@ func TestCheckpointAndJournalWrites(t *testing.T) {
 			var versioned int
 			if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM record_versions WHERE workspace_key=? AND field='favorites' AND record_key LIKE ? AND deleted=0`, ws, prefix+"%").Scan(&versioned); err != nil || versioned != total {
 				t.Fatalf("versioned=%d want %d err=%v", versioned, total, err)
+			}
+		})
+
+		// (c) Draining the page leaves later transactions free to mark their
+		// own rows, also in MySQL's default isolation.
+		t.Run("later_marks_do_not_wait", func(t *testing.T) {
+			f, _, ws := coldIncrementalFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("one writer at a time")
+			}
+			ctx := t.Context()
+			for _, options := range []*sql.TxOptions{nil, f.recordTxOptions()} {
+				tx, err := f.db.BeginTx(ctx, options)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				id := idgen.New("drain-")
+				raw, _ := json.Marshal(domain.Favorite{ID: id, ResourceType: "project", ResourceID: "ci-project-05"})
+				if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,'favorites',?,0,?)`, ws, id, raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.flushRecordJournal(); err != nil {
+					t.Fatal(err)
+				}
+				later, err := f.db.BeginTx(ctx, options)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer later.Rollback()
+				wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+				_, err = later.ExecContext(wait, `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES(?,?,'favorites',?,'workspace_metadata_records')`, idgen.New("rjt"), "other-"+ws, id)
+				cancel()
+				if err != nil {
+					t.Fatalf("options=%+v: a later transaction waited for the drained page: %v", options, err)
+				}
+				if err := errors.Join(later.Rollback(), tx.Rollback()); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	})
