@@ -2015,6 +2015,7 @@ dialect	./internal/store	TestEventReceiversInlineWebhooks
 dialect	./internal/store	TestEventReceiversOnReplicaBehind
 dialect	./internal/store	TestEventReceiversRefusedWithoutWorkRoom
 dialect	./internal/store	TestEventReceiversStatementsStayConstant
+dialect	./internal/store	TestEventReceiversWorkspaceIdentity
 dialect	./internal/store	TestEventsNumbered
 dialect	./internal/store	TestExclusiveMissingCounterQueue
 dialect	./internal/store	TestExclusiveProgressCoverageQueue
