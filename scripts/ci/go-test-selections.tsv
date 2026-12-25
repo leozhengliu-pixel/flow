@@ -3645,6 +3645,7 @@ dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
 dialect	./internal/store	TestSessionWritesWhileWorkspaceLocked
 dialect	./internal/store	TestSettingsFenceFirstRow
+dialect	./internal/store	TestSettingsFenceJournalGeneration
 dialect	./internal/store	TestSettingsFenceSessionAndTabs
 dialect	./internal/store	TestSettingsFenceUnrelatedCommit
 dialect	./internal/store	TestSettingsPropertiesDifferential
