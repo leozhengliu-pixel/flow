@@ -73,7 +73,31 @@ func metadataRootVersionTrigger(dialect, event string) string {
 	const insert = "INSERT INTO metadata_field_versions(workspace_key,field,version) "
 	const bump = " ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1"
 	if event == "INSERT" {
-		return rewriteSQL(insert+"VALUES(NEW.workspace_key,'"+strings.Join(fenceableFields, "',1),(NEW.workspace_key,'")+"',1)"+bump, dialect) + ";"
+		fields := fenceableFields
+		if dialect == "mysql" {
+			fields = slices.Sorted(slices.Values(fields))
+		}
+		return rewriteSQL(insert+"VALUES(NEW.workspace_key,'"+strings.Join(fields, "',1),(NEW.workspace_key,'")+"',1)"+bump, dialect) + ";"
+	}
+	if dialect == "sqlite" {
+		// LIMIT keeps the roots out of the field loop. Strict validation
+		// populates SQLite's statement cache for jsonb and excludes JSON5.
+		root := func(row string) string {
+			text := "CAST(" + row + ".data AS TEXT)"
+			return "CASE WHEN json_valid(" + text + ") THEN jsonb(" + text + ") END"
+		}
+		// Keep the raw fallback and pass both extractions straight to
+		// json_array so a JSON array stays distinct from a quoted array.
+		value := func(doc, row string) string {
+			return "CASE WHEN " + doc + " IS NULL THEN CAST(" + row + ".data AS TEXT) ELSE " +
+				"json_array(json_extract(" + doc + ",'$.'||f.value),json_extract(" + doc + ",'$." + metadataCollectionsKey + ".'||f.value)) END"
+		}
+		return insert + "SELECT NEW.workspace_key,f.value,1 FROM (SELECT " +
+			root("OLD") + " AS prior," + root("NEW") + " AS current_doc " +
+			"WHERE CAST(OLD.data AS TEXT) IS NOT CAST(NEW.data AS TEXT) LIMIT 1) AS r " +
+			`CROSS JOIN json_each('["` + strings.Join(fenceableFields, `","`) + `"]') AS f WHERE ` +
+			journalPolicyDistinct(dialect, value("r.prior", "OLD"), value("r.current_doc", "NEW")) +
+			" ORDER BY f.key" + bump + ";"
 	}
 	if dialect == "postgres" {
 		// Do the potentially large bytea conversions once per root.
@@ -87,12 +111,31 @@ func metadataRootVersionTrigger(dialect, event string) string {
 		return "WITH roots AS MATERIALIZED (SELECT flow_utf8(OLD.data)::jsonb AS prior,flow_utf8(NEW.data)::jsonb AS current_doc) " +
 			insert + "SELECT NEW.workspace_key,f.name,1 FROM roots CROSS JOIN LATERAL (VALUES " + strings.Join(changes, ",") + ") AS f(name,changed) WHERE f.changed" + bump + ";"
 	}
-	var body strings.Builder
-	for _, field := range fenceableFields {
-		changed := journalPolicyDistinct(dialect, metadataRootFieldSQL(dialect, "OLD.data", field), metadataRootFieldSQL(dialect, "NEW.data", field))
-		body.WriteString(rewriteSQL(insert+"SELECT NEW.workspace_key,'"+field+"',1 WHERE "+changed+bump, dialect) + ";")
+	// Keep large roots in trigger locals. JSON_VALID checks syntax but
+	// returns no document, so parse valid text once into native JSON.
+	// Only the seven field names enter the sort, in lockFieldVersions order.
+	root := func(name, row string) string {
+		return "DECLARE " + name + "_text LONGTEXT CHARACTER SET utf8mb4 DEFAULT CONVERT(" + row + ".data USING utf8mb4);" +
+			"DECLARE " + name + "_valid BOOL DEFAULT JSON_VALID(" + name + "_text);" +
+			"DECLARE " + name + " JSON;"
 	}
-	return body.String()
+	// A valid text root can exceed the binary packet, value or key limit.
+	// Handle only those storage errors, and only while filling the local.
+	parse := func(name string) string {
+		return "BEGIN DECLARE CONTINUE HANDLER FOR 1301,3150,3151 SET " + name + "=NULL;" +
+			"IF " + name + "_valid THEN SET " + name + "=CAST(" + name + "_text AS JSON); END IF; END;"
+	}
+	pair := func(doc string) string {
+		return "CAST(json_array(JSON_EXTRACT(" + doc + ",CONCAT('$.',f.name)),JSON_EXTRACT(" + doc + ",CONCAT('$." + metadataCollectionsKey + ".',f.name))) AS BINARY)"
+	}
+	value := func(name, row string) string {
+		return "CASE WHEN " + name + "_valid THEN IF(" + name + " IS NULL," + pair(name+"_text") + "," + pair(name) + ") ELSE " + row + ".data END"
+	}
+	fields := "(SELECT '" + strings.Join(fenceableFields, "' AS name UNION ALL SELECT '") + "' AS name) AS f"
+	changed := journalPolicyDistinct(dialect, value("flow_prior", "OLD"), value("flow_current", "NEW"))
+	return "BEGIN " + root("flow_prior", "OLD") + root("flow_current", "NEW") +
+		parse("flow_prior") + parse("flow_current") +
+		rewriteSQL(insert+"SELECT NEW.workspace_key,f.name,1 FROM "+fields+" WHERE "+changed+" ORDER BY CAST(f.name AS BINARY)"+bump, dialect) + "; END;"
 }
 
 // Repair can change the canonical key set without another trigger firing.

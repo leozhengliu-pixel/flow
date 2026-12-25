@@ -489,9 +489,14 @@ func AggregateCheckSpoolBytesForTesting() int64 {
 // CheckAggregateRefsForTesting compares typed aggregate resolutions with the
 // legacy resolution until stop is called; report receives each difference.
 // A nested check replaces the running one until it stops. report receives
-// "" for each comparison that matched.
+// "" for each comparison that matched. A nil report pauses the comparison
+// itself, including the legacy lookup and publication.
 func CheckAggregateRefsForTesting(report func(string)) (stop func()) {
-	previous := aggregateRefCheck.Swap(&report)
+	var check *func(string)
+	if report != nil {
+		check = &report
+	}
+	previous := aggregateRefCheck.Swap(check)
 	return func() { aggregateRefCheck.Store(previous) }
 }
 
