@@ -348,6 +348,7 @@ dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAdmissionAnswers
 dialect	./cmd/server	TestDocumentAdmissionExpiredSession
 dialect	./cmd/server	TestDocumentAttachmentAppInheritedScope
+dialect	./cmd/server	TestDocumentAttachmentRetryDeadline
 dialect	./cmd/server	TestDocumentAttachmentToolEditors
 dialect	./cmd/server	TestDocumentAttachmentUploadIdentity
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
