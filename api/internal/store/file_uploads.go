@@ -156,12 +156,29 @@ func (s *SQLiteStore) transitionFileUpload(ctx context.Context, id, from, to str
 		statement += " AND expires_at>?"
 		values = append(values, formatUploadTime(now))
 	}
-	result, err := s.db.execTransaction(ctx, statement, values...)
+	return s.execUploadTransition(ctx, statement, values...)
+}
+
+// Upload and export transitions target one primary key. Check the match
+// before COMMIT so only a changed row can have an uncertain outcome.
+func (s *SQLiteStore) execUploadTransition(ctx context.Context, statement string, args ...any) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, statement, args...)
 	if err != nil {
 		return false, err
 	}
 	affected, err := result.RowsAffected()
-	return affected == 1, afterCommitError(err)
+	if err != nil || affected != 1 {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // BeginFileUpload claims a pending upload for one PUT.

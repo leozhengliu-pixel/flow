@@ -191,11 +191,11 @@ func (s *SQLiteStore) FinishPersonalDataExport(ctx context.Context, id, objectKe
 	if errText != "" {
 		status, objectKey, size = PersonalDataExportFailed, "", 0
 	}
-	result, err := s.db.execTransaction(ctx, `UPDATE personal_data_exports SET status=?,object_key=?,size=?,error_text=?,completed_at=?,expires_at=? WHERE id=? AND status IN ('queued','running')`, status, objectKey, size, storableText(errText, 512), formatStoredTime(now), formatStoredTime(expires), id)
+	matched, err := s.execUploadTransition(ctx, `UPDATE personal_data_exports SET status=?,object_key=?,size=?,error_text=?,completed_at=?,expires_at=? WHERE id=? AND status IN ('queued','running')`, status, objectKey, size, storableText(errText, 512), formatStoredTime(now), formatStoredTime(expires), id)
 	if err != nil {
 		return err
 	}
-	if count, err := result.RowsAffected(); err == nil && count == 0 {
+	if !matched {
 		return ErrPersonalDataExportGone
 	}
 	return nil
