@@ -522,3 +522,27 @@ func TestBackgroundRepairQueuedKey(t *testing.T) {
 		t.Fatal("cleanup discarded a queued save")
 	}
 }
+
+func TestBackgroundRepairKnownWorkspace(t *testing.T) {
+	f, d := repairFixture(t)
+	unlock := missRepairSave(t, f, d, 1)
+	defer unlock()
+	s := &server{store: f.repository}
+	// A copy-dependent request would join this failed installation.
+	done := make(chan struct{})
+	close(done)
+	s.workspaceVersions.loading = map[string]*workspaceReload{
+		d.workspace: {done: done, err: context.DeadlineExceeded},
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/account/bootstrap", nil)
+	r.Header.Set("X-Workspace-Key", d.workspace)
+	if !s.authorizeWorkspaceRequest(httptest.NewRecorder(), r, f.data.Viewer) {
+		t.Fatal("account bootstrap waited for the workspace copy")
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	if s.requireKnownWorkspace(w, r.WithContext(ctx), d.workspace) || w.Code != http.StatusServiceUnavailable {
+		t.Fatal("expected cancellation to end the request")
+	}
+}
