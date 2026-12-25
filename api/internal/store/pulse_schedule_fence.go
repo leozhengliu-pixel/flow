@@ -73,7 +73,7 @@ func (s *SQLiteStore) RunPulseSchedule(ctx context.Context, workspace string, ru
 	if err != nil {
 		return err
 	}
-	if (errors.Is(result, sql.ErrNoRows) || errors.Is(result, ErrResourceAccessChanged)) && !errors.Is(result, ErrCommitOutcomeUnknown) {
+	if (errors.Is(result, sql.ErrNoRows) || errors.Is(result, ErrResourceAccessChanged)) && !MayHaveCommitted(result) {
 		if _, err := readMetadataStamp(ctx, s.db, workspace); errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

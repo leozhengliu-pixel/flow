@@ -117,7 +117,7 @@ func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id s
 		s.publishMutation(ctx, workspace, event, realtime)
 		return nil
 	})
-	if called && !errors.Is(err, ErrCommitOutcomeUnknown) && errors.Is(err, ErrSettingsSelection) {
+	if called && !MayHaveCommitted(err) && errors.Is(err, ErrSettingsSelection) {
 		return ErrResourceAccessChanged
 	}
 	return err

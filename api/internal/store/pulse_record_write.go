@@ -127,7 +127,7 @@ func (s *SQLiteStore) writePulseRecord(ctx context.Context, workspace string, ba
 		return a.commit(ctx, candidate)
 	})
 	exhausted := batch != nil && errors.Is(err, ErrDatabaseWriteBusy) && errors.Is(err, ErrConcurrentWrite)
-	if !errors.Is(err, ErrCommitOutcomeUnknown) && (exhausted || !called && errors.Is(err, ErrMetadataFieldInline)) {
+	if !MayHaveCommitted(err) && (exhausted || !called && errors.Is(err, ErrMetadataFieldInline)) {
 		return false, nil
 	}
 	if err == nil && event.ID != "" {
