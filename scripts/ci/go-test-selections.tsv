@@ -644,6 +644,8 @@ dialect	./cmd/server	TestLocalStoreShadowManifestReadsMembershipWithHead
 dialect	./cmd/server	TestLocalStoreShadowPagedBootstrapUsesReadAuthority
 dialect	./cmd/server	TestLogoInputDifferential
 dialect	./cmd/server	TestLoopAttachmentVisibility
+dialect	./cmd/server	TestLoopEventPeerDefinition
+dialect	./cmd/server	TestLoopEventPeerProject
 dialect	./cmd/server	TestLoopInstructionTokens
 dialect	./cmd/server	TestLoopNextRunOutcomes
 dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
@@ -2387,6 +2389,8 @@ dialect	./internal/store	TestLoopContractParentContention
 dialect	./internal/store	TestLoopContractPeerChatPreviousValues
 dialect	./internal/store	TestLoopContractRechecksAfterCoordination
 dialect	./internal/store	TestLoopContractRejectsCommit
+dialect	./internal/store	TestLoopEventPeerEntities
+dialect	./internal/store	TestLoopEventPeerStampStatements
 dialect	./internal/store	TestLoopRecordExists
 dialect	./internal/store	TestLoopRunStampOutcomes
 dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
