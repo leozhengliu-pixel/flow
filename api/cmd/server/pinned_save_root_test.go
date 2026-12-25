@@ -23,7 +23,7 @@ func TestPinnedSaveRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		trigger := f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers
-		version := f.doc.Version
+		version, title, content := f.doc.Version, f.doc.Title, f.doc.Content
 		save := func(i int) {
 			t.Helper()
 			var sessions, stamps, roots atomic.Int32
@@ -38,17 +38,24 @@ func TestPinnedSaveRoot(t *testing.T) {
 					}
 				case strings.Contains(q, "projects.live"):
 					stamps.Add(1)
-				default:
-					return
 				}
-				if strings.Contains(q, "_flowCollections") || strings.Contains(q, "$.projects") || strings.Contains(q, "{projects}") {
+				// Include any separate statement that reads these root fields.
+				if strings.Contains(q, "workspace_states") && (strings.Contains(q, "_flowCollections") ||
+					strings.Contains(q, "$.documents") || strings.Contains(q, "{documents}") ||
+					strings.Contains(q, "$.projects") || strings.Contains(q, "{projects}")) {
 					roots.Add(1)
 				}
 			})
-			title := fmt.Sprintf("Saved %d", i)
-			got := decodeRecorder[domain.Document](t, f.patch(ctx, "/api/documents/"+f.doc.ID, `{"title":"`+title+`"}`), http.StatusOK)
+			value := fmt.Sprintf("Saved %d", i)
+			kind := pinnedSaveKind("title")
+			if i%2 == 0 {
+				title = value
+			} else {
+				kind, content = "text", value
+			}
+			got := decodeRecorder[domain.Document](t, f.patch(ctx, "/api/documents/"+f.doc.ID, kind.body(t, value)), http.StatusOK)
 			version++
-			if got.ID != f.doc.ID || got.Title != title || got.Version != version {
+			if got.ID != f.doc.ID || got.Title != title || got.Content != content || got.Version != version {
 				t.Fatalf("save %d returned %q version %d", i, got.Title, got.Version)
 			}
 			if trigger && (sessions.Load() != 1 || stamps.Load() != 1 || roots.Load() != 0) {
