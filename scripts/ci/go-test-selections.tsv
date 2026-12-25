@@ -2153,6 +2153,7 @@ dialect	./internal/store	TestSCIMDirectoryCleanupCancellation
 dialect	./internal/store	TestSCIMDirectoryCleanupEvents
 dialect	./internal/store	TestSCIMDirectoryCleanupInterrupted
 dialect	./internal/store	TestSCIMDirectoryEventRollback
+dialect	./internal/store	TestSCIMDirectoryEventUnconfirmedCommit
 dialect	./internal/store	TestSCIMDirectoryJournalKeys
 dialect	./internal/store	TestSCIMDirectoryWritePages
 dialect	./internal/store	TestSCIMEmailVerificationOnActivation

@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -355,6 +357,64 @@ func TestSCIMDirectoryEventRollback(t *testing.T) {
 	stored, err := queryStrings(t.Context(), f.repo.db, "SELECT payload FROM domain_events WHERE workspace_id=? AND event_type='team_member.cleaned_up' ORDER BY seq", f.data.Workspace.ID)
 	if err != nil || !slices.Equal(stored, want) {
 		t.Fatalf("stored cleanup events %v: %v", stored, err)
+	}
+}
+
+func TestSCIMDirectoryEventUnconfirmedCommit(t *testing.T) {
+	owned := journalScaleDatabase(t)
+	f := newRemovalCleanupFixtureIn(t, owned.SQLiteStore, owned.data, 3, 0)
+	lost := sql.OpenDB(commitErrorConnector{failure: io.ErrUnexpectedEOF})
+	defer lost.Close()
+	reply, err := lost.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reply.Rollback()
+
+	inserts, published := 0, 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO domain_events(") {
+			inserts++
+		}
+	})
+	var page *sqlTx
+	f.repo.db.commitHooks.Store(&commitHooks{
+		beforeCommit: func(tx *sqlTx) {
+			if tx.context().Value(sqlStatementObserverKey{}) != nil && inserts == 1 && page == nil {
+				page = tx
+				// Request the hook after the final statements of this page.
+				tx.captureMetadataCommitStamp(f.data.Workspace.URLKey)
+			}
+		},
+		afterMetadataStamps: func(tx *sqlTx) {
+			if tx.context().Value(sqlStatementObserverKey{}) != nil && tx == page {
+				// Commit the real rows, then give the store a lost COMMIT reply.
+				if err := tx.Tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				tx.Tx = reply
+			}
+		},
+	})
+	defer f.repo.db.commitHooks.Store(nil)
+	f.repo.SetWebhookSink(func(string, domain.DomainEvent) { published++ })
+	defer f.repo.SetWebhookSink(nil)
+	changes, err := f.sync(t, ctx)
+	if page == nil || !page.commitStarted || !errors.Is(err, io.ErrUnexpectedEOF) || len(changes) != len(f.people) {
+		t.Fatalf("unconfirmed cleanup commit: %d changes, %v", len(changes), err)
+	}
+	if inserts != 1 || published != 0 {
+		t.Errorf("event inserts %d, published %d, want one insert and no publication", inserts, published)
+	}
+	// Post-commit numbering may still be pending.
+	stored, err := queryStrings(t.Context(), f.repo.db, "SELECT payload FROM domain_events WHERE workspace_id=? AND event_type='team_member.cleaned_up'", f.data.Workspace.ID)
+	slices.Sort(stored)
+	var want []string
+	for _, user := range f.people {
+		want = append(want, `{"userId":"`+user+`"}`)
+	}
+	if err != nil || !slices.Equal(stored, want) {
+		t.Fatalf("stored cleanup events %v, want %v: %v", stored, want, err)
 	}
 }
 
