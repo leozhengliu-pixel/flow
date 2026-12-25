@@ -85,7 +85,7 @@ func (s *server) recordDocumentAttachment(ctx context.Context, workspace, docume
 // A missing commit reply or a failed local installation can leave a stored
 // attachment. Discard its file only on a definite refusal.
 func attachmentWriteRefused(err error) bool {
-	if err == nil || errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err == nil || store.MayHaveCommitted(err) {
 		return false
 	}
 	return errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errNotFound) ||
@@ -110,7 +110,7 @@ func (s *server) recordAttachmentWithRetry(ctx context.Context, workspace, docum
 	}
 	retry, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	for errors.Is(err, store.ErrAttachmentPolicyChanged) && !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	for errors.Is(err, store.ErrAttachmentPolicyChanged) && !store.MayHaveCommitted(err) {
 		select {
 		case <-retry.Done():
 		case <-time.After(25 * time.Millisecond):
@@ -127,7 +127,7 @@ func (s *server) recordAttachmentWithRetry(ctx context.Context, workspace, docum
 		}
 		saved, err = s.recordDocumentAttachmentOnce(attempt, workspace, documentID, attachment)
 	}
-	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if errors.Is(err, context.DeadlineExceeded) && !store.MayHaveCommitted(err) {
 		err = store.ErrDatabaseWriteBusy
 	}
 	return saved, err

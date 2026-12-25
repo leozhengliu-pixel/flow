@@ -129,7 +129,7 @@ func discussionContext(r *http.Request, commentID, text string, body map[string]
 func (s *server) settleDiscussion(r *http.Request, err error) (error, bool) {
 	attempt, _ := r.Context().Value(discussionAttemptKey{}).(*discussionAttempt)
 	switch {
-	case attempt == nil:
+	case attempt == nil || store.MayHaveCommitted(err):
 		return err, false
 	case errors.Is(err, store.ErrDiscussionWriteUnsupported):
 		attempt.fallback = true

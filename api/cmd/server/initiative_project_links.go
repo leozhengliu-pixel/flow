@@ -312,7 +312,7 @@ func (s *server) answerLinkWrite(w http.ResponseWriter, r *http.Request, success
 				respondMutation(w, nil, success, written())
 				return
 			}
-			if !errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrCommitOutcomeUnknown) {
+			if !errors.Is(err, store.ErrResourceAccessChanged) || store.MayHaveCommitted(err) {
 				respondMutation(w, err, success, nil)
 				return
 			}

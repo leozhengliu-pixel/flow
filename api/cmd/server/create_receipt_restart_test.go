@@ -89,13 +89,18 @@ func TestLostCommitAnswerKeepsTheCreateKey(t *testing.T) {
 		free bool
 	}{
 		{store.ErrConcurrentWrite, true}, {store.ErrDatabaseWriteBusy, false}, {store.ErrResourceAccessChanged, true},
+		{errors.Join(store.ErrCommitOutcomeUnknown, store.ErrConcurrentWrite), false},
+		{errors.Join(store.ErrCommitOutcomeUnknown, store.ErrResourceAccessChanged), false},
 		{driver.ErrBadConn, false}, {store.ErrDatabaseUnavailable, false}, {errors.New("commit: connection reset"), false}, {context.Canceled, false},
 	} {
 		restart := &writeRestart{}
 		ctx := context.WithValue(t.Context(), writeRestartKey{}, restart)
 		ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: discussionWriteRule})
 		ctx = context.WithValue(ctx, discussionAttemptKey{}, &discussionAttempt{})
-		(&server{}).settleDiscussion(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), test.err)
+		got, again := (&server{}).settleDiscussion(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), test.err)
+		if store.MayHaveCommitted(test.err) && (again || !store.MayHaveCommitted(got)) {
+			t.Errorf("lost commit outcome: %v, restart %t", got, again)
+		}
 		if restart.rolledBack != test.free {
 			t.Errorf("%v: rolled back %t, want %t", test.err, restart.rolledBack, test.free)
 		}

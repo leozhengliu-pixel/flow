@@ -603,7 +603,7 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 	for round := 1; ; round++ {
 		var base domain.Document
 		base, err = s.applyDocumentUpdate(w, r, input, nil)
-		if errors.Is(err, store.ErrDocumentSaveInline) && !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		if errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
 			requestDocumentBody(r).installedSave = true
 			if !s.authorizeInstalledWrite(w, r) {
 				return
@@ -634,7 +634,7 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// A concurrent fold can also have advanced the base.
-		if err != nil && (errors.Is(err, store.ErrCommitOutcomeUnknown) ||
+		if err != nil && (store.MayHaveCommitted(err) ||
 			!errors.Is(err, store.ErrDocumentCheckpointConflict) && !errors.Is(err, errConflict)) {
 			writeSyncError(w, err)
 			return
@@ -647,7 +647,7 @@ func documentCarriesText(input documentInput) bool {
 }
 
 func retryDocumentCheckpoint(r *http.Request, input documentInput, err error) bool {
-	if !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) || errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) || store.MayHaveCommitted(err) {
 		return false
 	}
 	// An unversioned editor body needs a fresh base from the editor.
@@ -1017,7 +1017,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 	if retryDocumentCheckpoint(r, submitted, err) {
 		return current, err
 	}
-	if request.EditorSave && !errors.Is(err, store.ErrCommitOutcomeUnknown) &&
+	if request.EditorSave && !store.MayHaveCommitted(err) &&
 		(errors.Is(err, store.ErrDocumentSaveInline) || s.restartWrite(r, err)) {
 		return domain.Document{}, err
 	}
@@ -1039,7 +1039,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
-		if errors.Is(err, store.ErrDatabaseWriteBusy) && (errors.Is(err, store.ErrCommitOutcomeUnknown) || !errors.Is(err, store.ErrDocumentSavePendingCheckpoint)) {
+		if errors.Is(err, store.ErrDatabaseWriteBusy) && (store.MayHaveCommitted(err) || !errors.Is(err, store.ErrDocumentSavePendingCheckpoint)) {
 			writeStoreBusy(w, err)
 		} else if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))
@@ -1196,7 +1196,7 @@ func (s *server) withDocumentCommentAccess(r *http.Request, id string, write fun
 			}
 			ctx = store.WithExpectedAuthzEpoch(ctx, directory.epoch)
 		}
-		if err := write(ctx, directory); !errors.Is(err, store.ErrResourceAccessChanged) {
+		if err := write(ctx, directory); store.MayHaveCommitted(err) || !errors.Is(err, store.ErrResourceAccessChanged) {
 			return err
 		}
 	}
@@ -4299,7 +4299,7 @@ func (s *server) runExport(ctx context.Context, item store.QueuedExport, recover
 	tryCompletion := func() bool {
 		err := write("completed")
 		// After an unconfirmed commit only the next sweep can decide what remains.
-		return err == nil || errors.Is(err, store.ErrExportInactive) || errors.Is(err, store.ErrCommitOutcomeUnknown) || ctx.Err() != nil
+		return err == nil || errors.Is(err, store.ErrExportInactive) || store.MayHaveCommitted(err) || ctx.Err() != nil
 	}
 	if !recoverJob && tryCompletion() {
 		return

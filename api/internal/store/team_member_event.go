@@ -49,7 +49,7 @@ func (s *SQLiteStore) TryRecordTeamMemberAudit(ctx context.Context, workspace, w
 		handled, err = s.recordTeamMemberAuditAttempt(ctx, workspace, workspaceID, teamID, entries)
 		// Membership already committed. Retry a rolled-back lock wait here
 		// since the caller cannot repeat the membership change.
-		if remaining > 0 && !errors.Is(err, ErrCommitOutcomeUnknown) && (databaseLockWait(err) || sqliteBusy(err)) {
+		if remaining > 0 && !MayHaveCommitted(err) && (databaseLockWait(err) || sqliteBusy(err)) {
 			return ErrConcurrentWrite
 		}
 		return err

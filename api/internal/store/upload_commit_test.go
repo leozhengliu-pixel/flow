@@ -72,3 +72,16 @@ func TestUploadCommitAttempts(t *testing.T) {
 		t.Fatalf("attempts=%d err=%v", calls, err)
 	}
 }
+
+func TestCommittedInstallFailureKeepsOutcome(t *testing.T) {
+	cause := errors.Join(ErrConcurrentWrite, context.DeadlineExceeded)
+	failure := afterCommitError(cause)
+	calls := 0
+	err := mutationAttempts(t.Context(), 2, func(context.Context) error {
+		calls++
+		return failure
+	}, nil)
+	if calls != 1 || !MayHaveCommitted(err) || errors.Is(err, ErrCommitOutcomeUnknown) || !errors.Is(err, cause) || PreWriteDatabaseError(err) != failure {
+		t.Fatalf("install failure: attempts=%d err=%v", calls, err)
+	}
+}

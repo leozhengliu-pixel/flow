@@ -75,7 +75,7 @@ func logToolFailure(ctx context.Context, name string, started time.Time, err err
 		logger.WarnContext(ctx, "database unavailable", "tool", tool, "cause", requestErrorCode(err))
 		return
 	}
-	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.WriteMayHaveCommitted(ctx) {
+	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.MayHaveCommitted(err) && !store.WriteMayHaveCommitted(ctx) {
 		stage, cause := writeRefusalStage(err)
 		telemetry.RecordWriteRefusal(ctx, stage, cause)
 		logger.WarnContext(ctx, "write refused", "tool", tool, "stage", stage.String(), "cause", requestErrorCode(err))

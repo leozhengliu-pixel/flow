@@ -415,7 +415,7 @@ func (f *documentFold) sharedResult(receipt string) bool {
 	if err == nil {
 		return f.receipt == receipt
 	}
-	if errors.Is(err, store.ErrCommitOutcomeUnknown) || errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+	if store.MayHaveCommitted(err) || errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
 		return true
 	}
 	// A stale receipt can also carry the writer's busy marker.

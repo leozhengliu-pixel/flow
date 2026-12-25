@@ -2936,7 +2936,7 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 			return domain.Bootstrap{}, fmt.Errorf("prepare workspace rename: %w", err)
 		}
 		defer func() {
-			if !errors.Is(err, ErrCommitOutcomeUnknown) {
+			if !MayHaveCommitted(err) {
 				s.finishWorkspaceKeyMove(ctx, move, err == nil)
 			}
 		}()

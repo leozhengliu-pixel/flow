@@ -584,7 +584,7 @@ func (s *SQLiteStore) CreateSCIMUser(ctx context.Context, workspaceID string, in
 	input.RoleExplicit = input.RoleExplicit || !restored
 	item, err := s.writeSCIMUser(ctx, workspaceID, userID, input, now, newAccount, writeProfile)
 	if err != nil {
-		if errors.Is(err, ErrCommitOutcomeUnknown) {
+		if MayHaveCommitted(err) {
 			return SCIMUser{}, err
 		}
 		switch DatabaseErrorCode(err) {
