@@ -196,6 +196,7 @@ func (r *issueRowInputs) related(ctx context.Context, field, relation string, va
 			where, args := bindList("value_hash", hashes)
 			rows, err = r.tx.QueryContext(ctx, `SELECT record_key FROM metadata_catalog_relations WHERE workspace_key=? AND field=? AND relation=? AND `+where, append([]any{r.workspace, field, relation}, args...)...)
 		} else {
+			part = slices.DeleteFunc(slices.Clone(part), func(value string) bool { return !utf8.ValidString(value) })
 			where, args := bindList(r.store.jsonText("data", relation), part)
 			rows, err = r.tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+where, append([]any{r.workspace, field}, args...)...)
 		}
@@ -232,7 +233,7 @@ func (r *issueRowInputs) loadStates(ctx context.Context, teams map[string]bool) 
 	}
 	owners := map[string]bool{"": true}
 	for team := range teams {
-		if owner, found := domain.WorkflowOwner(settings, team); found {
+		if owner, found := domain.WorkflowOwner(settings, team); found && utf8.ValidString(owner) {
 			owners[owner] = true
 		}
 	}
