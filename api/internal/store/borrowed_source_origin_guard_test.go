@@ -236,7 +236,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "c9528c8476f1ea31b774208e74f371daf04e8dd77c43148e1da5681ab1769e44",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
-		"../../cmd/server/settings_features.go":               "b14b0238beed508ff1220a456b4eade4a0e98c9cb232b65e351508bb0c58323f",
+		"../../cmd/server/settings_features.go":               "20185e77540896698cd9a68641a831a7afde2bb68b1e4c2596a3b3fdcd8ffb70",
 		"authz_epoch.go":                                      "63d55437bda4d9f8f27f2d7fdc8ca9d0636c07f7af6f1276482d3817f10165af",
 		"content_records.go":                                  "8835a005ba14b1f8a725eba4407dddf1ac51952f1b1327994f6b31311dcff25e",
 		"database.go":                                         "e1195422869515675c5d2e22d24246a793883c4602f078233d861cddac8000c8",

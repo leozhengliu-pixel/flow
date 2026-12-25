@@ -1294,6 +1294,8 @@ dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
+dialect	./cmd/server	TestSettingsFenceHTTP
+dialect	./cmd/server	TestSettingsFenceSeenTime
 dialect	./cmd/server	TestSettingsPatchKeyCase
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
@@ -3697,6 +3699,9 @@ dialect	./internal/store	TestSessionRevocationLocksBeforeDelete
 dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
 dialect	./internal/store	TestSessionWritesWhileWorkspaceLocked
+dialect	./internal/store	TestSettingsFenceFirstRow
+dialect	./internal/store	TestSettingsFenceSessionAndTabs
+dialect	./internal/store	TestSettingsFenceUnrelatedCommit
 dialect	./internal/store	TestSettingsPropertiesDifferential
 dialect	./internal/store	TestSettingsPropertiesSelection
 dialect	./internal/store	TestSharedBlockCache
