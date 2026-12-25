@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- With sign-in switched off, deleting a label or label group works again in a workspace the default person is no member of.
 - On SQLite, a comment from a signed-in session is no longer refused when only an API key or app authorization changed after its access check.
 - An event handled on another server starts no loop once Loops are switched off for the workspace.
 - Creating an issue answers a workflow state of another team like an unknown state, and reports an empty title or an archived team first, as before.

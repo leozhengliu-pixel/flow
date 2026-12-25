@@ -26,7 +26,9 @@ func (s *SQLiteStore) mutateBoundedLabelDeletion(ctx context.Context, workspace,
 		if err := proof.lock(ctx, a); err != nil {
 			return err
 		}
-		if actor, ok := actorFromContext(ctx); ok {
+		// The server's own default person without sign-in is no admitted
+		// member: nothing to recheck, as before.
+		if actor, ok := actorFromContext(ctx); ok && ctx.Value(serverViewerKey{}) != actor.ID {
 			if err := a.loadActorRole(ctx, &domain.Bootstrap{}, actor); err != nil {
 				return err
 			}
