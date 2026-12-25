@@ -278,6 +278,17 @@ func TestNotificationReadPhysicalOrder(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	wantOrder := "Z/B,Z/z,a1/z"
+	if f.edit.dialect == "mysql" {
+		// Existing workspaces may use either a binary or a linguistic collation.
+		var first string
+		if err := f.edit.db.QueryRowContext(ctx, "SELECT resource_id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind='notification' AND id='z' ORDER BY resource_id LIMIT 1", f.workspace).Scan(&first); err != nil {
+			t.Fatal(err)
+		}
+		if first == "a1" {
+			wantOrder = "a1/z,Z/B,Z/z"
+		}
+	}
 	var locked []string
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, "n.resource_id=? AND n.id=? AND n.owner_id=?") {
@@ -299,7 +310,7 @@ func TestNotificationReadPhysicalOrder(t *testing.T) {
 		}
 	})
 	count, err := f.edit.BatchReadableNotificationRecords(ctx, NotificationQuery{Workspace: f.workspace, UserID: f.viewer.ID}, []string{f.notice(0)}, domain.NotificationBatchInput{Action: "markAllRead"}, nil)
-	if err != nil || count != 502 || strings.Join(locked, ",") != "Z/B,Z/z,a1/z" {
+	if err != nil || count != 502 || strings.Join(locked, ",") != wantOrder {
 		t.Fatalf("matched %d, locked %v, error %v", count, locked, err)
 	}
 	locked = nil
