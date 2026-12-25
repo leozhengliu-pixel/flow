@@ -427,6 +427,7 @@ dialect	./cmd/server	TestDocumentSaveStandaloneReadback
 dialect	./cmd/server	TestDocumentSaveStatements
 dialect	./cmd/server	TestDocumentSaveWithAKey
 dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
+dialect	./cmd/server	TestDocumentSavesWithInlineTeams
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
