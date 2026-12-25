@@ -14,10 +14,16 @@ type Journal = {
   viewer?: string
   workspace?: string
   delivered: number
+  retiredThrough: number
+  otherThrough: number
   turn: number
   writes: Map<string, Write>
   otherEdits: Map<string, number>
 }
+// A proof can still be needed by a parsed read or a delayed edit after
+// React commits. Keep a bounded history and retire older requests with it.
+const workspaceLimit = 16
+const projectLimit = 256
 const journals = new Map<string, Journal>()
 let sequence = 0
 
@@ -36,12 +42,36 @@ registerSessionCacheClearer((_viewer, key) => {
   else journals.clear()
 })
 
+function trimHistory(state: Journal) {
+  if (state.writes.size > projectLimit) {
+    // Prefer acknowledged rows. A deleted row or an obsolete epoch can
+    // leave a pending proof that no future bootstrap can acknowledge.
+    let oldest = state.writes.keys().next().value!
+    for (const [id, write] of state.writes) {
+      if (!write.pending && write.delivered < state.delivered) {
+        oldest = id
+        break
+      }
+    }
+    state.retiredThrough = Math.max(state.retiredThrough, state.writes.get(oldest)!.delivered)
+    state.writes.delete(oldest)
+  }
+  if (state.otherEdits.size > projectLimit) {
+    const oldest = state.otherEdits.keys().next().value!
+    state.otherThrough = state.otherEdits.get(oldest)!
+    state.otherEdits.delete(oldest)
+  }
+}
+
 function journal(key: string): Journal {
   let state = journals.get(key)
   if (!state) {
-    state = { generation: ++sequence, delivered: 0, turn: 0, writes: new Map(), otherEdits: new Map() }
-    journals.set(key, state)
+    state = { generation: ++sequence, delivered: 0, retiredThrough: 0, otherThrough: 0, turn: 0, writes: new Map(), otherEdits: new Map() }
+    if (journals.size >= workspaceLimit) journals.delete(journals.keys().next().value!)
+  } else {
+    journals.delete(key)
   }
+  journals.set(key, state)
   return state
 }
 
@@ -109,9 +139,14 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
     complete(project: Project) {
       if (project?.id !== id || journals.get(key) !== state || summaryOnly && typeof project.summary !== 'string') return
       completed = true
-      if (!summaryOnly) state.otherEdits.set(id, ++state.delivered)
+      if (!summaryOnly) {
+        state.otherEdits.delete(id)
+        state.otherEdits.set(id, ++state.delivered)
+        trimHistory(state)
+      }
       if (typeof input.summary !== 'string' || typeof project.summary !== 'string') return
       const prior = state.writes.get(id)
+      if (!prior && started < state.retiredThrough) return
       if (prior) {
         const previous = prior.position ?? prior.pending
         if (covers(prior.shown, receipt) || covers(previous, receipt)) return
@@ -125,7 +160,9 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
         shown: prior?.shown,
         pending: receipt ?? prior?.pending,
       }
+      state.writes.delete(id)
       state.writes.set(id, accepted)
+      trimHistory(state)
     },
     active(scope: Scope | null) {
       return matches(state, scope)
@@ -138,12 +175,12 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
     merge(current: Project, incoming: Project) {
       // The read and PATCH may be queued in the very same React batch.
       if (summaryOnly && covers(snapshot(state, current), receipt)) return current
-      if (summaryOnly && (state.otherEdits.get(id) ?? 0) > started) {
+      if (summaryOnly && (state.otherEdits.get(id) ?? state.otherThrough) > started) {
         const { [proofKey]: _, ...rest } = current as Stamped
         return { ...rest, summary: incoming.summary }
       }
       const latest = state.writes.get(id)
-      if (typeof incoming.summary !== 'string' || !summaryOnly && latest && latest !== accepted && latest.delivered > started) {
+      if (typeof incoming.summary !== 'string' || !summaryOnly && (latest ? latest !== accepted && latest.delivered > started : state.retiredThrough > started)) {
         const next: Stamped = { ...incoming, summary: current.summary }
         if (snapshot(state, current)) next[proofKey] = (current as Stamped)[proofKey]
         return next
@@ -185,7 +222,7 @@ export function beginProjectRead(key: string, headers?: Record<string, string>) 
       return data
     },
     active() {
-      return journals.get(key) === state
+      return journals.get(key) === state && started >= state.retiredThrough
     },
     directory(rows: Project[]) {
       overlaid ??= new WeakSet()
@@ -201,7 +238,7 @@ export function beginProjectRead(key: string, headers?: Record<string, string>) 
 
 export function retiredProjectRead(data: BootstrapData) {
   const read = reads.get(data.projects)
-  return !!read && journals.get(data.workspace.urlKey) !== read.state
+  return !!read && (journals.get(data.workspace.urlKey) !== read.state || read.started < read.state.retiredThrough)
 }
 
 // Recheck at the state update, not at fetch completion. A body may already
@@ -209,6 +246,7 @@ export function retiredProjectRead(data: BootstrapData) {
 export function mergeProjectSummaries(scope: Scope, current: Project[], incoming: Project[]): Project[] {
   const read = reads.get(incoming)
   if (!read || !matches(read.state, scope) || !read.state.writes.size) return incoming
+  if (read.started < read.state.retiredThrough) return current
   let held: Map<string, Project> | undefined
   let merged: Project[] | undefined
   for (let i = 0; i < incoming.length; i++) {
