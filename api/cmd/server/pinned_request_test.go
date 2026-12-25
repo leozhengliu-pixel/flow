@@ -255,13 +255,20 @@ func TestPinnedRequestStatements(t *testing.T) {
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
 		{"title", doc, `{"title":"Saved"}`, 48, 75, 73},
-		{"save", doc, `{"content":"New body"}`, 47, 74, 72},
+		// The live age check includes copy freshness. With the directory
+		// warm the editor has the same budget as TestDocumentSaveStatements.
+		{"save", doc, `{"content":"New body"}`, 45, 74, 64},
 		{"issue", "/api/issue-records/" + f.issue.ID, `{"title":"Edited issue"}`, 43, 67, 65},
 		{"project", "/api/projects/" + f.project.ID, `{"summary":"Edited project"}`, 81, 105, 103},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.data.Workspace.URLKey); err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "save" {
+				if dir := f.service.memberDirectoryForWorkspace(t.Context(), f.data.Workspace.ID, true); !dir.loaded || dir.epoch == "" {
+					t.Fatal("missing editor directory")
+				}
 			}
 			var count requestStatementCounts
 			var sessionLocks, joined, drained, grants, pinnedAge, editorLocks atomic.Int64
