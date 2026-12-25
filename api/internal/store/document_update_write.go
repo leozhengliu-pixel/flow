@@ -23,8 +23,7 @@ type DocumentUpdateWriteRequest struct {
 	// InlineFallback lets the HTTP handler reauthorize and use its ordinary
 	// writer even after a retry has stopped using the installed copy.
 	InlineFallback bool
-	// CopyFollowed: every request compares the installed copy with SQL, so a
-	// save that could not update it needs no mark.
+	// CopyFollowed indicates that requests check the installed copy against SQL.
 	CopyFollowed bool
 	// LocalViewer allows the default development viewer to have no membership.
 	LocalViewer bool

@@ -523,8 +523,9 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 	trace := workspaceReloadTrace(ctx)
 	started := time.Now()
 	// An editor can also prove a paged interval from the last certified
-	// source. It may neither advance a private prefix nor use peer policy.
+	// source. A repair can retain that prefix without using peer policy.
 	editor := ctx.Value(documentSaveCatchUpKey{}) == workspace
+	repair := editor && ctx.Value(refreshWithoutWaitKey{}) != nil
 	b := &coldPublishBase{
 		workspace: workspace, source: known.source, state: known.state, stillInstalled: stillInstalled,
 		boundedCatchUp: peer || writer || editor, peerPolicy: peer, peerRetry: retry,
@@ -574,13 +575,22 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		return err
 	}
 	defer prepared.close()
+	if repair && trace != nil && !trace.RepairAdvanced {
+		// A successful swap can also discard a displaced candidate. Count
+		// only this build becoming the installed or private derivation base.
+		defer func() {
+			coldPublishKnownMu.Lock()
+			trace.RepairAdvanced = coldPublishKnownStates[coldLabelCacheKey{r, workspace}].state == prepared.state
+			coldPublishKnownMu.Unlock()
+		}()
+	}
 	if hook := residentReloadBeforeInstall.Load(); hook != nil {
 		(*hook)()
 	}
 	// The completed peer snapshot may still be useful for derivation.
 	// Never wait for the install lock to save a private prefix.
 	checkpoint := ctx.Value(archiveCheckpointKey{}) != nil
-	if peer && full == nil && !checkpoint && prepared.previousBoundary == nil && prepared.state.projectPhase >= projectSplitCompact && !stillInstalled() {
+	if (peer || repair) && full == nil && !checkpoint && prepared.previousBoundary == nil && prepared.state.projectPhase >= projectSplitCompact && !stillInstalled() {
 		err := s.retainRacedProjectPrefix(ctx, coldLabelCacheKey{r, workspace}, known, prepared)
 		if trace != nil && errors.Is(err, errResidentReloadRace) {
 			trace.RaceInstall++
@@ -624,7 +634,7 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		}
 		if full == nil && !checkpoint && prepared.previousBoundary == nil && ctx.Err() == nil && stamp.workspaceID == prepared.state.stamp.workspaceID && stamp.revision > prepared.state.stamp.revision {
 			key := coldLabelCacheKey{r, workspace}
-			if peer {
+			if peer || repair {
 				advanceColdBuildBase(key, known, prepared)
 			} else if writer && !editor {
 				retainWriterProjectPrefix(ctx, key, known, prepared, base, baseStamp, baseHead, baseBehind)

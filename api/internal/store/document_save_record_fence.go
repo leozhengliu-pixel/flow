@@ -1172,12 +1172,12 @@ func (e *residentDocumentEdit) lockSaveVersions(ctx context.Context, tx *sqlTx) 
 func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, base copyStamp, outcome *residentWriteOutcome) error {
 	capture := tx.captureMetadataCommitStampFrom(e.workspace, base)
 	capture.recordFenced = true
-	if !e.profile.request.CopyFollowed {
+	if !e.profile.request.CopyFollowed || e.store.metadataResidency.saveCatchUp.Load() != nil {
 		capture.saveCatchUp = e.store
 	}
 	err := tx.commitChecked(func() error {
 		outcome.written = true
-		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
+		if lost := e.installSave(ctx, capture); lost != "" && capture.saveCatchUp != nil && e.store.installedLacksSave(ctx, e.workspace, capture, e.profile.request.CopyFollowed) {
 			countSaveLookup("save-unpublished." + lost)
 			e.store.markSaveUnpublished(e.workspace, "", false)
 		}
@@ -1243,11 +1243,15 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 
 // installedLacksSave reports whether the copy installed now may miss the save.
 // It runs after the commit, and only if the save could not install its own copy.
-func (s *SQLiteStore) installedLacksSave(ctx context.Context, workspace string, capture *metadataCommitStamp) bool {
+func (s *SQLiteStore) installedLacksSave(ctx context.Context, workspace string, capture *metadataCommitStamp, followed bool) bool {
 	final, ready := capture.result()
 	if s.dialect != "sqlite" && !capture.confirmed {
 		// Other commits can have reached the save's revision while it was still
-		// open, so a copy at that revision may lack it. A stamp read now counts it.
+		// open, so a copy at that revision may lack it. Leave this SQL check
+		// to the worker when requests already follow peer changes.
+		if followed {
+			return true
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		var err error
