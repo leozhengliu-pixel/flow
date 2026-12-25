@@ -340,7 +340,8 @@ func TestInstallApplicationLockOrder(t *testing.T) {
 				}
 				requireLockOrder(t, f, users, epochRow(f), func() error { _, err := view.UninstallApplication(ctx, ws, a.ID); return err })
 			case "grant":
-				requireLockOrder(t, f, rowLock{"SELECT workspace_id FROM workspace_states WHERE workspace_key=?", []any{ws}}, epochRow(f), func() error {
+				membership := rowLock{"SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id=?", []any{f.data.Workspace.ID, f.data.Viewer.ID}}
+				requireLockOrder(t, f, membership, epochRow(f), func() error {
 					_, err := view.CreateOAuthAuthorizationGrant(ctx, "order-code", domain.OAuthAuthorizationCode{ClientID: app.ClientID, UserID: f.data.Viewer.ID, WorkspaceKey: ws, Scopes: app.Scopes, ExpiresAt: time.Now().Add(time.Hour)}, domain.OAuthAuthorization{ID: "order-grant"}, nil)
 					return err
 				})
