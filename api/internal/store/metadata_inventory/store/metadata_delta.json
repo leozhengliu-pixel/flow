@@ -2,6 +2,15 @@
   "source": "store/metadata_delta.go",
   "unmigrated": 0,
   "consumers": {
+    "WorkspaceMetadataFieldsContext": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "The same field projection and lane as WorkspaceMetadataFields, with request cancellation and explicit errors. TestToolRequestViewWait covers its tool caller.",
+      "accessors": ["Bootstrap", "workspaces"],
+      "temperature": "cold",
+      "temperatureReason": "Compatibility field projection for legacy callers and tools.",
+      "callers": ["store/SQLiteStore.WorkspaceMetadataFields", "server/server.mcpWorkspaceDataForTool"]
+    },
     "WorkspaceMetadataFields": {
       "owner": "P21",
       "status": "reviewed",
@@ -80,7 +89,6 @@
         "server/server.dispatchLoopTriggers",
         "server/server.listLoops",
         "server/server.withLoopRef",
-        "server/server.mcpWorkspaceDataForTool",
         "server/workflowStateEditMetadataOnly",
         "server/server.maintainCycleSchedule",
         "server/server.refuseSoleAdmin",

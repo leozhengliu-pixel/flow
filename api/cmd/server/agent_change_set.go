@@ -166,7 +166,7 @@ func (s *server) executeAgentToolRecordingChange(r *http.Request, data domain.Bo
 
 func (s *server) captureAgentToolChange(r *http.Request, data domain.Bootstrap, call domain.AgentToolCall) *agentChangeCapture {
 	// Keep the selected preimage, then release the projection before the write.
-	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdWork(r.Context(), "agent tool preimage"))
+	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(r.Context()))
 	defer finish()
 	return s.beginAgentChange(r.WithContext(ctx), data, call)
 }
@@ -607,7 +607,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 
 // applyAgentChange undoes (or, with undo false, re-applies) one recorded change and returns its new record.
 func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call domain.AgentToolCall, undo bool) (domain.AgentChange, error) {
-	ctx, finish := beginMetadataOutputReads(store.WithColdWork(ctx, "agent change"))
+	ctx, finish := beginMetadataOutputReads(store.WithColdTool(ctx))
 	defer finish()
 	change := *call.Change
 	change.Note, change.Skipped = "", nil

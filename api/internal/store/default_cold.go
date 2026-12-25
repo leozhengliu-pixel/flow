@@ -99,14 +99,25 @@ func WithColdWork(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, coldWorkKey{}, name)
 }
 
+type coldRequestTool struct{}
+
+// WithColdTool lets a tool borrow a compatibility view. On a live request
+// it keeps the request's wait limits, including when an agent supplied a
+// background marker. A worker without a request keeps its normal priority.
+func WithColdTool(ctx context.Context) context.Context {
+	if busy, _ := ctx.Value(legacyViewBusyKey{}).(*legacyViewBusy); busy != nil && !busy.ended.Load() {
+		return context.WithValue(ctx, coldWorkKey{}, coldRequestTool{})
+	}
+	return WithColdWork(ctx, "flow tool")
+}
+
 // coldCapable reports whether ctx may run COLD needs: a COLD scope (open, or
 // closed for work the request left running) or COLD work.
 func coldCapable(ctx context.Context) bool {
 	if _, scoped := ColdScopeFromContext(ctx); scoped {
 		return true
 	}
-	_, work := ctx.Value(coldWorkKey{}).(string)
-	return work
+	return ctx.Value(coldWorkKey{}) != nil
 }
 
 // InColdFacade reports whether ctx runs inside the callback of a COLD facade

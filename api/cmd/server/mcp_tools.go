@@ -75,7 +75,7 @@ func (s *server) requesterView(ctx context.Context, actor mcpActor, data domain.
 func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
 	// Tools also run outside HTTP routing, including in background agent
 	// work. Compatibility tools must be allowed to borrow a COLD view.
-	ctx = store.WithColdWork(ctx, "flow tool")
+	ctx = store.WithColdTool(ctx)
 	if s.store.BoundedMetadataEnabled() {
 		var finish func()
 		ctx, finish = beginMetadataOutputReads(ctx)
@@ -572,7 +572,10 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	}
 	fields = internalIssueToolFields(name, args, fields)
 	if len(fields) > 0 {
-		catalog, ok := s.store.WorkspaceMetadataFields(actor.WorkspaceKey, fields...)
+		catalog, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, actor.WorkspaceKey, fields...)
+		if err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
 		if !ok {
 			return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
 		}

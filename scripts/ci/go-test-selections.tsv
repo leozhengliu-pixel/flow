@@ -1164,6 +1164,7 @@ dialect	./cmd/server	TestToolAnswersAndRepeatedCalls
 dialect	./cmd/server	TestToolCommentParentRoles
 dialect	./cmd/server	TestToolInheritedIssueAccess
 dialect	./cmd/server	TestToolPublicIssueComments
+dialect	./cmd/server	TestToolRequestViewWait
 dialect	./cmd/server	TestToolStoredTargets
 dialect	./cmd/server	TestToolsNeedWhatTheirRoutesNeed
 dialect	./cmd/server	TestToolsNeedWorkspacePermission
