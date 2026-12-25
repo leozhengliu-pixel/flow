@@ -221,6 +221,13 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 		}
 		if err == nil && answer != nil {
 			if answer.status != 0 {
+				// authenticate does this for a request that reaches its handler.
+				s.stampLocalStoreResponse(w, r, workspaceKey(r))
+				scope := ""
+				if admitted.key != nil {
+					scope = workspaceKey(r)
+				}
+				recordFileSigningPrincipal(r.Context(), authUser(r), admitted.key, scope)
 				maps.Copy(w.Header(), answer.header)
 				w.WriteHeader(answer.status)
 				_, _ = answer.body.WriteTo(w)

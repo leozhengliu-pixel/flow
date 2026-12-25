@@ -20,6 +20,9 @@ func TestSharedDashboardAndViewTeamAccess(t *testing.T) {
 			{ID: "closed-restricted"}, {ID: "closed-retired", RetiredAt: &now},
 		}
 		err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.shared_teams", "", nil, func(data *domain.Bootstrap) error {
+			estimate := 8.0
+			completed := data.States[slices.IndexFunc(data.States, func(state domain.WorkflowState) bool { return state.Type == "completed" })]
+			data.TeamSettings["open"] = domain.TeamSettings{TeamID: "open", EstimateType: "fibonacci"}
 			data.TeamSettings["closed-child"] = domain.TeamSettings{TeamID: "closed-child", ParentTeamID: "closed-private"}
 			data.TeamSettings["closed-restricted"] = domain.TeamSettings{TeamID: "closed-restricted", Access: "restricted"}
 			dashboard := domain.Dashboard{ID: "shared", ShareToken: "shared", Widgets: []domain.DashboardWidget{
@@ -32,8 +35,8 @@ func TestSharedDashboardAndViewTeamAccess(t *testing.T) {
 				data.Teams = append(data.Teams, team)
 				dashboard.TeamIDs = append(dashboard.TeamIDs, id)
 				cycleID := id + "-cycle"
-				data.Cycles = append(data.Cycles, domain.Cycle{ID: cycleID, TeamID: id, Name: cycleID})
-				data.Issues = append(data.Issues, domain.Issue{ID: id + "-issue", Identifier: team.Key + "-1", Number: 1, Version: 1, Team: team, State: data.States[0], CycleID: &cycleID, Creator: data.Viewer, CreatedAt: now, UpdatedAt: now})
+				data.Cycles = append(data.Cycles, domain.Cycle{ID: cycleID, TeamID: id, Name: cycleID, Status: "completed"})
+				data.Issues = append(data.Issues, domain.Issue{ID: id + "-issue", Identifier: team.Key + "-1", Number: 1, Version: 1, Team: team, State: completed, CycleID: &cycleID, Creator: data.Viewer, CreatedAt: now, UpdatedAt: now, Estimate: &estimate, CompletedAt: &now})
 				data.Projects = append(data.Projects, domain.Project{ID: id + "-project", Name: id + "-project", TeamIDs: []string{id}})
 				data.SavedViews = append(data.SavedViews,
 					domain.SavedView{ID: id, ShareToken: id, Scope: "team", TeamID: id},
@@ -71,6 +74,9 @@ func TestSharedDashboardAndViewTeamAccess(t *testing.T) {
 			rows := result.Results[i].Value.([]any)
 			if len(rows) != 1 || rows[0].(map[string]any)["name"] != want {
 				t.Errorf("want only %s, got %v", want, rows)
+			}
+			if i == 0 && len(rows) == 1 && rows[0].(map[string]any)["capacity"] != 8.0 {
+				t.Errorf("the team completed 8 points, got capacity %v", rows[0].(map[string]any)["capacity"])
 			}
 		}
 		for i, want := range []float64{1, 0} {

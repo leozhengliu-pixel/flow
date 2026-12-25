@@ -441,6 +441,7 @@ dialect	./cmd/server	TestDocumentSaveMixedInputs
 dialect	./cmd/server	TestDocumentSaveOnASingleServer
 dialect	./cmd/server	TestDocumentSaveProjectIndexTitle
 dialect	./cmd/server	TestDocumentSaveReachesTheSamePeople
+dialect	./cmd/server	TestDocumentSaveSessionEndsInsideTheSave
 dialect	./cmd/server	TestDocumentSaveStampSnapshot
 dialect	./cmd/server	TestDocumentSaveStandaloneReadback
 dialect	./cmd/server	TestDocumentSaveStatements
@@ -644,6 +645,7 @@ dialect	./cmd/server	TestIssueToolReleaseAccess
 dialect	./cmd/server	TestIssueUnknownReferences
 dialect	./cmd/server	TestIssueUpdateAdmissionRace
 dialect	./cmd/server	TestIssueUpdateAdmittedNoop
+dialect	./cmd/server	TestIssueUpdateAdmittedNoopSignsFiles
 dialect	./cmd/server	TestIssueUpdateAdmittedRefusalOrder
 dialect	./cmd/server	TestIssueUpdateConcurrentSiblings
 dialect	./cmd/server	TestIssueUpdateDatabaseOutage
@@ -728,6 +730,7 @@ dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestMCPToolsColdPerOperation
 dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestMailRoundFollowsAccessChanges
+dialect	./cmd/server	TestMalformedSettingsCountAgainstTheRateLimit
 dialect	./cmd/server	TestManifestExportDifferential
 dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
@@ -2370,6 +2373,7 @@ dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
 dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
+dialect	./internal/store	TestJournalRepairIsNotTheRequestsWrite
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
