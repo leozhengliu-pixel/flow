@@ -1167,6 +1167,8 @@ dialect	./cmd/server	TestToolPublicIssueComments
 dialect	./cmd/server	TestToolRequestCreateAfterCommit
 dialect	./cmd/server	TestToolRequestCreateRetry
 dialect	./cmd/server	TestToolRequestCredentialCheck
+dialect	./cmd/server	TestToolRequestHTTP
+dialect	./cmd/server	TestToolRequestSecondaryViews
 dialect	./cmd/server	TestToolRequestViewWait
 dialect	./cmd/server	TestToolRequestWriteLog
 dialect	./cmd/server	TestToolStoredTargets

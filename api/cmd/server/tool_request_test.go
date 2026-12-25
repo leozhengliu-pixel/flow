@@ -17,14 +17,19 @@ import (
 	"flow/api/internal/telemetry"
 )
 
-func toolWaitFixture(t *testing.T) (*server, mcpActor) {
+func toolWaitDatabase(t *testing.T) (*store.SQLiteStore, scalePlatformFixture) {
 	t.Helper()
 	repo, err := store.OpenDatabase(platformDatabaseFixtureScaleDatabaseConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repo.Close() })
-	f := resourceAccessScaleFixture(t, repo)
+	return repo, resourceAccessScaleFixture(t, repo)
+}
+
+func toolWaitFixture(t *testing.T) (*server, mcpActor) {
+	t.Helper()
+	repo, f := toolWaitDatabase(t)
 	view, err := repo.BoundedMetadataViewForTesting(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -243,5 +248,100 @@ func TestToolRequestCreateAfterCommit(t *testing.T) {
 	s.store.SetWorkspaceCoordinator(nil)
 	if message := mcpToolErrorText(t, toolDocumentCall(t, s, actor, "partial")); message != createPendingMessage {
 		t.Fatal(message)
+	}
+}
+
+func TestToolRequestSecondaryViews(t *testing.T) {
+	s, actor := toolWaitFixture(t)
+	s.store.SetLegacyViewQueueForTesting(0, time.Minute)
+	data := domain.Bootstrap{Workspace: domain.Workspace{URLKey: actor.WorkspaceKey}}
+	for name, call := range map[string]func(context.Context) error{
+		"customers": func(ctx context.Context) error {
+			_, _, err := s.visibleMCPCustomerRequests(ctx, actor, data)
+			return err
+		},
+		"coding": func(ctx context.Context) error {
+			_, err := s.startCodingSessionFromTool(ctx, actor, nil)
+			return err
+		},
+		"handler": func(ctx context.Context) error {
+			_, err := invokeJSONHandler(ctx, http.MethodGet, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+				if _, found := s.store.WorkspaceMetadataForRead(r.Context(), actor.WorkspaceKey); !found {
+					writeError(w, http.StatusNotFound, "workspace not found")
+				}
+			})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, _, end := store.WithLegacyViewBusyRecorder(t.Context())
+			defer end()
+			release := s.store.HoldLegacyViewLaneForTesting()
+			done := make(chan error, 1)
+			go func() { done <- call(ctx) }()
+			select {
+			case err := <-done:
+				release()
+				if !errors.Is(err, store.ErrColdMetadataBusy) {
+					t.Fatalf("view refusal: %v", err)
+				}
+			case <-time.After(time.Second):
+				release()
+				<-done
+				t.Fatal("secondary view still waiting")
+			}
+		})
+	}
+}
+
+func TestToolRequestHTTP(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	token := scaleKey(t, f, []string{"read"}, nil)
+	view, err := repo.BoundedMetadataViewForTesting(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view, uploadPath: t.TempDir(), toolCallLimiter: newToolCallLimiter(1)}
+	handler := newTestHandler(t, s)
+	call := func(t *testing.T) string {
+		t.Helper()
+		response := callMCPReceipt(t, t.Context(), handler, token, "", "list_issues", map[string]any{})
+		return mcpToolErrorText(t, response)
+	}
+	t.Run("view", func(t *testing.T) {
+		view.SetLegacyViewQueueForTesting(0, time.Minute)
+		release := sync.OnceFunc(view.HoldLegacyViewLaneForTesting())
+		defer release()
+		defer time.AfterFunc(2*time.Second, release).Stop()
+		if message := call(t); !strings.Contains(message, "busy") || !strings.Contains(message, "retry") {
+			t.Fatal(message)
+		}
+	})
+	t.Run("slot", func(t *testing.T) {
+		defer store.SetInteractiveWriteAdmissionBudgetForTesting(30 * time.Millisecond)()
+		_, release, err := s.toolCalls().acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		drop := sync.OnceFunc(release)
+		defer drop()
+		defer time.AfterFunc(2*time.Second, drop).Stop()
+		if message := call(t); !strings.Contains(message, "busy") || !strings.Contains(message, "retry") {
+			t.Fatal(message)
+		}
+	})
+}
+
+func TestToolRequestHandlerCause(t *testing.T) {
+	logs := captureServerLogs(t)
+	ctx := t.Context()
+	_, err := invokeJSONHandler(ctx, http.MethodPost, nil, nil, func(w http.ResponseWriter, r *http.Request) {
+		writeUnexpectedError(w, r, errors.Join(errors.New("private-document-title"), store.ErrBoundedMetadataCoverage))
+	})
+	got := publicToolError(ctx, "save_document", err)
+	if got == nil || strings.Contains(got.Error(), "private-document-title") ||
+		!strings.Contains(logs.String(), "tool=save_document") || !strings.Contains(logs.String(), "cause=metadata_coverage") ||
+		strings.Contains(logs.String(), "private-document-title") {
+		t.Fatal("internal handler failure must log the tool and a safe code only")
 	}
 }

@@ -167,5 +167,12 @@ func WithLegacyViewBusyRecorder(ctx context.Context) (_ context.Context, refused
 	return context.WithValue(ctx, legacyViewBusyKey{}, busy), busy.refused.Load, func() { busy.ended.Store(true) }
 }
 
+// LegacyViewRefused reports a refused wait on this live request. It lets
+// in-process handlers distinguish a missing view from a missing resource.
+func LegacyViewRefused(ctx context.Context) bool {
+	busy := requestColdWait(ctx)
+	return busy != nil && busy.refused.Load()
+}
+
 // LegacyViewRefusalsForTesting reports how many legacy-view waits were refused.
 func LegacyViewRefusalsForTesting() int64 { return legacyViewRefusals.Load() }

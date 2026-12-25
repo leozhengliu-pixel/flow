@@ -94,15 +94,19 @@ func (s *server) authorizeMCPRequest(request *http.Request, actor mcpActor) erro
 // public message and a classified cause may leave this boundary.
 type toolRecorder struct {
 	*httptest.ResponseRecorder
-	request *http.Request
-	failure error
+	request         *http.Request
+	failure         error
+	previousRefusal bool
 }
 
 func newToolRecorder(r *http.Request) *toolRecorder {
-	return &toolRecorder{ResponseRecorder: httptest.NewRecorder(), request: r}
+	return &toolRecorder{ResponseRecorder: httptest.NewRecorder(), request: r, previousRefusal: store.LegacyViewRefused(r.Context())}
 }
 
 func (w *toolRecorder) result() (any, error) {
+	if w.Code >= http.StatusBadRequest && w.failure == nil && !w.previousRefusal && store.LegacyViewRefused(w.request.Context()) {
+		return nil, &toolBusyError{cause: store.ErrColdMetadataBusy}
+	}
 	result, err := mcpHandlerResult(w.ResponseRecorder)
 	if err == nil || w.failure == nil {
 		return result, err

@@ -9,7 +9,7 @@
       "accessors": ["Bootstrap", "workspaces"],
       "temperature": "cold",
       "temperatureReason": "Compatibility field projection for legacy callers and tools.",
-      "callers": ["store/SQLiteStore.WorkspaceMetadataFields", "server/server.mcpWorkspaceDataForTool"]
+      "callers": ["store/SQLiteStore.WorkspaceMetadataFields", "server/server.mcpWorkspaceDataForTool", "server/server.visibleMCPCustomerRequests", "server/server.startCodingSessionFromTool"]
     },
     "WorkspaceMetadataFields": {
       "owner": "P21",
@@ -63,7 +63,6 @@
         "server/codingMemberHosts.MemberAccount",
         "server/server.codeReviewLinkedMembers",
         "server/server.codingMemberRoleOf",
-        "server/server.startCodingSessionFromTool",
         "server/server.codingTriggerRequestContext",
         "server/server.dispatchCodingWebhook",
         "server/codingCommenterResolver.ResolveCommenter",

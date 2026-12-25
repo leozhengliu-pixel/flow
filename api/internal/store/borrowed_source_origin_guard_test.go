@@ -263,7 +263,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "eb3f9939ba4341c4d64e553d8c52627c7367258f88a68eb9f7e07c32bcb55b59",
+		"../../cmd/server/internal_record_requirements.go": "7c497e607445def4d3c9552c97fda4f94a5c5b126bef85cb0f540d078373af77",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned
