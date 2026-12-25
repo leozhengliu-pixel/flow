@@ -184,6 +184,17 @@ func TestDeliveryRowsWorkspaceIdentity(t *testing.T) {
 			t.Errorf("current=%v: queued=%v err=%v", current, queued, err)
 		}
 	}
+	d, ok, err := f.ClaimWebhookDelivery(ctx, "whd_"+f.ws, time.Now().UTC().Add(time.Second), time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim=%v err=%v", ok, err)
+	}
+	outcome := WebhookDeliveryOutcome{Succeeded: true, At: time.Now().UTC()}
+	if _, err := f.CompleteWebhookDeliveryAttempt(WithDeliveryWorkspace(ctx, f.data.Workspace.ID), d, outcome); !errors.Is(err, ErrIssueVersion) {
+		t.Errorf("earlier owner: %v", err)
+	}
+	if _, err := f.CompleteWebhookDeliveryAttempt(WithDeliveryWorkspace(ctx, next.ID), d, outcome); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDeliveryWorkspaceHandoffs(t *testing.T) {
@@ -243,6 +254,10 @@ func TestDeliveryWorkspaceDetails(t *testing.T) {
 		check("comment", err)
 		_, err = f.view.NotificationRecord(ctx, f.ws, f.data.Viewer.ID, "notice")
 		check("notice", err)
+		page, err := f.view.QueryNotifications(ctx, NotificationQuery{Workspace: f.ws, UserID: f.data.Viewer.ID, IncludeArchived: true, IncludeSnoozed: true, SkipUnreadCount: true})
+		if err != nil || (len(page.Notifications) == 1) != match || !match && len(page.Notifications) != 0 {
+			t.Errorf("inbox match=%v count=%d err=%v", match, len(page.Notifications), err)
+		}
 		_, err = f.view.WebhookDeliveryIssueTeam(ctx, f.ws, "issue")
 		check("team", err)
 		_, err = f.view.WebhookDeliveryCommentParent(ctx, f.ws, "comment")
