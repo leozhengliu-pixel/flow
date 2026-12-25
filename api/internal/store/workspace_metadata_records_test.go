@@ -10,6 +10,23 @@ import (
 	"flow/api/internal/domain"
 )
 
+func TestMetadataDeltaInsertConflict(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	tx := beginFenceTx(t, f.SQLiteStore)
+	key := metadataRecordKey{"labels", "delta-label"}
+	journalScalePut(t, tx, ws, key.field, key.key, domain.IssueLabel{ID: key.key, Name: "First"})
+	tx.deltaInserts = map[metadataRecordKey]bool{key: true}
+	value := metadataRecord{data: []byte(`{"id":"delta-label","name":"Second"}`)}
+	err := writeMetadataRecordRow(t.Context(), tx, ws, key, value, nil)
+	if !errors.Is(err, ErrConcurrentWrite) || tx.writeErr != err {
+		t.Fatalf("duplicate insert returned %v, transaction retained %v", err, tx.writeErr)
+	}
+	if commit := tx.Commit(); commit != err {
+		t.Fatalf("commit returned %v, want %v", commit, err)
+	}
+}
+
 func TestProjectWriterRefusals(t *testing.T) {
 	f := journalScaleDatabase(t)
 	w := f.data.Workspace
