@@ -223,7 +223,7 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	const metadataUpsert = "INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)"
 	metadataUpserts, batchedUpserts := 0, 0
 	cursorUpdates, cursorReads, eventInserts := 0, 0, 0
-	request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
+	request = request.WithContext(store.WithSQLStatementArgsObserverForTesting(request.Context(), func(query string, args []any) {
 		statements++
 		compact := strings.Join(strings.Fields(query), " ")
 		switch {
@@ -247,8 +247,11 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 			if strings.HasPrefix(compact, metadataUpsert+",(?,?,?,?,?) ON CONFLICT(") {
 				batchedUpserts++
 			}
-		case patch && dialect == "sqlite" && compact == "UPDATE workspace_event_seq SET head=head+1 WHERE workspace_id=?":
+		case patch && dialect == "sqlite" && compact == "UPDATE workspace_event_seq SET head=head+? WHERE workspace_id=?":
 			cursorUpdates++
+			if len(args) != 2 || args[0] != 1 {
+				t.Error("team PATCH must reserve exactly one event cursor")
+			}
 		case patch && strings.HasPrefix(compact, "SELECT head FROM workspace_event_seq WHERE workspace_id=?"):
 			cursorReads++
 		case patch && strings.HasPrefix(compact, "INSERT INTO domain_events("):
