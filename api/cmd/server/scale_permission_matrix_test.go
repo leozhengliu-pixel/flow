@@ -221,6 +221,12 @@ func checkScalePermissionMatrix(t *testing.T, config store.DatabaseConfig) {
 				if target.id == projectID {
 					refs = append(refs, "old-p01-"+suffix, "stale-prefix-000000000002")
 				}
+				// The fixture's only project issue is visible to its team and the named guest.
+				listCount := 0
+				if issue.Project != nil && issue.Project.ID == target.id && issue.ArchivedAt == nil &&
+					(issue.Team.ID == private.ID && viewer.private || viewer.client == guest) {
+					listCount++
+				}
 				for _, ref := range refs {
 					code, raw := scalePermissionRead(t, viewer, base, workspace, "/api/projects/"+ref)
 					if !target.allowed {
@@ -236,23 +242,24 @@ func checkScalePermissionMatrix(t *testing.T, config store.DatabaseConfig) {
 					if err := json.Unmarshal(raw, &actual); err != nil {
 						t.Fatal(err)
 					}
-					var expected json.RawMessage
+					var listedProject json.RawMessage
 					for _, node := range listed.Nodes {
 						var item struct {
 							ID string `json:"id"`
 						}
 						if json.Unmarshal(node, &item) == nil && item.ID == target.id {
-							expected = node
+							listedProject = node
 							break
 						}
 					}
-					if expected == nil {
+					if listedProject == nil {
 						t.Fatal("visible record absent from REST list")
 					}
-					scaleEqualJSON(t, expected, scaleLegacyProjectList(actual))
+					wantList := scaleLegacyProjectList(actual)
+					wantList.IssueCount = listCount
+					scaleEqualJSON(t, wantList, listedProject)
 					wantDetail := oracle.Projects[index]
-					// The existing detail/list routes retain the stored aggregate
-					// zero; full bootstrap derives its count from visible issues.
+					// The detail projection has no issue rows.
 					wantDetail.IssueCount = 0
 					if viewer.name == "key-selected-set" {
 						wantDetail.TeamIDs = []string{public.ID}
