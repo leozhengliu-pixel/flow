@@ -13,6 +13,13 @@ func TestLoopEventPeerEntities(t *testing.T) {
 	for _, layout := range []string{"rows", "inline"} {
 		t.Run(layout, func(t *testing.T) {
 			f := newEventReceiverFixture(t)
+			// The initial routing read agrees with SQL, but its generation
+			// has no record for the incoming ID.
+			initial, ok, err := f.view.BeginLoopScheduleRead(t.Context(), f.ws, "event")
+			if err != nil || !ok || initial.routing != initial.source {
+				t.Fatal("expected installed routing", err)
+			}
+			defer initial.Close()
 			f.write(t, func(data *domain.Bootstrap) {
 				data.Loops = []domain.Loop{receiverLoop("event", true)}
 				data.Projects = []domain.Project{{ID: "target", Name: "New", TeamIDs: []string{f.team}, Description: "omit"}}
@@ -34,15 +41,21 @@ func TestLoopEventPeerEntities(t *testing.T) {
 				}
 			}
 			read, ok, err := f.view.BeginLoopScheduleRead(t.Context(), f.ws, "event")
-			if err != nil || !ok {
+			if err != nil || !ok || read.routing == read.source {
 				t.Fatal(err)
 			}
 			defer read.Close()
 			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-				if strings.Contains(query, "workspace_metadata_records") && !strings.Contains(query, "record_key") {
+				_, where, _ := strings.Cut(strings.ToLower(query), "where")
+				if strings.Contains(query, "workspace_metadata_records") && !strings.Contains(where, "record_key") {
 					t.Error("unkeyed entity query", query)
 				}
 			})
+			if err := initial.LoadTriggerEntity(ctx, domain.DomainEvent{Type: "project.updated", AggregateID: "target"}); err != nil ||
+				len(initial.Data.Projects) != 1 || initial.Data.Projects[0].Name != "New" {
+				t.Error("missing installed project was not resolved", err)
+			}
+			initial.Close()
 			for _, entity := range []string{"project", "cycle", "initiative", "release", "customer_request"} {
 				if err := read.LoadTriggerEntity(ctx, domain.DomainEvent{Type: entity + ".updated", AggregateID: "target"}); err != nil {
 					t.Fatal(entity, err)
