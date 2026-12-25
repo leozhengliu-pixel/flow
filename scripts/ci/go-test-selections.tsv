@@ -2165,6 +2165,7 @@ dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
 dialect	./internal/store	TestIssueRowWriteReleasesInstalledSource
 dialect	./internal/store	TestIssueRowWriteRetainedGroups
+dialect	./internal/store	TestIssueRowWriteSplitInvalidUTF8
 dialect	./internal/store	TestIssueRowWriteSplitMilestones
 dialect	./internal/store	TestIssueRowWriteUnusableReferences
 dialect	./internal/store	TestIssueRowWriteUsesInstalledCopyWhenCurrent

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -1249,5 +1250,42 @@ func TestIssueRowWriteRetainedGroups(t *testing.T) {
 				t.Fatalf("withdrawn=%t loaded=%t called=%t committed=%t err=%v", withdrawn, loaded, called, committed, err)
 			}
 		})
+	}
+}
+
+func TestIssueRowWriteSplitInvalidUTF8(t *testing.T) {
+	f := newIssueRowFixture(t)
+	// Exercise the relation lookup that compares user IDs directly.
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM metadata_catalog_collections WHERE workspace_key=? AND field='pushSubscriptions'", f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	var states, subscriptions, mentions, validated bool
+	ctx := WithSQLStatementArgsObserverForTesting(f.ctx, func(query string, args []any) {
+		switch {
+		case strings.Contains(query, "field='states' AND COALESCE("):
+			states = true
+		case strings.HasPrefix(query, "SELECT record_key FROM workspace_metadata_records") && slices.Contains(args, any("pushSubscriptions")):
+			subscriptions = true
+		case strings.Contains(query, "AS body) m CROSS JOIN workspace_metadata_records"):
+			mentions = true
+		default:
+			return
+		}
+		for _, arg := range args {
+			if value, ok := arg.(string); ok && !utf8.ValidString(value) {
+				t.Errorf("invalid UTF-8 argument for %s", query)
+			}
+		}
+	})
+	input := domain.IssueUpdateInput{TeamID: new("\xff"), AssigneeID: new("\xfe"), Description: new("@name\xff")}
+	_, err := f.update(ctx, input, func(data *domain.Bootstrap, _ *domain.Issue) error {
+		validated = true
+		if slices.ContainsFunc(data.Teams, func(team domain.Team) bool { return team.ID == *input.TeamID }) {
+			t.Fatal("unexpected destination team")
+		}
+		return ErrInvalidValue
+	})
+	if !errors.Is(err, ErrInvalidValue) || !validated || !states || !subscriptions || !mentions {
+		t.Fatalf("states=%t subscriptions=%t mentions=%t validated=%t err=%v", states, subscriptions, mentions, validated, err)
 	}
 }
