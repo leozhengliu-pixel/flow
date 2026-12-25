@@ -720,6 +720,9 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {
+			if !s.HasWorkspace(workspace) {
+				return ErrAuthForbidden
+			}
 			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
 				return PreWriteDatabaseError(err)
 			}
