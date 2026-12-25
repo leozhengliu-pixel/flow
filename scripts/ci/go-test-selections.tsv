@@ -804,6 +804,7 @@ dialect	./cmd/server	TestPublicCommentsHTTPDifferential
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
+dialect	./cmd/server	TestPulseScheduleFencedPeers
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
 dialect	./cmd/server	TestPulseSummaryPeerCommit
@@ -3039,6 +3040,7 @@ dialect	./internal/store	TestPublicationStoredFrame
 dialect	./internal/store	TestPulseInlineCancellationAndBudget
 dialect	./internal/store	TestPulseInlineSettings
 dialect	./internal/store	TestPulseOutputLifetime
+dialect	./internal/store	TestPulsePolicyLockOrder
 dialect	./internal/store	TestPulsePruneConstantAllocation
 dialect	./internal/store	TestPulsePruneRegistryDifferential
 dialect	./internal/store	TestPulseScheduleReadSource

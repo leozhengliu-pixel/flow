@@ -106,14 +106,22 @@ func pulseUserZone(zones pulseZones, settings domain.UserSettings, memberships [
 const pulseMaxWindow = 31 * 24 * time.Hour
 
 func (s *server) preparePulseSummaries(ctx context.Context, key string, now time.Time) error {
-	refresh := s.store.RefreshInstalledMetadataSource
 	if s.reloadWorkspaceFn != nil {
-		refresh = s.reloadWorkspaceFn
+		return s.preparePulseWindow(ctx, key, now, s.reloadWorkspaceFn, nil)
 	}
-	return s.preparePulseWindow(ctx, key, now, refresh)
+	// Keep now fixed across retries so the window cannot move during catch-up.
+	return s.store.RunPulseSchedule(ctx, key, func(ctx context.Context) error {
+		refresh := s.store.RefreshInstalledMetadataSource
+		if s.store.PulseSchedulePinned(ctx) {
+			refresh = nil
+		}
+		return s.preparePulseWindow(ctx, key, now, refresh, nil)
+	})
 }
 
-func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Time, refresh func(context.Context, string) error) error {
+// Keep the verified feed and its reservations until the writer has checked
+// the cursor and consumed the batch.
+func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Time, refresh func(context.Context, string) error, commit func([]store.PulseSummaryCandidate) error) error {
 	read, found, err := s.store.BeginPulseScheduleRead(ctx, key)
 	if err != nil {
 		return err
@@ -203,7 +211,7 @@ func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Ti
 		if err := refresh(ctx, key); err != nil {
 			return err
 		}
-		return s.preparePulseWindow(ctx, key, now, nil)
+		return s.preparePulseWindow(ctx, key, now, nil, commit)
 	}
 	if err := read.LoadFeed(ctx); err != nil {
 		return err
@@ -238,6 +246,9 @@ func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Ti
 			candidate.Notification = &notification
 		}
 		candidatesForWrite = append(candidatesForWrite, candidate)
+	}
+	if commit != nil {
+		return commit(candidatesForWrite)
 	}
 	return s.store.CommitPulseSummaries(ctx, key, candidatesForWrite, pulseSummaryDispatch)
 }

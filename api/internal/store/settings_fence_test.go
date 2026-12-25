@@ -305,3 +305,45 @@ func TestSettingsFenceFirstRow(t *testing.T) {
 		})
 	}
 }
+
+func TestPulsePolicyLockOrder(t *testing.T) {
+	f, view, ws, actor, _ := settingsFenceFixture(t)
+	var reads []string
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM workspace_metadata_records") {
+			if _, where, ok := strings.Cut(q, " WHERE workspace_key=? AND "); ok {
+				reads = append(reads, where)
+			}
+		}
+	})
+	err := view.smallRecordWrite(ctx, ws, false, func(ctx context.Context, a *smallRecordAttempt) error {
+		w := pulseSummaryWork{store: view, ctx: ctx}
+		defer w.close()
+		batch := &pulseScheduleSnapshot{read: &PulseRead{Snapshot: &PulseFeedSnapshot{TeamSettings: f.data.TeamSettings}}}
+		reads = nil
+		if _, err := w.lockPulseInputs(a, batch, []PulseSummaryCandidate{{UserID: actor.ID, Notification: &domain.Notification{}}}); err != nil {
+			return err
+		}
+		return ErrNoMutation
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reads) != 3 {
+		t.Fatal("policy and cursor lock phases", reads)
+	}
+	for i, fields := range [][]string{{"notificationPreferences", "pushSubscriptions"}, {"settings"}, {"teamSettings", "userSettings", "workspaceSettings"}} {
+		for _, field := range fields {
+			if !strings.Contains(reads[i], "field='"+field+"'") {
+				t.Fatalf("phase %d missing %s", i, field)
+			}
+		}
+		lock := " FOR SHARE"
+		if i == 1 {
+			lock = " FOR UPDATE"
+		}
+		if view.dialect != "sqlite" && !strings.HasSuffix(reads[i], lock) || view.dialect == "sqlite" && strings.Contains(reads[i], " FOR ") {
+			t.Fatal("lock mode", reads[i])
+		}
+	}
+}

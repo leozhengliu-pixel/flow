@@ -5,7 +5,7 @@
     "preparePulseWindow": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "BeginPulseScheduleRead owns the schedule, feed and ordered member inputs. A due window releases the initial read and refreshes once before selecting the feed. Application and guest members advance their cursors. CommitPulseSummaries rechecks the workspace feature, schedule and delivery preferences before atomically writing cursors, notifications and deliveries. The scheduler goldens check durable results and ordered publication on warm and reopened stores. TestDeliverySchedulerIdleWorkspaceWork limits idle scheduler queries.",
+      "reason": "RunPulseSchedule verifies the feed after fixing the window end on coordinated stores, while unpinned or standalone callers refresh once when a window is due. BeginPulseScheduleRead pins the schedule, feed and ordered member inputs through the batch callback. CommitPulseSummaries checks the prepared cursor, delivery policy and access epoch in the transaction, restarting window preparation if the cursor or epoch moved. Application and guest members advance their cursors. TestPulseScheduleFencedPeers, TestPulseSummaryPeerCommit and TestDeliverySchedulerIdleWorkspaceWork cover these paths.",
       "accessors": [
         "BeginPulseScheduleRead",
         "CommitPulseSummaries"
