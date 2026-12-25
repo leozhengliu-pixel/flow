@@ -86,7 +86,12 @@ func (s *SQLiteStore) workspacePeerState(ctx context.Context, workspace string, 
 	var stamp copyStamp
 	var epoch int64
 	const columns = `SELECT w.workspace_id,(SELECT COALESCE(SUM(r.revision),0) FROM workspace_cache_revisions r WHERE r.workspace_key=w.workspace_key AND r.kind=?),COALESCE(j.head,0),COALESCE(e.head,0),COALESCE(a.epoch,0),EXISTS(SELECT 1 FROM domain_event_sequencing q WHERE q.workspace_id=w.workspace_id)`
-	from := ` FROM workspace_states w LEFT JOIN workspace_record_journal_heads j ON j.workspace_id=w.workspace_id LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id LEFT JOIN workspace_authz_epochs a ON a.workspace_id=w.workspace_id WHERE ` + s.metadataRecordKeyEquals("w.workspace_key", "?")
+	journalID := "w.workspace_id"
+	if projectEvents {
+		journalID = recordJournalIdentity(s.db, journalID)
+	}
+	from := ` FROM workspace_states w LEFT JOIN workspace_record_journal_heads j ON j.workspace_id=` + journalID +
+		` LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id LEFT JOIN workspace_authz_epochs a ON a.workspace_id=` + journalID + ` WHERE ` + s.metadataRecordKeyEquals("w.workspace_key", "?")
 	var gaps int
 	var generation string
 	var unsettled bool
@@ -99,8 +104,8 @@ func (s *SQLiteStore) workspacePeerState(ctx context.Context, workspace string, 
 			COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND capturing=1 AND enabled=1),''),
 			(` + coverage + `),
 			(j.head IS NULL OR j.pruned<0 OR j.pruned>j.head
-			 OR EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=` + recordJournalIdentity(s.db, "w.workspace_id") + ` AND seq IS NULL)
-			 OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=` + recordJournalIdentity(s.db, "w.workspace_id") + `))` + from
+			 OR EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=` + journalID + ` AND seq IS NULL)
+			 OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=` + journalID + `))` + from
 		args = append(append([]any{cacheKindMetadata}, args...), workspace)
 		err = s.db.QueryRowContext(ctx, query, args...).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending, &generation, &gaps, &unsettled)
 	}

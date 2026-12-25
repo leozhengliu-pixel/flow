@@ -250,13 +250,13 @@ func (f *projectArchiveFence) begin(ctx context.Context, a *smallRecordAttempt) 
 	var split int
 	text := a.store.jsonText
 	err := a.tx.QueryRowContext(ctx, "SELECT m.generation,v.version,e.epoch,"+
-		"CASE WHEN EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=w.workspace_id AND seq IS NULL) THEN -1 ELSE COALESCE((SELECT head FROM workspace_record_journal_heads WHERE workspace_id=w.workspace_id),0) END,"+
+		"CASE WHEN EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL) THEN -1 ELSE COALESCE((SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?),0) END,"+
 		text("w.data", metadataCollectionsKey+".projects")+",CASE WHEN COALESCE("+text("w.data", "projects")+",'null') IN ('null','[]') THEN 1 ELSE 0 END"+
 		` FROM workspace_states w JOIN record_versions v ON v.workspace_key=w.workspace_key
 		AND v.field='@core' AND v.record_key='root' AND v.deleted=0
-		LEFT JOIN workspace_authz_epochs e ON e.workspace_id=w.workspace_id
+		LEFT JOIN workspace_authz_epochs e ON e.workspace_id=?
 		CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`,
-		a.workspace, a.base.workspaceID).Scan(&f.generation, &f.root, &f.epoch, &f.head, &shape, &split)
+		a.base.workspaceID, a.base.workspaceID, a.base.workspaceID, a.workspace, a.base.workspaceID).Scan(&f.generation, &f.root, &f.epoch, &f.head, &shape, &split)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (f.root <= 0 || f.generation == "") {
 		return false, ErrRecordJournalCoverage
 	}

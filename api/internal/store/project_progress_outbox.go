@@ -589,7 +589,7 @@ func progressJobJournalJoin(dialect string) string {
 func retainProgressJobSequences(ctx context.Context, tx *sqlTx, workspaceID string, ids []string) error {
 	where, args := bindList("j.id", ids)
 	rows, err := tx.QueryContext(ctx, `SELECT q.id,j.seq FROM post_commit_jobs q `+progressJobJournalJoin(tx.dialect)+`
-		WHERE q.workspace_key=(SELECT workspace_key FROM workspace_states WHERE workspace_id=?)
+		WHERE q.workspace_key=(SELECT `+recordJournalIdentitySQL(tx.dialect, "workspace_key")+` FROM workspace_states WHERE workspace_id=?)
 		AND q.kind=? AND q.source_seq IS NULL AND `+where+` ORDER BY q.id`, append([]any{workspaceID, workspaceID, workspaceID, PostCommitProjectProgress}, args...)...)
 	if err != nil {
 		return err
