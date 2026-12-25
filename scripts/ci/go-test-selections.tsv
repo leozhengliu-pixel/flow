@@ -1330,6 +1330,7 @@ dialect	./cmd/server	TestStreamOpeningIsRefusedLikeARequest
 dialect	./cmd/server	TestStreamOpeningLegacyHeadAndSocketShutdown
 dialect	./cmd/server	TestStreamOpeningRetryDuringReads
 dialect	./cmd/server	TestStreamOpeningRetryDuringShutdown
+dialect	./cmd/server	TestStreamOpeningUnavailableSessionRead
 dialect	./cmd/server	TestStreamOpensOnItsOwnShare
 dialect	./cmd/server	TestStreamReadsApplicationTokensEachTime
 dialect	./cmd/server	TestStreamRefusesAFirstFrameWithoutRoom
