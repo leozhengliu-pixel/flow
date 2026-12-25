@@ -7,10 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- On upgraded MySQL databases, project creation, link edits and automatic archiving work across different table collations.
-- When you move a recurring issue to another team, Flow applies the team's cycle rules to the due date calculated from its schedule.
-- Flow can create projects when the project index is unavailable and restore documents from older trash entries.
-- Automatic archiving keeps newer workspace data current when another server already archived the selected projects.
 - Busy servers can now pick up changes from other servers between local saves. Servers that refresh workspaces locally can also catch up in the background after overlapping saves.
 - When an app creates a project or changes a project link, Flow checks that the workspace where you registered it still exists. For links, Flow retries if someone renames or deletes another workspace during the check.
 - Flow retries an issue edit if the issue changes size or disappears while Flow reads it.
