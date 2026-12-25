@@ -659,7 +659,7 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		e.loops[loop.ID] = true
 		// The loop was matched in SQL. The installed copy a run starts from can
 		// still lack it, or have it paused: another server just changed it.
-		if errors.Is(err, errNotFound) || errors.Is(err, errLoopUnavailable) && s.agent.Enabled {
+		if errors.Is(err, store.ErrLoopStartChanged) || errors.Is(err, errNotFound) || errors.Is(err, errLoopUnavailable) && s.agent.Enabled {
 			s.startLoopRunAfterRefresh(ctx, workspace, loop.ID, trigger)
 			continue
 		}

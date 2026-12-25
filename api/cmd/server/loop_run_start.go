@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"flow/api/internal/domain"
@@ -12,6 +13,16 @@ import (
 // startLoopRun selects the loop and its target, commits the version stamp,
 // then hands the run to a local or remote worker.
 func (s *server) startLoopRun(ctx context.Context, workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
+	for range 3 {
+		run, err := s.tryStartLoopRun(ctx, workspace, loopID, trigger, actorID)
+		if !errors.Is(err, store.ErrLoopStartChanged) {
+			return run, err
+		}
+	}
+	return domain.LoopRun{}, store.ErrLoopStartChanged
+}
+
+func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
 	read, ok, err := s.store.BeginLoopRunStartRead(ctx, workspace, loopID)
 	if err != nil {
 		return domain.LoopRun{}, err
