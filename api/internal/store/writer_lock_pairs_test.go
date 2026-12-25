@@ -101,6 +101,7 @@ func TestWriterPairSettingsIssue(t *testing.T) {
 			}
 			settings := data.TeamSettings[team]
 			settings.Access = "private"
+			settings.DetailedHistory = !settings.DetailedHistory
 			data.TeamSettings[team] = settings
 			return nil
 		})
@@ -109,6 +110,9 @@ func TestWriterPairSettingsIssue(t *testing.T) {
 
 func TestWriterPairAttachmentPolicy(t *testing.T) {
 	f, _, ws, _ := attachmentFenceFixture(t)
+	if _, err := f.db.ExecContext(t.Context(), "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO NOTHING", f.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
 	epoch, err := f.documentBodySocketEpoch(t.Context(), f.db, ws)
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +205,11 @@ func TestWriterPairProjectPolicy(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			if kind == "users" {
+				if _, err := f.db.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,'users',0) ON CONFLICT(workspace_key,field) DO NOTHING", ws); err != nil {
+					t.Fatal(err)
+				}
+			}
 			project := beginFenceTx(t, f.SQLiteStore)
 			peer := beginFenceTx(t, f.SQLiteStore)
 			a := newSmallRecordAttempt(view, project, &ResourceRead{store: view}, ws, copyStamp{workspaceID: f.data.Workspace.ID}, nil)
@@ -275,6 +284,7 @@ func TestWriterPairTemplateParent(t *testing.T) {
 	ws, project := f.data.Workspace.URLKey, *p.input.ProjectID
 	parent := domain.Issue{ID: "template-parent", Identifier: "TPL-1", Number: 1, Version: 1, Title: "Parent", Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, Project: &domain.ProjectSummary{ID: project}, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	p.input.ProjectID, p.input.TemplateID, p.input.ParentID = nil, "project-template", &parent.ID
+	p.input.StateID = &parent.State.ID
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "template fixture"), ws, "test.template", "", nil, func(data *domain.Bootstrap) error {
 		data.Issues = append(data.Issues, parent)
 		data.IssueTemplates = append(data.IssueTemplates, domain.IssueTemplate{ID: p.input.TemplateID, ProjectID: project})
