@@ -214,8 +214,14 @@ func TestIssueCreateProjectLockOrder(t *testing.T) {
 		}
 		switch {
 		case strings.HasPrefix(q, "SELECT id,email,name,display_name,avatar_url,email_verified_at,active,deleted_at FROM auth_users WHERE id=?"):
+			if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR SHARE NOWAIT") {
+				t.Errorf("expected a nonblocking account check: %s", q)
+			}
 			got = append(got, "account")
 		case strings.HasPrefix(q, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?"):
+			if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR SHARE NOWAIT") {
+				t.Errorf("expected a nonblocking session check: %s", q)
+			}
 			got = append(got, "session")
 		case strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?"):
 			got = append(got, "epoch")
