@@ -328,7 +328,7 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		if !ready {
 			return ErrBoundedMetadataCoverage
 		}
-		candidate.stampCommitted(finalStamp, exactSource, source.lacksCommit(baseStamp))
+		candidate.stampCommitted(finalStamp, exactSource, capture.behind || source.lacksCommit(baseStamp), capture.confirmed)
 		if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, true, candidate); err != nil {
 			return err
 		}

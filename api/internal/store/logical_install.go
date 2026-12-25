@@ -73,7 +73,8 @@ func (s *SQLiteStore) installMetadataLogicalSource(workspace string, candidate *
 	}
 	previous := r.logical[workspace]
 	committed := candidate.committedStamp()
-	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
+	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) ||
+		preferExactMetadata(previous, candidate, committed) {
 		markDroppedCommit(previous)
 		r.mu.Unlock()
 		candidate.Release()
@@ -103,6 +104,13 @@ func markDroppedCommit(installed *metadataLogicalSource) {
 	if installed != nil && installed.Stamp().revision < 0 {
 		installed.behind.Store(true)
 	}
+}
+
+// An exact copy at a revision observed after commit includes that write.
+// A pre-commit sum alone cannot establish this on a tie.
+func preferExactMetadata(installed, candidate *metadataLogicalSource, committed copyStamp) bool {
+	return candidate.confirmed && installed != nil && committed.revision >= 0 && installed.Stamp() == committed &&
+		(candidate.Stamp().revision < 0 || candidate.behind.Load())
 }
 
 // A lock-free document commit and a workspace reload can finish installing

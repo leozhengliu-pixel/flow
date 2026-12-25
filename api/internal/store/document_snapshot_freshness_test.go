@@ -83,7 +83,7 @@ func TestUnknownGenerationDroppingCommitIsBehind(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := candidate.setPublicationStamp(stamp, committed); err != nil {
+		if err := candidate.setPublicationStamp(stamp, committed, false, false); err != nil {
 			t.Fatal(err)
 		}
 		return candidate

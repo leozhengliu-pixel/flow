@@ -81,6 +81,7 @@ type metadataLogicalSource struct {
 	stores []*metadataLogicalStorage
 	// committed orders installs even when the source cannot claim exactness.
 	committed copyStamp
+	confirmed bool
 	// behind: this generation is known to lack another server's commit. A
 	// conflict refresh replaced only the records the lost race named, so the
 	// rest of that commit (records it added, removed or changed beside them)

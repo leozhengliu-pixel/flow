@@ -107,7 +107,7 @@ func (s *SQLiteStore) mutateStandaloneFavorite(ctx context.Context, workspace, e
 		// mu holds the copy (and its revision) until the install.
 		base, baseKnown := s.copyRevisionLocked(workspace)
 		ctx, copyWrite := s.watchMetadataWriteFrom(ctx, workspace, base, baseKnown)
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}
