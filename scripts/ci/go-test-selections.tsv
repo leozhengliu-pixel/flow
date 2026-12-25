@@ -642,6 +642,7 @@ dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestLabelCreationMeasurement
 dialect	./cmd/server	TestLabelDeletionAuthorityAfterAdmission
+dialect	./cmd/server	TestLabelDeletionWithoutSignInOutsideDefaultMembership
 dialect	./cmd/server	TestLabelRoutes
 dialect	./cmd/server	TestLabelRoutesAfterPeerDelete
 dialect	./cmd/server	TestLargeIssueReleasesDescriptionAtMaxDifferential
