@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 
 	"flow/api/internal/domain"
 )
@@ -222,7 +223,7 @@ var errAggregateRefKind = errors.New("aggregate reference kind is not a record c
 // untyped one takes the legacy resolution.
 func metadataAggregateResolveRef(ctx context.Context, image metadataAggregateImage, ref RecordKey) (metadataAggregateNode, error) {
 	found, err := metadataAggregateResolveIn(ctx, image, ref, true)
-	if check := aggregateRefCheck.Load(); check != nil && err == nil && ref.Kind != "" && ref.ID != "" {
+	if check := aggregateRefChecker(); check != nil && err == nil && ref.Kind != "" && ref.ID != "" {
 		checkLogicalAggregateRef(ctx, image, ref, found, *check)
 	}
 	return found, err
@@ -439,7 +440,7 @@ func nativeAggregateEntityRef(data domain.Bootstrap, ref RecordKey) any {
 		entity = findAggregateValue(field, ref.ID)
 	}
 	entity = nativeAggregateEntityOutput(entity)
-	if check := aggregateRefCheck.Load(); check != nil {
+	if check := aggregateRefChecker(); check != nil {
 		checkAggregateRef(ref, func() (any, any, any) {
 			var within any
 			if index >= 0 {
@@ -472,6 +473,13 @@ func nativeAggregateEntityOutput(entity any) any {
 // with the legacy resolution of its ID and reports each difference.
 var aggregateRefCheck atomic.Pointer[func(string)]
 
+func aggregateRefChecker() *func(string) {
+	if !testing.Testing() {
+		return nil
+	}
+	return aggregateRefCheck.Load()
+}
+
 // Only the test differential runs the legacy lookup alongside the writer.
 // Keep those extra reads visible separately, without changing the spool's
 // monotonic counters. Like CountMetadataReadsForTesting, these process-wide
@@ -479,10 +487,16 @@ var aggregateRefCheck atomic.Pointer[func(string)]
 var aggregateCheckSpoolReads, aggregateCheckSpoolBytes atomic.Int64
 
 func AggregateCheckSpoolReadsForTesting() int64 {
+	if !testing.Testing() {
+		return 0
+	}
 	return aggregateCheckSpoolReads.Load()
 }
 
 func AggregateCheckSpoolBytesForTesting() int64 {
+	if !testing.Testing() {
+		return 0
+	}
 	return aggregateCheckSpoolBytes.Load()
 }
 
@@ -492,6 +506,9 @@ func AggregateCheckSpoolBytesForTesting() int64 {
 // "" for each comparison that matched. A nil report pauses the comparison
 // itself, including the legacy lookup and publication.
 func CheckAggregateRefsForTesting(report func(string)) (stop func()) {
+	if !testing.Testing() {
+		return func() {}
+	}
 	var check *func(string)
 	if report != nil {
 		check = &report
@@ -509,6 +526,9 @@ const AggregateRefFixedPrefix = "fixed: "
 // which prints the differences and the fixed values (once each) to out and
 // returns 1 when a difference other than a fixed one was found.
 func CollectAggregateRefDiffsForTesting() (finish func(out io.Writer) int) {
+	if !testing.Testing() {
+		return func(io.Writer) int { return 0 }
+	}
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	stop := CheckAggregateRefsForTesting(func(diff string) {

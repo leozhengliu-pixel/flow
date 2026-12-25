@@ -1,6 +1,9 @@
 package store
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+	"testing"
+)
 
 // Aggregate resolution work.
 //
@@ -27,6 +30,9 @@ type AggregateResolutionCounts struct {
 // CountAggregateResolutionForTesting turns the record counter on and
 // returns a function that reads both counters relative to this call.
 func CountAggregateResolutionForTesting() func() AggregateResolutionCounts {
+	if !testing.Testing() {
+		return func() AggregateResolutionCounts { return AggregateResolutionCounts{} }
+	}
 	aggregateCounting.Store(true)
 	reads, searches := aggregateRecordReads.Load(), aggregateImageSearches.Load()
 	return func() AggregateResolutionCounts {
@@ -35,7 +41,7 @@ func CountAggregateResolutionForTesting() func() AggregateResolutionCounts {
 }
 
 func countAggregateRecords(n int) {
-	if aggregateCounting.Load() {
+	if testing.Testing() && aggregateCounting.Load() {
 		aggregateRecordReads.Add(int64(n))
 	}
 }

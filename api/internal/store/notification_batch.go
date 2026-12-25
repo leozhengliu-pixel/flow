@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"flow/api/internal/domain"
@@ -269,8 +270,10 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 				break
 			}
 			last = page[len(page)-1].contentRecordKey
-			if hook, _ := ctx.Value(notificationPageHookKey{}).(func()); hook != nil {
-				hook()
+			if testing.Testing() {
+				if hook, _ := ctx.Value(notificationPageHookKey{}).(func()); hook != nil {
+					hook()
+				}
 			}
 			// Retain the whole selection before the locking read can abort this try.
 			if markRead {

@@ -163,8 +163,6 @@ func (e *residentDocumentEdit) release() {
 // generation change must still refuse the save without starting a full load.
 type documentSaveCatchUpKey struct{}
 
-type documentSaveLockedHookKey struct{}
-
 // Only legacy mutations may hand off to the scoped image writer.
 func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, eventType string, payload any, request *documentUpdateImageProfile, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, outcome *residentWriteOutcome) (handled bool, err error) {
 	optimistic := request.request.EditorSave && s.DocumentPointSaveEnabled()
@@ -945,9 +943,6 @@ func (e *residentDocumentEdit) commitRows(ctx context.Context, outcome *resident
 		if err := e.lockEditorSave(ctx, tx); err != nil {
 			return err
 		}
-	}
-	if hook, ok := ctx.Value(documentSaveLockedHookKey{}).(func()); ok && e.optimistic {
-		hook()
 	}
 	check, err := e.commitStamp(ctx, tx)
 	baseStamp := check.stamp

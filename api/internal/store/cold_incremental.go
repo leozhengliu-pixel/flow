@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -1851,8 +1852,10 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 	}
 	markBuildPhase(ctx, "delta.normalize")
 	normalizeCtx := context.WithValue(scratch, metadataWorkLeaseKey{}, nil)
-	if hook := coldBeforeNormalize.Load(); hook != nil {
-		(*hook)()
+	if testing.Testing() {
+		if hook := coldBeforeNormalize.Load(); hook != nil {
+			(*hook)()
+		}
 	}
 	n, normalizeCtx, done, err := s.newMetadataLogicalNormalizer(normalizeCtx, raw)
 	if err != nil {

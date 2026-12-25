@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -83,7 +84,12 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 				}
 			}
 			if mode == "in-transaction" {
-				ctx = context.WithValue(ctx, documentSaveLockedHookKey{}, pause)
+				// The stamp read follows the editor's row lock.
+				ctx = WithSQLStatementObserver(ctx, func(query string) {
+					if strings.HasPrefix(query, "SELECT workspace_id,rev,gaps,") {
+						pause()
+					}
+				})
 			} else {
 				defer SetResidentWriteBeforeCommitForTesting(pause)()
 			}

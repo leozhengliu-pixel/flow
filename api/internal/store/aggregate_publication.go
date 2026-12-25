@@ -77,7 +77,7 @@ func (s *SQLiteStore) prepareMetadataAggregateOutputs(
 	if err == nil {
 		publication.scopedField = scopedField
 	}
-	if check := aggregateRefCheck.Load(); check != nil && err == nil && ref.Kind != "" {
+	if check := aggregateRefChecker(); check != nil && err == nil && ref.Kind != "" {
 		s.checkAggregatePublication(ctx, before, after, ref, previous, payload, eventType, realtime, publication, *check)
 	}
 	return publication, err

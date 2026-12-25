@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"sync/atomic"
+	"testing"
 
 	"flow/api/internal/domain"
 )
@@ -129,8 +130,10 @@ func (s *SQLiteStore) readLogicalWorkspaceWithFinish(ctx context.Context, tx *sq
 			lineage = current.spoolGroup()
 		}
 	}
-	if hook := fullBeforeNormalize.Load(); finishRead != nil && hook != nil {
-		(*hook)()
+	if testing.Testing() && finishRead != nil {
+		if hook := fullBeforeNormalize.Load(); hook != nil {
+			(*hook)()
+		}
 	}
 	markBuildPhase(ctx, "full.normalize")
 	normalized, err := s.normalizeMetadataLogicalSourceIn(normalizeCtx, raw, lineage)
