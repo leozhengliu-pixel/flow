@@ -176,7 +176,7 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 		Ref: ref, EditorSave: true, EditorSessionToken: credential.sessionToken,
 		InlineFallback: writeAdmissionFrom(r.Context()) == nil,
 		InstalledCopy:  ref != "" && documentTextSave(input), CopyFollowed: s.copyFollowsPeers(),
-		LocalViewer: s.authDisabled && workspaceKey(r) == "",
+		LocalViewer: s.authDisabled && (workspaceKey(r) == "" || r.Context().Value(defaultWorkspaceContextKey{}) != nil),
 		ProjectIDs:  documentSaveProjects(input), ReadExistingIssue: input.ProjectIDs != nil && input.IssueID == nil,
 	}
 	if ref != "" {

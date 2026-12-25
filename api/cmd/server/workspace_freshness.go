@@ -143,30 +143,42 @@ func (s *server) sharedWorkspaceVersion(ctx context.Context, workspace string) (
 
 const workspaceFreshnessTimeout = 3 * time.Second
 
+type defaultWorkspaceContextKey struct{}
+
+// Keep the implicit viewer's authorization and bind subsequent store reads
+// to the same workspace, even if the default changes during the request.
+func (s *server) bindDefaultWorkspace(r *http.Request) string {
+	key := s.store.DefaultWorkspaceKey()
+	ctx := context.WithValue(r.Context(), defaultWorkspaceContextKey{}, key)
+	*r = *r.WithContext(context.WithValue(ctx, workspaceKeyContextKey{}, key))
+	return key
+}
+
 // ensureCurrentWorkspace makes this server's copy of the workspace include
 // every change committed by any server before the call (see above).
 func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Without authentication a request can leave the workspace out and read
-	// the default one. Only this server's own writes are checked for it.
-	own := workspace
-	if own == "" && s.authDisabled && s.store != nil {
-		own = s.store.DefaultWorkspaceKey()
+	if workspace == "" && s.authDisabled && s.store != nil {
+		var bound bool
+		workspace, bound = ctx.Value(defaultWorkspaceContextKey{}).(string)
+		if !bound {
+			workspace = s.store.DefaultWorkspaceKey()
+		}
 	}
-	if own == "" {
+	if workspace == "" {
 		return nil
 	}
-	peers := s.coordinator != nil && workspace != ""
-	unpublished := s.store != nil && s.store.WorkspaceNeedsRefresh(own)
+	peers := s.coordinator != nil
+	unpublished := s.store != nil && s.store.WorkspaceNeedsRefresh(workspace)
 	if !peers && !unpublished {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, workspaceFreshnessTimeout)
 	defer cancel()
 	if unpublished {
-		if err := s.refreshUnpublishedWorkspace(ctx, own); err != nil {
+		if err := s.refreshUnpublishedWorkspace(ctx, workspace); err != nil {
 			return err
 		}
 	}
@@ -595,6 +607,9 @@ func (s *server) requireKnownWorkspace(w http.ResponseWriter, r *http.Request, w
 func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
 	started := time.Now()
 	timing := telemetry.Begin(r.Context(), telemetry.WorkspaceFreshness)
+	if workspace == "" && s.authDisabled && s.store != nil {
+		workspace = s.bindDefaultWorkspace(r)
+	}
 	err := s.ensureCurrentWorkspace(r.Context(), workspace)
 	timing.End()
 	return s.workspaceCheckResult(w, r, workspace, started, err)

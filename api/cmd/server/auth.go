@@ -889,7 +889,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
-	} else if !editorSave {
+	} else if editorSave {
+		if key == "" && s.authDisabled {
+			s.bindDefaultWorkspace(r)
+		}
+	} else {
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the committed state. Without authentication the key may be
 		// empty and selects the default workspace.
