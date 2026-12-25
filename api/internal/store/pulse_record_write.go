@@ -69,7 +69,7 @@ func (s *SQLiteStore) writePulseRecord(ctx context.Context, workspace string, ba
 			return err
 		}
 		// Workspace writers can reach the root last. Yield on contention
-		// and leave the cursor for the next tick if retries run out.
+		// and let the scheduler join the workspace queue after rollback.
 		if a.lock != "" {
 			a.lock += " NOWAIT"
 			a.shareLock += " NOWAIT"
@@ -126,7 +126,8 @@ func (s *SQLiteStore) writePulseRecord(ctx context.Context, workspace string, ba
 		a.selectWorkspace = true
 		return a.commit(ctx, candidate)
 	})
-	if !called && !errors.Is(err, ErrCommitOutcomeUnknown) && errors.Is(err, ErrMetadataFieldInline) {
+	exhausted := batch != nil && errors.Is(err, ErrDatabaseWriteBusy) && errors.Is(err, ErrConcurrentWrite)
+	if !errors.Is(err, ErrCommitOutcomeUnknown) && (exhausted || !called && errors.Is(err, ErrMetadataFieldInline)) {
 		return false, nil
 	}
 	if err == nil && event.ID != "" {

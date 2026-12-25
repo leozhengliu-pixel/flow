@@ -198,6 +198,7 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return err
 		}
 	}
+	var waitQuery, waitKey string
 	apply := func(ctx context.Context) error {
 		collector.pending = nil
 		if releaseEvent != nil {
@@ -286,8 +287,16 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		if err != nil {
 			return err
 		}
-		canonicalRaw, canonicalFound, err := owned.canonicalCursor(tx, workspace, lock)
+		cursorLock := lock
+		if batch != nil && lock != "" {
+			cursorLock += " NOWAIT"
+		}
+		canonicalRaw, canonicalFound, err := owned.canonicalCursor(tx, workspace, cursorLock)
 		if err != nil {
+			if cursorLock != lock && deleteLockError(err) == ErrConcurrentWrite {
+				waitQuery, waitKey = "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='settings' AND record_key='pulseDeliveryCursors' FOR UPDATE", workspace
+				return ErrConcurrentWrite
+			}
 			return err
 		}
 		if err := batch.checkCursor(owned, tx, canonicalRaw, canonicalFound); err != nil {
@@ -385,6 +394,9 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 		capture := tx.captureMetadataCommitStampFrom(workspace, baseStamp)
 		if batch != nil {
 			if err := batch.checkAuthority(ctx, tx, baseStamp.workspaceID); err != nil {
+				if errors.Is(err, ErrConcurrentWrite) && tx.dialect != "sqlite" {
+					waitQuery, waitKey = "SELECT 1 FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE", baseStamp.workspaceID
+				}
 				return err
 			}
 		}
@@ -411,7 +423,21 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshPulseSummaryCursor(ctx, workspace))
+	}, func(conflict error) error {
+		// The attempt has rolled back and released the workspace lock.
+		// Queue for just the contended row, then retry on a fresh copy.
+		if waitQuery == "" {
+			return s.refreshPulseSummaryCursor(ctx, workspace)(conflict)
+		}
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		query := waitQuery
+		waitQuery = ""
+		return lockRows(ctx, tx, query, waitKey)
+	})
 	if errors.Is(err, ErrNoMutation) {
 		return nil
 	}
