@@ -234,6 +234,8 @@ func writeSyncWindowUnavailable(w http.ResponseWriter, cause string) {
 
 func writeSyncError(w http.ResponseWriter, err error) {
 	switch {
+	case store.MayHaveCommitted(err):
+		writeUnconfirmed(w, err)
 	case errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrEventAccessStale):
 		cause := "access_forbidden"
 		if errors.Is(err, store.ErrResourceAccessChanged) {

@@ -162,9 +162,9 @@ func TestInvitationWriteResponses(t *testing.T) {
 		{url + "/" + pending.ID + "/resend", ""},
 	} {
 		w := send(f.admin, tc.path, tc.body, func() error { return context.DeadlineExceeded })
-		if w.Code != http.StatusInternalServerError || w.Header().Get("Retry-After") != "" ||
-			!strings.Contains(w.Body.String(), internalErrorMessage) || strings.Contains(w.Body.String(), store.ErrCommitOutcomeUnknown.Error()) || strings.Contains(w.Body.String(), context.DeadlineExceeded.Error()) {
-			t.Errorf("commit reply: status=%d retry=%q, expected a generic internal error", w.Code, w.Header().Get("Retry-After"))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" ||
+			!strings.Contains(w.Body.String(), "write_unconfirmed") || !strings.Contains(w.Body.String(), writeUnconfirmedMessage) || strings.Contains(w.Body.String(), store.ErrCommitOutcomeUnknown.Error()) || strings.Contains(w.Body.String(), context.DeadlineExceeded.Error()) {
+			t.Errorf("commit reply: status=%d retry=%q, expected an unconfirmed write", w.Code, w.Header().Get("Retry-After"))
 		}
 	}
 }

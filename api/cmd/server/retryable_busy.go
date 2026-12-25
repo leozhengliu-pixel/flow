@@ -52,7 +52,7 @@ func setRetryAfter(w http.ResponseWriter, delay time.Duration) bool {
 
 // A checkpoint client uses Retry-After on a 503 to repeat its write.
 func setStoreRetryAfter(w http.ResponseWriter, err error, delay time.Duration) {
-	if !store.MayHaveCommitted(err) {
+	if !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
 		setRetryAfter(w, delay)
 	}
 }
@@ -90,8 +90,24 @@ func databaseUnavailable(err error) bool {
 	return errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err)
 }
 
+const writeUnconfirmedMessage = "The server could not confirm this change"
+
+// A keyed client distinguishes this response from an ordinary busy gateway.
+func writeUnconfirmed(w http.ResponseWriter, err error) {
+	if recorder, ok := w.(*toolRecorder); ok {
+		recorder.failure = err
+	}
+	setCreateReceiptRefused(w, false)
+	w.Header().Del("Retry-After")
+	writeAPIError(w, http.StatusServiceUnavailable, "write_unconfirmed", writeUnconfirmedMessage)
+}
+
 func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	retryAfter := storeBusyRetryAfter(err)
+	if store.MayHaveCommitted(err) || retryAfter > 0 && writeMayHaveCommitted(w) {
+		writeUnconfirmed(w, err)
+		return true
+	}
 	if retryAfter == 0 {
 		return false
 	}
@@ -99,7 +115,7 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 		recorder.failure = err
 	}
 	if databaseUnavailable(err) {
-		if write && errors.Is(err, store.ErrDatabaseUnavailable) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
+		if write && errors.Is(err, store.ErrDatabaseUnavailable) {
 			noteCreateReceiptRefusal(w, err)
 		}
 		if r := apiErrorRequest(w); r != nil {
@@ -110,15 +126,7 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 		return true
 	}
-	if store.MayHaveCommitted(err) {
-		if errors.Is(err, store.ErrWriteLockBusy) {
-			writeError(w, http.StatusServiceUnavailable, "The workspace is busy saving other changes")
-		} else {
-			writeError(w, http.StatusServiceUnavailable, metadataReadBusyMessage)
-		}
-		return true
-	}
-	if write && refusedWrite(err) && !writeMayHaveCommitted(w) {
+	if write && refusedWrite(err) {
 		noteWriteRefusal(w, err)
 		noteCreateReceiptRefusal(w, err)
 		setRetryAfter(w, retryAfter)
@@ -141,12 +149,8 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, store.ErrMetadataWorkBudget) {
 		return false
 	}
-	if store.MayHaveCommitted(err) {
-		writeError(w, http.StatusServiceUnavailable, "The server could not confirm this change")
-		return true
-	}
-	if writeMayHaveCommitted(w) {
-		(&metadataReadGate{}).busy(w, busyDeadlineRetryAfter)
+	if store.MayHaveCommitted(err) || writeMayHaveCommitted(w) {
+		writeUnconfirmed(w, err)
 		return true
 	}
 	if recorder, ok := w.(*toolRecorder); ok {
@@ -168,6 +172,10 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 func writeStoreRefusal(w http.ResponseWriter, err error) bool {
 	if r := apiErrorRequest(w); r != nil && !interactiveWriteRequest(r) {
 		if errors.Is(err, store.ErrMetadataWorkBudget) {
+			if store.MayHaveCommitted(err) || writeMayHaveCommitted(w) {
+				writeUnconfirmed(w, err)
+				return true
+			}
 			writeProjectionBusy(w, busyDeadlineRetryAfter)
 			return true
 		}
@@ -231,7 +239,7 @@ func logReadRefusal(w http.ResponseWriter, err error, retryAfter time.Duration) 
 
 func storeBusyRetryAfter(err error) time.Duration {
 	switch {
-	case errors.Is(err, store.ErrCommitOutcomeUnknown):
+	case store.MayHaveCommitted(err):
 		return 0
 	case errors.Is(err, store.ErrColdMetadataBusy):
 		return store.ColdMetadataBusyRetryAfter
@@ -259,6 +267,10 @@ func storeReadRetryAfter(err error) time.Duration {
 // SCIM and OAuth keep their own error bodies. An exchange that exhausted
 // its database retries can carry both a busy error and a write conflict.
 func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
+	if store.MayHaveCommitted(err) {
+		w.Header().Del("Retry-After")
+		return http.StatusServiceUnavailable, writeUnconfirmedMessage
+	}
 	if delay := storeReadRetryAfter(err); delay > 0 {
 		setStoreRetryAfter(w, err, delay)
 		return http.StatusServiceUnavailable, databaseUnavailableMessage
@@ -279,6 +291,10 @@ func databaseReadUnavailable(err error) bool {
 }
 
 func writeStoreReadUnavailable(w http.ResponseWriter, err error) bool {
+	if store.MayHaveCommitted(err) {
+		writeUnconfirmed(w, err)
+		return true
+	}
 	if storeReadRetryAfter(err) > 0 {
 		if r := apiErrorRequest(w); r != nil && isPublicDirectoryRequest(r) {
 			logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)

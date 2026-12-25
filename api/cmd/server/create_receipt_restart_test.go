@@ -116,7 +116,8 @@ func TestCreateReceiptAfterRefusal(t *testing.T) {
 		failure    error
 		want       int
 	}{
-		{"busy", "/api/documents", store.ErrDatabaseWriteBusy, 1},
+		{"busy", "/api/documents", store.ErrDatabaseWriteBusy, 2},
+		{"commit busy", "/api/documents", errors.Join(store.ErrCommitOutcomeUnknown, store.ErrDatabaseWriteBusy), 1},
 		{"unknown", "/api/documents", driver.ErrBadConn, 1},
 		{"fallback", "/api/issue-records/issue_one/comments", nil, 2},
 	} {
@@ -191,13 +192,12 @@ func TestCreateKeyAfterCommittedStep(t *testing.T) {
 			var first *httptest.ResponseRecorder
 			want := http.StatusServiceUnavailable
 			if test.name == "commit" {
-				want = http.StatusInternalServerError
 				restore := repo.LoseSaveCommitAnswerForTesting(f.key, driver.ErrBadConn)
 				first = post()
 				restore()
-				if first.Header().Get("Retry-After") != "" || !strings.Contains(first.Body.String(), internalErrorMessage) ||
+				if first.Header().Get("Retry-After") != "" || !strings.Contains(first.Body.String(), "write_unconfirmed") || !strings.Contains(first.Body.String(), writeUnconfirmedMessage) ||
 					strings.Contains(first.Body.String(), driver.ErrBadConn.Error()) || strings.Contains(first.Body.String(), store.ErrCommitOutcomeUnknown.Error()) {
-					t.Errorf("expected a generic internal error without a retry hint, got HTTP %d", first.Code)
+					t.Errorf("expected an unconfirmed write without a retry hint, got HTTP %d", first.Code)
 				}
 			} else {
 				repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, run func() error) error {

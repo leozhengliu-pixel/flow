@@ -316,6 +316,8 @@ func (s *server) stageDocumentSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func writeDocumentCheckpointError(w http.ResponseWriter, err error) {
 	switch {
+	case store.MayHaveCommitted(err):
+		writeUnconfirmed(w, err)
 	case errors.Is(err, store.ErrDocumentCheckpointConflict), errors.Is(err, store.ErrConcurrentWrite):
 		writeError(w, http.StatusConflict, "Document checkpoint changed")
 	case errors.Is(err, errInvalidDocumentDelta), errors.Is(err, boundedcrdt.ErrInvalidUpdate):

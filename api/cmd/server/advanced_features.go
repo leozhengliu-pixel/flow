@@ -1039,7 +1039,7 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		store.TraceMutationStage(r.Context(), "notification_emails")
 	}
 	if w != nil {
-		if errors.Is(err, store.ErrDatabaseWriteBusy) && (store.MayHaveCommitted(err) || !errors.Is(err, store.ErrDocumentSavePendingCheckpoint)) {
+		if store.MayHaveCommitted(err) || errors.Is(err, store.ErrDatabaseWriteBusy) && !errors.Is(err, store.ErrDocumentSavePendingCheckpoint) {
 			writeStoreBusy(w, err)
 		} else if errors.Is(err, errConflict) {
 			writeVersionConflict(w, s.withDocumentVersions(r, current))

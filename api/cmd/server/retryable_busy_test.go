@@ -141,7 +141,8 @@ func TestDocumentSaveReadDeadlineResponse(t *testing.T) {
 		retry  string
 	}{
 		{"before write", store.PreWriteDatabaseError(context.DeadlineExceeded), http.StatusServiceUnavailable, "2"},
-		{"unknown outcome", context.DeadlineExceeded, http.StatusInternalServerError, ""},
+		{"bare deadline", context.DeadlineExceeded, http.StatusInternalServerError, ""},
+		{"unknown outcome", errors.Join(store.ErrCommitOutcomeUnknown, context.DeadlineExceeded), http.StatusServiceUnavailable, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -335,6 +336,17 @@ func TestUnknownCommitDoesNotRestartWrite(t *testing.T) {
 	err := errors.Join(store.ErrCommitOutcomeUnknown, store.ErrResourceAccessChanged, sql.ErrConnDone)
 	if (&server{}).restartWrite(r, err) || deferAuthorizationRetry(r, err) || restart.rolledBack || storeBusyRetryAfter(err) != 0 {
 		t.Fatal("unknown commit invited another write")
+	}
+	for _, respond := range []func(http.ResponseWriter, error){
+		func(w http.ResponseWriter, err error) { writeStoreFailure(w, err, "failure") },
+		func(w http.ResponseWriter, err error) { writeAdmissionDenied(w, r, err) },
+		issueRecordsError, writeDocumentCheckpointError,
+	} {
+		w := httptest.NewRecorder()
+		respond(w, err)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "write_unconfirmed") {
+			t.Errorf("commit response: %d %v %s", w.Code, w.Header(), w.Body)
+		}
 	}
 }
 

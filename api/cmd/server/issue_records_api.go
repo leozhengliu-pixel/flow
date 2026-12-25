@@ -1187,6 +1187,10 @@ func (s *server) authorizeIssueAssignee(w http.ResponseWriter, r *http.Request, 
 // issueRecordsErrorFor classifies retryable errors and logs the cause without
 // including the error text or request data.
 func issueRecordsErrorFor(w http.ResponseWriter, r *http.Request, err error) {
+	if store.MayHaveCommitted(err) {
+		writeUnconfirmed(w, err)
+		return
+	}
 	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
