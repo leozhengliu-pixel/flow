@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue edits release workspace data before loading replacement records and before committing.
 - Issue edits can finish while a workspace is created or a workflow state is removed.
 - You can edit labels and milestones when a label or project ID is too long for a separate metadata row.
 - Unknown issue targets now return a validation error without retrying the write.

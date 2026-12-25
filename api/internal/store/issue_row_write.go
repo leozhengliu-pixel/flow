@@ -499,9 +499,14 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	if err != nil {
 		return err
 	}
-	if source != nil {
-		defer source.Release()
+	releaseSource := func() {
+		if source != nil {
+			source.Release()
+			source = nil
+		}
+		stored = domain.Bootstrap{}
 	}
+	defer releaseSource()
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
@@ -630,6 +635,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			}
 		}
 	} else {
+		releaseSource()
 		if err := rows.load(ctx); err != nil {
 			return err
 		}
@@ -643,7 +649,6 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		if err != nil {
 			return err
 		}
-		defer source.Release()
 	}
 
 	fields := issueRecordCallbackFields(w.scope.Payload)
@@ -679,6 +684,15 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		return err
 	}
 	defer editor.close()
+	// Both commit paths have finished reading the inputs. The event and
+	// realtime payloads own their bytes, and publication reads no input source.
+	commit := func() error {
+		editor.close()
+		inputs.close()
+		states.close()
+		releaseSource()
+		return w.commit(ctx, tx)
+	}
 	editor.liveMembers = true
 	metadata.Activities = map[string][]domain.ActivityEvent{}
 	metadata.Comments = map[string][]domain.Comment{}
@@ -724,7 +738,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		if receiptErr := writeChatMutationReceipt(ctx, tx, w.workspace, w.actor.ID, w.mutationKey, receipt); receiptErr != nil {
 			return receiptErr
 		}
-		if commitErr := w.commit(ctx, tx); commitErr != nil {
+		if commitErr := commit(); commitErr != nil {
 			return commitErr
 		}
 		return err
@@ -858,7 +872,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		return err
 	}
 	metadataWritten := tx.metadataWritten
-	if err := w.commit(ctx, tx); err != nil {
+	if err := commit(); err != nil {
 		return err
 	}
 	if w.scope.RebaseVersion != nil {
