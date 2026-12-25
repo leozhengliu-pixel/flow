@@ -104,7 +104,7 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 		return nil, nil
 	}
 	if doc.ID != in.entry.ResourceID || doc.ID == "" || !utf8.ValidString(doc.ID) || !validMetadataKey(RecordKey{"documents", doc.ID}) {
-		return nil, ErrBoundedMetadataCoverage
+		return nil, nil
 	}
 	f.id = doc.ID
 	// The row and the payload must identify the same document. A prior
@@ -161,6 +161,10 @@ func (f *documentRestoreFence) lock(ctx context.Context, a *smallRecordAttempt, 
 		}
 	}
 	if err := a.lockArrayRecord(ctx, f.entry.key.Kind, f.entry.key.ID); err != nil {
+		if errors.Is(err, ErrMetadataFieldInline) {
+			// Reselect the entry from the complete field on the next attempt.
+			return errMutationCopyStale
+		}
 		return err
 	}
 	f.insert.restore = f.entry
