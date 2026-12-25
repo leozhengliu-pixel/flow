@@ -184,10 +184,14 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		// before that is only for a request whose policy still holds: a
 		// revoked one learns neither the row nor the reason. A database error
 		// or a lost race says nothing, and may have ended the transaction.
+		var prioritySource *metadataLogicalSource
+		if priority {
+			prioritySource = source
+		}
 		locked, checked := false, false
 		checkPolicy := func() error {
 			checked = true
-			err := s.validateIssuePointWrite(ctx, tx, workspace)
+			err := s.validateIssuePointWrite(ctx, tx, workspace, prioritySource)
 			if err != nil {
 				result = domain.Issue{}
 			}
@@ -625,7 +629,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				}
 				return beforeCommitReadError(ctx, err)
 			}
-			if err := verify(readAuthzEpoch(ctx, tx, read.pointStamp.workspaceID)); err != nil {
+			if err := verify(s.issuePointEpoch(ctx, tx, read, prioritySource)); err != nil {
 				checked = true
 				return err
 			}

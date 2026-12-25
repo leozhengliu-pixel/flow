@@ -269,7 +269,7 @@ func (f authzEpochLockFixture) epoch(t *testing.T) string {
 func (f authzEpochLockFixture) issueCheck(ctx context.Context, repo *SQLiteStore, tx *sqlTx, neutral bool, epoch string) error {
 	read := &IssueWriteAuthorizationRead{owner: &ResourceRead{store: repo}, query: IssueRecordQuery{Workspace: f.workspace},
 		pointPolicy: true, pointPolicyNeutral: neutral, pointStamp: copyStamp{workspaceID: f.workspaceID}, pointEpoch: epoch}
-	return repo.validateIssuePointWrite(context.WithValue(ctx, issuePointWritePolicyKey{}, read), tx, f.workspace)
+	return repo.validateIssuePointWrite(context.WithValue(ctx, issuePointWritePolicyKey{}, read), tx, f.workspace, nil)
 }
 
 // editorCheck is the epoch check of an optimistic editor save.

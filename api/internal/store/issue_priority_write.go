@@ -66,6 +66,23 @@ func (s *SQLiteStore) issueInputSource(ctx context.Context, workspace string, sr
 	return src, nil
 }
 
+// Cycle settings can change without advancing the authorization epoch.
+// For priority edits read both the epoch and the retained image's revision
+// after locking the issue, before running any automation.
+func (s *SQLiteStore) issuePointEpoch(ctx context.Context, tx *sqlTx, read *IssueWriteAuthorizationRead, priority *metadataLogicalSource) (string, error) {
+	if priority == nil {
+		return readAuthzEpoch(ctx, tx, read.pointStamp.workspaceID)
+	}
+	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, tx, read.query.Workspace)
+	if err == nil && stamp.workspaceID != read.pointStamp.workspaceID {
+		return "", ErrAuthForbidden
+	}
+	if err == nil && (priority.behind.Load() || priority.Stamp() != stamp) {
+		return "", errMutationCopyStale
+	}
+	return epoch, err
+}
+
 // A priority edit leaves progress contributions unchanged. An empty history
 // still needs its first point. Schedule it before the callback or roll back
 // and use the synchronous writer, never replay a callback for this fallback.
