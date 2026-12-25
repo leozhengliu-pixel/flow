@@ -1151,7 +1151,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.logical, sources = sources, r.logical
 	for key, old := range sources {
 		if current := r.logical[key]; current == nil || current.Stamp().workspaceID != old.Stamp().workspaceID {
-			r.forgetUnpublished(key)
+			r.forgetWorkspaceMemos(key)
 		}
 	}
 	s.lastWorkspaceKey, s.viewer = lastWorkspace, viewer

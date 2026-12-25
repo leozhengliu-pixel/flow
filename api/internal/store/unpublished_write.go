@@ -103,7 +103,9 @@ func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
 	return ok && !mark.(*unpublishedWrite).passive
 }
 
-func (r *metadataResidency) forgetUnpublished(workspace string) {
+func (r *metadataResidency) forgetWorkspaceMemos(workspace string) {
+	delete(r.documentDisplay, workspace)
+	r.journalRepairFailed.Delete(workspace)
 	if _, ok := r.unpublished.LoadAndDelete(workspace); ok {
 		r.wakeRepair(workspace)
 	}

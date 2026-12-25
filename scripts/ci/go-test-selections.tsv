@@ -168,6 +168,7 @@ dialect	./cmd/server	TestBackgroundColdContext
 dialect	./cmd/server	TestBackgroundColdWork
 dialect	./cmd/server	TestBackgroundOutputScope
 dialect	./cmd/server	TestBackgroundRepairBackoff
+dialect	./cmd/server	TestBackgroundRepairDefaultSave
 dialect	./cmd/server	TestBackgroundRepairLifetime
 dialect	./cmd/server	TestBackgroundRepairOverlap
 dialect	./cmd/server	TestBackgroundRepairProgress
@@ -1594,6 +1595,7 @@ dialect	./internal/store	TestAuthzEpochLockMissingIssueRowRace
 dialect	./internal/store	TestAuthzEpochLockPolicyWriterExcludesSharedWriters
 dialect	./internal/store	TestAuthzEpochLockPolicyWritersDoNotDeadlock
 dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
+dialect	./internal/store	TestBackgroundRepairCatalogRemoval
 dialect	./internal/store	TestBackgroundRepairCoverage
 dialect	./internal/store	TestBackgroundRepairFollowedSave
 dialect	./internal/store	TestBackgroundRepairMissingWorkspace

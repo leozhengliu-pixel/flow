@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestBackgroundRepairUnknownCommit(t *testing.T) {
@@ -229,5 +230,22 @@ func TestBackgroundRepairMissingWorkspace(t *testing.T) {
 				t.Fatal("removed workspace still present")
 			}
 		})
+	}
+}
+
+func TestBackgroundRepairCatalogRemoval(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	r := view.metadataResidency
+	view.markUnpublished(ws)
+	r.documentDisplay = map[string]*documentDisplayMemo{ws: {}}
+	r.journalRepairFailed.Store(ws, time.Now())
+	removeRepairWorkspace(t, f, ws)
+	if err := view.ReloadAllWorkspaces(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, failed := r.journalRepairFailed.Load(ws)
+	_, display := r.documentDisplay[ws]
+	if failed || display || view.WorkspaceUnpublished(ws) || view.HasWorkspace(ws) {
+		t.Fatalf("removed workspace retained state, failed %t, display %t", failed, display)
 	}
 }

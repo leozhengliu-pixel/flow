@@ -301,3 +301,38 @@ func TestUnpublishedRefreshUnderWrites(t *testing.T) {
 		t.Fatal("next reader did not install the last write", err)
 	}
 }
+
+func TestBackgroundRepairDefaultSave(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	f, d := repairFixture(t)
+	repo := f.repository
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{
+		Mode: "standalone", Addrs: []string{miniredis.RunT(t).Addr()}, Prefix: d.workspace, ConnectTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	s := &server{store: repo, authDisabled: true, coordinator: coordinator, uploadPath: t.TempDir()}
+	s.coordinationStarted.Store(true)
+	handler := newTestHandler(t, s)
+	if !s.copyFollowsPeers() || repo.DefaultWorkspaceKey() != d.workspace {
+		t.Fatal("expected peer synchronization and the fixture as default")
+	}
+	var unlock func()
+	defer store.SetResidentWriteBeforeCommitForTesting(func() {
+		if unlock == nil {
+			unlock = repo.HoldWriteLockForTesting()
+			t.Cleanup(unlock)
+		}
+	})()
+	// Both requests omit the workspace. The reader checks only local marks.
+	requestJSON[domain.Document](t, handler, http.MethodPatch, d.path, map[string]string{"title": "Default save"}, http.StatusOK)
+	if unlock == nil || !repo.WorkspaceNeedsRefresh(d.workspace) {
+		t.Fatal("default workspace missing the pending save")
+	}
+	unlock()
+	if doc := requestJSON[domain.Document](t, handler, http.MethodGet, d.path, nil, http.StatusOK); doc.Title != "Default save" {
+		t.Fatal("default workspace read did not include the save")
+	}
+}
