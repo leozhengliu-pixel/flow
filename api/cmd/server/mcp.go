@@ -545,7 +545,11 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	if errors.As(err, &busy) && busy.afterCommit {
 		return err
 	}
-	if agentChangeToolAccess()[agentToolBaseName(tool)] == "write" && refusedWrite(err) {
+	access := agentChangeToolAccess()[agentToolBaseName(tool)]
+	if access == "write" && databaseUnavailable(err) {
+		return &toolBusyError{cause: err, message: databaseUnavailableMessage}
+	}
+	if access == "write" && refusedWrite(err) {
 		if store.WriteMayHaveCommitted(ctx) {
 			return &toolBusyError{cause: err, afterCommit: true}
 		}
@@ -559,7 +563,7 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 		return err
 	}
 	var projection workspaceProjectionError
-	read := errors.As(err, &projection) || agentChangeToolAccess()[agentToolBaseName(tool)] == "read"
+	read := errors.As(err, &projection) || access == "read"
 	if read && (storeReadRetryAfter(err) > 0 || store.InteractiveWrite(ctx) && isRetryableBusy(err)) {
 		return &toolBusyError{cause: err}
 	}

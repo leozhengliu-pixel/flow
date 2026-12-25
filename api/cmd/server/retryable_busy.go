@@ -79,6 +79,10 @@ func writeMayHaveCommitted(w http.ResponseWriter) bool {
 	}
 }
 
+func databaseUnavailable(err error) bool {
+	return errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err)
+}
+
 func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	retryAfter := storeBusyRetryAfter(err)
 	if retryAfter == 0 {
@@ -87,20 +91,23 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	if recorder, ok := w.(*toolRecorder); ok {
 		recorder.failure = err
 	}
-	if write && refusedWrite(err) && !writeMayHaveCommitted(w) {
-		noteWriteRefusal(w, err)
-		noteCreateReceiptRefusal(w, err)
-		setRetryAfter(w, retryAfter)
-		writeError(w, http.StatusServiceUnavailable, writeLockBusyMessage)
-		return true
-	}
-	if errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
+	if databaseUnavailable(err) {
+		if write && errors.Is(err, store.ErrDatabaseUnavailable) && !writeMayHaveCommitted(w) {
+			noteCreateReceiptRefusal(w, err)
+		}
 		if r := apiErrorRequest(w); r != nil {
 			slog.WarnContext(r.Context(), "database unavailable",
 				"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err))
 		}
 		setRetryAfter(w, retryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
+		return true
+	}
+	if write && refusedWrite(err) && !writeMayHaveCommitted(w) {
+		noteWriteRefusal(w, err)
+		noteCreateReceiptRefusal(w, err)
+		setRetryAfter(w, retryAfter)
+		writeError(w, http.StatusServiceUnavailable, writeLockBusyMessage)
 		return true
 	}
 	(&metadataReadGate{}).busy(w, retryAfter)
@@ -246,7 +253,7 @@ func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
 }
 
 func databaseReadUnavailable(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err)
+	return errors.Is(err, context.DeadlineExceeded) || databaseUnavailable(err)
 }
 
 func writeStoreReadUnavailable(w http.ResponseWriter, err error) bool {

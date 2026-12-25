@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -223,7 +224,55 @@ func refuseToolWrite(s *server) {
 	s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(context.Context, string, func() error) error { return coordination.ErrWorkspaceLockBusy }))
 }
 
+func TestToolRequestDatabaseUnavailable(t *testing.T) {
+	logs := captureServerLogs(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondMutation(w, store.ErrDatabaseUnavailable, http.StatusCreated, nil)
+	})
+	w := httptest.NewRecorder()
+	capture := &createResponseWriter{ResponseWriter: w}
+	apiErrorEnvelope(handler).ServeHTTP(capture, httptest.NewRequest(http.MethodPost, "/api/documents", nil))
+	if w.Code != 503 || w.Header().Get("Retry-After") != "2" || !strings.Contains(w.Body.String(), databaseUnavailableMessage) ||
+		!strings.Contains(logs.String(), "database unavailable") || !capture.refused {
+		t.Errorf("database refusal: %d %s, release=%t", w.Code, w.Body.String(), capture.refused)
+	}
+	_, err := invokeJSONHandler(t.Context(), http.MethodPost, nil, nil, handler)
+	for _, cause := range []error{err, store.ErrDatabaseUnavailable} {
+		got := publicToolError(t.Context(), "save_document", cause)
+		if !errors.Is(got, store.ErrDatabaseUnavailable) || got.Error() != databaseUnavailableMessage {
+			t.Errorf("tool outage: %v", got)
+		}
+	}
+}
+
 func TestToolRequestWriteLog(t *testing.T) {
+	t.Run("database unavailable", func(t *testing.T) {
+		s, actor := toolWaitFixture(t)
+		s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(context.Context, string, func() error) error {
+			return store.ErrDatabaseUnavailable
+		}))
+		defer s.store.SetWorkspaceCoordinator(nil)
+		logs := captureServerLogs(t)
+		message := mcpToolErrorText(t, toolDocumentCall(t, s, actor, "outage"))
+		if message != databaseUnavailableMessage || !strings.Contains(logs.String(), "database unavailable") ||
+			!strings.Contains(logs.String(), "cause=database_unavailable") || !strings.Contains(logs.String(), "tool=save_document") {
+			t.Errorf("tool database refusal: %s", message)
+		}
+		s.store.SetWorkspaceCoordinator(nil)
+		mcpSuccessfulReceipt(t, toolDocumentCall(t, s, actor, "outage"))
+
+		// A lost connection by itself cannot confirm a refusal.
+		s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(context.Context, string, func() error) error {
+			return driver.ErrBadConn
+		}))
+		if message := mcpToolErrorText(t, toolDocumentCall(t, s, actor, "unknown")); message != databaseUnavailableMessage {
+			t.Fatal(message)
+		}
+		s.store.SetWorkspaceCoordinator(nil)
+		if message := mcpToolErrorText(t, toolDocumentCall(t, s, actor, "unknown")); message != createPendingMessage {
+			t.Fatal(message)
+		}
+	})
 	s, actor := toolWaitFixture(t)
 	refuseToolWrite(s)
 	defer s.store.SetWorkspaceCoordinator(nil)

@@ -71,6 +71,10 @@ func logToolFailure(ctx context.Context, name string, started time.Time, err err
 	}
 	tool := logToolName(name)
 	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
+	if databaseUnavailable(err) {
+		logger.WarnContext(ctx, "database unavailable", "tool", tool, "cause", requestErrorCode(err))
+		return
+	}
 	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.WriteMayHaveCommitted(ctx) {
 		stage, cause := writeRefusalStage(err)
 		telemetry.RecordWriteRefusal(ctx, stage, cause)
