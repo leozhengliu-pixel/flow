@@ -454,7 +454,7 @@ func TestFirstProjectLocksRootBeforeVersion(t *testing.T) {
 
 func TestPointProjectCreateWithoutIndex(t *testing.T) {
 	f, view, workspace := coldIncrementalFixture(t)
-	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "project creation")
 	const id = "project-without-index"
 	source, err := view.retainMetadataLogicalSource(ctx, workspace)
 	if err != nil {
