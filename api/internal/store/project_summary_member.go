@@ -111,9 +111,11 @@ func (m *summaryMemberWrite) readDirectory(ctx context.Context, a *smallRecordAt
 	}
 	if !resourceWireEqual(user, actor) {
 		// The live account already matched this request. Let the ordinary
-		// scoped writer refresh stale display fields before the callback,
+		// scoped writer refresh stale account fields before the callback,
 		// without accepting changed directory grants or a different ID.
+		// Confirming an address does not reach the directory by itself.
 		user.Name, user.DisplayName, user.AvatarURL = actor.Name, actor.DisplayName, actor.AvatarURL
+		user.Email, user.EmailVerified = actor.Email, actor.EmailVerified
 		if resourceWireEqual(user, actor) {
 			traceMark(ctx, "summary-fallback-profile")
 			return errProjectSummaryScope
