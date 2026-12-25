@@ -170,7 +170,13 @@ func (s *server) readmitAttachmentSession(r *http.Request) (context.Context, err
 		feature != "" && !workspaceFeatureEnabled(data.WorkspaceSettings, feature) {
 		return nil, store.ErrAuthForbidden
 	}
-	if failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, s.policyPrincipalFor(ctx, r), false); failure != nil {
+	principal := s.policyPrincipalFor(ctx, r)
+	if !principal.found && principal.err == nil {
+		// An in-process tool carries the verified session without a cookie.
+		principal.auth, principal.err = s.store.SessionAuthentication(ctx, credential.sessionToken)
+		principal.found = principal.err == nil
+	}
+	if failure := s.workspaceAuthenticationFailure(ctx, workspace, data, role, principal, false); failure != nil {
 		if failure.cause != nil {
 			return nil, failure.cause
 		}
