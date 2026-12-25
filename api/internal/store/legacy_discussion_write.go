@@ -586,7 +586,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		}
 		written = true
 		if err := publication.Install(); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
 		}
 		committed, realtime = event, nextRealtime
 		traceMark(ctx, "persist")

@@ -549,7 +549,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		}
 		written = true
 		if err := publication.Install(); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
 		}
 		committed, realtime = nextEvent, nextRealtime
 		publicationWork, sinkTransferred = sinkWork, true

@@ -517,7 +517,12 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			defer telemetry.Begin(ctx, telemetry.MetadataPublicationInstall).End()
 			metadataWritten = tx.metadataWritten
 			if install != nil {
-				return install()
+				if err := install(); err != nil {
+					if session {
+						return binding.commitFailure(ctx, true, err)
+					}
+					s.noteMissedInstall(ctx, workspace, err)
+				}
 			}
 			return nil
 		}, check); err != nil {

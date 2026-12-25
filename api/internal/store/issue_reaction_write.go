@@ -585,7 +585,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 			return err
 		}
 		if err := publication.Install(); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
 		}
 		traceMark(ctx, "persist")
 		metadataWritten = tx.metadataWritten

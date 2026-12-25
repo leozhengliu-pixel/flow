@@ -463,7 +463,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 		tx.commitStarted = !commitRolledBack(err)
 		if tx.commitStarted && tx.database != nil && tx.database.store != nil {
-			tx.markUnpublishedWorkspaces(tx.database.store, revisions)
+			tx.markUnpublishedWorkspaces(tx.database.store, revisions, true)
 		}
 		if tx.commitStarted && !tx.readOnly {
 			return fmt.Errorf("%w: %w", ErrCommitOutcomeUnknown, err)
@@ -509,7 +509,12 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		for _, capture := range tx.metadataCommitStamps {
 			capture.ready = true
 		}
-		err = install()
+		if installErr := install(); installErr != nil {
+			slog.ErrorContext(tx.context(), "committed metadata installation failed", "error", installErr)
+			if tx.database != nil && tx.database.store != nil {
+				tx.markUnpublishedWorkspaces(tx.database.store, revisions, false)
+			}
+		}
 	}
 	if len(tx.sequencing) != 0 {
 		sequencing := telemetry.Begin(tx.ctx, telemetry.CommitEvents)
@@ -985,21 +990,25 @@ func mysqlDSN(raw string) (string, error) {
 	return fmt.Sprintf("%s@tcp(%s)/%s?%s", credentials, parsed.Host, strings.TrimPrefix(parsed.Path, "/"), query.Encode()), nil
 }
 
+func (d *sqlDatabase) execTx(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return result, err
+	}
+	return result, tx.Commit()
+}
+
 func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == d {
 		return nil, errors.New("cannot write inside a workspace read snapshot")
 	}
 	if (d.journalReady.Load() || d.appCapture.Load()) && journalWriteStatement(query) {
-		tx, err := d.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		result, err := tx.ExecContext(ctx, query, args...)
-		if err != nil {
-			return result, err
-		}
-		return result, tx.Commit()
+		return d.execTx(ctx, query, args...)
 	}
 	if _, err := d.admitRawUTF8(ctx, d.DB, false, args); err != nil {
 		return nil, err
