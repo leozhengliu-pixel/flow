@@ -115,12 +115,15 @@ func TestProjectWriterWorkspaceIdentity(t *testing.T) {
 		}
 	})
 	t.Run("initiative links", func(t *testing.T) {
+		// The summary fixture has Unicode escapes, which select the general
+		// merge path. Use a row eligible for the link update.
+		project := documentPointStoredProject(t, f, "ci-project-00")
 		base := &coldPublishBase{workspace: workspace, source: source, state: source.fenceState.Load()}
 		writer := &SQLiteStore{coldWrite: &coldFullWrite{source: source, publishBase: base}}
 		tx := beginFenceTx(t, f.SQLiteStore)
-		after := before
+		after := project
 		after.Initiatives = []string{"ci-initiative-0"}
-		wrote, err := writer.writeInitiativeProjectLinks(ctx, tx, workspace, []domain.Project{before}, []domain.Project{after})
+		wrote, err := writer.writeInitiativeProjectLinks(ctx, tx, workspace, []domain.Project{project}, []domain.Project{after})
 		if wrote || !errors.Is(err, ErrConcurrentWrite) || tx.writeErr != err {
 			t.Fatalf("initiative links wrote=%v, error %v, transaction retained %v", wrote, err, tx.writeErr)
 		}
