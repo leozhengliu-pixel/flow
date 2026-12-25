@@ -82,8 +82,16 @@ func TestSettingsFenceHTTP(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.InterfaceTheme != "dark" {
 		t.Fatal("workspace read omitted the saved theme")
 	}
+	// Duplicate username spellings are rejected before taking the workspace lock.
+	if w := f.send(t.Context(), http.MethodPatch, path, `{"Username":"one","username":"two"}`); w.Code != http.StatusBadRequest || f.lock.calls.Load() != 0 {
+		t.Fatalf("duplicate username status=%d locks=%d", w.Code, f.lock.calls.Load())
+	}
 	// Username edits in any case bypass the fenced path and still enforce validation.
-	for _, patch := range []string{`{"Username":"bad name"}`, `{"USERNAME":"bad name"}`, `{"Username":"one","username":"two"}`} {
+	if w := f.send(t.Context(), http.MethodPatch, path, `{"Username":"bad name"}`); w.Code == http.StatusOK || f.lock.calls.Load() == 0 {
+		t.Fatalf("noncanonical username stayed on fenced path: status=%d locks=%d", w.Code, f.lock.calls.Load())
+	}
+	f.reader.SetWorkspaceCoordinator(f.peer.coordinator)
+	for _, patch := range []string{`{"Username":"bad name"}`, `{"USERNAME":"bad name"}`} {
 		if w := f.send(t.Context(), http.MethodPatch, path, patch); w.Code != http.StatusBadRequest {
 			t.Fatalf("username field %s status=%d", patch, w.Code)
 		}
