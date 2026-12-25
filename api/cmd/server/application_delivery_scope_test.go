@@ -154,7 +154,7 @@ func TestApplicationNotificationDeliveriesFollowTeams(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.s.sweepAppUserNotifications(t.Context(), f.workspace, now)
-			f.s.dispatchAppAssignmentNotifications(f.workspace, domain.DomainEvent{
+			f.s.dispatchAppAssignmentNotifications(t.Context(), f.workspace, domain.DomainEvent{
 				ID: id + "-assigned", Type: "issue.updated", AggregateID: issue.ID, ActorID: viewer.ID, CreatedAt: now, PreviousValues: json.RawMessage(`{"assignee":null}`),
 			}, map[string]any{"assignee": map[string]any{"id": f.installed.UserID}})
 			for event, text := range map[string]string{"notification:" + id + ":": "Notified comment", "notification:" + id + "-assigned": "Notified issue"} {
@@ -358,7 +358,7 @@ func TestApplicationDeliveriesOfANewPublicTeam(t *testing.T) {
 	assign := func(t *testing.T, hook domain.Webhook, team domain.Team, name string) (domain.WebhookDelivery, bool) {
 		t.Helper()
 		issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + name, "teamId": team.ID}, http.StatusCreated)
-		f.s.dispatchAppAssignmentNotifications(f.workspace, domain.DomainEvent{
+		f.s.dispatchAppAssignmentNotifications(t.Context(), f.workspace, domain.DomainEvent{
 			ID: name, Type: "issue.updated", AggregateID: issue.ID, ActorID: viewer.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`),
 		}, map[string]any{"assignee": map[string]any{"id": f.installed.UserID}})
 		return f.delivery(t, hook, "notification:"+name)
@@ -512,7 +512,7 @@ func TestApplicationDeliveriesDoNotWaitForTheReconcile(t *testing.T) {
 			for _, team := range []domain.Team{f.team, f.other} {
 				event := name + "-" + team.Key
 				issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + event, "teamId": team.ID}, http.StatusCreated)
-				f.s.dispatchAppAssignmentNotifications(f.workspace, domain.DomainEvent{
+				f.s.dispatchAppAssignmentNotifications(t.Context(), f.workspace, domain.DomainEvent{
 					ID: event, Type: "issue.updated", AggregateID: issue.ID, ActorID: viewer.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`),
 				}, map[string]any{"assignee": map[string]any{"id": f.installed.UserID}})
 				if _, queued := f.delivery(t, hook, "notification:"+event); queued != slices.Contains(spec.teams, team.ID) {
@@ -644,7 +644,7 @@ func TestApplicationNotificationsOfAnUnreadIssue(t *testing.T) {
 	for name, team := range map[string]string{"own": f.team.ID, "foreign": f.other.ID} {
 		issues[name] = requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + name, "teamId": team}, http.StatusCreated).ID
 	}
-	f.s.queueAppUserNotification(t.Context(), f.workspace, "organization", hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
+	f.s.queueAppUserNotification(t.Context(), f.workspace, f.s.store.MustWorkspaceID(f.workspace), hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
 	delivery, found := f.delivery(t, hook, "notification:removed")
 	if !found || delivery.PublicTeamIDs != nil {
 		t.Fatalf("queued=%t teams=%v, want unrecorded teams", found, delivery.PublicTeamIDs)

@@ -51,7 +51,27 @@ func (s *SQLiteStore) BeginApplicationWebhookSweepRead(ctx context.Context, work
 			read.Close()
 		}
 	}()
-	err = read.field("webhooks").Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+	hooks := read.field("webhooks")
+	if s.sharedEventReceivers(ctx) != nil {
+		// A committed event goes to the receivers SQL has, see eventReceivers.
+		installed, found, err := s.BeginInstalledMetadataRead(ctx, workspace)
+		if err != nil {
+			return nil, true, err
+		}
+		if !found {
+			read.Close()
+			return nil, false, nil
+		}
+		receivers, err := s.eventReceivers(ctx, installed, "webhooks")
+		installed.Close()
+		if err != nil {
+			return nil, true, err
+		}
+		read.release = append(read.release, receivers.Release)
+		index, _, _ := metadataLogicalField("webhooks")
+		hooks = receivers.fields[index]
+	}
+	err = hooks.Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		var enabled, audit, application, subscribed bool
 		err := record.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
 			switch key.String() {

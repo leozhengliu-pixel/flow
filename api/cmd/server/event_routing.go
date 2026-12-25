@@ -27,13 +27,14 @@ const (
 // once per webhook and event, Slack posts start after the step's last read,
 // and each loop is remembered here.
 type routedEvent struct {
-	workspace string
-	event     domain.DomainEvent
-	step      int             // The first unfinished step of routeEvent.
-	prepared  bool            // Application webhooks know of the event.
-	loops     map[string]bool // Loops this event started or was refused by.
-	failed    error           // Steps that gave up on the event.
-	copied    error           // Why the installed copy stood in for SQL.
+	workspace   string
+	workspaceID string
+	event       domain.DomainEvent
+	step        int             // The first unfinished step of routeEvent.
+	prepared    bool            // Application webhooks know of the event.
+	loops       map[string]bool // Loops this event started or was refused by.
+	failed      error           // Steps that gave up on the event.
+	copied      error           // Why the installed copy stood in for SQL.
 }
 
 func (e *routedEvent) size() int {
@@ -62,7 +63,7 @@ type waitingEvents struct {
 // overtake events of its entity that still wait: keeping the order would need
 // more memory or a wait on the request path.
 func (s *server) dispatchDomainEvent(workspace string, event domain.DomainEvent) {
-	routed := &routedEvent{workspace: workspace, event: event}
+	routed := &routedEvent{workspace: workspace, workspaceID: s.store.MustWorkspaceID(workspace), event: event}
 	if s.waitWithEntity(routed) {
 		return
 	}
@@ -77,14 +78,18 @@ func (s *server) dispatchDomainEvent(workspace string, event domain.DomainEvent)
 // was refused work room and this is not the last attempt. Once the event is
 // done, one log line and a counter tell of receivers it may have missed.
 func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) error {
+	if e.workspaceID == "" {
+		e.workspaceID = s.store.MustWorkspaceID(e.workspace)
+	}
+	ctx = store.WithDeliveryWorkspace(ctx, e.workspaceID)
 	steps := []struct {
 		name string
 		run  func(context.Context, *routedEvent) error
-	}{{"webhooks", s.dispatchWebhookEvent}, {"team Slack", s.dispatchTeamSlackEvent}, {"loops", s.dispatchLoopTriggers}}
+	}{{"assignments", s.dispatchAssignmentEvent}, {"webhooks", s.dispatchWebhookEvent}, {"team Slack", s.dispatchTeamSlackEvent}, {"loops", s.dispatchLoopTriggers}}
 	resource, _ := classifyWebhookEvent(e.event.Type)
 	ctx, done := s.store.WithEventReceivers(ctx, store.EventReach{
-		Webhooks: e.step == 0 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
-		Slack:    e.step <= 1 && teamSlackEvent(e.event),
+		Webhooks: e.step <= 1 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
+		Slack:    e.step <= 2 && teamSlackEvent(e.event),
 		Loops:    loopEventCandidate(e.event),
 	}, last)
 	defer func() {

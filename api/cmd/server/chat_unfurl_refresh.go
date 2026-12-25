@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Link preview refresh. The platform caches the preview it got for a link
@@ -120,7 +121,7 @@ func (s *server) queueChatPreviewRefresh(ctx context.Context, workspace string, 
 			return err
 		}
 		key := chatKey(record.ConnectionID, "preview", event.ID)
-		raw, _ := json.Marshal(chatNotificationJob{Kind: chatPreviewRefreshKind, PreviewResource: resource})
+		raw, _ := json.Marshal(chatNotificationJob{WorkspaceID: store.DeliveryWorkspaceID(ctx), Kind: chatPreviewRefreshKind, PreviewResource: resource})
 		if _, err := s.store.EnqueueChatJob(ctx, domain.ChatJob{ID: "chat_job_" + key, WorkspaceKey: workspace, ConnectionID: record.ConnectionID, Kind: "notification", DedupKey: key, Payload: raw, RunAt: time.Now().UTC()}); err != nil {
 			return err
 		}

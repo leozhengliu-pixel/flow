@@ -171,7 +171,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// writer's own transaction and retains no reader or metadata source.
 		"workflow_run_write.go": "35064a92a3a68c37f006450715a8cab0e55a0111f62a5b0854ed812d1c5d9b06",
 		"issue_records.go":      "5124595e67db39c5ddf80557f444f361071a1cecbf73d48e411a307aac0fe403",
-		"issue_query.go":        "6dadaae4de4537374edd547942ade59c6a60f45755c5084177e712fa17c6cfa6",
+		"issue_query.go":        "efe0e884fd2d20d18424fa3d48b82764cfad3d986e7ac1ab6ec368bddc72e1e5",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -199,7 +199,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		// Only a matching pinned reader supplies an epoch. Policy reads and final live checks remain independent.
 		// The list, count and actor lookup borrow the bound SQL reader only until rows close.
-		"notification_query.go":  "8086cc5bd9adf93cb89ca023b44496a5b16a308508a495b5b6d0ace02e0208f0",
+		"notification_query.go":  "eeee5ea2a4098ecabf25fe58aff3636ef5b95743caf694f63aa1112f345e32cc",
 		"project_detail_read.go": "e4db4e5bf133157ee9ef1fcd2b4377e86046594836f2811234bf381ecd956f98",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
 		"auth.go":                               "a3d29af4b1cc5660969f28584296faca01431508f165d6654f932ea56583f634",
@@ -272,7 +272,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
-		"application_access.go":                 "0230ddd7217a5f116728f81bc8d8f8985a56ce44b263a746465ae3e12b006c13",
+		"application_access.go":                 "778eae7d48ee1c74f097b807af42713c48c3efce0ba5de277b88279aea8121c2",
 		// The record check moved to record_json_check.go. Origins and selections are unchanged.
 		"application_task_context_read.go": "0270d3a25c4f951fe57896fa77b5afd242bd02c00a24e6302a28d6f115a24c41",
 		"bootstrap_content_walk.go":        "de42066b3c23d0054ef7230bf72a965d0d4e5c8fbc02082b3513a0821069a043",
@@ -294,7 +294,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. No new origin, scope filter or carrier.
-		"delivery_context.go":              "d2eeaf43dd1352691fcc9510a53322d56a73fdb4f409ee0efd0f0bc13cd80114",
+		"delivery_context.go":              "72a493fdd9f7de7c80c84eee8c20c5472b374f4804eb766b50e3b536f00b355d",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "48bbd86540a1e4693ef231e893d17165fe6cf8f44f2f79769b231dc083d83aa5",
@@ -405,7 +405,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
 		"issue_read_snapshot.go": "198b92fed4ff9af36e93be5bfc89e9dbbe1fb17e9f034ee3f59d9d91f884b629",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
-		"webhook_delivery_read.go": "49f53c4c464c1454cf55d46fc72fc55ae6190af6f9fdc001ecf1dc8ed6ab918a",
+		"webhook_delivery_read.go": "c34a84b009032d65b5c1609142818d52c711930574e9803bd1b10e5b843e3d97",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
 		"issue_query_viewer.go": "cff95fa16b2e04eccd6a0bd3ff16ca7c933b46ccb51404f64562793b4451071e",
 		// The review list binds its own SQL reader and owns the policy memo.

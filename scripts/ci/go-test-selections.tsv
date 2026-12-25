@@ -356,6 +356,7 @@ dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryTeamsAreNotDecidedByAFailedRead
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
+dialect	./cmd/server	TestDeliveryWorkspaceChat
 dialect	./cmd/server	TestDepartedMemberIsReplacedAsStoredViewer
 dialect	./cmd/server	TestDepartedStoredViewerIsReplacedByTheNextEditor
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
@@ -1555,6 +1556,7 @@ dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWaitingEventsKeepEntityOrderAndBounds
 dialect	./cmd/server	TestWebhookChildOutputFailure
+dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookSelectionDifferential
@@ -1891,6 +1893,9 @@ dialect	./internal/store	TestDeliveryProfileOrdinalPostimages
 dialect	./internal/store	TestDeliveryProfileRejectsUndeclaredEdits
 dialect	./internal/store	TestDeliveryRawFrameComparison
 dialect	./internal/store	TestDeliveryRawFrameReadCancellation
+dialect	./internal/store	TestDeliveryRowsWorkspaceIdentity
+dialect	./internal/store	TestDeliveryWorkspaceDetails
+dialect	./internal/store	TestDeliveryWorkspaceHandoffs
 dialect	./internal/store	TestDesktopAckRefreshOutsideLocks
 dialect	./internal/store	TestDesktopAcknowledgementOutcomes
 dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
@@ -2021,6 +2026,7 @@ dialect	./internal/store	TestEventReceiversInlineWebhooks
 dialect	./internal/store	TestEventReceiversOnReplicaBehind
 dialect	./internal/store	TestEventReceiversRefusedWithoutWorkRoom
 dialect	./internal/store	TestEventReceiversStatementsStayConstant
+dialect	./internal/store	TestEventReceiversWorkspaceIdentity
 dialect	./internal/store	TestEventsNumbered
 dialect	./internal/store	TestExclusiveMissingCounterQueue
 dialect	./internal/store	TestExclusiveProgressCoverageQueue
@@ -3652,6 +3658,7 @@ dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
 dialect	./internal/store	TestSessionWritesWhileWorkspaceLocked
 dialect	./internal/store	TestSettingsFenceFirstRow
+dialect	./internal/store	TestSettingsFenceJournalGeneration
 dialect	./internal/store	TestSettingsFenceSessionAndTabs
 dialect	./internal/store	TestSettingsFenceUnrelatedCommit
 dialect	./internal/store	TestSettingsPropertiesDifferential
@@ -3798,8 +3805,10 @@ dialect	./internal/store	TestWebhookCredentials
 dialect	./internal/store	TestWebhookDeletionTakesConcurrentFailure
 dialect	./internal/store	TestWebhookDeletionWaitsForFailure
 dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
+dialect	./internal/store	TestWebhookDisableUnpublished
 dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
 dialect	./internal/store	TestWebhookFailuresShareRetention
+dialect	./internal/store	TestWebhookFallbackAfterRollback
 dialect	./internal/store	TestWebhookHealthImportedRows
 dialect	./internal/store	TestWebhookHealthPeerProgress
 dialect	./internal/store	TestWebhookHealthReadableAfterSet
@@ -3808,6 +3817,7 @@ dialect	./internal/store	TestWebhookNeededLegacyBoundary
 dialect	./internal/store	TestWebhookRefreshOutsideLocks
 dialect	./internal/store	TestWebhookRootTeamStatements
 dialect	./internal/store	TestWebhookScopeSnapshot
+dialect	./internal/store	TestWebhookWritersRefreshWorkspaceIdentity
 dialect	./internal/store	TestWindowBodyBoundAndCanonical
 dialect	./internal/store	TestWindowCancellationBudgetAndRevision
 dialect	./internal/store	TestWindowCanonicalKeyTransferGuard

@@ -186,7 +186,7 @@ func loopEventCandidate(event domain.DomainEvent) bool {
 	return false
 }
 
-func (s *server) resolveLoopEvent(workspace string, data domain.Bootstrap, event domain.DomainEvent) (loopEvent, bool) {
+func (s *server) resolveLoopEvent(ctx context.Context, workspace string, data domain.Bootstrap, event domain.DomainEvent) (loopEvent, bool) {
 	entityType, action, found := strings.Cut(event.Type, ".")
 	if !found || event.AggregateID == "" || !loopEventCandidate(event) {
 		return loopEvent{}, false
@@ -229,7 +229,7 @@ func (s *server) resolveLoopEvent(workspace string, data domain.Bootstrap, event
 		return loopEvent{}, false
 	}
 	if result.EntityType == "issue" {
-		record, err := s.store.IssueRecord(context.Background(), workspace, result.EntityID)
+		record, err := s.store.IssueRecord(ctx, workspace, result.EntityID)
 		if err != nil {
 			return loopEvent{}, false
 		}
@@ -620,7 +620,7 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		}
 		return fmt.Errorf("entity: %w", err)
 	}
-	resolved, ok := s.resolveLoopEvent(workspace, read.Data, event)
+	resolved, ok := s.resolveLoopEvent(ctx, workspace, read.Data, event)
 	if !ok {
 		return nil
 	}
@@ -680,8 +680,10 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 // startLoopRunAfterRefresh starts the run once this server has the change,
 // after the request that caused the event has its answer.
 func (s *server) startLoopRunAfterRefresh(ctx context.Context, workspace, loopID string, trigger loopTrigger) {
+	owner := store.DeliveryWorkspaceID(ctx)
 	run := func(lifetime context.Context) {
 		err := s.retryForWorkRoom(lifetime, func(ctx context.Context, _ bool) error {
+			ctx = store.WithDeliveryWorkspace(ctx, owner)
 			refresh, stop := bindLifetime(ctx, lifetime)
 			defer stop()
 			if err := s.store.RefreshInstalledMetadataSource(s.coldWorkerContext(refresh), workspace); err != nil {

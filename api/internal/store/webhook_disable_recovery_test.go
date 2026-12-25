@@ -68,3 +68,37 @@ func TestWebhookHealthRecoveryBeforeDisable(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookDisableUnpublished(t *testing.T) {
+	for _, prior := range []string{"missing", "disabled"} {
+		t.Run(prior, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			now := time.Now().UTC()
+			since := now.Add(-48 * time.Hour)
+			hook := domain.Webhook{ID: "webhook_unpublished", CreatorID: f.data.Viewer.ID, TeamRestriction: "all", URL: "https://example.test/event", FailingSince: &since}
+			if prior == "disabled" {
+				seedWebhookHealthForBounds(t, f, ws, hook)
+				view = coldIncrementalReloadedView(t, f, ws)
+			}
+			disable := scaleDisableMutation(hook.ID, "notice-"+ws, now, nil)
+			statements := 0
+			ctx := WithSQLStatementObserver(t.Context(), func(string) { statements++ })
+			if err := view.MutateFailingWebhookDisable(ctx, ws, hook.ID, disable); err != nil || statements != 0 {
+				t.Fatalf("clean copy: statements=%d err=%v", statements, err)
+			}
+			hook.Enabled = true
+			seedWebhookHealthForBounds(t, f, ws, hook)
+			if prior == "disabled" {
+				view.metadataResidency.logical[ws].behind.Store(true)
+			} else {
+				view.markUnpublished(ws)
+			}
+			if err := view.MutateFailingWebhookDisable(t.Context(), ws, hook.ID, disable); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := view.WebhookForDelivery(t.Context(), ws, hook.ID); err != nil || got.Enabled || got.DisabledReason != "deliveryFailures" {
+				t.Fatalf("enabled=%v reason=%q err=%v", got.Enabled, got.DisabledReason, err)
+			}
+		})
+	}
+}

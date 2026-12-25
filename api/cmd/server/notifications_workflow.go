@@ -361,6 +361,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				return
 			}
 			defer read.Close()
+			ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 			data.NotificationDeliveries = read.Deliveries
 		} else {
 			read, readErr := s.store.BeginNotificationDeliveryContextRead(ctx, key, selection, now)
@@ -368,10 +369,12 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				return
 			}
 			defer read.Close()
+			ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 			data = read.Data
 		}
 	} else {
 		data, snapshotErr = snapshot(ctx, key, selection, now)
+		ctx = store.WithDeliveryWorkspace(ctx, data.Workspace.ID)
 	}
 	if snapshotErr != nil {
 		return
@@ -423,14 +426,14 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 				status, message, deliveryErr = "failed", err.Error(), err
 			}
 		}
-		s.finishNotificationEmail(key, delivery, status, message, deliveryErr)
+		s.finishNotificationEmail(ctx, key, delivery, status, message, deliveryErr)
 	}
 }
 
 // finishNotificationEmail retries failures except for an unconfirmed
 // handoff or a final access check failure.
-func (s *server) finishNotificationEmail(key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
-	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *server) finishNotificationEmail(ctx context.Context, key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_ = s.store.MutateNotificationDelivery(persistCtx, key, claim.ID, func(item *domain.NotificationDelivery) error {
 		if item.Status != "delivering" || !item.UpdatedAt.Equal(claim.UpdatedAt) {

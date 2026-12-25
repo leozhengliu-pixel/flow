@@ -233,7 +233,7 @@ func TestScaleHotWebhookDeliveryHealthAggregateCollision(t *testing.T) {
 			source.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) { got.Realtime = event.Payload })
 			s := &server{store: source}
 			for range 2 {
-				s.updateWebhookHealth(workspace, target, func(hook *domain.Webhook) bool {
+				s.updateWebhookHealth(s.store.MustWorkspaceID(workspace), workspace, target, func(hook *domain.Webhook) bool {
 					if hook.FailingSince != nil {
 						return false
 					}

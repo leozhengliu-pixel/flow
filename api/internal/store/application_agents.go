@@ -103,7 +103,8 @@ func (s *SQLiteStore) ListApplications(ctx context.Context, workspace string) ([
 }
 
 func (s *SQLiteStore) listApplicationInstallations(ctx context.Context, workspace string) ([]domain.ApplicationInstallation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? ORDER BY id`, workspace)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace})
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=?`+filter+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}

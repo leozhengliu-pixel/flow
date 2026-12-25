@@ -23,7 +23,8 @@ func (s *SQLiteStore) HasNotificationDeliveries(ctx context.Context, workspace s
 func (s *SQLiteStore) ResourceComment(ctx context.Context, workspace, resource, id string) (domain.Comment, error) {
 	var raw []byte
 	var comment domain.Comment
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=? AND id=?`, workspace, resource, id).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, resource, id})
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=? AND id=?`+filter, args...).Scan(&raw)
 	if err != nil {
 		return comment, err
 	}

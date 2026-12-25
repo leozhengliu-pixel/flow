@@ -15,7 +15,8 @@ import (
 func (s *SQLiteStore) NotificationRecord(ctx context.Context, workspace, userID, id string) (domain.Notification, error) {
 	var raw []byte
 	var result domain.Notification
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=? AND owner_id=?`, workspace, id, userID).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id, userID})
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=? AND owner_id=?`+filter, args...).Scan(&raw)
 	if err != nil {
 		return result, err
 	}

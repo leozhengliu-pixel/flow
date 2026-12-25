@@ -611,6 +611,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		return
 	}
 	organizationID := data.Workspace.ID
+	ctx = store.WithDeliveryWorkspace(ctx, organizationID)
 	for _, hook := range revoked {
 		app := apps[hook.ApplicationClientID]
 		target := firstNonEmpty(app.WebhookURL, hook.URL)
@@ -705,6 +706,7 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 	}
 	defer read.Close()
 	hooks := read.Data
+	ctx = store.WithDeliveryWorkspace(ctx, hooks.Workspace.ID)
 	if len(hooks.Webhooks) == 0 {
 		return
 	}
@@ -779,24 +781,24 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 
 // dispatchAppAssignmentNotifications sends issueAssignedToYou and
 // issueUnassignedFromYou when an issue's assignee or delegate changes to or
-// from an installed application's user.
-func (s *server) dispatchAppAssignmentNotifications(workspace string, event domain.DomainEvent, issue map[string]any) {
+// from an installed application's user. A delivery is stored once per change,
+// so the event can come again after an error.
+func (s *server) dispatchAppAssignmentNotifications(ctx context.Context, workspace string, event domain.DomainEvent, issue map[string]any) error {
 	if !strings.HasPrefix(event.Type, "issue.") || len(event.PreviousValues) == 0 {
-		return
+		return nil
 	}
 	var previous map[string]json.RawMessage
 	if json.Unmarshal(event.PreviousValues, &previous) != nil || previous["assignee"] == nil && previous["delegate"] == nil {
-		return
+		return nil
 	}
-	ctx := context.Background()
 	read, found, err := s.store.BeginApplicationWebhookSweepRead(ctx, workspace, "app_user_notifications")
 	if err != nil || !found {
-		return
+		return err
 	}
 	defer read.Close()
 	hooks := read.Data
 	if len(hooks.Webhooks) == 0 {
-		return
+		return nil
 	}
 	if s.store.BoundedMetadataEnabled() {
 		var close func()
@@ -805,7 +807,7 @@ func (s *server) dispatchAppAssignmentNotifications(workspace string, event doma
 	}
 	installations, err := s.store.ListApplications(ctx, workspace)
 	if err != nil {
-		return
+		return err
 	}
 	userID := func(raw json.RawMessage) string {
 		var value struct {
@@ -848,6 +850,7 @@ func (s *server) dispatchAppAssignmentNotifications(workspace string, event doma
 			}
 		}
 	}
+	return nil
 }
 
 // sweepIssueSLAWebhooks sends IssueSLA events (set, highRisk, breached) for
@@ -859,6 +862,7 @@ func (s *server) sweepIssueSLAWebhooks(ctx context.Context, workspace string, no
 	}
 	defer hookRead.Close()
 	hooks := hookRead.Data
+	ctx = store.WithDeliveryWorkspace(ctx, hooks.Workspace.ID)
 	if len(hooks.Webhooks) == 0 {
 		return
 	}

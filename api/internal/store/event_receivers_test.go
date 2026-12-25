@@ -39,6 +39,12 @@ func TestEventReceiversOnReplicaBehind(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	app := func(id string, enabled bool) domain.Webhook {
+		item := hook(id, enabled)
+		item.ManagedBy, item.ApplicationClientID, item.AuditLog = "application", "client-"+id, true
+		item.ResourceTypes = []string{"app_user_notifications"}
+		return item
+	}
 	channel := func(data *domain.Bootstrap, id string) {
 		settings := data.TeamSettings[team]
 		settings.TeamID, settings.SlackChannelID, settings.SlackNotifications = team, id, map[string]bool{"commentCreated": true}
@@ -48,7 +54,7 @@ func TestEventReceiversOnReplicaBehind(t *testing.T) {
 		data.TeamSettings[team] = settings
 	}
 	write(func(data *domain.Bootstrap) {
-		data.Webhooks = []domain.Webhook{hook("disabled-later", true), hook("removed-later", true), hook("kept", true)}
+		data.Webhooks = []domain.Webhook{hook("disabled-later", true), hook("removed-later", true), hook("kept", true), app("app-disabled-later", true)}
 		data.Loops = []domain.Loop{loop("loop-disabled-later", true), loop("loop-removed-later", true)}
 		channel(data, "old-channel")
 	})
@@ -60,6 +66,7 @@ func TestEventReceiversOnReplicaBehind(t *testing.T) {
 
 	type receivers struct {
 		Webhooks, Loops []string
+		Assignments     []string
 		Slack           bool
 		Actor           string
 		Channel         string
@@ -90,6 +97,17 @@ func TestEventReceiversOnReplicaBehind(t *testing.T) {
 		}
 		for _, user := range actor.Data.Users {
 			result.Actor += user.Name + "/" + user.JobTitle
+		}
+		// The minute sweep keeps the installed copy. An event does not.
+		routed, done := view.WithEventReceivers(ctx, EventReach{Webhooks: true}, false)
+		defer done()
+		apps, _, err := view.BeginApplicationWebhookSweepRead(routed, ws, "app_user_notifications")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer apps.Close()
+		for _, item := range apps.Data.Webhooks {
+			result.Assignments = append(result.Assignments, item.ID)
 		}
 		loops, _, err := view.BeginLoopScheduleRead(ctx, ws, "event")
 		if err != nil {
@@ -129,15 +147,15 @@ func TestEventReceiversOnReplicaBehind(t *testing.T) {
 		}
 		t.Logf("%s: %d statements", label, statements)
 	}
-	expect("current", receivers{Webhooks: []string{"disabled-later", "removed-later", "kept"}, Loops: []string{"loop-disabled-later", "loop-removed-later"}, Channel: "old-channel"})
+	expect("current", receivers{Webhooks: []string{"disabled-later", "removed-later", "kept"}, Loops: []string{"loop-disabled-later", "loop-removed-later"}, Assignments: []string{"app-disabled-later"}, Channel: "old-channel"})
 	write(func(data *domain.Bootstrap) {
-		data.Webhooks = []domain.Webhook{hook("disabled-later", false), hook("kept", true), hook("added", true)}
+		data.Webhooks = []domain.Webhook{hook("disabled-later", false), hook("kept", true), hook("added", true), app("app-disabled-later", false), app("app-added", true)}
 		data.Loops = []domain.Loop{loop("loop-disabled-later", false), loop("loop-added", true)}
 		data.IntegrationConnections = slack("connected")
 		data.Users = append(data.Users, domain.User{ID: "actor", Name: "Joined elsewhere", JobTitle: "Not sent", Active: true})
 		channel(data, "new-channel")
 	})
-	expect("added, disabled and removed", receivers{Webhooks: []string{"kept", "added"}, Loops: []string{"loop-added"}, Slack: true, Actor: "Joined elsewhere/", Channel: "new-channel"})
+	expect("added, disabled and removed", receivers{Webhooks: []string{"kept", "added"}, Loops: []string{"loop-added"}, Assignments: []string{"app-added"}, Slack: true, Actor: "Joined elsewhere/", Channel: "new-channel"})
 	write(func(data *domain.Bootstrap) {
 		data.Webhooks, data.Loops, data.IntegrationConnections = nil, nil, slack("disconnected")
 	})
@@ -400,7 +418,13 @@ func TestEventReceiversEmptyWebhooks(t *testing.T) {
 	if err != nil || next.Workspace.ID == f.data.Workspace.ID || next.Workspace.URLKey != f.ws {
 		t.Fatal("workspace replacement", err)
 	}
-	check(f.view, false)
+	// The copy belongs to the workspace that had this address before.
+	ctx, done := f.view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
+	read, _, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
+	read.Close()
+	if closed := done(); !errors.Is(err, ErrResourceAccessChanged) || closed != nil {
+		t.Fatalf("receivers of a replaced workspace: %v, %v", err, closed)
+	}
 }
 
 func TestEventReceiversInlineWebhooks(t *testing.T) {

@@ -106,6 +106,10 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 	if err != nil {
 		return nil, err
 	}
+	if deliveryWorkspaceChanged(ctx, source.Stamp().workspaceID) {
+		source.Release()
+		return nil, ErrResourceAccessChanged
+	}
 	if installed.pinned {
 		return source, nil
 	}
@@ -124,7 +128,7 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 			source.Release()
 			return nil, ctx.Err()
 		}
-		if s.retryEventRouting(ctx, err) {
+		if errors.Is(err, ErrResourceAccessChanged) || s.retryEventRouting(ctx, err) {
 			source.Release()
 			return nil, err
 		}
@@ -168,6 +172,9 @@ func (r *sharedEventReceivers) read(ctx context.Context, source *metadataLogical
 // holds r.mu.
 func (r *sharedEventReceivers) check(ctx context.Context, source *metadataLogicalSource, workspace string) error {
 	if r.checked && r.workspace == workspace {
+		if r.stamp.workspaceID != source.Stamp().workspaceID {
+			return ErrResourceAccessChanged
+		}
 		return nil
 	}
 	stamp, current, err := r.store.installedCopyCurrent(ctx, source, workspace)
@@ -203,6 +210,9 @@ func (s *SQLiteStore) readEventReceivers(ctx context.Context, stamp copyStamp, w
 	root := &MetadataCollectionRead{ctx: ctx}
 	defer root.Close()
 	if err := a.readReceiverRoot(ctx, root); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, ErrResourceAccessChanged
+		}
 		return nil, nil, err
 	}
 	rows := &receiverRows{attempt: a, fields: map[string][]metadataRecoveryRow{}, room: 1 << 20}
@@ -409,14 +419,15 @@ func (r *receiverRows) dependents(ctx context.Context, root *MetadataCollectionR
 	return names, nil
 }
 
-// installedCopyCurrent also reports true for a workspace SQL does not hold.
+// Only a revision change within the installed workspace permits a SQL
+// refresh. A missing or reassigned key ends routing for this event.
 func (s *SQLiteStore) installedCopyCurrent(ctx context.Context, source *metadataLogicalSource, workspace string) (copyStamp, bool, error) {
 	if s.db == nil {
-		return copyStamp{}, true, nil
+		return source.Stamp(), true, nil
 	}
 	stamp, err := readMetadataStamp(ctx, s.db, workspace)
-	if errors.Is(err, sql.ErrNoRows) {
-		return stamp, true, nil // Not stored yet, or removed.
+	if errors.Is(err, sql.ErrNoRows) || err == nil && stamp.workspaceID != source.Stamp().workspaceID {
+		return stamp, false, ErrResourceAccessChanged
 	}
 	return stamp, err == nil && source.Stamp() == stamp && !source.behind.Load(), err
 }
@@ -433,7 +444,7 @@ func (r *WebhookDeliveryRead) loadCurrentUsers(ctx context.Context, wanted, load
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if r.store.retryEventRouting(ctx, err) {
+		if errors.Is(err, ErrResourceAccessChanged) || r.store.retryEventRouting(ctx, err) {
 			return err
 		}
 		r.store.useInstalledCopy(ctx, r.workspace, err)
@@ -454,13 +465,17 @@ func (r *WebhookDeliveryRead) readCurrentUsers(ctx context.Context, wanted, load
 	}
 	for id, full := range wanted {
 		var raw []byte
-		err := r.store.db.QueryRowContext(ctx, `SELECT `+r.store.residentRecordBodyColumn()+` FROM workspace_metadata_records
-			WHERE workspace_key=? AND field='users' AND `+r.store.metadataRecordKeyEquals("record_key", "?"), r.workspace, id).Scan(&raw)
+		var owner sql.NullString
+		err := r.store.db.QueryRowContext(ctx, `SELECT (SELECT workspace_id FROM workspace_states WHERE workspace_key=?),`+r.store.residentRecordBodyColumn()+` FROM workspace_metadata_records
+			WHERE workspace_key=? AND field='users' AND `+r.store.metadataRecordKeyEquals("record_key", "?"), r.workspace, r.workspace, id).Scan(&owner, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return err
+		}
+		if !owner.Valid || owner.String != r.source.Stamp().workspaceID {
+			return ErrResourceAccessChanged
 		}
 		if err := r.store.validateResidentRecordBody(raw); err != nil {
 			return err

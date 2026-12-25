@@ -134,6 +134,11 @@ func readIssueLabelTombstones(ctx context.Context, reader metadataReader, worksp
 			clause, values := bindList("label_id", ids[start:min(start+pageSize, len(ids))])
 			where, args = " AND "+clause, append(args, values...)
 		}
+		if owner != nil && owner.store != nil {
+			var filter string
+			filter, args = owner.store.deliveryOwnerFilter(ctx, workspace, args)
+			where += filter
+		}
 		rows, err := reader.QueryContext(ctx, `SELECT label_id FROM issue_label_tombstones WHERE workspace_key=?`+where+lock, args...)
 		if err != nil {
 			return nil, err

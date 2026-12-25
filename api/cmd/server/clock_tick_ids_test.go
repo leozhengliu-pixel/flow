@@ -36,9 +36,9 @@ func TestClockTickIDsStayDistinct(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		service.disableFailingWebhook(workspace, sent, now)
+		service.disableFailingWebhook(service.store.MustWorkspaceID(workspace), workspace, sent, now)
 		// Disabling an already disabled webhook notifies nobody.
-		service.disableFailingWebhook(workspace, sent, now)
+		service.disableFailingWebhook(service.store.MustWorkspaceID(workspace), workspace, sent, now)
 		if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.webhook", webhookID, nil, func(next *domain.Bootstrap) error {
 			index := slices.IndexFunc(next.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })
 			next.Webhooks[index].Enabled = true
@@ -46,7 +46,7 @@ func TestClockTickIDsStayDistinct(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		service.disableFailingWebhook(workspace, sent, now.Add(300*time.Millisecond))
+		service.disableFailingWebhook(service.store.MustWorkspaceID(workspace), workspace, sent, now.Add(300*time.Millisecond))
 		ids := []string{}
 		for _, item := range repository.Bootstrap().Notifications {
 			if item.SourceType == "webhook" && item.SourceID == webhookID {

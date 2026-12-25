@@ -43,6 +43,10 @@ func (s *SQLiteStore) PutConnectorSecret(ctx context.Context, id string, data []
 }
 
 func (s *SQLiteStore) ReadConnectorSecret(ctx context.Context, id string, consume bool) ([]byte, error) {
+	return s.readConnectorSecret(ctx, id, consume, "")
+}
+
+func (s *SQLiteStore) readConnectorSecret(ctx context.Context, id string, consume bool, workspace string) ([]byte, error) {
 	if _, err := connectorCipher(); err != nil {
 		return nil, err
 	}
@@ -57,7 +61,11 @@ func (s *SQLiteStore) ReadConnectorSecret(ctx context.Context, id string, consum
 	}
 	var encrypted []byte
 	var expiry string
-	if err = tx.QueryRowContext(ctx, `SELECT ciphertext,expires_at FROM connector_secrets WHERE id=?`+lock, id).Scan(&encrypted, &expiry); err != nil {
+	filter, args := "", []any{id}
+	if workspace != "" {
+		filter, args = s.deliveryOwnerFilter(ctx, workspace, args)
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT ciphertext,expires_at FROM connector_secrets WHERE id=?`+filter+lock, args...).Scan(&encrypted, &expiry); err != nil {
 		return nil, err
 	}
 	end, err := time.Parse(time.RFC3339Nano, expiry)

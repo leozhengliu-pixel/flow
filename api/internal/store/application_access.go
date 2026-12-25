@@ -601,8 +601,9 @@ func (s *SQLiteStore) beginApplicationListRead(ctx context.Context, workspace st
 		defer tx.Rollback()
 		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, reader: tx})
 	}
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace})
 	var count, bytes int64
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM("+s.attachmentBytes("user_id")+"),0) FROM application_installations WHERE workspace_key=?", workspace).Scan(&count, &bytes); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*),COALESCE(SUM("+s.attachmentBytes("user_id")+"),0) FROM application_installations WHERE workspace_key=?"+filter, args...).Scan(&count, &bytes); err != nil {
 		return nil, err
 	}
 	if count < 0 || bytes < 0 || count > applicationAccessMaxWork/4096 || bytes > (applicationAccessMaxWork-count*4096)/16 {
@@ -611,7 +612,7 @@ func (s *SQLiteStore) beginApplicationListRead(ctx context.Context, workspace st
 	if err := r.work.charge(ctx, s, int(count*4096+bytes*16)+64<<10); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT user_id FROM application_installations WHERE workspace_key=? ORDER BY id", workspace)
+	rows, err := tx.QueryContext(ctx, "SELECT user_id FROM application_installations WHERE workspace_key=?"+filter+" ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}

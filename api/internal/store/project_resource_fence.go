@@ -582,7 +582,7 @@ func (a *smallRecordAttempt) lockJournalMode(ctx context.Context, expected strin
 		var generation string
 		err := a.tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1`+a.shareLock).Scan(&generation)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && generation != expected {
-			return ErrRecordJournalCoverage
+			return ErrResourceAccessChanged
 		}
 		return err
 	})

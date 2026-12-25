@@ -176,7 +176,7 @@ func TestRefusedEventReachesNoWebhookTwice(t *testing.T) {
 		}
 	})
 	attempt, _ := f.reader.WithMetadataReadDemand(observed)
-	if err := delivery.routeEvent(attempt, routed, false); !store.MetadataWorkContended(err) || routed.step != 0 || inserts != 2 {
+	if err := delivery.routeEvent(attempt, routed, false); !store.MetadataWorkContended(err) || routed.step != 1 || inserts != 2 {
 		t.Fatalf("err=%v step=%d inserts=%d", err, routed.step, inserts)
 	}
 	release()

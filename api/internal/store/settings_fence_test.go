@@ -347,3 +347,19 @@ func TestPulsePolicyLockOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsFenceJournalGeneration(t *testing.T) {
+	_, view, ws, actor, token := settingsFenceFixture(t)
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	ctx := settingsSession(t, view, ws, actor, token)
+	// Present an older admission without changing the database-wide mode.
+	authority := *writeAuthorityFrom(ctx)
+	authority.epoch = "previous-" + authority.epoch
+	err := view.writeAdmittedSettings(WithWriteAuthority(ctx, &authority), ws, actor.ID, nil, func(*domain.Bootstrap) error {
+		t.Fatal("callback ran before renewed admission")
+		return nil
+	})
+	if !errors.Is(err, ErrResourceAccessChanged) || MayHaveCommitted(err) {
+		t.Fatalf("expected renewed admission, got %v", err)
+	}
+}
