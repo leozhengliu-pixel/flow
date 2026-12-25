@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workspace updates can save duplicate project or cycle IDs inline when label counts or team defaults change in the same write.
 - Documents keep accepted collaborative edits and their attribution when an editor leaves the workspace.
 - Document saves support older workspaces with inline teams, projects or documents and use the workspace defaults for unset sign-in settings.
 - Chat requests reuse the existing Ask for an issue when the server is catching up.
