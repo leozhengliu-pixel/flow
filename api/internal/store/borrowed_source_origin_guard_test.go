@@ -205,7 +205,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// selects referenced projects from the same locked source copy, after
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":              "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
-		"record_selection.go":                   "8a06f3d5698699c38f9256fad19b92d3ec13bfca59b84be51bfdf43571c79b69",
+		"record_selection.go":                   "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
 		"resource_reads.go":                     "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
 		"issue_authorization_read.go":           "84757706e36bbdedcaee67e5744c7fd79b24707d27b5eb0e5c2e6b09f60b65cc",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
@@ -270,7 +270,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
-		"resource_directory_read.go": "2ac05fc885cc0e1d7e06b1a415668d9e796dd372c317875ca794955ce6620762",
+		"resource_directory_read.go": "2a4c29283faf43b0dbb67951b6853d5739ebfe292f06daa785509ac5a7a35338",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "40982d79445f467a188ba9a15a6d76c4ea97fdfa1d975b9994b6c7f8528838f1",

@@ -31,6 +31,7 @@ const (
 	resourceDirectoryDefault resourceDirectoryMode = iota
 	resourceDirectoryLabelList
 	resourceDirectoryLabelPage
+	resourceDirectoryProjectPage
 )
 
 // ResourceDirectoryRead owns the compact policy graph and its installed source.
@@ -38,6 +39,7 @@ const (
 // Visit and Load always restore the source's real names before returning values.
 type ResourceDirectoryRead struct {
 	Data                  domain.Bootstrap
+	projectAccess         AccessContext
 	owner                 *ResourceRead
 	nodes                 map[string][]metadataLogicalNode
 	indices               map[string]map[int]int
@@ -73,6 +75,7 @@ type resourceDirectoryLabelKey struct {
 func (r *ResourceDirectoryRead) Close() {
 	if r != nil {
 		r.Data, r.nodes, r.indices, r.labelKeys = domain.Bootstrap{}, nil, nil, nil
+		r.projectAccess = AccessContext{}
 		r.labelIssueAccess = nil
 		r.owner.Close()
 	}
@@ -100,6 +103,12 @@ func (r *ResourceDirectoryRead) RetainSelection(ctx context.Context, size uint64
 // fields from its policy snapshot.
 func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap) (_ *ResourceDirectoryRead, err error) {
 	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed, resourceDirectoryDefault)
+}
+
+// BeginProjectConnectionRead keeps the projection's full policy for issue
+// counts when the request has no collection access yet.
+func (s *SQLiteStore) BeginProjectConnectionRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (*ResourceDirectoryRead, error) {
+	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, "projects", nil, resourceDirectoryProjectPage)
 }
 
 // BeginLegacyLabelDirectoryRead uses the same snapshot for labels and policy
@@ -313,8 +322,14 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID)
 			if err == nil {
 				memoContext, closeMemo := withResourcePolicyMemo(snapshot, r.owner)
-				r.Data, err = s.projectDocumentRecordMetadata(memoContext, r.workspace, userID, key, r.Data)
-				closeMemo()
+				var access AccessContext
+				r.Data, access, err = s.projectDocumentRecordMetadataWithAccess(memoContext, r.workspace, userID, key, r.Data)
+				if mode == resourceDirectoryProjectPage && !borrowed && r.epoch != "" {
+					// The read owns the memo's policy reservation until Close.
+					r.projectAccess = access
+				} else {
+					closeMemo()
+				}
 			}
 		}
 		if err != nil {
@@ -651,6 +666,10 @@ func (r *ResourceDirectoryRead) Validate(ctx context.Context) error {
 	}
 	defer telemetry.Begin(ctx, telemetry.DirectoryAuthority).End()
 	return (&DocumentDirectoryRead{owner: r.owner, workspace: r.workspace, stamp: r.stamp, epoch: r.epoch, borrowed: r.borrowed, principal: r.principal}).Validate(ctx)
+}
+
+func (r *ResourceDirectoryRead) ConfirmProjectAccess(ctx context.Context) (AccessContext, bool, error) {
+	return r.owner.store.ConfirmAccess(ctx, r.projectAccess)
 }
 
 // CountProjectIssues overlays only the winning occurrences. The directory
