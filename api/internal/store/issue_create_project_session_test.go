@@ -214,8 +214,14 @@ func TestIssueCreateProjectLockOrder(t *testing.T) {
 		}
 		switch {
 		case strings.HasPrefix(q, "SELECT id,email,name,display_name,avatar_url,email_verified_at,active,deleted_at FROM auth_users WHERE id=?"):
+			if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR SHARE NOWAIT") {
+				t.Errorf("expected a nonblocking account check: %s", q)
+			}
 			got = append(got, "account")
 		case strings.HasPrefix(q, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?"):
+			if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR SHARE NOWAIT") {
+				t.Errorf("expected a nonblocking session check: %s", q)
+			}
 			got = append(got, "session")
 		case strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?"):
 			got = append(got, "epoch")
@@ -542,6 +548,39 @@ func TestIssueCreateSessionCycleLock(t *testing.T) {
 				if _, err := p.create(plain, nil); err != nil {
 					t.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+func TestIssueCreateJournalLockOrder(t *testing.T) {
+	for _, kind := range []string{"ordinary", "project"} {
+		t.Run(kind, func(t *testing.T) {
+			var p *issueCreateFixture
+			var hook func(*domain.Bootstrap) error
+			if kind == "project" {
+				_, p = projectIssueFixture(t)
+				hook = projectIssueCallback
+			} else {
+				p = newIssueCreateFixture(t)
+			}
+			journal, sequence := 0, false
+			ctx := WithSQLStatementObserver(p.bind(t), func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1"):
+					journal++
+					if sequence {
+						t.Error("journal mode read after the issue number")
+					}
+				case strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences WHERE workspace_key=?"):
+					sequence = true
+					if journal == 0 {
+						t.Error("issue number before journal mode")
+					}
+				}
+			})
+			if _, err := p.create(ctx, hook); err != nil || !sequence || journal != 1 {
+				t.Fatalf("journal reads %d, sequence %t, create %v", journal, sequence, err)
 			}
 		})
 	}

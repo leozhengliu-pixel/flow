@@ -126,6 +126,11 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	// Keep the notification directory separate from the actor's own
 	// membership rows, which determine the editor's grant.
 	policy := e.base.data
+	if inline {
+		// The inline snapshot returns before the usual normalization. Check
+		// the credential against the same defaults as the installed writer.
+		normalizeStoredMetadata(&policy)
+	}
 	if e.profile.request.PrepareEditorSave != nil && e.eventType == "document.updated" {
 		if err := e.readSaveMemberships(ctx, tx, &policy); err != nil {
 			return err
@@ -345,12 +350,29 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 	return nil
 }
 
+type documentFoldActorKey struct{}
+
+// WithDocumentFoldActor attributes accepted updates to their last author.
+// Only the worker folding this document supplies the receipt context.
+func WithDocumentFoldActor(ctx context.Context, head DocumentBodyDeltaHead, actor domain.User) context.Context {
+	return context.WithValue(ContextWithActor(ctx, actor), documentFoldActorKey{}, head)
+}
+
 func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx) error {
 	actor, ok := actorFromContext(ctx)
 	if !ok {
 		return nil
 	}
 	data := &e.base.data
+	if head, fold := ctx.Value(documentFoldActorKey{}).(DocumentBodyDeltaHead); fold &&
+		e.eventType == "document.updated" && head.Workspace == e.workspace && head.RecordID == e.profile.request.Ref &&
+		writeAuthorityFrom(ctx) == nil && e.profile.request.EditorSessionToken == "" && e.profile.request.CheckEditorRole == nil {
+		// Attribution confers no grants. The notice directory and its epoch
+		// still come from the save snapshot.
+		e.actor = mutationInputActor(actor)
+		data.Viewer, data.ViewerRole, data.ViewerTeamIDs, data.TeamMembers = e.actor, "", nil, nil
+		return nil
+	}
 	pinned := context.WithValue(e.owner.metadataOutputContext(ctx), workspaceReadKey{}, workspaceRead{database: e.store.db, workspace: e.workspace, reader: tx})
 	user, role, teams, err := e.store.resourceAccessPrincipal(pinned, e.saveFence.stamp.workspaceID, actor.ID, func(size uint64) error { return e.owner.reserve(ctx, size) })
 	if e.profile.request.LocalViewer && user.ID == "" && errors.Is(err, ErrAuthForbidden) {
@@ -1113,7 +1135,20 @@ func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, ch
 	if missing, err := lockReferencedRecords(ctx, tx, e.workspace, refs); err != nil {
 		return err
 	} else if len(missing) != 0 {
-		return ErrConcurrentWrite
+		// Inline teams have no individual rows. Their policy is covered by
+		// the root journal and the epoch checked after the version locks.
+		for _, key := range missing {
+			if key.Kind != "teams" {
+				return ErrConcurrentWrite
+			}
+		}
+		inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, e.workspace, "teams")
+		if err != nil {
+			return err
+		}
+		if !inline {
+			return ErrConcurrentWrite
+		}
 	}
 	if len(f.issues) != 0 {
 		rows := e.store.newIssueMutationRows(tx, e.workspace)

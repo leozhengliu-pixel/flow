@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,13 +29,21 @@ func (a *smallRecordAttempt) readReceiverSource(ctx context.Context, names ...st
 	}
 	source, err := s.recoverRawMetadataLogicalSource(ctx, a.tx, a.workspace, read, read.stamp, s.metadataResidency != nil && s.metadataResidency.requireCoverage, fields, nil, nil)
 	if err != nil {
-		// Directory rows can also change between a header and its body.
-		// Never retry a stable truncation as a concurrent commit.
+		// A replacement between chunks can fill every read yet leave
+		// invalid JSON. Preserve the field error on a stable revision.
 		var field *metadataLogicalFieldError
-		if errors.As(err, &field) && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)) {
+		var syntax *json.SyntaxError
+		var mismatch *json.UnmarshalTypeError
+		if errors.As(err, &field) && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+			errors.Is(err, sql.ErrNoRows) || errors.As(err, &syntax) || errors.As(err, &mismatch)) {
 			after, checkErr := readMetadataStamp(ctx, a.tx, a.workspace)
-			if checkErr == nil && after.workspaceID == read.stamp.workspaceID && after.revision > read.stamp.revision {
-				return nil, ErrConcurrentWrite
+			if checkErr == nil {
+				if after.workspaceID != read.stamp.workspaceID {
+					return nil, ErrResourceAccessChanged
+				}
+				if after.revision > read.stamp.revision {
+					return nil, ErrConcurrentWrite
+				}
 			}
 		}
 		return nil, err

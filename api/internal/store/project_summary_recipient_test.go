@@ -210,3 +210,81 @@ func TestProjectScopedSummaryRecipientRowChange(t *testing.T) {
 		t.Fatalf("new recipients=%v err=%v", ok, err)
 	}
 }
+
+func TestReceiverRecoveryBetweenChunks(t *testing.T) {
+	f, s, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	hook := domain.Webhook{ID: "chunked", Name: strings.Repeat("a", MetadataRecordPageMaxBytes+1024), URL: "https://example.test/receiver", Enabled: true}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "recipient fixture"), ws, "webhook.updated", hook.ID, nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = []domain.Webhook{hook}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"grow", "delete", "invalid type"} {
+		t.Run(change, func(t *testing.T) {
+			seed := beginFenceTx(t, s)
+			if change == "invalid type" {
+				journalScalePut(t, seed, ws, "webhooks", hook.ID, map[string]any{"id": hook.ID, "enabled": "invalid", "name": hook.Name})
+			} else {
+				journalScalePut(t, seed, ws, "webhooks", hook.ID, hook)
+			}
+			if err := seed.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			stamp, err := readMetadataStamp(ctx, tx, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt := newSmallRecordAttempt(s, tx, nil, ws, stamp, nil)
+			chunks := 0
+			probe := WithSQLStatementObserver(ctx, func(q string) {
+				if !strings.HasPrefix(q, "SELECT SUBSTR(") || !strings.Contains(q, "FROM workspace_metadata_records WHERE") || !strings.Contains(q, "AND record_key=?") {
+					return
+				}
+				chunks++
+				if chunks != 2 || change == "invalid type" {
+					return
+				}
+				peer := tx
+				if s.dialect != "sqlite" {
+					peer = beginFenceTx(t, s)
+				}
+				if change == "grow" {
+					larger := hook
+					larger.Name += "more"
+					journalScalePut(t, peer, ws, "webhooks", hook.ID, larger)
+				} else if _, err := peer.ExecContext(ctx, "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND record_key=?", ws, hook.ID); err != nil {
+					t.Fatal(err)
+				}
+				if peer != tx {
+					if err := peer.Commit(); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					// SQLite has one writer. Make the revision visible with the new row.
+					if _, err := tx.ExecContext(ctx, "UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=?", ws, cacheKindMetadata); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			_, err = attempt.receiverDecision(probe, true)
+			if chunks < 2 {
+				t.Fatalf("only %d chunks: %v", chunks, err)
+			}
+			if change == "invalid type" {
+				var invalid *json.UnmarshalTypeError
+				if !errors.As(err, &invalid) || errors.Is(err, ErrConcurrentWrite) {
+					t.Fatalf("stable invalid row: %v", err)
+				}
+			} else if !errors.Is(err, ErrConcurrentWrite) {
+				t.Fatalf("changed row: %v", err)
+			}
+		})
+	}
+}

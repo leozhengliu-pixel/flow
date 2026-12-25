@@ -19,6 +19,8 @@ func inlineCollections(t *testing.T, f initiativeLinkFixture, db *sql.DB, id str
 		for _, field := range fields {
 			for range 2 {
 				switch field {
+				case "teams":
+					data.Teams = append(data.Teams, domain.Team{ID: id, Name: "Repeated team", Key: "RPT"})
 				case "documents":
 					data.Documents = append(data.Documents, domain.Document{ID: id, Title: "Not a row", Creator: data.Viewer})
 				case "projects":
@@ -213,4 +215,24 @@ func TestFirstDocumentOfAnOldWorkspaceRow(t *testing.T) {
 	if len(titles) != 2 || titles["First"] != 1 || titles["Second"] != 1 {
 		t.Errorf("stored titles %v", titles)
 	}
+}
+
+func TestDocumentSavesWithInlineTeams(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	defer db.Close()
+	id := f.document(t, map[string]any{"teamIds": []string{f.public}})
+	inlineCollections(t, f, db, "team_repeated", "teams")
+	t.Run("create", func(t *testing.T) {
+		created := f.document(t, map[string]any{"teamIds": []string{f.public}})
+		if !slices.Contains(f.storedDocument(t, created).TeamIDs, f.public) {
+			t.Fatal("missing document team")
+		}
+	})
+	t.Run("update", func(t *testing.T) {
+		f.patch(t, "/api/documents/"+id, map[string]any{"icon": "Document"})
+		if got := f.storedDocument(t, id).Icon; got != "Document" {
+			t.Fatalf("icon %q", got)
+		}
+	})
 }

@@ -362,6 +362,9 @@ dialect	./cmd/server	TestDocumentAttachmentToolEditors
 dialect	./cmd/server	TestDocumentAttachmentUploadIdentity
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
+dialect	./cmd/server	TestDocumentBodyFoldAfterArchiveAndDeparture
+dialect	./cmd/server	TestDocumentBodyFoldAfterMembershipChange
+dialect	./cmd/server	TestDocumentBodyFoldWithInlineCollections
 dialect	./cmd/server	TestDocumentBodyHeadInline
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
@@ -387,6 +390,7 @@ dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
 dialect	./cmd/server	TestDocumentInlineProjectsPendingCheckpoint
+dialect	./cmd/server	TestDocumentInlineSaveWithOldSettings
 dialect	./cmd/server	TestDocumentInlineStandaloneSave
 dialect	./cmd/server	TestDocumentKeyRestrictedLinks
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
@@ -425,6 +429,7 @@ dialect	./cmd/server	TestDocumentSaveStandaloneReadback
 dialect	./cmd/server	TestDocumentSaveStatements
 dialect	./cmd/server	TestDocumentSaveWithAKey
 dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
+dialect	./cmd/server	TestDocumentSavesWithInlineTeams
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
@@ -1657,6 +1662,7 @@ dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
 dialect	./internal/store	TestBatchRowLockOrder
 dialect	./internal/store	TestBehindCopyWithMatchingRevision
+dialect	./internal/store	TestBodyPolicyExclusiveEpochInitialization
 dialect	./internal/store	TestBootstrapBodyProjectionAdmission
 dialect	./internal/store	TestBootstrapBodyProjectionAuditedTimestamps
 dialect	./internal/store	TestBootstrapBodyProjectionDerivedForeignNonceLiteral
@@ -2127,6 +2133,7 @@ dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
 dialect	./internal/store	TestIssueCreateCountLockOrder
 dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
+dialect	./internal/store	TestIssueCreateJournalLockOrder
 dialect	./internal/store	TestIssueCreateLabelLockOrder
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
@@ -2937,6 +2944,7 @@ dialect	./internal/store	TestRealtimeSessionInstalledSources
 dialect	./internal/store	TestRealtimeSessionLiveMember
 dialect	./internal/store	TestRealtimeSubscriptionHeadPools
 dialect	./internal/store	TestRealtimeVersionPools
+dialect	./internal/store	TestReceiverRecoveryBetweenChunks
 dialect	./internal/store	TestRecordCaptureDeleteCounts
 dialect	./internal/store	TestRecordCaptureDeleteRetriesWithCurrentRow
 dialect	./internal/store	TestRecordCaptureMetadataMismatchPeer

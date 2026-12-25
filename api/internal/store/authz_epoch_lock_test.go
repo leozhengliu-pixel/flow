@@ -43,8 +43,8 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		"SQLiteStore.recordTeamMemberAuditAttempt": {"authzEpochLockClause(tx.dialect, authzEpochShared)"},
 		// Checkpoints write only their own tables.
 		"SQLiteStore.StageDocumentCheckpoint": {"authzEpochLockClause(s.dialect, authzEpochShared)"},
-		// Body deltas write only receipts (documentBodyReadLock).
-		"SQLiteStore.lockBodyPolicy": {"` + lock"},
+		// Body deltas are shared. Issue family deletion can require exclusive access.
+		"SQLiteStore.lockBodyPolicy": {"` + lock", `exclusive := lock != "" && lock == a.lock`, "a.reserveAuthorizationEpoch(ctx, exclusive)"},
 	}
 	authorizationEpochCallers := map[string]string{
 		// Preimages are unlocked. Each writer rechecks at its final lock mode.
@@ -525,4 +525,50 @@ func TestAuthzEpochLockPolicyWritersDoNotDeadlock(t *testing.T) {
 			t.Fatalf("shared holders bumping the epoch: %v", errs)
 		}
 	})
+}
+
+func TestBodyPolicyExclusiveEpochInitialization(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	ws := f.data.Workspace
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_authz_epochs WHERE workspace_id=?", ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := readAuthzEpoch(ctx, f.db, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	inserted, rechecked := false, false
+	observe := WithSQLStatementObserver(ctx, func(q string) {
+		switch {
+		case strings.HasPrefix(q, "INSERT INTO workspace_authz_epochs"):
+			if f.dialect != "sqlite" {
+				// A peer wins initialization between the first read and insert.
+				if _, err := f.db.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0)", ws.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inserted = true
+		case inserted && strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs"):
+			// Check the lock held by the insert itself, before the next read.
+			if f.dialect == "mysql" {
+				probeAttachmentEpoch(t, f.SQLiteStore, ws.ID, true)
+			}
+			rechecked = true
+		}
+	})
+	if err := f.lockBodyPolicy(observe, tx, ws.URLKey, epoch, authzEpochLockClause(tx.dialect, authzEpochExclusive)); err != nil {
+		t.Fatal(err)
+	}
+	if !inserted || !rechecked {
+		t.Fatalf("inserted %t, rechecked %t", inserted, rechecked)
+	}
+	if f.dialect != "sqlite" {
+		probeAttachmentEpoch(t, f.SQLiteStore, ws.ID, true)
+	}
 }

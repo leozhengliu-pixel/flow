@@ -183,6 +183,11 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
+		if session {
+			if err := lockDocumentJournalMode(ctx, tx); err != nil {
+				return err
+			}
+		}
 		var refs map[RecordKey]bool
 		if tx.dialect != "sqlite" {
 			if binding.target.project != "" {
@@ -533,7 +538,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 					return err
 				}
 			}
-			check = func() error { return binding.checkLifetime(ctx, tx, expires, point.shareLock) }
+			check = func() error { return binding.checkLifetime(ctx, tx, expires, issueCreateIdentityLock(tx)) }
 		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err

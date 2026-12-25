@@ -305,7 +305,9 @@ func (s *SQLiteStore) lockBodyPolicy(ctx context.Context, tx *sqlTx, workspace, 
 	query := `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?` + lock
 	err := tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err != nil {
+		a := newSmallRecordAttempt(s, tx, nil, workspace, copyStamp{workspaceID: workspaceID}, nil)
+		exclusive := lock != "" && lock == a.lock
+		if err := a.reserveAuthorizationEpoch(ctx, exclusive); err != nil {
 			return err
 		}
 		err = tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
@@ -315,6 +317,17 @@ func (s *SQLiteStore) lockBodyPolicy(ctx context.Context, tx *sqlTx, workspace, 
 
 type DocumentBodyDeltaHead struct {
 	Workspace, RecordID, CollaborationID string
+}
+
+// DocumentBodyFoldSeed reads the exact generation named by the receipts,
+// even when the document is now stored in the workspace row.
+func (s *SQLiteStore) DocumentBodyFoldSeed(ctx context.Context, head DocumentBodyDeltaHead) ([]byte, error) {
+	var seed []byte
+	err := s.db.QueryRowContext(ctx, "SELECT seed FROM document_body_generations WHERE workspace_key=? AND record_id=? AND collaboration_id=?", head.Workspace, head.RecordID, head.CollaborationID).Scan(&seed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return seed, err
 }
 
 // DueDocumentBodyDeltas is a bounded sweep over the durable pending index.
