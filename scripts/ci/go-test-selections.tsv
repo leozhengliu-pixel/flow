@@ -3763,6 +3763,7 @@ dialect	./internal/store	TestWriterCatchUpManifestChange
 dialect	./internal/store	TestWriterCatchUpProbeWave
 dialect	./internal/store	TestWriterCatchUpRechecksCoverageAtInstall
 dialect	./internal/store	TestWriterCatchUpRequiresLogicalSource
+dialect	./internal/store	TestWriterCatchUpRetriesDisplacedDelta
 dialect	./internal/store	TestWriterCatchUpRevalidatesBeforeInstall
 dialect	./internal/store	TestWriterCatchUpSelectedViewBase
 dialect	./internal/store	TestWriterCatchUpSharedBuild

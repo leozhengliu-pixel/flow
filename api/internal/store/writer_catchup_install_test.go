@@ -1,10 +1,14 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 func TestWriterCatchUpRechecksCoverageAtInstall(t *testing.T) {
@@ -66,4 +70,45 @@ func TestWriterCatchUpFIFO(t *testing.T) {
 		t.Fatal("a writer refresh jumped ahead of the queued writer")
 	}
 	coldIncrementalAssertExact(t, peer, view, workspace, "FIFO refresh")
+}
+
+// Run a local commit at the last cancellation check, after the delta's
+// publication stamp has been read. SQL observers run before the query.
+type beforeDeltaSwap struct {
+	context.Context
+	once  sync.Once
+	write func()
+}
+
+func (c *beforeDeltaSwap) Err() error {
+	caller, _, _, _ := runtime.Caller(1)
+	if strings.HasSuffix(runtime.FuncForPC(caller).Name(), "(*SQLiteStore).prepareAndInstallKnown") {
+		c.once.Do(c.write)
+	}
+	return c.Context.Err()
+}
+
+func TestWriterCatchUpRetriesDisplacedDelta(t *testing.T) {
+	peer, view, ws, actor := attachmentFenceFixture(t)
+	writerPeerChange(t, peer, ws, 1)
+	var trace WorkspaceReloadTrace
+	ctx, release, err := view.metadataResidency.reloadBuilds.acquireReload(WithWorkspaceReloadTrace(t.Context(), &trace), ws, "writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	before := residentReloadIncrementals.Load()
+	race := &beforeDeltaSwap{Context: ctx, write: func() {
+		err := view.AppendDocumentAttachment(actor, ws, fencedAttachmentID, "local", func(data *domain.Bootstrap) error {
+			return appendFencedFile(t, data, "local")
+		})
+		if err != nil || !view.installedBehind(ws) {
+			t.Fatal("expected a partial local installation", err)
+		}
+	}}
+	err = view.reloadPublicationInSlot(race, ws, true, false)
+	if err != nil || trace.DeltaRaces != 1 || trace.DeltaAttempts != 2 || residentReloadIncrementals.Load()-before != 1 {
+		t.Fatalf("trace=%+v err=%v", trace, err)
+	}
+	coldIncrementalAssertExact(t, peer, view, ws, "writer after competing installation")
 }
