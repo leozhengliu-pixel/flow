@@ -323,6 +323,7 @@ dialect	./cmd/server	TestCycleScheduleFullScopeFallback
 dialect	./cmd/server	TestCycleScheduleRefusalRollbackAndRelease
 dialect	./cmd/server	TestCycleScheduleTickerOutcomes
 dialect	./cmd/server	TestCycleWebhookDocumentAccess
+dialect	./cmd/server	TestCycleWebhookRetriesDocumentRead
 dialect	./cmd/server	TestDMInboxDifferential
 dialect	./cmd/server	TestDMPointOutputDifferential
 dialect	./cmd/server	TestDefaultColdRouteTable
