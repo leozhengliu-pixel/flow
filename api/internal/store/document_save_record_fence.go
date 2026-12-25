@@ -1211,14 +1211,7 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 	if !e.profile.request.CopyFollowed {
 		capture.saveCatchUp = e.store
 	}
-	err := tx.commitChecked(func() error {
-		outcome.written = true
-		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
-			countSaveLookup("save-unpublished." + lost)
-			e.store.markSaveUnpublished(e.workspace, "", false)
-		}
-		return nil
-	}, func() error {
+	tx.checkEditorDeadline = func() error {
 		if err := checkDocumentDeadline(e.deadline); err != nil {
 			return err
 		}
@@ -1226,7 +1219,16 @@ func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, 
 			return checkDocumentDeadline(authority.deadline)
 		}
 		return nil
-	})
+	}
+	defer func() { tx.checkEditorDeadline = nil }()
+	err := tx.commitChecked(func() error {
+		outcome.written = true
+		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
+			countSaveLookup("save-unpublished." + lost)
+			e.store.markSaveUnpublished(e.workspace, "", false)
+		}
+		return nil
+	}, tx.checkEditorDeadline)
 	if err != nil && tx.commitStarted && !e.profile.request.CopyFollowed {
 		// The database did not answer. The save may be stored.
 		countSaveLookup("save-unpublished.no-answer")

@@ -188,8 +188,9 @@ type sqlTx struct {
 	deltaInserts       map[metadataRecordKey]bool // non-nil while the delta holds its ordered record locks
 	// expectedEpoch: the policy epoch this transaction was decided at and
 	// does not hold yet (authz_epoch.go).
-	expectedEpoch  *expectedAuthzEpoch
-	familyDeadline time.Time
+	expectedEpoch       *expectedAuthzEpoch
+	familyDeadline      time.Time
+	checkEditorDeadline func() error
 	// Absent keys reserved by this transaction, cleaned before commit.
 	fenceReservations map[string][]RecordKey
 	// metadataWritten: a metadata record or the workspace document changed,
@@ -449,6 +450,13 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		return ErrAuthForbidden
+	}
+	// Reading the final metadata stamps can take time after the editor check.
+	if tx.checkEditorDeadline != nil {
+		if err := tx.checkEditorDeadline(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
