@@ -374,7 +374,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The live path masks borrowed labels and only accepts a directory independently verified for this source. Replay still uses the bound source.
 		// Live version checks select the critical pool. Sync still calls the snapshot-bound helper directly.
 		// A single issue may take its team and absence of grants from its own SQL row. No borrowed data or transaction escapes.
-		"event_access.go": "6cfb11ebd92a8ded329a00dc515641197480785abeb493c73711833672348d0c",
+		"event_access.go":          "6cfb11ebd92a8ded329a00dc515641197480785abeb493c73711833672348d0c",
 		"record_journal.go":        "968480a536ba517dbeed832c2d046f0117af1af238353dee8ad2facb2a8f4dfd",
 		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
 		// Search reuses only the same policy, transaction and workspace binding.
