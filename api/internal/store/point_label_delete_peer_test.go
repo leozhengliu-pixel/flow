@@ -541,3 +541,33 @@ func TestLabelDeletionRechecksMovedEpoch(t *testing.T) {
 		})
 	}
 }
+
+func TestLabelDeletionSavedViewPostimage(t *testing.T) {
+	f, labels := labelBurstFixture(t, 1)
+	ctx, ws, id := t.Context(), f.data.Workspace.URLKey, labels[0].ID
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	view := domain.SavedView{ID: "view-label", Name: "v\x001", Filters: json.RawMessage(`{"labelIds":["` + id + `"]}`)}
+	journalScalePut(t, tx, ws, "savedViews", view.ID, view)
+	_, changes, _, err := f.labelDeletionWrite(ctx, tx, ws, "label.deleted", id, false, func(data *domain.Bootstrap) error {
+		data.Labels = nil
+		if len(data.SavedViews) != 0 {
+			data.SavedViews[0].Filters = json.RawMessage(`{}`)
+		}
+		return nil
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='savedViews' AND record_key=?", ws, view.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var stored domain.SavedView
+	if err := json.Unmarshal(raw, &stored); err != nil || stored.Name != "v1" || string(stored.Filters) != "{}" {
+		t.Fatalf("stored name=%q filters=%s err=%v", stored.Name, stored.Filters, err)
+	}
+	if string(changes["savedViews"][view.ID]) != string(raw) {
+		t.Fatal("published saved view differs from the stored row")
+	}
+}

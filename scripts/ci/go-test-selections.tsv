@@ -2318,6 +2318,7 @@ dialect	./internal/store	TestLabelDeletionCatalogReferences
 dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder
 dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
+dialect	./internal/store	TestLabelDeletionSavedViewPostimage
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
 dialect	./internal/store	TestLabelReferencePageLockOrder
