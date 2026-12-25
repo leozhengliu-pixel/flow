@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Background project progress updates keep the Projects page on its 30-second issue refresh cooldown while real project edits still refresh immediately.
 - Fallback comment notification preimage checks batch-lock deliveries and notifications in primary-key order on MySQL and PostgreSQL.
 - Comment notification fallback checks compare notification payloads in Go so upgraded SQLite TEXT rows do not fail with 409 Conflict.
 - Application-keyed project resource writes retry cleanly if an unrelated workspace is deleted or renamed during registry lookup.
