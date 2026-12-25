@@ -85,11 +85,6 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 				_ = s.store.RecordAPIKeyUse(context.WithoutCancel(r.Context()), actor.WorkspaceKey, actor.APIKey.ID, actor.APIKey.AuthorizationID)
 			}()
 		}
-		// MCP bypasses session middleware but must also see preceding writes
-		// on another server before running a tool.
-		if !s.requireCurrentWorkspace(w, r, actor.WorkspaceKey) {
-			return
-		}
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			writeOAuthError(w, http.StatusMethodNotAllowed, "method_not_allowed", "MCP uses Streamable HTTP POST requests")
@@ -125,6 +120,13 @@ func (s *server) mcpHTTP(readonly bool) http.HandlerFunc {
 		decoder.UseNumber()
 		if err := decoder.Decode(&request); err != nil {
 			s.writeMCPError(w, nil, -32600, "Invalid Request", nil)
+			return
+		}
+		// Key authentication already checked live SQL. The handshake and
+		// public tool list are static. Run tools and their lists use workspace data.
+		static := actor.Run == nil && (request.Method == "initialize" || request.Method == "notifications/initialized" ||
+			request.Method == "ping" || request.Method == "tools/list")
+		if !static && !s.requireCurrentWorkspace(w, r, actor.WorkspaceKey) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
