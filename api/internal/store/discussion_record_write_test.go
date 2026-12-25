@@ -865,3 +865,66 @@ func TestDiscussionSubscriptionDeleteSurvivesPeerSubscriptionWrite(t *testing.T)
 		})
 	}
 }
+
+// Notifying comments on a sub-team issue look up the team hierarchy during the
+// READ COMMITTED write transaction. A concurrent commit that shrinks
+// workspace_states.data must not make IssueReaders fail with unexpected EOF.
+func TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite uses a fixed snapshot across transaction reads")
+	}
+	childTeam := domain.Team{ID: idgen.New("team_"), Key: "SUB", Name: "Sub-team"}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "seed sub-team"), f.ws, "test.seed_subteam", "", nil, func(data *domain.Bootstrap) error {
+		data.Workspace.Name = strings.Repeat("W", 2048)
+		data.Teams = append(data.Teams, childTeam)
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		data.TeamSettings[childTeam.ID] = domain.TeamSettings{TeamID: childTeam.ID, ParentTeamID: f.data.Teams[0].ID}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	issue := domain.Issue{
+		ID: idgen.New("issue_"), Title: "Sub-team issue", Version: 1, Number: 10, Identifier: "SUB-1",
+		Team: childTeam, State: f.data.States[0], Creator: f.actor, CreatedAt: f.at, UpdatedAt: f.at,
+		SubscriberIDs: []string{f.actor.ID, f.watcher},
+	}
+	if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.view.ReloadWorkspace(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	shrunk := false
+	shrinkRoot := func() {
+		if shrunk {
+			return
+		}
+		shrunk = true
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "shrink workspace root"), f.ws, "test.shrink_root", "", nil, func(data *domain.Bootstrap) error {
+			data.Workspace.Name = "Short"
+			return nil
+		}); err != nil {
+			t.Errorf("shrink root failed: %v", err)
+		}
+	}
+	ctx := WithSQLStatementObserver(scaleResourceOutputContext(t), func(q string) {
+		if strings.Contains(q, "SELECT SUBSTR(data,") && strings.Contains(q, "FROM workspace_states") {
+			shrinkRoot()
+		}
+	})
+	op := f.operations(issue)[0]
+	edit := op.edit
+	op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
+		readers := data.IssueReaders(target, []domain.User{f.actor, {ID: f.watcher}})
+		if !readers[f.actor.ID] || readers[f.watcher] {
+			return fmt.Errorf("unexpected sub-team issue readers %v", readers)
+		}
+		return edit(data, target)
+	}
+	if err := f.run(t, ctx, issue, op, true); err != nil {
+		t.Fatalf("sub-team comment write failed across root resize: %v", err)
+	}
+}
