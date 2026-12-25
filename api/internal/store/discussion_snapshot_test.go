@@ -386,7 +386,7 @@ func TestCommentPolicyLock(t *testing.T) {
 		t.Fatalf("policy: %v", err)
 	}
 	tx := beginFenceTx(t, f.SQLiteStore)
-	if err := f.checkCommentEpoch(ctx, tx, wid, epoch, true); err != nil {
+	if err := f.checkCommentEpoch(ctx, tx, wid, epoch, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if f.dialect == "sqlite" {
