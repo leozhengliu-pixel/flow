@@ -464,6 +464,7 @@ dialect	./cmd/server	TestEscapedTeamFamilyBoundary
 dialect	./cmd/server	TestEventAccessParallel
 dialect	./cmd/server	TestEventAccessWaiters
 dialect	./cmd/server	TestEventStartsLoopAddedOnAnotherServer
+dialect	./cmd/server	TestEventStartsNoLoopAfterLoopsSwitchedOffOnAnotherServer
 dialect	./cmd/server	TestExpiredUploadAttachmentCommit
 dialect	./cmd/server	TestExpiredUploadLateCommit
 dialect	./cmd/server	TestExportCompletionSourceHold
