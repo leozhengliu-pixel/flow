@@ -35,6 +35,10 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		"SQLiteStore.validateIssuePointWrite": {"authzEpochLockClause(s.dialect, mode)", "authzEpochShared", "authzEpochExclusive", "read.pointPolicyNeutral"},
 		// The caller of lockWriteAuthority chooses. A foreign home is shared.
 		"lockAuthzEpochRow": {"authzEpochLockClause(tx.dialect, mode)"},
+		// Creation and directory insertion change policy. Other edits share
+		// the local epoch. The helper orders it with the registration epoch.
+		"projectCreateFence.lock":         {"f.auth.lockProjectEpochs(ctx, a, true)"},
+		"projectResourceFence.lockPolicy": {"inserting := f.member != nil && f.member.insert", "f.lockProjectEpochs(ctx, a, inserting)"},
 		// The caller chooses (authorizationEpochCallers).
 		"smallRecordAttempt.authorizationEpoch": {"`+lock"},
 		// Unverified packed rows and changes to stored policy require exclusive access.
@@ -56,11 +60,14 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		// Attachments persist synthesized grants exclusively. Registering a
 		// member also changes policy. Neither path upgrades a shared holder.
 		"smallRecordAttempt.lockAttachmentEpoch": `exclusive := lock != "" && lock == a.lock`,
-		"projectResourceFence.lockPolicy":        "epochLock = a.lock",
-		"projectResourceFence.lockRegistration":  "lock := a.shareLock",
-		"projectArchiveFence.lock":               "a.authorizationEpoch(ctx, a.shareLock)",
-		"projectCreateFence.lock":                "a.authorizationEpoch(ctx, a.lock)",
-		"workflowNotifyRecipient.stage":          "a.authorizationEpoch(ctx, a.shareLock)",
+		"projectResourceFence.lockProjectEpochs": `lock := a.shareLock
+	if exclusive {
+		lock = a.lock
+	}
+	epoch, err := a.authorizationEpoch(ctx, lock)`,
+		"projectResourceFence.lockRegistration": "lock := a.shareLock",
+		"projectArchiveFence.lock":              "a.authorizationEpoch(ctx, a.shareLock)",
+		"workflowNotifyRecipient.stage":         "a.authorizationEpoch(ctx, a.shareLock)",
 		// Attachment writes.
 		"smallRecordAttempt.checkAuthorization": "authzEpochLockClause(a.tx.dialect, authzEpochShared)",
 		// Point document create/delete/restore: their triggers bump the epoch.
@@ -114,7 +121,7 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 			if key == "SQLiteStore.documentBodyReadLock" && strings.Contains(body, "FOR UPDATE") {
 				t.Error("document body deltas hold the epoch shared")
 			}
-			if lockedRead.MatchString(body) || key == "residentDocumentEdit.lockEditorSaveEpoch" {
+			if lockedRead.MatchString(body) || strings.Contains(body, ".lockProjectEpochs(") || key == "residentDocumentEdit.lockEditorSaveEpoch" {
 				foundLocked[key] = true
 				want, ok := locked[key]
 				if !ok {

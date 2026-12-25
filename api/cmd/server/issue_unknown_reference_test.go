@@ -28,7 +28,13 @@ func TestIssueUnknownReferences(t *testing.T) {
 		ctx := store.WithIssueRecordMutations(store.ContextWithActor(t.Context(), f.data.Viewer))
 		ctx = store.WithIssueCreationKey(ctx, key)
 		locks := 0
-		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			// Count requested targets only. The creation writer now locks
+			// the state by (field, record_key), including implicit defaults.
+			if state := input["stateId"]; state != "" && strings.HasPrefix(q, "SELECT field,record_key FROM workspace_metadata_records") &&
+				strings.HasSuffix(q, " FOR SHARE NOWAIT") && len(args) == 3 && args[1] == "states" && args[2] == state {
+				locks++
+			}
 			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.Contains(q, "record_key IN (?) ORDER BY") {
 				locks++
 			}

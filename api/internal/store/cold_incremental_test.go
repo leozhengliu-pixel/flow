@@ -914,6 +914,10 @@ func TestColdIncrementalWorkflowStateDeletionPublishes(t *testing.T) {
 	}
 }
 
+func metadataStampSelectForTest(db *sqlDatabase) string {
+	return "SELECT " + metadataStampColumns + " FROM workspace_states WHERE workspace_key=" + recordJournalIdentity(db, "?")
+}
+
 // Reloads of the installed generation (a peer's commit, ReloadWorkspace)
 // derive from the known publication and the records changed since, as COLD
 // publications do; a reload in full keeps its generation as the known one.
@@ -933,7 +937,7 @@ func TestColdIncrementalReloadDerivesFromKnown(t *testing.T) {
 		var snapshotReads, publicationChecks int
 		ctx := WithSQLStatementObserver(t.Context(), func(query string) {
 			switch {
-			case query == stampSelect+" FROM workspace_states WHERE workspace_key=?":
+			case query == metadataStampSelectForTest(view.db):
 				snapshotReads++
 			case strings.HasPrefix(query, stampSelect+",COALESCE((SELECT MAX(head) FROM workspace_record_journal_heads "):
 				publicationChecks++

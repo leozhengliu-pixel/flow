@@ -27,10 +27,11 @@ var issueProjectFields = func() []string {
 
 type issueCreateInputs struct {
 	*issueHotInputs
-	ordinals  map[string][]int
-	events    int
-	effective domain.IssueCreateInput
-	children  []domain.TemplateSubIssue
+	ordinals             map[string][]int
+	events               int
+	effective            domain.IssueCreateInput
+	children             []domain.TemplateSubIssue
+	teams, users, labels map[string]bool
 }
 
 var issueCreateInputFields = []string{
@@ -126,16 +127,6 @@ func (s *SQLiteStore) beginIssueCreateInputs(ctx context.Context, source *metada
 		effective.TeamID = data.Teams[0].ID
 	}
 	read.effective, read.children = effective, children
-	return read, nil
-}
-
-func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *domain.Bootstrap) (_ *issueCreateInputs, err error) {
-	defer func() {
-		if err != nil {
-			read.close()
-		}
-	}()
-	effective, children, source := read.effective, read.children, read.source
 	teams, err := read.keys(ctx, effective.TeamID)
 	if err != nil {
 		return nil, err
@@ -163,30 +154,7 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 			}
 		}
 	}
-	selectOrdinals := func(field string, match func(metadataLogicalNode) (bool, error)) error {
-		index, _, _ := metadataLogicalField(field)
-		return source.fields[index].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
-			wanted, err := match(record)
-			if err != nil || !wanted {
-				return err
-			}
-			cost, err := issueHotProjectionCost(ctx, record, nil)
-			if err != nil {
-				return err
-			}
-			if err := read.reserve(ctx, cost+512); err != nil {
-				return err
-			}
-			value, err := record.Value(ctx, int(record.cost))
-			if err == nil {
-				target := reflect.ValueOf(&read.data).Elem().Field(index)
-				target.Set(reflect.Append(target, value))
-				read.ordinals[field] = append(read.ordinals[field], int(ordinal.Int()))
-			}
-			return err
-		})
-	}
-	if err := selectOrdinals("workflowDefinitions", func(record metadataLogicalNode) (bool, error) {
+	if err := read.selectOrdinals(ctx, "workflowDefinitions", func(record metadataLogicalNode) (bool, error) {
 		return read.withHeader(ctx, record, []string{"Enabled", "Trigger", "TeamID"}, func(value reflect.Value) (bool, error) {
 			item := value.Interface().(domain.WorkflowDefinition)
 			return item.Enabled && item.Trigger == "issueCreated" && (item.TeamID == "" || item.TeamID == effective.TeamID), nil
@@ -214,6 +182,25 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 			}
 		}
 	}
+	read.teams, read.users, read.labels = teams, users, labels
+	// For a single destination, the callback's complete workflow is known
+	// before numbering. A parent or a replay can bring in other teams.
+	if s.dialect != "sqlite" && effective.StateID == nil && len(teams) == 1 && input.ParentID == nil && IssueCreationKey(ctx) == "" {
+		if err := read.issueBatchStates(ctx, data, domain.IssueUpdateInput{TeamID: &effective.TeamID}); err != nil {
+			return nil, err
+		}
+	}
+	return read, nil
+}
+
+func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *domain.Bootstrap) (_ *issueCreateInputs, err error) {
+	defer func() {
+		if err != nil {
+			read.close()
+		}
+	}()
+	effective, children, source := read.effective, read.children, read.source
+	teams, users, labels := read.teams, read.users, read.labels
 	if err := read.selectSlice(ctx, "triageRoutingRules", func(record metadataLogicalNode) (bool, error) {
 		return read.withHeader(ctx, record, []string{"TeamID", "Enabled"}, func(value reflect.Value) (bool, error) {
 			rule := value.Interface().(domain.TriageRoutingRule)
@@ -236,7 +223,7 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 			}
 		}
 	}
-	if err := selectOrdinals("triageResponsibilities", func(record metadataLogicalNode) (bool, error) {
+	if err := read.selectOrdinals(ctx, "triageResponsibilities", func(record metadataLogicalNode) (bool, error) {
 		return issueHotMatches(ctx, record, "ID", responsibilities)
 	}); err != nil {
 		return nil, err
@@ -305,8 +292,10 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 	if err := read.selectIssueInputs(ctx, data, targets, update); err != nil {
 		return nil, err
 	}
-	if err := read.issueBatchStates(ctx, data, update); err != nil {
-		return nil, err
+	if read.data.States == nil {
+		if err := read.issueBatchStates(ctx, data, update); err != nil {
+			return nil, err
+		}
 	}
 	data.Issues = originalIssues
 	// Creation reads AutoAssign in addition to update's AssignStarted.
@@ -352,7 +341,7 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 	}); err != nil {
 		return nil, err
 	}
-	if err := selectOrdinals("issueSuggestions", func(record metadataLogicalNode) (bool, error) {
+	if err := read.selectOrdinals(ctx, "issueSuggestions", func(record metadataLogicalNode) (bool, error) {
 		return issueHotMatches(ctx, record, "IssueID", loaded)
 	}); err != nil {
 		return nil, err
@@ -365,6 +354,30 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 		return nil, err
 	}
 	return read, ctx.Err()
+}
+
+func (read *issueCreateInputs) selectOrdinals(ctx context.Context, field string, match func(metadataLogicalNode) (bool, error)) error {
+	index, _, _ := metadataLogicalField(field)
+	return read.source.fields[index].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
+		wanted, err := match(record)
+		if err != nil || !wanted {
+			return err
+		}
+		cost, err := issueHotProjectionCost(ctx, record, nil)
+		if err != nil {
+			return err
+		}
+		if err := read.reserve(ctx, cost+512); err != nil {
+			return err
+		}
+		value, err := record.Value(ctx, int(record.cost))
+		if err == nil {
+			target := reflect.ValueOf(&read.data).Elem().Field(index)
+			target.Set(reflect.Append(target, value))
+			read.ordinals[field] = append(read.ordinals[field], int(ordinal.Int()))
+		}
+		return err
+	})
 }
 
 func (r *issueCreateInputs) install(data *domain.Bootstrap) {

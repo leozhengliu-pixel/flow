@@ -62,7 +62,7 @@ func (q *reloadQueueTest) start(ctx context.Context, fallback func()) <-chan que
 				result.bodies++
 			}
 			// Snapshot read at the start of the third attempt.
-			if fallback != nil && result.DeltaRaces == 2 && query == "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=?" {
+			if fallback != nil && result.DeltaRaces == 2 && query == metadataStampSelectForTest(q.view.db) {
 				fallback()
 				fallback = nil
 			}

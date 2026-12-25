@@ -598,6 +598,35 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	return nil
 }
 
+// The early state selection contains only the destination workflow.
+// Match teamSettings and createIssueInWorkspace without reordering it.
+func (read *issueCreateInputs) defaultCreateState(team string) string {
+	settings := read.data.TeamSettings[team]
+	states := read.data.States
+	if len(states) == 0 {
+		return settings.DefaultStateID
+	}
+	first := &states[0]
+	var marked *domain.WorkflowState
+	for i := range states {
+		state := &states[i]
+		if settings.TeamID != "" && state.ID == settings.DefaultStateID {
+			return state.ID
+		}
+		if domain.CompareWorkflowStates(*state, *first) < 0 {
+			first = state
+		}
+		// Without a settings row, teamSettings uses the last marked default in workflow order.
+		if settings.TeamID == "" && state.Default && (marked == nil || domain.CompareWorkflowStates(*state, *marked) > 0) {
+			marked = state
+		}
+	}
+	if marked != nil {
+		return marked.ID
+	}
+	return first.ID
+}
+
 func (read *issueCreateInputs) createReferences(extra map[RecordKey]bool) map[RecordKey]bool {
 	refs := maps.Clone(extra)
 	add := func(team, state string, labels []string) {
@@ -605,7 +634,7 @@ func (read *issueCreateInputs) createReferences(extra map[RecordKey]bool) map[Re
 			team = read.effective.TeamID
 		}
 		if state == "" {
-			state = read.data.TeamSettings[team].DefaultStateID
+			state = read.defaultCreateState(team)
 		}
 		if state != "" {
 			refs[RecordKey{"states", state}] = false

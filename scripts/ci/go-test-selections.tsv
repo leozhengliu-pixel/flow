@@ -1776,6 +1776,7 @@ dialect	./internal/store	TestColdIncrementalPublicationProjectRowOwnership
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowRace
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowReuse
 dialect	./internal/store	TestColdIncrementalPublicationReplacedBase
+dialect	./internal/store	TestColdIncrementalReloadDerivesFromKnown
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
 dialect	./internal/store	TestColdPublicationLease
 dialect	./internal/store	TestColdPublishProjectIndexReuse
