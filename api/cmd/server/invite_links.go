@@ -157,55 +157,64 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 	}
 	// A workspace created on another server a moment ago holds the link too.
 	if err := s.store.LoadMissingWorkspaces(r.Context()); err != nil {
-		slog.WarnContext(r.Context(), "load workspaces created on other servers", "cause", requestErrorCode(err))
+		writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+		return
+	}
+	checkMember := func(workspaceID string) bool {
+		erased, err := s.store.ErasedFromWorkspace(r.Context(), workspaceID, user.ID)
+		if err != nil {
+			writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+			return false
+		}
+		if erased {
+			writeError(w, http.StatusConflict, store.ErrErasedFromWorkspace.Error())
+			return false
+		}
+		// A new member has no row yet.
+		_, status, err := s.store.WorkspaceRole(r.Context(), workspaceID, user.ID)
+		if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+			writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+			return false
+		}
+		if err == nil && status != "active" {
+			respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
+			return false
+		}
+		return true
 	}
 	for _, key := range s.store.WorkspaceKeys() {
+		var checkedID, pendingID string
 		if !s.authDisabled {
-			scope := store.MetadataRecordScope{Fields: []string{"workspaceInviteLink"}, Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "inviteLinksEnabled"}}}
-			link, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), key, scope, "workspace", "workspaceInviteLink", "workspaceSettings")
+			// A matching installed token lets us check the member before the first write.
+			scope := store.MetadataRecordScope{Fields: []string{"workspaceInviteLink"}}
+			link, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), key, scope, "workspace", "workspaceInviteLink")
 			if err != nil {
 				issueRecordsError(w, err)
 				return
 			}
-			if !ok || link.WorkspaceInviteLink == nil || !link.WorkspaceInviteLink.Enabled || link.WorkspaceInviteLink.Token != input.Token {
-				continue
-			}
-			if !link.WorkspaceSettings.InviteLinksEnabled {
-				respondMutation(w, errInvalid, http.StatusOK, nil)
-				return
-			}
-			erased, err := s.store.ErasedFromWorkspace(r.Context(), link.Workspace.ID, user.ID)
-			if err != nil {
-				writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
-				return
-			}
-			if erased {
-				writeError(w, http.StatusConflict, store.ErrErasedFromWorkspace.Error())
-				return
-			}
-			// A new member has no row yet. Check existing members before taking the workspace lock.
-			_, status, err := s.store.WorkspaceRole(r.Context(), link.Workspace.ID, user.ID)
-			if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
-				writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
-				return
-			}
-			if err == nil && status != "active" {
-				respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
-				return
+			if ok && link.WorkspaceInviteLink != nil && link.WorkspaceInviteLink.Token == input.Token {
+				checkedID = link.Workspace.ID
+				if !checkMember(checkedID) {
+					return
+				}
 			}
 		}
 		var membership domain.WorkspaceMembership
 		found := false
 		joined := false
 		joinedUserID := ""
-		err := s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, func(workspace *domain.Bootstrap) error {
-			materializeDevelopmentMembers(workspace)
+		join := func(workspace *domain.Bootstrap) error {
 			if workspace.WorkspaceInviteLink == nil || !workspace.WorkspaceInviteLink.Enabled || workspace.WorkspaceInviteLink.Token != input.Token {
 				return errNotFound
 			}
 			if !workspace.WorkspaceSettings.InviteLinksEnabled {
 				return errInvalid
 			}
+			if !s.authDisabled && (checkedID == "" || checkedID != workspace.Workspace.ID) {
+				pendingID = workspace.Workspace.ID
+				return store.ErrNoMutation
+			}
+			materializeDevelopmentMembers(workspace)
 			now := time.Now().UTC()
 			memberUser := user
 			if memberUser.ID == "" {
@@ -249,7 +258,16 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			}
 			found = true
 			return nil
-		})
+		}
+		err := s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
+		if err == nil && pendingID != "" {
+			// The writer found a newer link. Check outside the lock, then validate the link again.
+			if !checkMember(pendingID) {
+				return
+			}
+			checkedID = pendingID
+			err = s.store.MutateWorkspace(r.Context(), key, "workspace_invite_link.joined", "", nil, join)
+		}
 		if err == nil && found {
 			if joined {
 				s.sendWelcomeMessage(r.Context(), membership.Workspace.URLKey, joinedUserID)
