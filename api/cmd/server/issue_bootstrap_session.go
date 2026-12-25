@@ -122,7 +122,7 @@ func (s *server) allowSessionBootstrapDelivery(w http.ResponseWriter, r *http.Re
 		return false
 	}
 	current, err := s.store.AuthzEpoch(r.Context(), workspaceID)
-	if err == nil && current != epoch {
+	if err == nil && current != epoch && s.store.SessionPolicyEpoch(r.Context(), workspaceID, epoch) == "" {
 		err = store.ErrAccessChanged
 	}
 	if err != nil {

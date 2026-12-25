@@ -132,13 +132,16 @@ authority. On permission denial the server exits before serving requests.
 Grant the account `TRIGGER` and the required binary logging authority, or
 set the capture choice to `auto` or `application` and restart.
 
-Switching an installation that already uses triggers:
+Switching an installation that already runs this release with triggers:
 
-1. Set `recordJournalCapture: application` (or keep `auto` for an account
-   without trigger authority) and roll the replicas as usual. Each start
-   switches under the startup lock. Triggers stay installed and keep
-   capturing the replicas not yet replaced; the new replicas identify their
-   transactions to them, so nothing is captured twice as a gap.
+1. Complete the release upgrade before switching capture mode; if any replica
+   still runs an earlier release, stop every older server first as above.
+   Once all servers run this release, set `recordJournalCapture: application`
+   (or keep `auto` for an account without trigger authority) and roll the
+   replicas as usual. Each start switches under the startup lock. Triggers
+   stay installed and keep capturing the replicas not yet switched; the
+   switched replicas identify their transactions to them, so nothing is
+   captured twice as a gap.
 2. Verify the capture choice in each replica's startup log. The inspection
    command `server record-journal-capture status` reports `"persisted":
    "application"` after the switch.

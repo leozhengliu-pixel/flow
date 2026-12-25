@@ -653,7 +653,7 @@ func (r *IssueBootstrapRead) validateAccess(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if current == r.epoch || !r.sessionSQL && !r.keyed && s.sessionPolicyEpoch(ctx, workspaceID, r.epoch) != "" {
+		if current == r.epoch || !r.keyed && s.sessionPolicyEpoch(ctx, workspaceID, r.epoch) != "" {
 			return nil
 		}
 		return ErrAccessChanged
