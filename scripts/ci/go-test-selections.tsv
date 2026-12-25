@@ -1901,6 +1901,8 @@ dialect	./internal/store	TestFailedCommitRecoveryDoesNotCertifyPolicy
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
 dialect	./internal/store	TestFirstProjectLocksRootBeforeVersion
+dialect	./internal/store	TestForceReauthDeleteError
+dialect	./internal/store	TestForceReauthLockOrder
 dialect	./internal/store	TestFormerMemberDecodeAccounting
 dialect	./internal/store	TestFormerMembersHandleLifetime
 dialect	./internal/store	TestFormerMembersInstalledLogicalOutcomes
@@ -2426,6 +2428,8 @@ dialect	./internal/store	TestMetadataWorkWriteWaitEndsAtAdmissionDeadline
 dialect	./internal/store	TestMigrationStageQuotaAndCleanup
 dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
 dialect	./internal/store	TestMutateWorkspaceForwarding
+dialect	./internal/store	TestMySQLAccountLockOrderUpgrade
+dialect	./internal/store	TestMySQLAccountTriggerLockOrder
 dialect	./internal/store	TestMySQLNativeJSONBoundary
 dialect	./internal/store	TestNativeByteWork
 dialect	./internal/store	TestNativeCommentEpochRetry
@@ -3934,6 +3938,7 @@ dialect	./internal/store	TestWriterRefreshPools
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
+mysql-capture	./internal/store	TestMySQLAccountLockOrderUpgrade
 mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade
 mysql-capture	./internal/store	TestMySQLRootVersionDifferential
 mysql-capture	./internal/store	TestMySQLRootVersionMigration

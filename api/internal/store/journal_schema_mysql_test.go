@@ -253,3 +253,35 @@ func TestMySQLJournalTriggerMigrationGuard(t *testing.T) {
 		t.Fatalf("MySQL trigger definitions changed: %s. Register a trigger-body migration and update the reviewed digest.", got)
 	}
 }
+
+func TestMySQLAccountLockOrderUpgrade(t *testing.T) {
+	config := newCaptureSchema(t, false).privileged
+	previous := openCaptureStore(t, config, RecordJournalCaptureTriggers)
+	defer previous.Close()
+	ctx := t.Context()
+	const name = "flow_rj_auth_users_update"
+	const order = " ORDER BY CAST(workspace_id AS BINARY)"
+	if _, err := previous.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version=58"); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range recordJournalTriggerSpecs("mysql") {
+		if spec.name == name {
+			spec.body = strings.Replace(spec.body, order, "", 1)
+			if err := previous.ensureMySQLRecordJournalTrigger(ctx, spec, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := previous.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := openCaptureStore(t, config, RecordJournalCaptureTriggers)
+	defer upgraded.Close()
+	var body string
+	if err := upgraded.db.QueryRowContext(ctx, "SELECT action_statement FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?", name).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := upgraded.migrationApplied(ctx, 58); err != nil || !applied || !strings.Contains(body, order) {
+		t.Fatalf("ordered account trigger after upgrade: applied=%t err=%v", applied, err)
+	}
+}
