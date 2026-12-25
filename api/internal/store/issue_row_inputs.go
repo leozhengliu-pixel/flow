@@ -21,9 +21,11 @@ import (
 // perform: nothing was written, and the installed workspace still can.
 var ErrIssueWriteShape = errors.New("issue update needs the installed workspace")
 
-// issueRowFields are read whole: the workspace's teams and rules, which the
-// callback walks. Every other field is read by key or by the few records that
-// a condition selects. The installed copy supplies none of them.
+// issueRowFields are read whole on the SQL fallback: the workspace's teams and
+// rules, which the callback walks. Every other field is read by key or by the
+// few records that a condition selects. When the installed copy matches the
+// transaction's metadata stamp and journal coverage after row locks, loadInstalled
+// supplies these inputs directly without SQL metadata reads.
 var issueRowFields = []string{"cycleSettings", "labelGroups", "slaRules", "teamParents", "teamSettings", "teams", "workspaceSettings"}
 
 var issueKeyFields = []string{"cycles", "documents", "issueSlas", "labels", "notificationPreferences", "projects", "pushSubscriptions", "settings", "states", "userSettings", "users"}
@@ -51,6 +53,57 @@ type issueProjectRow struct {
 
 func issueKeyUsable(key RecordKey) bool {
 	return key.ID != "" && validMetadataKey(key) && utf8.ValidString(key.ID)
+}
+
+// loadInstalled takes the resident policy and logical source of one installed
+// generation, then verifies them against the metadata stamp and journal
+// coverage read in this transaction. A false ok falls back to SQL inputs.
+func (r *issueRowInputs) loadInstalled(ctx context.Context, workspaceID string) (domain.Bootstrap, *metadataLogicalSource, bool, error) {
+	s := r.store
+	free := metadataLogicalUnpinnedContext(ctx)
+	s.mu.RLock()
+	data, found, err := s.storedWorkspaceForReadLocked(free, r.workspace)
+	var src *metadataLogicalSource
+	if err == nil && found {
+		src, err = s.retainMetadataLogicalSource(free, r.workspace)
+	}
+	s.mu.RUnlock()
+	if err != nil {
+		if errors.Is(err, ErrBoundedMetadataCoverage) {
+			return domain.Bootstrap{}, nil, false, nil
+		}
+		return domain.Bootstrap{}, nil, false, err
+	}
+	if src == nil {
+		return domain.Bootstrap{}, nil, false, nil
+	}
+	stamp, err := readMetadataStampWithCoverage(ctx, r.tx, r.workspace)
+	if err != nil {
+		src.Release()
+		if errors.Is(err, ErrRecordJournalCoverage) {
+			return domain.Bootstrap{}, nil, false, nil
+		}
+		return domain.Bootstrap{}, nil, false, err
+	}
+	if stamp.workspaceID != workspaceID {
+		src.Release()
+		return domain.Bootstrap{}, nil, false, ErrResourceAccessChanged
+	}
+	if src.behind.Load() || src.Stamp().revision < 0 || src.Stamp() != stamp || data.Workspace.ID != workspaceID {
+		src.Release()
+		return domain.Bootstrap{}, nil, false, nil
+	}
+	policy := domain.Bootstrap{
+		Workspace:         data.Workspace,
+		Teams:             data.Teams,
+		TeamSettings:      data.TeamSettings,
+		TeamParents:       data.TeamParents,
+		WorkspaceSettings: data.WorkspaceSettings,
+		TeamByID:          data.TeamByID,
+		TeamByKey:         data.TeamByKey,
+		TeamChildren:      data.TeamChildren,
+	}
+	return policy, src, true, nil
 }
 
 // load reads the core fields and the complete small collections, without locks.

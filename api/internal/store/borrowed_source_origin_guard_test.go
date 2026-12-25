@@ -467,10 +467,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Borrows one issue write's policy inputs from the same database and
 		// workspace and returns an owned copy of only the named records.
 		"legacy_issue_write_authorization.go": "d41b19518097270d1a0e4dd7adcbcd23afb033ebbffc203843d2860147f88223",
-		// An issue update reads every input from rows of its own transaction.
-		// Only the split project readers are bound to it, inside one call, and
-		// their decoded project ends with the attempt. No source is installed.
-		"issue_row_inputs.go": "48c6c0dcff20988f6003a46aba2b5e014396bd52d28b114d24c68e8019fd7bab",
+		// After row locks, an issue update may retain the resident policy and
+		// logical source of one installed generation when it is not behind and
+		// matches the metadata stamp and journal coverage read in this
+		// transaction; otherwise it reads inputs from rows of its own
+		// transaction. Only the split project readers are bound to the
+		// transaction, inside one call, and their decoded project ends with the
+		// attempt. No source is installed.
+		"issue_row_inputs.go": "d015bf3078711e1e290279c9fce7ea8da54a677fd2a33ba242191f8c3b434430",
 	}
 	want := map[string]int{
 		"document_save_record_fence.go:readSavePrincipal:sql":               1,
