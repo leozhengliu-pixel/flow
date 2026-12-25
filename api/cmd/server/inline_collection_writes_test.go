@@ -3,8 +3,11 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -224,7 +227,8 @@ func TestDocumentSavesWithInlineTeams(t *testing.T) {
 		t.Setenv("FLOW_TEST_DATABASE_URL", metadataPrepareDatabase(t).URL)
 	}
 	f := newInitiativeLinkFixture(t)
-	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	db := rtSQL(t, config)
 	defer db.Close()
 	id := f.document(t, map[string]any{"teamIds": []string{f.public}})
 	// After shutdown, purge the owned workspace by its installed identity.
@@ -238,16 +242,42 @@ func TestDocumentSavesWithInlineTeams(t *testing.T) {
 		return nil
 	}
 	inlineCollections(t, f, db, "team_repeated", "teams")
-	t.Run("create", func(t *testing.T) {
-		created := f.document(t, map[string]any{"teamIds": []string{f.public}})
-		if !slices.Contains(f.storedDocument(t, created).TeamIDs, f.public) {
-			t.Fatal("missing document team")
+
+	// Teams are policy. Serving admission requires them to be split, even
+	// when a legacy write stored repeated IDs in the workspace row.
+	reader := &scaleDatabase{config: config, reader: db, key: f.key, workspaceID: f.data.Workspace.ID}
+	before := hotMutationRows(t, reader)
+	for _, tc := range []struct {
+		name, method, path string
+		input              map[string]any
+	}{
+		{"create", http.MethodPost, "/api/documents", map[string]any{"title": "Document", "teamIds": []string{f.public}}},
+		{"update", http.MethodPatch, "/api/documents/" + id, map[string]any{"icon": "Document"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := authRequest[apiErrorBody](t, f.admin, tc.method, f.host.URL+tc.path, tc.input, f.key, http.StatusInternalServerError)
+			if reply.Code != apiErrorInternal {
+				t.Errorf("error code %q", reply.Code)
+			}
+			if !reflect.DeepEqual(before, hotMutationRows(t, reader)) {
+				t.Error("refused save changed stored rows or events")
+			}
+		})
+	}
+	checkCoverage := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, store.ErrBoundedMetadataCoverage) || !strings.Contains(err.Error(), `unsplit field "teams"`) {
+			t.Fatalf("expected team coverage refusal, got %v", err)
 		}
+	}
+	t.Run("reload", func(t *testing.T) {
+		checkCoverage(t, f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.key))
 	})
-	t.Run("update", func(t *testing.T) {
-		f.patch(t, "/api/documents/"+id, map[string]any{"icon": "Document"})
-		if got := f.storedDocument(t, id).Icon; got != "Document" {
-			t.Fatalf("icon %q", got)
+	t.Run("open", func(t *testing.T) {
+		reopened, err := store.OpenDatabaseContext(t.Context(), config)
+		if err == nil {
+			defer reopened.Close()
 		}
+		checkCoverage(t, err)
 	})
 }
