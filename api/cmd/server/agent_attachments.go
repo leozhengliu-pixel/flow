@@ -130,6 +130,14 @@ func agentAttachmentContent(name, contentType, content string) ([]byte, error) {
 	return nil, nil
 }
 
+func (s *server) discardAgentUploads(r *http.Request, attachments []domain.AgentMessageAttachment, err error) {
+	for _, a := range attachments {
+		if key, ok := strings.CutPrefix(a.URL, "/uploads/"); ok && uploadCleanupAllowed(r.Context(), workspaceKey(r), key, err) {
+			_ = s.deleteAgentAttachments(r.Context(), []domain.AgentMessageAttachment{a})
+		}
+	}
+}
+
 // deleteAgentAttachments removes stored files of messages that no longer exist (best effort).
 func (s *server) deleteAgentAttachments(ctx context.Context, attachments []domain.AgentMessageAttachment) error {
 	var storage objectstore.Store
@@ -144,7 +152,7 @@ func (s *server) deleteAgentAttachments(ctx context.Context, attachments []domai
 						return err
 					}
 				}
-				if err := storage.Delete(context.WithoutCancel(ctx), prefix+key); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
+				if err := deleteStoredFile(ctx, storage, prefix+key); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 					first = err
 				}
 			}

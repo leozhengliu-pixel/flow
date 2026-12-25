@@ -33,6 +33,12 @@ func accessChangedReadHook(ctx context.Context, attempt int) {
 	}
 }
 
+// WaitForAccessRetry applies the store's cancellable write backoff before
+// repeating an access check. The first retry is numbered one.
+func WaitForAccessRetry(ctx context.Context, retry int) error {
+	return concurrentWriteBackoff(ctx, max(1, retry))
+}
+
 // accessChangedReread prepares the attempt after a snapshot attempt that
 // found the installed copy behind its SQL revision: past the bound it answers
 // ErrResourceAccessChanged, as the read always did when the metadata kept

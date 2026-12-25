@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -1522,9 +1521,9 @@ func invokeJSONHandler(ctx context.Context, method string, pathValues map[string
 	if err := authorizeInternalJSONHandler(request, pathValues, handler); err != nil {
 		return nil, err
 	}
-	response := httptest.NewRecorder()
+	response := newToolRecorder(request)
 	handler(response, request)
-	return mcpHandlerResult(response)
+	return response.result()
 }
 
 func applyTextPatches(value string, patches []any) (string, error) {

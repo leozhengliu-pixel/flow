@@ -131,7 +131,8 @@ func (p *metadataLogicalPublication) Close() {
 	}
 }
 
-func (p *metadataLogicalPublication) Install() error {
+func (p *metadataLogicalPublication) Install() (err error) {
+	defer func() { err = afterCommitError(err) }()
 	if p == nil || p.candidate == nil {
 		return ErrBoundedMetadataCoverage
 	}

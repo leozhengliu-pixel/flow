@@ -45,7 +45,7 @@ func TestCommitDeadlineStaysAmbiguous(t *testing.T) {
 		}
 		return err
 	})
-	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDatabaseUnavailable) || !tx.commitStarted {
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDatabaseUnavailable) || !tx.commitStarted || !errors.Is(err, ErrCommitOutcomeUnknown) || errors.Is(PreWriteDatabaseError(err), ErrDatabaseUnavailable) {
 		t.Fatalf("started=%t err=%v", tx.commitStarted, err)
 	}
 }

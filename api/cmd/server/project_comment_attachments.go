@@ -76,7 +76,7 @@ func (s *server) storeCommentAttachment(w http.ResponseWriter, r *http.Request, 
 		return record(data, projectID, attachment)
 	})
 	if err != nil {
-		_ = storage.Delete(r.Context(), objectKey)
+		discardFailedUpload(r.Context(), storage, workspaceKey(r), objectKey, err)
 	}
 	respondMutation(w, err, http.StatusCreated, attachment)
 }

@@ -129,8 +129,8 @@ func TestScaleQueuedCollaborationRevocationFailsClosed(t *testing.T) {
 			s.realtime.broadcastDocument("w", "doc", 0, realtimeSocketMessage{binary: true, data: []byte("secret")})
 			message := <-client.send
 			defer message.release(client)
-			client.checkCredential = func() (bool, error) { return scenario != "credential", nil }
-			client.checkDocument = func(string) (string, bool, error) {
+			client.checkCredential = func(context.Context) (bool, error) { return scenario != "credential", nil }
+			client.checkDocument = func(context.Context, string) (string, bool, error) {
 				if scenario == "permission error" {
 					return "", false, errors.New("authority unavailable")
 				}
@@ -366,7 +366,7 @@ func TestScaleGenerationConflictNoticeStillReachesOldEditors(t *testing.T) {
 	client := s.realtime.addSocket("w", "editor", func() {})
 	defer s.realtime.removeSocket(client)
 	s.realtime.joinDocument(client, "old-generation")
-	client.checkDocument = func(string) (string, bool, error) { return "none", true, nil }
+	client.checkDocument = func(context.Context, string) (string, bool, error) { return "none", true, nil }
 	s.realtime.broadcastDocumentConflict("w", "old-generation")
 	notice := <-client.send
 	defer notice.release(client)
