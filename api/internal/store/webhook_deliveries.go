@@ -473,7 +473,8 @@ func (s *SQLiteStore) RecentResourceActivities(ctx context.Context, workspace, r
 	if limit <= 0 || limit > 100 {
 		limit = 10
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id=? ORDER BY created_at DESC,id DESC LIMIT ?`, workspace, resource, limit)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, resource})
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id=?`+filter+` ORDER BY created_at DESC,id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

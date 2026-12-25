@@ -171,7 +171,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// writer's own transaction and retains no reader or metadata source.
 		"workflow_run_write.go": "35064a92a3a68c37f006450715a8cab0e55a0111f62a5b0854ed812d1c5d9b06",
 		"issue_records.go":      "5124595e67db39c5ddf80557f444f361071a1cecbf73d48e411a307aac0fe403",
-		"issue_query.go":        "6dadaae4de4537374edd547942ade59c6a60f45755c5084177e712fa17c6cfa6",
+		"issue_query.go":        "efe0e884fd2d20d18424fa3d48b82764cfad3d986e7ac1ab6ec368bddc72e1e5",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -240,7 +240,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
 		"../../cmd/server/settings_features.go":               "6a5385e21ca847b4778f3a254b3f706a91d7e2ddb9e1373dc13ecec4f29e7b3e",
 		"authz_epoch.go":                                      "224449d70d2118d7ee1860c8d3bc339afaf6e048b0497414d675f78ff9f5adad",
-		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
+		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "9752ecdb45b82d4d975c97035fda4a63b094c1db8b846915fdb3915a218d9359",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
@@ -405,7 +405,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
 		"issue_read_snapshot.go": "198b92fed4ff9af36e93be5bfc89e9dbbe1fb17e9f034ee3f59d9d91f884b629",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
-		"webhook_delivery_read.go": "1755bff9045690dafcf3720bf398f73bfd18e8c90984bbe99844cccd4ec886ab",
+		"webhook_delivery_read.go": "90183e03283506d77ae400909d46e4ff2af8a7b54685f975d0509f7e9e9ec683",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
 		"issue_query_viewer.go": "cff95fa16b2e04eccd6a0bd3ff16ca7c933b46ccb51404f64562793b4451071e",
 		// The review list binds its own SQL reader and owns the policy memo.

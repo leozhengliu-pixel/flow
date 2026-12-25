@@ -109,7 +109,7 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	}
 	type delivery struct{ channel, text string }
 	deliveries := []delivery{}
-	messages := s.teamSlackMessages(workspace, data, event)
+	messages := s.teamSlackMessages(ctx, workspace, data, event)
 	if read != nil {
 		teams := make([]store.SlackNotificationTeam, 0, len(messages))
 		for _, message := range messages {
@@ -137,7 +137,7 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	}
 	// The token is read from encrypted storage only when there is something
 	// to post.
-	token := s.slackBotToken(context.Background(), workspace, data)
+	token := s.slackBotToken(ctx, workspace, data)
 	if token == "" {
 		return nil
 	}
@@ -175,7 +175,7 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	return nil
 }
 
-func (s *server) teamSlackMessages(workspace string, data domain.Bootstrap, event domain.DomainEvent) []teamSlackMessage {
+func (s *server) teamSlackMessages(ctx context.Context, workspace string, data domain.Bootstrap, event domain.DomainEvent) []teamSlackMessage {
 	switch {
 	case event.Type == "project.update_created":
 		var project *domain.Project
@@ -224,13 +224,13 @@ func (s *server) teamSlackMessages(workspace string, data domain.Bootstrap, even
 		}
 		return messages
 	case event.Type == "comment.created":
-		issue, err := s.store.IssueRecord(context.Background(), workspace, event.AggregateID)
+		issue, err := s.store.IssueRecord(ctx, workspace, event.AggregateID)
 		if err != nil {
 			return nil
 		}
 		return []teamSlackMessage{{teamID: issue.Team.ID, key: slackTeamCommentCreated, text: fmt.Sprintf("New comment on %s", slackIssueLink(workspace, issue))}}
 	case event.Type == "issue.created":
-		issue, err := s.store.IssueRecord(context.Background(), workspace, event.AggregateID)
+		issue, err := s.store.IssueRecord(ctx, workspace, event.AggregateID)
 		if err != nil {
 			return nil
 		}
@@ -243,7 +243,7 @@ func (s *server) teamSlackMessages(workspace string, data domain.Bootstrap, even
 		if !slackStateChanged(event.PreviousValues) {
 			return nil
 		}
-		issue, err := s.store.IssueRecord(context.Background(), workspace, event.AggregateID)
+		issue, err := s.store.IssueRecord(ctx, workspace, event.AggregateID)
 		if err != nil {
 			return nil
 		}

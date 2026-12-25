@@ -1032,6 +1032,9 @@ func (s *server) webhookCycleDocument(ctx context.Context, workspace, id string)
 	}
 	defer read.Close()
 	data := read.Data
+	if id := store.DeliveryWorkspaceID(ctx); id != "" && id != data.Workspace.ID {
+		return false, store.ErrResourceAccessChanged
+	}
 	doc, err := documentByID(&data, id)
 	if err != nil || len(store.NewDocumentLinkScope(data.Teams, data.TeamSettings).ClosedTeams(*doc)) != 0 {
 		return false, nil

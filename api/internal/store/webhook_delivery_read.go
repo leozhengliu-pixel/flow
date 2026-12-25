@@ -42,7 +42,7 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 	// For a single root team the join answers the whole question. Keep
 	// only that bounded read on the short pool, never an ancestor walk.
 	if len(ids) == 1 && ids[0] != "" && len(selected) == 0 && !workspaceReadPinned(ctx) {
-		parent, reason, err := webhookTeamBoundary(s.db.withCriticalReads(ctx), s.db, query, workspace, ids[0], false)
+		parent, reason, err := s.webhookTeamBoundary(s.db.withCriticalReads(ctx), s.db, query, workspace, ids[0], false)
 		if err != nil || parent == "" {
 			return reason, err
 		}
@@ -65,7 +65,7 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 				return webhookUnknownTeamScope, nil
 			}
 			seen[id] = true
-			parent, reason, err := webhookTeamBoundary(ctx, tx, query, workspace, id, explicit)
+			parent, reason, err := s.webhookTeamBoundary(ctx, tx, query, workspace, id, explicit)
 			if err != nil || reason != "" {
 				return reason, err
 			}
@@ -75,9 +75,10 @@ func (s *SQLiteStore) WebhookTeamScopeRejection(ctx context.Context, workspace s
 	return "", nil
 }
 
-func webhookTeamBoundary(ctx context.Context, reader metadataRowReader, query, workspace, id string, explicit bool) (string, string, error) {
+func (s *SQLiteStore) webhookTeamBoundary(ctx context.Context, reader metadataRowReader, query, workspace, id string, explicit bool) (string, string, error) {
 	var private, access, parent sql.NullString
-	err := reader.QueryRowContext(ctx, query, workspace, id).Scan(&private, &access, &parent)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	err := reader.QueryRowContext(ctx, query+filter, args...).Scan(&private, &access, &parent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", webhookUnknownTeamScope, nil
 	}
@@ -132,28 +133,32 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 // WebhookDeliveryEventReference finds the aggregate behind a queued envelope.
 // Version 1 envelopes often contain only the mutation input in data.
 func (s *SQLiteStore) WebhookDeliveryEventReference(ctx context.Context, workspace, id string) (eventType, aggregateID string, err error) {
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{id, workspace})
 	err = s.db.QueryRowContext(ctx, `SELECT e.event_type,e.aggregate_id FROM domain_events e
-		JOIN workspace_states w ON w.workspace_id=e.workspace_id WHERE e.id=? AND w.workspace_key=?`, id, workspace).Scan(&eventType, &aggregateID)
+		JOIN workspace_states w ON w.workspace_id=e.workspace_id WHERE e.id=? AND w.workspace_key=?`+filter, args...).Scan(&eventType, &aggregateID)
 	return eventType, aggregateID, err
 }
 
 func (s *SQLiteStore) WebhookDeliveryIssueTeam(ctx context.Context, workspace, id string) (string, error) {
 	var team string
-	err := s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?`, workspace, id).Scan(&team)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	err := s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?`+filter, args...).Scan(&team)
 	if errors.Is(err, sql.ErrNoRows) {
-		err = s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND identifier=?`, workspace, id).Scan(&team)
+		err = s.db.QueryRowContext(ctx, `SELECT team_id FROM issue_records WHERE workspace_key=? AND identifier=?`+filter, args...).Scan(&team)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
+		args[1] = strings.ToUpper(id)
 		err = s.db.QueryRowContext(ctx, `SELECT i.team_id FROM issue_identifier_aliases a
 			JOIN issue_records i ON i.workspace_key=a.workspace_key AND i.id=a.issue_id
-			WHERE a.workspace_key=? AND a.identifier=? LIMIT 1`, workspace, strings.ToUpper(id)).Scan(&team)
+			WHERE a.workspace_key=? AND a.identifier=?`+filter+` LIMIT 1`, args...).Scan(&team)
 	}
 	return team, err
 }
 
 func (s *SQLiteStore) WebhookDeliveryCommentParent(ctx context.Context, workspace, id string) (string, error) {
 	var resource string
-	err := s.db.QueryRowContext(ctx, `SELECT resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND id=?`, workspace, id).Scan(&resource)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	err := s.db.QueryRowContext(ctx, `SELECT resource_id FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND id=?`+filter, args...).Scan(&resource)
 	return resource, err
 }
 
@@ -186,17 +191,20 @@ func (s *SQLiteStore) WebhookDeliveryScopeFields(ctx context.Context, workspace 
 	}
 	query := `SELECT ` + strings.Join(columns, ",") + ` FROM workspace_metadata_records
 		WHERE workspace_key=? AND field=? AND ` + s.metadataRecordKeyEquals("record_key", "?")
-	err := s.db.QueryRowContext(ctx, query, workspace, key.Kind, key.ID).Scan(destinations...)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, key.Kind, key.ID})
+	err := s.db.QueryRowContext(ctx, query+filter, args...).Scan(destinations...)
 	if errors.Is(err, sql.ErrNoRows) && key.Kind == "documents" {
 		// Older document events may name the route's slug as their aggregate.
 		var id string
+		_, lookup := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, metadataFingerprint([]byte(key.ID))})
 		err = s.db.QueryRowContext(ctx, `SELECT r.record_key FROM metadata_catalog_relations r
 			JOIN metadata_catalog c ON c.workspace_key=r.workspace_key AND c.field=r.field AND c.record_key=r.record_key
-			WHERE r.workspace_key=? AND r.field='documents' AND r.relation IN ('slugId','previousSlugIds') AND r.value_hash=?
+			WHERE r.workspace_key=? AND r.field='documents' AND r.relation IN ('slugId','previousSlugIds') AND r.value_hash=?`+filter+`
 			ORDER BY CASE r.relation WHEN 'slugId' THEN 0 ELSE 1 END, c.collection_order LIMIT 1`,
-			workspace, metadataFingerprint([]byte(key.ID))).Scan(&id)
+			lookup...).Scan(&id)
 		if err == nil {
-			err = s.db.QueryRowContext(ctx, query, workspace, key.Kind, id).Scan(destinations...)
+			args[2] = id
+			err = s.db.QueryRowContext(ctx, query+filter, args...).Scan(destinations...)
 		}
 	}
 	if err != nil {

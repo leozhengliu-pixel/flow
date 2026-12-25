@@ -269,7 +269,8 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 	}
 	for start := 0; start < len(unique); start += 250 {
 		where, args := bindList("record_key", unique[start:min(start+250, len(unique))])
-		rows, err := s.db.QueryContext(ctx, "SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND "+where, append([]any{workspace}, args...)...)
+		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
+		rows, err := s.db.QueryContext(ctx, "SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND "+where+filter, args...)
 		if err != nil {
 			return refs, err
 		}
