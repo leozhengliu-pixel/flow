@@ -202,3 +202,160 @@ func TestProjectPageIssueCounts(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectPageIssueCountBudget(t *testing.T) {
+	scaleOptions(t)
+	for growing, name := range []string{"first", "middle"} {
+		t.Run(name, func(t *testing.T) {
+			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			f := resourceAccessScaleFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.project_window", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = nil
+				for _, id := range []string{"first", "middle", "last"} {
+					data.Projects = append(data.Projects, domain.Project{ID: id, Name: id + strings.Repeat("x", 4200), TeamIDs: []string{data.Teams[0].ID}})
+				}
+				now := time.Now().UTC()
+				for i := range 10 {
+					id := fmt.Sprintf("CNT-%d", 900+i)
+					data.Issues = append(data.Issues, domain.Issue{ID: id, Identifier: id, Number: 900 + i, Title: id, Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, Project: &domain.ProjectSummary{ID: name}, CreatedAt: now, UpdatedAt: now})
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read := func(budget int, cursor string, status int) store.RecordPage {
+				t.Helper()
+				path := fmt.Sprintf("/api/sync/records?surface=resource-window&kind=projects&limit=3&maxBytes=%d&cursor=%s", budget, url.QueryEscape(cursor))
+				w := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, path, workspace)
+				if w.Code != status {
+					t.Fatalf("budget %d: status %d, want %d", budget, w.Code, status)
+				}
+				var page store.RecordPage
+				if status == http.StatusOK {
+					if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return page
+			}
+			full := read(store.MetadataRecordPageMaxBytes, "", http.StatusOK)
+			if len(full.Items) != 3 || full.Items[growing].Key.ID != name {
+				t.Fatal("expected three projects in directory order")
+			}
+			var project domain.Project
+			if err := json.Unmarshal(full.Items[growing].Data, &project); err != nil || project.IssueCount != 10 {
+				t.Fatalf("count = %d, err = %v", project.IssueCount, err)
+			}
+			budget := 4096
+			for i, item := range full.Items {
+				raw, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				budget += len(raw) + 1
+				if i == 0 && growing == 0 {
+					read(budget-1, "", http.StatusNotFound)
+					if one := read(budget, "", http.StatusOK); len(one.Items) != 1 {
+						t.Fatalf("exact first record budget kept %d items", len(one.Items))
+					}
+				}
+			}
+			// Three one-digit counts fit exactly. With one two-digit count,
+			// only the last record belongs on the next page.
+			page := read(budget-1, "", http.StatusOK)
+			if len(page.Items) != 2 || !page.HasMore || page.Next == "" {
+				t.Fatalf("kept %d projects, hasMore=%v, want two and a cursor", len(page.Items), page.HasMore)
+			}
+			tail := read(budget-1, page.Next, http.StatusOK)
+			if len(tail.Items) != 1 || tail.HasMore || tail.Next != "" {
+				t.Fatalf("next page has %d projects, hasMore=%v", len(tail.Items), tail.HasMore)
+			}
+			for i, item := range append(page.Items, tail.Items...) {
+				if item.Key != full.Items[i].Key || string(item.Data) != string(full.Items[i].Data) {
+					t.Fatalf("project %d differs from full window", i)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectPageIssueCountPolicy(t *testing.T) {
+	scaleOptions(t)
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := apiKeyScopeFixture(t, repo)
+	workspace := f.data.Workspace
+	client, user := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", "scope-public", "scope-private")
+	for _, tc := range []struct {
+		name          string
+		change        func() error
+		status, count int
+	}{
+		{"other membership", func() error {
+			return repo.SetTeamMembership(t.Context(), workspace.ID, "scope-public", f.data.Viewer.ID, "member", false)
+		}, http.StatusOK, 2},
+		{"private team removed", func() error {
+			return repo.SetTeamMembership(t.Context(), workspace.ID, "scope-private", user.ID, "member", false)
+		}, http.StatusOK, 1},
+		{"workspace suspended", func() error {
+			return repo.SuspendMember(t.Context(), workspace.ID, user.ID)
+		}, http.StatusForbidden, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/projects?first=100", nil)
+			r.Header.Set("X-Workspace-Key", workspace.URLKey)
+			origin, _ := url.Parse(f.host.URL)
+			for _, cookie := range client.Jar.Cookies(origin) {
+				r.AddCookie(cookie)
+			}
+			moved := false
+			handler := f.service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !moved {
+					cached, ok := r.Context().Value(projectDirectoryAccessKey{}).(projectDirectoryRequestAccess)
+					if !ok || cached.access.PrincipalID != user.ID {
+						t.Fatal("expected project access from middleware")
+					}
+					if err := tc.change(); err != nil {
+						t.Fatal(err)
+					}
+					epoch, err := repo.AuthzEpoch(t.Context(), workspace.ID)
+					if err != nil || epoch == cached.access.AuthzEpoch {
+						t.Fatalf("expected changed authorization epoch, err=%v", err)
+					}
+					moved = true
+				}
+				f.service.listProjectsConnection(w, r)
+			}))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if !moved || w.Code != tc.status {
+				t.Fatalf("policy moved=%v, status %d, want %d", moved, w.Code, tc.status)
+			}
+			if tc.status == http.StatusForbidden {
+				if strings.Contains(w.Body.String(), "scope-project") {
+					t.Fatal("unexpected project in refused response")
+				}
+				return
+			}
+			var page connection[domain.Project]
+			if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, p := range page.Nodes {
+				if p.ID == "scope-hidden-project" && tc.count == 1 {
+					t.Error("expected only projects visible after team removal")
+				}
+				if p.ID == "scope-project" {
+					found = true
+					if p.IssueCount != tc.count {
+						t.Errorf("status %d: count %d, want %d", w.Code, p.IssueCount, tc.count)
+					}
+				}
+			}
+			if !found {
+				t.Error("missing shared project")
+			}
+		})
+	}
+}
