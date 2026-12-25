@@ -166,3 +166,71 @@ func TestSearchMetadataCacheSingleConnection(t *testing.T) {
 		t.Fatalf("unexpected project counts: single=%d mixed=%d", len(single.data.Projects), len(combined.data.Projects))
 	}
 }
+
+// Force a collision on the actual key. Only the cache wait uses Done on
+// the observed context. The private compute uses the original snapshot.
+type pinnedSearchCache struct {
+	*coordination.Redis
+	keys   []string
+	waited bool
+}
+
+func (*pinnedSearchCache) SharedCacheSearchReusable(string, string, string, []string) bool {
+	return true
+}
+
+func (c *pinnedSearchCache) SharedCacheDo(ctx context.Context, key string, compute func(context.Context) ([]byte, error)) ([]byte, bool, error) {
+	c.keys = append(c.keys, key)
+	return c.Redis.SharedCacheDo(ctx, key, func(context.Context) ([]byte, error) {
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		observed := &waitingContext{Context: child, waiting: make(chan struct{})}
+		go func() {
+			select {
+			case <-observed.waiting:
+				cancel()
+			case <-child.Done():
+			}
+		}()
+		raw, _, err := c.Redis.SharedCacheDo(observed, key, func(context.Context) ([]byte, error) {
+			return compute(ctx)
+		})
+		c.waited = c.waited || child.Err() != nil
+		return raw, err
+	})
+}
+
+func TestSearchMetadataCachePinnedFill(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	policy, access, err := f.IssueQueryAccess(t.Context(), ws, f.data.Viewer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redis := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}, Cache: coordination.SharedCacheConfig{Viewer: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coordinator.Close()
+	cache := &pinnedSearchCache{Redis: coordinator}
+	view.SetWorkspaceCoordinator(cache)
+	defer view.SetWorkspaceCoordinator(nil)
+	read, err := view.BeginIssueReadSnapshot(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	ctx := read.SearchContext()
+	_, _, err = view.issueQueryViewer(ctx, ws, f.data.Workspace.ID, f.data.Viewer.ID)
+	if err != nil || cache.waited || len(cache.keys) != 1 {
+		t.Errorf("viewer fills=%d waited=%t err=%v", len(cache.keys), cache.waited, err)
+	}
+	cache.keys, cache.waited = nil, false
+	_, err = view.SearchMetadata(ctx, policy, SearchMetadataQuery{
+		Scope: IssueRecordQuery{Workspace: ws, Access: &access},
+		Types: map[string]bool{"project": true}, Terms: []string{"project"},
+	})
+	if err != nil || cache.waited || len(cache.keys) != 1 {
+		t.Errorf("search fills=%d waited=%t err=%v", len(cache.keys), cache.waited, err)
+	}
+}

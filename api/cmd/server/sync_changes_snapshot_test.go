@@ -424,3 +424,82 @@ func TestSyncChangesCompactProjectPeople(t *testing.T) {
 		t.Fatalf("project summary did not carry both people: %v", err)
 	}
 }
+
+func TestSyncChangesSnapshotBudgetCursor(t *testing.T) {
+	p := newSyncChangesPair(t)
+	ws := p.data.Workspace.URLKey
+	start := p.head(t)
+	add := func() string {
+		id := idgen.New("sync-project-")
+		if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.sync_changes", "", nil, func(data *domain.Bootstrap) error {
+			data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, TeamIDs: []string{p.data.Teams[0].ID}})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	add()
+	first := p.head(t)
+	lastID := add()
+	end := p.head(t)
+	p.refuseRefresh(t)
+	read := func(after string) syncV2ChangesResponse {
+		t.Helper()
+		return decodeRecorder[syncV2ChangesResponse](t, p.read(t, p.admin, "", "limit=1&after="+after, 1, nil), http.StatusOK)
+	}
+	normal := p.peer.realtime.budget
+	busy := &realtimeBudget{limit: 1 << 20}
+	p.peer.realtime.budget = busy
+	one := read(start)
+	p.peer.realtime.budget = normal
+	if busy.changed != nil || one.Next != first || !one.HasMore || one.ResyncRequired || len(one.Transactions) != 1 ||
+		one.Transactions[0].Seq != first || len(one.Transactions[0].Upserts) != 0 || !slices.Equal(one.Transactions[0].Invalidations, []string{"projects"}) {
+		t.Fatalf("expected a single invalidation without waiting, page=%+v", one)
+	}
+	two := read(one.Next)
+	if two.Next != end || two.HasMore || two.ResyncRequired || len(two.Transactions) != 1 || two.Transactions[0].Seq != end ||
+		two.Transactions[0].TxID == one.Transactions[0].TxID || len(two.Transactions[0].Upserts) != 1 || two.Transactions[0].Upserts[0].Key.ID != lastID {
+		t.Fatal("expected exactly the second transaction")
+	}
+	if empty := read(two.Next); empty.Next != end || len(empty.Transactions) != 0 || empty.HasMore || empty.ResyncRequired {
+		t.Fatal("expected an empty page at the head")
+	}
+}
+
+func TestSyncChangesSnapshotCachePinnedFill(t *testing.T) {
+	p := newSyncChangesPair(t)
+	ws := p.data.Workspace.URLKey
+	read, err := p.peer.store.BeginIssueReadSnapshot(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	ctx, access, err := p.peer.store.ResolveSyncChangesAccess(read.Context(), ws, p.data.Viewer.ID, nil)
+	if err != nil || access.PermissionFingerprint() == "" {
+		t.Fatalf("expected cacheable access: %v", err)
+	}
+	ctx = context.WithValue(ctx, issueReadSnapshotKey{}, &issueReadAttempt{})
+	// Keep the follower's context observation local to cache arbitration.
+	s := &server{coordinator: p.peer.coordinator}
+	page := store.CommittedPage{Head: "1", Next: "1", AuthzEpoch: access.AuthzEpoch}
+	stop := errors.New("projection reached")
+	_, err = s.sharedSyncPage(ctx, access, page, "0", 1, nil, func(context.Context) (syncV2ChangesResponse, error) {
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		observed := &reloadWaitContext{Context: child, waiting: make(chan struct{})}
+		go func() {
+			select {
+			case <-observed.waiting:
+				cancel()
+			case <-child.Done():
+			}
+		}()
+		return s.sharedSyncPage(observed, access, page, "0", 1, nil, func(context.Context) (syncV2ChangesResponse, error) {
+			return syncV2ChangesResponse{}, stop
+		})
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("pinned projection joined another fill: %v", err)
+	}
+}

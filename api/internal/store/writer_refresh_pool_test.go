@@ -122,3 +122,27 @@ func TestWriterRefreshPools(t *testing.T) {
 		check(t, ctx, false)
 	})
 }
+
+func TestWriterRefreshProbePanic(t *testing.T) {
+	_, view, ws := coldIncrementalFixture(t)
+	probe := &writerRefreshProbe{db: view.db, done: make(chan struct{})}
+	func() {
+		defer func() {
+			if recover() != "probe" {
+				t.Fatal("probe panic did not propagate")
+			}
+		}()
+		ctx := WithSQLStatementObserver(t.Context(), func(string) { panic("probe") })
+		_ = view.checkWriterRefresh(ctx, ws, probe)
+	}()
+	select {
+	case <-probe.done:
+	default:
+		t.Fatal("probe did not release followers")
+	}
+	var statements int
+	ctx := WithSQLStatementObserver(t.Context(), func(string) { statements++ })
+	if err := view.checkWriterRefresh(ctx, ws, probe); err != nil || statements != 1 || probe.valid {
+		t.Fatalf("independent recheck statements=%d valid=%t err=%v", statements, probe.valid, err)
+	}
+}

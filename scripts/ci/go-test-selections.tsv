@@ -1354,6 +1354,8 @@ dialect	./cmd/server	TestSyncChangesCompactProjectPeople
 dialect	./cmd/server	TestSyncChangesCoordinatedPolicyReset
 dialect	./cmd/server	TestSyncChangesDuringPeerLag
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
+dialect	./cmd/server	TestSyncChangesSnapshotBudgetCursor
+dialect	./cmd/server	TestSyncChangesSnapshotCachePinnedFill
 dialect	./cmd/server	TestSyncChangesSnapshotCheckpoint
 dialect	./cmd/server	TestSyncChangesSnapshotDelivery
 dialect	./cmd/server	TestSyncChangesSnapshotDocuments
@@ -1492,6 +1494,7 @@ dialect	./cmd/server	TestWorkspaceRenameOnce
 dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
 dialect	./cmd/server	TestWorkspaceRenameReusedKey
 dialect	./cmd/server	TestWorkspaceRoundTripJournalGolden
+dialect	./cmd/server	TestWorkspaceSaveRetryCleanup
 dialect	./cmd/server	TestWorkspaceStreamHeartbeat
 dialect	./cmd/server	TestWorkspaceStreamHeartbeatDuringMemberChanges
 dialect	./cmd/server	TestWorkspaceStreamIdentity
@@ -2173,6 +2176,8 @@ dialect	./internal/store	TestIssueRelationTargetLegacyFrame
 dialect	./internal/store	TestIssueRelationWriter
 dialect	./internal/store	TestIssueRelationWriterPeer
 dialect	./internal/store	TestIssueRowInboxReadDuringOccurrence
+dialect	./internal/store	TestIssueRowMentionDirectoryBytes
+dialect	./internal/store	TestIssueRowMentionInputs
 dialect	./internal/store	TestIssueRowOwnership
 dialect	./internal/store	TestIssueRowWriteCommitLost
 dialect	./internal/store	TestIssueRowWriteCommitRefused
@@ -2228,6 +2233,7 @@ dialect	./internal/store	TestJournalBarrierEventIdentity
 dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
 dialect	./internal/store	TestJournalProjectProofBounds
+dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
@@ -2556,6 +2562,7 @@ dialect	./internal/store	TestPointDocumentAttachmentRejectsInPlaceGrantEdit
 dialect	./internal/store	TestPointDocumentAttachmentRejectsUnrelatedEdits
 dialect	./internal/store	TestPointDocumentAttachmentRevokedDuringCallback
 dialect	./internal/store	TestPointDocumentAttachmentSessionFence
+dialect	./internal/store	TestPointDocumentAttachmentSettingsDuringCallback
 dialect	./internal/store	TestPointDocumentAttachmentWorkspaceReused
 dialect	./internal/store	TestPointDocumentCreateAfterPeerDelete
 dialect	./internal/store	TestPointDocumentCreateAfterUnrelatedPeerCommit
@@ -2673,6 +2680,7 @@ dialect	./internal/store	TestProjectDetailDisplayAfterScopedEdit
 dialect	./internal/store	TestProjectDetailDisplayInstalledOwnership
 dialect	./internal/store	TestProjectDetailDisplaySQLBatch
 dialect	./internal/store	TestProjectDetailDisplayWork
+dialect	./internal/store	TestProjectDirectoryAccessPinnedAdmission
 dialect	./internal/store	TestProjectDirectoryAdmissionsIgnoreHistoryLength
 dialect	./internal/store	TestProjectDirectoryBoundaryRejectsNewEdges
 dialect	./internal/store	TestProjectDirectoryCanonicalAndCatalog
@@ -3711,6 +3719,7 @@ dialect	./internal/store	TestSearchJournalSwitchRejectsStaleBaseline
 dialect	./internal/store	TestSearchKeyBoundBudget
 dialect	./internal/store	TestSearchKeyBoundDifferential
 dialect	./internal/store	TestSearchMetadataCacheCoverage
+dialect	./internal/store	TestSearchMetadataCachePinnedFill
 dialect	./internal/store	TestSearchMetadataCacheSingleConnection
 dialect	./internal/store	TestSearchMetadataCacheTransientGap
 dialect	./internal/store	TestSearchPruneRechecksOrphans
@@ -3970,6 +3979,7 @@ dialect	./internal/store	TestWriterCatchUpSelectedViewBase
 dialect	./internal/store	TestWriterCatchUpSharedBuild
 dialect	./internal/store	TestWriterCatchUpSharedTakeover
 dialect	./internal/store	TestWriterRefreshPools
+dialect	./internal/store	TestWriterRefreshProbePanic
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage

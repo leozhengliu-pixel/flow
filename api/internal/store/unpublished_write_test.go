@@ -612,3 +612,27 @@ func TestUnpublishedPolicyWriteStream(t *testing.T) {
 		})
 	}
 }
+
+func TestJournalRepairForgetsRemovedWorkspace(t *testing.T) {
+	for _, action := range []string{"rename", "purge"} {
+		t.Run(action, func(t *testing.T) {
+			_, view, ws := coldIncrementalFixture(t)
+			failed := &view.metadataResidency.journalRepairFailed
+			failed.Store(ws, time.Now())
+			failed.Store("other", time.Now())
+			view.writeMu.Lock()
+			defer view.writeMu.Unlock()
+			if action == "rename" {
+				view.dropResidentWorkspace(ws)
+			} else {
+				view.mu.Lock()
+				view.forgetCatalogWorkspaceLocked(ws, map[string]domain.Bootstrap{}, "")
+				view.mu.Unlock()
+			}
+			_, retained := failed.Load(ws)
+			if _, other := failed.Load("other"); retained || !other {
+				t.Fatalf("removed key retained=%t other retained=%t", retained, other)
+			}
+		})
+	}
+}

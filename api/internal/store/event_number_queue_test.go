@@ -185,3 +185,47 @@ func TestSequencingLockedHead(t *testing.T) {
 		}
 	}
 }
+
+func TestCommittedNumberLeaderPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var q committedNumberQueue
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := make(chan struct{})
+		run := func(_ context.Context, _ string, ids []string) error {
+			switch strings.Join(ids, ",") {
+			case "first":
+				<-release
+			case "leader,follower":
+				panic("number")
+			case "follower", "next":
+			default:
+				t.Errorf("unexpected batch %v", ids)
+			}
+			return nil
+		}
+		start := func(id string) <-chan any {
+			done := make(chan any, 1)
+			go func() {
+				defer func() {
+					if value := recover(); value != nil {
+						done <- value
+					}
+				}()
+				done <- q.run(ctx, "w", []string{id}, run)
+			}()
+			synctest.Wait()
+			return done
+		}
+		first, leader, follower := start("first"), start("leader"), start("follower")
+		group := q.active["w"].next
+		close(release)
+		synctest.Wait()
+		if <-first != nil || <-leader != "number" || group.err == nil || len(follower) != 1 || <-follower != nil || len(q.active) != 0 {
+			t.Fatal("expected panic propagation, follower retry and group cleanup")
+		}
+		if err := <-start("next"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

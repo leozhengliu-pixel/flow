@@ -187,3 +187,29 @@ func TestPointDocumentAttachmentRejectsUnrelatedEdits(t *testing.T) {
 		t.Fatalf("events=%d doc=%+v", events, doc)
 	}
 }
+
+func TestPointDocumentAttachmentSettingsDuringCallback(t *testing.T) {
+	f, view, ws, ctx := attachmentFenceFixture(t)
+	var calls, events int
+	view.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { events++ })
+	err := view.AppendDocumentAttachment(ctx, ws, fencedAttachmentID, "file", func(data *domain.Bootstrap) error {
+		calls++
+		if enabled, present := data.WorkspaceSettings.FeatureFlags["documents"]; present && !enabled {
+			return ErrAuthForbidden
+		}
+		if calls == 1 {
+			payload := map[string]any{"featureFlags": map[string]bool{"documents": false}}
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "workspace_preferences.updated", "workspace", payload, func(other *domain.Bootstrap) error {
+				other.WorkspaceSettings.FeatureFlags["documents"] = false
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return appendFencedFile(t, data, "file")
+	})
+	doc := readFencedAttachment(t, f, ws, fencedAttachmentID)
+	if !errors.Is(err, ErrAuthForbidden) || calls != 2 || events != 0 || len(doc.Attachments) != 1 {
+		t.Fatalf("calls=%d events=%d attachments=%d err=%v", calls, events, len(doc.Attachments), err)
+	}
+}
