@@ -618,8 +618,9 @@ func TestPinnedRequestStateChanges(t *testing.T) {
 		current := authRequest[domain.Issue](t, f.admin, http.MethodGet, f.host.URL+"/api/issue-records/"+f.issue.ID, nil, ws, http.StatusOK)
 		var bumped atomic.Bool
 		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-			if strings.Contains(q, "FROM workspace_states WHERE workspace_key=") && !bumped.Swap(true) {
-				// Commit a concurrent title bump right before FOR UPDATE (outside SQLite writer lock).
+			// The direct lock is the writer's first statement on the issue.
+			// Any later one would wait for this request's own row lock.
+			if strings.Contains(q, "SELECT id,data FROM issue_records") && strings.HasSuffix(q, " FOR UPDATE") && !bumped.Swap(true) {
 				if w := f.patch(t.Context(), "/api/issue-records/"+f.issue.ID, `{"title":"Concurrent title"}`); w.Code != http.StatusOK {
 					t.Errorf("concurrent issue edit failed: %d %s", w.Code, w.Body.String())
 				}
