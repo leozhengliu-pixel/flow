@@ -682,6 +682,31 @@ func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
 	}
 	check(ctx, 1, 0)
 	check(context.WithValue(ctx, authorizationSnapshotKey{}, authorizationSnapshotScope{}), 0, 1)
+	t.Run("pending journal repair", func(t *testing.T) {
+		tx, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES('',?,?)`,
+			idgen.New("directory-event-"), f.data.Workspace.ID); err != nil {
+			t.Fatal(err)
+		}
+		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := &ResourceRead{store: view}
+		defer owner.Close()
+		before := SnapshotRecoveryStatsForTesting()
+		if err := owner.recoverDirectoryFields(ctx, tx, workspace, stamp, resourceDirectorySnapshotFields, directoryStoredProjects); err != nil {
+			t.Fatal(err)
+		}
+		after := SnapshotRecoveryStatsForTesting()
+		if after["derived"] != before["derived"] || after["fullReads"]-before["fullReads"] != 1 {
+			t.Errorf("expected full recovery with pending repair, counters %v -> %v", before, after)
+		}
+	})
 	// A fresh reload replaces the embedded status and defaults pinned teams.
 	// A subsequent raw recovery must still serve the stored values.
 	if err := view.ReloadWorkspaceFromSQLForTesting(ctx, workspace); err != nil {

@@ -268,7 +268,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
-		"resource_directory_read.go": "a516844446e9abbe5960cb8f9e27504273292d36ece03bcd6b492d0b7111c7fa",
+		"resource_directory_read.go": "bec23404021b16cc79af3420c2f26e102ffa668ac1c3b27ebb7706cc0edc34d3",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "40982d79445f467a188ba9a15a6d76c4ea97fdfa1d975b9994b6c7f8528838f1",
@@ -281,9 +281,10 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// frames from its SQL snapshot. User pages read SQL until FinishSQL.
 		// Re-audited: an unscoped normalized recovery may derive the
 		// snapshot's generation from the known publication (the incremental
-		// reload's builder, exact at the stamp read in the same tx). A scoped
-		// recovery still reads SQL. No new carrier or scope filter.
-		"public_directory_read.go": "2e8c7ebfbe8120d54548442e896a07eea5812d165652780061a9a4be69521d09",
+		// reload's builder, exact at the stamp read in the same tx). Unscoped
+		// project pages can share certified stored project fields and read
+		// policy in that transaction. Scoped recovery still reads SQL.
+		"public_directory_read.go": "35b67c34215d26658ae317d1f6831b3c0c628f00b616fb75d37bbdb3bae5559c",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",

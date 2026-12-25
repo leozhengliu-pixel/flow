@@ -19,6 +19,8 @@ type metadataLogicalNormalizer struct {
 	base     domain.Bootstrap
 	work     *metadataLogicalNormalizeWork
 	baseWork int
+	// Compare project display fields before a directory can reuse them.
+	projectDisplayChanged bool
 	// limit is the per-record work limit (metadataRecordWorkLimit); zero
 	// reads it from the store.
 	limit  int
@@ -64,6 +66,7 @@ func (s *SQLiteStore) normalizeMetadataLogicalSourceIn(ctx context.Context, sour
 	if err != nil {
 		return nil, err
 	}
+	builder.source.rawProjectDirectory = !n.projectDisplayChanged
 	return builder.Finish(source.Stamp())
 }
 
@@ -456,6 +459,13 @@ func (n *metadataLogicalNormalizer) record(ctx context.Context, name string, key
 		}
 	case "projects":
 		project := &mini.Projects[0]
+		// normalize fills nil pinned teams in the shared Resources slice.
+		for _, resource := range project.Resources {
+			if resource.PinnedTeamIDs == nil {
+				n.projectDisplayChanged = true
+				break
+			}
+		}
 		var status domain.ProjectStatus
 		if found, err := n.get(ctx, "projectStatuses", project.Status.ID, &status); err != nil {
 			return item, err
@@ -546,6 +556,10 @@ func (n *metadataLogicalNormalizer) record(ctx context.Context, name string, key
 		if restoreProjectStatus {
 			mini.Projects[0].Status = item.Interface().(domain.Project).Status
 			result = reflect.ValueOf(mini.Projects[0])
+		}
+		stored, normalized := item.Interface().(domain.Project), mini.Projects[0]
+		if stored.Status != normalized.Status || !reflect.DeepEqual(stored.Lead, normalized.Lead) || !reflect.DeepEqual(stored.Creator, normalized.Creator) {
+			n.projectDisplayChanged = true
 		}
 		count, err := n.count(ctx, "projects", mini.Projects[0].ID)
 		if err != nil {

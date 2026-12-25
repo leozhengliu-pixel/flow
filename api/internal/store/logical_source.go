@@ -88,6 +88,9 @@ type metadataLogicalSource struct {
 	// is missing here. A publication derived from it reloads the generation
 	// from SQL instead (installedGenerationBehind).
 	behind atomic.Bool
+	// The normalized projects retain the directory's stored display fields.
+	// IssueCount is always replaced by the authenticated viewer projection.
+	rawProjectDirectory bool
 	// Full writers reuse verified progress inputs across COLD facades.
 	progressChecks atomic.Pointer[projectProgressChecks]
 }

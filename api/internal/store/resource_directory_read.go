@@ -281,9 +281,10 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		} else if !borrowed && !relationSource && (kind == "projects" || kind == "projectMilestones") {
 			if r.owner.source.Stamp().workspaceID != r.stamp.workspaceID {
 				err = ErrAuthForbidden
+			} else if kind == "projects" {
+				// Keep the stored filter and output fields when reusing rows.
+				err = r.owner.recoverDirectoryFields(snapshot, tx, r.workspace, r.stamp, fields, directoryStoredProjects)
 			} else {
-				// A project page needs a certified source, including when the
-				// owner could not certify an installed copy after a write.
 				err = r.owner.recoverDirectorySource(snapshot, tx, r.workspace, r.stamp, fields, false)
 			}
 		} else {
