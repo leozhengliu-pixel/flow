@@ -485,14 +485,20 @@ func (f *documentDeleteFence) persist(ctx context.Context, a *smallRecordAttempt
 	return requested, nil
 }
 
-// lock takes the document's row, the root version and then the document's
-// version. The caller already holds the actor's grants and locks the epoch
-// afterwards. None of these locks is held across the callback.
+// The complete plan can change the collection layout. Lock the root
+// before the document and take its version exclusively from the start.
 func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) error {
+	rootLock := a.shareLock
+	if f.trash.ID == "" && a.tx.dialect != "sqlite" {
+		if err := lockRows(ctx, a.tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace); err != nil {
+			return err
+		}
+		rootLock = a.lock
+	}
 	if err := a.lockArrayRecord(ctx, f.key.Kind, f.key.ID); err != nil {
 		return err
 	}
-	root, err := a.lockRootVersion(ctx, a.shareLock)
+	root, err := a.lockRootVersion(ctx, rootLock)
 	if err != nil {
 		return err
 	}
