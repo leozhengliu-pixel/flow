@@ -2051,6 +2051,7 @@ dialect	./internal/store	TestIssueCommentCreationCommitStampGuard
 dialect	./internal/store	TestIssueCommentCreationKeepsInstalledMetadata
 dialect	./internal/store	TestIssueCommentCreationPolicySnapshot
 dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
+dialect	./internal/store	TestIssueCreateCountLockOrder
 dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
