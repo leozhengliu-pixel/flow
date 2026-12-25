@@ -2161,6 +2161,7 @@ dialect	./internal/store	TestIssueCreateSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
 dialect	./internal/store	TestIssueCreateWorkflowSeedLock
+dialect	./internal/store	TestIssueCreateWorkflowSeedOutcome
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteCountCommit

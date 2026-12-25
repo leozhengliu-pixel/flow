@@ -603,3 +603,26 @@ func TestIssueCreateWorkflowSeedLock(t *testing.T) {
 		t.Fatalf("seed check=%t err=%v", checked, err)
 	}
 }
+
+func TestIssueCreateWorkflowSeedOutcome(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	ctx := WithToolWriteOutcome(p.bind(t))
+	workspace := f.data.Workspace.URLKey
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM metadata_field_versions WHERE workspace_key=? AND field='states'", workspace); err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("decline before issue commit")
+	if _, err := p.create(ctx, func(*domain.Bootstrap) error { return stop }); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	b := ctx.Value(issueCreateSessionKey{}).(issueCreateSession)
+	if versions, err := b.readWorkflowVersions(ctx, f.db, ""); err != nil || len(versions) != 2 {
+		t.Fatalf("seeded counters=%v err=%v", versions, err)
+	}
+	if WriteMayHaveCommitted(ctx) {
+		t.Error("workflow seed marked the declined issue creation as committed")
+	}
+	if _, err := p.create(ctx, projectIssueCallback); err != nil || !WriteMayHaveCommitted(ctx) {
+		t.Fatalf("issue commit marked=%t err=%v", WriteMayHaveCommitted(ctx), err)
+	}
+}
