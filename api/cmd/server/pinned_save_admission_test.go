@@ -16,6 +16,109 @@ import (
 )
 
 func TestPinnedSaveAdmission(t *testing.T) {
+	t.Run("text_refusals_before_conflict", func(t *testing.T) {
+		f := newPinnedRequestFixture(t, "redis")
+		ws := f.data.Workspace.URLKey
+		client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Writer", idgen.New("text-editor-")+"@example.test", "member", f.teamID)
+		d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
+		sign, token := d.session(client)
+		const stale = `{"content":"Refused","expectedVersion":-1}`
+		check := func(want int, message string) {
+			t.Helper()
+			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+				t.Fatal(err)
+			}
+			w := d.save(t.Context(), sign, stale)
+			if w.Code != want || !strings.Contains(w.Body.String(), message) || want != http.StatusConflict && strings.Contains(w.Body.String(), "VERSION_CONFLICT") {
+				t.Fatalf("want %d %q, got %d %s", want, message, w.Code, w.Body.String())
+			}
+		}
+		check(http.StatusConflict, "VERSION_CONFLICT")
+		missing := d
+		missing.path = "/api/documents/" + idgen.New("missing-")
+		if w := missing.save(t.Context(), sign, stale); w.Code != http.StatusNotFound {
+			t.Fatalf("missing document: %d %s", w.Code, w.Body.String())
+		}
+		t.Run("busy", func(t *testing.T) {
+			var attempted atomic.Bool
+			f.repository.SetWriteCommitForTesting(t, true, func() error { attempted.Store(true); return store.ErrDatabaseWriteBusy }, nil, false)
+			w := d.save(t.Context(), sign, `{"content":"Busy"}`)
+			if !attempted.Load() || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("attempted=%t status=%d %s", attempted.Load(), w.Code, w.Body.String())
+			}
+		})
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "document.restricted", f.doc.ID, nil, func(data *domain.Bootstrap) error {
+			for i := range data.Documents {
+				if data.Documents[i].ID == f.doc.ID {
+					data.Documents[i].Restricted = true
+					data.Documents[i].Permissions = nil
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		check(http.StatusForbidden, "")
+		if err := f.repository.SuspendMember(t.Context(), f.data.Workspace.ID, member.ID); err != nil {
+			t.Fatal(err)
+		}
+		check(http.StatusForbidden, "You don't have access to this workspace")
+		if err := f.repository.Logout(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+		check(http.StatusUnauthorized, "")
+		if got := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK); got.Content != f.doc.Content {
+			t.Fatal("refused edit changed the stored body")
+		}
+	})
+
+	t.Run("text_behind_policy", func(t *testing.T) {
+		f := pinnedRequestWorkspace(t, "redis", false)
+		ws := f.data.Workspace.URLKey
+		client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-age-")+"@example.test", "member", f.teamID)
+		d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
+		sign, token := d.session(client)
+		policy := func(repo *store.SQLiteStore, days int, enabled bool) {
+			t.Helper()
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+				data.WorkspaceSettings.SessionDurationDays = days
+				data.WorkspaceSettings.FeatureFlags = map[string]bool{"documents": enabled}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		policy(f.repository, 1, false)
+		if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.repository.BackdateSessionForTesting(t.Context(), token, 5*24*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		peer := openScaleServerTestStore(t, f.config)
+		policy(peer, 30, true)
+		var pinned atomic.Bool
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.HasPrefix(q, "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?") {
+				pinned.Store(true)
+			}
+		})
+		if got := decodeRecorder[domain.Document](t, d.save(ctx, sign, `{"content":"Allowed"}`), http.StatusOK); got.Content != "Allowed" || !pinned.Load() {
+			t.Fatalf("lengthened policy: saved=%q pinned=%t", got.Content, pinned.Load())
+		}
+		if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		policy(peer, 30, false)
+		if w := d.save(t.Context(), sign, `{"content":"Disabled"}`); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "This workspace feature is disabled") {
+			t.Fatalf("disabled: %d %s", w.Code, w.Body.String())
+		}
+		policy(peer, 1, true)
+		if w := d.save(t.Context(), sign, `{"content":"Expired","expectedVersion":-1}`); w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
+			t.Fatalf("expired: %d %s", w.Code, w.Body.String())
+		}
+	})
+
 	t.Run("deactivated_and_auth_checks", func(t *testing.T) {
 		for _, mode := range []string{"solo", "redis"} {
 			t.Run(mode, func(t *testing.T) {

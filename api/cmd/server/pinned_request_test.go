@@ -246,7 +246,7 @@ func (f *pinnedRequestFixture) maxEventSeq(t *testing.T) int64 {
 func TestPinnedRequestStatements(t *testing.T) {
 	f := pinnedRequestWorkspace(t, "redis", false)
 	doc := "/api/documents/" + f.doc.ID
-	// Use an unlinked document and title-only edits. Keep setup and the
+	// Use an unlinked document for both kinds of save. Keep setup and the
 	// independent outbound workers out of the request's SQL count.
 	for _, tc := range []struct {
 		name, path, body        string
@@ -254,7 +254,8 @@ func TestPinnedRequestStatements(t *testing.T) {
 	}{
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
-		{"save", doc, `{"title":"Saved"}`, 48, 75, 73},
+		{"title", doc, `{"title":"Saved"}`, 48, 75, 73},
+		{"save", doc, `{"content":"New body"}`, 47, 74, 72},
 		{"issue", "/api/issue-records/" + f.issue.ID, `{"title":"Edited issue"}`, 43, 67, 65},
 		{"project", "/api/projects/" + f.project.ID, `{"summary":"Edited project"}`, 81, 105, 103},
 	} {
@@ -263,7 +264,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 				t.Fatal(err)
 			}
 			var count requestStatementCounts
-			var sessionLocks, joined, drained atomic.Int64
+			var sessionLocks, joined, drained, grants, pinnedAge, editorLocks atomic.Int64
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				count.observe(query)
 				if strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
@@ -286,7 +287,16 @@ func TestPinnedRequestStatements(t *testing.T) {
 					if strings.HasPrefix(query, "DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=?") {
 						t.Error("short issue journal page drained by key")
 					}
-				case "save":
+				case "title", "save":
+					if strings.Contains(query, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
+						grants.Add(1)
+					}
+					if strings.HasPrefix(query, "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?") {
+						pinnedAge.Add(1)
+					}
+					if strings.HasPrefix(query, "SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+						editorLocks.Add(1)
+					}
 					if strings.Contains(query, "current_stamp") {
 						t.Error("unchanged save built the link probes")
 					}
@@ -310,6 +320,15 @@ func TestPinnedRequestStatements(t *testing.T) {
 				limit = tc.mysql
 			case "postgres", "postgresql":
 				limit = tc.postgres
+			}
+			if tc.name == "title" || tc.name == "save" {
+				var want int64
+				if tc.name == "title" || f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication {
+					want = 1
+				}
+				if grants.Load() != want || pinnedAge.Load() != want || editorLocks.Load() != 1 {
+					t.Errorf("live grants=%d pinned ages=%d, want %d of each and one editor lock, got %d", grants.Load(), pinnedAge.Load(), want, editorLocks.Load())
+				}
 			}
 			if tc.name == "project" && sessionLocks.Load() != 1 {
 				t.Errorf("project session locks %d, want one", sessionLocks.Load())
