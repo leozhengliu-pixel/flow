@@ -241,11 +241,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "6a5385e21ca847b4778f3a254b3f706a91d7e2ddb9e1373dc13ecec4f29e7b3e",
 		"authz_epoch.go":                                      "224449d70d2118d7ee1860c8d3bc339afaf6e048b0497414d675f78ff9f5adad",
 		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
-		"database.go":                                         "e2fbe7b2af1468003394eea4e2486cc80c2c099c494e6f3d4d28635221aa20d8",
+		"database.go":                                         "9d31f073fdf081d243386c4b523ed95e586f66c137a16e48a25e1b536801c20a",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
-		"account_collection_read.go":                          "29c96a3025a78412d4f69eecba7a562d02d1a8f8247ca755428a54a3c68e21fa",
+		"account_collection_read.go":                          "2d398fd1df66d34656bae422747b7d60ede5e40b660ee3a3b34aa004ee7046d0",
 		"metadata_copy_revision.go":                           "2c466ab60128f707a0abdd6355531e4463ddd526e301eeec57afaeac9bf8a2bf",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
@@ -394,7 +394,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "33b0d01fca61a0a0ca0013e899ec43beeb7b23938ffd4f890dc4627cbb67ac26",
+		"document_save_record_fence.go": "ab8965e0eb9ebbe18f2b5e2253556c8df3102eecfce0c9d28fa6b4778e3f64f4",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.
