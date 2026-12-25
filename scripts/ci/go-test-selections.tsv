@@ -286,6 +286,7 @@ dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
 dialect	./cmd/server	TestCommentFallbackEpochRetry
 dialect	./cmd/server	TestCommentRequestCancel
+dialect	./cmd/server	TestCommentRequestCancelAdmitted
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
 dialect	./cmd/server	TestCommentToolsFollowTheAPI
 dialect	./cmd/server	TestCommentToolsKeepTheLimitsOfAnApplication
@@ -357,6 +358,7 @@ dialect	./cmd/server	TestDocumentAttachmentToolEditors
 dialect	./cmd/server	TestDocumentAttachmentUploadIdentity
 dialect	./cmd/server	TestDocumentAuthorizationWrapperBoundaries
 dialect	./cmd/server	TestDocumentAuxiliaryRoutesDifferential
+dialect	./cmd/server	TestDocumentBodyHeadInline
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentCheckpointMixedPatch
@@ -427,6 +429,7 @@ dialect	./cmd/server	TestDocumentUpdateLargePeerMergeDifferential
 dialect	./cmd/server	TestDocumentUpdateLargePeerMergeLimitedDifferential
 dialect	./cmd/server	TestDocumentUpdatePeerDifferential
 dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
+dialect	./cmd/server	TestDocumentUploadUnknownWorkspace
 dialect	./cmd/server	TestDocumentWithAnEmptyProject
 dialect	./cmd/server	TestDocumentWritesOfInlineDocuments
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
@@ -604,6 +607,8 @@ dialect	./cmd/server	TestIssueToolEmptyOptions
 dialect	./cmd/server	TestIssueToolReleaseAccess
 dialect	./cmd/server	TestIssueUnknownReferences
 dialect	./cmd/server	TestIssueUpdateAdmissionRace
+dialect	./cmd/server	TestIssueUpdateAdmittedNoop
+dialect	./cmd/server	TestIssueUpdateAdmittedRefusalOrder
 dialect	./cmd/server	TestIssueUpdateConcurrentSiblings
 dialect	./cmd/server	TestIssueUpdateDatabaseOutage
 dialect	./cmd/server	TestIssueUpdateInlineReferences
@@ -793,6 +798,7 @@ dialect	./cmd/server	TestProjectSummaryAdmissionRace
 dialect	./cmd/server	TestProjectSummaryDisplayCommitBoundary
 dialect	./cmd/server	TestProjectSummaryFallbackAfterEpochChange
 dialect	./cmd/server	TestProjectSummaryHTTPDuringPeerLag
+dialect	./cmd/server	TestProjectSummaryMalformedBodyAccess
 dialect	./cmd/server	TestProjectSummarySessionBoundary
 dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
 dialect	./cmd/server	TestProjectTemplateListDifferential
@@ -1498,6 +1504,7 @@ dialect	./cmd/server	TestWorkspaceStreamIdentity
 dialect	./cmd/server	TestWorkspaceStreamIdleSQL
 dialect	./cmd/server	TestWorkspaceStreamReconnect
 dialect	./cmd/server	TestWrapperGuardDetectsFlagOnReach
+dialect	./cmd/server	TestWriteAdmissionExpiredSession
 dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
 dialect	./cmd/server	TestWriteAdmissionLockWaitIsBounded
 dialect	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
@@ -1853,6 +1860,7 @@ dialect	./internal/store	TestDocumentSaveCompactIndependent
 dialect	./internal/store	TestDocumentSaveCompactLinked
 dialect	./internal/store	TestDocumentSaveConcurrentRecords
 dialect	./internal/store	TestDocumentSaveDeadlockReturnsBusy
+dialect	./internal/store	TestDocumentSaveExhaustedContention
 dialect	./internal/store	TestDocumentSaveFromTheInstalledCopy
 dialect	./internal/store	TestDocumentSaveIgnoresOtherDocumentRevision
 dialect	./internal/store	TestDocumentSaveIndexesAfterPeerWrite
@@ -2081,6 +2089,7 @@ dialect	./internal/store	TestIssueCreateProjectRetiredRoot
 dialect	./internal/store	TestIssueCreateProjectStateDeletion
 dialect	./internal/store	TestIssueCreateProjectStateIdentity
 dialect	./internal/store	TestIssueCreateProjectWorkflowContention
+dialect	./internal/store	TestIssueCreateSelectedReferences
 dialect	./internal/store	TestIssueCreateSessionAuthority
 dialect	./internal/store	TestIssueCreateSessionBeforeEpoch
 dialect	./internal/store	TestIssueCreateSessionCancelledAfterCommit
@@ -2142,6 +2151,7 @@ dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataRootLockScope
 dialect	./internal/store	TestIssueMigrationProjectDeletion
+dialect	./internal/store	TestIssueMoveRechecksAttachedDocuments
 dialect	./internal/store	TestIssueMutationRows
 dialect	./internal/store	TestIssueMutationRowsPeerDelete
 dialect	./internal/store	TestIssueNoticesWaitForTheEdit
@@ -3782,6 +3792,7 @@ dialect	./internal/store	TestStringEncodingBudgetBoundary
 dialect	./internal/store	TestStringEncodingCancellation
 dialect	./internal/store	TestStringEncodingDifferential
 dialect	./internal/store	TestStringEncodingLarge
+dialect	./internal/store	TestSummaryFallbackSessionDuration
 dialect	./internal/store	TestSummaryFallbackSessionExpiresDuringFlush
 dialect	./internal/store	TestSummaryFallbackSessionOrder
 dialect	./internal/store	TestSyncChangesSnapshotSequencing
