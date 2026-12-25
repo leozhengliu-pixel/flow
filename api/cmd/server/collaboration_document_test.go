@@ -120,7 +120,7 @@ func socketRun(t *testing.T, selected *store.SQLiteStore, f policyDifferentialFi
 	service.realtime.mu.Unlock()
 	if test.afterJoin != nil {
 		test.afterJoin()
-		client.checkDocument = func(ref string) (string, bool, error) {
+		client.checkDocument = func(_ context.Context, ref string) (string, bool, error) {
 			return service.socketDocumentRole(request, test.workspace, ref)
 		}
 		service.realtime.recheckStandaloneDocument(client, test.ref)
