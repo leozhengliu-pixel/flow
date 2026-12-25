@@ -247,7 +247,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "1faaeb4812df75ad6edf7b0a45bd588e4ebf1fffa090d2d40d709477c22d9cb8",
+		"resource_access.go":                                  "f6c49fc1eb6fb968380f42e22c4ed57b337436554059b7a0c968996d5f1c7c46",
 		"record_peer_state.go":                                "e92e67f2a7f07b95ebf6b43731051bc48dc0da6ceff62900d2a566e31d14bc32",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget

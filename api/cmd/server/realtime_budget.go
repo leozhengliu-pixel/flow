@@ -170,6 +170,12 @@ func (b *realtimeBudget) wait(ctx context.Context, size int64) error {
 	if b.acquire(size) {
 		return nil
 	}
+	// Both source reads and frame projection can run inside a sync
+	// snapshot. Invalidate the transaction before queuing for memory
+	// held by a publisher that may need this connection.
+	if pinnedSyncChanges(ctx) {
+		return store.ErrEventSourceBudget
+	}
 	b.waiters.Add(1)
 	defer b.waiters.Add(-1)
 	ctx, cancel := context.WithTimeout(ctx, realtimeWriteTimeout)

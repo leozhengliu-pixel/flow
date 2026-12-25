@@ -59,7 +59,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 		ctx = trackMetadataWorkDemand(ctx)
 		var release func()
 		var err error
-		if _, pinned := ctx.Value(workspaceReadKey{}).(workspaceRead); pinned || issueRecordSQLSnapshot(ctx) {
+		if workspaceReadPinned(ctx) || issueRecordSQLSnapshot(ctx) {
 			ctx, release, err = s.tryAdmitSnapshotWork(ctx, 2<<20, true)
 		} else {
 			ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
