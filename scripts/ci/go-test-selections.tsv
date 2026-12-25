@@ -1822,6 +1822,7 @@ dialect	./internal/store	TestDocumentPointWriteGolden
 dialect	./internal/store	TestDocumentProfileNativeMerge
 dialect	./internal/store	TestDocumentReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDocumentReloadWinner
+dialect	./internal/store	TestDocumentRestoreLockOrder
 dialect	./internal/store	TestDocumentSaveAccessPools
 dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
@@ -2078,6 +2079,7 @@ dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
+dialect	./internal/store	TestIssueDeleteMetadataLockOrder
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
 dialect	./internal/store	TestIssueDeleteRecheckPeer
@@ -2412,6 +2414,7 @@ dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
 dialect	./internal/store	TestMetadataCommitWorkspaceIdentity
+dialect	./internal/store	TestMetadataDeltaEpochLockOrder
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
