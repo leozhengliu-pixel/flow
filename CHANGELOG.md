@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- SQLite servers refresh workspace changes after a missed installation or an uncertain commit.
 - Loop output contracts are saved when a server needs to rebuild its workspace copy.
 - Restoring a document now saves changes to project links across reloads.
 - Workspace requests check the exact workspace key across servers and return 404 when the case differs.
