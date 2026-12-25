@@ -267,7 +267,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
 		"issue_delete_point.go":                 "333492e223dc6cac72956d95b78c975e1ecd320a4adbcd7c68b9792a45c42e4a",
-		"issue_create_session.go":               "8a16f0b82ec1075a3d5f2ca25c38e1e786f0e0e1eba5dbf0e133f4c20906264e",
+		"issue_create_session.go":               "782f5a22720097ff987bb1b453bb6d86a40df33a248d96f90f2db6bad5356faa",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "e4af948df68e5fe37b427de332641dc51511b1348ba53056e200e45e54b5d01b",

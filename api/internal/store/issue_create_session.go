@@ -115,12 +115,8 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 // Only the event and the transaction's own journal flush remain after this
 // check. In particular, no policy-changing statement follows the shared lock.
 func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, actor domain.User, expires time.Time) error {
-	// Ordinary creates hold their workflow row already. Keep revocation
-	// possible during the callback, but never wait for an earlier lock.
-	lock := a.shareLock
-	if lock != "" && b.target.project == "" {
-		lock += " NOWAIT"
-	}
+	// Both ordinary and project creates can already hold metadata locks.
+	lock := issueCreateIdentityLock(a.tx)
 	if err := a.checkSummaryAccount(ctx, actor, lock); err != nil {
 		if errors.Is(err, ErrResourceAccessChanged) {
 			// Only the same active account's profile drifted. The caller
@@ -144,6 +140,13 @@ func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, act
 		return issuePointPolicyChanged(true)
 	}
 	return nil
+}
+
+func issueCreateIdentityLock(tx *sqlTx) string {
+	if tx.dialect == "sqlite" {
+		return ""
+	}
+	return " FOR SHARE NOWAIT"
 }
 
 // A session can expire without an epoch change while the journal is
