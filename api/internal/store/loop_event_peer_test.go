@@ -74,7 +74,7 @@ func TestLoopEventPeerStampStatements(t *testing.T) {
 	view := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
 	// Compare the ordinary stamp alone with the full read and bound stamp.
 	// Between them only the last run time changes.
-	count := func(bound bool) int {
+	count := func(bound bool, intervening func()) int {
 		t.Helper()
 		statements := 0
 		ctx := WithSQLStatementObserver(t.Context(), func(string) { statements++ })
@@ -86,6 +86,9 @@ func TestLoopEventPeerStampStatements(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer read.Close()
+			if intervening != nil {
+				intervening()
+			}
 			if ctx, err = read.MutationContext(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -98,8 +101,12 @@ func TestLoopEventPeerStampStatements(t *testing.T) {
 		}
 		return statements
 	}
-	count(false)
-	if want, got := count(false), count(true); got != want || want == 0 {
-		t.Fatalf("bound start used %d statements, ordinary stamp used %d", got, want)
+	count(false, nil)
+	want := count(false, nil)
+	for _, intervening := range []func(){nil, func() { count(false, nil) }} {
+		if got := count(true, intervening); got != want || want == 0 {
+			t.Fatalf("bound start used %d statements, ordinary stamp used %d", got, want)
+		}
 	}
+	t.Logf("unchanged loop stamp used %d statements", want)
 }

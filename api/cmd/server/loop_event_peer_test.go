@@ -39,7 +39,7 @@ func installEventLoops(t *testing.T, f *eventLoopFixture) {
 }
 
 func TestLoopEventPeerDefinition(t *testing.T) {
-	for _, mode := range []string{"worker", "local", "paused", "deleted", "current"} {
+	for _, mode := range []string{"worker", "local", "paused", "deleted", "current", "outputs"} {
 		t.Run(mode, func(t *testing.T) {
 			id := idgen.New("event-loop-")
 			f := newEventLoopFixture(t, false, id)
@@ -66,6 +66,8 @@ func TestLoopEventPeerDefinition(t *testing.T) {
 						item.Enabled = false
 					case "deleted":
 						data.Loops = nil
+					case "outputs":
+						item.ExpectedOutputs = []string{"issue"}
 					default:
 						before := *item
 						item.OwnerID, item.WebSearch, item.ConnectorIDs = owner, false, []string{}
@@ -136,6 +138,12 @@ func TestLoopEventPeerDefinition(t *testing.T) {
 				}
 				return
 			}
+			if mode == "outputs" {
+				if run.Version != 1 || !slices.Equal(run.ExpectedOutputs, []string{"issue"}) {
+					t.Fatal("expected edited outputs on version one", run.Version, run.ExpectedOutputs)
+				}
+				return
+			}
 			if run.VersionID != loopVersionID(id, 2) || run.Version != 2 || len(run.ExpectedOutputs) != 0 || slices.Contains(run.Notices, loopWebSearchUnavailable) {
 				t.Errorf("version %s, outputs %v, notices %v", run.VersionID, run.ExpectedOutputs, run.Notices)
 			}
@@ -187,6 +195,7 @@ func TestLoopEventPeerProject(t *testing.T) {
 						id = "scope-allowed-project"
 						for i := range data.Projects {
 							if data.Projects[i].ID == id {
+								data.Projects[i].Name = "Moved project"
 								data.Projects[i].TeamIDs = []string{"scope-private"}
 							}
 						}
@@ -220,13 +229,26 @@ func TestLoopEventPeerProject(t *testing.T) {
 					}
 				}
 				edit(id, func() { edit("scope-hidden-project", nil) })
+				installed, ok, err := f.reader.BeginLoopRunStartRead(t.Context(), f.workspace, first)
+				if err != nil || !ok {
+					t.Fatal(err)
+				}
+				err = installed.LoadEntity(t.Context(), "project", id)
+				projects := installed.Data.Projects
+				behind := change == "created" && len(projects) == 0 ||
+					change == "moved" && len(projects) == 1 && projects[0].Name == "Allowed project"
+				installed.Close()
+				if err != nil || !behind {
+					t.Fatal("expected the previous installed project after the overlapping edit", err)
+				}
 			}
 			if err := f.service.dispatchLoopTriggers(t.Context(), &routedEvent{workspace: f.workspace, event: event}); err != nil {
 				t.Fatal(err)
 			}
 			a, b := f.runs(t, first), f.runs(t, second)
-			if (a == 1) != (change == "teamless") || (b == 1) != (change != "missing") || a > 1 || b > 1 {
-				t.Fatalf("team runs: first=%d second=%d", a, b)
+			want := map[string][2]int{"created": {0, 1}, "moved": {0, 1}, "missing": {0, 0}, "teamless": {1, 1}}[change]
+			if [2]int{a, b} != want {
+				t.Fatalf("team runs: first=%d second=%d, want %v", a, b, want)
 			}
 		})
 	}
