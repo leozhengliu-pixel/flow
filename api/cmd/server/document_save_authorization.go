@@ -48,7 +48,7 @@ func (s *server) documentSQLWrite(r *http.Request, input documentInput) bool {
 	if !s.canUseDocumentPointSave(r) || !documentSaveShape(input) {
 		return false
 	}
-	return s.authDisabled || writeAdmissionFrom(r.Context()) != nil || requestDocumentBody(r).editorWorkspaceID != "" || s.recheckedDocumentSave(r, input)
+	return s.authDisabled || writeAdmissionFrom(r.Context()) != nil || requestDocumentBody(r).editorIdentity != nil || s.recheckedDocumentSave(r, input)
 }
 
 // writeAdmissionFor has matched the route, decoded the body, and bound
@@ -62,7 +62,7 @@ func (s *server) browserTextSession(r *http.Request, a *writeAdmission) (domain.
 	}
 	input := requestDocumentBody(r).input
 	restart := writeRestartFrom(r)
-	if input.Title != nil || !documentTextSave(input) || len(input.DocumentUpdateIDs) != 0 || restart != nil && restart.admitted != nil {
+	if !documentTextSave(input) || input.DocumentUpdateIDs != nil || restart != nil && restart.admitted != nil {
 		return domain.Bootstrap{}, false
 	}
 	return s.store.DocumentSaveSession(r.Context(), a.workspace, a.target, a.actor, a.session)
@@ -228,8 +228,8 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 				return store.ErrAuthForbidden
 			}
 		} else if !s.authDisabled {
-			if body := requestDocumentBody(r); body != nil && body.editorWorkspaceID != "" {
-				if data.Workspace.ID != body.editorWorkspaceID || data.Workspace.URLKey != workspaceKey(r) || data.Viewer.ID != credential.userID ||
+			if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil {
+				if data.Workspace.ID != body.editorIdentity.workspaceID || data.Workspace.URLKey != workspaceKey(r) || data.Viewer.ID != credential.userID ||
 					ref != r.PathValue("id") || len(data.Documents) != 0 && data.Documents[0].ID != ref {
 					return store.ErrAuthForbidden
 				}

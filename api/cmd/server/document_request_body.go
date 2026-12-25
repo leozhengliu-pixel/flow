@@ -122,11 +122,13 @@ type documentRequestBody struct {
 	input documentInput
 	// fields are the members other than content, contentState and
 	// contentData, as a JSON object, for peeks into other types.
-	fields            []byte
-	invalidProjectID  bool
-	installedSave     bool
-	editorWorkspaceID string // Identity only. Every writer attempt checks the credential and policy.
-	err               error
+	fields           []byte
+	invalidProjectID bool
+	installedSave    bool
+	// Identity only, never a grant. A checkpoint retry must bind the
+	// same credential, workspace and document before folding.
+	editorIdentity *writeAdmission
+	err            error
 }
 
 type documentRequestBodyKey struct{}

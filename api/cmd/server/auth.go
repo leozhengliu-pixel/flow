@@ -865,6 +865,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	}
 	// Only a current installed policy and a live session within its duration
 	// can replace the pinned read. Role, sign-in and feature checks follow.
+	editorIdentity := admittedWrite
 	editorPolicy, checkedAge := s.browserTextSession(r, admittedWrite)
 	if checkedAge {
 		admittedWrite = nil
@@ -1106,7 +1107,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		return s.grantWrite(w, r, admittedWrite, data)
 	}
 	if checkedAge {
-		requestDocumentBody(r).editorWorkspaceID = data.Workspace.ID
+		editorIdentity.workspaceID, editorIdentity.documentID = data.Workspace.ID, editorIdentity.target
+		requestDocumentBody(r).editorIdentity = editorIdentity
 	}
 	if editorSave || installedDocumentTextSave(r) {
 		// The writer checks the edit grant and key scope, including earlier
