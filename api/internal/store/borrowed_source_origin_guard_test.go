@@ -474,7 +474,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Each issue edit retains one generation before BeginTx. After the
 		// row locks it checks the stamp and coverage before using that copy.
 		// Split project reads borrow only the transaction for this attempt.
-		"issue_row_inputs.go": "25de8442330f9f45e2bfff052cfedad09c9cb31979f264057e216aa5a0a37913",
+		"issue_row_inputs.go": "d4dadfdddc98e83ed292933aea808a19e609a1aa687700c98d8aec25e053e3c4",
 	}
 	want := map[string]int{
 		"document_save_record_fence.go:readSavePrincipal:sql":               1,
