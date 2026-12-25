@@ -370,12 +370,14 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 		}
 		if final, ready := capture.result(); ready && capture.ownAdvance > 0 && final.workspaceID == base.workspaceID {
 			if candidate != nil && final.revision == base.revision+capture.ownAdvance &&
-				s.committedStampCurrent(ctx, workspace, final) && candidate.setStamp(final) == nil {
+				!capture.behind && (capture.confirmed || s.committedStampCurrent(ctx, workspace, final)) &&
+				candidate.setPublicationStamp(final, final, false, capture.confirmed) == nil {
 				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
 				candidate = nil
 			} else if err := s.ReloadWorkspace(ctx, workspace); err != nil {
 				// The credential change is committed. A usage write or another
 				// credential write can leave its installed source behind SQL.
+				s.markUnpublished(workspace)
 				slog.WarnContext(ctx, "refresh workspace after credential commit", "workspace", workspace, "error", err)
 			}
 		}

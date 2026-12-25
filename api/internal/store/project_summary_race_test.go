@@ -127,8 +127,7 @@ func TestProjectScopedSummaryLateInstall(t *testing.T) {
 	}
 }
 
-// A busy install queue must not prevent the transaction from reaching its
-// commit. The committed write still waits to install before delivery.
+// A busy install queue must allow the write to finish and leave a mark.
 func TestProjectScopedSummaryHeldQueue(t *testing.T) {
 	f, view, ws := coldIncrementalFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -144,18 +143,15 @@ func TestProjectScopedSummaryHeldQueue(t *testing.T) {
 	view.writeMu.Lock()
 	go func() { done <- editSummary(summaryEditContext(ctx, f.data.Viewer), view, ws, "while held", nil) }()
 	select {
-	case <-committed:
 	case err := <-done:
 		view.writeMu.Unlock()
-		t.Fatalf("finished before commit: %v", err)
+		if len(committed) != 1 || err != nil || !view.WorkspaceUnpublished(ws) {
+			t.Fatalf("expected a committed and marked edit: %v", err)
+		}
 	case <-ctx.Done():
 		view.writeMu.Unlock()
 		<-done
-		t.Fatal("the install queue blocked SQL")
-	}
-	view.writeMu.Unlock()
-	if err := <-done; err != nil {
-		t.Fatal(err)
+		t.Fatal("write waited for installation")
 	}
 	if documentPointStoredProject(t, f, summaryProjectID).Summary != "while held" {
 		t.Fatal("missing committed edit")

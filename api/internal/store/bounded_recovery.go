@@ -1476,7 +1476,8 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	current := residency.logical[workspace]
 	// Keep the policy and logical swaps together if a newer logical
 	// commit won while its policy stamp was still unknown.
-	drop := metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
+	drop := len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) ||
+		metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
 		current != nil && (metadataStampPrecedes(stamp, current.committedStamp()) ||
 			len(sources) == 0 && stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
 	// A migration sampled its stamp before commit. Even an intervening
@@ -1486,7 +1487,7 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 	}
 	if drop {
-		if len(sources) == 1 && markDroppedCommit(current) {
+		if len(sources) == 1 && markDroppedCommit(current, sources[0]) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 		residency.mu.Unlock()
@@ -1516,8 +1517,7 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	policyStamp := stamp
 	if !snapshot && len(sources) == 1 && current != nil && current.Stamp().workspaceID == stamp.workspaceID &&
 		(current.behind.Load() || stamp.revision >= 0 && current.committedStamp() == stamp && current.Stamp() != stamp) {
-		sources[0].stampCommitted(stamp, false, true)
-		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
+		sources[0].stampCommitted(stamp, false, true, sources[0].confirmed)
 	}
 	if head == stagedPolicyHead || len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {
 		policyStamp.revision, head = -1, 0
@@ -1527,6 +1527,9 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	if len(sources) == 1 {
 		if residency.logical == nil {
 			residency.logical = map[string]*metadataLogicalSource{}
+		}
+		if !snapshot && sources[0].behind.Load() {
+			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]

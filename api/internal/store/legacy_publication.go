@@ -151,7 +151,7 @@ func (p *legacyResidentPublication) Install() error {
 	if !ready {
 		return ErrBoundedMetadataCoverage
 	}
-	if base.exact && base.store.dialect != "sqlite" {
+	if base.exact && !base.capture.confirmed && !base.capture.behind && base.store.dialect != "sqlite" {
 		// This path still owns writeMu. Decline a saturated pool and
 		// bound the race for the last connection as well as the read.
 		stats := base.store.db.queryPool(base.ctx, "SELECT "+metadataStampColumns).Stats()
@@ -172,7 +172,7 @@ func (p *legacyResidentPublication) Install() error {
 	if base.exact {
 		sourceStamp = final
 	}
-	if err := base.candidate.setPublicationStamp(sourceStamp, final); err != nil {
+	if err := base.candidate.setPublicationStamp(sourceStamp, final, base.capture.behind, base.capture.confirmed); err != nil {
 		return err
 	}
 	if err := base.store.installResidentPolicySource(base.workspace, p.policy, final, 0, p.cost, base.last, base.candidate); err != nil {

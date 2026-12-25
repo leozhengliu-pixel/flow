@@ -94,8 +94,21 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	}
 	previous := r.logical[workspace]
 	committed := candidate.committedStamp()
-	if metadataStampPrecedes(committed, r.stamps[workspace]) || previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
-		if markDroppedCommit(previous) {
+	// A logical-only patch can advance while the full writer holds writeMu.
+	// Keep the committed policy when its base policy has not moved. Neither
+	// partial image can certify the combined result until refresh.
+	if policy != nil && policy.fullWrite && expected != nil && previous != nil && previous != expected &&
+		previous.Stamp().workspaceID == committed.workspaceID && (previous.Stamp().revision < 0 || previous.behind.Load()) &&
+		r.stamps[workspace] == expected.Stamp() && !preferExactMetadata(previous, candidate, committed) {
+		if newer := previous.committedStamp(); metadataStampPrecedes(committed, newer) {
+			committed = newer
+		}
+		candidate.stampCommitted(committed, false, true, false)
+		expected = previous
+	}
+	if preferExactMetadata(previous, candidate, committed) || metadataStampPrecedes(committed, r.stamps[workspace]) ||
+		previous != nil && metadataStampPrecedes(committed, previous.committedStamp()) {
+		if markDroppedCommit(previous, candidate) {
 			r.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 		r.mu.Unlock()
@@ -141,17 +154,16 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		// The private writer checked its stamp before this swap. A missed
 		// installation on its base still needs a new SQL snapshot.
 		unknown := copyStamp{workspaceID: committed.workspaceID, revision: -1}
-		r.markUnpublishedLocked(workspace, unpublishedWrite{})
-		if err := candidate.setPublicationStamp(unknown, committed); err != nil {
+		if err := candidate.setPublicationStamp(unknown, committed, true, candidate.confirmed); err != nil {
+			r.markUnpublishedLocked(workspace, unpublishedWrite{})
 			r.mu.Unlock()
 			return candidate
 		}
-		candidate.behind.Store(true)
 		r.stamps[workspace], r.applied[workspace] = unknown, 0
 	} else if previous != nil && previous.behind.Load() && candidate.Stamp().revision < 0 {
 		// A patch of a generation that lacks a peer's commit still lacks it.
 		candidate.behind.Store(true)
-		if previous.lacksOwnCommit() {
+		if previous.lacksOwnCommit() && committed.revision < 0 {
 			r.markUnpublishedLocked(workspace, unpublishedWrite{})
 		}
 	}
@@ -165,6 +177,9 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		s.workspaces[workspace] = policy.data
 		r.stamps[workspace], r.applied[workspace] = candidate.Stamp(), 0
 	}
+	if candidate.behind.Load() && committed.revision >= 0 {
+		r.markUnpublishedLocked(workspace, unpublishedWrite{})
+	}
 	r.logical[workspace] = candidate
 	if len(last) != 0 && last[0] {
 		s.lastWorkspaceKey = workspace
@@ -173,18 +188,29 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	return previous
 }
 
-// markDroppedCommit: a candidate whose commit precedes the installed
-// generation is dropped. A generation with an exact stamp was certified at
-// a later revision and contains that commit. One with an unknown stamp was
-// patched from a generation that may predate it, so it no longer vouches for
-// SQL: readers recover from SQL and the next writer reloads. It reports that
-// second case. The caller holds the residency lock.
-func markDroppedCommit(installed *metadataLogicalSource) bool {
-	if installed == nil || installed.Stamp().revision >= 0 {
+// A later exact copy covers a confirmed commit. A failed check leaves
+// only the pre-commit sum, so even a later copy may need a refresh.
+// The caller holds the residency lock.
+func markDroppedCommit(installed, candidate *metadataLogicalSource) bool {
+	if installed == nil {
+		return false
+	}
+	stamp := installed.Stamp()
+	if stamp.workspaceID != candidate.committedStamp().workspaceID {
+		return false
+	}
+	if stamp.revision >= 0 && (candidate.confirmed || candidate.Stamp().revision >= 0 && !candidate.behind.Load()) {
 		return false
 	}
 	installed.behind.Store(true)
 	return true
+}
+
+// An exact copy at a revision observed after commit includes that write.
+// A pre-commit sum alone cannot establish this on a tie.
+func preferExactMetadata(installed, candidate *metadataLogicalSource, committed copyStamp) bool {
+	return candidate.confirmed && installed != nil && committed.revision >= 0 && installed.Stamp() == committed &&
+		(candidate.Stamp().revision < 0 || candidate.behind.Load())
 }
 
 // A lock-free document commit and a workspace reload can finish installing

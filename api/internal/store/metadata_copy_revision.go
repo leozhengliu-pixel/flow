@@ -263,11 +263,11 @@ func (tx *sqlTx) metadataWriteOf() *metadataWrite {
 
 // observe notes one committed transaction that read revision before its own
 // increment.
-func (w *metadataWrite) observe(ctx context.Context, store *SQLiteStore, revision int64, err error) {
+func (w *metadataWrite) observe(ctx context.Context, store *SQLiteStore, revision int64, err error, confirmed bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.exact || err != nil || revision != w.next || store == nil ||
-		!store.committedStampCurrent(ctx, w.workspace, copyStamp{w.base.workspaceID, revision + 1}) {
+		!confirmed && !store.committedStampCurrent(ctx, w.workspace, copyStamp{w.base.workspaceID, revision + 1}) {
 		w.exact = false
 		return
 	}

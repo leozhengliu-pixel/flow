@@ -23,6 +23,7 @@ type summaryMemberWrite struct {
 type fencedViewerPolicy struct {
 	data                 domain.Bootstrap
 	cost                 int
+	fullWrite            bool
 	incompleteProjection bool
 	keepSelection        bool
 }

@@ -498,7 +498,7 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		nextRealtime := eventPublication.RealtimePayload
 		// The literal full writer opens its default transaction only after
 		// callback, progress classification, count and realtime planning.
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}

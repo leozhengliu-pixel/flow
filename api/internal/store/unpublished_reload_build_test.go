@@ -52,7 +52,7 @@ func TestOlderBuildKeepsLocalCommit(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if err := next.setPublicationStamp(copyStamp{workspaceID: local.workspaceID, revision: -1}, local); err != nil {
+						if err := next.setPublicationStamp(copyStamp{workspaceID: local.workspaceID, revision: -1}, local, false, false); err != nil {
 							t.Fatal(err)
 						}
 						view.installLogicalCandidate(workspace, next, base, nil)

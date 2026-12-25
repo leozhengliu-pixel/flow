@@ -1154,11 +1154,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	deleting := event != nil && event.Type == "team.deleted"
 	if tx == nil {
 		var err error
-		var options *sql.TxOptions
-		if deleting {
-			options = s.recordTxOptions()
-		}
-		if tx, err = s.db.BeginTx(ctx, options); err != nil {
+		if tx, err = s.db.BeginTx(ctx, s.recordTxOptions()); err != nil {
 			return 0, err
 		}
 		defer tx.Rollback()

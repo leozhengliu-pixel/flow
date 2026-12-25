@@ -144,7 +144,7 @@ func TestDroppedCommitIsUnpublished(t *testing.T) {
 			t.Fatal(err)
 		}
 		stamp := base.committedStamp()
-		if err := next.setPublicationStamp(copyStamp{workspaceID: stamp.workspaceID, revision: -1}, copyStamp{workspaceID: stamp.workspaceID, revision: stamp.revision + committed}); err != nil {
+		if err := next.setPublicationStamp(copyStamp{workspaceID: stamp.workspaceID, revision: -1}, copyStamp{workspaceID: stamp.workspaceID, revision: stamp.revision + committed}, false, false); err != nil {
 			t.Fatal(err)
 		}
 		return next

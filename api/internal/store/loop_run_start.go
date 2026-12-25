@@ -584,7 +584,7 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 		previous := eventPublication.PreviousValues
 		nextEvent := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: loopID,
 			Payload: payloadRaw, PreviousValues: previous, CreatedAt: time.Now().UTC()}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}

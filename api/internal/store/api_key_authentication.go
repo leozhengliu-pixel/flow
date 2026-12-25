@@ -332,7 +332,7 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 			if capture != nil {
 				final, _ = capture.result()
 			}
-			return s.publishBoundedAPIKeyUse(ctx, use, written, base, final)
+			return s.publishBoundedAPIKeyUse(ctx, use, written, base, final, capture != nil && capture.behind, capture != nil && capture.confirmed)
 		}
 		return nil
 	})

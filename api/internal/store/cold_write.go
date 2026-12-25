@@ -571,12 +571,12 @@ func (s *SQLiteStore) installColdFullWriteLocked(workspace string, write *metada
 		exact = write.exact && write.base.workspaceID == stamp.workspaceID && write.next == stamp.revision
 		write.mu.Unlock()
 	}
-	prepared.source.stampCommitted(stamp, exact, !exact)
+	prepared.source.stampCommitted(stamp, exact, !exact || prepared.capture.behind, prepared.capture.confirmed)
 	if write != nil {
 		prepared.source.rememberProjectProgressChecks(write.progressChecks)
 	}
 	state.parent.installLogicalCandidate(workspace, prepared.source, state.source,
-		&fencedViewerPolicy{data: prepared.policy, cost: prepared.cost}, true)
+		&fencedViewerPolicy{data: prepared.policy, cost: prepared.cost, fullWrite: true}, true)
 	prepared.source = nil
 	state.prepared = nil
 }

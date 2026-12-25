@@ -2399,10 +2399,14 @@ dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
 dialect	./internal/store	TestMemberGroupSharedScope
 dialect	./internal/store	TestMembershipWriteUnconfirmedCommit
+dialect	./internal/store	TestMetadataCommitDelayedWriter
 dialect	./internal/store	TestMetadataCommitMarksEachWorkspace
+dialect	./internal/store	TestMetadataCommitOverlap
+dialect	./internal/store	TestMetadataCommitPolicyOrder
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
+dialect	./internal/store	TestMetadataCommitWorkspaceIdentity
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes

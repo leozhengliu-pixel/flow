@@ -1,15 +1,20 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
+	"time"
 )
 
 // Captures become readable after successful SQL commit, before installation.
-// A guarded capture proves that the candidate includes every metadata write.
+// A guarded capture is exact only if its final revision check also holds.
 type metadataCommitStamp struct {
 	value      copyStamp
 	ready      bool
+	behind     bool
+	confirmed  bool
 	base       *copyStamp
 	ownAdvance int64
 	// A save or key use whose copy needs a refresh on an unknown outcome.
@@ -70,4 +75,34 @@ func (tx *sqlTx) readMetadataCommitStamps() error {
 		capture.value = stamp
 	}
 	return nil
+}
+
+type metadataCommitInterval struct {
+	workspace string
+	slot      *atomic.Uint64
+	start     uint64
+}
+
+// Low bits count active commits, high bits count finishes. The later starter
+// sees the earlier one active. The earlier starter sees either the other
+// still active at finish or its finish counted, even if it ran entirely inside.
+// Sharing a slot across workspaces can only request an extra check.
+func (c metadataCommitInterval) finish() bool {
+	const done = 1<<32 - 1
+	end := c.slot.Add(done)
+	return uint32(c.start) != 1 || end != c.start+done
+}
+
+func (tx *sqlTx) checkCommittedMetadata(workspace string, capture *metadataCommitStamp) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.context()), time.Second)
+	defer cancel()
+	if h := tx.hooks(); h != nil && h.beforeMetadataCheck != nil {
+		h.beforeMetadataCheck(tx, cancel)
+	}
+	live, err := readMetadataStamp(ctx, tx.database, workspace)
+	capture.behind = err != nil || live != capture.value
+	if err == nil && live.workspaceID == capture.value.workspaceID {
+		capture.value = live
+		capture.confirmed = true
+	}
 }

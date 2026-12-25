@@ -165,16 +165,16 @@ func TestPolicySourceKeepsPartialInstallMarked(t *testing.T) {
 			if err != nil || !metadataStampPrecedes(base.Stamp(), commit) {
 				t.Fatal("expected a later policy commit", err)
 			}
-			candidate.stampCommitted(commit, true, false)
+			candidate.stampCommitted(commit, true, false, false)
 			if mode != "single writer" {
 				writerPeerChange(t, f, ws, 1)
 				// An intervening install can carry the same shard sum, or
 				// have already been marked behind at an earlier revision.
 				other := fork()
 				if mode == "same commit" {
-					other.stampCommitted(commit, false, false)
+					other.stampCommitted(commit, false, false, false)
 				} else {
-					other.stampCommitted(base.Stamp(), false, true)
+					other.stampCommitted(base.Stamp(), false, true, false)
 				}
 				view.installLogicalCandidate(ws, other, base, nil)
 			}
@@ -242,7 +242,7 @@ func TestLogicalWinnerKeepsMissedInstall(t *testing.T) {
 	if err != nil || !metadataStampPrecedes(base.Stamp(), commit) {
 		t.Fatal("expected a later writer commit", err)
 	}
-	candidate.stampCommitted(commit, true, false)
+	candidate.stampCommitted(commit, true, false, false)
 	// Another publication is missed between the final stamp check and
 	// the writer's swap. Its revision is unknown to the installed image.
 	writerPeerChange(t, f, ws, 1)

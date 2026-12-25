@@ -84,6 +84,7 @@ type metadataLogicalSource struct {
 	// Only the writer of this image can acknowledge its own project event.
 	// Never copy this ID into a fork or a rebuilt source.
 	projectEventID string
+	confirmed      bool
 	// behind: this generation is known to lack another server's commit. A
 	// conflict refresh replaced only the records the lost race named, so the
 	// rest of that commit (records it added, removed or changed beside them)

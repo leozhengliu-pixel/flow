@@ -64,7 +64,7 @@ func (s *SQLiteStore) refreshLogicalMetadataRecords(workspace string, keys []met
 // without the use the row has. Its memory is bounded without the budget: one
 // worker publishes one use at a time, decoding at most two records of at most
 // 2 MiB each and writing their frames to disk.
-func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp) error {
+func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse, written map[string]bool, base, final copyStamp, behind, confirmed bool) error {
 	published := false
 	defer func() {
 		if !published && len(written) != 0 {
@@ -72,7 +72,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		}
 	}()
 	serving := base.workspaceID != ""
-	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || final.revision != base.revision+1) {
+	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || behind || final.revision != base.revision+1) {
 		return nil
 	}
 	// Event numbering follows this callback. A busy writer leaves the
@@ -94,7 +94,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	}
 	defer source.Release()
 	if serving && (source.behind.Load() || source.committedStamp() != base ||
-		source.Stamp() == base && !s.committedStampCurrent(ctx, use.workspace, final)) {
+		source.Stamp() == base && !confirmed && !s.committedStampCurrent(ctx, use.workspace, final)) {
 		// Another commit can be visible in SQL before its writer installs
 		// it. A patch of this generation would lack it while ordering after
 		// it, and that writer would then drop its generation.
@@ -146,7 +146,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		candidate.Release()
 		return nil
 	}
-	// The patch contains every commit through final: an exact source keeps
+	// When the final revision is confirmed, an exact source keeps
 	// an exact stamp, an unknown one stays unknown but orders at final.
 	stamp, committed := source.Stamp(), final
 	if !serving {
@@ -157,7 +157,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	} else {
 		stamp.revision = -1
 	}
-	if err := candidate.setPublicationStamp(stamp, committed); err != nil {
+	if err := candidate.setPublicationStamp(stamp, committed, behind, confirmed); err != nil {
 		candidate.Release()
 		return err
 	}

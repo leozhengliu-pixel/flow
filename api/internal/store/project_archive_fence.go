@@ -95,7 +95,7 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 		if err != nil {
 			return true, err
 		}
-		if err := view.setPublicationStamp(copyStamp{workspaceID: a.base.workspaceID, revision: -1}, a.base); err != nil {
+		if err := view.setPublicationStamp(copyStamp{workspaceID: a.base.workspaceID, revision: -1}, a.base, false, false); err != nil {
 			view.Release()
 			return true, err
 		}

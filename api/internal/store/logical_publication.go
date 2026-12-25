@@ -155,7 +155,7 @@ func (s *SQLiteStore) committedStampCurrent(ctx context.Context, workspace strin
 }
 
 func (p *metadataLogicalPublication) certifyCommittedStamp(ctx context.Context, final copyStamp) {
-	if p.exact && !p.capture.missedPeer && !p.store.committedStampCurrent(ctx, p.workspace, final) {
+	if p.capture.behind || p.exact && !p.capture.missedPeer && !p.capture.confirmed && !p.store.committedStampCurrent(ctx, p.workspace, final) {
 		p.exact = false
 		p.candidate.behind.Store(true)
 	}
@@ -183,7 +183,7 @@ func (p *metadataLogicalPublication) Install() error {
 	if p.exact {
 		stamp = final
 	}
-	if err := p.candidate.setPublicationStamp(stamp, final); err != nil {
+	if err := p.candidate.setPublicationStamp(stamp, final, p.capture.behind, p.capture.confirmed); err != nil {
 		return err
 	}
 	if p.expected != nil {
@@ -196,7 +196,11 @@ func (p *metadataLogicalPublication) Install() error {
 			} else {
 				traceMark(p.ctx, "issue-create-committed")
 			}
-			p.store.writeMu.Lock()
+			if !p.store.writeMu.TryLock() {
+				p.store.markUnpublished(p.workspace)
+				p.Close()
+				return nil
+			}
 			traceLocked(p.ctx)
 			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, false, p.issueDeleteInstall && p.last)
 			traceUnlocked(p.ctx)

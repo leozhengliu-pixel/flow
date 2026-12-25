@@ -182,7 +182,7 @@ func TestMetadataShardPrefixCollision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second.stampCommitted(prefix, false, true)
+	second.stampCommitted(prefix, false, true, false)
 	view.installMetadataLogicalSource(ws, second)
 	view.installMetadataLogicalSource(ws, first)
 	if view.metadataResidency.logical[ws] != second || !view.WorkspaceUnpublished(ws) {

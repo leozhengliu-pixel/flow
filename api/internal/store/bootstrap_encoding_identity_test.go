@@ -2,11 +2,13 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
 
 func TestBootstrapEncodingGenerationsTrackFields(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	_, view, workspace := coldIncrementalFixture(t)
 	generation := func() [len(bootstrapEncodingFields)]IssueBootstrapGeneration {
 		t.Helper()

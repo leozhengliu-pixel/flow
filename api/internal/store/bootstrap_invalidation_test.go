@@ -17,6 +17,7 @@ import (
 )
 
 func TestScaleIssueBootstrapRebuilds(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	t.Run("small", func(t *testing.T) { issueBootstrapWriteReplay(t, 360, 24, 36) })
 	t.Run("40k", func(t *testing.T) {
 		if os.Getenv("FLOW_SCALE_TEST") != "1" || os.Getenv("FLOW_TEST_DATABASE_DRIVER") != "mysql" {

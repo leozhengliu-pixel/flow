@@ -102,6 +102,7 @@ type sqlDatabase struct {
 	recoverDocumentCheckpoints   atomic.Bool
 	packedDocuments              atomic.Bool
 	committedNumbers             committedNumberQueue
+	metadataCommits              [64]atomic.Uint64
 	// searchMaxChars caps the text indexed per issue and per document; 0
 	// indexes everything.
 	searchMaxChars int
@@ -148,6 +149,9 @@ type sqlDatabase struct {
 // drops any cached copy of what it changed.
 type commitHooks struct {
 	commitAnswer                             func(*sqlTx) error
+	metadataShard                            func(*sqlTx, string) int
+	afterMetadataStamps                      func(*sqlTx)
+	beforeMetadataCheck                      func(*sqlTx, context.CancelFunc)
 	beforeCommit, afterCommit, afterSequence func(tx *sqlTx)
 }
 
@@ -338,6 +342,21 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		_ = tx.Rollback()
 		return err
 	}
+	pending := make([]metadataCommitInterval, 0, 1)
+	if tx.dialect != "sqlite" && tx.database != nil && len(tx.cacheRevisions) != 0 {
+		defer func() {
+			for _, c := range pending {
+				c.finish()
+			}
+		}()
+		for key := range tx.cacheRevisions {
+			if key.kind == cacheKindMetadata {
+				slots := &tx.database.metadataCommits
+				slot := &slots[uint32(sequencingLockKey(key.workspace))%uint32(len(slots))]
+				pending = append(pending, metadataCommitInterval{key.workspace, slot, slot.Add(1)})
+			}
+		}
+	}
 	// A write following its copy's metadata revision reads it here, after
 	// its other statements and before its own increment
 	// (metadata_copy_revision.go).
@@ -402,6 +421,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 		return err
 	}
+	if hooks != nil && hooks.afterMetadataStamps != nil && len(tx.metadataCommitStamps) != 0 {
+		hooks.afterMetadataStamps(tx)
+	}
 	if tx.metadataSQLStages != 0 || len(tx.metadataSQLStageOwners) != 0 {
 		_ = tx.Rollback()
 		if write != nil {
@@ -448,8 +470,29 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		}
 		return err
 	}
+	var checkedWrite bool
+	for len(pending) != 0 {
+		c := pending[0]
+		pending = pending[1:]
+		if c.finish() {
+			capture := tx.metadataCommitStamps[c.workspace]
+			watched := write != nil && write.workspace == c.workspace
+			if watched && capture == nil {
+				capture = &metadataCommitStamp{value: copyStamp{write.base.workspaceID, revision + 1}}
+			}
+			if capture != nil {
+				tx.checkCommittedMetadata(c.workspace, capture)
+				if watched {
+					checkedWrite = capture.confirmed && !capture.behind && capture.value == (copyStamp{write.base.workspaceID, revision + 1})
+					if !checkedWrite {
+						write.fail()
+					}
+				}
+			}
+		}
+	}
 	if write != nil {
-		write.observe(tx.context(), tx.database.store, revision, revisionErr)
+		write.observe(tx.context(), tx.database.store, revision, revisionErr, checkedWrite)
 	}
 	if tx.utf8Repair && tx.database != nil {
 		tx.database.utf8Repair.Store(true)

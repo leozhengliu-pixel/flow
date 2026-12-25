@@ -53,7 +53,7 @@ func (s *SQLiteStore) mutateLoopContract(ctx context.Context, workspace string, 
 		if !ok {
 			return fmt.Errorf("workspace %q: not found", workspace)
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 		if err != nil {
 			return err
 		}

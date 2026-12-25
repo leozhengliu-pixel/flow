@@ -1207,7 +1207,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	if !ready || ctx.Err() != nil {
 		return "unknown"
 	}
-	if capture.missedPeer || capture.ownAdvance != 1 {
+	if capture.behind || capture.missedPeer || capture.ownAdvance != 1 {
 		return "peer-commit"
 	}
 	source, err := s.retainMetadataLogicalSource(ctx, e.workspace)
@@ -1218,7 +1218,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	if source.behind.Load() || source.Stamp() != *capture.base {
 		return "other-revision"
 	}
-	if !s.committedStampCurrent(ctx, e.workspace, final) {
+	if !capture.confirmed && !s.committedStampCurrent(ctx, e.workspace, final) {
 		return "stamp"
 	}
 	candidate, err := e.saveCandidate(ctx, source)
@@ -1226,7 +1226,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 		return "candidate"
 	}
 	e.keepSaveIndexes(ctx, source, candidate)
-	if candidate.setPublicationStamp(final, final) != nil || !s.writeMu.TryLock() {
+	if candidate.setPublicationStamp(final, final, false, capture.confirmed) != nil || !s.writeMu.TryLock() {
 		candidate.Release()
 		return "lock"
 	}
@@ -1245,7 +1245,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 // It runs after the commit, and only if the save could not install its own copy.
 func (s *SQLiteStore) installedLacksSave(ctx context.Context, workspace string, capture *metadataCommitStamp) bool {
 	final, ready := capture.result()
-	if s.dialect != "sqlite" {
+	if s.dialect != "sqlite" && !capture.confirmed {
 		// Other commits can have reached the save's revision while it was still
 		// open, so a copy at that revision may lack it. A stamp read now counts it.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
