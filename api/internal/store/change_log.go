@@ -61,7 +61,7 @@ const insertEventSQL = `INSERT INTO domain_events(id,event_type,aggregate_id,pay
 // commit together; through an *sqlTx on MySQL or PostgreSQL the cursor is
 // assigned once it commits.
 func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEventRow) (sql.Result, error) {
-	args, err := domainEventArgs(ctx, db, row, nil)
+	args, err := domainEventArgs(ctx, db, row, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEven
 }
 
 // A SQLite batch reserves its consecutive cursors in the same transaction.
-func domainEventArgs(ctx context.Context, db domainEventExecer, row domainEventRow, seq any) ([]any, error) {
+func domainEventArgs(ctx context.Context, db domainEventExecer, row domainEventRow, reserved int64) ([]any, error) {
 	if tx, ok := db.(*sqlTx); ok {
 		if err := tx.queueEventCacheRevisions(ctx, row); err != nil {
 			return nil, err
@@ -96,11 +96,13 @@ func domainEventArgs(ctx context.Context, db domainEventExecer, row domainEventR
 			workspace = id
 		}
 	}
-	var actor any
+	var seq, actor any
 	if row.WorkspaceID != "" {
 		if tx, after := sequencesAfterCommit(db); after {
 			tx.sequencing = append(tx.sequencing, pendingEventSequence{workspaceID: row.WorkspaceID, eventID: row.ID})
-		} else if seq == nil {
+		} else if reserved > 0 {
+			seq = reserved
+		} else {
 			next, err := nextWorkspaceSeq(ctx, db, row.WorkspaceID, 1)
 			if err != nil {
 				return nil, err

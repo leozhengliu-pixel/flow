@@ -2283,16 +2283,14 @@ func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, t
 	var empty []string
 	var failures []error
 	for _, userID := range users {
-		if err != nil {
+		switch {
+		case err != nil:
 			failures = append(failures, s.cleanupTeamMemberData(ctx, workspaceKey, teamID, userID))
-			continue
-		}
-		ids := issues[userID]
-		if len(ids) == 0 {
+		case len(issues[userID]) == 0:
 			empty = append(empty, userID)
-			continue
+		default:
+			failures = append(failures, s.cleanupTeamMemberIssues(ctx, workspaceKey, teamID, userID, issues[userID]))
 		}
-		failures = append(failures, s.cleanupTeamMemberIssues(ctx, workspaceKey, teamID, userID, ids))
 	}
 	if len(empty) > 0 {
 		failures = append(failures, s.recordMetadataEvent(ctx, workspaceKey, "team_member.cleaned_up", teamID, empty))

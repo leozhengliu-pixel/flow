@@ -6,7 +6,6 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -141,7 +140,6 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 		}
 		// Keep the sorted write order even when a replacement mixes additions and removals.
 		ids = slices.DeleteFunc(ids, func(user string) bool { return desired[user] == current[user] })
-		modified := len(ids) > 0
 		for len(ids) > 0 {
 			adding := desired[ids[0]]
 			n := 1
@@ -152,12 +150,8 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			ids = ids[n:]
 			var result sql.Result
 			if adding {
-				args := make([]any, 0, n*4)
-				for _, user := range page {
-					args = append(args, ws, id, user, stamp)
-				}
-				values := strings.TrimSuffix(strings.Repeat("(?,?,?,?),", n), ",")
-				result, err = tx.ExecContext(ctx, "INSERT INTO scim_group_memberships(workspace_id,group_id,user_id,updated_at) VALUES"+values+" ON CONFLICT(group_id,user_id) DO NOTHING", args...)
+				clause, args := bindList("id", page)
+				result, err = tx.ExecContext(ctx, "INSERT INTO scim_group_memberships(workspace_id,group_id,user_id,updated_at) SELECT ?,?,id,? FROM auth_users WHERE "+clause+" ORDER BY id ON CONFLICT(group_id,user_id) DO NOTHING", append([]any{ws, id, stamp}, args...)...)
 				changes.Added = append(changes.Added, page...)
 			} else {
 				clause, args := bindList("user_id", page)
@@ -176,7 +170,7 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 			_, err = tx.ExecContext(ctx, "DELETE FROM scim_groups WHERE workspace_id=? AND id=?", ws, id)
 		case update != nil:
 			_, err = tx.ExecContext(ctx, "UPDATE scim_groups SET external_id=?,display_name=?,role=?,updated_at=? WHERE workspace_id=? AND id=?", update.ExternalID, update.DisplayName, update.Role, stamp, ws, id)
-		case modified && create == nil:
+		case create == nil && len(changes.Added)+len(changes.Removed) > 0:
 			_, err = tx.ExecContext(ctx, "UPDATE scim_groups SET updated_at=? WHERE workspace_id=? AND id=?", stamp, ws, id)
 		}
 		if err != nil || !roles {

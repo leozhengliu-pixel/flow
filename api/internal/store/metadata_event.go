@@ -29,14 +29,13 @@ func (s *SQLiteStore) recordMetadataEvent(ctx context.Context, workspace, eventT
 	tx, err := s.db.BeginTx(ctx, nil)
 	// Only retry a page individually after a known rollback.
 	defer func() {
-		if err == nil || len(users) == 1 || tx != nil && tx.commitStarted {
-			return
+		if err != nil && len(users) > 1 && (tx == nil || !tx.commitStarted) {
+			var failures []error
+			for _, user := range users {
+				failures = append(failures, s.recordMetadataEvent(ctx, workspace, eventType, aggregateID, []string{user}))
+			}
+			err = errors.Join(failures...)
 		}
-		var failures []error
-		for _, user := range users {
-			failures = append(failures, s.recordMetadataEvent(ctx, workspace, eventType, aggregateID, []string{user}))
-		}
-		err = errors.Join(failures...)
 	}()
 	if err != nil {
 		return err
@@ -58,10 +57,7 @@ func (s *SQLiteStore) recordMetadataEvent(ctx context.Context, workspace, eventT
 		}
 		event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregateID, Payload: raw, CreatedAt: time.Now().UTC()}
 		events[i] = event
-		var seq any
-		if head != 0 {
-			seq = head - int64(len(users)-1-i)
-		}
+		seq := head - int64(len(users)-1-i)
 		values, err := domainEventArgs(ctx, tx, domainEventRow{ID: event.ID, Type: eventType, AggregateID: aggregateID, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: workspaceID}, seq)
 		if err != nil {
 			return err

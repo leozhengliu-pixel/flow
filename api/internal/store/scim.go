@@ -1615,9 +1615,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	}
 	var failures []error
 	for page := range slices.Chunk(removed, 500) {
-		if err := s.cleanupTeamMemberData(ctx, workspaceKey, teamID, page...); err != nil {
-			failures = append(failures, err)
-		}
+		failures = append(failures, s.cleanupTeamMemberData(ctx, workspaceKey, teamID, page...))
 	}
 	return changes, errors.Join(failures...)
 }
