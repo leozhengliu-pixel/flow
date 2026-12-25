@@ -58,17 +58,10 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 	if cred, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); cred.apiKey == nil {
 		err = s.validateReadCredential(r)
 	}
-	ctx := r.Context()
-	for err == nil {
-		attachment, err = s.recordDocumentAttachment(ctx, workspaceKey(r), documentID, attachment)
-		if !errors.Is(err, store.ErrAttachmentPolicyChanged) {
-			break
-		}
-		// Each round follows another committed policy change. Refuse the
-		// upload only if the fresh check does.
-		ctx, err = s.readmitAttachmentSession(r)
+	if err == nil {
+		attachment, err = s.recordAttachmentWithRetry(r.Context(), workspaceKey(r), documentID, attachment, r)
 	}
-	if err != nil {
+	if attachmentWriteRefused(err) {
 		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
 	}
 	respondMutation(w, err, http.StatusCreated, attachment)
@@ -86,18 +79,58 @@ func (s *server) canAttachDocument(ctx context.Context, data domain.Bootstrap, d
 // including the scope a document inherits from a private team. A creator left
 // empty is the actor.
 func (s *server) recordDocumentAttachment(ctx context.Context, workspace, documentID string, attachment domain.Attachment) (domain.Attachment, error) {
-	defer telemetry.Begin(ctx, telemetry.DocumentSave).End()
-	for {
-		saved, err := s.recordDocumentAttachmentOnce(ctx, workspace, documentID, attachment)
-		// The next round checks the live key again. A browser session is
-		// checked by its request instead.
-		if cred, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential); cred.apiKey == nil || !errors.Is(err, store.ErrAttachmentPolicyChanged) {
-			return saved, err
-		}
-		if err := ctx.Err(); err != nil {
-			return saved, err
-		}
+	return s.recordAttachmentWithRetry(ctx, workspace, documentID, attachment, nil)
+}
+
+// A missing commit reply or a failed local installation can leave a stored
+// attachment. Discard its file only on a definite refusal.
+func attachmentWriteRefused(err error) bool {
+	if err == nil || errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		return false
 	}
+	return errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errNotFound) ||
+		errors.Is(err, store.ErrDatabaseWriteBusy) || errors.Is(err, store.ErrDatabaseUnavailable) ||
+		errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrResourceAccessChanged) ||
+		errors.Is(err, store.ErrWriteLockBusy) || errors.Is(err, store.ErrColdMetadataBusy) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// A transfer may outlast admission. Only retries spend the remaining write
+// budget. Keys are checked on each attempt, sessions need the original request.
+func (s *server) recordAttachmentWithRetry(ctx context.Context, workspace, documentID string, attachment domain.Attachment, r *http.Request) (domain.Attachment, error) {
+	defer telemetry.Begin(ctx, telemetry.DocumentSave).End()
+	deadline := store.WriteAdmissionFrom(ctx).Deadline()
+	if deadline.IsZero() {
+		deadline = time.Now().Add(store.InteractiveWriteAdmissionBudget())
+	}
+	cred, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	saved, err := s.recordDocumentAttachmentOnce(ctx, workspace, documentID, attachment)
+	if !errors.Is(err, store.ErrAttachmentPolicyChanged) || cred.apiKey == nil && r == nil {
+		return saved, err
+	}
+	retry, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	for errors.Is(err, store.ErrAttachmentPolicyChanged) && !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		select {
+		case <-retry.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
+		if err = retry.Err(); err != nil {
+			break
+		}
+		attempt := retry
+		if cred.apiKey == nil {
+			attempt, err = s.readmitAttachmentSession(r.WithContext(retry))
+			if err != nil {
+				break
+			}
+		}
+		saved, err = s.recordDocumentAttachmentOnce(attempt, workspace, documentID, attachment)
+	}
+	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		err = store.ErrDatabaseWriteBusy
+	}
+	return saved, err
 }
 
 // readmitAttachmentSession repeats the workspace checks of an admitted browser
