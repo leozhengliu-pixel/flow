@@ -404,7 +404,11 @@ func TestPinnedRequestParity(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var stored domain.Document
+			// Older revisions are stored offloaded and do not decode as a document.
+			var stored struct {
+				ID, Title string
+				Version   int64
+			}
 			read("documents", f.doc.ID, &stored)
 			if stored.ID != f.doc.ID || stored.Version != initial.Version+2 || stored.Title != "Saved twice" {
 				t.Fatalf("stored document %+v", stored)
