@@ -2674,6 +2674,7 @@ dialect	./internal/store	TestProjectMilestoneRowsDifferential
 dialect	./internal/store	TestProjectMilestoneRowsLongIdentity
 dialect	./internal/store	TestProjectMilestoneRowsPartialAndRollback
 dialect	./internal/store	TestProjectMilestoneRowsWork
+dialect	./internal/store	TestProjectProgressAfterEarlierRetention
 dialect	./internal/store	TestProjectProgressBodyWorkBound
 dialect	./internal/store	TestProjectProgressCompactDifferential
 dialect	./internal/store	TestProjectProgressCompactWriter
