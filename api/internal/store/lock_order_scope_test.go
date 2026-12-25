@@ -107,7 +107,7 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 }
 
 func TestIssueDeleteLockOrderPeers(t *testing.T) {
-	for _, action := range []string{"delete", "root", "issue", "document", "settings"} {
+	for _, action := range []string{"delete", "root", "issue", "document", "settings", "inline", "unrelated inline"} {
 		t.Run(action, func(t *testing.T) {
 			d := newIssueDeleteFixture(t, nil)
 			if action != "delete" && d.store.dialect == "sqlite" {
@@ -117,6 +117,24 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 			const doc = "document_delete_peer"
 			now := time.Now().UTC()
 			projectLinkWrite(t, projectLinkCreate(d.store, ws, doc, nil, now))
+			if strings.HasSuffix(action, "inline") {
+				err := d.store.MutateWorkspace(WithColdWork(t.Context(), "inline deletion fixture"), ws, "test.events", id, nil, func(data *domain.Bootstrap) error {
+					data.SLAEvents = []domain.SLAEvent{{ID: strings.Repeat("x", 192), IssueID: "peer-1", Type: "started", CreatedAt: now}}
+					if action == "inline" {
+						data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{ID: "linked", IssueID: id, Type: "started", CreatedAt: now})
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rolloutCollectionShapes(t, d.store, ws)["slaEvents"] != "" {
+					t.Fatal("events were not inline")
+				}
+			}
+			if rolloutCollectionShapes(t, d.store, ws)["trash"] != "array" {
+				t.Fatal("expected record-backed trash")
+			}
 			tx, err := d.store.db.BeginTx(t.Context(), d.store.recordTxOptions())
 			if err != nil {
 				t.Fatal(err)
@@ -147,7 +165,19 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 				if len(data.Issues) != 2 || !slices.Contains(children, "peer-0") {
 					return fmt.Errorf("family not loaded: %v", children)
 				}
-				if action == "delete" {
+				if action == "inline" {
+					if len(data.SLAEvents) != 1 || data.SLAEvents[0].ID != "linked" {
+						return errors.New("missing inline event")
+					}
+					probe := beginFenceTx(t, peer)
+					err := lockRows(t.Context(), probe, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", ws)
+					probe.Rollback()
+					if !databaseLockWait(err) && DatabaseErrorCode(err) != "mysql_3572" {
+						return fmt.Errorf("inline root reservation: %v", err)
+					}
+					data.SLAEvents = nil
+				}
+				if action == "delete" || action == "inline" {
 					for _, issue := range data.Issues {
 						data.Trash = append(data.Trash, domain.TrashEntry{ID: "trash_" + issue.ID, ResourceType: "issue", ResourceID: issue.ID, DeletedAt: now})
 						delete(data.Comments, issue.ID)
@@ -159,7 +189,7 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 				// The delete holds its family and content locks throughout the callback.
 				other, cancel := context.WithTimeout(ContextWithActor(scaleResourceOutputContext(t), d.data.Viewer), 3*time.Second)
 				defer cancel()
-				if action == "root" {
+				if action == "root" || action == "unrelated inline" {
 					probe := beginFenceTx(t, peer)
 					defer probe.Rollback()
 					if err := lockRows(other, probe, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", ws); err != nil {
@@ -202,10 +232,16 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 				}
 				return stop
 			})
-			if action == "delete" {
+			if action == "delete" || action == "inline" {
 				t.Logf("family delete statements=%d", statements)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if action == "inline" {
+					events := string(inlineWriterField(t, d.store, ws, "slaEvents"))
+					if strings.Contains(events, `"linked"`) || !strings.Contains(events, strings.Repeat("x", 192)) {
+						t.Fatal("expected only the unrelated event to remain")
+					}
 				}
 			} else if !errors.Is(err, stop) {
 				t.Fatalf("paused deletion: %v", err)
