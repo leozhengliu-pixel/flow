@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 func TestIssueCreateCountLockOrder(t *testing.T) {
@@ -147,4 +149,21 @@ func TestIssueDeleteCountCommit(t *testing.T) {
 	if attempts != 3 || writes != 3 {
 		t.Fatalf("attempts=%d total writes=%d", attempts, writes)
 	}
+}
+
+func TestIssueDeleteInlineTrashLockOrder(t *testing.T) {
+	d := newIssueDeleteFixture(t, nil)
+	ws := d.data.Workspace.URLKey
+	// An entry without a usable record key keeps the collection inline.
+	if err := d.store.MutateWorkspace(WithColdWork(t.Context(), "inline trash fixture"), ws, "test.trash", "", nil, func(data *domain.Bootstrap) error {
+		data.Trash = []domain.TrashEntry{{ID: strings.Repeat("t", 192), ResourceType: "issue", ResourceID: "previous"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rolloutCollectionShapes(t, d.store, ws)["trash"] != "" {
+		t.Fatal("expected inline trash")
+	}
+	root := rowLock{"SELECT workspace_id FROM workspace_states WHERE workspace_key=?", []any{ws}}
+	checkIssueDeletePair(t, d, root, pairIssueRow(ws, d.selection.ID))
 }
