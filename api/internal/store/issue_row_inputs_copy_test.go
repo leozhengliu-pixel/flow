@@ -1185,7 +1185,17 @@ func TestIssueRowWriteProjectMilestones(t *testing.T) {
 		ctx := f.authCtx(t)
 		if mode == "old key" {
 			// Workspaces from before the typed keys have them stored as bytes.
-			if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET record_key=CAST(record_key AS BLOB) WHERE workspace_key=? AND field='projects' AND record_key=?`, ws, summaryProjectID); err != nil {
+			// This is the last case, so the triggers may stay away.
+			tx, err := f.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			dropHistoricalSQLiteMetadataTriggers(t, tx)
+			if _, err := tx.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET record_key=CAST(record_key AS BLOB) WHERE workspace_key=? AND field='projects' AND record_key=?`, ws, summaryProjectID); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
 		}
