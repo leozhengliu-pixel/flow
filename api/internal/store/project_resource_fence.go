@@ -545,7 +545,7 @@ type lockedProjectSession struct {
 
 func (tx *sqlTx) projectSessionExpiry(token, actor string) (time.Time, bool) {
 	held := tx.projectSession
-	if held == nil || token == "" || actor == "" || held.actor != actor || held.hash != tokenHash(token) {
+	if held == nil || tx.commitStarted || tx.context().Err() != nil || token == "" || actor == "" || held.actor != actor || held.hash != tokenHash(token) {
 		return time.Time{}, false
 	}
 	return held.expiry, true

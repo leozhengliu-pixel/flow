@@ -69,5 +69,12 @@ func TestProjectSessionLock(t *testing.T) {
 		if _, ok := tx.projectSessionExpiry(token, member.ID); ok {
 			t.Fatal("expected session reuse=false after local auth_sessions update")
 		}
+		tx.projectSession = &lockedProjectSession{tokenHash(token), member.ID, time.Now().Add(time.Hour)}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tx.projectSessionExpiry(token, member.ID); ok {
+			t.Fatal("rolled back session lock reused")
+		}
 	})
 }

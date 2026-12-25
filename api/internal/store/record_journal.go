@@ -219,6 +219,7 @@ func (tx *sqlTx) beginRecordJournal(ctx context.Context) error {
 }
 
 func (tx *sqlTx) Rollback() error {
+	tx.projectSession = nil
 	tx.metadataWrites++
 	if tx.journalSession {
 		// MySQL session variables outlive rollback and pooled transactions.
