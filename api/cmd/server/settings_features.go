@@ -43,11 +43,13 @@ func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 		key = s.store.DefaultWorkspaceKey()
 	}
 	if coordinated && key != "" && s.store.HasWorkspace(key) && !s.store.InstalledWorkspaceCurrent(r.Context(), key) {
-		var read store.MetadataHydration
-		read, err = s.store.HydrateWorkspaceMetadata(r.Context(), key, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "userSettings", ID: id}}})
-		settings, ok = read.Data.UserSettings[id], err == nil
+		var read *store.AccountCollectionRead
+		read, ok, err = s.store.BeginSavedSettingsRead(r.Context(), key, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
+		} else if ok && err == nil {
+			defer read.Close()
+			settings = read.Settings
 		}
 	} else {
 		settings, ok, err = s.requestAccountSettings(r.Context(), key, id)
