@@ -133,7 +133,7 @@ func (s *server) checkDocumentDestinations(data domain.Bootstrap, input document
 		return nil
 	}
 	allowed := func(id string) bool {
-		return store.TeamContentVisible(data, strings.TrimSpace(id), data.Viewer.ID, data.ViewerRole)
+		return store.DocumentTeamOpen(data, strings.TrimSpace(id), data.Viewer.ID, data.ViewerRole)
 	}
 	if input.TeamIDs != nil {
 		for _, id := range *input.TeamIDs {

@@ -184,6 +184,12 @@ func TeamContentVisible(data domain.Bootstrap, teamID, userID, role string) bool
 	return slices.Contains(visibleIssueTeams(data, userID, role), teamID)
 }
 
+// DocumentTeamOpen reports whether the user may file a document under a team.
+// A retired team or an imported directory leaf is open to its members only.
+func DocumentTeamOpen(data domain.Bootstrap, teamID, userID, role string) bool {
+	return TeamContentVisible(data, teamID, userID, role) && teamVisibleToUser(data, teamID, userID, role)
+}
+
 // Only identifiers referenced by this page are returned; never copy project
 // descriptions or label catalogs just to redact a shared issue's references.
 func (s *SQLiteStore) IssueReferenceMetadata(ctx context.Context, query IssueRecordQuery, issues []domain.Issue) (domain.Bootstrap, error) {

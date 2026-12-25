@@ -409,6 +409,7 @@ dialect	./cmd/server	TestDocumentInlineLocalWrites
 dialect	./cmd/server	TestDocumentInlineProjectsPendingCheckpoint
 dialect	./cmd/server	TestDocumentInlineSaveWithOldSettings
 dialect	./cmd/server	TestDocumentInlineStandaloneSave
+dialect	./cmd/server	TestDocumentIntoARetiredTeam
 dialect	./cmd/server	TestDocumentKeyRestrictedLinks
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths
 dialect	./cmd/server	TestDocumentLegacyBoundary
