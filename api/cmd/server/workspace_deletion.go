@@ -118,7 +118,7 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 		if err != nil {
 			return fail("catalog", err)
 		}
-		s.workspaceVersions.forgetSaveRetry(target.Key)
+		s.forgetSaveRetry(target.Key)
 		// Files uploaded while the objects above were being deleted.
 		if err := s.deleteWorkspaceObjects(ctx, target, &receipt); err != nil {
 			return fail("objects", err)
@@ -129,7 +129,7 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 			return fail("data exports", err)
 		}
 	} else {
-		s.workspaceVersions.forgetSaveRetry(target.Key)
+		s.forgetSaveRetry(target.Key)
 	}
 	counts := map[string]int64{}
 	err = s.store.PurgeWorkspaceRows(ctx, target, counts)

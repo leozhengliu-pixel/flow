@@ -120,6 +120,11 @@ func (j *recordFenceJournal) projectQueuePending(ctx context.Context, tx *sqlTx,
 		}
 		count++
 		if count > remaining {
+			// A full queued batch may drain before the next optional attempt.
+			// Never treat an overflow as proof of a settled journal.
+			if queued && marker != "" && ctx.Value(refreshWithoutWaitKey{}) != nil && ctx.Value(documentSaveCatchUpKey{}) == j.workspace {
+				return false, errResidentReloadRace
+			}
 			return projectNumberingDecision("window", false)
 		}
 		if !queued || marker == "" {

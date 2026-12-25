@@ -162,7 +162,11 @@ func (s *SQLiteStore) readPublicationStamp(ctx context.Context, workspace, works
 	if prepared == nil {
 		return s.publicationStampAt(ctx, workspace, workspaceID, nil, 0, false)
 	}
-	return s.publicationStampAt(s.db.withCriticalReads(ctx), workspace, workspaceID, prepared.state, prepared.head, false)
+	state := prepared.state
+	if prepared.reuseBoundary != nil {
+		state = prepared.reuseBoundary
+	}
+	return s.publicationStampAt(s.db.withCriticalReads(ctx), workspace, workspaceID, state, prepared.head, false)
 }
 
 // A complete recovery may have a verified project boundary without a

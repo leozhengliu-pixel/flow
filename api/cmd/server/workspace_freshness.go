@@ -57,16 +57,16 @@ type workspaceReload struct {
 	progress    bool
 	saveNow     chan struct{} // A save interrupts the initial key-use delay.
 	savePending bool          // another save asked for a refresh during this load
-	retired     bool          // the workspace key changed or left the catalog
 }
 
-func (v *workspaceVersions) forgetSaveRetry(workspace string) {
+func (s *server) forgetSaveRetry(workspace string) {
+	v := &s.workspaceVersions
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.clearRetry(workspace)
-	delete(v.saveRetry, workspace)
-	if load := v.loading[workspace]; load != nil {
-		load.retired = true
+	// A new owner of this key may already have requested a repair.
+	if !s.store.SaveCatchUpPending(workspace) {
+		v.clearRetry(workspace)
+		delete(v.saveRetry, workspace)
 	}
 }
 
@@ -487,7 +487,7 @@ func (v *workspaceVersions) clearRetry(workspace string) {
 func (s *server) retryRepairLocked(workspace string, load *workspaceReload) {
 	v := &s.workspaceVersions
 	retry := v.retries[workspace]
-	if load.retired || load.reader == nil && !load.savePending && retry == nil {
+	if load.reader == nil && !load.savePending && retry == nil {
 		return
 	}
 	if !s.store.SaveCatchUpPending(workspace) {

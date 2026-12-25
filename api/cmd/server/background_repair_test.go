@@ -456,6 +456,7 @@ func TestBackgroundRepairReusedKey(t *testing.T) {
 			release := make(chan struct{})
 			resume := sync.OnceFunc(func() { close(release) })
 			defer resume()
+			waitRepairRelease(t, f, ws)
 			// Keep the previous owner's slot through the replacement's save.
 			load := s.startPeerRefresh(ws, func(ctx context.Context, _ string) error {
 				select {
@@ -470,7 +471,7 @@ func TestBackgroundRepairReusedKey(t *testing.T) {
 			}
 			f.resources.workspaces = nil
 			if !late {
-				v.forgetSaveRetry(ws)
+				s.forgetSaveRetry(ws)
 			}
 			data, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Replacement", ws, "us")
 			if err != nil {
@@ -483,7 +484,7 @@ func TestBackgroundRepairReusedKey(t *testing.T) {
 			next := newDocumentSaves(t, f.admin, f.host, ws, data.Teams[0].ID)
 			missRepairSave(t, f, next, 1)()
 			if late {
-				v.forgetSaveRetry(ws)
+				s.forgetSaveRetry(ws)
 			}
 			v.mu.Lock()
 			joined := v.loading[ws] == load && load.savePending
@@ -511,7 +512,7 @@ func TestBackgroundRepairQueuedKey(t *testing.T) {
 	s.startPeerRefreshLocked(d.workspace, nil)
 	queued := v.queued[d.workspace]
 	v.mu.Unlock()
-	v.forgetSaveRetry(d.workspace)
+	s.forgetSaveRetry(d.workspace)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.repairs = 0

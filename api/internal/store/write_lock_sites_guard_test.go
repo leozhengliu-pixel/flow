@@ -91,8 +91,6 @@ var auditedWriteLockSites = map[string]int{
 	"team_create_write.go CreateTeamRecords LockContext":                       1,
 	"team_mutation.go mutateTeamMetadata LockContext":                          1,
 	"triage_suggestion_write.go mutateBoundedIssueSuggestions LockContext":     1,
-	"unpublished_write.go dropMissingWorkspace LockContext":                    1,
-	"unpublished_write.go dropMissingWorkspace TryLock":                        1,
 	"user_settings_mutation.go mutateUserSettingsRecord LockContext":           1,
 	"user_settings_write.go mutateBoundedUserSettingsRecord LockContext":       1,
 	"webhook_disable_write.go MutateFailingWebhookDisable Lock":                1,

@@ -1364,21 +1364,28 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 			return err
 		}
 	}
+	var expected *metadataLogicalSource
 	if optimistic {
 		if hook := residentReloadBeforeInstall.Load(); hook != nil {
 			(*hook)()
 		}
 		markBuildPhase(ctx, "full.install-wait")
 		buildDone = time.Now()
-		err := s.writeMu.LockInstall(ctx, reloadInstallKey{workspace, stamp})
-		if trace != nil {
-			trace.InstallWait += time.Since(buildDone)
-		}
-		if err != nil {
-			return err
+		if base != nil && baseStamp.workspaceID != "" && baseStamp.workspaceID != stamp.workspaceID && ctx.Value(settlingWriteKey{}) != nil {
+			// A recreated key replaces only the previous owner's source.
+			// Check its identity again inside the swap after the live probe.
+			expected = base
+		} else {
+			err := s.writeMu.LockInstall(ctx, reloadInstallKey{workspace, stamp})
+			if trace != nil {
+				trace.InstallWait += time.Since(buildDone)
+			}
+			if err != nil {
+				return err
+			}
+			defer s.writeMu.Unlock()
 		}
 		markBuildPhase(ctx, "full.install")
-		defer s.writeMu.Unlock()
 		var boundary *coldPublishState
 		probe := ctx
 		if peerInstall(ctx) {
@@ -1430,7 +1437,7 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 			return errResidentReloadRace
 		}
 	}
-	if err := s.swapResidentPolicy(workspace, data, stamp, head, cost, false, true, nil, source); err != nil {
+	if err := s.swapResidentPolicy(workspace, data, stamp, head, cost, false, true, expected, source); err != nil {
 		return err
 	}
 	if older {
@@ -1513,6 +1520,9 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	if expected != nil && current != expected {
 		residency.mu.Unlock()
 		s.mu.Unlock()
+		if snapshot {
+			return errResidentReloadRace
+		}
 		if len(sources) == 1 {
 			sources[0].Release()
 		}

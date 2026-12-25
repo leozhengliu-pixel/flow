@@ -102,6 +102,8 @@ type coldPublishBase struct {
 	// Permit bounded journal paging and pending-numbering checks during
 	// optimistic catch-up. Only peers may refresh the policy alone.
 	boundedCatchUp bool
+	repair         bool
+	privateBuild   bool
 	peerPolicy     bool
 	peerRetry      *projectPeerRetry
 	projectHistory bool
@@ -529,6 +531,7 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 	b := &coldPublishBase{
 		workspace: workspace, source: known.source, state: known.state, stillInstalled: stillInstalled,
 		boundedCatchUp: peer || writer || editor, peerPolicy: peer, peerRetry: retry,
+		repair: repair, privateBuild: known.buildOnly,
 	}
 	if full != nil {
 		if base != full.base || baseStamp != full.stamp || baseHead != full.head || baseBehind != full.behind {
@@ -569,6 +572,9 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		trace.DeltaBuild += time.Since(started)
 	}
 	if err != nil || prepared == nil {
+		if repair && errors.Is(err, errColdPublishInexact) && !stillInstalled() {
+			return errResidentReloadRace
+		}
 		if err != nil && observeDeltaRefusal != nil {
 			observeDeltaRefusal(err, peer, writer)
 		}
@@ -580,7 +586,8 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		// only this build becoming the installed or private derivation base.
 		defer func() {
 			coldPublishKnownMu.Lock()
-			trace.RepairAdvanced = coldPublishKnownStates[coldLabelCacheKey{r, workspace}].state == prepared.state
+			now := coldPublishKnownStates[coldLabelCacheKey{r, workspace}]
+			trace.RepairAdvanced = now != known && now.state == prepared.state
 			coldPublishKnownMu.Unlock()
 		}()
 	}
@@ -1152,6 +1159,7 @@ type preparedColdPublication struct {
 	started          time.Time
 	journalAdvanced  bool
 	previousBoundary *coldPublishState
+	reuseBoundary    *coldPublishState
 }
 
 func (p *preparedColdPublication) close() {
@@ -1271,6 +1279,32 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 		// committed no metadata change, or published an exact image itself
 		// (reloadResidentWorkspace keeps it the same way).
 		return nil, tx.Commit()
+	}
+	// A private build has already proved its directory. Certify the exact
+	// head or prove the same-revision suffix before reusing that source.
+	if base.repair && base.privateBuild && base.state.stamp == stamp && base.exactProjectBase() {
+		head, err := residentJournalHead(ctx, tx, stamp.workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		boundary, err := base.nextProjectBoundary(ctx, tx, head, s)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		if err := base.source.Retain(); err != nil {
+			return nil, err
+		}
+		prepared.source, prepared.state, prepared.head = base.source, base.state, head
+		prepared.reuseBoundary, prepared.plan = boundary, &coldPublishPlan{}
+		prepared.policy, prepared.cost, err = s.projectLogicalPolicy(ctx, base.source, func(n uint64) error { return prepared.owner.reserve(ctx, n) })
+		if err != nil {
+			return nil, err
+		}
+		keep = true
+		return prepared, nil
 	}
 	// Once the last frame has been copied, normalization only touches
 	// private storage. Release the connection before waiting for its work

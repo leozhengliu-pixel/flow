@@ -87,7 +87,7 @@ func (s *SQLiteStore) checkKnownProjectReuse(ctx context.Context, tx *sqlTx, sta
 // can move the head at the same revision. Prove the intervening journal
 // contains no project changes. Never move the retained source's own head.
 func (b *coldPublishBase) checkProjectReuseAt(ctx context.Context, tx *sqlTx, head int64, s *SQLiteStore) error {
-	if err := b.state.checkProjectBoundary(ctx, tx, head); err != nil {
+	if err := b.validateReuseBoundary(ctx, tx, head, nil); err != nil {
 		return err
 	}
 	if head == b.state.journal.head {
@@ -180,25 +180,33 @@ func (state *coldPublishState) validateProjectBoundary(ctx context.Context, read
 	return nil
 }
 
-// Reuse only the logical image. The caller must read policy in this
-// snapshot and revalidate this candidate when publishing it.
-func (b *coldPublishBase) nextProjectBoundary(ctx context.Context, tx *sqlTx, head int64, s *SQLiteStore) (*coldPublishState, error) {
-	var epoch int64
+func (b *coldPublishBase) validateReuseBoundary(ctx context.Context, tx *sqlTx, head int64, epoch *int64) error {
 	var pending bool
-	if err := b.state.validateProjectBoundary(ctx, tx, head, &epoch, &pending); err != nil {
-		if pending && b.peerPolicy && b.peerRetry != nil && b.source.projectBoundary.Load() == b.state &&
-			!b.source.behind.Load() && b.source.Stamp() == b.state.stamp {
+	if err := b.state.validateProjectBoundary(ctx, tx, head, epoch, &pending); err != nil {
+		if pending && (b.repair && tx.dialect != "sqlite" && b.exactProjectBase() ||
+			b.peerPolicy && b.peerRetry != nil && b.source.projectBoundary.Load() == b.state &&
+				!b.source.behind.Load() && b.source.Stamp() == b.state.stamp) {
 			waiting, queueErr := b.state.journal.projectQueuePending(ctx, tx, nil)
 			if queueErr != nil {
-				return nil, queueErr
+				return queueErr
 			}
 			if waiting {
 				if trace := workspaceReloadTrace(ctx); trace != nil {
 					trace.RaceNumbering++
 				}
-				return nil, errResidentReloadRace
+				return errResidentReloadRace
 			}
 		}
+		return err
+	}
+	return nil
+}
+
+// Reuse only the logical image. The caller must read policy in this
+// snapshot and revalidate this candidate when publishing it.
+func (b *coldPublishBase) nextProjectBoundary(ctx context.Context, tx *sqlTx, head int64, s *SQLiteStore) (*coldPublishState, error) {
+	var epoch int64
+	if err := b.validateReuseBoundary(ctx, tx, head, &epoch); err != nil {
 		return nil, err
 	}
 	if head == b.state.journal.head {

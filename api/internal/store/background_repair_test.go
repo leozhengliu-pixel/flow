@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -513,14 +514,15 @@ func TestBackgroundRepairPrivateProject(t *testing.T) {
 				repairComment(t, f, ws)
 			}
 			head, err := residentJournalHeadForRepair(t, f)
-			if err != nil || (head > base.state.journal.head) != later {
+			if err != nil || head < base.state.journal.head || (head > base.state.journal.head) != later {
 				t.Fatal("unexpected journal head", head, err)
 			}
 			proof := false
 			ctx = WithSQLStatementObserver(ctx, func(query string) {
 				proof = proof || strings.Contains(query, "h.pruned<=? AND j.seq>?")
 			})
-			if !view.TrySaveCatchUp(ctx, ws) || view.WorkspaceUnpublished(ws) || trace.FullAttempts != 0 {
+			trace.RepairAdvanced = false
+			if !view.TrySaveCatchUp(ctx, ws) || view.WorkspaceUnpublished(ws) || !trace.RepairAdvanced || trace.DeltaAttempts != 2 || trace.FullAttempts != 0 {
 				t.Fatalf("private build was not installed incrementally: %+v", trace)
 			}
 			if view.metadataResidency.logical[ws] != base.source || proof != later {
@@ -541,7 +543,7 @@ func residentJournalHeadForRepair(t *testing.T, f scaleFixture) (int64, error) {
 func TestBackgroundRepairNumbering(t *testing.T) {
 	f, _, view, ws := completeProjectInsertFixture(t)
 	ctx := t.Context()
-	before, _, ok := view.residentStamp(ws)
+	before, first, ok := view.residentStamp(ws)
 	f.db.commitHooks.Store(&commitHooks{afterCommit: func(tx *sqlTx) { tx.sequencing = nil }})
 	defer f.db.commitHooks.Store(nil)
 	repairComment(t, f, ws)
@@ -560,8 +562,45 @@ func TestBackgroundRepairNumbering(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if head, err := residentJournalHeadForRepair(t, f); err != nil || head <= first {
+		t.Fatal("comment did not advance the head", head, err)
+	}
 	if !view.TrySaveCatchUp(ctx, ws) || view.WorkspaceUnpublished(ws) || trace.FullAttempts != 0 {
 		t.Fatalf("numbered comment did not settle: %+v", trace)
+	}
+	if f.dialect != "sqlite" {
+		// Check both refusals in a transaction that never publishes a row.
+		base, reason := view.captureColdPublishBase(ctx, ws)
+		if base == nil {
+			t.Fatal(reason)
+		}
+		defer base.release()
+		base.repair = true
+		ctx = context.WithValue(context.WithValue(ctx, documentSaveCatchUpKey{}, ws), refreshWithoutWaitKey{}, true)
+		tx := projectSplitTx(t, f)
+		defer tx.Rollback()
+		head, err := residentJournalHead(ctx, tx, before.workspaceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i <= projectJournalWindow; i++ {
+			id := idgen.New("rj")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at)
+				SELECT ?,workspace_id,NULL,authz_epoch,payload,created_at FROM record_journal WHERE workspace_id=? AND seq=?`, id, before.workspaceID, head); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				if err := base.checkProjectReuseAt(ctx, tx, head, view); !errors.Is(err, errColdPublishInexact) {
+					t.Fatalf("missing queue marker: %v", err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO domain_event_sequencing(workspace_id,event_id,created_ms) VALUES(?,?,?)", before.workspaceID, id, time.Now().UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := base.checkProjectReuseAt(ctx, tx, head, view); !errors.Is(err, errResidentReloadRace) {
+			t.Fatalf("full numbering queue: %v", err)
+		}
 	}
 }
 
@@ -585,7 +624,10 @@ func TestBackgroundRepairRemovalRace(t *testing.T) {
 				if peer {
 					ctx = WithPeerInstall(ctx)
 				}
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
 				observed := false
+				var release func()
 				newID := ""
 				probe := WithSQLStatementObserver(ctx, func(q string) {
 					if observed || q != "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=?" {
@@ -595,8 +637,11 @@ func TestBackgroundRepairRemovalRace(t *testing.T) {
 					if err := view.writeMu.LockInstall(WithPeerInstall(ctx), reloadInstallKey{workspace: f.data.Workspace.URLKey}); err != nil {
 						t.Fatal(err)
 					}
-					view.writeMu.Unlock()
-					if recreate {
+					if !recreate {
+						view.writeMu.Unlock()
+					} else {
+						release = sync.OnceFunc(view.writeMu.Unlock)
+						t.Cleanup(release)
 						data, err := f.CreateWorkspace(ctx, "New", ws, "us")
 						if err != nil {
 							t.Fatal(err)
@@ -610,6 +655,9 @@ func TestBackgroundRepairRemovalRace(t *testing.T) {
 					}
 				})
 				err = view.RefreshUnpublishedWorkspace(probe, ws)
+				if release != nil {
+					release()
+				}
 				if !observed || view.WorkspaceUnpublished(ws) {
 					t.Fatalf("confirmation did not settle: %v", err)
 				}

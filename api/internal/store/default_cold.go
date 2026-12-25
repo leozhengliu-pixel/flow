@@ -958,15 +958,20 @@ func SetColdInstallHookForTesting(hook func()) {
 	coldInstallHookForTesting.Store(&hook)
 }
 
+type workspaceRemovalProbe struct {
+	mark   any
+	source *metadataLogicalSource
+}
+
 // dropResidentWorkspace removes workspace from the bounded store's installed
 // image after a COLD legacy write removed it from SQL (a rename's old key):
 // the resident copy, its installed logical source, stamps and policy charge.
-// The caller holds the write lock.
-func (s *SQLiteStore) dropResidentWorkspace(workspace string, expected ...any) bool {
+// A reader supplies the mark and source observed before checking SQL.
+func (s *SQLiteStore) dropResidentWorkspace(workspace string, expected ...workspaceRemovalProbe) bool {
 	r := s.metadataResidency
 	s.mu.Lock()
 	r.mu.Lock()
-	if mark, _ := r.unpublished.Load(workspace); len(expected) != 0 && mark != expected[0] {
+	if mark, _ := r.unpublished.Load(workspace); len(expected) != 0 && (mark != expected[0].mark || r.logical[workspace] != expected[0].source) {
 		r.mu.Unlock()
 		s.mu.Unlock()
 		return false
@@ -981,19 +986,15 @@ func (s *SQLiteStore) dropResidentWorkspace(workspace string, expected ...any) b
 	r.forgetWorkspaceMemos(workspace, source != nil)
 	delete(r.stamps, workspace)
 	delete(r.applied, workspace)
-	costs := make(map[string]int, len(r.policy))
-	for key, cost := range r.policy {
-		if key != workspace {
-			costs[key] = cost
-		}
-	}
+	r.policyBytes -= r.policy[workspace]
+	delete(r.policy, workspace)
+	displaced := retireCatalogPublications(r, map[string]*metadataLogicalSource{workspace: source}, nil)
 	r.mu.Unlock()
 	s.mu.Unlock()
-	forgetColdPublications(r, workspace)
-	r.forgetColdImage(workspace)
-	if err := r.replacePolicyCosts(costs); err != nil {
-		slog.Error("bounded metadata: dropping a renamed workspace's policy charge", "workspace", workspace, "error", err)
+	for _, removed := range displaced {
+		removed.Release()
 	}
+	r.forgetColdImage(workspace)
 	if source != nil {
 		source.Release()
 	}

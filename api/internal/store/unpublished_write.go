@@ -177,7 +177,7 @@ func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool
 		r.mu.Unlock()
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return s.dropMissingWorkspace(ctx, workspace, true) == sql.ErrNoRows
+		return s.dropMissingWorkspace(ctx, workspace) == sql.ErrNoRows
 	}
 	if ctx.Err() != nil || err != nil {
 		return false
@@ -324,7 +324,11 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 			}
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return s.dropMissingWorkspace(ctx, workspace, false)
+			err = s.dropMissingWorkspace(ctx, workspace)
+			if errors.Is(err, errMutationCopyStale) {
+				continue
+			}
+			return err
 		}
 		if marked && err == nil {
 			// A write that failed to publish meanwhile left its own mark.
@@ -335,14 +339,16 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 	return errors.Join(ErrDatabaseWriteBusy, errMutationCopyStale)
 }
 
-// A reload reads other rows too. Confirm absence on the live catalog
-// before taking the lock. A local install or a new mark invalidates the probe.
-func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string, optional bool) error {
+// Recheck absence off lock. Only a change to this key invalidates the probe.
+func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string) error {
 	if workspaceReadPinned(ctx) {
 		return ErrPeerSnapshotRequired
 	}
-	releases := s.writeMu.releases.Load()
-	mark, _ := s.metadataResidency.unpublished.Load(workspace)
+	r := s.metadataResidency
+	r.mu.Lock()
+	source := r.logical[workspace]
+	mark, _ := r.unpublished.Load(workspace)
+	r.mu.Unlock()
 	_, err := readMetadataStamp(ctx, s.db, workspace)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -353,15 +359,7 @@ func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string
 	if err != sql.ErrNoRows {
 		return err
 	}
-	if optional {
-		if !s.writeMu.TryLock() {
-			return errMutationCopyStale
-		}
-	} else if err := s.writeMu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.writeMu.Unlock()
-	if releases != s.writeMu.releases.Load() || !s.dropResidentWorkspace(workspace, mark) {
+	if !s.dropResidentWorkspace(workspace, workspaceRemovalProbe{mark, source}) {
 		return errMutationCopyStale
 	}
 	return err
