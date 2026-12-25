@@ -38,3 +38,33 @@ func TestProgressAdmissionKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressAdmissionWork(t *testing.T) {
+	ctx := t.Context()
+	point := domain.ProjectProgressHistoryPoint{
+		Value: 1, BacklogEstimate: 2, UnstartedEstimate: 3, StartedEstimate: 4,
+		CompletedEstimate: 5, ScopeEstimate: 6, ScopeCount: 7,
+		CompletedIssueCount: 8, StartedIssueCount: 9, CompletedEstimateToday: 10,
+		CompletedIssueCountToday: 11, AddedEstimateToday: 12, AddedIssueCountToday: 13,
+	}
+	points := make([]domain.ProjectProgressHistoryPoint, 10)
+	for i := range points {
+		points[i] = point
+	}
+	raw, err := json.Marshal(points)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ := reflect.TypeOf(points)
+	var work uint64
+	allocs := testing.AllocsPerRun(20, func() {
+		work, err = resourceWindowTypedJSONWork(ctx, raw, typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	if work == 0 || allocs >= 1000 {
+		t.Fatalf("work %d, expected fewer than 1000 allocations, got %.0f", work, allocs)
+	}
+	t.Logf("bytes=%d work=%d allocs=%.0f", len(raw), work, allocs)
+}
