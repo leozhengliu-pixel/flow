@@ -264,7 +264,10 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			if issueRenumbering(ctx) || input.TeamID != nil {
 				moving = ids
 			}
-			if err := lockReferences(ctx, tx, moving, false); err != nil {
+			// The fallback writer can update progress in an inline project
+			// even when the edit leaves the issue in its current project.
+			inlineProgress := s.BoundedMetadataEnabled() && !priority && !archive
+			if err := lockReferences(ctx, tx, moving, inlineProgress); err != nil {
 				return err
 			}
 		}
