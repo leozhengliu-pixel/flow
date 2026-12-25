@@ -2912,6 +2912,7 @@ dialect	./internal/store	TestRawMessageFrameJSONOutput
 dialect	./internal/store	TestRawMessageFrameRangeAndBuffer
 dialect	./internal/store	TestRawMessageFrameRoundTrip
 dialect	./internal/store	TestRawMessageNativeOwnership
+dialect	./internal/store	TestReadCommittedPolicyReadDoesNotPoisonSharedCache
 dialect	./internal/store	TestRealtimeEventCursorPools
 dialect	./internal/store	TestRealtimeIssueScopeBytes
 dialect	./internal/store	TestRealtimeIssueScopeRead
