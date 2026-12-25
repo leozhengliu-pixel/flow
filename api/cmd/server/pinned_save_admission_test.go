@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,6 +135,37 @@ func TestPinnedSaveAdmission(t *testing.T) {
 		check(http.StatusUnauthorized, "")
 		if got := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK); got.Content != f.doc.Content {
 			t.Fatal("refused edit changed the stored body")
+		}
+	})
+
+	t.Run("text_deleted_workspace", func(t *testing.T) {
+		f := pinnedRequestWorkspace(t, "redis", false)
+		ws := f.data.Workspace.URLKey
+		peer := openScaleServerTestStore(t, f.config)
+		if err := peer.DeleteWorkspace(workspaceFixtureContext(t.Context()), ws); err != nil {
+			t.Fatal(err)
+		}
+		f.resources.workspaces = slices.DeleteFunc(f.resources.workspaces, func(key string) bool { return key == ws })
+		if w := f.patch(t.Context(), "/api/documents/"+f.doc.ID, `{"content":"Removed","expectedVersion":-1}`); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "workspace not found") {
+			t.Fatalf("removed workspace: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("text_logout_before_conflict", func(t *testing.T) {
+		f := pinnedRequestWorkspace(t, "redis", false)
+		ws := f.data.Workspace.URLKey
+		peer := openScaleServerTestStore(t, f.config)
+		d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
+		sign, token := d.session(f.admin)
+		var ended atomic.Bool
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "FROM document_body_generations g") && !ended.Swap(true) {
+				if err := peer.Logout(t.Context(), token); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		if w := d.save(ctx, sign, `{"content":"Signed out","expectedVersion":-1}`); !ended.Load() || w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
+			t.Fatalf("ended=%t status=%d %s", ended.Load(), w.Code, w.Body.String())
 		}
 	})
 

@@ -17,17 +17,24 @@ import (
 
 func TestPinnedCommitRaces(t *testing.T) {
 	t.Run("text_before_lock", func(t *testing.T) {
-		for _, change := range []string{"logout", "suspend", "private", "team", "mfa", "factor", "feature"} {
+		for _, change := range []string{"logout", "suspend", "private", "team", "role", "mfa", "factor", "feature"} {
 			t.Run(change, func(t *testing.T) {
 				f := newPinnedRequestFixture(t, "redis")
 				ws := f.data.Workspace.URLKey
 				peer := openScaleServerTestStore(t, f.config)
-				client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-race-")+"@example.test", "member", f.teamID)
+				role := "member"
+				if change == "role" {
+					role = "admin"
+				}
+				client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-race-")+"@example.test", role, f.teamID)
 				d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
 				sign, token := d.session(client)
-				if change == "factor" || change == "team" {
+				if change == "factor" || change == "team" || change == "role" {
 					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
-						if change == "factor" {
+						if change == "role" {
+							data.WorkspaceSettings.EmailAuthEnabled = false
+							data.WorkspaceSettings.DisableAdminBypass = false
+						} else if change == "factor" {
 							data.WorkspaceSettings.RequireTwoFactor = true
 						} else {
 							for i := range data.Documents {
@@ -40,7 +47,7 @@ func TestPinnedCommitRaces(t *testing.T) {
 					}); err != nil {
 						t.Fatal(err)
 					}
-					if change == "factor" {
+					if change == "factor" || change == "role" {
 						if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
 							t.Fatal(err)
 						}
@@ -64,6 +71,8 @@ func TestPinnedCommitRaces(t *testing.T) {
 					switch change {
 					case "logout":
 						err = peer.Logout(t.Context(), token)
+					case "role":
+						err = peer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, member.ID, "member")
 					case "team":
 						err = peer.SetTeamMembership(t.Context(), f.data.Workspace.ID, f.teamID, member.ID, "member", false)
 					case "factor":
