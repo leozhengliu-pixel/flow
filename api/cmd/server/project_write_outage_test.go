@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // A database that stops answering before COMMIT stored nothing. The client
@@ -17,17 +18,11 @@ func TestProjectWriteDatabaseOutage(t *testing.T) {
 	team := f.data.Teams[0].ID
 	project := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects", map[string]any{"name": "Outage", "teamIds": []string{team}}, f.data.Workspace.URLKey, http.StatusCreated)
 	state := func() string {
-		data, ok := f.repository.BootstrapForContext(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey)
-		if !ok {
-			t.Fatal("workspace is missing")
-		}
-		for _, item := range data.Projects {
-			if item.ID == project.ID {
-				return fmt.Sprintf("%d projects, %d links, summary %q", len(data.Projects), len(item.Resources), item.Summary)
-			}
-		}
-		t.Fatal("project is missing")
-		return ""
+		// Read like a client. An outage after COMMIT can lose the local install,
+		// and only a request brings the copy up to date again.
+		projects := authRequest[store.ProjectRecordPage](t, f.admin, http.MethodGet, f.host.URL+"/api/projects", nil, f.data.Workspace.URLKey, http.StatusOK).Items
+		item := authRequest[domain.Project](t, f.admin, http.MethodGet, f.host.URL+"/api/projects/"+project.ID, nil, f.data.Workspace.URLKey, http.StatusOK)
+		return fmt.Sprintf("%d projects, %d links, summary %q", len(projects), len(item.Resources), item.Summary)
 	}
 	for _, write := range []struct{ name, method, path, body string }{
 		{"summary", http.MethodPatch, "/api/projects/" + project.ID, `{"summary":"VALUE"}`},
