@@ -810,6 +810,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			return false
 		}
 	}
+	// Signed-in bootstrap reads live account rows. Creation refreshes the
+	// catalog under its own lock. Neither uses the selected workspace's copy.
+	if (!s.authDisabled && r.URL.Path == "/api/account/bootstrap") || (r.Method == http.MethodPost && r.URL.Path == "/api/workspaces") {
+		return s.requireKnownWorkspace(w, r, key)
+	}
 	editorSave := false
 	if s.canUseDocumentPointSave(r) && r.Method == http.MethodPatch {
 		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
@@ -823,7 +828,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
-	} else if !editorSave {
+	} else if !editorSave && key != "" {
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the workspace's committed state.
 		if !s.requireCurrentWorkspace(w, r, key) {
@@ -834,7 +839,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if err := s.resolveIssuePathReference(r); writeAuthorizationReadFailure(w, r, err) {
 		return false
 	}
-	if key == "" || r.URL.Path == "/api/account/bootstrap" || r.URL.Path == "/api/invitations/accept" || (r.Method == http.MethodPost && r.URL.Path == "/api/workspaces") {
+	if key == "" || r.URL.Path == "/api/account/bootstrap" || r.URL.Path == "/api/invitations/accept" {
 		return true
 	}
 	// Access-status must work for authenticated non-members (OrganizationNotFound).
