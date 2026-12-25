@@ -918,16 +918,7 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 		return nil, errors.New("cannot write inside a workspace read snapshot")
 	}
 	if (d.journalReady.Load() || d.appCapture.Load()) && journalWriteStatement(query) {
-		tx, err := d.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		result, err := tx.ExecContext(ctx, query, args...)
-		if err != nil {
-			return result, err
-		}
-		return result, tx.Commit()
+		return d.execTransaction(ctx, query, args...)
 	}
 	if _, err := d.admitRawUTF8(ctx, d.DB, false, args); err != nil {
 		return nil, err
@@ -938,6 +929,22 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 		return pool.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 	}
 	return d.DB.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+}
+
+// execTransaction gives a single statement the same commit outcome as a
+// multi-statement write. Callers that inspect the result after commit
+// must distinguish an inspection error from a failed statement.
+func (d *sqlDatabase) execTransaction(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return result, err
+	}
+	return result, tx.Commit()
 }
 
 func (d *sqlDatabase) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
