@@ -1887,6 +1887,8 @@ dialect	./internal/store	TestEventReceiversOnReplicaBehind
 dialect	./internal/store	TestEventReceiversRefusedWithoutWorkRoom
 dialect	./internal/store	TestEventReceiversStatementsStayConstant
 dialect	./internal/store	TestEventsNumbered
+dialect	./internal/store	TestExclusiveMissingCounterQueue
+dialect	./internal/store	TestExclusiveProgressCoverageQueue
 dialect	./internal/store	TestExclusiveReservationsQueue
 dialect	./internal/store	TestExpiredTeamPolicyParentLease
 dialect	./internal/store	TestExpiredTeamPolicySelectedBudget
@@ -3155,6 +3157,7 @@ dialect	./internal/store	TestResourcePolicyMemoBindingAndLifetime
 dialect	./internal/store	TestResourcePolicyMemoFailuresAndOwners
 dialect	./internal/store	TestResourceReadInlineCollections
 dialect	./internal/store	TestResourceSlugWarmColdBeforeImage
+dialect	./internal/store	TestResyncFieldVersionLockOrder
 dialect	./internal/store	TestRetainedUploadCurrentGeneration
 dialect	./internal/store	TestRetainedUploadLargeAndFailures
 dialect	./internal/store	TestRetainedUploadNativeDifferential
