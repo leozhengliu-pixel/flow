@@ -526,9 +526,11 @@ history) and restore the version from there if the body should come back.
 
 1. Read `CHANGELOG.md` and back up SQL plus attachments.
 2. Pull an immutable version tag rather than `latest`.
-3. Run one new instance and wait for its health check.
-4. Verify migrations and a representative workspace before replacing remaining
-   instances.
+3. Stop older servers first on SQLite and on MySQL with application capture
+   or retained older triggers. Follow the [journal upgrade procedure](bounded-metadata-activation.md)
+   for the other configurations. Start one new instance and wait for its health check.
+4. Verify journal capture, migrations and a representative workspace before
+   replacing the remaining instances.
 5. Retain the old image and backup until the validation window ends.
 
 ### Bounded metadata

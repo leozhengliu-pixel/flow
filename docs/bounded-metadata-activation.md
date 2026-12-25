@@ -9,9 +9,9 @@ from before the upgrade.
 
 ## Prerequisites
 
-- Let startup finish the metadata catalog (25) and record journal (29)
-  schema migrations. The capture triggers record changes from replicas
-  that are still running the previous release during an upgrade.
+- Let startup finish catalog migration 25 and the journal migrations.
+  Journal identity uses migration 29, coverage uses 33 and collection
+  counters use 53. Check the capture mode before mixing server versions.
 - For multiple replicas, use one writable MySQL or PostgreSQL database and
   shared Redis coordination. Check subscription delivery and distributed
   locks on every replica. Use the same `FLOW_REDIS_PREFIX` for the fleet and
@@ -82,9 +82,12 @@ collections.
 On external MySQL without trigger authority, see
 [MySQL without trigger authority](#mysql-without-trigger-authority).
 
-During a rolling upgrade, leave remaining replicas running until their
-replacements are ready. The journal triggers capture their writes, and
-bounded replicas repair pending journal and catalog entries when reloading.
+For SQLite, stop the old server first. For MySQL with application capture
+or retained older triggers, stop all older servers before starting the first
+replacement. On PostgreSQL and MySQL with trigger authority, let the first
+replacement finish installing the capture triggers and pass its health check
+before rolling the other replicas. Keep writes on the old servers until the
+new triggers are in place.
 Starting an older binary with its journal disabled can remove the shared
 capture triggers. Use the rollback steps below before reintroducing an older
 binary.
@@ -120,8 +123,11 @@ database remembers the choice, so later automatic starts keep it.
 Application capture needs every writer to run this release or later.
 When upgrading with application capture, or while triggers of an earlier
 release are kept, stop every older server before the first new one starts.
-An older server does not count its workspace settings changes for the new
-servers, so a document save at the same moment could miss them.
+The new writers check collection counters for `teams`, `users`, `states`,
+`labels`, `workspaceSettings`, `teamSettings` and `projectStatuses`.
+Older application writers do not advance these counters. Document saves,
+issue creation and archiving, project edits, OAuth grants and workflow
+notifications depend on them.
 Change canonical tables only through Flow: after editing them with SQL
 outside the application, run `server record-journal-capture resync` so
 every workspace is repaired and clients resynchronize. A write Flow cannot
@@ -147,9 +153,9 @@ Switching an installation that already runs this release with triggers:
    "application"` after the switch.
    An account with the `TRIGGER` grant may then run
    `server record-journal-capture drop-triggers` to remove the triggers. It
-   is idempotent. Without that grant, triggers stay and are harmless; a DBA
-   can drop the `flow_rj_*` triggers later and then run the command so
-   replicas stop setting the session token after their next restart.
+   is idempotent. Without that grant, retained triggers delay completion of
+   pending trigger migrations. Have a DBA remove the `flow_rj_*` triggers,
+   run the command to record their removal and restart the replicas.
 
 The way back: set `recordJournalCapture: triggers` and restart with an
 account that may create triggers (or have the DBA grant the authority).
@@ -164,9 +170,10 @@ command reads the same configuration as the server
 
 Migration 45 scopes the workspace authorization epoch to policy changes. It
 and webhook public-team routing (44) have separate version numbers so either
-recorded use of version 43 can upgrade on startup. When
-upgrading a MySQL trigger installation, startup disables journal delivery
-while replacing the triggers and schedules bounded repair. An installation
+recorded use of version 43 can upgrade on startup. On MySQL with
+trigger authority and journal migration 33 already applied, startup replaces
+trigger definitions in place for migrations 45, 47, 48, 53 and 58. Upgrades
+from before 33 disable delivery and schedule a coverage repair. An installation
 using application capture alongside older triggers keeps the old triggers'
 broader invalidation until the trigger removal in step 2 above and a restart.
 
@@ -309,6 +316,11 @@ recovery on the restarted replica before restoring traffic.
 | --- | --- |
 | `FLOW_RECORD_PEER_SYNC` | Switch every replica to `off` together. Keep the journal and prepared catalog. Reconnect realtime clients and verify that writes reach peers through the legacy reload path. |
 | `FLOW_LOCAL_STORE` | Set `off` on every replica to withdraw local-store authority. Open tabs fall back to API reads and erase their retained workspace data and pending outbox. |
+
+Older workers leave queued project progress jobs pending until a compatible
+worker runs again. Allow the queue to drain before rollback if charts must
+stay current. Check document checkpoint and project progress storage formats
+before starting a binary that predates them.
 
 To roll back required startup, restore the pre-upgrade database and matching
 object storage using the procedure above, then start the matching older binary.

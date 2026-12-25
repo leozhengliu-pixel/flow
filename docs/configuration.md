@@ -1149,9 +1149,9 @@ authorization usage timestamps advance the metadata revision in their writing
 transaction. Metadata migrations use the same revision-aware record writer,
 so their cache drops also have no post-commit stale-read window.
 
-A replica reloads the latest workspace metadata from Redis (and SQL on miss)
-inside the distributed lock before applying a mutation, preventing one process
-from overwriting another process's update.
+Workspace-wide and fallback writes can take a distributed lock and reload
+the workspace from SQL. Record writers use row locks and version checks in
+their SQL transaction. Independent edits can commit concurrently.
 
 Realtime events reach every replica's `/api/realtime/events` subscribers with
 the same ids and `seq`. Each replica delivers persisted changes in `seq` order:
@@ -1168,7 +1168,7 @@ Redis does not replace the primary database. Multi-instance mode requires
 PostgreSQL or MySQL; startup rejects Redis with SQLite because a local SQLite
 file is not a horizontally scalable source of truth.
 
-Flow serializes mutations per workspace. Issues and discussion records are
+Workspace-wide mutations serialize per workspace. Issues and discussion records are
 stored separately from workspace metadata. Native issue operations update a
 bounded set of rows; compatibility cascade operations can still load complete
 collections. Monitor heap usage, query latency, and transaction sizes before
@@ -1196,8 +1196,8 @@ Awareness messages, and workspace entity events.
 | `FLOW_REDIS_READ_TIMEOUT` | `3s` | Command read timeout. |
 | `FLOW_REDIS_WRITE_TIMEOUT` | `3s` | Command write timeout. |
 | `FLOW_REDIS_CONNECT_TIMEOUT` | `15s` | Startup probe deadline. |
-| `FLOW_REDIS_LOCK_TTL` | `30s` | Distributed write lease, renewed while a mutation runs. |
-| `FLOW_REDIS_LOCK_WAIT` | `5s` | Maximum wait to acquire a workspace write lock. |
+| `FLOW_REDIS_LOCK_TTL` | `30s` | Renewable lease for workspace, operation and leader locks. |
+| `FLOW_REDIS_LOCK_WAIT` | `5s` | Maximum wait for a workspace or operation lock. |
 | `FLOW_REDIS_CACHE` | `off` | The shared result tier was slower in mixed load. Set `on` to opt in for repeated metadata search results. See [Redis cache measurements](redis-cache.md#measurements). |
 | `FLOW_REDIS_CACHE_VIEWER` | `false` | `true` opts into sharing viewer memberships when the result tier is enabled. |
 | `FLOW_REDIS_CACHE_SYNC_PAGE` | `false` | `true` opts into sharing eligible projected sync pages when the result tier is enabled. |
@@ -3056,8 +3056,8 @@ cancellation. This reduces transient memory but does not turn the legacy client
 into a paged client. Other compatibility workflows still require complete
 collections.
 
-With several API replicas, issue, comment and agent writes commit as their
-own record transactions without the workspace lock. The few writes that still
+With several API replicas, record-based issue, comment, agent, document,
+project summary and user settings writes can commit without a workspace lock. The few writes that still
 load and replace whole issue and content collections remember what they
 loaded: records another replica created, changed or removed in the meantime
 are kept as that replica left them, and when both changed the same record the
