@@ -307,11 +307,16 @@ func TestIssueCreateSessionBeforeEpoch(t *testing.T) {
 	// refuse contention without waiting or proceeding to the epoch.
 	const session = "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?"
 	const epoch = "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?"
+	exact := ""
+	if p.store.dialect == "mysql" {
+		// The collation of user_id can ignore case.
+		exact = " AND CAST(user_id AS BINARY)=CAST(? AS BINARY)"
+	}
 	var checks, epochs int
 	ctx = WithSQLStatementObserver(ctx, func(q string) {
 		switch {
 		case strings.HasPrefix(q, session):
-			if p.store.dialect != "sqlite" && q != session+" FOR SHARE NOWAIT" {
+			if p.store.dialect != "sqlite" && q != session+exact+" FOR SHARE NOWAIT" {
 				t.Errorf("unexpected session check: %s", q)
 			}
 			checks++

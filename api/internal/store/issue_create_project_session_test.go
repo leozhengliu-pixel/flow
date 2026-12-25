@@ -397,7 +397,7 @@ func TestIssueCreateInlineProjectLockOrder(t *testing.T) {
 		switch {
 		case strings.Contains(q, " FROM auth_users WHERE id=? FOR SHARE"):
 			got = append(got, "account")
-		case strings.Contains(q, " FROM auth_sessions WHERE token_hash=? AND user_id=? FOR SHARE"):
+		case strings.HasPrefix(q, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") && strings.Contains(q, " FOR SHARE"):
 			got = append(got, "session")
 		case strings.HasPrefix(q, "SELECT workspace_id FROM workspace_states WHERE workspace_key=") && strings.HasSuffix(q, " FOR UPDATE"):
 			got = append(got, "root")
