@@ -127,6 +127,9 @@ func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Ti
 	}
 	defer read.Close()
 	if !workspaceFeatureEnabled(read.Snapshot.WorkspaceSettings, "pulse") {
+		if refresh == nil && s.coordinator != nil && !s.store.PulseScheduleNeedsSnapshot(ctx) {
+			s.startWorkspacePeerRefresh(key)
+		}
 		return nil
 	}
 	if err := read.LoadSchedule(ctx); err != nil {
