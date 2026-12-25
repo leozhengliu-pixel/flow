@@ -660,12 +660,10 @@ func TestPersonalScrubBesideAnotherEdit(t *testing.T) {
 		t.Skip("requires independent row locks")
 	}
 	w := f.data.Workspace
+	seed := issueRowCopyFixture{scaleFixture: f, workspace: w.URLKey, member: f.data.Viewer, teamA: f.data.Teams[0], stateA1: f.data.States[0]}
+	id := seed.seedIssue(t, "scrub-edited-issue", 9800, nil).ID
 	holder := beginFenceTx(t, f.SQLiteStore)
 	defer holder.Rollback()
-	var id string
-	if err := holder.QueryRowContext(t.Context(), `SELECT id FROM issue_records WHERE workspace_key=? ORDER BY id LIMIT 1`, w.URLKey).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
 	var data []byte
 	if err := holder.QueryRowContext(t.Context(), `SELECT data FROM issue_records WHERE workspace_key=? AND id=? FOR UPDATE`, w.URLKey, id).Scan(&data); err != nil {
 		t.Fatal(err)
