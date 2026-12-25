@@ -105,6 +105,9 @@ func (f *discussionLagFixture) send(ctx context.Context, method, path, body stri
 // behind, without a reload or the workspace lock.
 func TestDiscussionHTTPOnReplicaBehind(t *testing.T) {
 	f := newDiscussionLagFixture(t)
+	// Peer sync is off, but a missed subscription install also wakes local
+	// repair. Keep the replica behind until the ordinary path reads it.
+	f.reader.SetSaveCatchUpSink(nil, nil)
 	for _, family := range []string{"issue-records", "issues"} {
 		t.Run(family, func(t *testing.T) {
 			root := "/api/" + family + "/" + f.issue
