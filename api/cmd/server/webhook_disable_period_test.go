@@ -1,13 +1,11 @@
 package main
 
 import (
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 func TestWebhookDisableRequiresSameFailurePeriod(t *testing.T) {
@@ -28,13 +26,10 @@ func TestWebhookDisableRequiresSameFailurePeriod(t *testing.T) {
 		{"at threshold", &start, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer repo.Close()
+			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			f := resourceAccessScaleFixture(t, repo)
 			service := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
-			workspace := repo.Bootstrap().Workspace.URLKey
+			workspace := f.data.Workspace.URLKey
 			current := sent
 			current.FailingSince = tc.since
 			if tc.moved {
@@ -46,9 +41,15 @@ func TestWebhookDisableRequiresSameFailurePeriod(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			before := repo.Bootstrap()
+			before, ok := repo.BootstrapFor(workspace)
+			if !ok {
+				t.Fatal("missing workspace bootstrap before webhook health")
+			}
 			service.recordWebhookHealth(workspace, sent, domain.WebhookDelivery{Kind: domain.WebhookDeliveryKindEvent, WebhookID: sent.ID, Status: domain.WebhookDeliveryFailed}, now)
-			after := repo.Bootstrap()
+			after, ok := repo.BootstrapFor(workspace)
+			if !ok {
+				t.Fatal("missing workspace bootstrap after webhook health")
+			}
 			if len(after.Webhooks) != 1 || after.Webhooks[0].Enabled == tc.disable {
 				t.Fatalf("unexpected automatic disable, want disable=%t", tc.disable)
 			}
