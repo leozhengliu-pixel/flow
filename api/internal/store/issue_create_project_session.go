@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"flow/api/internal/domain"
@@ -90,6 +91,9 @@ func (b issueCreateSession) workflowVersions(ctx context.Context) (map[string]in
 }
 
 func (b issueCreateSession) seedWorkflowVersions(ctx context.Context, versions map[string]int64) error {
+	// This independent counter repair commits no part of the issue.
+	// Keep the request's admission and deadline but give it a private mark.
+	ctx = context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
 	tx, err := b.store.db.BeginTx(ctx, b.store.recordTxOptions())
 	if err != nil {
 		return err
