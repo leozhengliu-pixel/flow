@@ -80,7 +80,7 @@ func readMetadataStamp(ctx context.Context, reader metadataRowReader, workspace 
 
 func readMetadataStampLocked(ctx context.Context, reader metadataRowReader, workspace, lock string) (copyStamp, error) {
 	var stamp copyStamp
-	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`+lock, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision)
+	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(reader, "?")+lock, workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision)
 	return stamp, err
 }
 
@@ -94,7 +94,7 @@ func readMetadataStampWithCoverageLocked(ctx context.Context, reader metadataRow
 	args := append([]any{workspace, cacheKindMetadata}, coverageArgs...)
 	var stamp copyStamp
 	var gaps int
-	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`) FROM workspace_states WHERE workspace_key=?`+lock,
+	err := reader.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`, (`+coverage+`) FROM workspace_states WHERE workspace_key=`+recordJournalIdentity(reader, "?")+lock,
 		append(args, workspace)...).Scan(&stamp.workspaceID, &stamp.revision, &gaps)
 	if err == nil && gaps != 0 {
 		return copyStamp{}, ErrRecordJournalCoverage
