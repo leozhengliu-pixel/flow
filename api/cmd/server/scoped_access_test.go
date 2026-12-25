@@ -201,7 +201,7 @@ func TestScaleScopedAccessorWorkedExamples(t *testing.T) {
 				t.Fatal(err)
 			}
 			createdID = created.ID
-			service.mutateAuditStream(workspace, createdID, func(item *domain.Webhook) { item.AuditCursorID = "p21-cursor"; item.AuditCursorSeq = 7 })
+			service.mutateAuditStream(service.store.MustWorkspaceID(workspace), workspace, createdID, func(item *domain.Webhook) { item.AuditCursorID = "p21-cursor"; item.AuditCursorSeq = 7 })
 			status := call(service, request(f.data.Viewer, nil, http.MethodGet, "/api/workspace/audit-log-stream", nil), (*server).getAuditStream)
 			if status.Code != http.StatusOK || !bytes.Contains(status.Body.Bytes(), []byte("p21-cursor")) || bytes.Contains(status.Body.Bytes(), []byte("p21-fixture-secret")) {
 				t.Fatalf("audit read or secret redaction failed: %s", status.Body.Bytes())

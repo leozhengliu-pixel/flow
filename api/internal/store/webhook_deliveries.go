@@ -428,7 +428,8 @@ func (s *SQLiteStore) WebhookDelivery(ctx context.Context, workspace, id string)
 // webhook. Lifecycle notices (an application's revocation) are kept.
 func (s *SQLiteStore) CancelWebhookDeliveries(ctx context.Context, workspace, webhookID string) error {
 	now := millis(time.Now())
-	_, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='canceled',updated_at=?,completed_at=? WHERE workspace_key=? AND webhook_id=? AND kind<>'lifecycle' AND status IN ('pending','retrying')`, now, now, workspace, webhookID)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{now, now, workspace, webhookID})
+	_, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='canceled',updated_at=?,completed_at=? WHERE workspace_key=? AND webhook_id=? AND kind<>'lifecycle' AND status IN ('pending','retrying')`+filter, args...)
 	return err
 }
 

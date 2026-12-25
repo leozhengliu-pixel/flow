@@ -519,7 +519,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		if err != nil {
 			return err
 		}
-		if source.Stamp().workspaceID != baseStamp.workspaceID {
+		if deliveryWorkspaceChanged(ctx, baseStamp.workspaceID) {
 			return ErrResourceAccessChanged
 		}
 		// A peer may have cleared the failure before this transaction

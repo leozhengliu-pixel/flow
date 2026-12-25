@@ -55,7 +55,7 @@ func TestDeliveryAuditOutcomes(t *testing.T) {
 						switch operation {
 						case "cursor":
 							wantCursor, wantSeq = "exact-cursor", 7
-							service.mutateAuditStream(workspace, target, func(item *domain.Webhook) {
+							service.mutateAuditStream(service.store.MustWorkspaceID(workspace), workspace, target, func(item *domain.Webhook) {
 								item.AuditCursorID, item.AuditCursorSeq = "exact-cursor", 7
 								item.NextAttemptAt = &fixed
 							})

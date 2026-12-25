@@ -156,8 +156,11 @@ func (h *webhookHealthSnapshot) readHooks(ctx context.Context, a *smallRecordAtt
 
 func (a *smallRecordAttempt) webhookHealthSnapshot(ctx context.Context, id string) (webhookHealthSnapshot, error) {
 	var h webhookHealthSnapshot
-	if a.source.Stamp().workspaceID != a.base.workspaceID {
+	if deliveryWorkspaceChanged(ctx, a.base.workspaceID) {
 		return h, ErrResourceAccessChanged
+	}
+	if a.source.Stamp().workspaceID != a.base.workspaceID {
+		return h, errMutationCopyStale
 	}
 	if err := h.readRoot(ctx, a); err != nil {
 		return h, err

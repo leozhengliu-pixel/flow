@@ -101,7 +101,7 @@ func TestScaleRecordWritesDifferential(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			s.updateWebhookHealth(workspace, "m2-hook", func(hook *domain.Webhook) bool { hook.DisabledReason = "M2 health"; return true })
+			s.updateWebhookHealth(s.store.MustWorkspaceID(workspace), workspace, "m2-hook", func(hook *domain.Webhook) bool { hook.DisabledReason = "M2 health"; return true })
 			if err := repo.ReloadWorkspace(t.Context(), workspace); err != nil {
 				t.Fatal(err)
 			}

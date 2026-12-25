@@ -625,7 +625,7 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 		if err != nil {
 			return err
 		}
-		if source.Stamp().workspaceID != baseStamp.workspaceID {
+		if deliveryWorkspaceChanged(ctx, baseStamp.workspaceID) {
 			return ErrResourceAccessChanged
 		}
 		exactSource := source.Stamp() == baseStamp
