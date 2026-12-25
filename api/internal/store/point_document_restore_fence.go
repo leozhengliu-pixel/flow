@@ -160,6 +160,10 @@ func (f *documentRestoreFence) lock(ctx context.Context, a *smallRecordAttempt, 
 			return ErrConcurrentWrite
 		}
 	}
+	if err := a.lockArrayRecord(ctx, f.entry.key.Kind, f.entry.key.ID); err != nil {
+		return err
+	}
+	f.insert.restore = f.entry
 	if err := f.insert.lock(ctx, a, doc, lockEpoch); err != nil {
 		return err
 	}

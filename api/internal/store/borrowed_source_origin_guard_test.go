@@ -242,7 +242,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"database.go":                                         "e1195422869515675c5d2e22d24246a793883c4602f078233d861cddac8000c8",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
-		"metadata_delta.go":                                   "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
+		"metadata_delta.go":                                   "b2f8ab108287cf292aebdce7dd9a78710a4719ddc60047d18454f1bca9706e3c",
 		"metadata_copy_revision.go":                           "f4aa821a6457e8a2eceaa53e5cc22b64ebfef58e3be9e30c1ce860e64520a450",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
@@ -355,7 +355,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "598b7d0ba1bc8f475c8dfbc4dcee3e47c1984fbfdd90f16f39471f0aaa9d772e",
+		"bounded_issue_lifecycle.go": "89450e4d5d5886893bbf9166ba7f60d1d24b059e1e6144a96e4130c447719598",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

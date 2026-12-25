@@ -219,6 +219,16 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	before, after := compactImportInputs(collectionMetadata(before)), compactImportInputs(collectionMetadata(*target))
 	changed := changedMetadataFields(before, after)
 	if len(changed) > 0 {
+		if tx.expectedEpoch != nil && tx.dialect != "sqlite" {
+			names := make([]string, 0, len(changed))
+			for _, field := range changed {
+				names = append(names, field.name)
+			}
+			where, args := bindList("field", names)
+			if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, where, args...); err != nil {
+				return false, err
+			}
+		}
 		// The repair of initiative links adds to an initiative what a project
 		// says. That project's row is locked and read again here too.
 		basis := initiativeLinkBasisFrom(ctx)
@@ -364,8 +374,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 		return true, nil
 	}
 	// Another write may have changed other fields of the document since it
-	// was read: patch only these fields onto the document as stored, locked
-	// after the records (the order full writes take them in).
+	// was read. Patch only these fields onto the locked document.
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"

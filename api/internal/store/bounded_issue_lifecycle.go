@@ -229,14 +229,6 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			}
 		}
 	}
-	if !simple && tx.dialect != "sqlite" {
-		if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
-			return nil, err
-		}
-		if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
-			return nil, err
-		}
-	}
 	if !p.selection.KeepChildren {
 		childrenByParent := map[string][]string{}
 		for id, record := range records {
@@ -256,6 +248,26 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			}
 		}
 		p.family = queue[1:]
+	}
+	if !simple && tx.dialect != "sqlite" {
+		var keys []RecordKey
+		scratch := &ResourceRead{store: attempt.owner.store, allowance: attempt.owner.allowance}
+		defer scratch.Close()
+		if _, err := p.selectInputs(ctx, scratch, source, &keys); err != nil {
+			return nil, err
+		}
+		if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, ""); err != nil {
+			return nil, err
+		}
+		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+			return nil, err
+		}
+		if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
+			return nil, err
+		}
+		if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
+			return nil, err
+		}
 	}
 	if !simple {
 		if err := lockIssuePermissions(ctx, tx, workspace, sortedKeys(p.deleting)); err != nil {
@@ -377,6 +389,10 @@ var issueDeleteRows = []struct {
 }
 
 func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
+	return p.selectInputs(ctx, owner, source, nil)
+}
+
+func (p *issueDeleteImage) selectInputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, keys *[]RecordKey) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{}
 	p.ordinals = map[string][]int{}
 	out := reflect.ValueOf(&data).Elem()
@@ -422,6 +438,23 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 				} else if !slices.ContainsFunc(value.Interface().([]string), func(id string) bool { return p.deleting[id] }) {
 					return nil
 				}
+			}
+			if keys != nil {
+				id, err := legacyMetadataRecordField(ctx, node, "ID")
+				if err != nil || id.typ == nil {
+					return err
+				}
+				name, ok, err := metadataLogicalReferenceID(ctx, id)
+				if err != nil {
+					return err
+				}
+				if ok && name != "" {
+					if err := owner.reserve(ctx, uint64(len(name))+64); err != nil {
+						return err
+					}
+					*keys = append(*keys, RecordKey{selected.field, name})
+				}
+				return nil
 			}
 			if selected.link {
 				header, err := cycleScheduleProjectNode(ctx, owner, node, selected.key, "ID")
