@@ -2472,6 +2472,7 @@ dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthLockOrderRetry
+dialect	./internal/store	TestOAuthRecordOnlyLockOrder
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
 dialect	./internal/store	TestOAuthRevokeLockOrder

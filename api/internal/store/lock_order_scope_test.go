@@ -182,3 +182,46 @@ func TestWorkflowIssueCountLockOrderTail(t *testing.T) {
 		t.Errorf("queued two totals, wrote %d", writes)
 	}
 }
+
+// Once the collections have their shapes, these writes only need the
+// canonical records. Leave the root available while waiting for the epoch.
+func TestOAuthRecordOnlyLockOrder(t *testing.T) {
+	for _, action := range []string{"install", "uninstall", "grant", "revoke"} {
+		t.Run(action, func(t *testing.T) {
+			f, view, ws := lockOrderFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("one writer")
+			}
+			ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "lock scope")
+			app := domain.ApplicationInstallation{ClientID: "scope", Name: "Scope", InstalledBy: f.data.Viewer.ID, Scopes: []string{"read"}, Active: true, TeamIDs: []string{f.data.Teams[0].ID}}
+			grant := func(client string) error {
+				_, err := view.CreateOAuthAuthorizationGrant(ctx, "code-"+client, domain.OAuthAuthorizationCode{ClientID: client, UserID: f.data.Viewer.ID, WorkspaceKey: ws, Scopes: app.Scopes, ExpiresAt: time.Now().Add(time.Hour)}, domain.OAuthAuthorization{ID: "grant-" + client}, nil)
+				return err
+			}
+			var installed domain.ApplicationInstallation
+			var err error
+			switch action {
+			case "uninstall":
+				installed, err = view.InstallApplication(ctx, ws, app, "")
+			case "grant", "revoke":
+				err = grant("initial")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireLockOrder(t, f, epochRow(f), rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}, func() error {
+				switch action {
+				case "install":
+					_, err = view.InstallApplication(ctx, ws, app, "")
+				case "uninstall":
+					_, err = view.UninstallApplication(ctx, ws, installed.ID)
+				case "grant":
+					return grant("another")
+				case "revoke":
+					return view.RevokeOAuthAuthorizationRecords(ctx, ws, "grant-initial", f.data.Viewer.ID)
+				}
+				return err
+			})
+		})
+	}
+}
