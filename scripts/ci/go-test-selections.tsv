@@ -2127,6 +2127,7 @@ dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
 dialect	./internal/store	TestIssueCreateCountLockOrder
 dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
+dialect	./internal/store	TestIssueCreateJournalLockOrder
 dialect	./internal/store	TestIssueCreateLabelLockOrder
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding

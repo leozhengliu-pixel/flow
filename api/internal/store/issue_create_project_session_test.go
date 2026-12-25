@@ -546,3 +546,36 @@ func TestIssueCreateSessionCycleLock(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueCreateJournalLockOrder(t *testing.T) {
+	for _, kind := range []string{"ordinary", "project"} {
+		t.Run(kind, func(t *testing.T) {
+			var p *issueCreateFixture
+			var hook func(*domain.Bootstrap) error
+			if kind == "project" {
+				_, p = projectIssueFixture(t)
+				hook = projectIssueCallback
+			} else {
+				p = newIssueCreateFixture(t)
+			}
+			journal, sequence := 0, false
+			ctx := WithSQLStatementObserver(p.bind(t), func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1"):
+					journal++
+					if sequence {
+						t.Error("journal mode read after the issue number")
+					}
+				case strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences WHERE workspace_key=?"):
+					sequence = true
+					if journal == 0 {
+						t.Error("issue number before journal mode")
+					}
+				}
+			})
+			if _, err := p.create(ctx, hook); err != nil || !sequence || journal != 1 {
+				t.Fatalf("journal reads %d, sequence %t, create %v", journal, sequence, err)
+			}
+		})
+	}
+}
