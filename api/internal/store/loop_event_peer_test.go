@@ -35,16 +35,31 @@ func TestLoopEventPeerEntities(t *testing.T) {
 					data.CustomerRequests = append(data.CustomerRequests, domain.CustomerRequest{ID: "repeat"}, domain.CustomerRequest{ID: "repeat"})
 				}
 			})
-			if layout == "rows" && f.dialect == "sqlite" {
-				if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET record_key=CAST(record_key AS BLOB) WHERE workspace_key=? AND field='cycles' AND record_key='target'", f.ws); err != nil {
-					t.Fatal(err)
-				}
-			}
 			read, ok, err := f.view.BeginLoopScheduleRead(t.Context(), f.ws, "event")
 			if err != nil || !ok || read.routing == read.source {
 				t.Fatal(err)
 			}
 			defer read.Close()
+			if layout == "rows" && f.dialect == "sqlite" {
+				// Model a legacy BLOB key on the reader connection. The JSON
+				// journal accepts only text keys on new writes.
+				f.db.SetMaxOpenConns(1)
+				if _, err := f.db.ExecContext(t.Context(), `CREATE TEMP TABLE workspace_metadata_records AS
+					SELECT workspace_key,field,CASE WHEN field='cycles' THEN CAST(record_key AS BLOB) ELSE record_key END AS record_key,
+					       collection_order,data FROM main.workspace_metadata_records WHERE workspace_key=?`, f.ws); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if _, err := f.db.ExecContext(t.Context(), "DROP TABLE temp.workspace_metadata_records"); err != nil {
+						t.Error(err)
+					}
+				}()
+				var count int
+				if err := f.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM temp.workspace_metadata_records
+					WHERE field='cycles' AND record_key=CAST('target' AS BLOB) AND typeof(record_key)='blob'`).Scan(&count); err != nil || count != 1 {
+					t.Fatal("expected one BLOB cycle key", count, err)
+				}
+			}
 			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
 				_, where, _ := strings.Cut(strings.ToLower(query), "where")
 				if strings.Contains(query, "workspace_metadata_records") && !strings.Contains(where, "record_key") {
