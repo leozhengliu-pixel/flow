@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestSCIMDirectoryWritePages(t *testing.T) {
@@ -31,7 +32,7 @@ func TestSCIMDirectoryWritePages(t *testing.T) {
 				t.Fatalf("members %d: %v", len(users), err)
 			}
 			pages := size / 500
-			var adds, drops, reads, inserts, links, commits, dirty int
+			var adds, drops, reads, inserts, links, commits, dirty, allocations, heads int
 			cleanup := false
 			observed := WithSQLStatementObserver(ctx, func(q string) {
 				switch {
@@ -42,6 +43,10 @@ func TestSCIMDirectoryWritePages(t *testing.T) {
 				case strings.Contains(q, "FROM issue_records WHERE workspace_key=") && strings.Contains(q, "assignee_id"), strings.Contains(q, "FROM issue_subscriber_records"):
 					cleanup = true
 					reads++
+				case strings.HasPrefix(q, "UPDATE workspace_event_seq SET head=") && f.dialect == "sqlite":
+					allocations++
+				case strings.HasPrefix(q, "SELECT head FROM workspace_event_seq") && f.dialect == "sqlite":
+					heads++
 				case strings.HasPrefix(q, "INSERT INTO domain_events("):
 					inserts++
 				case strings.HasPrefix(q, "INSERT INTO record_journal_events("):
@@ -78,16 +83,76 @@ func TestSCIMDirectoryWritePages(t *testing.T) {
 			if reads != 2*pages || inserts != pages || commits != pages || links != pages {
 				t.Errorf("%d pages: reads %d, event inserts %d, cleanup commits %d, journal links %d", pages, reads, inserts, commits, links)
 			}
+			if f.dialect == "sqlite" && (allocations != pages || heads != pages) {
+				t.Errorf("%d pages: %d cursor allocations and %d reads", pages, allocations, heads)
+			}
 			if dirty != (size+127)/128 {
 				t.Errorf("dirty deletes %d, want one per 128 keys", dirty)
 			}
 			var count, numbered, linked int
-			err = f.db.QueryRowContext(ctx, "SELECT COUNT(*),COUNT(e.seq),COUNT(j.journal_id) FROM domain_events e LEFT JOIN record_journal_events j ON j.event_id=e.id WHERE e.workspace_id=? AND e.event_type='team_member.cleaned_up'", ws).Scan(&count, &numbered, &linked)
+			err = f.db.QueryRowContext(ctx, "SELECT COUNT(*),COUNT(e.seq),COUNT(j.journal_id) FROM domain_events e LEFT JOIN record_journal_events j ON j.event_id="+recordJournalIdentitySQL(f.dialect, "e.id")+" WHERE e.workspace_id=? AND e.event_type='team_member.cleaned_up'", ws).Scan(&count, &numbered, &linked)
 			if err != nil || count != size || numbered != size || linked != size {
 				t.Fatalf("events %d, numbered %d, linked %d: %v", count, numbered, linked, err)
 			}
+			f.db.commitHooks.Store(nil)
+			if _, err := f.ReplaceSCIMGroupMembers(ctx, ws, group, users[2:4]); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.PatchSCIMGroupMembers(ctx, ws, group, []string{users[0], "missing"}, nil); !errors.Is(err, ErrSCIMMemberNotFound) {
+				t.Fatalf("unknown addition: %v", err)
+			}
+			// Add, remove, then add in key order, regardless of request order.
+			var writes []string
+			mixed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				switch {
+				case strings.HasPrefix(q, "INSERT INTO scim_group_memberships"):
+					args = args[3:]
+				case strings.HasPrefix(q, "DELETE FROM scim_group_memberships"):
+					args = args[2:]
+				default:
+					return
+				}
+				for _, arg := range args {
+					writes = append(writes, arg.(string))
+				}
+			})
+			_, diff, err := f.EditSCIMGroup(mixed, ws, group, SCIMGroupMemberEdit{
+				Add:    []string{users[5], users[4], users[1], users[0], users[0]},
+				Remove: []string{"missing", users[3], users[2], users[3]},
+			})
+			if err != nil || !slices.Equal(writes, users[:6]) || !slices.Equal(diff.Removed, users[2:4]) || !slices.Equal(diff.Added, []string{users[0], users[1], users[4], users[5]}) {
+				t.Fatalf("mixed writes %v: %+v %v", writes, diff, err)
+			}
 		})
 	}
+}
+
+// Preserve the individual insert and delivery path as the reference for
+// people without issues. It does not use the page writer.
+func (f removalCleanupFixture) recordIndividualCleanup(t *testing.T, ctx context.Context, user string) {
+	t.Helper()
+	key := f.data.Workspace.URLKey
+	raw, err := json.Marshal(map[string]string{"userId": user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.repo.mu.RLock()
+	data := f.repo.workspaces[key]
+	entity := teamMutationEntity(&data, f.team, len(data.Teams))
+	f.repo.mu.RUnlock()
+	event := domain.DomainEvent{ID: idgen.New("evt_"), Type: "team_member.cleaned_up", AggregateID: f.team, Payload: raw, CreatedAt: time.Now().UTC()}
+	tx, err := f.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: f.team, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: f.data.Workspace.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.publishMutation(ctx, key, event, enrichRealtimePayload(raw, entity, event.Type))
 }
 
 // Compare a mixed removal with cleaning up the same people individually.
@@ -159,6 +224,10 @@ func TestSCIMDirectoryCleanupEvents(t *testing.T) {
 	}
 	want := capture(func() {
 		for _, user := range people {
+			if user == people[0] || user == people[2] {
+				f.recordIndividualCleanup(t, ctx, user)
+				continue
+			}
 			if err := f.repo.cleanupTeamMemberData(ctx, key, f.team, user); (err != nil) != (user == people[1]) {
 				t.Fatalf("individual cleanup %s: %v", user, err)
 			}
@@ -195,7 +264,7 @@ func TestSCIMDirectoryEventRollback(t *testing.T) {
 	f := newRemovalCleanupFixtureIn(t, owned.SQLiteStore, owned.data, 3, 0)
 	refused := errors.New("refused cleanup event")
 	reject := false
-	ctx := WithSQLStatementArgsObserverForTesting(context.WithoutCancel(t.Context()), func(q string, args []any) {
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 		if strings.HasPrefix(q, "INSERT INTO domain_events(") {
 			for _, arg := range args {
 				if raw, ok := arg.([]byte); ok && strings.Contains(string(raw), f.people[1]) {
@@ -218,6 +287,10 @@ func TestSCIMDirectoryEventRollback(t *testing.T) {
 	want := []string{`{"userId":"` + f.people[0] + `"}`, `{"userId":"` + f.people[2] + `"}`}
 	if !errors.Is(err, refused) || len(changes) != 3 || !slices.Equal(published, want) {
 		t.Fatalf("changes %d, published %v: %v", len(changes), published, err)
+	}
+	stored, err := queryStrings(t.Context(), f.repo.db, "SELECT payload FROM domain_events WHERE workspace_id=? AND event_type='team_member.cleaned_up' ORDER BY seq", f.data.Workspace.ID)
+	if err != nil || !slices.Equal(stored, want) {
+		t.Fatalf("stored cleanup events %v: %v", stored, err)
 	}
 }
 
