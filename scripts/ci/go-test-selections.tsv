@@ -3002,6 +3002,7 @@ dialect	./internal/store	TestRenameBoundedCancellationAndQuota
 dialect	./internal/store	TestRenameEventPagesBounded
 dialect	./internal/store	TestRenameEventProjectionDifferential
 dialect	./internal/store	TestRenameStageAggregationAndResume
+dialect	./internal/store	TestReplacementMetadataLockOrder
 dialect	./internal/store	TestRequiredStartupRetriesAbortedJournalRepair
 dialect	./internal/store	TestResidentBoundsAcceptedKeysAndPoolOne
 dialect	./internal/store	TestResidentBoundsCancelledNoSQL

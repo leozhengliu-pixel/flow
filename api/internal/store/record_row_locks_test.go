@@ -467,3 +467,47 @@ func TestMetadataFieldLockOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestReplacementMetadataLockOrder(t *testing.T) {
+	const kept, retired = "p21-project", "p21-retired"
+	projects := []domain.Project{{ID: kept, Name: "Selected", DependencyIDs: []string{retired}}, {ID: retired, Name: "Retired"}}
+	f, issue := scaleIssuePersistenceFixture(t, projects, nil)
+	ws := f.data.Workspace.URLKey
+	remove := func(data *domain.Bootstrap) error {
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == retired })
+		for i := range data.Projects {
+			if data.Projects[i].ID == kept {
+				data.Projects[i].DependencyIDs = []string{}
+			}
+		}
+		return nil
+	}
+	query, _ := firstMySQLLock(t, f, func(ctx context.Context, tx *sqlTx) error {
+		before := domain.Bootstrap{Workspace: f.data.Workspace, Projects: projects}
+		after := domain.Bootstrap{Workspace: f.data.Workspace, Projects: slices.Clone(projects), Issues: []domain.Issue{issue}}
+		if err := remove(&after); err != nil {
+			return err
+		}
+		base := &recordBase{issues: map[string]recordFingerprint{issue.ID: {}}}
+		return f.persistWorkspaceTx(ctx, tx, ws, &before, &after, nil, nil, base)
+	})
+	if !strings.Contains(query, "FROM workspace_states ") {
+		t.Error("replacement must lock the workspace before its metadata rows")
+	}
+	write := func() error {
+		return f.MutateWorkspace(WithColdWork(t.Context(), "project deletion"), ws, "project.deleted", retired, nil, remove)
+	}
+	if f.dialect == "sqlite" {
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	const projectRow = "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"
+	requireWhileRowLocked(t, f, rowLock{projectRow, []any{ws, kept}}, func(peer *sqlTx) error {
+		if err := lockRows(t.Context(), peer, projectRow+" FOR UPDATE NOWAIT", ws, retired); err != nil {
+			return err
+		}
+		return lockRows(t.Context(), peer, "SELECT id FROM issue_records WHERE workspace_key=? AND id=? FOR UPDATE NOWAIT", ws, issue.ID)
+	}, write)
+}
