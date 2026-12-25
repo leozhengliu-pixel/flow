@@ -1005,7 +1005,11 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		read, err = s.store.BeginIssueLabelDirectoryRead(ctx, workspace, userID, key, handed)
 	} else {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
-		read, err = s.store.BeginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed)
+		if kind == "projects" && userID != "" && handed == nil && ctx.Value(projectDirectoryAccessKey{}) == nil {
+			read, err = s.store.BeginProjectConnectionRead(ctx, workspace, userID, key)
+		} else {
+			read, err = s.store.BeginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed)
+		}
 		projection.End()
 	}
 	if err != nil {
@@ -1280,7 +1284,10 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 			tokens = append(tokens, winner.token)
 		}
 		if kind == "projects" {
-			access, err := s.projectDirectoryAccess(r, workspace)
+			access, confirmed, err := read.ConfirmProjectAccess(ctx)
+			if err == nil && !confirmed {
+				access, err = s.projectDirectoryAccess(r, workspace)
+			}
 			if err != nil {
 				return err
 			}
