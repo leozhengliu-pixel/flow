@@ -294,14 +294,18 @@ func (r *issueRowInputs) mentioned(ctx context.Context, text string) ([]RecordKe
 	}
 	// Printable ASCII, Chinese punctuation and the CJK ideograph blocks.
 	const other = "[^ -~·\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]"
+	keySQL := r.store.metadataRecordKeySQL("record_key")
 	body, position := "?", "INSTR(m.body,'@'||LOWER(%s))>0"
 	check := "(email||name||display_name) GLOB '*" + other + "*'"
 	candidate := "json_array(record_key,email,name,display_name)"
 	switch r.tx.dialect {
+	case "sqlite":
+		// Older rows can hold the same UTF-8 key as a blob.
+		keySQL = "CAST(record_key AS TEXT)"
 	case "mysql":
 		body, position = "CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin", "INSTR(m.body,CONCAT('@',LOWER(%s)))>0"
 		check = "REGEXP_LIKE(CONCAT(email,name,display_name),'" + other + "','c')"
-		candidate = "CAST(JSON_ARRAY(CONVERT(record_key USING utf8mb4),email,name,display_name) AS CHAR CHARACTER SET utf8mb4)"
+		candidate = "CAST(JSON_ARRAY(record_key,email,name,display_name) AS CHAR CHARACTER SET utf8mb4)"
 	case "postgres":
 		body, position = "CAST(? AS TEXT)", `STRPOS(m.body,'@'||LOWER(%s COLLATE "C"))>0`
 		check = `(email||name||display_name) COLLATE "C" ~ '` + other + "'"
@@ -311,7 +315,7 @@ func (r *issueRowInputs) mentioned(ctx context.Context, text string) ([]RecordKe
 	// with the same character as tuples too.
 	query := `SELECT CASE WHEN ` + check + ` OR SUBSTR(record_key,1,1)='[' THEN ` + candidate + ` ELSE record_key END
 		FROM (SELECT ` + body + ` AS body) m CROSS JOIN (
-			SELECT record_key,COALESCE(` + r.store.writeNameSQL("email") + `,'') AS email,
+			SELECT ` + keySQL + ` AS record_key,COALESCE(` + r.store.writeNameSQL("email") + `,'') AS email,
 			COALESCE(` + r.store.writeNameSQL("name") + `,'') AS name,
 			COALESCE(` + r.store.writeNameSQL("displayName") + `,'') AS display_name
 			FROM workspace_metadata_records WHERE workspace_key=? AND field='users'
