@@ -282,6 +282,7 @@ dialect	./cmd/server	TestCommentActionReadAllocations
 dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
+dialect	./cmd/server	TestCommentFallbackEpochRetry
 dialect	./cmd/server	TestCommentRequestCancel
 dialect	./cmd/server	TestCommentToolAsksForThePersonsTeam
 dialect	./cmd/server	TestCommentToolsFollowTheAPI
