@@ -297,12 +297,13 @@ func TestLegacyViewLaneBoundedWait(t *testing.T) {
 // in any context. PagedWorkspaceMetadata and ColdRequestView use the lane
 // only inside a COLD context, which a HOT route never has.
 var legacyViews = map[string]bool{
-	"store/SQLiteStore.WorkspaceMetadata":        true,
-	"store/SQLiteStore.WorkspaceMetadataForRead": true,
-	"store/SQLiteStore.WorkspaceMetadataFields":  true,
-	"store/SQLiteStore.BootstrapFor":             true,
-	"store/SQLiteStore.BootstrapForContext":      true,
-	"store/SQLiteStore.BootstrapForUser":         true,
+	"store/SQLiteStore.WorkspaceMetadata":              true,
+	"store/SQLiteStore.WorkspaceMetadataForRead":       true,
+	"store/SQLiteStore.WorkspaceMetadataFields":        true,
+	"store/SQLiteStore.WorkspaceMetadataFieldsContext": true,
+	"store/SQLiteStore.BootstrapFor":                   true,
+	"store/SQLiteStore.BootstrapForContext":            true,
+	"store/SQLiteStore.BootstrapForUser":               true,
 }
 
 // residentFields are the fields the bounded image holds: a

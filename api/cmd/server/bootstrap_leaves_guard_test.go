@@ -185,7 +185,7 @@ func bootstrapLeavesGuardNames(root ast.Node) map[string]bool {
 // The literal accessors a bounded consumer must not reach on its own.
 var hydratingAccessors = []string{
 	"Bootstrap", "BootstrapFor", "BootstrapForContext", "BootstrapForUser", "MutateWorkspace",
-	"WorkspaceMetadata", "WorkspaceMetadataForRead", "WorkspaceMetadataFields", "PagedWorkspaceMetadata",
+	"WorkspaceMetadata", "WorkspaceMetadataForRead", "WorkspaceMetadataFields", "WorkspaceMetadataFieldsContext", "PagedWorkspaceMetadata",
 	"issueRecordsBootstrapData", "attachmentVisible", "workspaceData", "BeginWorkspaceRead",
 }
 

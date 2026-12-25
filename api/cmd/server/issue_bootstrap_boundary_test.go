@@ -190,7 +190,7 @@ func TestIssueBootstrapLegacyBoundaries(t *testing.T) {
 	legacyReads := map[string]bool{
 		"issueRecordsBootstrapData": true, "WorkspaceMetadataForRead": true,
 		"PagedWorkspaceMetadata": true, "WorkspaceMetadata": true,
-		"WorkspaceMetadataFields": true, "BootstrapForContext": true,
+		"WorkspaceMetadataFields": true, "WorkspaceMetadataFieldsContext": true, "BootstrapForContext": true,
 		"Bootstrap": true, "BootstrapFor": true, "BootstrapForUser": true,
 	}
 	counts := map[string]int{}

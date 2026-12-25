@@ -520,17 +520,58 @@ func (e *toolInternalError) Error() string {
 	return fmt.Sprintf("The change could not be saved because of an internal server error (request id %s). Try again later.", e.requestID)
 }
 
+type toolBusyError struct {
+	afterCommit bool
+	message     string
+	cause       error
+}
+
+func (e *toolBusyError) Error() string {
+	return firstNonEmpty(e.message, "The workspace is busy, retry in a moment")
+}
+func (e *toolBusyError) Unwrap() error { return e.cause }
+
 // publicToolError is the error a tool call reports to an MCP client or an
 // agent model. Tool errors are written for the caller ("issue not found",
 // "title is required"), except database, driver and object-storage errors
 // (isInternalError) and 500s from REST handlers run in process. Those
 // errors are logged with a safe cause code and a server-generated ID.
 func publicToolError(ctx context.Context, tool string, err error) error {
+	var busy *toolBusyError
+	if err == nil {
+		return nil
+	}
+	// A caller may sanitize the result again outside the tool's context.
+	if errors.As(err, &busy) && busy.afterCommit {
+		return err
+	}
+	access := agentChangeToolAccess()[agentToolBaseName(tool)]
+	if access == "write" && databaseUnavailable(err) {
+		return &toolBusyError{cause: err, message: databaseUnavailableMessage}
+	}
+	if access == "write" && refusedWrite(err) {
+		if store.WriteMayHaveCommitted(ctx) {
+			return &toolBusyError{cause: err, afterCommit: true}
+		}
+		message := writeLockBusyMessage
+		if errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) {
+			message = metadataWorkRefusedMessage
+		}
+		return &toolBusyError{cause: err, message: message}
+	}
+	if busy != nil {
+		return err
+	}
+	var projection workspaceProjectionError
+	read := errors.As(err, &projection) || access == "read"
+	if read && (storeReadRetryAfter(err) > 0 || store.InteractiveWrite(ctx) && isRetryableBusy(err)) {
+		return &toolBusyError{cause: err}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return errNotFound
 	}
 	var handlerErr *internalHandlerError
-	if err == nil || !isInternalError(err) && !errors.As(err, &handlerErr) {
+	if !isInternalError(err) && !errors.As(err, &handlerErr) {
 		return err
 	}
 	logger := requestLoggerFrom(ctx)
@@ -543,7 +584,7 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
 		logger.ErrorContext(ctx, "loop tool internal error")
 	} else {
-		logger.ErrorContext(ctx, "flow tool internal error", "cause", requestErrorCode(err))
+		logger.ErrorContext(ctx, "flow tool internal error", "tool", logToolName(tool), "cause", requestErrorCode(err))
 	}
 	tool = strings.TrimPrefix(tool, "mcp__flow.")
 	return &toolInternalError{requestID: requestID, read: agentChangeToolAccess()[tool] == "read"}
@@ -613,6 +654,7 @@ func mcpStructuredContent(raw json.RawMessage, extra map[string]any) any {
 // callMCPRunTool answers tools/call for an agent run token. An Idempotency-Key header (the worker sends
 // "<runId>:<toolUseId>") makes a retried write return the first result instead of writing twice.
 func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, grant *agentRunGrant, tool flowMCPTool, args map[string]any, readonly bool) {
+	r = r.WithContext(store.WithToolWriteOutcome(r.Context()))
 	if !grant.allows(s, tool, readonly) {
 		err := fmt.Errorf("%s is not available to this agent run", tool.Name)
 		s.recordAgentRunFlowWrite(r.Context(), grant.run, tool.Name, nil, nil, agentWriteNotRun, err.Error())
@@ -653,7 +695,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 			_, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
 			current, authErr := s.authenticateAgentRunToken(r.Context(), strings.TrimSpace(token))
 			if authErr != nil || current.run.ID != grant.run.ID || !current.allows(s, tool, readonly) {
-				err = fmt.Errorf("the run's user or application no longer has access")
+				err = toolAccessError(authErr, errors.New("the run's user or application no longer has access"))
 			} else {
 				result, changes, err = s.callAgentRunTool(r, current, tool.Name, args)
 			}

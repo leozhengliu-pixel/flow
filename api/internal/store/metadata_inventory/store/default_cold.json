@@ -36,7 +36,7 @@
       "accessors": ["workspaces"],
       "temperature": "cold",
       "temperatureReason": "Default COLD routing (owner decision 2026-11-14): with bounded metadata on, a route not proven bounded (scaleRouteTemperature, route temperature guard) runs in a COLD scope. The legacy accessors it serves are COLD; proven-bounded routes never reach them.",
-      "callers": ["store/issue_records.go:WorkspaceMetadataForRead", "store/sqlite.go:BootstrapForContext", "store/auth.go:BootstrapForUser", "store/metadata_delta.go:WorkspaceMetadataFields", "store/issue_query.go:PagedWorkspaceMetadata", "store/default_cold.go:ColdRequestView"]
+      "callers": ["store/issue_records.go:WorkspaceMetadataForRead", "store/sqlite.go:BootstrapForContext", "store/auth.go:BootstrapForUser", "store/metadata_delta.go:WorkspaceMetadataFieldsContext", "store/issue_query.go:PagedWorkspaceMetadata", "store/default_cold.go:ColdRequestView"]
     },
     "dropResidentWorkspace": {
       "owner": "P21",

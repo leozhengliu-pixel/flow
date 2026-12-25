@@ -708,6 +708,9 @@ func (r *Recorder) logData(events []event) proto.Message {
 							record.Attributes = append(record.Attributes, intAttr(prefix+".rows_examined", stage.examined), intAttr(prefix+".rows_examined_samples", stage.examinedCount))
 						}
 					}
+					if Stage(i) == MCP && stage.kind != "" {
+						record.Attributes = append(record.Attributes, strAttr("flow.kind", r.safeTool(stage.kind)))
+					}
 					if Stage(i) == WriteRefused {
 						// The admission stage that refused the write, and why.
 						if slices.Contains(stageNames[:], stage.detail) {

@@ -1003,6 +1003,7 @@ var storeWrapperBoundaryWrappers = []string{
 	"store/SQLiteStore.WorkspaceMetadata",
 	"store/SQLiteStore.WorkspaceMetadataForRead",
 	"store/SQLiteStore.WorkspaceMetadataFields",
+	"store/SQLiteStore.WorkspaceMetadataFieldsContext",
 }
 
 func storeWrapperBoundaryShort(wrapper string) string {
@@ -1048,13 +1049,13 @@ var storeWrapperBoundaryBoundaries = map[string]storeWrapperBoundaryBoundary{
 		reason: "the preimage lookup owns its compatibility projection and releases it before the tool runs",
 		test:   "TestAgentStreamToolReleasesProjection",
 		pins: map[string]string{
-			"server/server.captureAgentToolChange": `ctx, finish := beginIndependentMetadataOutputReads(store.WithColdWork(r.Context(), "agent tool preimage"))`,
+			"server/server.captureAgentToolChange": `ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(r.Context()))`,
 		}},
 	"server/server.runAgentToolCall->server/server.callFlowTool": {mode: "proof",
 		reason: "tool dispatch carries its own COLD context and releases its output after encoding the tool result",
 		test:   "TestAgentStreamToolReleasesProjection",
 		pins: map[string]string{
-			"server/server.runAgentToolCall": `ctx, finish := beginIndependentMetadataOutputReads(store.WithColdWork(ctx, "agent tool"))`,
+			"server/server.runAgentToolCall": `ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(ctx))`,
 		}},
 	"server/server.codingRuntimeBootstrap->store/SQLiteStore.Bootstrap": {mode: "name",
 		reason: "s.coding.service.Bootstrap is the sandbox runtime protocol of internal/coding, not the store wrapper"},

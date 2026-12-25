@@ -170,11 +170,11 @@ func (s *server) agentRunRequest(r *http.Request, grant *agentRunGrant) (*http.R
 	}
 	user, err := s.store.UserByID(ctx, principal.UserID)
 	if err != nil || !user.Active || user.App {
-		return r, domain.Bootstrap{}, store.ErrAuthForbidden
+		return r, domain.Bootstrap{}, toolAccessError(err, store.ErrAuthForbidden)
 	}
 	role, status, err := s.store.WorkspaceRole(ctx, metadata.Workspace.ID, user.ID)
 	if err != nil || status != "active" || agentWorkspacePolicy(metadata.WorkspaceSettings, role) != nil {
-		return r, domain.Bootstrap{}, store.ErrAuthForbidden
+		return r, domain.Bootstrap{}, toolAccessError(err, store.ErrAuthForbidden)
 	}
 	data := domain.Bootstrap{Workspace: metadata.Workspace, WorkspaceSettings: metadata.WorkspaceSettings}
 	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, grant.run.WorkspaceKey)
@@ -198,7 +198,7 @@ func (s *server) agentRunRequest(r *http.Request, grant *agentRunGrant) (*http.R
 	case agentRunModeApp:
 		app, err := s.store.ApplicationByUser(ctx, principal.AppUserID)
 		if err != nil || !app.Active || !app.Builtin || principal.TeamID != "" && !slices.Contains(app.AccessTeamIDs(), principal.TeamID) {
-			return r, domain.Bootstrap{}, store.ErrAuthForbidden
+			return r, domain.Bootstrap{}, toolAccessError(err, store.ErrAuthForbidden)
 		}
 		appUser := app.User()
 		key := domain.APIKey{CreatorID: app.UserID, SubjectUserID: app.UserID, Actor: "app", Scopes: app.Scopes, TeamRestriction: "selected", TeamIDs: app.AccessTeamIDs(), OAuthClientID: app.ClientID}
@@ -287,7 +287,7 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 func (s *server) callAgentRunToolOnce(r *http.Request, grant *agentRunGrant, name string, args map[string]any) (any, *agentRunChangeRef, error) {
 	request, data, err := s.agentRunRequest(r, grant)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the run's user or application no longer has access")
+		return nil, nil, toolAccessError(err, errors.New("the run's user or application no longer has access"))
 	}
 	if _, session := agentRunSessionToolDefinitions()[name]; session {
 		// A session tool runs with what the session gives it (agent_runtime_session_tools.go).

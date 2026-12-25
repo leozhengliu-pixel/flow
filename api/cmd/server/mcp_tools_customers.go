@@ -58,8 +58,14 @@ func mcpCustomerURL(actor mcpActor, args map[string]any, customer domain.Custome
 // and project must be visible) here.
 func (s *server) visibleMCPCustomerRequests(ctx context.Context, actor mcpActor, data domain.Bootstrap) ([]domain.CustomerRequest, map[string]domain.Issue, error) {
 	all := data.CustomerRequests
-	if raw, ok := s.store.WorkspaceMetadata(data.Workspace.URLKey); ok && data.ViewerRole != "guest" {
-		all = raw.CustomerRequests
+	if data.ViewerRole != "guest" {
+		raw, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, data.Workspace.URLKey, "customerRequests")
+		if err != nil {
+			return nil, nil, workspaceProjectionError{cause: err}
+		}
+		if ok {
+			all = raw.CustomerRequests
+		}
 	}
 	issueIDs := []string{}
 	for _, request := range all {

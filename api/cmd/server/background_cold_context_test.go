@@ -441,7 +441,7 @@ func (tr *backgroundCOLDContextTracer) traceCall(fn *storeWrapperBoundaryFunc, c
 			switch {
 			case pkg.Name == "context" && (name == "Background" || name == "TODO"):
 				return []string{"background context." + name + "() at " + tr.position(call)}
-			case pkg.Name == "store" && name == "WithColdWork":
+			case pkg.Name == "store" && (name == "WithColdWork" || name == "WithColdTool"):
 				return []string{"cold"}
 			case (pkg.Name == "context" || pkg.Name == "signal") && len(call.Args) > 0,
 				strings.HasPrefix(name, "With") && len(call.Args) > 0 && pkg.Name != "store":
@@ -462,7 +462,7 @@ func (tr *backgroundCOLDContextTracer) traceCall(fn *storeWrapperBoundaryFunc, c
 	var result []string
 	for _, target := range targets {
 		switch target {
-		case "store/SQLiteStore.WorkerContext", "server/server.workerContext", "server/server.coldWorkerContext", "store/WithColdWork":
+		case "store/SQLiteStore.WorkerContext", "server/server.workerContext", "server/server.coldWorkerContext", "store/WithColdWork", "store/WithColdTool":
 			// The worker helpers add WithColdWork whenever bounded metadata is on.
 			result = append(result, "cold")
 			continue
