@@ -2151,6 +2151,7 @@ dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
+dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
 dialect	./internal/store	TestIssueDeleteRecheckPeer
@@ -2210,6 +2211,7 @@ dialect	./internal/store	TestIssuePermissionOwnershipAndScope
 dialect	./internal/store	TestIssuePermissionValueMatrix
 dialect	./internal/store	TestIssuePriorityParallel
 dialect	./internal/store	TestIssuePriorityPoint
+dialect	./internal/store	TestIssueProgressBeforePolicy
 dialect	./internal/store	TestIssueProgressChecksEveryProject
 dialect	./internal/store	TestIssueProviderWhilePinned
 dialect	./internal/store	TestIssueReactionWriterGolden

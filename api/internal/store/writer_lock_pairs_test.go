@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -404,6 +405,102 @@ func TestProjectWaitsForPolicyHolders(t *testing.T) {
 			} else if got := documentPointStoredProject(t, f, summaryProjectID); got.Summary != "waited" {
 				t.Fatal("missing summary")
 			}
+		})
+	}
+}
+
+// A row-backed deletion queues progress without changing the project's
+// membership on any surviving issue. It can finish under a project edit.
+func TestIssueDeleteQueuesProgressWithBusyProject(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	ws, wid := f.data.Workspace.URLKey, f.data.Workspace.ID
+	n, err := p.create(p.bind(t), projectIssueCallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("issue_%d", n)
+	d := issueDeleteFixture{issueCreateFixture: p, selection: IssueDeleteSelection{ID: id, Principal: f.data.Viewer.ID, KeepChildren: true}}
+	ctx, cancel := context.WithTimeout(ContextWithActor(t.Context(), f.data.Viewer), 10*time.Second)
+	defer cancel()
+	access, err := p.store.ResolveAccess(ctx, ws, f.data.Viewer.ID, nil)
+	if err != nil || access.WorkspaceID != wid || access.AuthzEpoch == "" {
+		t.Fatalf("family policy: %v", err)
+	}
+	ctx = WithIssueFamilyAccess(WithIssueRecordMutations(ctx, id), access, p.token, nil)
+	jobs := func() int {
+		var count int
+		if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM post_commit_jobs WHERE workspace_key=? AND kind=?", ws, PostCommitProjectProgress).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := jobs()
+	if f.dialect != "sqlite" {
+		peer := beginFenceTx(t, f.SQLiteStore)
+		row := pairMetadataRow(ws, "projects", summaryProjectID)
+		if err := lockRows(ctx, peer, row.query+" FOR UPDATE", row.args...); err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Rollback()
+	}
+	if err := d.remove(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if added := jobs() - before; added != 1 {
+		t.Fatalf("progress jobs added=%d", added)
+	}
+}
+
+func TestIssueProgressBeforePolicy(t *testing.T) {
+	for _, path := range []string{"delete", "scoped", "full", "image"} {
+		t.Run(path, func(t *testing.T) {
+			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+			ws := f.data.Workspace.URLKey
+			if _, err := f.db.ExecContext(t.Context(), "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO NOTHING", f.data.Workspace.ID); err != nil {
+				t.Fatal(err)
+			}
+			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+			if err != nil || epoch == "" {
+				t.Fatalf("policy: %v", err)
+			}
+			var view *SQLiteStore
+			if path == "image" {
+				view = documentPointView(t, f)
+			}
+			checkWriterPair(t, f, pairMetadataRow(ws, "projects", issue.Project.ID), epochRow(f), func(ctx context.Context) error {
+				ctx = WithExpectedAuthzEpoch(WithColdWork(ctx, "issue progress"), epoch)
+				event := "issue.updated"
+				switch path {
+				case "image":
+					id := issue.Project.ID
+					date := time.Now().UTC().Format("2006-01-02")
+					profile := &portfolioProjectImage{ref: id, input: domain.ProjectMutationInput{StartDate: &date}}
+					return view.mutateBoundedScopedImageFull(withMutationAggregateID(ctx, id), ws, "project.updated", profile.input, profile, func(data *domain.Bootstrap) (string, error) {
+						if len(data.Projects) != 1 || data.Projects[0].ID != id {
+							return "", errors.New("missing project")
+						}
+						data.Projects[0].StartDate = &date
+						return id, nil
+					})
+				case "delete":
+					ctx = WithIssueRecordMutations(ctx, issue.ID)
+					event = "issue.deleted"
+				case "scoped":
+					ctx = WithMutationScope(ctx, MutationScope{IssueIDs: []string{issue.ID}})
+				}
+				return f.MutateWorkspace(ctx, ws, event, issue.ID, nil, func(data *domain.Bootstrap) error {
+					if len(data.Issues) != 1 || data.Issues[0].ID != issue.ID {
+						return errors.New("missing project issue")
+					}
+					if path == "delete" {
+						data.Issues = nil
+					} else {
+						data.Issues[0].State = domain.WorkflowState{ID: "p21-completed", TeamID: issue.Team.ID, Name: "Completed", Type: "completed"}
+						data.Issues[0].Version++
+					}
+					return nil
+				})
+			})
 		})
 	}
 }
