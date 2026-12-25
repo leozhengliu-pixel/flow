@@ -2233,6 +2233,7 @@ dialect	./internal/store	TestIssuePermissionValueMatrix
 dialect	./internal/store	TestIssuePriorityCurrentCycleSettings
 dialect	./internal/store	TestIssuePriorityParallel
 dialect	./internal/store	TestIssuePriorityPoint
+dialect	./internal/store	TestIssuePriorityUnrelatedProject
 dialect	./internal/store	TestIssueProgressBeforePolicy
 dialect	./internal/store	TestIssueProgressChecksEveryProject
 dialect	./internal/store	TestIssueProviderWhilePinned

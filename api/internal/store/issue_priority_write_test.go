@@ -203,3 +203,86 @@ func TestIssuePriorityCurrentCycleSettings(t *testing.T) {
 		t.Fatalf("settings changed=%t callbacks=%d priority=%d assigned=%t err=%v", changed, calls, got.Priority, got.CycleID != nil, err)
 	}
 }
+
+func TestIssuePriorityUnrelatedProject(t *testing.T) {
+	for _, change := range []string{"none", "project", "cycle"} {
+		t.Run(change, func(t *testing.T) {
+			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: summaryProjectID, Name: "Other project"}}, nil)
+			ws, team := f.data.Workspace.URLKey, issue.Team.ID
+			cycle := domain.Cycle{ID: "priority-current", TeamID: team, Status: "current"}
+			seed := WithColdWork(t.Context(), "workspace fixture")
+			if err := f.MutateWorkspace(seed, ws, "cycle.created", cycle.ID, nil, func(data *domain.Bootstrap) error {
+				data.CycleSettings[team] = domain.CycleSettings{Enabled: true, AutoAddStarted: true}
+				data.Cycles = append(data.Cycles, cycle)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			scaleCompleteWorkspaceCatalog(t, f, ws)
+			f.db.boundedCatalog.Store(true)
+			t.Cleanup(func() { f.db.boundedCatalog.Store(false) })
+			s := coldIncrementalReloadedView(t, f, ws)
+			ctx := ContextWithActor(priorityTestPolicy(t, s, ws), f.data.Viewer)
+			before := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead).pointStamp
+			attempts, calls, probes := 0, 0, 0
+			ctx = WithSQLStatementObserver(ctx, func(q string) {
+				if strings.Contains(q, "field='cycleSettings'") {
+					probes++
+				}
+				// The callback follows validation, so it cannot count attempts
+				// discarded before validation. Count the actor read as well.
+				if !strings.Contains(q, "SELECT role,status FROM workspace_memberships") {
+					return
+				}
+				attempts++
+				if attempts != 1 || change == "none" {
+					return
+				}
+				var err error
+				if change == "project" {
+					err = editSummary(summaryEditContext(t.Context(), f.data.Viewer), s, ws, "Changed", nil)
+				} else {
+					err = f.MutateWorkspace(seed, ws, "cycle.updated", cycle.ID, nil, func(data *domain.Bootstrap) error {
+						for i := range data.Cycles {
+							if data.Cycles[i].ID == cycle.ID {
+								data.Cycles[i].Status = "completed"
+							}
+						}
+						return nil
+					})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				after, err := readMetadataStamp(t.Context(), s.db, ws)
+				if err != nil || before == after {
+					t.Fatalf("expected a committed metadata change: %v", err)
+				}
+			})
+			scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Priority: new(2)}}
+			got, err := s.UpdateIssueRecord(ctx, ws, issue.ID, nil, scope, func(data *domain.Bootstrap, target *domain.Issue) error {
+				calls++
+				target.Priority = 2
+				for _, c := range data.Cycles {
+					if c.TeamID == team && c.Status == "current" {
+						target.CycleID = &c.ID
+						break
+					}
+				}
+				return nil
+			})
+			wantAttempts, wantProbes, wantCycle := 1, 1, cycle.ID
+			if change == "none" {
+				wantProbes = 0
+			} else if change == "cycle" {
+				wantAttempts, wantCycle = 2, ""
+			}
+			if err != nil || calls != 1 || attempts != wantAttempts || got.Priority != 2 || optionalString(got.CycleID) != wantCycle {
+				t.Fatalf("attempts=%d callbacks=%d priority=%d cycle=%q err=%v", attempts, calls, got.Priority, optionalString(got.CycleID), err)
+			}
+			if probes != wantProbes {
+				t.Fatalf("team input reads=%d want %d", probes, wantProbes)
+			}
+		})
+	}
+}
