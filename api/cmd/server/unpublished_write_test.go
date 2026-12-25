@@ -350,8 +350,8 @@ func TestBackgroundRepairDefaultSave(t *testing.T) {
 				}
 			}
 			probe := s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if workspaceKey(r) != d.workspace {
-					t.Fatal("handler did not retain the checked workspace")
+				if workspaceKey(r) != "" {
+					t.Error("the freshness check named a workspace the request left out")
 				}
 			}))
 			w := httptest.NewRecorder()
