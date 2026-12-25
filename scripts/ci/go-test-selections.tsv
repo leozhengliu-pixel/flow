@@ -1828,6 +1828,7 @@ dialect	./internal/store	TestDocumentProfileNativeMerge
 dialect	./internal/store	TestDocumentReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDocumentReloadWinner
 dialect	./internal/store	TestDocumentSaveAccessPools
+dialect	./internal/store	TestDocumentSaveAcrossEarlierSettingsWrite
 dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
 dialect	./internal/store	TestDocumentSaveBehindWithoutInstall
