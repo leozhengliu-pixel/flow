@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -355,7 +356,14 @@ func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, stat
 						keys = append(keys, ref)
 					}
 				}
-				if err := lockCreateReferences(ctx, tx, workspace, keys, create); err != nil {
+				if key.Kind == "projects" && key.ID != "" {
+					// Keep the existing label lock ahead of the project.
+					present, err := lockRecordRows(ctx, tx, workspace, keys, false)
+					if err != nil {
+						return err
+					}
+					maps.Copy(create, present)
+				} else if err := lockCreateReferences(ctx, tx, workspace, keys, create); err != nil {
 					return err
 				}
 			}

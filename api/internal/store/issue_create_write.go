@@ -85,6 +85,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	releaseEvent := func() {}
 	defer func() { releaseEvent() }()
 	extra := map[RecordKey]bool{}
+	inlineReferences := false
 	metadataWritten := false
 	pointProjects := newLegacyMetadataPointRequest([]string{"projects"})
 	traceStart(ctx, "issue_create")
@@ -190,6 +191,13 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 					return err
 				}
 			} else {
+				if inlineReferences {
+					// An inline collection shares its row with metadata this
+					// callback can change. Take it first, without an upgrade.
+					if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", workspace); err != nil {
+						return workflowLockError(tx, err)
+					}
+				}
 				refs = inputs.createReferences(extra)
 				lockReferences := s.planIssueReferences(workspace, input.CycleID, input.ProjectID, nil, refs, nil)
 				if err := lockReferences(ctx, tx, nil, input.ParentID != nil || input.TemplateID != ""); err != nil {
@@ -234,6 +242,9 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 				return errMutationCopyStale
 			}
 			return ErrResourceAccessChanged
+		}
+		if inlineReferences && (source.Stamp() != baseStamp || source.behind.Load()) {
+			return errMutationCopyStale
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		if key := IssueCreationKey(ctx); key != "" {
@@ -358,7 +369,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return ErrAuthForbidden
 		}
 		if refs != nil {
-			if err := checkCreateReferences(ctx, tx, workspace, refs, extra, previous, changed); err != nil {
+			if err := checkCreateReferences(ctx, tx, workspace, refs, extra, previous, changed, &inlineReferences); err != nil {
 				return err
 			}
 		}
@@ -522,7 +533,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 					return err
 				}
 			}
-			check = func() error { return binding.checkLifetime(ctx, tx, expires) }
+			check = func() error { return binding.checkLifetime(ctx, tx, expires, point.shareLock) }
 		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: event.ID, Type: event.Type, AggregateID: id, Payload: raw, CreatedAt: event.CreatedAt.Format(time.RFC3339Nano), WorkspaceID: data.Workspace.ID, WorkspaceKey: workspace}); err != nil {
 			return err
@@ -599,9 +610,9 @@ func lockCreateReferences(ctx context.Context, tx *sqlTx, workspace string, keys
 	table, _ := metadataRowLockOrder(tx.dialect)
 	for batch := range slices.Chunk(keys, recordFenceBatch) {
 		where, args := recordFencePredicate(workspace, batch, false)
-		rows, err := tx.QueryContext(ctx, "SELECT field,record_key FROM "+table+" WHERE "+where+" ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+" FOR SHARE", args...)
+		rows, err := tx.QueryContext(ctx, "SELECT field,record_key FROM "+table+" WHERE "+where+" ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+" FOR SHARE NOWAIT", args...)
 		if err != nil {
-			return err
+			return workflowLockError(tx, err)
 		}
 		for rows.Next() {
 			var key RecordKey
@@ -612,7 +623,7 @@ func lockCreateReferences(ctx context.Context, tx *sqlTx, workspace string, keys
 			held[key] = true
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
+			return workflowLockError(tx, err)
 		}
 	}
 	return nil
@@ -620,7 +631,7 @@ func lockCreateReferences(ctx context.Context, tx *sqlTx, workspace string, keys
 
 // A fallback state or automation can select a different row. Plan it on
 // the next attempt, without taking another metadata lock after numbering.
-func checkCreateReferences(ctx context.Context, tx *sqlTx, workspace string, refs, extra map[RecordKey]bool, previous map[string]domain.Issue, changed []domain.Issue) error {
+func checkCreateReferences(ctx context.Context, tx *sqlTx, workspace string, refs, extra map[RecordKey]bool, previous map[string]domain.Issue, changed []domain.Issue, inlineReferences *bool) error {
 	replan := false
 	var stale []metadataRecordKey
 	for _, issue := range changed {
@@ -641,6 +652,8 @@ func checkCreateReferences(ctx context.Context, tx *sqlTx, workspace string, ref
 				}
 				if !inline {
 					stale = append(stale, metadataRecordKey{key.Kind, key.ID})
+				} else if !*inlineReferences {
+					*inlineReferences, replan = true, true
 				}
 			}
 		}
