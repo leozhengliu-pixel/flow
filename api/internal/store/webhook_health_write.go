@@ -297,7 +297,6 @@ func (s *SQLiteStore) TryWebhookHealth(ctx context.Context, workspace, id string
 	ctx = telemetry.WithWork(ctx, telemetry.WorkWrite)
 	defer telemetry.BeginMutation(ctx, "webhook.updated").End()
 	ctx = trackMetadataWorkDemand(ctx)
-	attemptedWrite := false
 	err = s.smallRecordAttempts(ctx, workspace, false, metadataReadOptions(s.dialect), func(ctx context.Context, a *smallRecordAttempt) error {
 		h, err := a.webhookHealthSnapshot(ctx, id)
 		traceMark(ctx, "health-snapshot")
@@ -360,7 +359,6 @@ func (s *SQLiteStore) TryWebhookHealth(ctx context.Context, workspace, id string
 				return err
 			}
 			a.recordFenced = true
-			attemptedWrite = true
 			a.tx.metadataWritten = true
 			result, err := a.tx.ExecContext(ctx, "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='webhooks' AND record_key=?", raw, workspace, id)
 			if err != nil {
@@ -386,9 +384,15 @@ func (s *SQLiteStore) TryWebhookHealth(ctx context.Context, workspace, id string
 			return nil
 		})
 	})
-	if errors.Is(err, errWebhookHealthLayout) || !attemptedWrite && (errors.Is(err, ErrRecordJournalCoverage) || errors.Is(err, ErrBoundedMetadataCoverage) || errors.Is(err, sql.ErrNoRows)) {
+	if webhookWriteFallback(err) {
 		traceMark(ctx, "health-fallback")
 		return false, nil
 	}
 	return true, err
+}
+
+// Only a known rollback or a refusal before commit permits the scoped writer.
+func webhookWriteFallback(err error) bool {
+	return !MayHaveCommitted(err) && (errors.Is(err, errWebhookHealthLayout) || errors.Is(err, ErrRecordJournalCoverage) ||
+		errors.Is(err, ErrBoundedMetadataCoverage) || errors.Is(err, sql.ErrNoRows))
 }

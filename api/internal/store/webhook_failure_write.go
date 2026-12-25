@@ -306,7 +306,6 @@ func (s *SQLiteStore) tryWebhookFailure(ctx context.Context, workspace string, f
 	ctx = telemetry.WithWork(ctx, telemetry.WorkWrite)
 	defer telemetry.BeginMutation(ctx, eventType).End()
 	ctx = trackMetadataWorkDemand(ctx)
-	attemptedWrite := false
 	err = s.smallRecordAttempts(ctx, workspace, false, metadataReadOptions(s.dialect), func(ctx context.Context, a *smallRecordAttempt) error {
 		h, err := a.webhookHealthSnapshot(ctx, id)
 		if err != nil {
@@ -379,14 +378,13 @@ func (s *SQLiteStore) tryWebhookFailure(ctx context.Context, workspace string, f
 					return err
 				}
 				a.recordFenced = true
-				attemptedWrite = true
 				a.tx.metadataWritten = true
 				changes := append(drops, metadataRecordChange{field: "webhookFailureEvents", key: failure.ID, insert: true, raw: raw})
 				writeCtx := context.WithValue(ctx, metadataAppendOrdersKey{}, map[metadataRecordKey]int{{field: "webhookFailureEvents", key: failure.ID}: order})
 				return scaleWriteChanges(writeCtx, a.tx, workspace, newIssueReferences(domain.Bootstrap{}), changes)
 			}, nil)
 	})
-	if errors.Is(err, errWebhookHealthLayout) || !attemptedWrite && (errors.Is(err, ErrRecordJournalCoverage) || errors.Is(err, ErrBoundedMetadataCoverage) || errors.Is(err, sql.ErrNoRows)) {
+	if webhookWriteFallback(err) {
 		return false, nil
 	}
 	return true, err
