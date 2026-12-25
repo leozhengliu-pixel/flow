@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Documents keep accepted collaborative edits and their attribution when an editor leaves the workspace.
+
 - Workspace requests check the exact workspace key across servers and return 404 when the case differs.
 - Preparing or starting a file upload retries database contention and returns a retry delay if the database stays busy.
 - Removing a linked document during a refresh preserves the checks for current project summaries and workspace access.

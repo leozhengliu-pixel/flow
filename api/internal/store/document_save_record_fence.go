@@ -345,12 +345,29 @@ func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) 
 	return nil
 }
 
+type documentFoldActorKey struct{}
+
+// WithDocumentFoldActor attributes accepted updates to their last author.
+// Only the worker folding this document supplies the receipt context.
+func WithDocumentFoldActor(ctx context.Context, head DocumentBodyDeltaHead, actor domain.User) context.Context {
+	return context.WithValue(ContextWithActor(ctx, actor), documentFoldActorKey{}, head)
+}
+
 func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx) error {
 	actor, ok := actorFromContext(ctx)
 	if !ok {
 		return nil
 	}
 	data := &e.base.data
+	if head, fold := ctx.Value(documentFoldActorKey{}).(DocumentBodyDeltaHead); fold &&
+		e.eventType == "document.updated" && head.Workspace == e.workspace && head.RecordID == e.profile.request.Ref &&
+		writeAuthorityFrom(ctx) == nil && e.profile.request.EditorSessionToken == "" && e.profile.request.CheckEditorRole == nil {
+		// Attribution confers no grants. The notice directory and its epoch
+		// still come from the save snapshot.
+		e.actor = mutationInputActor(actor)
+		data.Viewer, data.ViewerRole, data.ViewerTeamIDs, data.TeamMembers = e.actor, "", nil, nil
+		return nil
+	}
 	pinned := context.WithValue(e.owner.metadataOutputContext(ctx), workspaceReadKey{}, workspaceRead{database: e.store.db, workspace: e.workspace, reader: tx})
 	user, role, teams, err := e.store.resourceAccessPrincipal(pinned, e.saveFence.stamp.workspaceID, actor.ID, func(size uint64) error { return e.owner.reserve(ctx, size) })
 	if e.profile.request.LocalViewer && user.ID == "" && errors.Is(err, ErrAuthForbidden) {

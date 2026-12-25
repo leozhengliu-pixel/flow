@@ -176,7 +176,7 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 		if err != nil {
 			return err
 		}
-		ctx = store.ContextWithActor(ctx, actor)
+		ctx = store.WithDocumentFoldActor(ctx, head, actor)
 		ctx = context.WithValue(ctx, authUserContextKey{}, actor)
 	}
 	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, head.Workspace)
