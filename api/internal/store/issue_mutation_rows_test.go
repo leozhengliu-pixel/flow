@@ -401,3 +401,60 @@ func TestIssueMutationRowsPeerDelete(t *testing.T) {
 		t.Fatalf("peer deletion observed=%t err=%v", changed, err)
 	}
 }
+
+func TestIssueMutationRowsUnlockedRetry(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires read committed and independent writers")
+	}
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	view := scaleIssuePersistenceView(t, f, true, false)
+	ws := f.data.Workspace.URLKey
+	for _, step := range []string{"grow", "delete"} {
+		t.Run(step, func(t *testing.T) {
+			changed := false
+			attempts := 0
+			next := issue
+			next.Title += " after change"
+			raw, err := json.Marshal(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if changed || !strings.Contains(q, " FROM issue_records ") {
+					return
+				}
+				if step == "grow" && strings.Contains(q, " AS ordinal") {
+					changed = true
+					_, err = f.db.ExecContext(t.Context(), "UPDATE issue_records SET data=? WHERE workspace_key=? AND id=?", raw, ws, issue.ID)
+				} else if step == "delete" && strings.HasPrefix(q, "SELECT CASE WHEN ") {
+					changed = true
+					_, err = f.db.ExecContext(t.Context(), "DELETE FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+				attempts++
+				tx, err := view.db.BeginTx(ctx, view.recordTxOptions())
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				read := view.newIssueMutationRows(tx, ws)
+				defer read.Close()
+				got, err := read.load(ctx, []string{issue.ID}, false)
+				if err != nil {
+					return err
+				}
+				if step == "grow" && got[issue.ID].issue.Title != next.Title || step == "delete" && len(got) != 0 {
+					t.Fatal("unexpected issue after retry")
+				}
+				return nil
+			}, nil)
+			if !changed || err != nil || attempts != 2 {
+				t.Fatalf("changed=%t attempts=%d err=%v", changed, attempts, err)
+			}
+		})
+	}
+}
