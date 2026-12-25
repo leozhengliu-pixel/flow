@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 // ErrAttachmentPolicyChanged reports that some access policy of the workspace
@@ -94,4 +96,32 @@ func (s *SQLiteStore) checkAttachmentPolicyEpoch(ctx context.Context, tx *sqlTx,
 		return ErrAttachmentPolicyChanged
 	}
 	return nil
+}
+
+// A legacy append may use a slug or an inline document. Lock the actual
+// destination before policy validation. Rewriting the full image can also
+// persist normalized permissions, so take the epoch exclusively up front.
+func (s *SQLiteStore) lockFallbackAttachment(ctx context.Context, tx *sqlTx, workspace string, before, after *domain.Bootstrap) error {
+	inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, "documents")
+	if err != nil {
+		return err
+	}
+	if inline {
+		if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+			return err
+		}
+	} else {
+		var keys []RecordKey
+		for i, doc := range after.Documents {
+			if before != nil && i < len(before.Documents) && before.Documents[i].ID == doc.ID && len(before.Documents[i].Attachments) == len(doc.Attachments) {
+				continue
+			}
+			keys = append(keys, RecordKey{"documents", doc.ID})
+		}
+		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+			return err
+		}
+	}
+	a := newSmallRecordAttempt(s, tx, nil, workspace, copyStamp{workspaceID: after.Workspace.ID}, nil)
+	return a.lockAttachmentEpoch(ctx, a.lock, nil)
 }

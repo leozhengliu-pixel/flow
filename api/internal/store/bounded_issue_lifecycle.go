@@ -604,6 +604,12 @@ func (p *issueDeleteImage) persistDeleted(ctx context.Context, tx *sqlTx, worksp
 	if err := deleteRowsByIDs(ctx, tx, "issue_records", "id", workspace, ids); err != nil {
 		return nil, err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE issue_collection_counts SET total=total-? WHERE workspace_key=?`, len(ids), workspace)
-	return ids, err
+	// Apply the total alongside issue creation totals after the policy check.
+	removed := len(ids)
+	counts := tx.pendingIssueCounts(ctx)
+	counts.totals = append(counts.totals, func() error {
+		_, err := tx.ExecContext(ctx, `UPDATE issue_collection_counts SET total=total-? WHERE workspace_key=?`, removed, workspace)
+		return err
+	})
+	return ids, nil
 }

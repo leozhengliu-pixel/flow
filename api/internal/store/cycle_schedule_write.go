@@ -328,11 +328,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 	}
 	deletion, deleting := profile.(*issueDeleteImage)
 	sessionDelete := deleting && deletion.session != nil
-	simpleDelete := sessionDelete
+	simpleDelete := sessionDelete && deletion.session.rowTrashAt.workspaceID != ""
 	// Older metadata writers can add links without locking the issue. Keep
 	// their workspace coordinator. Without one the process lock is still
 	// required. Never dispatch a complex delete after its callback ran.
-	optimisticDelete := sessionDelete && s.coordinator != nil
+	optimisticDelete := simpleDelete && s.coordinator != nil
 	portfolioDocument, pointDocument := profile.(*portfolioDocumentImage)
 	pointDocument = pointDocument && s.SmallRecordWritesEnabled()
 	if pointDocument {
@@ -517,7 +517,17 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		var baseStamp copyStamp
+		var inlineTrash int
+		if simpleDelete && deletion.session.rowTrashAt != stored.Stamp() {
+			// A full write can move trash inline. Recheck its marker in the
+			// same read that certifies the selected metadata revision.
+			shape := s.jsonText("data", metadataCollectionsKey+".trash")
+			err = tx.QueryRowContext(ctx, "SELECT "+metadataStampColumns+",CASE WHEN "+shape+"='array' THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?",
+				workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &inlineTrash)
+		} else {
+			baseStamp, err = readMetadataStamp(ctx, tx, workspace)
+		}
 		if err != nil {
 			return err
 		}
@@ -526,6 +536,9 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		if !pointDocument && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
+		}
+		if inlineTrash != 0 {
+			return errIssueDeleteComplex
 		}
 		var point *smallRecordAttempt
 		var authzEpoch sql.NullInt64
@@ -548,17 +561,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				authzEpoch = deleteFence.epoch
 			} else if authzEpoch, err = point.authorizationEpoch(ctx, ""); err != nil {
 				return err
-			}
-			if portfolioDocument.restore != nil && restoreFence == nil {
-				// Inline trash has no separate row. Its revision is checked
-				// before the conditional workspace image write below.
-				if err := point.lockArrayRecord(ctx, "trash", portfolioDocument.ref); err != nil && !errors.Is(err, ErrMetadataFieldInline) {
-					return err
-				}
-			} else if deleteFence == nil && portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
-				if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
-					return err
-				}
 			}
 		}
 		if deleting && hasActor {
@@ -699,6 +701,30 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			} else if err := portfolioDocument.pointInputs(ctx, point, &attempt.data); err != nil {
 				return err
+			}
+			if createFence == nil && deleteFence == nil {
+				// The linked document writer owns the selected project resources.
+				// Take their rows after documents and before trash and policy.
+				if portfolioDocument.restore == nil && portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
+					if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
+						return err
+					}
+				}
+				if tx.dialect != "sqlite" && len(attempt.data.Projects) != 0 {
+					keys := make([]RecordKey, 0, len(attempt.data.Projects))
+					for _, project := range attempt.data.Projects {
+						keys = append(keys, RecordKey{"projects", project.ID})
+					}
+					if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+						return err
+					}
+				}
+				if portfolioDocument.restore != nil {
+					// Inline trash is checked by the conditional image write.
+					if err := point.lockArrayRecord(ctx, "trash", portfolioDocument.ref); err != nil && !errors.Is(err, ErrMetadataFieldInline) {
+						return err
+					}
+				}
 			}
 		}
 		for _, name := range []string{"issues", "comments", "activities", "notifications", "notificationDeliveries"} {
@@ -1629,6 +1655,26 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {
 			return err
+		}
+		if tx.expectedEpoch != nil && tx.dialect != "sqlite" && progress != nil {
+			// Stream the same sorted IDs the progress writer will rebase.
+			// The full image can exceed the in-memory scope limit.
+			first := true
+			if err := progress.ForEachProject(ctx, func(id string) error {
+				if id == "" {
+					return nil
+				}
+				if first {
+					if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
+						return err
+					}
+					first = false
+				}
+				_, err := lockRecordRows(ctx, tx, workspace, []RecordKey{{"projects", id}}, true)
+				return err
+			}); err != nil {
+				return err
+			}
 		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err

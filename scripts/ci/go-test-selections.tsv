@@ -565,6 +565,7 @@ dialect	./cmd/server	TestIssueCallbackProjectDeletion
 dialect	./cmd/server	TestIssueCheckpointFollowsWorkspaceRename
 dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCommentCreationHTTPAuthority
+dialect	./cmd/server	TestIssueCommentCreationHTTPDeletedTarget
 dialect	./cmd/server	TestIssueCommentCreationHTTPMultiAudience
 dialect	./cmd/server	TestIssueCommentCreationHTTPReversedCommits
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
@@ -1783,6 +1784,7 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommentPolicyLock
 dialect	./internal/store	TestCommentSubscriptionLocksInKeyOrder
 dialect	./internal/store	TestCommitConflictRetried
 dialect	./internal/store	TestCommitConstraintIsKnownFailure
@@ -2151,8 +2153,13 @@ dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
+dialect	./internal/store	TestIssueDeleteCountCommit
+dialect	./internal/store	TestIssueDeleteCountLockOrder
+dialect	./internal/store	TestIssueDeleteInlineTrashAfterBinding
+dialect	./internal/store	TestIssueDeleteInlineTrashLockOrder
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
+dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
 dialect	./internal/store	TestIssueDeleteRecheckPeer
@@ -2160,6 +2167,7 @@ dialect	./internal/store	TestIssueDeleteSessionAssociationFallback
 dialect	./internal/store	TestIssueDeleteSessionAuthority
 dialect	./internal/store	TestIssueDeleteSessionCoordinated
 dialect	./internal/store	TestIssueDeleteSessionInstallFailure
+dialect	./internal/store	TestIssueDeleteSessionMetadataChange
 dialect	./internal/store	TestIssueDeleteSessionReleaseFailure
 dialect	./internal/store	TestIssueDeleteSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueDeleteSessionRevokedOnFallback
@@ -2212,6 +2220,7 @@ dialect	./internal/store	TestIssuePermissionOwnershipAndScope
 dialect	./internal/store	TestIssuePermissionValueMatrix
 dialect	./internal/store	TestIssuePriorityParallel
 dialect	./internal/store	TestIssuePriorityPoint
+dialect	./internal/store	TestIssueProgressBeforePolicy
 dialect	./internal/store	TestIssueProgressChecksEveryProject
 dialect	./internal/store	TestIssueProviderWhilePinned
 dialect	./internal/store	TestIssueReactionWriterGolden
@@ -2873,6 +2882,7 @@ dialect	./internal/store	TestProjectVisibilityHandoff
 dialect	./internal/store	TestProjectVisibilityLargeHeader
 dialect	./internal/store	TestProjectVisibilityLiteral
 dialect	./internal/store	TestProjectVisibilityWarmReloadBound
+dialect	./internal/store	TestProjectWaitsForPolicyHolders
 dialect	./internal/store	TestProjectWriterMetadataIdentity
 dialect	./internal/store	TestProjectWriterRefusals
 dialect	./internal/store	TestProjectWriterWorkspaceIdentity
@@ -3769,6 +3779,17 @@ dialect	./internal/store	TestWriterCatchUpRevalidatesBeforeInstall
 dialect	./internal/store	TestWriterCatchUpSelectedViewBase
 dialect	./internal/store	TestWriterCatchUpSharedBuild
 dialect	./internal/store	TestWriterCatchUpSharedTakeover
+dialect	./internal/store	TestWriterPairAttachmentPolicy
+dialect	./internal/store	TestWriterPairCycleProjectFields
+dialect	./internal/store	TestWriterPairDocumentIssue
+dialect	./internal/store	TestWriterPairLabelIssue
+dialect	./internal/store	TestWriterPairLinkedDocumentProject
+dialect	./internal/store	TestWriterPairProjectPolicy
+dialect	./internal/store	TestWriterPairRenameLabelJob
+dialect	./internal/store	TestWriterPairSettingsIssue
+dialect	./internal/store	TestWriterPairTemplateParent
+dialect	./internal/store	TestWriterPairThreadIssue
+dialect	./internal/store	TestWriterPairWebhookRoot
 dialect	./internal/store	TestWriterRefreshPools
 dialect	./internal/store	TestWriterRefreshProbePanic
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock

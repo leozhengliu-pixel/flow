@@ -90,6 +90,7 @@ func (p *documentUpdateImageProfile) editorDocument(data domain.Bootstrap) strin
 func (p *documentUpdateImageProfile) resolve(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (MutationScope, error) {
 	scope := p.scope
 	scope.Resolve = nil
+	var selected metadataLogicalNode
 	best, rank := domain.Document{}, 0
 	err := scopedImageVisit(ctx, source, "documents", func(_ int, node metadataLogicalNode) error {
 		return owner.withHeader(ctx, node, []string{"ID", "SlugID", "PreviousSlugIDs", "IssueID"}, func(value reflect.Value) error {
@@ -101,7 +102,7 @@ func (p *documentUpdateImageProfile) resolve(ctx context.Context, owner *Resourc
 				next = 1
 			}
 			if next > rank {
-				best, rank = document, next
+				best, rank, selected = document, next, node
 			}
 			return nil
 		})
@@ -114,6 +115,21 @@ func (p *documentUpdateImageProfile) resolve(ctx context.Context, owner *Resourc
 		resource = best.ID
 		if p.request.ReadExistingIssue && best.IssueID != "" {
 			scope.IssueIDs = append(slices.Clone(scope.IssueIDs), best.IssueID)
+		}
+		if len(scope.IssueIDs) != 0 {
+			// scopedImageIssueIDs locks these canonical targets together before
+			// reading the linked issue. Include links the edit can remove.
+			scope.Retires = append(slices.Clone(scope.Retires), RecordKey{"documents", best.ID})
+			links, err := owner.projectNode(ctx, selected, "ProjectIDs")
+			if err != nil {
+				return scope, err
+			}
+			for _, id := range links.Interface().(domain.Document).ProjectIDs {
+				scope.Retires = append(scope.Retires, RecordKey{"projects", id})
+			}
+			for _, id := range p.request.ProjectIDs {
+				scope.Retires = append(scope.Retires, RecordKey{"projects", id})
+			}
 		}
 	}
 	scope.Resources = append(slices.Clone(scope.Resources), resource)

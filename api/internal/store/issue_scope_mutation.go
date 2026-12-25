@@ -63,7 +63,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			return err
 		}
 	}
-	lockReferences := s.issueReferenceLocks(workspace, batch.Update.CycleID, batch.Update.ProjectID, batch.Update.StateID)
+	lockReferences := s.planIssueReferences(workspace, batch.Update.CycleID, batch.Update.ProjectID, batch.Update.StateID, batch.Update.LabelIDs, nil, nil)
 	metadataWritten := false
 	relationOnly := eventType == "issue.relation_added" || eventType == "issue.relation_removed"
 	needsFamily := eventType == "issue.deleted" || eventType == "issue.batch_updated" && (batch.Update.StateID != nil || batch.Update.ParentID != nil)
@@ -211,7 +211,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 			if len(loaded) > 1000 {
 				return fmt.Errorf("issue mutation scope exceeds 1000 records")
 			}
-			if err := lockIssuePreimages(ctx, tx, workspace, stored, nil); err != nil {
+			if err := s.lockIssueProgressPreimages(ctx, tx, workspace, loaded, stored); err != nil {
 				return err
 			}
 		}
@@ -341,7 +341,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 				}
 			}
 			if deleting && tx.dialect != "sqlite" {
-				if err := lockIssuePreimages(ctx, tx, workspace, stored, nil); err != nil {
+				if err := s.lockIssueProgressPreimages(ctx, tx, workspace, loaded, stored); err != nil {
 					return err
 				}
 				if err := checkDeleteChildren(ctx, tx, workspace, parentIDs, stored); err != nil {

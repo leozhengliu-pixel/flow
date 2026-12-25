@@ -119,7 +119,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 	defer func() { publicationWork.Close() }()
 	var progressMetadata *domain.Bootstrap
 	input, _ := scope.Payload.(domain.IssueUpdateInput)
-	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID)
+	lockReferences := s.planIssueReferences(workspace, input.CycleID, input.ProjectID, input.StateID, input.LabelIDs, nil, nil)
 	metadataWritten := false
 	// written: the issues this write changed (the target and its family).
 	var written []string

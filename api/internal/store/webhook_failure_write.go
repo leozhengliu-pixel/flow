@@ -374,15 +374,6 @@ func (s *SQLiteStore) tryWebhookFailure(ctx context.Context, workspace string, f
 				if err := h.lockJournalMode(ctx, a); err != nil {
 					return err
 				}
-				// Only a workspace's first failure has to lock and change the
-				// root.
-				backed, err := metadataFieldRecordBacked(ctx, a.tx, workspace, "webhookFailureEvents", reflect.TypeFor[[]domain.WebhookFailureEvent]())
-				if err == nil && !backed {
-					err = ensureOAuthMetadataShape(ctx, a.tx, workspace, "webhookFailureEvents", "array", a.lock)
-				}
-				if err != nil {
-					return err
-				}
 				drops, order, err := h.lockRetention(ctx, a)
 				if err != nil {
 					return err
@@ -432,6 +423,22 @@ func (h *webhookHealthSnapshot) lockRetention(ctx context.Context, a *smallRecor
 		rows, err := lockRecordRows(ctx, a.tx, a.workspace, append(keys, hook), true)
 		if err != nil {
 			return err
+		}
+		// The first failure also declares the collection. Take the root
+		// without waiting while holding the canonical webhook, before either
+		// version is updated. Retry if a root writer is already active.
+		backed, err := metadataFieldRecordBacked(ctx, a.tx, a.workspace, "webhookFailureEvents", reflect.TypeFor[[]domain.WebhookFailureEvent]())
+		if err != nil {
+			return err
+		}
+		if !backed {
+			lock := a.lock
+			if lock != "" {
+				lock += " NOWAIT"
+			}
+			if err := ensureOAuthMetadataShape(ctx, a.tx, a.workspace, "webhookFailureEvents", "array", lock); err != nil {
+				return workflowLockError(a.tx, err)
+			}
 		}
 		versions, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{hook}, true)
 		if err != nil {

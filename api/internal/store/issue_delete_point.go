@@ -17,6 +17,8 @@ type issueDeleteSession struct {
 	// Deletion uses its own transactional issue permission check.
 	issueCreateSession
 	id string
+	// Only this revision certified that trash has its own record rows.
+	rowTrashAt copyStamp
 }
 
 // WithIssueDeleteSession retains the original target, caller and grant
@@ -32,7 +34,8 @@ func (s *SQLiteStore) WithIssueDeleteSession(ctx context.Context, workspace, wor
 	if audit, present := AuditRequestFrom(ctx); present && (audit.ActorType != AuditActorUser || audit.ActorID != actor.ID || audit.UserID != actor.ID) {
 		return ctx, ErrAuthForbidden
 	}
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, workspace)
+	var trash sql.NullString
+	stamp, epoch, err := s.readAccessStampForWrite(ctx, s.db, workspace, nil, &WriteCollections{trash: &trash}, nil)
 	// The epoch query also joins the journal mode. Missing journal state
 	// must not be mistaken for a revoked workspace.
 	if errors.Is(err, sql.ErrNoRows) {
@@ -52,8 +55,12 @@ func (s *SQLiteStore) WithIssueDeleteSession(ctx context.Context, workspace, wor
 	if stamp.workspaceID != workspaceID || epoch == "" {
 		return ctx, ErrAuthForbidden
 	}
+	var rowTrashAt copyStamp
+	if trash.String == "array" {
+		rowTrashAt = stamp
+	}
 	return context.WithValue(ctx, issueDeleteSessionKey{}, issueDeleteSession{
-		id: selection.ID,
+		id: selection.ID, rowTrashAt: rowTrashAt,
 		issueCreateSession: issueCreateSession{
 			store: s, workspace: workspace, workspaceID: workspaceID, actor: actor.ID, epoch: epoch,
 			session: projectResourceSession{token: token, methodAllowed: allowed},

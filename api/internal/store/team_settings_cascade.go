@@ -50,7 +50,7 @@ type teamIssueCascade struct {
 // loadTeamIssueCascade loads the teams' issue records in the write transaction,
 // opening one if needed. It resolves references against data in collection
 // order and returns nil when the teams have no issues.
-func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string) (*teamIssueCascade, []domain.Issue, error) {
+func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, snap *teamMutationSnapshot) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
 	if len(teams) == 0 {
 		return nil, nil, nil
@@ -92,6 +92,30 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 			return nil, nil, tx.Rollback()
 		}
 		return nil, nil, nil
+	}
+	if tx.dialect != "sqlite" {
+		// Use the callback snapshot, since a cascade can change metadata
+		// for descendants even when their issues need no edits.
+		keys := []RecordKey{{"teams", snap.hintID}, {"teamSettings", snap.hintID}}
+		for _, id := range snap.scopeIDs {
+			keys = append(keys, RecordKey{"teamSettings", id}, RecordKey{"cycleSettings", id})
+		}
+		for _, row := range snap.oldCycles {
+			keys = append(keys, RecordKey{"cycles", row.ID})
+		}
+		for _, row := range snap.oldStates {
+			keys = append(keys, RecordKey{"states", row.ID})
+		}
+		for _, row := range snap.oldLabels {
+			keys = append(keys, RecordKey{"labels", row.ID})
+		}
+		for _, row := range snap.oldTemplates {
+			keys = append(keys, RecordKey{"issueTemplates", row.ID})
+		}
+		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+			_ = tx.Rollback()
+			return nil, nil, err
+		}
 	}
 	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
 	if err != nil {

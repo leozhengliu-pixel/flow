@@ -2478,6 +2478,19 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
+	attachment := event != nil && event.Type == "document.attachment_created"
+	authority, _ := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
+	journalPolicy := attachment && authority.epoch != "" && !strings.Contains(authority.epoch, ":revision:") && tx.dialect != "sqlite"
+	if journalPolicy {
+		if err := lockDocumentJournalMode(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if attachment {
+		if err := checkAttachmentAuthority(ctx, tx, data.Workspace.ID); err != nil {
+			return err
+		}
+	}
 	if err := tx.lockIssueFamilySession(ctx, workspaceKey, data.Workspace.ID); err != nil {
 		return err
 	}
@@ -2500,11 +2513,12 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 			return err
 		}
 	}
-	if event != nil && event.Type == "document.attachment_created" {
-		if err := checkAttachmentAuthority(ctx, tx, data.Workspace.ID); err != nil {
-			return err
-		}
-		if err := s.checkAttachmentPolicyEpoch(ctx, tx, workspaceKey, false); err != nil {
+	if attachment {
+		if journalPolicy {
+			if err := s.lockFallbackAttachment(ctx, tx, workspaceKey, before, data); err != nil {
+				return err
+			}
+		} else if err := s.checkAttachmentPolicyEpoch(ctx, tx, workspaceKey, false); err != nil {
 			return err
 		}
 	}
@@ -2578,7 +2592,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	data.NotificationDeliveries = nil
 	if base != nil {
 		if before != nil && issues != nil {
-			if err := lockRetiredRecords(ctx, tx, workspaceKey, *before, data, base); err != nil {
+			if err := s.lockRetiredRecords(ctx, tx, workspaceKey, *before, data, base); err != nil {
 				return err
 			}
 		}

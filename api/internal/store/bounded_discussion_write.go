@@ -298,6 +298,36 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		}
+		if !snapshot && tx.dialect != "sqlite" && (eventType == "comment.thread_subscription" || eventType == "comment.deleted") {
+			// Follow the session writer's thread selection before taking the issue.
+			// Inline and first subscriptions instead need the root itself.
+			backed := func() (bool, error) {
+				return metadataFieldRecordBacked(ctx, tx, workspace, "threadSubscriptions", reflect.TypeFor[[]domain.ThreadSubscription]())
+			}
+			split, err := backed()
+			if err != nil {
+				return err
+			}
+			if !split {
+				if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+					return err
+				}
+				if split, err = backed(); err != nil {
+					return err
+				}
+			}
+			if split {
+				thread := discussionWriteInputs{
+					boundedDiscussionAttempt: attempt,
+					small:                    newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source),
+					write:                    &DiscussionWrite{IssueID: ids[0], CommentID: discussion.CommentID},
+					event:                    eventType, split: map[string]bool{"threadSubscriptions": true},
+				}
+				if _, err := thread.lockSubscriptions(ctx); err != nil {
+					return err
+				}
+			}
+		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		records, err := attempt.rows.load(ctx, ids, !snapshot)
 		if err != nil {
@@ -308,14 +338,19 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			expectedEpoch = policy.epoch
 		}
 		if expectedEpoch != "" {
-			if err := s.checkCommentEpoch(ctx, tx, workspace, creationWorkspaceID, expectedEpoch, false); err != nil {
+			if err := s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, false); err != nil {
 				return err
 			}
 		}
 		var version int64
 		if snapshot {
 			record, ok := records[ids[0]]
-			if !ok || record.issue.ID != ids[0] {
+			if !ok {
+				// Confirm absence under the regular writer's issue lock and
+				// let the callback report the missing target.
+				return errCommentAudienceChanged
+			}
+			if record.issue.ID != ids[0] {
 				countCommentRefusal("target")
 				return issuePointPolicyChanged(false)
 			}
@@ -634,7 +669,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		// The epoch is the last row lock, after the issue, its content and
 		// the metadata: other writers hold those when they lock or move it.
 		if expectedEpoch != "" {
-			if err := s.checkCommentEpoch(ctx, tx, workspace, creationWorkspaceID, expectedEpoch, true); err != nil {
+			if err := s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, true); err != nil {
 				return err
 			}
 		}

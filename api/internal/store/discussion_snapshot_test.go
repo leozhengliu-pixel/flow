@@ -374,3 +374,31 @@ func TestNativeCommentEpochRetry(t *testing.T) {
 	t.Run("callbackDenial", func(t *testing.T) { run(t, nil, 0, "denied") })
 	t.Run("invalidSession", func(t *testing.T) { run(t, nil, 0, "session") })
 }
+
+// The final policy check follows issue and content locks. Only the
+// workspace epoch must stay locked through commit.
+func TestCommentPolicyLock(t *testing.T) {
+	f, _, _ := lockOrderFixture(t)
+	ctx := t.Context()
+	wid := f.data.Workspace.ID
+	epoch, err := f.AuthzEpoch(ctx, wid)
+	if err != nil || epoch == "" {
+		t.Fatalf("policy: %v", err)
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	if err := f.checkCommentEpoch(ctx, tx, wid, epoch, true); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect == "sqlite" {
+		return
+	}
+	peer := beginFenceTx(t, f.SQLiteStore)
+	if err := lockRows(ctx, peer, "SELECT id FROM record_journal_mode WHERE id=1 FOR UPDATE NOWAIT"); err != nil {
+		t.Fatalf("comment held journal mode: %v", err)
+	}
+	row := epochRow(f)
+	err = lockRows(ctx, peer, row.query+" FOR UPDATE NOWAIT", row.args...)
+	if !databaseLockWait(err) && DatabaseErrorCode(err) != "mysql_3572" {
+		t.Fatalf("expected policy lock: %v", err)
+	}
+}

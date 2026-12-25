@@ -229,21 +229,26 @@ func (h *webhookHealthSnapshot) lock(ctx context.Context, a *smallRecordAttempt)
 				return err
 			}
 		}
-		var generation string
-		var root int64
-		err := a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_journal_mode m CROSS JOIN record_versions v
-         WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=?
-            AND v.field='@core' AND v.record_key='root' AND v.deleted=0`+a.shareLock, a.workspace).Scan(&generation, &root)
-		if err != nil {
+		if err := h.lockJournalMode(ctx, a); err != nil {
 			return err
 		}
-		if h.generation != generation {
-			return ErrRecordJournalCoverage
+		key := RecordKey{"webhooks", h.hooks[h.target].ID}
+		if err := a.lockRecord(ctx, key.Kind, key.ID); errors.Is(err, sql.ErrNoRows) {
+			return ErrConcurrentWrite
+		} else if err != nil {
+			return err
+		}
+		rootLock := a.shareLock
+		if rootLock != "" {
+			rootLock += " NOWAIT"
+		}
+		root, err := a.lockRootVersion(ctx, rootLock)
+		if err != nil {
+			return workflowLockError(a.tx, err)
 		}
 		if root != h.root {
 			return ErrConcurrentWrite
 		}
-		key := RecordKey{"webhooks", h.hooks[h.target].ID}
 		locked, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{key}, true)
 		if err != nil {
 			return err
@@ -251,18 +256,7 @@ func (h *webhookHealthSnapshot) lock(ctx context.Context, a *smallRecordAttempt)
 		if v, ok := locked[key]; !ok || v.deleted || v.version <= 0 {
 			return ErrConcurrentWrite
 		}
-		physical := a.lock
-		if physical != "" {
-			physical += " NOWAIT"
-		}
 		var exists int
-		err = a.tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND record_key=?`+physical, a.workspace, key.ID).Scan(&exists)
-		if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" || errors.Is(err, sql.ErrNoRows) {
-			return ErrConcurrentWrite
-		}
-		if err != nil {
-			return err
-		}
 		err = a.tx.QueryRowContext(ctx, `SELECT 1 FROM metadata_catalog_collections WHERE workspace_key=? AND field='webhooks' AND phase=2 AND revision<>''`+a.lock, a.workspace).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errWebhookHealthLayout
