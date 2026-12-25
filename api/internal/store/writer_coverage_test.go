@@ -68,7 +68,6 @@ small_record_write.go:patchOffloadedRecordJSON
 small_record_write.go:recordPatch
 load_seed.go:SeedScalePrincipals
 agent_session_sync.go:syncAgentSessionLifecycleCollection
-large_row_persist.go:writeLargeRow
 legacy_array_reorder.go:deleteArrayDropped
 legacy_array_reorder.go:flushUpserts
 legacy_array_reorder.go:move

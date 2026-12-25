@@ -18,7 +18,7 @@
       "accessors": ["readRawMetadataLogicalSourceValidated"],
       "temperature": "hot",
       "temperatureReason": "The shared loader serves installed source freshness as well as lifecycle reads.",
-      "callers": ["store/bounded_recovery.go:recoverResidentWorkspace", "store/logical_workspace.go:readMetadataLogicalWorkspaceAdmitted"]
+      "callers": ["store/bounded_recovery.go:reloadResidentWorkspaceLogical", "store/logical_workspace.go:readMetadataLogicalWorkspaceAdmitted"]
     },
     "readMetadataLogicalWorkspace": {
       "owner": "P21",
