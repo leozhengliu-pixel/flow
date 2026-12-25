@@ -129,3 +129,54 @@ func TestBackgroundRepairPartialInstall(t *testing.T) {
 		})
 	}
 }
+
+func TestBackgroundRepairCoverage(t *testing.T) {
+	for _, path := range []string{"logical", "policy", "repair"} {
+		t.Run(path, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			r := view.metadataResidency
+			repair := path == "repair"
+			r.requireCoverage = repair
+			wakes := 0
+			view.SetSaveCatchUpSink(func(string) { wakes++ }, nil)
+			writerPeerChange(t, f, ws, 1)
+			stamp, err := readMetadataStamp(t.Context(), f.db, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repair {
+				view.markUnpublished(ws)
+			}
+			before, _ := r.unpublished.Load(ws)
+			candidate, err := r.logical[ws].Transform(t.Context(), func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+				return metadataAggregateStoredNode{node}, false, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate.stampCommitted(stamp, false, false, true)
+			if path == "logical" {
+				view.installMetadataLogicalSource(ws, candidate)
+			} else if err := view.swapResidentPolicy(ws, view.workspaces[ws], stamp, 0, r.policy[ws], false, repair, candidate); err != nil {
+				t.Fatal(err)
+			}
+			if r.logical[ws] != candidate || candidate.Stamp().revision >= 0 {
+				t.Fatal("expected an uncertified installation")
+			}
+			if after, _ := r.unpublished.Load(ws); after != before || view.WorkspaceNeedsRefresh(ws) != repair {
+				t.Fatal("partial installation generated a new repair")
+			}
+			if repair {
+				if wakes != 1 {
+					t.Fatalf("wakes before retry %d", wakes)
+				}
+				if !view.TrySaveCatchUp(t.Context(), ws) || view.WorkspaceUnpublished(ws) || wakes != 1 {
+					t.Fatalf("repair wakes %d", wakes)
+				}
+				coldIncrementalAssertExact(t, f, view, ws, "after partial snapshot")
+			} else if wakes != 0 {
+				t.Fatalf("unexpected wakes %d", wakes)
+			}
+		})
+	}
+}

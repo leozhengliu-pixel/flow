@@ -1543,7 +1543,7 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		}
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
-		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.saveCatchUp.Load() != nil) {
+		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.requireCoverage && residency.saveCatchUp.Load() != nil) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
 		} else if previous == nil && s.SaveCatchUpPending(workspace) {
 			residency.wakeRepair(workspace)

@@ -180,7 +180,7 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		r.stamps[workspace], r.applied[workspace] = candidate.Stamp(), 0
 	}
 	r.logical[workspace] = candidate
-	if candidate.behind.Load() && committed.revision >= 0 || candidate.Stamp().revision < 0 && r.saveCatchUp.Load() != nil {
+	if candidate.behind.Load() && committed.revision >= 0 || candidate.Stamp().revision < 0 && r.requireCoverage && r.saveCatchUp.Load() != nil {
 		r.markUnpublishedLocked(workspace, unpublishedWrite{})
 	} else if previous == nil && s.SaveCatchUpPending(workspace) {
 		r.wakeRepair(workspace)
