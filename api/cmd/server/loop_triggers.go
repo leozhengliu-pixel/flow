@@ -680,8 +680,10 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 // startLoopRunAfterRefresh starts the run once this server has the change,
 // after the request that caused the event has its answer.
 func (s *server) startLoopRunAfterRefresh(ctx context.Context, workspace, loopID string, trigger loopTrigger) {
+	owner := store.DeliveryWorkspaceID(ctx)
 	run := func(lifetime context.Context) {
 		err := s.retryForWorkRoom(lifetime, func(ctx context.Context, _ bool) error {
+			ctx = store.WithDeliveryWorkspace(ctx, owner)
 			refresh, stop := bindLifetime(ctx, lifetime)
 			defer stop()
 			if err := s.store.RefreshInstalledMetadataSource(s.coldWorkerContext(refresh), workspace); err != nil {

@@ -293,6 +293,9 @@ func (s *SQLiteStore) BeginWebhookDeliveryRead(ctx context.Context, workspace st
 	if err := r.project(ctx, r.field("workspace"), reflect.ValueOf(&r.Data.Workspace).Elem(), strings.Fields("ID URLKey")); err != nil {
 		return nil, true, err
 	}
+	if deliveryWorkspaceChanged(ctx, r.Data.Workspace.ID) {
+		return nil, true, ErrResourceAccessChanged
+	}
 	if !routing {
 		return r, true, nil
 	}

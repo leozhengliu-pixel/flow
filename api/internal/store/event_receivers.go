@@ -106,6 +106,10 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 	if err != nil {
 		return nil, err
 	}
+	if deliveryWorkspaceChanged(ctx, source.Stamp().workspaceID) {
+		source.Release()
+		return nil, ErrResourceAccessChanged
+	}
 	if installed.pinned {
 		return source, nil
 	}

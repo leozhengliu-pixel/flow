@@ -431,7 +431,7 @@ func (s *server) dispatchWebhookEvent(ctx context.Context, e *routedEvent) error
 			s.queueApplicationWebhookReconcile(workspace, members)
 		}
 		if strings.HasPrefix(event.Type, "issue.") && len(event.PreviousValues) > 0 {
-			s.dispatchAppAssignmentNotifications(workspace, event, snapshotEntity(event))
+			s.dispatchAppAssignmentNotifications(ctx, workspace, event, snapshotEntity(event))
 		}
 	}
 	resource, action := classifyWebhookEvent(event.Type)

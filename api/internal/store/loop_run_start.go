@@ -95,6 +95,7 @@ func (r *LoopRunStartRead) MutationContext(ctx context.Context) (context.Context
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	ctx = WithDeliveryWorkspace(ctx, r.pin.source.Stamp().workspaceID)
 	ctx = context.WithValue(ctx, loopStartRecordKey{}, r.record)
 	return r.owned.metadataOutputContext(metadataLogicalUnpinnedContext(ctx)), nil
 }
@@ -147,6 +148,9 @@ func (s *SQLiteStore) BeginLoopRunStartRead(ctx context.Context, workspace, loop
 		return nil, found, err
 	}
 	defer installed.Close()
+	if deliveryWorkspaceChanged(ctx, installed.source.Stamp().workspaceID) {
+		return nil, true, ErrResourceAccessChanged
+	}
 	source, err := installed.retainSource(ctx, installed.workspace)
 	if err != nil {
 		return nil, true, err
@@ -642,7 +646,7 @@ func (s *SQLiteStore) mutateLoopStamp(ctx context.Context, workspace, eventType,
 		if err != nil {
 			return err
 		}
-		if stamp.workspaceID == "" || stamp.workspaceID != inputs.data.Workspace.ID || lockedID != stamp.workspaceID {
+		if deliveryWorkspaceChanged(ctx, stamp.workspaceID) || stamp.workspaceID == "" || stamp.workspaceID != inputs.data.Workspace.ID || lockedID != stamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
 		if s.metadataResidency.requireCoverage {

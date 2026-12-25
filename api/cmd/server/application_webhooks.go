@@ -780,7 +780,7 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 // dispatchAppAssignmentNotifications sends issueAssignedToYou and
 // issueUnassignedFromYou when an issue's assignee or delegate changes to or
 // from an installed application's user.
-func (s *server) dispatchAppAssignmentNotifications(workspace string, event domain.DomainEvent, issue map[string]any) {
+func (s *server) dispatchAppAssignmentNotifications(ctx context.Context, workspace string, event domain.DomainEvent, issue map[string]any) {
 	if !strings.HasPrefix(event.Type, "issue.") || len(event.PreviousValues) == 0 {
 		return
 	}
@@ -788,7 +788,6 @@ func (s *server) dispatchAppAssignmentNotifications(workspace string, event doma
 	if json.Unmarshal(event.PreviousValues, &previous) != nil || previous["assignee"] == nil && previous["delegate"] == nil {
 		return
 	}
-	ctx := context.Background()
 	read, found, err := s.store.BeginApplicationWebhookSweepRead(ctx, workspace, "app_user_notifications")
 	if err != nil || !found {
 		return

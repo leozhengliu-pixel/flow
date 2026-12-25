@@ -44,6 +44,7 @@ func (s *server) processIntegrationDeliveryAt(ctx context.Context, workspace, id
 		return domain.IntegrationDelivery{}, errNotFound
 	}
 	defer read.Close()
+	ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 	snapshot := read.Delivery
 	if !tick.IsZero() && read.DeliveryFound {
 		if now := time.Now().UTC(); tick.Before(now) {
@@ -202,6 +203,7 @@ func (s *server) processIntegrationDeliveryAt(ctx context.Context, workspace, id
 	defer persistCancel()
 	// Background persistence intentionally inherits no actor, cancellation or
 	// request values. Only its captured output shares the outer lifetime.
+	persistCtx = store.WithDeliveryWorkspace(persistCtx, read.WorkspaceID)
 	persistCtx = store.WithMetadataOutputOwner(persistCtx, func(close func()) bool {
 		return registerRequestReadClose(ctx, close)
 	})
