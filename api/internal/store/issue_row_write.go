@@ -17,9 +17,9 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// issueRowWrite updates one issue from locked rows alone. It holds no process
-// or workspace lock, and it neither reads, installs nor waits for the
-// installed workspace: only writes of the same records can conflict.
+// issueRowWrite updates one issue from locked rows. It retains the installed
+// inputs before opening the transaction and checks them against SQL under
+// the row locks. The transaction takes no store or residency lock.
 //
 // Lock order: referenced metadata rows (and the documents a team move
 // changes), the issue rows by ID, the number sequence, changed notification
@@ -492,6 +492,14 @@ func (w *issueRowWrite) commit(ctx context.Context, tx *sqlTx) error {
 func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	s := w.store
 	w.written, w.affected = nil, nil
+	rows := &issueRowInputs{issueHotInputs: issueHotInputs{store: s}, workspace: w.workspace, workspaceID: w.authority.workspaceID, rows: map[RecordKey]metadataCacheRow{}, projects: map[string]issueProjectRow{}}
+	stored, source, err := rows.retainInstalled(ctx)
+	if err != nil {
+		return err
+	}
+	if source != nil {
+		defer source.Release()
+	}
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
@@ -501,7 +509,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
 		return err
 	}
-	rows := &issueRowInputs{issueHotInputs: issueHotInputs{store: s}, tx: tx, workspace: w.workspace, workspaceID: w.authority.workspaceID, rows: map[RecordKey]metadataCacheRow{}, projects: map[string]issueProjectRow{}}
+	rows.tx = tx
 	defer rows.close()
 	seed, err := w.readIssue(ctx, tx, w.id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -606,17 +614,14 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	var stored domain.Bootstrap
-	var source *metadataLogicalSource
 	fromCopy := false
-	if len(missing) == 0 {
-		stored, source, fromCopy, err = rows.loadInstalled(ctx, w.authority.workspaceID)
+	if len(missing) == 0 && source != nil {
+		fromCopy, err = rows.matchesInstalled(ctx, stored.Workspace.ID, source)
 		if err != nil {
 			return err
 		}
 	}
 	if fromCopy {
-		defer source.Release()
 		if moving && len(documents) != 0 {
 			if err := rows.refresh(ctx, documents); err != nil {
 				return err
