@@ -254,11 +254,10 @@ func TestPinnedRequestStatements(t *testing.T) {
 	}{
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
-		{"title", doc, `{"title":"Saved"}`, 40, 69, 59},
-		// The live age check includes copy freshness. With the directory
-		// warm the editor has the same budget as TestDocumentSaveStatements.
-		{"save", doc, `{"content":"New body"}`, 45, 74, 64},
-		{"both", doc, `{"title":"Together","content":"Combined body"}`, 45, 74, 64},
+		{"title", doc, `{"title":"Saved"}`, 42, 66, 56},
+		// The live age check includes copy freshness; the directory is warm.
+		{"save", doc, `{"content":"New body"}`, 47, 71, 61},
+		{"both", doc, `{"title":"Together","content":"Combined body"}`, 47, 71, 61},
 		{"issue", "/api/issue-records/" + f.issue.ID, `{"title":"Edited issue"}`, 43, 67, 65},
 		{"project", "/api/projects/" + f.project.ID, `{"summary":"Edited project"}`, 81, 105, 103},
 	} {
