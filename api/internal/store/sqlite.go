@@ -3000,15 +3000,8 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 			}
 			// Search entries have to move before the metadata update. Hold
 			// the source rows before moving issue records or their versions.
-			if tx.dialect != "sqlite" {
-				table, order := metadataRowLockOrder(tx.dialect)
-				field := "field"
-				if tx.dialect == "postgres" {
-					field += ` COLLATE "C"`
-				}
-				if err := lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? ORDER BY "+field+","+order+" FOR UPDATE", workspaceKey); err != nil {
-					return err
-				}
+			if err := lockWorkspaceMetadataForRename(ctx, tx, workspaceKey); err != nil {
+				return err
 			}
 			// Every other workspace_key table, JSON naming the workspace,
 			// credential IDs and token references derived from the key. The

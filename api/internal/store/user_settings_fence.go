@@ -130,41 +130,16 @@ func (a *smallRecordAttempt) lockPersonalSettings(ctx context.Context, id string
 	if err := a.owner.reserve(ctx, 8<<20); err != nil {
 		return user, err
 	}
-	table, order := metadataFieldsLockOrder(a.tx.dialect)
-	length := a.owner.byteLength("data")
-	shape := a.store.jsonText("data", metadataCollectionsKey+".userSettings")
-	rows, err := a.tx.QueryContext(ctx, `SELECT field,record_key,CASE WHEN `+length+`<=? THEN data END FROM `+table+` WHERE workspace_key=? AND field IN ('userSettings','users') AND record_key=? AND (SELECT `+shape+` FROM workspace_states WHERE workspace_key=?)='map' ORDER BY `+order+a.lock, MetadataRecordPageMaxBytes, a.workspace, id, a.workspace)
-	if err != nil {
-		return user, err
+	fields := []string{""}
+	if a.tx.dialect == "mysql" {
+		// The field index uses the database collation. Lock each field in
+		// the same byte order as lockRecordRows.
+		fields = []string{"userSettings", "users"}
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var field, key string
-		var raw []byte
-		if err := rows.Scan(&field, &key, &raw); err != nil {
+	for _, field := range fields {
+		if err := a.readPersonalSettingsRows(ctx, id, field, data, &user); err != nil {
 			return user, err
 		}
-		if raw == nil || key != id {
-			return user, ErrSettingsSelection
-		}
-		switch field {
-		case "userSettings":
-			var v domain.UserSettings
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return user, err
-			}
-			if v.UserID != id {
-				return user, ErrSettingsSelection
-			}
-			data.UserSettings = map[string]domain.UserSettings{id: v}
-		case "users":
-			if err := json.Unmarshal(raw, &user); err != nil {
-				return user, err
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return user, err
 	}
 	if user.Deleted {
 		return user, ErrAuthForbidden
@@ -173,4 +148,47 @@ func (a *smallRecordAttempt) lockPersonalSettings(ctx context.Context, id string
 		return user, ErrSettingsSelection
 	}
 	return user, nil
+}
+
+func (a *smallRecordAttempt) readPersonalSettingsRows(ctx context.Context, id, field string, data *domain.Bootstrap, user *domain.User) error {
+	table, order := metadataFieldsLockOrder(a.tx.dialect)
+	length := a.owner.byteLength("data")
+	shape := a.store.jsonText("data", metadataCollectionsKey+".userSettings")
+	predicate := "field IN ('userSettings','users')"
+	args := []any{MetadataRecordPageMaxBytes, a.workspace}
+	if field != "" {
+		predicate = "field=?"
+		args = append(args, field)
+	}
+	rows, err := a.tx.QueryContext(ctx, `SELECT field,record_key,CASE WHEN `+length+`<=? THEN data END FROM `+table+` WHERE workspace_key=? AND `+predicate+` AND record_key=? AND (SELECT `+shape+` FROM workspace_states WHERE workspace_key=?)='map' ORDER BY `+order+a.lock, append(args, id, a.workspace)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var field, key string
+		var raw []byte
+		if err := rows.Scan(&field, &key, &raw); err != nil {
+			return err
+		}
+		if raw == nil || key != id {
+			return ErrSettingsSelection
+		}
+		switch field {
+		case "userSettings":
+			var v domain.UserSettings
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return err
+			}
+			if v.UserID != id {
+				return ErrSettingsSelection
+			}
+			data.UserSettings = map[string]domain.UserSettings{id: v}
+		case "users":
+			if err := json.Unmarshal(raw, user); err != nil {
+				return err
+			}
+		}
+	}
+	return rows.Err()
 }

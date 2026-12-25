@@ -96,7 +96,7 @@ func metadataRowLockOrder(dialect string) (table, order string) {
 	table, order = "workspace_metadata_records", "record_key"
 	switch dialect {
 	case "mysql":
-		// Row locks follow the index scan. The primary key compares bytes.
+		// Row locks follow the index scan. Within one field, record_key compares bytes.
 		table += " FORCE INDEX (PRIMARY)"
 	case "postgres":
 		order += ` COLLATE "C"`
@@ -104,13 +104,52 @@ func metadataRowLockOrder(dialect string) (table, order string) {
 	return table, order
 }
 
-// A single pass across several fields follows the full primary key.
+// MySQL locks rows in index order before sorting. Only combine fields
+// whose index order agrees with their byte order.
 func metadataFieldsLockOrder(dialect string) (string, string) {
 	table, order := metadataRowLockOrder(dialect)
 	if dialect == "postgres" {
 		return table, `field COLLATE "C",` + order
 	}
 	return table, "field," + order
+}
+
+func lockWorkspaceMetadataForRename(ctx context.Context, tx *sqlTx, workspace string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	table, order := metadataFieldsLockOrder(tx.dialect)
+	if tx.dialect != "mysql" {
+		return lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? ORDER BY "+order+" FOR UPDATE", workspace)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT field FROM "+table+" WHERE workspace_key=?", workspace)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var fields []string
+	for rows.Next() {
+		var field string
+		if err := rows.Scan(&field); err != nil {
+			return err
+		}
+		fields = append(fields, field)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	return lockMetadataFields(ctx, tx, workspace, fields)
+}
+
+func lockMetadataFields(ctx context.Context, tx *sqlTx, workspace string, fields []string) error {
+	slices.Sort(fields)
+	table, order := metadataRowLockOrder(tx.dialect)
+	for _, field := range slices.Compact(fields) {
+		if err := lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND field=? ORDER BY "+order+" FOR UPDATE", workspace, field); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func lockFieldRows(ctx context.Context, tx *sqlTx, workspace, field string, keys []RecordKey, update bool, present map[RecordKey]bool) error {
