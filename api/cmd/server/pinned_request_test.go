@@ -516,6 +516,45 @@ func TestPinnedRequestParity(t *testing.T) {
 			if !notified || f.noticeOccurrences(t) <= notices {
 				t.Error("watcher document change notice missing")
 			}
+			t.Run("body_only", func(t *testing.T) {
+				if err := f.repository.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
+					t.Fatal(err)
+				}
+				head, seq, hooks := f.maxJournalSeq(t), f.maxEventSeq(t), deliveries("Document")
+				edited := decodeRecorder[domain.Document](t, f.patch(ctx, path, `{"content":"Body only"}`), http.StatusOK)
+				f.drainEvents(t)
+				read("documents", f.doc.ID, &stored)
+				if edited.ID != f.doc.ID || edited.Content != "Body only" || edited.Title != "Saved twice" || edited.Version != initial.Version+3 || stored.Version != edited.Version {
+					t.Fatalf("body edit returned %q v%d, stored v%d", edited.Content, edited.Version, stored.Version)
+				}
+				if got := decodeRecorder[domain.Document](t, f.get(ctx, path), http.StatusOK); got.Content != edited.Content || got.Version != edited.Version {
+					t.Fatal("body readback differs")
+				}
+				var n int
+				if err := db.QueryRowContext(ctx, q(`SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND seq>? AND event_type='document.updated' AND aggregate_id=?`), wsID, seq, f.doc.ID).Scan(&n); err != nil || n != 1 {
+					t.Fatalf("document events=%d err=%v", n, err)
+				}
+				writes := 0
+				each(`SELECT payload FROM record_journal WHERE workspace_id=? AND seq>?`, func(rows *sql.Rows) error {
+					var raw []byte
+					if err := rows.Scan(&raw); err != nil {
+						return err
+					}
+					var change store.CommittedChange
+					if err := json.Unmarshal(raw, &change); err != nil {
+						return err
+					}
+					for _, record := range change.Records {
+						if record.Key.Kind == "documents" && record.Key.ID == f.doc.ID && !record.Deleted {
+							writes++
+						}
+					}
+					return nil
+				}, wsID, head)
+				if hooksAfter := deliveries("Document"); writes != 1 || hooksAfter != hooks+1 {
+					t.Fatalf("body edit journal records=%d deliveries=%d", writes, hooksAfter-hooks)
+				}
+			})
 		})
 	}
 }

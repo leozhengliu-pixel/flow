@@ -16,6 +16,36 @@ import (
 )
 
 func TestPinnedSaveAdmission(t *testing.T) {
+	t.Run("mixed_and_limited", func(t *testing.T) {
+		f := pinnedRequestWorkspace(t, "redis", false)
+		path := "/api/documents/" + f.doc.ID
+		save := func(body string) {
+			t.Helper()
+			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.data.Workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
+			var granted atomic.Bool
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
+					granted.Store(true)
+				}
+			})
+			if w := f.patch(ctx, path, body); !granted.Load() || w.Code != http.StatusOK {
+				t.Fatalf("grant=%t status=%d %s", granted.Load(), w.Code, w.Body.String())
+			}
+		}
+		save(`{"title":"Mixed","content":"Title and body"}`)
+		save(`{"icon":"book","content":"Icon and body"}`)
+		limits := defaultAPIRateLimitConfig()
+		limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+		prior := f.service.apiRateLimits()
+		f.service.apiRateLimiter = newAPIRateLimiter(limits, nil)
+		defer func() { f.service.apiRateLimiter = prior }()
+		save(`{"content":"Within budget"}`)
+		if w := f.patch(t.Context(), path, `{"content":"Over budget"}`); w.Code != http.StatusTooManyRequests {
+			t.Fatalf("second request: %d %s", w.Code, w.Body.String())
+		}
+	})
 	t.Run("text_policy_before_dispatch", func(t *testing.T) {
 		f := newPinnedRequestFixture(t, "redis")
 		ws := f.data.Workspace.URLKey
