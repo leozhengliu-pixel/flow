@@ -197,14 +197,14 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 		SizeBytes:   size,
 		CreatedAt:   time.Now().UTC(),
 	}
-	if err := s.store.AddCodingArtifact(r.Context(), workspace, artifact, objectKey); err != nil {
+	ctx := context.WithoutCancel(r.Context())
+	if err := s.store.AddCodingArtifact(ctx, workspace, artifact, objectKey); err != nil {
 		discardFailedUpload(r.Context(), storage, workspace, objectKey, err)
 		if !writeReceiverConflict(w, err) {
 			writeAPIStoreFailure(w, err, "Could not record the artifact")
 		}
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
 	if activityID := s.appendCodingArtifactActivity(ctx, workspace, artifact); activityID != "" {
 		artifact.ActivityID = activityID
 		if err := s.store.SetCodingArtifactActivity(ctx, workspace, artifact.SessionID, artifact.ID, activityID); err != nil {

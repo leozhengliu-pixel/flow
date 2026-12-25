@@ -230,7 +230,7 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 		writeAPIError(w, http.StatusBadRequest, apiErrorInvalidInput, "uploaded size does not match the prepared upload")
 		return
 	}
-	if err := s.store.FinishFileUpload(r.Context(), id, true, size, fileUploadNow()); err != nil {
+	if err := s.store.FinishFileUpload(context.WithoutCancel(r.Context()), id, true, size, fileUploadNow()); err != nil {
 		if uploadCleanupAllowed(r.Context(), upload.WorkspaceKey, upload.ObjectKey, err) {
 			_ = deleteStoredFile(r.Context(), storage, upload.ObjectKey)
 		} else {
