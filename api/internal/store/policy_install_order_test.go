@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,4 +106,70 @@ func TestFullPolicyFollowsRecordInstall(t *testing.T) {
 			checkCommittedPolicy(t, f, view, ws)
 		})
 	}
+}
+
+// A record write can commit and install between a policy commit and its
+// installation. The earlier revision still holds the only new policy.
+func TestPolicyInstallAfterLaterRecord(t *testing.T) {
+	const event = "workspace_preferences.updated"
+	payload := map[string]bool{"requireTwoFactor": true, "hipaaCompliance": true}
+	change := func(data *domain.Bootstrap) error {
+		requireStrictPolicy(data)
+		return nil
+	}
+	for _, mode := range []string{"scoped", "unknown policy"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws, ctx := attachmentFenceFixture(t)
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			scope := MetadataRecordScope{Fields: []string{"workspaceSettings"}}
+			if mode == "unknown policy" {
+				// An earlier policy was installed without a certified stamp.
+				writerPeerChange(t, f, ws, 1)
+				if err := view.MutateWorkspaceScoped(ctx, ws, event, "workspace", payload, scope, func(data *domain.Bootstrap) error {
+					data.WorkspaceSettings.RestrictFileUploads = true
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if stamp, _, _ := view.residentStamp(ws); stamp.revision >= 0 {
+					t.Fatal("expected an unknown policy stamp", stamp)
+				}
+			}
+			attached := false
+			prior := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+				if !attached && tx.metadataCommitStamps[ws] != nil {
+					attached = true
+					attachWithoutLock(t, ctx, view, ws)
+				}
+			}})
+			defer f.db.commitHooks.Store(prior)
+			err := view.MutateWorkspaceScoped(ctx, ws, event, "workspace", payload, scope, change)
+			f.db.commitHooks.Store(prior)
+			if err != nil || !attached {
+				t.Fatal("settings write", attached, err)
+			}
+			checkCommittedPolicy(t, f, view, ws)
+		})
+	}
+	// The settings page publishes from a snapshot taken after its commit.
+	t.Run("snapshot", func(t *testing.T) {
+		f, view, ws, ctx := attachmentFenceFixture(t)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		committed, attached := false, false
+		SetColdInstallHookForTesting(func() { committed = true })
+		defer SetColdInstallHookForTesting(nil)
+		observed := WithSQLStatementObserver(WithColdWork(ctx, "settings page"), func(query string) {
+			// The last read of the publication fixes its journal head.
+			if committed && !attached && strings.Contains(query, "FROM workspace_record_journal_heads") {
+				attached = true
+				attachWithoutLock(t, ctx, view, ws)
+			}
+		})
+		if err := view.MutateWorkspace(observed, ws, event, "workspace", payload, change); err != nil || !attached {
+			t.Fatal("settings write", attached, err)
+		}
+		checkCommittedPolicy(t, f, view, ws)
+	})
 }

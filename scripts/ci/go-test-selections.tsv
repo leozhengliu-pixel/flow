@@ -2597,6 +2597,7 @@ dialect	./internal/store	TestPointProjectRunLimits
 dialect	./internal/store	TestPointProjectWriteRequiresCredential
 dialect	./internal/store	TestPolicyChangeLocksFieldVersionBeforeEpoch
 dialect	./internal/store	TestPolicyHeaders
+dialect	./internal/store	TestPolicyInstallAfterLaterRecord
 dialect	./internal/store	TestPolicySourceKeepsPartialInstallMarked
 dialect	./internal/store	TestPortfolioDocumentCreateIgnoresUnrelatedRevisionRace
 dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallback

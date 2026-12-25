@@ -1474,12 +1474,15 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	residency := s.metadataResidency
 	residency.mu.Lock()
 	current := residency.logical[workspace]
-	// Keep the policy and logical swaps together if a newer logical
-	// commit won while its policy stamp was still unknown.
+	// A record write can commit later and install first without a policy.
+	// Keep its copy, but apply this commit's policy: policy writers hold
+	// writeMu from commit to install, so no newer policy can be in place
+	// under an unknown stamp. A policy without a source has no such order.
+	newer := current != nil && metadataStampPrecedes(stamp, current.committedStamp())
 	drop := len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) ||
 		metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
-		current != nil && (metadataStampPrecedes(stamp, current.committedStamp()) ||
-			len(sources) == 0 && stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
+		len(sources) == 0 && current != nil && (newer ||
+			stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
 	// A migration sampled its stamp before commit. Even an intervening
 	// exact install can predate that commit when the staged policy loses.
 	if head == stagedPolicyHead && current != nil {
@@ -1519,12 +1522,17 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		(current.behind.Load() || stamp.revision >= 0 && current.committedStamp() == stamp && current.Stamp() != stamp) {
 		sources[0].stampCommitted(stamp, false, true, sources[0].confirmed)
 	}
-	if head == stagedPolicyHead || len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {
+	if newer || head == stagedPolicyHead || len(sources) == 1 && (sources[0].behind.Load() || sources[0].Stamp().revision < 0) {
 		policyStamp.revision, head = -1, 0
 	}
 	residency.stamps[workspace], residency.applied[workspace] = policyStamp, head
 	var previous *metadataLogicalSource
-	if len(sources) == 1 {
+	if newer {
+		// The kept copy may lack this commit. Only SQL holds both.
+		current.behind.Store(true)
+		residency.markUnpublishedLocked(workspace, unpublishedWrite{})
+		previous = sources[0]
+	} else if len(sources) == 1 {
 		if residency.logical == nil {
 			residency.logical = map[string]*metadataLogicalSource{}
 		}
