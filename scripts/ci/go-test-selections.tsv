@@ -661,6 +661,7 @@ dialect	./cmd/server	TestLegacyViewLaneBoundedWait
 dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestLiveEditAcknowledgedUpdates
 dialect	./cmd/server	TestLiveEditConcurrentDocumentPolicy
+dialect	./cmd/server	TestLiveEditConcurrentRegistration
 dialect	./cmd/server	TestLiveEditFrameSQLDeadline
 dialect	./cmd/server	TestLiveEditPeerLifecycleNotices
 dialect	./cmd/server	TestLiveEditWorkspaceRefreshRetry
