@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -138,5 +139,48 @@ func TestWebhookWritersRefreshWorkspaceIdentity(t *testing.T) {
 				t.Fatal("missing failure")
 			}
 		})
+	}
+}
+
+func TestDeliveryRowsWorkspaceIdentity(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	ctx := t.Context()
+	loops, _, err := f.view.BeginLoopScheduleRead(ctx, f.ws, "event")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loops.Close()
+	next := reuseEventWorkspace(t, f, false)
+	now := time.Now().UTC()
+	f.write(t, func(data *domain.Bootstrap) {
+		data.Projects = append(data.Projects, domain.Project{ID: "replacement-project", Name: "Replacement"})
+		for _, channel := range []string{"email", "chat", "desktop", "push"} {
+			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: channel, NotificationID: "notice", RecipientID: f.data.Viewer.ID, Channel: channel, Status: "pending", CreatedAt: now, UpdatedAt: now})
+		}
+	})
+	if err := loops.LoadTriggerEntity(ctx, domain.DomainEvent{Type: "project.updated", AggregateID: "replacement-project"}); !errors.Is(err, ErrResourceAccessChanged) || len(loops.Data.Projects) > 0 {
+		t.Errorf("delayed trigger read: %v", err)
+	}
+	for _, current := range []bool{false, true} {
+		view, owner, count := f.view, f.data.Workspace.ID, 0
+		if current {
+			view, owner, count = coldIncrementalReloadedView(t, f.scaleFixture, f.ws), next.ID, 4
+		}
+		read, err := view.BeginNotificationDeliveryContextRead(ctx, f.ws, pendingDeliverySelection, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(read.Data.NotificationDeliveries) != count {
+			t.Errorf("current=%v: got %d due deliveries", current, len(read.Data.NotificationDeliveries))
+		}
+		read.Close()
+		payload, err := json.Marshal(map[string]string{"organizationId": owner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued, err := view.EnqueueWebhookDelivery(ctx, domain.WebhookDelivery{ID: "whd_" + f.ws, WorkspaceKey: f.ws, WebhookID: "webhook_shared", Kind: domain.WebhookDeliveryKindEvent, Payload: payload})
+		if err != nil || queued != current {
+			t.Errorf("current=%v: queued=%v err=%v", current, queued, err)
+		}
 	}
 }
