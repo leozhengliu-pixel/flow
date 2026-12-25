@@ -140,8 +140,7 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			}
 		} else if !keepSelection && f.checkSummaryProfile && f.member == nil {
 			// An explicit workspace switch must persist and install the
-			// account selection even for the current default viewer. Use
-			// the same lock order as a switch with a different viewer.
+			// account selection even for the stored viewer.
 			f.member = &summaryMemberWrite{prior: actor.Viewer}
 		}
 		// A scoped callback sees all current team grants. The subset used
@@ -153,9 +152,6 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			return err
 		}
 		f.checkActorTeams = true
-		if err := f.captureSummaryRoot(ctx, a); err != nil {
-			return err
-		}
 		if err := a.tx.Rollback(); err != nil {
 			return err
 		}
@@ -227,9 +223,6 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			return f.lockPolicy(ctx, a, actor)
 		}
 		if unchanged {
-			if f.member != nil {
-				f.member.root = nil
-			}
 			if err := lock(); err != nil {
 				return err
 			}
@@ -381,7 +374,7 @@ func (f *projectResourceFence) checkSummaryPreparation(ctx context.Context, a *s
 	if err != nil {
 		return err
 	}
-	if root != f.root && (root < f.root || f.member == nil || len(f.member.root) == 0) {
+	if root != f.root {
 		traceMark(ctx, "summary-stale-root")
 		return ErrConcurrentWrite
 	}
@@ -496,8 +489,9 @@ func (f *projectResourceFence) summaryInputs(ctx context.Context, a *smallRecord
 		}
 		f.checkSummaryProfile = true
 	}
-	// A replacement needs the scoped writer's locked viewer decision.
-	if *current && !eligible && installed.ID != actor.Viewer.ID {
+	// Only the scoped writer decides, under the root lock, whether an editor
+	// replaces a stored viewer who left. An active one always stays.
+	if !eligible && installed.ID != actor.Viewer.ID {
 		return empty, nil, errProjectSummaryScope
 	}
 	if !resourceWireEqual(installed, actor.Viewer) {

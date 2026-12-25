@@ -411,7 +411,7 @@ func TestProjectScopedSummaryRotationProfileRefresh(t *testing.T) {
 		t.Fatalf("callbacks=%d published=%d locks=%d profileFallback=%t", calls, events, locks, fallback)
 	}
 	after := readSummaryRotation(t, f, actor, true, false)
-	if !resourceWireEqual(after.viewer, actor) || documentPointStoredProject(t, f, summaryProjectID).Summary != summary {
-		t.Fatal("profile or project did not persist")
+	if !resourceWireEqual(after.viewer, f.data.Viewer) || documentPointStoredProject(t, f, summaryProjectID).Summary != summary {
+		t.Fatal("stored viewer changed or project did not persist")
 	}
 }

@@ -697,11 +697,9 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if legacyFieldScoped && !slices.Contains(fields, "viewer") {
 				next.Viewer = before.Viewer
 			}
-			// A summary switch or profile repair still persists its selection.
-			// Ordinary edits may fill a vacant viewer under the root lock.
-			if !isSummary || keepSelection {
-				restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
-			}
+			// A summary switch or profile repair still persists its selection,
+			// but like any edit it only fills a vacant viewer.
+			restoreStoredViewer(ctx, takeViewer, before.Viewer, &next.Viewer)
 			writeScope, appendOrders, err := s.prepareMetadataAppends(ctx, tx, workspace, before, next, scope)
 			if err != nil {
 				return err
