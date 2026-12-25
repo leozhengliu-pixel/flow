@@ -1,0 +1,297 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/objectstore"
+	"flow/api/internal/store"
+	"github.com/jackc/pgx/v5"
+)
+
+type uploadCommitStorage struct {
+	objectstore.Store
+	key          string
+	unbounded    bool
+	afterPut     func()
+	beforeDelete func(string)
+}
+
+func (o *uploadCommitStorage) Put(ctx context.Context, key string, body io.Reader, mime string) (int64, error) {
+	n, err := o.Store.Put(ctx, key, body, mime)
+	if err == nil {
+		o.key = key
+		if o.afterPut != nil {
+			o.afterPut()
+		}
+	}
+	return n, err
+}
+
+func (o *uploadCommitStorage) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		o.unbounded = true
+	}
+	if o.beforeDelete != nil {
+		o.beforeDelete(key)
+	}
+	return o.Store.Delete(ctx, key)
+}
+
+func (o *uploadCommitStorage) check(t *testing.T, key string, keep bool) {
+	t.Helper()
+	if key == "" {
+		t.Fatal("missing put")
+	}
+	r, _, size, err := o.Open(t.Context(), key)
+	if err == nil {
+		defer r.Close()
+	}
+	if o.unbounded {
+		t.Error("unbounded cleanup")
+	}
+	if !keep {
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("open after refusal: %v", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(r)
+	if err != nil || size == 0 || int64(len(b)) != size {
+		t.Fatalf("read %d of %d: %v", len(b), size, err)
+	}
+}
+
+func uploadCommitServer(t *testing.T) (*server, *uploadCommitStorage) {
+	t.Helper()
+	s := &server{store: selectedFixtureStore(t), authDisabled: true, uploadPath: t.TempDir()}
+	objects, err := s.storage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &uploadCommitStorage{Store: objects}
+	s.objectStore = o
+	return s, o
+}
+
+func uploadCommitDocument(t *testing.T, s *server) domain.Document {
+	t.Helper()
+	return requestJSON[domain.Document](t, newTestHandler(t, s), http.MethodPost, "/api/documents", map[string]string{"title": "Upload"}, http.StatusCreated)
+}
+
+func loseUploadReply(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return driver.ErrBadConn
+}
+
+func TestDocumentUploadCommit(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	doc := uploadCommitDocument(t, s)
+	const workspace = "test-workspace"
+	for _, name := range []string{"lost", "rollback", "refused", "cancelled", "install"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			before := func() error {
+				calls++
+				switch name {
+				case "cancelled":
+					cancel()
+				case "refused":
+					return store.ErrAuthForbidden
+				}
+				return nil
+			}
+			var commit func(*sql.Tx) error
+			switch name {
+			case "lost":
+				commit = loseUploadReply
+			case "rollback":
+				commit = func(tx *sql.Tx) error {
+					if err := tx.Rollback(); err != nil {
+						t.Fatal(err)
+					}
+					return pgx.ErrTxCommitRollback
+				}
+			}
+			s.store.SetWriteCommitForTesting(t, true, before, commit, name == "install")
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+			r.SetPathValue("id", doc.ID)
+			r.Header.Set("X-Workspace-Key", workspace)
+			issueAttachmentRoutesMultipart(t, r, true)
+			objects.key = ""
+			objects.unbounded = false
+			w := httptest.NewRecorder()
+			s.createDocumentAttachment(w, r)
+			if calls != 1 || w.Code < 400 || name == "lost" && w.Code != 503 || name == "refused" && w.Code != 403 {
+				t.Fatalf("attempts=%d status=%d: %s", calls, w.Code, w.Body)
+			}
+			if err := s.store.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			data, _ := s.store.BootstrapFor(workspace)
+			for _, d := range data.Documents {
+				for _, a := range d.Attachments {
+					if d.ID == doc.ID && a.URL == "/uploads/"+objects.key {
+						found = true
+					}
+				}
+			}
+			keep := name == "lost" || name == "install"
+			if found != keep {
+				t.Fatalf("attachment stored=%t", found)
+			}
+			objects.check(t, objects.key, keep)
+		})
+	}
+}
+
+func TestPreparedUploadCommit(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	for _, name := range []string{"lost", "cancelled"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			u := store.FileUpload{ID: secretHash(name), WorkspaceKey: "test-workspace", Purpose: "asset", Filename: "file.txt", ObjectKey: name, ExpectedSize: 4, ExpiresAt: fileUploadNow().Add(time.Hour)}
+			if err := s.store.CreateFileUpload(ctx, u, store.FileUploadQuota{}, fileUploadNow()); err != nil {
+				t.Fatal(err)
+			}
+			objects.afterPut = func() {
+				if name == "lost" {
+					s.store.SetWriteCommitForTesting(t, false, nil, loseUploadReply, false)
+				} else {
+					cancel()
+				}
+			}
+			w := httptest.NewRecorder()
+			s.receiveFileUpload(w, httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader("file")), name, "asset")
+			if w.Code != http.StatusConflict {
+				t.Errorf("status=%d", w.Code)
+			}
+			saved, err := s.store.FileUpload(t.Context(), u.ID)
+			if err != nil || (saved.Status == store.FileUploadCompleted) != (name == "lost") {
+				t.Errorf("status=%s err=%v", saved.Status, err)
+			}
+			objects.check(t, u.ObjectKey, name == "lost")
+		})
+	}
+}
+
+func TestExpiredUploadLateCommit(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	ctx := t.Context()
+	now := fileUploadNow().Add(-time.Hour)
+	for i, key := range []string{"first", "late"} {
+		u := store.FileUpload{ID: key, WorkspaceKey: "test-workspace", ObjectKey: key, Filename: "file.txt", ExpectedSize: 4, Purpose: "asset", ExpiresAt: now.Add(time.Duration(i+1) * time.Minute)}
+		if err := s.store.CreateFileUpload(ctx, u, store.FileUploadQuota{}, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.store.BeginFileUpload(ctx, key, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := objects.Put(ctx, key, strings.NewReader("file"), "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finished := false
+	objects.beforeDelete = func(key string) {
+		if key == "first" {
+			if err := s.store.FinishFileUpload(ctx, "late", true, 4, fileUploadNow()); err != nil {
+				t.Fatal(err)
+			}
+			finished = true
+		}
+	}
+	s.cleanupFileUploads(ctx)
+	if !finished {
+		t.Fatal("cleanup missed first object")
+	}
+	objects.check(t, "first", false)
+	u, err := s.store.FileUpload(ctx, "late")
+	if err != nil || u.Status != store.FileUploadCompleted {
+		t.Errorf("late upload status=%s: %v", u.Status, err)
+	}
+	objects.check(t, "late", true)
+}
+
+func TestExpiredUploadAttachmentCommit(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	doc := uploadCommitDocument(t, s)
+	ctx := t.Context()
+	data, _ := s.store.BootstrapFor("test-workspace")
+	actor := mcpActor{User: data.Viewer, WorkspaceKey: data.Workspace.URLKey}
+	now := fileUploadNow()
+	u := store.FileUpload{ID: "prepared", WorkspaceKey: actor.WorkspaceKey, UserID: actor.User.ID, ObjectKey: "asset_file.txt", Filename: "file.txt", ExpectedSize: 4, Purpose: "document:" + doc.ID, ExpiresAt: now.Add(time.Minute)}
+	if err := s.store.CreateFileUpload(ctx, u, store.FileUploadQuota{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.BeginFileUpload(ctx, u.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := objects.Put(ctx, u.ObjectKey, strings.NewReader("file"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.FinishFileUpload(ctx, u.ID, true, 4, now); err != nil {
+		t.Fatal(err)
+	}
+	s.store.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
+	_, err := s.finalizeMCPAttachmentUpload(ctx, actor, data, map[string]any{"document": doc.ID, "assetUrl": "/uploads/" + u.ObjectKey})
+	if !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("finalize: %v", err)
+	}
+	clock := fileUploadNow
+	defer func() { fileUploadNow = clock }()
+	fileUploadNow = func() time.Time { return now.Add(time.Hour) }
+	s.cleanupFileUploads(ctx)
+	objects.check(t, u.ObjectKey, true)
+}
+
+func TestLogoUploadCommit(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	for _, stage := range []string{"owner", "workspace"} {
+		t.Run(stage, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+			r.SetPathValue("workspaceKey", "test-workspace")
+			issueAttachmentRoutesMultipart(t, r, true)
+			calls := 0
+			objects.afterPut = func() {
+				s.store.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+					calls++
+					if stage == "workspace" && calls == 1 {
+						return tx.Commit()
+					}
+					return loseUploadReply(tx)
+				}, false)
+			}
+			w := httptest.NewRecorder()
+			s.uploadWorkspaceLogo(w, r)
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("status=%d: %s", w.Code, w.Body)
+			}
+			if _, err := s.store.FileUploadByObject(t.Context(), objects.key); err != nil {
+				t.Error(err)
+			}
+			objects.check(t, objects.key, true)
+		})
+	}
+}

@@ -342,6 +342,7 @@ dialect	./cmd/server	TestDocumentUpdateLargePeerMergeDifferential
 dialect	./cmd/server	TestDocumentUpdateLargePeerMergeLimitedDifferential
 dialect	./cmd/server	TestDocumentUpdatePeerDifferential
 dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
+dialect	./cmd/server	TestDocumentUploadCommit
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange
 dialect	./cmd/server	TestEditAnswerOfToolRecordsNamedFields
@@ -363,6 +364,8 @@ dialect	./cmd/server	TestEscapedMembershipAuthorizationGolden
 dialect	./cmd/server	TestEscapedResourceAuthorization
 dialect	./cmd/server	TestEscapedTeamAuthorizationGolden
 dialect	./cmd/server	TestEscapedTeamFamilyBoundary
+dialect	./cmd/server	TestExpiredUploadAttachmentCommit
+dialect	./cmd/server	TestExpiredUploadLateCommit
 dialect	./cmd/server	TestExportCompletionSourceHold
 dialect	./cmd/server	TestExportNamespaceSourceDifferential
 dialect	./cmd/server	TestExportRecoveryAfterRestart
@@ -507,6 +510,7 @@ dialect	./cmd/server	TestLocalStoreIssueWriteReplay
 dialect	./cmd/server	TestLocalStoreShadowManifestReadsMembershipWithHead
 dialect	./cmd/server	TestLocalStoreShadowPagedBootstrapUsesReadAuthority
 dialect	./cmd/server	TestLogoInputDifferential
+dialect	./cmd/server	TestLogoUploadCommit
 dialect	./cmd/server	TestLoopAttachmentVisibility
 dialect	./cmd/server	TestLoopInstructionTokens
 dialect	./cmd/server	TestLoopNextRunOutcomes
@@ -587,6 +591,7 @@ dialect	./cmd/server	TestPointReadDeliveryRechecksCredential
 dialect	./cmd/server	TestPointResourceAuthorization
 dialect	./cmd/server	TestPortfolioWriteAuthorizationGolden
 dialect	./cmd/server	TestPreferencesDifferential
+dialect	./cmd/server	TestPreparedUploadCommit
 dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
@@ -2682,6 +2687,7 @@ dialect	./internal/store	TestTypedAttachmentJSONSemantics
 dialect	./internal/store	TestTypedResultExactEncodingPreflight
 dialect	./internal/store	TestTypedSyncRequestVisitor
 dialect	./internal/store	TestTypedWindowDecodeAdmission
+dialect	./internal/store	TestUploadRecordCommit
 dialect	./internal/store	TestViewerDefaultSwitchBetweenLocks
 dialect	./internal/store	TestViewerDefaultSwitchCostRetryAndLifetime
 dialect	./internal/store	TestVisibilityKeysBoundsAndRecovery

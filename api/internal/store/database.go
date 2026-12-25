@@ -143,6 +143,7 @@ type sqlDatabase struct {
 // afterSequence when Commit is about to return, which is before the writer
 // drops any cached copy of what it changed.
 type commitHooks struct {
+	commitSQL                                func(*sqlTx) error
 	metadataShard                            func(*sqlTx, string) int
 	afterMetadataStamps                      func(*sqlTx)
 	beforeMetadataCheck                      func(*sqlTx, context.CancelFunc)
@@ -390,7 +391,11 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
-	err = tx.Tx.Commit()
+	if hooks != nil && hooks.commitSQL != nil {
+		err = hooks.commitSQL(tx)
+	} else {
+		err = tx.Tx.Commit()
+	}
 	commit.End()
 	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
