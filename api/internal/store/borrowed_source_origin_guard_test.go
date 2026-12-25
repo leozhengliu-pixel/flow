@@ -431,7 +431,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Recipient and chat checks use only the attempt's transaction.
 		// The private receiver source owns its pages and is closed before
 		// the predicate returns. Only a boolean reaches publication.
-		"fenced_webhook.go": "4ea9611c533f4d9d9545acaa88fbc94ce9a36f5b5bacb1c16e51596b7c920f8c",
+		"fenced_webhook.go": "105424e65033408af110f1eaaa7b48d2981d0559690b3384aa60851077c8da3c",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
 		"team_mutation.go": "5a3b475bf7da5beff924a584b9e3bb2ce5890077ad49d7f13d75a939e28786f4",
@@ -444,7 +444,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Each issue edit retains one generation before BeginTx. After the
 		// row locks it checks the stamp and coverage before using that copy.
 		// The fallback reads project rows in the same transaction.
-		"issue_row_inputs.go": "220735f421fb3b0419b6114fc683a93fe75475ec73051a4d937f7d1e3a14efa9",
+		"issue_row_inputs.go": "75bb1a300660cb4e602b63756488def350b34a92ee3c1f0d1b44e36a49056f7e",
 	}
 	want := map[string]int{
 		"document_save_record_fence.go:readSavePrincipal:sql":               1,

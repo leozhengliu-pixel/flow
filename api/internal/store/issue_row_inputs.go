@@ -516,8 +516,12 @@ func (r *issueRowInputs) recipientsConfigured(ctx context.Context) (bool, error)
 		case "loops":
 			needed = on && status.String != "draft" && trigger.String != "" && trigger.String != "schedule"
 		case "integrationConnections":
-			needed = (provider.String == "feishu" || provider.String == "lark") && status.String == "connected"
+			needed = connectedChatReceiver(provider.String, status.String)
 		}
 	}
 	return needed, errors.Join(rows.Err(), rows.Close())
+}
+
+func connectedChatReceiver(provider, status string) bool {
+	return (provider == "feishu" || provider == "lark") && status == "connected"
 }

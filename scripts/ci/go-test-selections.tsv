@@ -800,6 +800,7 @@ dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
+dialect	./cmd/server	TestPinnedCommitRaces
 dialect	./cmd/server	TestPinnedRequestStateChanges
 dialect	./cmd/server	TestPinnedRequestStatements
 dialect	./cmd/server	TestPointDeletesSurvivesReload
@@ -2907,6 +2908,7 @@ dialect	./internal/store	TestProjectProgressRefreshOutsideLock
 dialect	./internal/store	TestProjectProgressStoreAuthorization
 dialect	./internal/store	TestProjectQueryCacheDifferential
 dialect	./internal/store	TestProjectQueryCacheReadGuards
+dialect	./internal/store	TestProjectRecipientFence
 dialect	./internal/store	TestProjectRouteSnapshotStamp
 dialect	./internal/store	TestProjectScopedSummaryActorFallback
 dialect	./internal/store	TestProjectScopedSummaryActorOnly
