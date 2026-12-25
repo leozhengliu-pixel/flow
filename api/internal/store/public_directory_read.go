@@ -381,7 +381,6 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 		return err
 	}
 	defer release()
-	workspace, stamp := key.workspace, key.stamp
 	if !key.scoped && (key.normalize || key.projectGeneration != "") {
 		source, derived, err := r.store.snapshotSourceFromKnown(parser, tx, key, r)
 		if err != nil {
@@ -397,7 +396,7 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 		}
 	}
 	snapshotRecoveryFullReads.Add(1)
-	return r.readDirectorySource(parser, tx, workspace, fields, key.normalize, nil)
+	return r.readDirectorySource(parser, tx, key.workspace, fields, key.normalize, nil)
 }
 
 func (r *ResourceRead) readDirectorySource(parser context.Context, tx *sqlTx, workspace string, fields []string, normalize bool, shared map[string]metadataLogicalNode) error {

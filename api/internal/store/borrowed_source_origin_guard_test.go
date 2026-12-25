@@ -284,7 +284,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// reload's builder, exact at the stamp read in the same tx). Project
 		// pages use that derivation only with complete journal coverage.
 		// Scoped and declined project reads keep the stored SQL projection.
-		"public_directory_read.go": "70116305354c2b4bbe16b121efb0327bd70f542f9df0f17243ab9b2b49915c92",
+		"public_directory_read.go": "3c6a773f28dc2ecde0b53bbfce7bca20fe11ed2b7686e017781eeefd998120d8",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
