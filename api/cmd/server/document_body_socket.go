@@ -197,7 +197,9 @@ func (s *server) handleDocumentBodyDelta(r *http.Request, client *realtimeSocket
 			sendSocketJSON(client, map[string]any{"type": "document.conflict", "documentId": id})
 			return nil
 		}
-		if !errors.Is(err, store.ErrResourceAccessChanged) {
+		// SQLite can refuse the first write from a stale snapshot.
+		// Recheck access and the generation in the next attempt.
+		if !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrConcurrentWrite) {
 			return err
 		}
 	}
