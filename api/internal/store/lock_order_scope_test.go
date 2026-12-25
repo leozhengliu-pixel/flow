@@ -161,8 +161,8 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 }
 
 func TestWorkflowIssueCountLockOrderTail(t *testing.T) {
-	f, p := projectIssueFixture(t)
-	ws := p.data.Workspace.URLKey
+	d := newIssueDeleteFixture(t, nil)
+	f, ws := d.store, d.data.Workspace.URLKey
 	var writes int
 	var early bool
 	committing := false
@@ -184,9 +184,20 @@ func TestWorkflowIssueCountLockOrderTail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if f.dialect != "sqlite" {
+		ctx, cancel := context.WithTimeout(d.ctx, 3*time.Second)
+		defer cancel()
+		if err := d.remove(ctx, nil); err != nil {
+			t.Fatalf("peer deletion: %v", err)
+		}
+	}
 	committing = true
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+	var total, actual int
+	if err := f.db.QueryRowContext(t.Context(), "SELECT total,(SELECT COUNT(*) FROM issue_records WHERE workspace_key=?) FROM issue_collection_counts WHERE workspace_key=?", ws, ws).Scan(&total, &actual); err != nil || total != actual {
+		t.Errorf("after workflow commit total=%d actual=%d err=%v", total, actual, err)
 	}
 	if early {
 		t.Error("issue total read before the commit tail")
