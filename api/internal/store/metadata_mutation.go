@@ -115,7 +115,7 @@ func metadataOnlyMutation(event string, payload any) bool {
 		"workflow_definition.created", "workflow_definition.updated", "workflow_definition.deleted",
 		"ai.conversation_created", "ai.conversation_updated", "ai.prompt_progress_created":
 		return true
-	case "export.queued", "export.completed":
+	case "export.queued", "export.completed", "export.recovering", "export.failed":
 		return true
 	case "integration_delivery.claimed", "integration_delivery.retry":
 		return true

@@ -2339,6 +2339,12 @@ func (s *SQLiteStore) encodeWorkspaceMetadata(data domain.Bootstrap) ([]byte, er
 // written as a delta and raw is unused. A cursor-only Pulse tick clears its
 // event so the caller can skip publication.
 func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspaceKey string, before *domain.Bootstrap, target *domain.Bootstrap, raw []byte, event *domain.DomainEvent, base *recordBase) error {
+	if event != nil && (event.Type == "export.completed" || event.Type == "export.recovering" || event.Type == "export.failed") {
+		attempt, _ := ctx.Value(exportRecoveryKey{}).(string)
+		if err := s.checkQueuedExport(ctx, tx, workspaceKey, event.AggregateID, attempt); err != nil {
+			return err
+		}
+	}
 	if event != nil && event.Type == "workspace.created" {
 		if err := checkPurgeReservation(ctx, tx, workspaceKey); err != nil {
 			return err

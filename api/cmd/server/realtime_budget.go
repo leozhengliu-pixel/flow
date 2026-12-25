@@ -61,9 +61,6 @@ type realtimePendingEvent struct {
 func eventKey(event domain.RealtimeEvent) realtimeEventKey {
 	return realtimeEventKey{event.ID, event.Type, unsafe.Pointer(unsafe.SliceData(event.Payload)), cap(event.Payload)}
 }
-func (b *realtimeBudget) retainEvent(event domain.RealtimeEvent) bool {
-	return b.retainEventWithReservation(event, 0) == 0
-}
 
 // retainEventWithReservation transfers an owned work reservation to the frame.
 // On failure it leaves the reservation intact and returns the required bytes.
