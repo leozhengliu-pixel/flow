@@ -560,7 +560,11 @@ func TestLabelDeletionSavedViewPostimage(t *testing.T) {
 	ctx, ws, id := t.Context(), f.data.Workspace.URLKey, labels[0].ID
 	tx := beginFenceTx(t, f.SQLiteStore)
 	defer tx.Rollback()
-	view := domain.SavedView{ID: "view-label", Name: "v\x001", Filters: json.RawMessage(`{"labelIds":["` + id + `"]}`)}
+	name := "v\x001"
+	if f.dialect == "postgres" {
+		name = "v1" // PostgreSQL cannot store a record with a NUL.
+	}
+	view := domain.SavedView{ID: "view-label", Name: name, Filters: json.RawMessage(`{"labelIds":["` + id + `"]}`)}
 	journalScalePut(t, tx, ws, "savedViews", view.ID, view)
 	_, changes, _, err := f.labelDeletionWrite(ctx, tx, ws, "label.deleted", id, false, func(data *domain.Bootstrap) error {
 		data.Labels = nil
