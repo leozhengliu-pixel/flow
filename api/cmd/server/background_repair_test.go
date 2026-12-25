@@ -206,3 +206,43 @@ func TestBackgroundRepairLifetime(t *testing.T) {
 		})
 	}
 }
+
+// Let the next commit arrive after a successful refresh but before its
+// worker releases the slot. Only the writer pauses between bursts.
+func TestBackgroundRepairProgress(t *testing.T) {
+	var attempts atomic.Int64
+	next := make(chan struct{})
+	prev := diagnoseWorkspaceReload
+	t.Cleanup(func() { diagnoseWorkspaceReload = prev })
+	f, d := repairFixture(t)
+	defer close(next)
+	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, trace store.WorkspaceReloadTrace, err error) {
+		attempts.Add(int64(trace.DeltaAttempts))
+		if err != nil || trace.FullAttempts != 0 {
+			t.Errorf("repair: %v, full %d", err, trace.FullAttempts)
+		}
+		if !f.repository.WorkspaceUnpublished(d.workspace) {
+			<-next
+		}
+	}
+	current := 0
+	for burst := range 20 {
+		tick := time.NewTicker(10 * time.Millisecond)
+		for i := range 10 {
+			<-tick.C
+			missRepairSave(t, f, d, burst*10+i)()
+			select {
+			case next <- struct{}{}:
+			default:
+			}
+		}
+		tick.Stop()
+		<-time.After(20 * time.Millisecond)
+		if !f.repository.WorkspaceUnpublished(d.workspace) && f.repository.InstalledWorkspaceCurrent(t.Context(), d.workspace) {
+			current++
+		}
+	}
+	if n := attempts.Load(); current < 18 || n < 18 || n > 400 {
+		t.Fatalf("current %d/20 after writer pauses, attempts %d", current, n)
+	}
+}

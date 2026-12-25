@@ -575,6 +575,15 @@ func (s *SQLiteStore) installFromPublication(ctx context.Context, workspace stri
 		return err
 	}
 	defer prepared.close()
+	if repair && trace != nil && !trace.RepairAdvanced {
+		// A successful swap can also discard a displaced candidate. Count
+		// only this build becoming the installed or private derivation base.
+		defer func() {
+			coldPublishKnownMu.Lock()
+			trace.RepairAdvanced = coldPublishKnownStates[coldLabelCacheKey{r, workspace}].state == prepared.state
+			coldPublishKnownMu.Unlock()
+		}()
+	}
 	if hook := residentReloadBeforeInstall.Load(); hook != nil {
 		(*hook)()
 	}

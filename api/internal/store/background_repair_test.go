@@ -69,7 +69,8 @@ func TestBackgroundRepairMovedRevision(t *testing.T) {
 	hook := func() { residentReloadBeforeInstall.Store(nil); writerPeerChange(t, f, ws, 2) }
 	residentReloadBeforeInstall.Store(&hook)
 	defer residentReloadBeforeInstall.Store(nil)
-	done := run(t.Context())
+	var trace WorkspaceReloadTrace
+	done := run(WithWorkspaceReloadTrace(t.Context(), &trace))
 	residentReloadBeforeInstall.Store(nil)
 	if done || !view.WorkspaceUnpublished(ws) {
 		t.Fatal("the moved revision needs another check")
@@ -79,7 +80,7 @@ func TestBackgroundRepairMovedRevision(t *testing.T) {
 		t.Fatal("no derivation base")
 	}
 	defer base.source.Release()
-	if !base.buildOnly || view.InstalledWorkspaceCurrent(t.Context(), ws) {
+	if !trace.RepairAdvanced || !base.buildOnly || view.InstalledWorkspaceCurrent(t.Context(), ws) {
 		t.Fatal("expected the completed revision as a private base only")
 	}
 	if !run(t.Context()) || view.WorkspaceUnpublished(ws) {

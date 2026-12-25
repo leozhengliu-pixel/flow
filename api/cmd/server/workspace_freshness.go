@@ -52,6 +52,7 @@ type workspaceReload struct {
 	// A reader can interrupt the optional attempt and its retry delay.
 	cancelSave  context.CancelFunc
 	reader      chan struct{}
+	progress    bool
 	savePending bool // another save asked for a refresh during this load
 }
 
@@ -384,10 +385,11 @@ func (s *server) startPeerRefreshLocked(workspace string, syncPeer func(context.
 			workerCtx, cancel := context.WithTimeout(store.WithPeerInstall(s.workerContext()), workspaceReloadTimeout)
 			defer cancel()
 			var trace store.WorkspaceReloadTrace
-			if diagnoseWorkspaceReload != nil {
+			if load.reader != nil || diagnoseWorkspaceReload != nil {
 				workerCtx = store.WithWorkspaceReloadTrace(workerCtx, &trace)
 			}
 			err := syncPeer(workerCtx, workspace)
+			load.progress = trace.RepairAdvanced
 			if diagnoseWorkspaceReload != nil {
 				diagnoseWorkspaceReload(load.started, 0, trace, err)
 			}
@@ -443,9 +445,12 @@ func (s *server) retryRepairLocked(workspace string, load *workspaceReload) {
 		v.retries[workspace] = retry
 	}
 	// A mark during an ordinary reader gets its first attempt promptly.
-	// An interrupted or unsuccessful worker yields the slot for longer.
+	// Four attempts take at least 42 ms. Progress resets the pause even
+	// if another commit has already requested the next round.
 	delay := 2 * time.Millisecond
-	if load.reader != nil {
+	if load.progress {
+		retry.delay = 0
+	} else if load.reader != nil {
 		delay = min(time.Second, max(100*time.Millisecond, 2*retry.delay))
 		retry.delay = delay
 	}

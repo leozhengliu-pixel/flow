@@ -170,6 +170,7 @@ dialect	./cmd/server	TestBackgroundOutputScope
 dialect	./cmd/server	TestBackgroundRepairBackoff
 dialect	./cmd/server	TestBackgroundRepairLifetime
 dialect	./cmd/server	TestBackgroundRepairOverlap
+dialect	./cmd/server	TestBackgroundRepairProgress
 dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestBodyAuthorizationOutcomes
