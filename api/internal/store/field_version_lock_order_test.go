@@ -26,7 +26,7 @@ func TestResyncFieldVersionLockOrder(t *testing.T) {
 			return err
 		}
 		defer tx.Rollback()
-		return tx.invalidateFieldVersions(t.Context(), "workspace_key=?", ws)
+		return tx.invalidateFieldVersions(t.Context(), "workspace_key=?", []any{ws})
 	})
 	if !strings.Contains(metadataRootVersionTrigger("postgres", "UPDATE"), "ORDER BY f.name") {
 		t.Fatal("root update has no field order")
