@@ -198,7 +198,7 @@ func (s *SQLiteStore) FinishPersonalDataExport(ctx context.Context, id, objectKe
 	if count, err := result.RowsAffected(); err == nil && count == 0 {
 		return ErrPersonalDataExportGone
 	}
-	return tx.Commit()
+	return nil
 }
 
 // LivePersonalDataExports lists the exports of userIDs that are queued,
