@@ -1595,6 +1595,7 @@ dialect	./internal/store	TestAuthzEpochLockPolicyWriterExcludesSharedWriters
 dialect	./internal/store	TestAuthzEpochLockPolicyWritersDoNotDeadlock
 dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
 dialect	./internal/store	TestBackgroundRepairCoverage
+dialect	./internal/store	TestBackgroundRepairFollowedSave
 dialect	./internal/store	TestBackgroundRepairMovedRevision
 dialect	./internal/store	TestBackgroundRepairPartialInstall
 dialect	./internal/store	TestBackgroundRepairUnknownCommit

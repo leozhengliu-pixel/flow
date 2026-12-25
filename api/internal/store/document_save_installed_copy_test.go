@@ -107,7 +107,7 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.view.installedLacksSave(t.Context(), f.ws, &metadataCommitStamp{value: stamp, ready: true}) {
+	if f.view.installedLacksSave(t.Context(), f.ws, &metadataCommitStamp{value: stamp, ready: true}, false) {
 		t.Error("the refreshed copy holds the save")
 	}
 }
