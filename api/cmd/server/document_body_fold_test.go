@@ -42,7 +42,11 @@ func checkDocumentFold(t *testing.T, f initiativeLinkFixture, head store.Documen
 	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
 		t.Fatalf("pending receipts: %d, %v", len(receipts), err)
 	}
-	doc := f.storedDocument(t, head.RecordID)
+	checkFoldedDocument(t, f.storedDocument(t, head.RecordID), author)
+}
+
+func checkFoldedDocument(t *testing.T, doc domain.Document, author string) {
+	t.Helper()
 	if doc.Content != "Accepted text" || len(doc.Revisions) == 0 || doc.Revisions[0].Author.ID != author || !slices.Contains(doc.Revisions[0].AuthorIDs, author) {
 		t.Fatalf("folded content %q, revisions %+v", doc.Content, doc.Revisions)
 	}
@@ -106,6 +110,43 @@ func TestDocumentBodyFoldWithInlineCollections(t *testing.T) {
 			inlineCollections(t, f, db, "repeated", field)
 			checkDocumentFold(t, f, head, author)
 			storedInline(t, f, db, field)
+		})
+	}
+}
+
+// Archiving a destination changes who can open the document. A fold
+// still installs the text accepted before the archive.
+func TestDocumentBodyFoldAfterArchiveAndDeparture(t *testing.T) {
+	for _, target := range []string{"team", "project"} {
+		t.Run(target, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			client, author := f.join(t, "Writer", "member", f.private)
+			input := map[string]any{"title": "Before", "teamIds": []string{f.private}}
+			var project string
+			if target == "project" {
+				project = f.project(t, "Destination", f.private)
+				input = map[string]any{"title": "Before", "projectIds": []string{project}}
+			}
+			doc := authRequest[domain.Document](t, client, http.MethodPost, f.host.URL+"/api/documents", input, f.key, http.StatusCreated)
+			head := queueDocumentFold(t, f, doc.ID, author.ID)
+			if err := f.repository.RemoveMember(t.Context(), f.data.Workspace.ID, author.ID); err != nil {
+				t.Fatal(err)
+			}
+			if target == "project" {
+				f.patch(t, "/api/projects/"+project, map[string]any{"archived": true})
+				checkDocumentFold(t, f, head, author.ID)
+				return
+			}
+			workspace := f.host.URL + "/api/workspaces/" + f.key
+			authRequest[any](t, f.admin, http.MethodDelete, workspace+"/teams/"+f.private, nil, "", http.StatusNoContent)
+			if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
+				t.Fatal(err)
+			}
+			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
+				t.Fatalf("pending receipts: %d, %v", len(receipts), err)
+			}
+			authRequest[any](t, f.admin, http.MethodPost, workspace+"/deleted-teams/"+f.private+"/restore", nil, "", http.StatusOK)
+			checkFoldedDocument(t, f.storedDocument(t, doc.ID), author.ID)
 		})
 	}
 }
