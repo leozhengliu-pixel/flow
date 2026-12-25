@@ -1094,6 +1094,14 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 			source.Release()
 		}
 	}()
+	// Keys that this load removes while a writer still marks them. Confirm
+	// their removal in SQL, also after the locks are gone.
+	removed := map[string]*unpublishedWrite{}
+	defer func() {
+		for key, mark := range removed {
+			s.checkAbsentMark(key, mark)
+		}
+	}()
 	if base != nil {
 		if err := lock[0](ctx); err != nil {
 			return err
@@ -1130,6 +1138,11 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		key, mark := k.(string), value.(*unpublishedWrite)
 		if retired(key) && mark.sequence <= beforeMarks {
 			r.forgetUnpublishedMark(key, sources[key] != nil)
+		} else if r.logical[key] == nil && !mark.absent {
+			absent := *mark
+			absent.absent = true
+			r.unpublished.Store(key, &absent)
+			removed[key] = &absent
 		} else if r.logical[key] != nil && (sources[key] == nil || retired(key)) && !mark.passive {
 			r.wakeRepair(key)
 		}
