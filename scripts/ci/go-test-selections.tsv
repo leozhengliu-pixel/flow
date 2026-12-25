@@ -421,6 +421,7 @@ dialect	./cmd/server	TestDocumentUpdateLargePeerMergeDifferential
 dialect	./cmd/server	TestDocumentUpdateLargePeerMergeLimitedDifferential
 dialect	./cmd/server	TestDocumentUpdatePeerDifferential
 dialect	./cmd/server	TestDocumentUpdatePermissionDifferential
+dialect	./cmd/server	TestDocumentWebhookOnReplicaBehind
 dialect	./cmd/server	TestDocumentWithAnEmptyProject
 dialect	./cmd/server	TestDocumentWritesOfInlineDocuments
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
@@ -1885,6 +1886,8 @@ dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
 dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
+dialect	./internal/store	TestEventReceiversEmptyWebhooks
+dialect	./internal/store	TestEventReceiversInlineWebhooks
 dialect	./internal/store	TestEventReceiversOnReplicaBehind
 dialect	./internal/store	TestEventReceiversRefusedWithoutWorkRoom
 dialect	./internal/store	TestEventReceiversStatementsStayConstant
