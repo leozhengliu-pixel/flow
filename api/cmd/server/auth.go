@@ -1011,6 +1011,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeAuthenticationPolicy(w, r, data, role) {
 		return false
 	}
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && read.browser {
+		read.browserPolicyChecked = true
+	}
 	if r.Method == http.MethodPost {
 		if _, upload := scaleEscapedRouteParts(r, "/api/documents/{id}/attachments"); upload {
 			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)

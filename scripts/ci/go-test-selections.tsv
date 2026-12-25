@@ -800,6 +800,7 @@ dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
+dialect	./cmd/server	TestPinnedRequestStateChanges
 dialect	./cmd/server	TestPinnedRequestStatements
 dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointProjectCreateCredentialBoundary
