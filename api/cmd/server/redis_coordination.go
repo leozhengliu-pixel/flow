@@ -377,7 +377,7 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 		if all || one {
 			version, versionErr = s.sharedWorkspaceVersion(ctx, workspace)
 		}
-		if one && !all && versionErr == nil && version > 0 && s.workspaceVersions.current(workspace) >= version && s.store.HasWorkspace(workspace) && s.store.InstalledWorkspaceCurrent(ctx, workspace) {
+		if one && !all && versionErr == nil && version > 0 && s.workspaceVersions.current(workspace) >= version && s.store.HasWorkspace(workspace) {
 			// A request already reloaded past these changes (ensureCurrentWorkspace).
 			one = false
 		}
@@ -386,11 +386,7 @@ func (s *server) applyLegacyRemoteEvents(workspace string) {
 		} else if one {
 			if s.store.BoundedMetadataEnabled() && versionErr == nil && version > 0 {
 				if !s.installedLegacyProjectBatch(ctx, workspace, batch) {
-					target := version
-					if target <= s.workspaceVersions.current(workspace) {
-						target = 0
-					}
-					err = s.reloadWorkspaceTarget(ctx, workspace, target, batch)
+					err = s.reloadWorkspaceTarget(ctx, workspace, version, batch)
 				}
 			} else {
 				err = s.store.ReloadWorkspace(ctx, workspace)

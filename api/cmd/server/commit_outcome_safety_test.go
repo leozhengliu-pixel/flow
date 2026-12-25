@@ -43,6 +43,14 @@ func TestUnknownCommitNeverAnsweredAsNotSavedOrRetried(t *testing.T) {
 				t.Fatalf("protocolStoreFailure(%v) = (%d, %q, Retry-After=%q), want (0, \"\", \"\")", tc.err, status, detail, w.Header().Get("Retry-After"))
 			}
 			w = httptest.NewRecorder()
+			if writeReceiverConflict(w, tc.err) || writeStoreReadUnavailable(w, tc.err) || w.Header().Get("Retry-After") != "" || w.Body.Len() != 0 {
+				t.Fatalf("unknown commit %v answered as retryable: %d %q", tc.err, w.Code, w.Body.String())
+			}
+			writeReceiverFailure(w, tc.err, "save failed")
+			if w.Code != http.StatusInternalServerError || w.Header().Get("Retry-After") != "" {
+				t.Fatalf("writeReceiverFailure(%v) = %d Retry-After=%q", tc.err, w.Code, w.Header().Get("Retry-After"))
+			}
+			w = httptest.NewRecorder()
 			writeStoreFailure(w, tc.err, "save failed")
 			if w.Code != http.StatusInternalServerError || w.Header().Get("Retry-After") != "" || strings.Contains(strings.ToLower(w.Body.String()), "not saved") {
 				t.Fatalf("writeStoreFailure(%v) = %d Retry-After=%q body=%q", tc.err, w.Code, w.Header().Get("Retry-After"), w.Body.String())

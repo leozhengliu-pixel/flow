@@ -84,11 +84,11 @@ func TestProjectInstallReceiptRename(t *testing.T) {
 		t.Fatalf("ordinary edit did not install an exact source: current=%t err=%v", state.Current, err)
 	}
 	before := reloads.Load()
-	for range 2 {
+	for _, want := range []int64{1, 0} {
 		probes := request(http.MethodGet, "")
 		applied := s.workspaceVersions.current(ws)
-		if count := reloads.Load() - before; probes != 1 || applied != shared || count != 0 {
-			t.Fatalf("protected read probes=%d want=1 applied=%d shared=%d reloads=%d", probes, applied, shared, count)
+		if count := reloads.Load() - before; probes != want || applied != shared || count != 0 {
+			t.Fatalf("protected read probes=%d want=%d applied=%d shared=%d reloads=%d", probes, want, applied, shared, count)
 		}
 	}
 }

@@ -123,7 +123,7 @@ func writeStoreConflict(w http.ResponseWriter, err error) bool {
 
 // Delivery clients can retry a temporary failure but treat a 409 as final.
 func writeReceiverConflict(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, store.ErrConcurrentWrite) {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) || !errors.Is(err, store.ErrConcurrentWrite) {
 		return false
 	}
 	status, detail := protocolStoreFailure(w, err)
@@ -217,6 +217,9 @@ func databaseReadUnavailable(err error) bool {
 }
 
 func writeStoreReadUnavailable(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		return false
+	}
 	if storeReadRetryAfter(err) > 0 {
 		if r := apiErrorRequest(w); r != nil && isPublicDirectoryRequest(r) {
 			logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)
