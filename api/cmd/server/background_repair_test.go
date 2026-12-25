@@ -407,8 +407,10 @@ func TestBackgroundRepairReaderPause(t *testing.T) {
 	defer f.repository.SetSaveCatchUpSink(f.service.startSaveCatchUp, f.service.copyFollowsPeers)
 	defer missRepairSave(t, f, d, 1)()
 	synctest.Test(t, func(t *testing.T) {
-		s := &server{store: f.repository}
+		s := &server{}
 		defer s.backgroundWork().stop()
+		// The store closes outside this clock and must not wait for its channels.
+		s.store = f.repository
 		load := s.startPeerRefresh(d.workspace, nil)
 		synctest.Wait()
 		v := &s.workspaceVersions
