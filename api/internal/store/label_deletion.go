@@ -246,8 +246,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		if err != nil || bytes.Equal(updated, before) {
 			return err
 		}
-		logical := updated
-		if err := reserve(4*uint64(len(logical)) + uint64(len(key.key)) + 512); err != nil {
+		if err := reserve(4*uint64(len(updated)) + uint64(len(key.key)) + 512); err != nil {
 			return err
 		}
 		if len(updated) == 0 {
@@ -263,7 +262,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		if err == nil {
-			remember(key.field, key.key, logical)
+			remember(key.field, key.key, updated)
 		}
 		return err
 	}, work); err != nil {
