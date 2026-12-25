@@ -92,8 +92,17 @@ func TestMySQLAccountTriggerLockOrder(t *testing.T) {
 		requireLockRace(t, f, epoch(low), epoch(high), " FOR UPDATE", func() error { return update("next-" + user.Email) })
 	})
 	for _, spec := range recordJournalTriggerSpecs("mysql") {
-		if (spec.table == "auth_users" || spec.table == "auth_sessions" || spec.table == "auth_session_security") && !strings.Contains(spec.body, "ORDER BY CAST(workspace_id AS BINARY)") {
+		if spec.table != "auth_users" && spec.table != "auth_sessions" && spec.table != "auth_session_security" {
+			continue
+		}
+		if !strings.Contains(spec.body, "ORDER BY CAST(workspace_id AS BINARY)") {
 			t.Errorf("missing workspace order in %s", spec.name)
+		}
+		if f.RecordJournalCapture() == RecordJournalCaptureTriggers {
+			var body string
+			if err := f.db.QueryRowContext(ctx, "SELECT action_statement FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?", spec.name).Scan(&body); err != nil || body != mysqlRecordJournalTriggerBody(spec) {
+				t.Errorf("installed trigger %s: %v", spec.name, err)
+			}
 		}
 	}
 }
