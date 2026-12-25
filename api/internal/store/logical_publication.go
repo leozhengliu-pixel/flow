@@ -196,11 +196,7 @@ func (p *metadataLogicalPublication) Install() error {
 			} else {
 				traceMark(p.ctx, "issue-create-committed")
 			}
-			if !p.store.writeMu.TryLock() {
-				p.store.markUnpublished(p.workspace)
-				p.Close()
-				return nil
-			}
+			p.store.writeMu.Lock()
 			traceLocked(p.ctx)
 			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, false, p.issueDeleteInstall && p.last)
 			traceUnlocked(p.ctx)

@@ -382,7 +382,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Both logical and resident-policy installs check the sum on the live pool.
 		// The helper masks inherited snapshots and retains only the decision, never the reader.
 		// Session creation uses the same expected-source swap as summary writes after commit.
-		"logical_publication.go": "602b182f0012b6f4fc39c7b35e70f437c387c8a1bf8c996b8c7cc24c4522cfee",
+		"logical_publication.go": "324634942904f1f307a7980c8573ed507a37ddb7aeaa91f895a501958001c0d6",
 		// The editor binds the membership query to its own SQL snapshot.
 		// Its application read belongs to the attempt. Only the epoch
 		// accompanies the policy to check the notification directory.

@@ -72,7 +72,7 @@ var auditedWriteLockSites = map[string]int{
 	"personal_data.go ScrubPersonCopies LockContext":                           1,
 	"project_progress_backfill.go backfillInstalledProjectProgress Lock":       1,
 	"project_progress_records.go backfillWorkspaceProjectProgress Lock":        1,
-	"logical_publication.go Install TryLock":                                   1,
+	"logical_publication.go Install Lock":                                      1,
 	"project_summary_write.go writeProjectSummary LockContext":                 1,
 	"pulse_summary_write.go CommitPulseSummaries LockContext":                  1,
 	"pulse_summary_write.go refreshPulseSummaryCursor LockContext":             1,
