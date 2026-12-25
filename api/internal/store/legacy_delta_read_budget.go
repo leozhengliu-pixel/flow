@@ -249,22 +249,6 @@ func (b *legacyMetadataDeltaReadBudget) lockRecords(ctx context.Context, tx *sql
 			return nil, err
 		}
 	}
-	if field == "projects" {
-		work, err := tx.expandRebaseProjects(ctx, workspace, stored, b.owner.store)
-		if err != nil {
-			return nil, err
-		}
-		if work != nil {
-			// Attach the retained image only after all SQL has finished.
-			b.owner.mu.Lock()
-			defer b.owner.mu.Unlock()
-			if b.owner.closed {
-				work.Close()
-				return nil, errMetadataLogicalClosed
-			}
-			b.owner.release = append(b.owner.release, work.Close)
-		}
-	}
 	return stored, nil
 }
 
@@ -277,12 +261,7 @@ func (b *legacyMetadataDeltaReadBudget) syncRecords(ctx context.Context, tx *sql
 	query := "SELECT " + b.headerColumn("field", 256) + "," + b.headerColumn("record_key", MetadataRecordPageMaxBytes) +
 		",collection_order FROM workspace_metadata_records WHERE workspace_key=?"
 	args := []any{workspace}
-	if fields == nil {
-		// Project-owned rows are absent from the root's collection manifest.
-		// Only the parent project delta may remove them.
-		query += " AND field<>?"
-		args = append(args, projectMilestoneField)
-	} else {
+	if fields != nil {
 		if len(fields) == 0 {
 			return nil
 		}

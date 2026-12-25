@@ -82,7 +82,7 @@ func (s *SQLiteStore) QueryProjectDirectoryWithAccess(ctx context.Context, acces
 func (s *SQLiteStore) queryProjectDirectoryAdapter(ctx context.Context, query ProjectRecordQuery) (ProjectRecordPage, error) {
 	// The installed legacy copy includes display normalization and live counts.
 	// Keep using it until those overlays have their own indexed contracts.
-	if _, installed := s.projectSnapshot(query.Workspace); installed || s.db == nil || s.db.projectSplitReads.Load() {
+	if _, installed := s.projectSnapshot(query.Workspace); installed || s.db == nil {
 		return s.queryProjectDirectoryLegacy(ctx, query)
 	}
 	status, err := s.MetadataCatalogStatus(ctx, query.Workspace, "projects")

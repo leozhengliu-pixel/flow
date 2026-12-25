@@ -36,16 +36,4 @@ func TestWorkspaceReloadGenerationTrace(t *testing.T) {
 		}
 		coldIncrementalAssertExact(t, peer, view, ws, "journal generation changed")
 	})
-	t.Run("inexact", func(t *testing.T) {
-		peer, view, ws := summaryCompactFixture(t)
-		ctx := t.Context()
-		// The fixture retains an embedded baseline across the switch to
-		// compact children. Its journal generation did not change.
-		var trace WorkspaceReloadTrace
-		err := view.ReloadWorkspace(WithWorkspaceReloadTrace(WithPeerInstall(ctx), &trace), ws)
-		if err != nil || trace.Fallback != "inexact" || trace.DeltaAttempts != 1 || trace.FullAttempts != 1 {
-			t.Fatalf("trace=%+v err=%v", trace, err)
-		}
-		coldIncrementalAssertExact(t, peer, view, ws, "project layout changed")
-	})
 }

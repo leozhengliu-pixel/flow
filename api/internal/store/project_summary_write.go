@@ -88,7 +88,6 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 	// A retry revalidates the actor but must not treat another request's
 	// later workspace selection as an instruction to switch back.
 	keepSelection := false
-	var catalog projectCatalogAttempt
 	called := false
 	// Bind the project body, directory and root image to the versions
 	// read with the header. SQLite already pins reads in its transaction.
@@ -279,23 +278,12 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			if err := lock(); err != nil {
 				return err
 			}
-			// The parent is locked. Pin the split phase until commit, even
-			// though the two summary fields never rewrite a child row.
-			dual, err := a.tx.pinProjectWriter(ctx, a.workspace)
+			err := a.tx.checkProjectWriter(ctx, a.workspace)
 			if err != nil {
 				return err
 			}
-			if a.tx.projectSplit.id != a.base.workspaceID {
+			if a.tx.projectRoot.id != a.base.workspaceID {
 				return ErrConcurrentWrite
-			}
-			phase := a.tx.projectSplit.phase
-			if phase >= projectSplitCompact || f.summaryPhase >= projectSplitCompact {
-				if phase != f.summaryPhase || !f.summaryCompact && (phase == projectSplitComplete || id <= a.tx.projectSplit.checkpoint) {
-					return errProjectChildRows
-				}
-			}
-			if dual && f.blob {
-				return errProjectChildRows
 			}
 			a.recordFenced = true
 			traceMark(ctx, "summary-fenced")
@@ -305,9 +293,6 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			// The canonical row stays locked by this transaction until commit.
 			// Only this exact postimage may be projected before the checkpoint.
 			if !f.blob {
-				if f.member == nil && s.db.projectSplitReads.Load() && a.tx.projectSplit.phase >= projectSplitCompact {
-					a.tx.projectCatalogAttempt = &catalog
-				}
 				a.tx.patchedProject = &recordJournalDirty{workspace: workspace, field: "projects", id: id, source: "workspace_metadata_records"}
 			}
 			if f.member != nil {
@@ -554,10 +539,6 @@ func (f *projectResourceFence) summaryInputs(ctx context.Context, a *smallRecord
 		}
 		if field == "projects" {
 			*projectRaw = raw
-			raw, err = f.summaryProjectImage(ctx, a, raw)
-			if err != nil {
-				return err
-			}
 		}
 		work, err := metadataAggregatePayloadJSONWork(ctx, raw)
 		if err != nil {

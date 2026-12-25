@@ -1326,3 +1326,28 @@ func TestColdMetadataMutationPublishesIncrementally(t *testing.T) {
 		}
 	}
 }
+
+func TestColdPublishOrders(t *testing.T) {
+	before := map[string]coldPublishRecord{
+		"z": {order: -3},
+		"a": {order: 5},
+		"b": {order: 5},
+	}
+	for _, isMap := range []bool{false, true} {
+		for _, after := range []map[string]coldPublishRecord{
+			nil,
+			{"z": {order: -3}, "a": {order: 5}, "b": {order: 5, version: 9}},
+			{"z": {order: -3}, "a": {order: 5}, "c": {order: 5}},
+			{"z": {order: 6}, "a": {order: 5}, "b": {order: 5}},
+			{"z": {order: -3}, "a": {order: 5}, "b": {order: 5}, "d": {order: 4}},
+		} {
+			old, next := coldPublishOrders(before, after, isMap)
+			if !slices.Equal(old, coldPublishRecoveryOrder(before, isMap)) || !slices.Equal(next, coldPublishRecoveryOrder(after, isMap)) {
+				t.Fatalf("map=%v after=%v orders=%v %v", isMap, after, old, next)
+			}
+			if slices.Equal(old, next) && &old[0] != &next[0] {
+				t.Fatalf("map=%v after=%v sorted identical keys twice", isMap, after)
+			}
+		}
+	}
+}

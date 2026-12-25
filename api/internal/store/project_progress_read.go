@@ -100,19 +100,13 @@ func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, p
 	redacted := func(project domain.Project) bool {
 		return p != nil && p.selected() && slices.ContainsFunc(project.TeamIDs, func(team string) bool { return !p.teamAllowed(team) })
 	}
-	// Keep phase, storage shape, team visibility and history on the same
-	// snapshot. Fold phase into the existing root lookup.
 	var shape sql.NullString
-	var present, phase int
-	if err := tx.QueryRowContext(snapshot, `SELECT `+s.jsonText("data", metadataCollectionsKey+".projects")+`, CASE WHEN `+s.jsonText("data", "projects")+` IS NULL THEN 0 ELSE 1 END,
-		COALESCE((SELECT phase FROM project_split_state WHERE workspace_id=workspace_states.workspace_id),0)
-		FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&shape, &present, &phase); err != nil {
+	var present int
+	if err := tx.QueryRowContext(snapshot, `SELECT `+s.jsonText("data", metadataCollectionsKey+".projects")+`, CASE WHEN `+s.jsonText("data", "projects")+` IS NULL THEN 0 ELSE 1 END
+		FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&shape, &present); err != nil {
 		return nil, err
 	}
 	inline := present == 1 && shape.String != "array"
-	if phase < projectSplitEmbedded || phase > projectSplitComplete || phase >= projectSplitReadRows && inline {
-		return nil, ErrBoundedMetadataCoverage
-	}
 	authorize := func(project domain.Project, load func() error) error {
 		if project.ID != id || p != nil && !p.projectVisible(project) {
 			return nil
@@ -139,31 +133,9 @@ func (s *SQLiteStore) BeginProjectProgressRead(ctx context.Context, workspace, p
 		}
 		return authorize(project, func() error { return page.readJSON(snapshot, input, size) })
 	}
-	switch {
-	case phase >= projectSplitReadRows:
-		project, errHead := owner.readProjectSplitAuthority(snapshot, tx, workspace, id)
-		if errHead != nil {
-			return nil, errHead
-		}
-		err = authorize(project, func() error {
-			if phase == projectSplitReadRows {
-				return owner.readProjectSplitWindow(snapshot, tx, workspace, id, page)
-			}
-			mask := allProjectProgressFields
-			err := owner.withProjectSplitHeader(snapshot, tx, workspace, id, phase, func(_ legacySessionJSONPart, index *projectSplitCompactIndex) error {
-				if index.compact {
-					mask = index.marker.mask
-				}
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			return owner.readProjectSplitMaskedWindow(snapshot, tx, workspace, id, page, mask)
-		})
-	case inline:
+	if inline {
 		err = owner.visitInlineProgressProjects(snapshot, tx, workspace, visit)
-	default:
+	} else {
 		err = owner.withProgressRecord(snapshot, tx, workspace, id, visit)
 	}
 	if err == nil {
@@ -215,10 +187,6 @@ func (r *ResourceRead) visitInlineProgressProjects(ctx context.Context, tx *sqlT
 // One row may contain a large description and five legacy arrays. Transfer
 // large rows in chunks and materialize only the requested tuples.
 func (r *ResourceRead) withProgressRecord(ctx context.Context, tx *sqlTx, workspace, id string, visit func(io.ReaderAt, int64) error) error {
-	return r.withProjectParentRecord(ctx, tx, workspace, id, 0, visit)
-}
-
-func (r *ResourceRead) withProjectParentRecord(ctx context.Context, tx *sqlTx, workspace, id string, pageBytes int, visit func(io.ReaderAt, int64) error) error {
 	length := r.byteLength("data")
 	var size int64
 	var raw []byte
@@ -240,7 +208,7 @@ func (r *ResourceRead) withProjectParentRecord(ctx context.Context, tx *sqlTx, w
 	if err := spool.checkAppend(size); err != nil {
 		return err
 	}
-	reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: RecordKey{Kind: "projects", ID: id}, size: size, pageBytes: pageBytes}
+	reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: RecordKey{Kind: "projects", ID: id}, size: size}
 	count, err := io.CopyBuffer(spool, reader, make([]byte, metadataRecordChunkBytes))
 	if err != nil {
 		return err
@@ -328,10 +296,6 @@ func (s *SQLiteStore) pendingProjectProgressIDs(ctx context.Context, workspace s
 		return slices.Compact(ids), err
 	}
 	condition := firstProjectProgressSampleSQL(s.dialect) + " IS NULL"
-	if s.db.projectSplitReads.Load() {
-		marker := s.jsonText("data", projectSplitCompactKey)
-		condition = "((" + marker + " IS NULL AND " + condition + ") OR (" + marker + " IS NOT NULL AND " + s.compactProgressFilter(false, true) + "))"
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+condition, workspace)
 	if err != nil {
 		return nil, err

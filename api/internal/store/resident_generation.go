@@ -152,15 +152,8 @@ func (b *residentImageBuilds) lockContext(ctx context.Context, workspace string)
 	return unlock, err
 }
 
-type queuedReloadKey struct{}
-
-// A predecessor might already have installed our target. This hint is
-// neither a freshness certificate nor permission to skip the queue.
 func (b *residentImageBuilds) lockReload(ctx context.Context, workspace string) (context.Context, func(), error) {
-	unlock, queued, err := b.lockWithQueue(ctx, workspace)
-	if err == nil && (queued || ctx.Value(queuedReloadKey{}) != nil) {
-		ctx = context.WithValue(ctx, queuedReloadKey{}, queued)
-	}
+	unlock, _, err := b.lockWithQueue(ctx, workspace)
 	return ctx, unlock, err
 }
 

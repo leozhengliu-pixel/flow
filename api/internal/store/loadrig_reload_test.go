@@ -3,7 +3,6 @@
 package store
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,29 +11,13 @@ import (
 )
 
 func TestLoadRigReloadRefusal(t *testing.T) {
-	_, view, ws := summaryCompactFixture(t)
-	ctx := t.Context()
-	before := LoadRigColdCounters()
-	if err := view.tryReloadKnownPublication(ctx, ws, true); !errors.Is(err, errColdPublishInexact) {
-		t.Fatal("expected compact phase transition to need a full reload", err)
-	}
-	after := LoadRigColdCounters()
-	var count int64
-	for k, n := range after {
-		if strings.HasPrefix(k, "delta.peer.") {
-			count += n - before[k]
-		}
-	}
-	if count != 1 {
-		t.Fatalf("peer refusals = %d", count)
-	}
 	for _, tc := range []struct {
 		err          error
 		lane, reason string
 	}{
-		{coldPublishInexact("project journal outside window"), "writer", "window"},
-		{coldPublishInexact("unsettled project journal"), "peer", "unsettled"},
-		{fmt.Errorf("private detail: %w", coldPublishInexact("project baseline changed")), "peer", "other"},
+		{coldPublishInexact("manifest presence changed"), "writer", "layout"},
+		{coldPublishInexact("journal generation changed"), "peer", "generation"},
+		{fmt.Errorf("private detail: %w", coldPublishInexact("journal generation changed")), "peer", "other"},
 		{coldPublishInexact("root: private detail"), "writer", "other"},
 	} {
 		key := "delta." + tc.lane + "." + tc.reason

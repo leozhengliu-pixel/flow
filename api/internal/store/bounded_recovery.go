@@ -598,32 +598,13 @@ func (s *SQLiteStore) readResidentWorkspaceAdmitted(ctx context.Context, tx *sql
 	return s.readResidentWorkspacePolicy(ctx, tx, workspace, reserve, false)
 }
 
-// The parent remains complete through the read-rows phase. Milestone
-// rows remain outside the top-level collections even after compaction.
-// The logical reader expands them, the policy projection excludes them.
-// Only widen the physical coverage predicate, never the manifest or the
-// set of fields to hydrate. The phase lookup is uncorrelated and shares
-// the recovery snapshot, including when publication borrows the root.
-func recoveryRecordFields(dialect, workspace string, shapes map[string]string) (string, []any) {
+func recoveryRecordFields(shapes map[string]string) (string, []any) {
 	names := make([]string, 0, len(shapes))
 	for name := range shapes {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	clause, args := bindList("field", names)
-	if shapes["projects"] != "array" {
-		return clause, args
-	}
-	mirror := "field=?"
-	args = append(args, projectMilestoneField)
-	if dialect == "mysql" {
-		mirror = "CAST(field AS BINARY)=? AND CAST(workspace_key AS BINARY)=?"
-		args = append(args, workspace)
-	}
-	clause += " OR (" + mirror + ` AND EXISTS (
-		SELECT 1 FROM workspace_states w JOIN project_split_state p ON p.workspace_id=w.workspace_id
-		WHERE w.workspace_key=? AND p.phase IN (?,?,?,?,?)))`
-	return clause, append(args, workspace, projectSplitDualWrite, projectSplitBackfill, projectSplitReadRows, projectSplitCompact, projectSplitComplete)
+	return bindList("field", names)
 }
 
 // When fields are selected for a SQL point read, auxiliary indexes and
@@ -695,7 +676,7 @@ func (s *SQLiteStore) readSelectedWorkspacePolicy(ctx context.Context, tx *sqlTx
 		}
 	}
 	if len(fieldsOnly) == 0 {
-		clause, values := recoveryRecordFields(tx.dialect, workspace, shapes)
+		clause, values := recoveryRecordFields(shapes)
 		var unknown string
 		err = tx.QueryRowContext(ctx, `SELECT field FROM workspace_metadata_records WHERE workspace_key=? AND NOT (`+clause+`) ORDER BY field,record_key LIMIT 1`, append([]any{workspace}, values...)...).Scan(&unknown)
 		if err == nil {
@@ -935,7 +916,6 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		}
 	}()
 	states := map[string]*coldPublishState{}
-	var reused *catalogProjectReuse
 	if initial {
 		var raw []byte
 		var size int
@@ -1017,15 +997,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 				}
 				var source *metadataLogicalSource
 				current, currentErr := s.retainMetadataLogicalSource(ctx, key)
-				var reuse bool
 				if currentErr == nil && !current.behind.Load() && current.Stamp() == stamp {
-					reuse, reused, err = s.catalogProjectSource(ctx, tx, base, workspaceCount, key, stamp, current)
-					if err != nil {
-						current.Release()
-						return fmt.Errorf("verify catalog source: %w", err)
-					}
-				}
-				if reuse {
 					source = current
 					if s.metadataResidency.requireCoverage {
 						err = s.validateResidentBackfill(ctx, tx, key)
@@ -1046,10 +1018,8 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 					return fmt.Errorf("recover logical workspace: %w", err)
 				}
 				sources[key] = source
-				if reused == nil {
-					if state := s.coldPublishReloadState(ctx, tx, key, source); state != nil {
-						states[key] = state
-					}
+				if state := s.coldPublishReloadState(ctx, tx, key, source); state != nil {
+					states[key] = state
 				}
 			} else {
 				data, stamp, cost, err = s.readResidentWorkspace(ctx, tx, key)
@@ -1064,9 +1034,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 			loaded++
 			workspaces[key], costs[key] = data, cost
 			stamps[key] = stamp
-			if reused != nil {
-				heads[key] = reused.head
-			} else if heads[key], err = residentJournalHead(ctx, tx, data.Workspace.ID); err != nil {
+			if heads[key], err = residentJournalHead(ctx, tx, data.Workspace.ID); err != nil {
 				return err
 			}
 		}
@@ -1121,16 +1089,6 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 			return err
 		}
 		defer s.writeMu.Unlock()
-		// Compact reuse is limited to a single-workspace catalog. All
-		// scanning has finished and the snapshot connection is closed.
-		if reused != nil {
-			if err := reused.boundary.checkProjectBoundary(ctx, s.db, reused.head); err != nil {
-				if errors.Is(err, errColdPublishInexact) {
-					return errResidentReloadRace
-				}
-				return err
-			}
-		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1140,9 +1098,6 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		return err
 	}
 	if base != nil && !base.unchanged(s) {
-		return errResidentReloadRace
-	}
-	if reused != nil && !reused.installBoundary() {
 		return errResidentReloadRace
 	}
 	s.workspaces, s.copyRevisions = workspaces, nil
@@ -1219,10 +1174,6 @@ var lockedFullReloads, installOnlyFullReloads atomic.Int64
 // builds the installed logical source of a workspace a test view does not
 // hold yet (a COLD rename's new key on a view that captured the old one).
 func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, workspace string, logical bool) error {
-	return s.recoverResidentWorkspace(ctx, workspace, logical, nil)
-}
-
-func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace string, logical bool, retry *fullReloadRetry) error {
 	ctx = trackMetadataWorkDemand(metadataLogicalUnpinnedContext(ctx))
 	optimistic, _ := ctx.Value(optimisticResidentReloadKey{}).(bool)
 	s.metadataResidency.mu.Lock()
@@ -1278,7 +1229,7 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 	}
 	if !optimistic {
 		if current, err := s.retainMetadataLogicalSource(ctx, workspace); err == nil {
-			exact := !current.behind.Load() && current.Stamp() == storedStamp && s.checkColdProjectReuse(ctx, tx, storedStamp) == nil
+			exact := !current.behind.Load() && current.Stamp() == storedStamp
 			current.Release()
 			if exact {
 				return tx.Commit()
@@ -1299,17 +1250,6 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 			return err
 		}
 		state = s.coldPublishReloadState(ctx, tx, workspace, image)
-		if optimistic && peerInstall(ctx) && s.db.projectSplitReads.Load() && image.projectBoundary.Load() == nil {
-			// A missing optional directory can still be safe before
-			// compaction. After it, a revision cannot cover child rows.
-			phase, err := s.coldProjectPhase(ctx, tx, image.Stamp())
-			if err != nil {
-				return err
-			}
-			if phase >= projectSplitCompact {
-				return errResidentReloadRace
-			}
-		}
 		return tx.Commit()
 	}
 	var older bool
@@ -1356,14 +1296,11 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 		}
 		markBuildPhase(ctx, "full.install")
 		defer s.writeMu.Unlock()
-		var boundary *coldPublishState
 		probe := ctx
 		if peerInstall(ctx) {
-			boundary = source.projectBoundary.Load()
 			probe = s.db.withCriticalReads(ctx)
 		}
-		beforeCompact := peerInstall(ctx) && boundary == nil && s.db.projectSplitReads.Load()
-		current, currentHead, currentGeneration, err := s.publicationStampAt(probe, workspace, data.Workspace.ID, boundary, head, beforeCompact)
+		current, currentHead, currentGeneration, err := s.readResidentPublicationStamp(probe, workspace, data.Workspace.ID)
 		if err != nil {
 			return err
 		}
@@ -1375,10 +1312,6 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 		winner := r.logical[workspace]
 		policy, applied := r.stamps[workspace], r.applied[workspace]
 		unchanged := winner == base && policy == baseStamp && applied == baseHead
-		// A local writer may have installed while we were building. Its
-		// receipt is only a lower bound, never evidence for the image.
-		replaced := retry != nil && peerInstall(ctx) && base != nil && winner != nil && winner != base &&
-			canRetryAfterLocalInstall(stamp, current, winner.committedStamp(), policy, applied, currentHead)
 		behind := winner != nil && winner.behind.Load()
 		r.mu.Unlock()
 		// The SQL stamp certifies the image, as for an incremental build.
@@ -1390,20 +1323,6 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 		older = unchanged && current != stamp && currentHead >= head && currentGeneration == generation && state != nil &&
 			s.canInstallOlderBuild(ctx, workspace, base, baseBehind, state, head, current)
 		if !older && (!unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation) {
-			if retry != nil && (unchanged || replaced) && base != nil && metadataStampPrecedes(stamp, current) &&
-				currentHead > head && currentGeneration == generation && state != nil &&
-				state.projectPhase == projectSplitComplete && state.generation == generation &&
-				state.settledProjectJournal(head) && state.journal.head == head {
-				// Transfer only the private, normalized source. The read transaction
-				// is closed and the policy and parser leases end with this attempt.
-				source.pinFenceState(workspace, state)
-				if source.fenceState.Load() == state {
-					retry.known = coldPublishKnown{source: source, state: state, buildOnly: true}
-					retry.base, retry.stamp, retry.head = winner, policy, applied
-					retry.behind, retry.floor = behind, current
-					source = nil
-				}
-			}
 			return errResidentReloadRace
 		}
 	}

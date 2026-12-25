@@ -447,85 +447,6 @@ func (p *legacyMetadataWritePlan) stageProjectProgress(ctx context.Context, valu
 	return p.frames.writeAggregateNode(legacyProjectProgressNode{header, body}, 0)
 }
 
-// Rebuild can replace the row objects after rebase. Keep only a reference
-// to an owned history frame in this plan's quota-limited spool. A callback
-// snapshot may omit history or predate the row lock.
-type projectProgressPreimage struct {
-	tx        *sqlTx
-	workspace string
-	history   metadataLogicalNode
-	storage   compactProgressTarget
-}
-
-func (p *legacyMetadataWritePlan) rememberProjectProgress(ctx context.Context, owner *ResourceRead, id string, header []byte, storage compactProgressTarget) error {
-	var omitted struct {
-		Omitted bool `json:"descriptionOmitted"`
-	}
-	if err := json.Unmarshal(header, &omitted); err != nil {
-		return err
-	}
-	if omitted.Omitted || !validProjectChildID(id) {
-		return errProjectSplitProgress
-	}
-	var old domain.Project
-	if err := readProgressFields(ctx, owner, bytes.NewReader(header), int64(len(header)), &old); err != nil {
-		return err
-	}
-	if old.ID != id {
-		return errProjectSplitProgress
-	}
-	old.StartDate = nil
-	if storage.phase >= projectSplitCompact {
-		if err := storage.validate(ctx, p.tx, p.workspaceID, id, &old); err != nil {
-			return err
-		}
-	}
-	if err := p.work.reserve(ctx, uint64(len(id))+512); err != nil {
-		return err
-	}
-	value := reflect.ValueOf(old)
-	if err := p.frames.auditJSONLocations(value); err != nil {
-		return err
-	}
-	node, err := p.frames.writeValue(value, 0, false)
-	if err != nil {
-		return err
-	}
-	if p.progressPreimages == nil {
-		p.progressPreimages = make(map[string]projectProgressPreimage)
-	}
-	p.progressPreimages[id] = projectProgressPreimage{p.tx, p.workspace, node, storage}
-	return nil
-}
-
-func (p *legacyMetadataWritePlan) syncStreamProjectProgress(ctx context.Context, id string, header []byte) error {
-	pre, ok := p.progressPreimages[id]
-	if !ok || pre.tx != p.tx || pre.workspace != p.workspace || pre.history.source != p.frames.storage {
-		return ErrConcurrentWrite
-	}
-	delete(p.progressPreimages, id)
-	owner := &ResourceRead{store: p.store}
-	defer owner.Close()
-	if err := owner.reserve(ctx, pre.history.cost); err != nil {
-		return err
-	}
-	value, err := pre.history.Value(ctx, int(pre.history.cost))
-	if err != nil {
-		return err
-	}
-	old := value.Interface().(domain.Project)
-	// Use the actual parent encoding: omitempty turns [] into an absent
-	// field. This header never contains the streamed description.
-	var next domain.Project
-	if err := readProgressFields(ctx, owner, bytes.NewReader(header), int64(len(header)), &next); err != nil {
-		return err
-	}
-	if old.ID != id || next.ID != id {
-		return errProjectSplitProgress
-	}
-	return p.store.writeProjectSplitProgress(ctx, p.tx, p.workspace, &old, &next)
-}
-
 func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, f *legacyMetadataWriteField, index int) (bool, error) {
 	if f.field.name == "projectUpdates" {
 		return p.rebaseProjectUpdateScheduleRow(ctx, f, index)
@@ -587,7 +508,7 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 	if err != nil {
 		return true, err
 	}
-	dual, err := p.tx.pinProjectWriter(ctx, p.workspace)
+	err = p.tx.checkProjectWriter(ctx, p.workspace)
 	if err != nil {
 		return true, err
 	}
@@ -616,7 +537,7 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 		// including native UTF-8 and time values. Compare before parsing any
 		// progress arrays or resolving display references from the SQL row.
 		const directBodyBytes = 32 << 10 // fits the rebase owner's base allowance
-		if nativeBody.cost <= directBodyBytes && p.tx.projectSplit.phase < projectSplitCompact {
+		if nativeBody.cost <= directBodyBytes {
 			body, err := nativeBody.Value(ctx, directBodyBytes)
 			if err != nil {
 				return true, err
@@ -628,11 +549,6 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 				return true, err
 			}
 			if bytes.Equal(raw, base) {
-				if dual {
-					if err := p.rememberProjectProgress(ctx, owner, row.id, raw, compactProgressTarget{}); err != nil {
-						return true, p.tx.failProjectSplit(err)
-					}
-				}
 				p.markProjectRebased(key)
 				return true, nil
 			}
@@ -647,46 +563,19 @@ func (p *legacyMetadataWritePlan) rebaseProjectProgressRow(ctx context.Context, 
 		if err := spool.checkAppend(size); err != nil {
 			return true, err
 		}
-		if dual && p.tx.dialect == "mysql" {
-			// REPEATABLE READ: a non-locking read can return an older row.
-			if err := p.readLockedLargeProject(ctx, row.id, size, spool); err != nil {
-				return true, err
+		reader := &canonicalMetadataReader{ctx: ctx, tx: p.tx, workspace: p.workspace, key: RecordKey{"projects", row.id}, size: size}
+		if copied, err := io.CopyBuffer(spool, reader, make([]byte, metadataRecordChunkBytes)); err != nil || copied != size {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
 			}
-		} else {
-			reader := &canonicalMetadataReader{ctx: ctx, tx: p.tx, workspace: p.workspace, key: RecordKey{"projects", row.id}, size: size}
-			if copied, err := io.CopyBuffer(spool, reader, make([]byte, metadataRecordChunkBytes)); err != nil || copied != size {
-				if err == nil {
-					err = io.ErrUnexpectedEOF
-				}
-				return true, err
-			}
-		}
-		input = spool
-	}
-	var storage compactProgressTarget
-	if p.tx.projectSplit.phase >= projectSplitCompact {
-		spool, err := newMetadataLogicalRecordSpool(ctx)
-		if err != nil {
 			return true, err
 		}
-		defer spool.Close()
-		storage, err = p.expandProgressInput(ctx, owner, row.id, input, size, spool)
-		if err != nil {
-			return true, p.tx.failProjectSplit(err)
-		}
-		if storage.compact {
-			input, size = spool, spool.bytes
-		}
+		input = spool
 	}
 	var rawBody metadataCollectionRange
 	raw, canonicalBody, err := legacyProjectCanonicalHeader(ctx, owner, p.frames, input, size, &rawBody)
 	if err != nil {
 		return true, err
-	}
-	if dual {
-		if err := p.rememberProjectProgress(ctx, owner, row.id, raw, storage); err != nil {
-			return true, p.tx.failProjectSplit(err)
-		}
 	}
 	sameStoredBody, err := legacyProjectStoredBodyEqual(ctx, owner, nativeBody, input, rawBody)
 	if err != nil {
@@ -1066,30 +955,11 @@ func (p *legacyMetadataWritePlan) writeProjectProgressRow(ctx context.Context, f
 			return true, nil
 		}
 	}
-	dual, err := p.tx.pinProjectWriter(ctx, p.workspace)
+	err = p.tx.checkProjectWriter(ctx, p.workspace)
 	if err != nil {
 		return true, err
 	}
-	if dual && right.FieldByName("DescriptionOmitted").Bool() {
-		return true, p.tx.failProjectSplit(errProjectSplitProgress)
-	}
-	physical := next
-	if p.tx.projectSplit.phase >= projectSplitCompact {
-		physical, err = p.progressStorageHeader(ctx, owner, row.id, next)
-		if err != nil {
-			return true, p.tx.failProjectSplit(err)
-		}
-	}
-	err = p.persistProjectProgressRow(ctx, owner, row.id, order, physical, body)
-	if dual {
-		if err == nil {
-			err = p.syncStreamProjectProgress(ctx, row.id, next)
-		}
-		if err != nil {
-			return true, p.tx.failProjectSplit(err)
-		}
-	}
-	return true, err
+	return true, p.persistProjectProgressRow(ctx, owner, row.id, order, next, body)
 }
 
 func (p *legacyMetadataWritePlan) persistProjectProgressRow(ctx context.Context, owner *ResourceRead, id string, order int, next []byte, body metadataLogicalNode) error {

@@ -142,9 +142,6 @@ func (s *SQLiteStore) readLogicalWorkspaceWithFinish(ctx context.Context, tx *sq
 			normalized.Release()
 			return domain.Bootstrap{}, copyStamp{}, 0, nil, errResidentReloadRace
 		}
-		if boundary := raw.projectBoundary.Load(); boundary != nil {
-			normalized.pinProjectBoundary(boundary)
-		}
 	}
 	markBuildPhase(ctx, "full.policy")
 	data, cost, err := s.metadataLogicalPolicyAdmitted(ctx, normalized, reserve)

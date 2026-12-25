@@ -12,7 +12,7 @@ import (
 func TestOAuthRefreshOutsideLocks(t *testing.T) {
 	for _, mode := range []string{"current", "delta", "no-base", "coordinator-race", "cancel", "callback"} {
 		t.Run(mode, func(t *testing.T) {
-			f, writer, ws := summaryCompactFixture(t)
+			f, writer, ws := projectHistoryFixture(t)
 			view := coldIncrementalReloadedView(t, f, ws)
 			write := func(value string) {
 				t.Helper()

@@ -44,43 +44,5 @@ func TestLegacyProjectEventCoverage(t *testing.T) {
 		}
 	}()
 	check(false)
-}
 
-func TestLegacyProjectEventAfterCompact(t *testing.T) {
-	f, writer, peer, ws := completeProjectInsertFixture(t)
-	ctx := t.Context()
-	if err := editSummary(summaryEditContext(ctx, f.data.Viewer), writer, ws, "arrived before notification", nil); err != nil {
-		t.Fatal(err)
-	}
-	state, err := writer.WorkspacePeerState(ctx, ws)
-	if err != nil || state.EventHead <= 0 || state.Pending {
-		t.Fatalf("writer state=%+v err=%v", state, err)
-	}
-	if peer.InstalledProjectEventsCover(ctx, ws, state.EventHead) {
-		t.Fatal("accepted a stale peer")
-	}
-	if err := peer.ReloadWorkspace(WithPeerInstall(ctx), ws); err != nil {
-		t.Fatal(err)
-	}
-	check := func(want bool) {
-		t.Helper()
-		if got := peer.InstalledWorkspaceCurrent(ctx, ws); got != want {
-			t.Fatalf("accepted successor=%t want=%t", got, want)
-		}
-		if got := peer.InstalledProjectEventsCover(ctx, ws, state.EventHead); got != want {
-			t.Fatalf("accepted=%t want=%t", got, want)
-		}
-	}
-	check(true)
-	if peer.InstalledProjectEventsCover(ctx, ws, state.EventHead+1) {
-		t.Fatal("accepted future events")
-	}
-	tx := projectSplitTx(t, f)
-	if err := writeContentRecord(ctx, tx, ws, "comment", "issue", domain.Comment{ID: "intervening", Body: "new head"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	check(false)
 }

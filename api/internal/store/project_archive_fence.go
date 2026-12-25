@@ -18,16 +18,13 @@ import (
 // settings can be synthesized from teams. Protect those inputs as well as
 // the versioned project rows, including the root's collection layout.
 type projectArchiveFence struct {
-	generation    string
-	head          int64
-	root          int64
-	epoch         sql.NullInt64
-	fields        map[string]int64
-	versions      map[RecordKey]int64
-	blob          map[RecordKey]bool
-	split         projectSplitState
-	sizes         map[RecordKey]int64
-	firstEmbedded string
+	generation string
+	head       int64
+	root       int64
+	epoch      sql.NullInt64
+	fields     map[string]int64
+	versions   map[RecordKey]int64
+	blob       map[RecordKey]bool
 }
 
 func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event string, ids map[string]bool, now time.Time) (bool, error) {
@@ -59,17 +56,8 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 		return false, a.resumeArchiveWrite(ctx)
 	}
 
-	f.split, err = readProjectSplitState(ctx, a.tx, stamp.workspaceID)
-	if err != nil {
-		return true, err
-	}
-	if f.split.phase >= projectSplitCompact {
-		if !a.store.db.projectSplitReads.Load() {
-			return true, errProjectChildRows
-		}
-		if f.head < 0 {
-			return true, ErrConcurrentWrite
-		}
+	if !validProjectWorkspace(stamp.workspaceID) {
+		return true, ErrConcurrentWrite
 	}
 	source, err := f.archiveProjectSource(ctx, a)
 	if err != nil {
@@ -137,24 +125,7 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 		}
 	}
 	patches := make([]func() error, 0, len(keys))
-	if f.split.phase >= projectSplitDualWrite || a.store.db.projectSplitReads.Load() {
-		if err := a.owner.reserve(ctx, uint64(len(keys))*128); err != nil {
-			return true, err
-		}
-		f.sizes = make(map[RecordKey]int64, len(keys))
-	}
 	for _, key := range keys {
-		if f.sizes != nil && !f.blob[key] {
-			patch, err := f.prepareArchivePatch(ctx, a, key, now)
-			if err != nil {
-				return true, err
-			}
-			patches = append(patches, patch)
-			continue
-		}
-		if f.split.phase >= projectSplitDualWrite {
-			return true, errProjectChildRows
-		}
 		var physical any = key.ID
 		if f.blob[key] {
 			physical = []byte(key.ID)
@@ -218,9 +189,6 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 		if stamp.workspaceID != a.base.workspaceID || stamp.revision != eventRevision+a.tx.captureMetadataCommitStamp(a.workspace).ownAdvance {
 			return ErrConcurrentWrite
 		}
-		if f.split.phase >= projectSplitCompact {
-			return f.checkArchiveHead(ctx, a, eventRevision-a.base.revision)
-		}
 		return nil
 	})
 }
@@ -254,21 +222,8 @@ func (a *smallRecordAttempt) resumeArchiveWrite(ctx context.Context) error {
 }
 
 func (f *projectArchiveFence) archiveProjectSource(ctx context.Context, a *smallRecordAttempt) (*metadataLogicalSource, error) {
-	// A child-only commit can change the winner of the event lookup
-	// without advancing the parent version or the metadata stamp.
 	if a.source.Stamp() == a.base && !a.source.behind.Load() {
-		if f.split.phase < projectSplitCompact {
-			return a.source, a.source.Retain()
-		}
-		b := a.source.projectBoundary.Load()
-		if b != nil && b.workspace == a.workspace && b.stamp == a.base && b.projectPhase == f.split.phase &&
-			b.generation == f.generation && b.journal != nil && b.journal.head == f.head {
-			if err := b.checkProjectBoundary(ctx, a.tx, f.head); err == nil {
-				return a.source, a.source.Retain()
-			} else if !errors.Is(err, errColdPublishInexact) {
-				return nil, err
-			}
-		}
+		return a.source, a.source.Retain()
 	}
 	// The event resolver needs a complete normalized image. Derive a
 	// private snapshot from the known generation, without installing it
@@ -358,14 +313,9 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 	if a.tx.dialect == "sqlite" {
 		storage = "CASE WHEN typeof(record_key)='blob' THEN 1 ELSE 0 END"
 	}
-	// For byte patches the original ID was verified in the pinned
-	// snapshot. Avoid parsing a potentially large JSON object under lock.
 	identity := a.store.jsonText("data", "id")
-	if len(f.sizes) == len(keys) {
-		identity = "record_key"
-	}
 	table, order := metadataRowLockOrder(a.tx.dialect)
-	rows, err := a.tx.QueryContext(ctx, "SELECT record_key,"+identity+","+storage+","+metadataByteLength(a.tx.dialect, "data")+" FROM "+table+" WHERE "+where+" ORDER BY "+order+a.lock, args...)
+	rows, err := a.tx.QueryContext(ctx, "SELECT record_key,"+identity+","+storage+" FROM "+table+" WHERE "+where+" ORDER BY "+order+a.lock, args...)
 	if err != nil {
 		return err
 	}
@@ -374,16 +324,12 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 	for rows.Next() {
 		var id, stored string
 		var blob int
-		var size int64
-		if err := rows.Scan(&id, &stored, &blob, &size); err != nil {
+		if err := rows.Scan(&id, &stored, &blob); err != nil {
 			return err
 		}
 		key := RecordKey{"projects", id}
 		if id != stored || seen[id] || f.versions[key] == 0 || f.blob[key] != (blob != 0) {
 			return ErrRecordJournalCoverage
-		}
-		if before, ok := f.sizes[key]; ok && before != size {
-			return ErrConcurrentWrite
 		}
 		seen[id] = true
 	}
@@ -427,13 +373,6 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 		return err
 	}
 	if epoch != f.epoch {
-		return ErrConcurrentWrite
-	}
-	current, err := a.tx.lockProjectSplitState(ctx, a.base.workspaceID)
-	if err != nil {
-		return err
-	}
-	if current.phase != f.split.phase || f.firstEmbedded != "" && current.checkpoint >= f.firstEmbedded {
 		return ErrConcurrentWrite
 	}
 	return checkRecordJournalCoverage(ctx, a.tx, a.workspace)

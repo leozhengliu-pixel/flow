@@ -258,8 +258,8 @@ func TestSchemaMigrationsAreVersionedAndIdempotent(t *testing.T) {
 	// migrations, including the credential exchange access key collection (1043).
 	// Also include the three content-key and authorization trigger migrations.
 	// Include the project update parent lookup (52), collection version capture (53)
-	// event aggregate field (54), progress coverage (55), search source stamps (56) and project split state (57).
-	const want = 69
+	// event aggregate field (54) and progress coverage (55).
+	const want = 67
 	if count != want {
 		t.Fatalf("schema migration count = %d, want %d", count, want)
 	}

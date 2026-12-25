@@ -9,7 +9,7 @@ import (
 )
 
 func TestDocumentReloadWinner(t *testing.T) {
-	f, _, view, ws := completeProjectInsertFixture(t)
+	f, _, view, ws := projectPeerFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	const ref = "ci-doc-0"
@@ -53,9 +53,9 @@ func TestDocumentReloadWinner(t *testing.T) {
 		t.Cleanup(winner.Release)
 		stamp, applied, ok := view.residentStamp(ws)
 		head = applied
-		boundary := winner.projectBoundary.Load()
+		boundary := winner.fenceState.Load()
 		if !ok || stamp != final || winner.Stamp() != final || winner.behind.Load() || winner.fenceState.Load() == nil ||
-			boundary == nil || boundary.projectPhase != projectSplitComplete || boundary.stamp != final || !boundary.settledProjectJournal(head) || boundary.journal.head != head {
+			boundary == nil || boundary.stamp != final || !boundary.settledProjectJournal(head) || boundary.journal.head != head {
 			t.Fatalf("peer did not install the verified editor revision: stamp=%v final=%v head=%d", stamp, final, head)
 		}
 	}})

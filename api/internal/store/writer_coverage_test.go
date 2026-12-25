@@ -43,7 +43,6 @@ auth.go:writeMemberRole
 content_offload.go:migrateOffloadedRecord
 document_budget_fixture.go:seedDocumentBudgetSQLiteProjects
 document_unpack.go:unpackDocumentRow
-project_milestone_rows.go:insertProjectMilestoneRow
 project_progress_maintenance.go:rewriteProjectProgress
 project_summary_member.go:insertDirectoryMember
 favorite_mutation.go:mutateStandaloneFavorite
@@ -65,9 +64,7 @@ oauth_refresh_replay.go:revokeOAuthAccessFamily
 oauth_token_exchange.go:ExchangeOAuthGrant
 personal_data.go:EraseAccount
 personal_data.go:ErasePersonFromWorkspace
-project_split_progress_patch.go:patch
 small_record_write.go:patchOffloadedRecordJSON
-project_split_patch_resource.go:splitResourcePatch
 small_record_write.go:recordPatch
 load_seed.go:SeedScalePrincipals
 agent_session_sync.go:syncAgentSessionLifecycleCollection
@@ -104,7 +101,7 @@ workflow_notify_write.go:persistScheduledNotify
 workflow_state_deletion.go:DeleteWorkflowStateRecords
 workspace_metadata_records.go:applyMetadataRecords
 workspace_metadata_records.go:deleteMetadataParentRow
-workspace_metadata_records.go:writeMetadataRecordRowObserved
+workspace_metadata_records.go:writeMetadataRecordRow
 `
 
 const scaleReviewedDynamicWriters = `

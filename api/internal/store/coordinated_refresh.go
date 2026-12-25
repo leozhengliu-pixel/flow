@@ -6,12 +6,6 @@ import (
 	"strings"
 )
 
-// The installed revision matched the snapshot, but its compact directory
-// could not be reused. Preserve the underlying refusal for other callers.
-type currentProjectReuseError struct{ error }
-
-func (e *currentProjectReuseError) Unwrap() error { return e.error }
-
 // Refresh a coordinated writer before either lock is acquired. A missing
 // publication or an unprovable delta may require full recovery. Share the
 // build slot and recheck after waiting for it. Installation races and SQL
@@ -77,13 +71,6 @@ func (s *SQLiteStore) recoverCoordinatedSource(ctx context.Context, workspace st
 		}
 		reason := refreshFallbackReason(refused != nil, initial)
 		if discussion && canRetryFullReload(ctx) && !coldIncrementalDisabled.Load() && ctx.Value(coldReloadFullKey{}) == nil {
-			// The recheck no longer matches. The first refusal was about
-			// a different observation, not a failed delta to this revision.
-			// Reopen authorization or the mutation in its existing retry loop.
-			var reuse *currentProjectReuseError
-			if errors.As(initial, &reuse) {
-				return errors.Join(errMutationCopyStale, errResidentReloadRace)
-			}
 			noteColdPublishFallback(reason)
 			err = s.recoverDiscussionSource(ctx, workspace)
 		} else {
@@ -122,20 +109,12 @@ func refreshFallbackReason(directory bool, err error) string {
 	return "refresh unusable directory"
 }
 
-// A peer can advance SQL while we normalize the private image. Patch it
-// at most once before releasing the build slot. Keep writer admission and
-// queue order, and never publish the intermediate image to other waiters.
 func (s *SQLiteStore) recoverDiscussionSource(ctx context.Context, workspace string) error {
-	var retry fullReloadRetry
-	defer retry.release()
 	full := context.WithValue(ctx, optimisticResidentReloadKey{}, true)
-	err := s.recoverResidentWorkspace(full, workspace, false, &retry)
-	if !errors.Is(err, errResidentReloadRace) || retry.known.source == nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	err = s.installFromPublication(ctx, workspace, false, true, nil, retry.known, &retry)
-	return fullRetryResult(ctx, err)
+	return s.reloadResidentWorkspaceLogical(full, workspace, false)
+}
+
+func canRetryFullReload(ctx context.Context) bool {
+	return ctx.Value(documentSaveCatchUpKey{}) == nil && ctx.Value(authorizationSnapshotKey{}) == nil &&
+		ctx.Value(metadataRecordScopeKey{}) == nil && !workspaceReadPinned(ctx)
 }

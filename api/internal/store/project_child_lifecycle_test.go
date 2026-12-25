@@ -22,8 +22,7 @@ func TestProjectChildLifecycleTeamDeletion(t *testing.T) {
 	if err := f.writeIssueRecord(ctx, tx, workspace, issue); err != nil {
 		t.Fatal(err)
 	}
-	// A project and its issue namesake can also have identical child IDs.
-	for _, kind := range []string{"comment", "project_comment", "project_revision", "project_progress", "import_input", "migration_input"} {
+	for _, kind := range []string{"comment", "import_input", "migration_input"} {
 		if err := writeContentRecord(ctx, tx, workspace, kind, shared, map[string]string{"id": "child"}); err != nil {
 			t.Fatal(err)
 		}
@@ -79,9 +78,6 @@ func TestProjectChildLifecycleTeamDeletion(t *testing.T) {
 		{issueFieldHistoryKind, issueFieldHistoryKind, shared, true},
 		{"notification", "notifications", "issue-notice", true},
 		{"notification", "notifications", "project-notice", false},
-		{"project_comment", "project_comment", "child", false},
-		{"project_revision", "project_revision", "child", false},
-		{"project_progress", "project_progress", "child", false},
 		{"import_input", "import_input", "child", false},
 		{"migration_input", "migration_input", "child", false},
 	} {
@@ -123,7 +119,7 @@ func TestProjectChildLifecycleActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx.journalRepair = true
-	for _, field := range []string{"project_comment", "project_revision", "project_progress", "import_input", "migration_input", issueFieldHistoryKind, "projects"} {
+	for _, field := range []string{"import_input", "migration_input", issueFieldHistoryKind, "projects"} {
 		key := `["missing-parent","missing-child"]`
 		source := "workspace_content_records"
 		if field == "projects" {

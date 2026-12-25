@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -101,17 +100,13 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
-	text, length, find, replace, eligible, marker := initiativeProjectLinkSQL(tx.dialect)
+	text, length, find, replace, eligible := initiativeProjectLinkSQL(tx.dialect)
 	// Lock only the changed rows. Check the version after taking the row
 	// locks, so a peer that committed while they were being taken cannot
 	// invalidate the preimage. Keep the ordinary merge for ambiguous rows.
 	charge := 0
-	// Only project the presence of the top-level marker. The verified
-	// publication and the version locks below prove the actual header.
-	var firstEmbedded string
-	haveMarker := false
 	shape := "CASE WHEN " + length + "<=? THEN CASE WHEN " + eligible + " AND " + find +
-		" THEN CASE WHEN " + marker + " THEN 2 ELSE 1 END ELSE 0 END ELSE 0 END"
+		" THEN 1 ELSE 0 END ELSE 0 END"
 	for start := 0; start < len(keys); start += initiativeProjectLinkBatch {
 		batch := keys[start:min(start+initiativeProjectLinkBatch, len(keys))]
 		where, keys := bindList("record_key", batch)
@@ -138,11 +133,6 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 				size-len(edit.before) > int(^uint(0)>>1)-len(edit.after)-charge {
 				exact = false
 				break
-			}
-			if shape == 2 {
-				haveMarker = true
-			} else if firstEmbedded == "" || id < firstEmbedded {
-				firstEmbedded = id
 			}
 			charge += size - len(edit.before) + len(edit.after)
 			count++
@@ -174,28 +164,12 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 			return false, err
 		}
 	}
-	// The parents and live versions are locked. NOWAIT on the phase
-	// prevents inversion with the exclusive compaction pass.
-	if _, err := tx.pinProjectWriter(ctx, workspace); err != nil {
+	if err := tx.checkProjectWriter(ctx, workspace); err != nil {
 		return false, err
 	}
-	pin := tx.projectSplit
-	if pin.id != stamp.workspaceID {
-		return false, tx.failProjectSplit(ErrConcurrentWrite)
-	}
-	if pin.phase >= projectSplitCompact || base.state.projectPhase >= projectSplitCompact {
-		if pin.phase != base.state.projectPhase || !tx.database.projectSplitReads.Load() || !base.exactProjectBase() || base.state.journal == nil ||
-			firstEmbedded != "" && (pin.phase == projectSplitComplete || firstEmbedded <= pin.checkpoint) {
-			return false, tx.failProjectSplit(errProjectChildRows)
-		}
-		if err := base.state.checkProjectBoundary(ctx, tx, base.state.journal.head); err != nil {
-			if errors.Is(err, errColdPublishInexact) {
-				return false, nil // use the ordinary locked merge
-			}
-			return false, err
-		}
-	} else if haveMarker {
-		return false, tx.failProjectSplit(errProjectChildRows)
+	if tx.projectRoot.id != stamp.workspaceID {
+		tx.writeErr = ErrConcurrentWrite
+		return false, ErrConcurrentWrite
 	}
 	// Account for the canonical bytes the database rewrites even though the
 	// only parameters crossing the driver boundary are the changed links.
@@ -308,7 +282,7 @@ func writeInitiativeProjectLinkSearch(ctx context.Context, tx *sqlTx, workspace 
 // Replace a single proven top-level member byte for byte. Re-serializing via
 // a database JSON type can collapse repeated keys elsewhere in a legacy row.
 // Escaped member names and ambiguous occurrences use the ordinary rebaser.
-func initiativeProjectLinkSQL(dialect string) (text, length, find string, binaryResult func(string) string, eligible, marker string) {
+func initiativeProjectLinkSQL(dialect string) (text, length, find string, binaryResult func(string) string, eligible string) {
 	var escape, folded, rootType, valid string
 	switch dialect {
 	case "mysql":
@@ -318,7 +292,6 @@ func initiativeProjectLinkSQL(dialect string) (text, length, find string, binary
 		binaryResult = func(value string) string { return "CAST(" + value + " AS BINARY)" }
 		escape = "LOCATE(CONCAT(CHAR(92),'u'),data)=0"
 		rootType = "LOWER(JSON_TYPE(JSON_EXTRACT(" + text + ",'$.initiatives')))"
-		marker = "JSON_EXTRACT(" + text + ",'$." + projectSplitCompactKey + "') IS NOT NULL"
 		valid = "CAST(" + text + " AS BINARY)=data AND JSON_VALID(" + text + ")"
 	case "postgres":
 		text = `(flow_utf8(data) COLLATE "C")`
@@ -327,7 +300,6 @@ func initiativeProjectLinkSQL(dialect string) (text, length, find string, binary
 		binaryResult = func(value string) string { return "convert_to(" + value + ",'UTF8')" }
 		escape = "STRPOS(" + text + ",CHR(92)||'u')=0"
 		rootType = "json_typeof(" + text + "::json->'initiatives')"
-		marker = "(" + text + "::json->'" + projectSplitCompactKey + "') IS NOT NULL"
 		valid = "convert_to(" + text + ",'UTF8')=data"
 	default:
 		text = "CAST(data AS TEXT)"
@@ -336,7 +308,6 @@ func initiativeProjectLinkSQL(dialect string) (text, length, find string, binary
 		binaryResult = func(value string) string { return "CAST(" + value + " AS BLOB)" }
 		escape = "INSTR(" + text + ",CHAR(92)||'u')=0"
 		rootType = "json_type(" + text + ",'$.initiatives')"
-		marker = "json_type(" + text + ",'$." + projectSplitCompactKey + "') IS NOT NULL"
 		valid = "json_valid(" + text + ")=1"
 	}
 	// Match Go's JSON key folding independently of the database locale.

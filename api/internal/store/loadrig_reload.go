@@ -26,25 +26,7 @@ func init() {
 		}
 		reason := "other"
 		switch strings.TrimPrefix(err.Error(), errColdPublishInexact.Error()+": ") {
-		case "unsettled project journal":
-			reason = "unsettled"
-		case "project journal boundary changed":
-			reason = "boundary"
-		case "project journal outside window":
-			reason = "window"
-		case "project baseline changed":
-			reason = "base"
-		case "project journal gap":
-			reason = "gap"
-		case "incomplete project change":
-			reason = "entry"
-		case "unreported project children", "missing project child version", "ambiguous project child version":
-			reason = "child"
-		case "unverified compact source", "unverified peer boundary":
-			reason = "source"
-		case "project change at unchanged revision", "unproven permission epoch":
-			reason = "epoch"
-		case "manifest presence changed", "noncanonical project layout", "invalid project directory":
+		case "manifest presence changed":
 			reason = "layout"
 		case "journal generation changed":
 			reason = "generation"

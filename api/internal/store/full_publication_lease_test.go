@@ -9,15 +9,15 @@ import (
 	"time"
 )
 
-// Force a full compact recovery with no known base. A reader holding the
+// Force a full recovery with no known base. A reader holding the
 // remaining work needs the only connection before it can release its work.
-// Both the snapshot and its project boundary must survive an early SQL close.
+// The snapshot must survive an early SQL close.
 func TestFullPublicationLease(t *testing.T) {
-	for _, mode := range []string{"wait", "cancel", "race", "boundary-only"} {
+	for _, mode := range []string{"wait", "cancel", "race", "no-directory"} {
 		t.Run(mode, func(t *testing.T) {
-			f, view, ws := summaryCompactFixture(t)
+			f, view, ws := projectHistoryFixture(t)
 			forgetColdPublications(view.metadataResidency, ws)
-			if mode == "boundary-only" {
+			if mode == "no-directory" {
 				defer coldIncrementalDisabled.Store(coldIncrementalDisabled.Swap(true))
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -136,11 +136,7 @@ func TestFullPublicationLease(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer source.Release()
-			b := source.projectBoundary.Load()
-			if b == nil || b.stamp != source.Stamp() || b.journal == nil || b.projectPhase != projectSplitCompact {
-				t.Fatal("full recovery lost its compact project boundary")
-			}
-			if (source.fenceState.Load() != nil) != (mode != "boundary-only") {
+			if (source.fenceState.Load() != nil) != (mode != "no-directory") {
 				t.Fatal("full recovery lost or invented its incremental directory")
 			}
 			coldIncrementalAssertExact(t, f, view, ws, mode)

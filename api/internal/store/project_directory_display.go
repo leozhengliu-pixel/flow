@@ -16,11 +16,6 @@ func (read *ProjectDirectoryQueryRead) overlayProjectDirectory(ctx context.Conte
 	if err := read.loadProjectDirectory(ctx, tx, workspace); err != nil {
 		return err
 	}
-	for _, resolved := range read.required {
-		if !resolved {
-			return errProjectSplitMismatch
-		}
-	}
 	return ctx.Err()
 }
 
@@ -49,12 +44,6 @@ func (read *ProjectDirectoryQueryRead) loadProjectDirectory(ctx context.Context,
 		return ctx.Err()
 	}
 	apply := func(user domain.User) error {
-		if found, required := read.required[user.ID]; required {
-			if found || user.Deleted && !reflect.DeepEqual(user, domain.DeletedUserIdentity(user.ID)) {
-				return errProjectSplitMismatch
-			}
-			read.required[user.ID] = true
-		}
 		dest := refs[user.ID]
 		if len(dest) == 0 {
 			return ErrMetadataRecordQuery
@@ -106,16 +95,6 @@ func (read *ProjectDirectoryQueryRead) loadProjectDirectory(ctx context.Context,
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	if len(read.required) > 0 {
-		inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, "users")
-		if err != nil {
-			return err
-		}
-		if inline {
-			return scratch.inlineProjectPageUsers(ctx, tx, workspace, ids, apply)
-		}
-		return scratch.projectPageUsers(ctx, tx, workspace, ids, apply)
-	}
 	matched := false
 	err := scratch.projectPageUsers(ctx, tx, workspace, ids, func(user domain.User) error {
 		matched = true

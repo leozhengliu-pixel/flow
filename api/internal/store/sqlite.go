@@ -419,8 +419,6 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 					trace.Fallback = "other"
 				}
 			}
-			var retry fullReloadRetry
-			defer retry.release()
 			for attempt := range 3 {
 				var err error
 				if attempt == 2 && peer {
@@ -429,11 +427,7 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 				switch {
 				case attempt == 0 && inSlot && peer && canRetryFullReload(ctx):
 					full := context.WithValue(ctx, optimisticResidentReloadKey{}, true)
-					err = s.recoverResidentWorkspace(full, workspaceKey, false, &retry)
-				case retry.known.source != nil:
-					// Keep the last full attempt if the interval is unprovable.
-					err = s.retryFromFullReload(ctx, workspaceKey, &retry)
-					retry.release()
+					err = s.reloadResidentWorkspaceLogical(full, workspaceKey, false)
 				default:
 					var handled bool
 					handled, err = s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
@@ -664,7 +658,6 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		{version: issueLabelTombstoneSchemaVersion, name: "issue label tombstones", apply: s.createIssueLabelTombstoneSchema},
 		{version: 54, name: "domain event aggregate field", apply: s.addDomainEventAggregateField},
 		{version: 55, name: "project progress journal coverage", apply: s.createProjectProgressCoverage},
-		{version: projectSplitSchemaVersion, name: "project split state", apply: s.createProjectSplitSchema},
 		// Versions from 1000 up are data migrations (runDataMigrations),
 		// which run after the workspaces are loaded.
 	}

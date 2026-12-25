@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -307,8 +308,26 @@ func TestProjectProgressRefreshAfterBusyWriter(t *testing.T) {
 	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceNeedsRefresh(ws) {
 		t.Fatalf("reader refresh: %v", err)
 	}
-	history := documentSaveInstalledProject(t, view, ws, issue.Project.ID).ProgressHistory
+	history := installedProgressProject(t, view, ws, issue.Project.ID).ProgressHistory
 	if len(history) == 0 || history[len(history)-1].CompletedEstimate != 7 {
 		t.Fatal("reader did not see the completed estimate")
 	}
+}
+
+func installedProgressProject(t *testing.T, view *SQLiteStore, ws, id string) domain.Project {
+	t.Helper()
+	source, err := view.retainMetadataLogicalSource(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	installed, err := source.Select(t.Context(), MetadataRecordScope{Fields: []string{"projects"}}, 2<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := slices.IndexFunc(installed.Projects, func(item domain.Project) bool { return item.ID == id })
+	if idx < 0 {
+		t.Fatal("project missing")
+	}
+	return installed.Projects[idx]
 }

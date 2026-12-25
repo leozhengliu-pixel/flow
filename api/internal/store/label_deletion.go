@@ -197,21 +197,12 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	fields := []string{"projects", "initiatives", "issueTemplates", "projectTemplates", "triageRoutingRules", "savedViews", "favorites", "subscriptions", "workflowDefinitions", "loops"}
 	if err := visitLabelReferenceRecords(ctx, tx, workspace, fields, referenceIDs, func(key metadataRecordKey, row metadataRecord) error {
 		next := cloneBootstrap(base)
-		image := row.data
-		var expanded []byte
 		if key.field == "projects" && work != nil {
-			scratch := &ResourceRead{store: work.store}
-			defer scratch.Close()
-			var err error
-			expanded, err = tx.projectLabelImage(ctx, scratch, work.source, workspace, key.key, row.data)
-			if err != nil {
+			if err := tx.checkProjectWriter(ctx, workspace); err != nil {
 				return err
 			}
-			if expanded != nil {
-				image = expanded
-			}
 		}
-		if err := appendLabelProjection(&next, key.field, image); err != nil {
+		if err := appendLabelProjection(&next, key.field, row.data); err != nil {
 			return err
 		}
 		before := row.data
@@ -247,8 +238,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 				updated, err = projectLabelRemoval(ctx, work, key.key, before, next.Projects, removed)
 			}
 			if key.field == "projects" && work == nil && err == nil && !bytes.Equal(updated, before) {
-				// Only the bounded cascade supports compact parents.
-				_, err = tx.projectSplitDualWrite(ctx, workspace)
+				err = tx.checkProjectWriter(ctx, workspace)
 			}
 		} else {
 			updated, err = labelProjectionRecord(next, key.field)
@@ -256,16 +246,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		if err != nil || bytes.Equal(updated, before) {
 			return err
 		}
-		// SQL keeps the marker and never rewrites a child. A lagging
-		// installation needs the full locked project. Patch its original
-		// bytes separately so unrelated callback changes cannot leak in.
 		logical := updated
-		if expanded != nil {
-			logical, err = projectLabelRemoval(ctx, work, key.key, expanded, next.Projects, removed)
-			if err != nil {
-				return err
-			}
-		}
 		if err := reserve(4*uint64(len(logical)) + uint64(len(key.key)) + 512); err != nil {
 			return err
 		}
@@ -576,4 +557,104 @@ func applyLabelMetadataChanges(data domain.Bootstrap, changes map[string]map[str
 		target.Set(next)
 	}
 	return data, nil
+}
+
+// locked preimage instead, and publish exactly the bytes persisted in SQL.
+func projectLabelRemoval(ctx context.Context, work *ResourceRead, id string, before []byte, projects []domain.Project, removed map[string]bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(projects) != 1 || projects[0].ID != id {
+		return nil, ErrMetadataRecordQuery
+	}
+	return spliceRemovedLabelIDs(ctx, work, before, projects[0].LabelIDs, removed)
+}
+
+// Project and initiative callbacks can only subtract the specified labels.
+// Keep all other fields, including unknown members and implicit creators,
+// byte-for-byte. Empty references in an unrelated literal match are a no-op.
+func spliceRemovedLabelIDs(ctx context.Context, work *ResourceRead, before []byte, expected []string, removed map[string]bool) ([]byte, error) {
+	if work != nil {
+		release, err := work.retain(ctx, metadataRecordChunkBytes+4096)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	parts, err := labelReferenceFields(ctx, legacySessionJSONPart{input: bytes.NewReader(before), size: int64(len(before))}, "labelIds")
+	if err != nil {
+		return nil, err
+	}
+	part, present := parts["labelIds"]
+	if !present {
+		if len(expected) != 0 {
+			return nil, ErrMetadataRecordQuery
+		}
+		return before, nil
+	}
+	if work != nil {
+		release, err := work.retain(ctx, uint64(part.size)*16+uint64(len(before))+4096)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	end := part.start + part.size
+	var labels []string
+	if err := json.Unmarshal(before[part.start:end], &labels); err != nil {
+		return nil, err
+	}
+	n := len(labels)
+	labels = slices.DeleteFunc(labels, func(id string) bool { return removed[id] })
+	if !slices.Equal(labels, expected) {
+		return nil, ErrMetadataRecordQuery
+	}
+	if len(labels) == n {
+		return before, nil
+	}
+	value, err := json.Marshal(labels)
+	if err != nil {
+		return nil, err
+	}
+	if len(StripJSONNUL(value)) != len(value) {
+		return nil, ErrMetadataRecordQuery
+	}
+	return slices.Concat(before[:part.start], value, before[end:]), ctx.Err()
+}
+
+func labelReferenceFields(ctx context.Context, part legacySessionJSONPart, names ...string) (map[string]legacySessionJSONPart, error) {
+	scanner := legacySessionJSONScanner(ctx, part)
+	if err := scanner.spaces(); err != nil {
+		return nil, err
+	}
+	fields := make(map[string]legacySessionJSONPart, len(names))
+	var buffer [128]byte
+	err := scanner.object(func(key, value metadataCollectionRange) error {
+		if key.size > int64(len(buffer)) {
+			return nil
+		}
+		raw := buffer[:key.size]
+		if _, err := part.input.ReadAt(raw, key.offset); err != nil {
+			return err
+		}
+		var name string
+		if err := json.Unmarshal(raw, &name); err != nil {
+			return err
+		}
+		for _, wanted := range names {
+			if !strings.EqualFold(name, wanted) {
+				continue
+			}
+			if _, found := fields[wanted]; found {
+				return ErrMetadataRecordQuery
+			}
+			fields[wanted] = legacySessionJSONPart{part.input, value.offset, value.size}
+			break
+		}
+		return nil
+	}, 0)
+	if err != nil {
+		return nil, err
+	}
+	return fields, scanner.end()
 }

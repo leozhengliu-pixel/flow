@@ -291,19 +291,6 @@ func (s *SQLiteStore) queryProjectDirectoryLegacy(ctx context.Context, query Pro
 	if projects, ok := s.projectSnapshot(query.Workspace); ok {
 		return filterProjectDirectory(projects, query), nil
 	}
-	// Pools prepared for split reads must also restore compact milestones
-	// when catalog coverage is unavailable and no installed copy exists.
-	if s.db != nil && s.db.projectSplitReads.Load() {
-		read, err := s.canonicalProjectDirectoryQueryOwned(ctx, query, false)
-		if err != nil {
-			return page, err
-		}
-		defer read.Close()
-		if cacheable {
-			s.cacheSetProjectQuery(ctx, cacheKey, read.Page)
-		}
-		return read.Page, nil
-	}
 	limit := query.Limit
 	if limit <= 0 || limit > 100 {
 		limit = 100

@@ -347,3 +347,70 @@ func TestProjectScopedSummaryViewerTeams(t *testing.T) {
 		t.Fatalf("summary callbacks=%d, err=%v", called, err)
 	}
 }
+
+func TestProjectAndIssueEditStatements(t *testing.T) {
+	observe := func(t *testing.T) context.Context {
+		t.Helper()
+		seen := false
+		t.Cleanup(func() {
+			if !seen {
+				t.Error("no SQL observed during edit")
+			}
+		})
+		return WithSQLStatementObserver(t.Context(), func(query string) {
+			seen = true
+			for _, table := range []string{"project_split_state", "search_journal_checkpoints"} {
+				if strings.Contains(strings.ToLower(query), table) {
+					t.Errorf("edit accessed %s", table)
+				}
+			}
+		})
+	}
+	t.Run("project", func(t *testing.T) {
+		f, view, ws := coldIncrementalFixture(t)
+		if err := editSummary(summaryEditContext(observe(t), f.data.Viewer), view, ws, "edited summary", nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("issue", func(t *testing.T) {
+		f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+		view := scaleIssuePersistenceView(t, f, true, false)
+		scaleIssuePersistenceUpdate(t, view, f.data.Workspace.URLKey, issue, true, observe(t))
+	})
+}
+
+func projectFixtureTx(t *testing.T, f scaleFixture) *sqlTx {
+	t.Helper()
+	tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	return tx
+}
+
+func projectHistoryFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
+	t.Helper()
+	f, view, ws := coldIncrementalFixture(t)
+	p := documentPointStoredProject(t, f, summaryProjectID)
+	p.Comments = []domain.Comment{{ID: "summary-comment", Body: "original"}}
+	p.DescriptionRevisions = []domain.ProjectDescriptionRevision{{ID: "summary-revision", Description: "earlier"}}
+	p.Milestones = []domain.ProjectMilestone{{ID: "summary-milestone", Name: "original"}}
+	p.ProgressHistory = []domain.ProjectProgressHistoryPoint{{Date: time.Unix(86400, 0).UTC(), Value: 7}}
+
+	writeProjectFixture(t, f, p)
+	return f, view, ws
+}
+func projectPeerFixture(t *testing.T) (scaleFixture, *SQLiteStore, *SQLiteStore, string) {
+	t.Helper()
+	f, _, ws := projectHistoryFixture(t)
+	return f, coldIncrementalReloadedView(t, f, ws), coldIncrementalReloadedView(t, f, ws), ws
+}
+func writeProjectFixture(t *testing.T, f scaleFixture, p domain.Project) {
+	t.Helper()
+	tx := projectFixtureTx(t, f)
+	journalScalePut(t, tx, f.data.Workspace.URLKey, "projects", p.ID, p)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}

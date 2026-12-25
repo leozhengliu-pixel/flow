@@ -186,3 +186,17 @@ func TestInitiativeProjectLinksBatch(t *testing.T) {
 	view = coldIncrementalReloadedView(t, f, workspace)
 	check("initiative.updated", map[string][]string{first: {"ci-link"}}, 0)
 }
+
+func TestInitiativeProjectLinkReceipt(t *testing.T) {
+	state := func(version int64) *coldPublishState {
+		return &coldPublishState{records: map[string]map[string]coldPublishRecord{"projects": {"p": {version: version}}}}
+	}
+	links := initiativeProjectLinks{"p": {ids: []string{"initiative"}}}
+	change := &coldPublishChange{keys: []string{"p"}}
+	if !links.matches(change, state(1), state(2)) {
+		t.Fatal("lost single-write receipt")
+	}
+	if links.matches(change, state(1), state(3)) {
+		t.Fatal("second increment may be a later peer archive")
+	}
+}

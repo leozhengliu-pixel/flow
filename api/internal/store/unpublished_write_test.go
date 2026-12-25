@@ -486,7 +486,7 @@ func (c *firstLoadWindow) Err() error {
 		frames := runtime.CallersFrames(stack[:runtime.Callers(2, stack[:])])
 		for {
 			frame, more := frames.Next()
-			if strings.HasSuffix(frame.Function, ".(*SQLiteStore).recoverResidentWorkspace") {
+			if strings.HasSuffix(frame.Function, ".(*SQLiteStore).reloadResidentWorkspaceLogical") {
 				run := c.run
 				c.run = nil
 				run()

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -112,9 +111,8 @@ type residentRecordChange struct {
 	raw, previous []byte
 	// displayOnly: the rows differ only in display data, which the
 	// scoped writer's array fast path does not write.
-	displayOnly   bool
-	packDocument  bool
-	resourcePatch *documentResourcePatch
+	displayOnly  bool
+	packDocument bool
 }
 
 // residentDocumentEdit is one prepared edit: everything the commit writes.
@@ -1284,19 +1282,6 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 	if row == nil || int64(len(row)) != size {
 		return residentFallback("stored stamp moved before the rebase")
 	}
-	if change.field == "projects" {
-		phase, err := e.store.coldProjectPhase(ctx, reader, e.saveStamp())
-		if err != nil {
-			return err
-		}
-		if phase >= projectSplitCompact {
-			return e.prepareDocumentResources(ctx, reader, work, change, row, phase)
-		}
-		// Never merge an orphaned compact header as an ordinary project.
-		if _, err := legacySummaryImage(ctx, work, row); err != nil {
-			return err
-		}
-	}
 	if isPackedDocumentRecord(change.field, row) {
 		if !e.optimistic || !canPack {
 			return residentFallback(residentChunkedBody)
@@ -1367,109 +1352,6 @@ func (e *residentDocumentEdit) rebaseRecord(ctx context.Context, reader *sqlTx, 
 	e.owner.release = append(e.owner.release, releaseBase, releaseOurs)
 	releaseBase, releaseOurs = nil, nil
 	return nil
-}
-
-// A document edit can change only a project's resources. Full-row merge
-// would interpret a compact header's absent children as deletions. Keep
-// the exact installed project and patch one physical member instead.
-type documentResourcePatch struct {
-	image        projectResourceImage
-	phase        int
-	compact      bool
-	offset, size int64
-	value        []byte
-}
-
-// rebase has checked the installed stamp in this repeatable read snapshot.
-// Check the physical parent and its children here, before taking any locks.
-func (e *residentDocumentEdit) prepareDocumentResources(ctx context.Context, reader *sqlTx, work *ResourceRead, change *residentRecordChange, row []byte, phase int) error {
-	a := newSmallRecordAttempt(e.store, reader, work, e.workspace, e.saveStamp(), e.stored)
-	image, err := a.projectResourceImage(ctx, change.id, "")
-	if err != nil {
-		return err
-	}
-	if image.size != int64(len(row)) {
-		return ErrRecordJournalCoverage
-	}
-	if err := work.reserve(ctx, 128<<10); err != nil {
-		return err
-	}
-	index, err := projectSplitCompactHeader(ctx, legacySessionJSONPart{bytes.NewReader(row), 0, image.size}, change.id, phase)
-	if err != nil {
-		return err
-	}
-	if index.compact {
-		if reader.dialect == "sqlite" {
-			if err := rejectCompactProjectAliases(ctx, reader, e.workspace, change.id); err != nil {
-				return err
-			}
-		}
-		// Reuse the header above instead of spooling and parsing it again.
-		writer := projectSplitCompactWriter{ctx: ctx, out: io.Discard}
-		if err := writer.expand(index, work, reader, e.workspace, change.id); err != nil {
-			return err
-		}
-	} else if err := work.writeExpandedProject(ctx, reader, e.workspace, change.id, phase, io.Discard); err != nil {
-		// A mixed-phase embedded project must still match its child rows.
-		return err
-	}
-	ranges := index.resourceRanges()
-	part := ranges[0]
-	if part.field != "resources" {
-		part = ranges[1]
-	}
-	value, err := encodeOwnedMetadataValue(ctx, e.owner, change.after.(domain.Project).Resources)
-	if err != nil {
-		return err
-	}
-	if err := e.owner.reserve(ctx, uint64(len(part.prefix)+len(value))*2+128); err != nil {
-		return err
-	}
-	value = StripJSONNUL(value)
-	if part.prefix != "" {
-		value = append([]byte(part.prefix), value...)
-	}
-	if image.size-part.size+int64(len(value)) > metadataLogicalFrameBytes {
-		return ErrMetadataWorkBudget
-	}
-	change.resourcePatch = &documentResourcePatch{
-		image: image, phase: phase, compact: index.compact,
-		offset: part.offset, size: part.size, value: value,
-	}
-	return nil
-}
-
-func (p *documentResourcePatch) apply(ctx context.Context, a *smallRecordAttempt, id string) error {
-	// The document and epoch are locked already. In particular never
-	// queue behind a writer which may next require either of them.
-	if a.lock != "" {
-		a.lock += " NOWAIT"
-		a.shareLock += " NOWAIT"
-	}
-	if err := a.lockRecord(ctx, "projects", id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) || databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572" {
-			return ErrConcurrentWrite
-		}
-		return err
-	}
-	if err := a.lockResourceSplitPhase(ctx, id, p.phase, p.compact); err != nil {
-		return err
-	}
-	current, err := a.projectResourceImage(ctx, id, a.shareLock)
-	if err != nil {
-		return err
-	}
-	if current != p.image {
-		return ErrConcurrentWrite
-	}
-	expr := "CAST(SUBSTR(CAST(data AS BLOB),1,?) || ? || SUBSTR(CAST(data AS BLOB),?) AS BLOB)"
-	switch a.tx.dialect {
-	case "mysql":
-		expr = "CONCAT(SUBSTR(data,1,?),?,SUBSTR(data,?))"
-	case "postgres":
-		expr = "SUBSTR(data,1,?) || ?::bytea || SUBSTR(data,?)"
-	}
-	return a.recordPatch(ctx, "projects", id, expr, []any{p.offset, p.value, p.offset + p.size + 1})()
 }
 
 // Compare the actual stored policy paths with the proposed row, before
@@ -1559,15 +1441,6 @@ func (e *residentDocumentEdit) writeRows(ctx context.Context, tx *sqlTx) error {
 			continue
 		}
 		if change.displayOnly {
-			continue
-		}
-		if patch := change.resourcePatch; patch != nil {
-			a := newSmallRecordAttempt(e.store, tx, e.owner, e.workspace, e.saveStamp(), e.stored)
-			if err := patch.apply(ctx, a, change.id); errors.Is(err, ErrConcurrentWrite) {
-				return residentFallback("concurrent commit")
-			} else if err != nil {
-				return err
-			}
 			continue
 		}
 		if err := writeOwnedMetadataRecordRow(ctx, e.store, tx, e.workspace, metadataRecordKey{change.field, change.id}, metadataRecord{data: change.raw, order: change.order}, change.previous); err != nil {

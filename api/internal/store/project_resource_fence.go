@@ -154,8 +154,6 @@ type projectRegistrationFence struct {
 type projectResourceFence struct {
 	summarySnapshot     bool
 	summaryAccount      *summaryAccount
-	summaryPhase        int
-	summaryCompact      bool
 	member              *summaryMemberWrite
 	checkActorTeams     bool
 	checkSummaryProfile bool

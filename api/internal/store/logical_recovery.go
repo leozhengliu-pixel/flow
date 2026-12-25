@@ -53,7 +53,6 @@ type metadataLogicalRecovery struct {
 	currentValueBytes   int64
 	currentValueWork    int
 	projectUpdateParent *string
-	projectPhase        int
 	// rootKeys indexes the root's top-level keys once (see indexRoot).
 	rootKeys         []metadataLogicalRootKey
 	rootIndexed      bool
@@ -156,19 +155,6 @@ func (s *SQLiteStore) recoverRawMetadataLogicalSource(ctx context.Context, tx *s
 					}
 				}
 			}
-		}
-	}
-	// A scoped authorization projection supplies only headers. Never
-	// widen it into a full read of project content.
-	_, projectedProjects := supplied["projects"]
-	_, sharedProjects := shared["projects"]
-	if sharedProjects || !projectedProjects && (part == nil || part["projects"]) {
-		recovery.projectPhase, err = s.coldProjectPhase(ctx, tx, stamp)
-		if err != nil {
-			return nil, err
-		}
-		if sharedProjects && recovery.projectPhase >= projectSplitCompact {
-			return nil, ErrBoundedMetadataCoverage
 		}
 	}
 	bootstrap := reflect.TypeFor[domain.Bootstrap]()
@@ -616,9 +602,6 @@ func (r *metadataLogicalRecovery) array(name string, typ reflect.Type) error {
 		}
 		return r.builder.Append(reflect.Value{}, value)
 	}
-	if name == "projects" && r.projectPhase >= projectSplitCompact {
-		return r.coldProjects(r.projectPhase, inline, repeated, appendValue)
-	}
 	if repeated {
 		// Repeated case-insensitive array properties may reuse old elements
 		// by ordinal, including entries beyond an intervening shorter array.
@@ -664,20 +647,6 @@ func (r *metadataLogicalRecovery) array(name string, typ reflect.Type) error {
 		if err := r.rowsWithFrames(name, func(_ string, raw []byte) error {
 			if shape != "array" {
 				return fmt.Errorf("invalid array field %s shape %q", name, shape)
-			}
-			if name == "projects" && r.store.db.projectSplitReads.Load() && bytes.Contains(raw, []byte(`"`+projectSplitCompactKey+`"`)) {
-				// A lost phase row is indistinguishable from a legacy workspace.
-				// Never decode a compact parent as an empty legacy project.
-				// An unrelated nested field may have the same spelling.
-				var storage struct {
-					Marker json.RawMessage `json:"_flowProjectSplit"`
-				}
-				if err := json.Unmarshal(raw, &storage); err != nil {
-					return err
-				}
-				if storage.Marker != nil {
-					return errProjectSplitMismatch
-				}
 			}
 			if isPackedDocumentRecord(name, raw) {
 				doc, err := decodePackedDocument(r.ctx, r.tx, r.workspace, raw, func(size int) error {

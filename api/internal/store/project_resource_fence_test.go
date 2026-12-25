@@ -59,7 +59,7 @@ func TestPointProjectResourceRefreshKeepsProgress(t *testing.T) {
 	points := []domain.ProjectProgressHistoryPoint{{Date: project.CreatedAt, Value: 7}}
 	project.IssueCountHistory, project.ScopeHistory, project.ProgressHistory = points, points, points
 	project.CompletedScopeHistory, project.InProgressScopeHistory = points, points
-	writeIncrementalSplitProject(t, f, project)
+	writeProjectFixture(t, f, project)
 	view := coldIncrementalReloadedView(t, f, ws)
 	peer := coldIncrementalReloadedView(t, f, ws)
 	_, session, err := f.createSession(t.Context(), f.data.Viewer)

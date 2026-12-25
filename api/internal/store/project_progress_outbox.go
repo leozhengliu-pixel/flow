@@ -216,10 +216,9 @@ func (s *SQLiteStore) RunProjectProgressJob(ctx context.Context, job PostCommitJ
 type progressPage struct {
 	workspaceID, hash        string
 	seq, generation, version int64
-	project, prior           domain.Project
+	project                  domain.Project
 	rootVersion              int64
 	inline                   metadataCollectionRange
-	ranges                   splitProgressRanges
 	rootPatch                []byte
 	journal                  string
 	changed, compact         bool
@@ -364,22 +363,9 @@ func (s *SQLiteStore) publishProjectProgress(ctx context.Context, job PostCommit
 		return err
 	}
 	var event domain.DomainEvent
-	target := &page.ranges.target
-	dual := false
-	if page.changed || target.phase >= projectSplitCompact {
-		dual, err = tx.pinProjectWriter(ctx, workspace)
-		if err != nil {
-			return err
-		}
-		if tx.projectSplit.phase >= projectSplitCompact || target.phase >= projectSplitCompact {
-			if err := target.validate(ctx, tx, page.workspaceID, id, &page.prior); err != nil {
-				return err
-			}
-		}
-	}
 	if page.changed {
-		if dual && page.inline.size != 0 {
-			return ErrMetadataFieldInline
+		if err := tx.checkProjectWriter(ctx, workspace); err != nil {
+			return err
 		}
 		p := page.project
 		fields := slices.Clone(projectProgressJSONFields[:])
@@ -396,23 +382,8 @@ func (s *SQLiteStore) publishProjectProgress(ctx context.Context, job PostCommit
 			if _, err := tx.ExecContext(ctx, "UPDATE workspace_states SET data=? WHERE workspace_key=? AND workspace_id=?", page.rootPatch, workspace, page.workspaceID); err != nil {
 				return err
 			}
-		} else if target.span.size != 0 {
-			// Match the legacy patch, including explicit nulls and an existing false flag.
-			mask := uint8(1<<len(fields)-1) | target.marker.mask
-			if err := target.patch(ctx, attempt, id, page.ranges, mask); err != nil {
-				return err
-			}
-		} else if dual {
-			if err := page.ranges.patch(ctx, attempt, id, fields, values); err != nil {
-				return err
-			}
 		} else if err := attempt.patchOffloadedRecordJSON(ctx, "projects", id, fields, values); err != nil {
 			return err
-		}
-		if dual {
-			if err := s.writeProjectSplitProgress(ctx, tx, workspace, &page.prior, &p); err != nil {
-				return err
-			}
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: "project.updated", AggregateID: id, CreatedAt: time.Now().UTC(), Payload: json.RawMessage(`{"progressHistory":true}`)}
 		if err := attempt.insertEvent(ctx, event, nil); err != nil {
@@ -484,8 +455,6 @@ func (s *SQLiteStore) projectProgressPage(ctx context.Context, job PostCommitJob
 	}
 	// Rebuild replaces the history slices; it never edits their old elements.
 	// Retain just the headers for the transaction's split-row comparison.
-	p.prior.ID = p.project.ID
-	copyProjectProgressHistories(&p.prior, p.project)
 	p.compact = p.project.ProgressHistoryCompact
 	parser, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 	if err != nil {
@@ -625,10 +594,6 @@ func retainProgressJobSequences(ctx context.Context, tx *sqlTx, workspaceID stri
 // Project descriptions and revisions may be much larger than the histories.
 // Decode only fields owned by progress, with the existing work admission.
 func readProgressFields(ctx context.Context, owner *ResourceRead, input io.ReaderAt, size int64, project *domain.Project) error {
-	return scanProgressFields(ctx, owner, input, size, project, nil)
-}
-
-func scanProgressFields(ctx context.Context, owner *ResourceRead, input io.ReaderAt, size int64, project *domain.Project, ranges *splitProgressRanges) error {
 	scanner := progressRecordScanner(ctx, input, metadataCollectionRange{size: size})
 	if err := scanner.spaces(); err != nil {
 		return err
@@ -640,9 +605,6 @@ func scanProgressFields(ctx context.Context, owner *ResourceRead, input io.Reade
 		var name string
 		if err := decodeProgressJSONPart(input, key, &name); err != nil {
 			return err
-		}
-		if ranges != nil {
-			ranges.record(name, part)
 		}
 		var dst any
 		switch strings.ToLower(name) {
@@ -670,11 +632,6 @@ func scanProgressFields(ctx context.Context, owner *ResourceRead, input io.Reade
 		}
 		return json.NewDecoder(io.NewSectionReader(input, part.offset, part.size)).Decode(dst)
 	}, 0)
-	if err == nil && ranges != nil {
-		ranges.closeAt = scanner.offset - 1
-		ranges.size = size
-		ranges.invalid = ranges.invalid || scanner.end() != nil
-	}
 	return err
 }
 
@@ -756,17 +713,7 @@ func (p *progressPage) readTarget(ctx context.Context, tx *sqlTx, owner *Resourc
 		return ErrBoundedMetadataCoverage
 	}
 	if err := owner.withProgressRecord(ctx, tx, workspace, id, func(input io.ReaderAt, size int64) error {
-		if err := scanProgressFields(ctx, owner, input, size, &p.project, &p.ranges); err != nil {
-			return err
-		}
-		if p.ranges.target.span.size == 0 && !s.db.projectSplitReads.Load() {
-			return nil
-		}
-		state, err := readProjectSplitState(ctx, tx, p.workspaceID)
-		if err != nil {
-			return err
-		}
-		return p.ranges.target.read(ctx, tx, owner, workspace, id, input, size, &p.project, state.phase)
+		return readProgressFields(ctx, owner, input, size, &p.project)
 	}); err != nil {
 		return err
 	}

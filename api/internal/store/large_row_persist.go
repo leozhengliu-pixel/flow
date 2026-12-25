@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"io"
 	"unicode/utf8"
 )
@@ -58,7 +56,7 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 		if err := largeRowPhase(ctx, p.store, func(scratch *ResourceRead) error {
 			var decided bool
 			var err error
-			if same, decided, err = largeRowDisplayEqual(ctx, scratch, p.actual, legacySessionSpoolPart(previous), legacySessionSpoolPart(next), false); err != nil || decided {
+			if same, decided, err = largeRowDisplayEqual(ctx, scratch, p.actual, legacySessionSpoolPart(previous), legacySessionSpoolPart(next)); err != nil || decided {
 				return err
 			}
 			same, err = p.largeRowDisplayEqualInMemory(ctx, scratch, previous, next)
@@ -86,30 +84,9 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 	if err != nil {
 		return true, err
 	}
-	insertProject, compactProject := false, false
-	var serial uint64
 	if name == "projects" {
-		dual, err := p.tx.pinProjectWriter(ctx, p.workspace)
-		if err != nil {
+		if err := p.tx.checkProjectWriter(ctx, p.workspace); err != nil {
 			return true, err
-		}
-		if dual {
-			if !validProjectChildID(row.id) {
-				return true, p.tx.failProjectSplit(errProjectChildRows)
-			}
-			// Empty collection checks do not fence a first insert.
-			insertProject = previous == nil
-			compactProject = p.tx.projectSplit.phase >= projectSplitCompact
-			if compactProject && p.workspaceID != p.tx.projectSplit.id {
-				return true, p.tx.failProjectSplit(ErrConcurrentWrite)
-			}
-			if !insertProject {
-				if p.projectLock.key == p.largeProjectLockFor(row) {
-					serial = p.projectLock.serial
-				} else if err := p.checkLargeProjectBefore(ctx, row.id, previous, &serial); err != nil {
-					return true, p.tx.failProjectSplit(err)
-				}
-			}
 		}
 	}
 	// The row itself is one literal statement: chunked SQL appends rewrite
@@ -117,18 +94,9 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 	// offload rewrite and the dialect text and driver bind copies of the
 	// stored bytes are admitted for this statement only.
 	if err := largeRowPhase(ctx, p.store, func(scratch *ResourceRead) error {
-		var raw []byte
-		var err error
-		if compactProject {
-			raw, err = p.tx.compactLargeProject(ctx, scratch, row.id, serial, data)
-			if err != nil {
-				return p.tx.failProjectSplit(err)
-			}
-		} else {
-			raw, err = largeRowPartBytes(ctx, scratch, data, 1)
-			if err != nil {
-				return err
-			}
+		raw, err := largeRowPartBytes(ctx, scratch, data, 1)
+		if err != nil {
+			return err
 		}
 		stored := raw
 		if offloadFields[name] && p.tx.database != nil && p.tx.database.content != nil {
@@ -143,20 +111,8 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 			return err
 		}
 		p.tx.metadataWritten = true
-		query := metadataSQLStageLegacyRowSQL
-		if insertProject {
-			query = `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)`
-		}
-		if _, err = p.tx.ExecContext(ctx, query, p.workspace, name, row.id, order, stored); err != nil {
-			if insertProject {
-				return p.tx.projectSplitInsertError(err)
-			}
+		if _, err = p.tx.ExecContext(ctx, metadataSQLStageLegacyRowSQL, p.workspace, name, row.id, order, stored); err != nil {
 			return err
-		}
-		if insertProject && compactProject && p.tx.dialect == "sqlite" {
-			if err := rejectCompactProjectAliases(ctx, p.tx, p.workspace, row.id); err != nil {
-				return p.tx.failProjectSplit(err)
-			}
 		}
 		if name == "labels" {
 			return rejectDeletedIssueLabelIDs(ctx, p.tx, p.workspace, []string{row.id})
@@ -183,85 +139,6 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 		}
 	}
 	return true, ctx.Err()
-}
-
-// An absent or changed preimage must not be treated as a new project.
-// The normal rebase proves equality under the same lock. Recheck just this
-// key when another statement or a rebuilt image invalidated that proof.
-func (p *legacyMetadataWritePlan) checkLargeProjectBefore(ctx context.Context, id string, before *RecordSpool, serial *uint64) error {
-	query := "SELECT " + metadataByteLength(p.tx.dialect, "data") + " FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"
-	if p.tx.dialect != "sqlite" {
-		query += " FOR UPDATE"
-	}
-	var size int64
-	err := p.tx.QueryRowContext(ctx, query, p.workspace, id).Scan(&size)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrConcurrentWrite
-	}
-	if err != nil {
-		return err
-	}
-	if size < 0 || size > metadataLogicalFrameBytes {
-		return ErrMetadataWorkBudget
-	}
-	current, err := newMetadataLogicalRecordSpool(ctx)
-	if err != nil {
-		return err
-	}
-	defer current.Close()
-	if err := current.checkAppend(size); err != nil {
-		return err
-	}
-	if p.tx.projectSplit.phase >= projectSplitCompact {
-		if err := p.expandLargeProject(ctx, id, current, serial); err != nil {
-			return err
-		}
-	} else if err := p.readLockedLargeProject(ctx, id, size, current); err != nil {
-		return err
-	}
-	return largeRowPhase(ctx, p.store, func(scratch *ResourceRead) error {
-		equal, decided, err := largeRowDisplayEqual(ctx, scratch, p.actual, legacySessionSpoolPart(current), legacySessionSpoolPart(before), true)
-		if err != nil {
-			return err
-		}
-		if !decided || !equal {
-			return ErrConcurrentWrite
-		}
-		return nil
-	})
-}
-
-// The caller locked the row, checked its size and admitted the spool. Read
-// raw bytes, never one JSON expression per chunk. Each network database
-// statement uses the same current row. Keep driver copies in one window.
-func (p *legacyMetadataWritePlan) readLockedLargeProject(ctx context.Context, id string, size int64, dst *RecordSpool) error {
-	data, lock := "data", " FOR UPDATE"
-	if p.tx.dialect == "sqlite" {
-		data, lock = "CAST(data AS BLOB)", ""
-	}
-	query := "SELECT SUBSTR(" + data + ",?,?) FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?" + lock
-	window := min(size, int64(1<<20))
-	return largeRowPhase(ctx, p.store, func(scratch *ResourceRead) error {
-		if err := scratch.reserve(ctx, 3*uint64(window)+4096); err != nil {
-			return err
-		}
-		for offset := int64(0); offset < size; offset += window {
-			n := min(window, size-offset)
-			var chunk []byte
-			if err := p.tx.QueryRowContext(ctx, query, offset+1, n, p.workspace, id).Scan(&chunk); err != nil {
-				return err
-			}
-			if int64(len(chunk)) != n {
-				return io.ErrUnexpectedEOF
-			}
-			if written, err := dst.Write(chunk); err != nil {
-				return err
-			} else if written != len(chunk) {
-				return io.ErrShortWrite
-			}
-		}
-		return nil
-	})
 }
 
 // largeRowDisplayEqualInMemory is the original equalDisplayData on the two
@@ -340,17 +217,10 @@ func (p *legacyMetadataWritePlan) largeRowHooks(ctx context.Context, owner *Reso
 		}
 	}
 	if name == "projects" {
-		members := largeRowHookMembers[name]
-		dual, err := p.tx.pinProjectWriter(ctx, p.workspace)
-		if err != nil {
+		if err := p.tx.checkProjectWriter(ctx, p.workspace); err != nil {
 			return err
 		}
-		if dual {
-			// Use the complete child fields from this attempt's parent spools.
-			// Keep large unrelated fields out of both projections.
-			members = largeProjectSplitMembers
-		}
-		raw, err := largeRowMembers(ctx, owner, fields, members)
+		raw, err := largeRowMembers(ctx, owner, fields, largeRowHookMembers[name])
 		if err != nil {
 			return err
 		}
@@ -361,17 +231,12 @@ func (p *legacyMetadataWritePlan) largeRowHooks(ctx context.Context, owner *Reso
 			if err != nil {
 				return err
 			}
-			if before, err = largeRowMembers(ctx, owner, prior, members); err != nil {
+			if before, err = largeRowMembers(ctx, owner, prior, largeRowHookMembers[name]); err != nil {
 				return err
 			}
 		}
 		if err := syncNewCommentMentions(ctx, p.tx, p.workspace, key, raw, before); err != nil {
 			return err
-		}
-		if dual {
-			if err := p.tx.syncProjectSplitRows(ctx, p.workspace, key, StripJSONNUL(before), raw); err != nil {
-				return err
-			}
 		}
 	}
 	var customer []byte

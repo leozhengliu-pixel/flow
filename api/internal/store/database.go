@@ -81,7 +81,6 @@ type sqlDatabase struct {
 	dialect                       string
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
-	projectSplitReads             atomic.Bool
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -163,7 +162,7 @@ type sqlTx struct {
 	writtenBytes        int
 	writeErr            error
 	database            *sqlDatabase
-	projectSplit        *projectSplitPin
+	projectRoot         *projectWriteRoot
 	signals             []notificationSignal
 	issueInbox          *recordBase
 	// issueCounts: the issue counter deltas and revisions this transaction
@@ -221,8 +220,6 @@ type sqlTx struct {
 	journalOrder           recordJournalOrder
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
 	patchedProject         *recordJournalDirty
-	projectCatalogAttempt  *projectCatalogAttempt
-	sharedProjectCatalog   bool
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
 	// commitStarted means that a failed Commit may have committed. It stays
@@ -731,7 +728,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	}{
 		{"checkRecordJournalCaptureAuthority", s.checkRecordJournalCaptureAuthority},
 		{"migrate", s.migrate},
-		{"detectProjectSplitReads", s.detectProjectSplitReads},
 		{"detectDocumentCheckpointRollout", s.RefreshDocumentCheckpointRollout},
 		{"detectRecordJournalCapture", s.detectRecordJournalCapture},
 		{"ensureIssueRecords", s.ensureIssueRecords},

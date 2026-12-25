@@ -220,9 +220,6 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		}
 	}
 	fields := append([]string{"id", "slugId", "createdAt", "updatedAt", "archivedAt"}, kind.fields...)
-	if !useCatalog && kind.kind == "project" && s.db != nil && s.db.projectSplitReads.Load() {
-		fields = append(fields, projectSplitCompactKey, "leadId")
-	}
 	if useCatalog {
 		fields = slices.DeleteFunc(fields, func(field string) bool { return field == textField })
 	}
@@ -780,10 +777,6 @@ func (s *SQLiteStore) searchMetadataFilter(kind string, node IssueFilter, depth 
 			field = "displayName"
 		}
 		column := s.jsonText("data", field)
-		if field == "lead.id" && kind == "project" && s.db != nil && s.db.projectSplitReads.Load() {
-			// Apply the same assignee predicate before paging either source.
-			column = "CASE WHEN SUBSTR(" + s.jsonText("data", projectSplitCompactKey) + ",1,3)='v2:' THEN " + s.jsonText("data", "leadId") + " ELSE " + column + " END"
-		}
 		dateField := field == "createdAt" || field == "updatedAt"
 		if dateField {
 			column = "NULLIF(NULLIF(" + s.timestampTextKey(column) + ",''),'" + formatStoredTime(time.Time{}) + "')"
@@ -858,26 +851,6 @@ func decodeSearchMetadataPage(rows []searchMetadataPageRow, fields []string, kin
 				raw, _ := json.Marshal(value.String)
 				object[field] = raw
 			}
-		}
-		if kind == "project" && object[projectSplitCompactKey] != nil {
-			var marker string
-			if err := json.Unmarshal(object[projectSplitCompactKey], &marker); err != nil {
-				return nil, err
-			}
-			if strings.HasPrefix(marker, "v2:") {
-				if object["lead"] != nil {
-					return nil, errProjectSplitMismatch
-				}
-				if id := object["leadId"]; id != nil {
-					var lead string
-					if json.Unmarshal(id, &lead) != nil || !validProjectChildID(lead) {
-						return nil, errProjectSplitMismatch
-					}
-					object["lead"] = json.RawMessage(`{"id":` + string(id) + "}")
-				}
-			}
-			delete(object, "leadId")
-			delete(object, projectSplitCompactKey)
 		}
 		raw, err := json.Marshal(object)
 		if err != nil {

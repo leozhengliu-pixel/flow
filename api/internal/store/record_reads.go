@@ -318,25 +318,8 @@ func (s *SQLiteStore) readAccessRecords(ctx context.Context, access AccessContex
 	return batch, nil
 }
 
-// Keep compact summaries, users and detail expansion in the same snapshot.
 // The caller checks the live authorization epoch on both sides of this read.
 func (s *SQLiteStore) readRecordBatch(ctx context.Context, access AccessContext, keys []RecordKey, projection string) (RecordBatch, error) {
-	var tx *sqlTx
-	if s.db.projectSplitReads.Load() && slices.ContainsFunc(keys, func(k RecordKey) bool { return k.Kind == "projects" }) {
-		workspace := access.policy.workspace
-		var held bool
-		if tx, held = heldWorkspaceReader(ctx, s, workspace); !held {
-			if err := requireUnpinnedWorkspace(ctx); err != nil {
-				return RecordBatch{}, err
-			}
-			var err error
-			if tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect)); err != nil {
-				return RecordBatch{}, err
-			}
-			defer tx.Rollback()
-			ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
-		}
-	}
 	batch := RecordBatch{Items: []MetadataRecord{}, AuthzEpoch: access.AuthzEpoch}
 	allowed := []RecordKey{}
 	positions := []int{}
@@ -355,11 +338,6 @@ func (s *SQLiteStore) readRecordBatch(ctx context.Context, access AccessContext,
 		}
 		batch.Items = append(batch.Items, item)
 	}
-	if tx != nil {
-		if err := s.restoreCatalogDisplays(ctx, tx, access.policy.workspace, batch.Items, access.policy); err != nil {
-			return RecordBatch{}, err
-		}
-	}
 	for i, item := range batch.Items {
 		if !item.Missing {
 			key := item.Key
@@ -377,36 +355,16 @@ func (s *SQLiteStore) readRecordBatch(ctx context.Context, access AccessContext,
 		batch.Items[i] = item
 	}
 	if projection == "detail" && len(allowed) > 0 {
-		var canonical RecordBatch
-		var err error
-		if tx != nil {
-			canonical, err = s.readCanonicalRecords(ctx, tx, access.policy.workspace, allowed, "detail")
-		} else {
-			canonical, err = s.ReadCanonicalRecords(ctx, access.policy.workspace, allowed, "detail")
-		}
+		canonical, err := s.ReadCanonicalRecords(ctx, access.policy.workspace, allowed, "detail")
 		if err != nil {
 			return RecordBatch{}, err
 		}
-		// A batch of tiny headers can reference many large histories.
-		// Bound retained expanded bytes as well as the final wire response.
-		remaining := MetadataRecordPageMaxBytes - metadataPageOverhead
 		for i, item := range canonical.Items {
 			position := positions[i]
 			if item.Missing {
 				return RecordBatch{}, ErrMetadataCatalogGap
 			}
 			item.Version = batch.Items[position].Version
-			if tx != nil && item.Key.Kind == "projects" {
-				if item.Omitted {
-					continue
-				}
-				if err := s.expandRecordProject(ctx, tx, access.policy, &item, remaining); err != nil {
-					if errors.Is(err, errProjectRecordFull) {
-						continue
-					}
-					return RecordBatch{}, err
-				}
-			}
 			redacted, visible, err := s.redactReadRecord(ctx, access, item, item.Omitted)
 			if err != nil {
 				return RecordBatch{}, err
@@ -414,7 +372,6 @@ func (s *SQLiteStore) readRecordBatch(ctx context.Context, access AccessContext,
 			if !visible {
 				return RecordBatch{}, ErrAuthForbidden
 			}
-			remaining -= len(redacted.Data)
 			batch.Items[position] = redacted
 		}
 	}
@@ -507,4 +464,8 @@ func (s *SQLiteStore) redactReadRecord(ctx context.Context, access AccessContext
 		item.Omitted, item.Detail = true, &item.Key
 	}
 	return item, true, err
+}
+
+func canReadProjectRecord(p *resourceAccessPolicy, project domain.Project) bool {
+	return p == nil || p.projectAllowed(project) && (!p.selected() || slices.ContainsFunc(project.TeamIDs, p.teamAllowed))
 }

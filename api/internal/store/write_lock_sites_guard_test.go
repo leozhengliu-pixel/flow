@@ -39,7 +39,7 @@ var auditedWriteLockSites = map[string]int{
 	"coding_environments.go migrateWorkspaceCodingEnvironments Lock":           1,
 	"coding_migration.go migrateCodingEnvironmentsBounded Lock":                1,
 	"cold_incremental.go tryRefreshKnownMetadataSourceNow TryLock":             1,
-	"cold_incremental.go installFromPublication TryLock":                       1,
+	"cold_incremental.go prepareAndInstallKnown TryLock":                       1,
 	"comment_action_write.go mutateBoundedCommentActionProposal LockContext":   1,
 	"coverage_loadtest_seed.go seedSyntheticBatchBounded Lock":                 1,
 	"cycle_capacity_migration.go migrateWorkspaceCycleCapacity Lock":           1,
@@ -106,8 +106,8 @@ var auditedWriteLockSites = map[string]int{
 
 // writeLockInstallSites are the reload installs that may jump the queue.
 var writeLockInstallSites = []string{
-	"bounded_recovery.go recoverResidentWorkspace",
-	"cold_incremental.go installFromPublication",
+	"bounded_recovery.go reloadResidentWorkspaceLogical",
+	"cold_incremental.go prepareAndInstallKnown",
 	"sqlite.go ReloadWorkspace",
 }
 

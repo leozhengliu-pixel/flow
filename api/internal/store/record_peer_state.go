@@ -39,11 +39,9 @@ type PeerWorkspaceState struct {
 	AuthzEpoch          string
 	Pending             bool
 
-	epoch      int64
-	split      bool // the fields below were read
-	phase      int
-	generation string
-	unproven   bool // the journal has a gap or records without a number
+	epoch         int64
+	projectEvents bool
+	unproven      bool // the journal has a gap or records without a number
 }
 
 // Check only for a bound reader. The snapshot and its contents remain
@@ -58,7 +56,7 @@ func (s *SQLiteStore) WorkspacePeerState(ctx context.Context, workspace string) 
 }
 
 // InstalledProjectEventsCover checks an already installed copy before
-// suppressing a legacy reload. Even an unsplit workspace must prove that
+// suppressing a legacy reload. The workspace must prove that
 // no journal repair is pending and that the original generation still holds.
 func (s *SQLiteStore) InstalledProjectEventsCover(ctx context.Context, workspace string, last int64) bool {
 	if last <= 0 || s.metadataResidency == nil || !s.RecordJournalReady() {
@@ -68,8 +66,8 @@ func (s *SQLiteStore) InstalledProjectEventsCover(ctx context.Context, workspace
 	return err == nil && ctx.Err() == nil && state.Current && !state.Pending && state.EventHead >= last
 }
 
-// InstalledWorkspaceCurrent requires a complete journal boundary even
-// before compaction. A revision match alone cannot rule out a repair.
+// InstalledWorkspaceCurrent requires a complete journal boundary.
+// A revision match alone cannot rule out a repair.
 func (s *SQLiteStore) InstalledWorkspaceCurrent(ctx context.Context, workspace string) bool {
 	if s.metadataResidency == nil || !s.RecordJournalReady() {
 		return false
@@ -87,38 +85,31 @@ func (s *SQLiteStore) workspacePeerState(ctx context.Context, workspace string, 
 	}
 	var stamp copyStamp
 	var epoch int64
-	// Keep the original one-statement probe for pools without split
-	// reads. Armed pools also bind the compact phase and journal evidence
-	// to this same observation, including a child-only commit at an
-	// otherwise unchanged revision.
 	const columns = `SELECT w.workspace_id,(SELECT COALESCE(SUM(r.revision),0) FROM workspace_cache_revisions r WHERE r.workspace_key=w.workspace_key AND r.kind=?),COALESCE(j.head,0),COALESCE(e.head,0),COALESCE(a.epoch,0),EXISTS(SELECT 1 FROM domain_event_sequencing q WHERE q.workspace_id=w.workspace_id)`
 	const from = ` FROM workspace_states w LEFT JOIN workspace_record_journal_heads j ON j.workspace_id=w.workspace_id LEFT JOIN workspace_event_seq e ON e.workspace_id=w.workspace_id LEFT JOIN workspace_authz_epochs a ON a.workspace_id=w.workspace_id WHERE w.workspace_key=?`
-	var phase, gaps int
+	var gaps int
 	var generation string
 	var unsettled bool
 	var err error
-	armed := s.metadataResidency != nil && s.db.projectSplitReads.Load()
-	if !armed && !projectEvents {
+	if !projectEvents {
 		err = s.db.QueryRowContext(ctx, columns+from, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending)
 	} else {
 		coverage, args := recordJournalCoverageSQL(s.db, workspace)
 		query := columns + `,
-			COALESCE((SELECT phase FROM project_split_state WHERE workspace_id=` + recordJournalIdentity(s.db, "w.workspace_id") + `),0),
 			COALESCE((SELECT generation FROM record_journal_mode WHERE id=1 AND capturing=1 AND enabled=1),''),
 			(` + coverage + `),
 			(j.head IS NULL OR j.pruned<0 OR j.pruned>j.head
 			 OR EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=` + recordJournalIdentity(s.db, "w.workspace_id") + ` AND seq IS NULL)
 			 OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=` + recordJournalIdentity(s.db, "w.workspace_id") + `))` + from
 		args = append(append([]any{cacheKindMetadata}, args...), workspace)
-		err = s.db.QueryRowContext(ctx, query, args...).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending, &phase, &generation, &gaps, &unsettled)
+		err = s.db.QueryRowContext(ctx, query, args...).Scan(&stamp.workspaceID, &stamp.revision, &result.Head, &result.EventHead, &epoch, &result.Pending, &generation, &gaps, &unsettled)
 	}
 	if err != nil {
 		return result, err
 	}
 	result.WorkspaceID = stamp.workspaceID
 	result.AuthzEpoch = strconv.FormatInt(epoch, 10)
-	result.epoch, result.split = epoch, armed || projectEvents
-	result.phase, result.generation, result.unproven = phase, generation, unsettled || gaps != 0
+	result.epoch, result.projectEvents, result.unproven = epoch, projectEvents, unsettled || gaps != 0
 	result.MetadataRevision, result.InstalledRevision, result.InstalledPolicyHead = stamp.revision, -1, -1
 	copy, ok := s.copyRevisionOf(workspace)
 	if ok && copy.workspaceID == stamp.workspaceID {
@@ -148,27 +139,26 @@ func (s *SQLiteStore) workspacePeerState(ctx context.Context, workspace string, 
 			s.metadataResidency.mu.Unlock()
 		}
 	}
-	if (armed || projectEvents) && result.Current {
+	if projectEvents && result.Current {
 		r := s.metadataResidency
 		r.mu.Lock()
 		source := r.logical[workspace]
 		var boundary *coldPublishState
 		if source != nil {
-			boundary = source.projectBoundary.Load()
-			// Before compaction the original field directory carries
-			// the install's journal evidence, without a compact index.
-			if projectEvents && phase < projectSplitCompact && boundary == nil {
-				boundary = source.fenceState.Load()
-			}
+			boundary = source.fenceState.Load()
 		}
-		if projectEvents || phase >= projectSplitCompact || boundary != nil {
-			result.Current = !unsettled && gaps == 0 && generation != "" && boundary != nil &&
-				boundary.projectPhase == phase && boundary.stamp == stamp && boundary.workspace == workspace &&
-				boundary.generation == generation && boundary.journal != nil && boundary.journal.head == result.Head &&
-				(!projectEvents || boundary.settledProjectJournal(result.Head)) &&
-				boundary.journal.epoch == epoch && !source.behind.Load() && source.Stamp() == stamp
-		}
+		result.Current = !unsettled && gaps == 0 && generation != "" && boundary != nil &&
+			boundary.stamp == stamp && boundary.workspace == workspace &&
+			boundary.generation == generation && boundary.journal != nil && boundary.journal.head == result.Head &&
+			boundary.settledProjectJournal(result.Head) &&
+			boundary.journal.epoch == epoch && !source.behind.Load() && source.Stamp() == stamp
 		r.mu.Unlock()
 	}
 	return result, nil
+}
+
+func (state *coldPublishState) settledProjectJournal(head int64) bool {
+	j := state.journal
+	return j != nil && j.state == state && j.stamp == state.stamp && j.workspace == state.workspace && j.head >= 0 && head >= j.head &&
+		j.generation != "" && j.generation == state.generation && j.epoch >= 0 && j.stamp.revision >= 0
 }

@@ -31,9 +31,6 @@ func (s *SQLiteStore) canInstallOlderBuild(ctx context.Context, workspace string
 	if mark, ok := s.metadataResidency.unpublished.Load(workspace); ok && !mark.(*unpublishedWrite).keyOnly {
 		return false
 	}
-	if build.projectPhase >= projectSplitCompact && (build.journal == nil || build.journal.head != head || !build.settledProjectJournal(head)) {
-		return false
-	}
 	s.metadataResidency.mu.Lock()
 	policy := s.metadataResidency.stamps[workspace]
 	s.metadataResidency.mu.Unlock()
@@ -70,17 +67,7 @@ func (s *SQLiteStore) WorkspaceCovers(workspace string, first, now PeerWorkspace
 	if installed.workspaceID != first.WorkspaceID || installed.revision < first.MetadataRevision {
 		return false
 	}
-	if !now.split {
-		return true
-	}
-	boundary := source.projectBoundary.Load()
-	if now.phase < projectSplitCompact && boundary == nil {
-		return true
-	}
-	return now.generation != "" && boundary != nil &&
-		boundary.projectPhase == now.phase && boundary.stamp == installed && boundary.workspace == workspace &&
-		boundary.generation == now.generation && boundary.journal != nil && boundary.journal.head >= first.Head &&
-		boundary.journal.epoch == now.epoch
+	return true
 }
 
 // SameAccess reports whether first can still stand for the start of a request
@@ -88,5 +75,5 @@ func (s *SQLiteStore) WorkspaceCovers(workspace string, first, now PeerWorkspace
 // a journal that was complete then.
 func (first PeerWorkspaceState) SameAccess(now PeerWorkspaceState) bool {
 	return first.WorkspaceID != "" && first.WorkspaceID == now.WorkspaceID && first.epoch == now.epoch &&
-		first.split == now.split && !first.unproven
+		first.projectEvents == now.projectEvents && !first.unproven
 }
