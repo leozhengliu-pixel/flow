@@ -2595,31 +2595,7 @@ func (s *server) deleteSLARule(w http.ResponseWriter, r *http.Request) {
 }
 
 func slaMatches(rule domain.SLARule, issue domain.Issue) bool {
-	if !rule.Enabled || len(rule.TeamIDs) > 0 && !slices.Contains(rule.TeamIDs, issue.Team.ID) {
-		return false
-	}
-	for key, raw := range rule.Filters {
-		value := fmt.Sprint(raw)
-		switch key {
-		case "priority":
-			if strconv.Itoa(issue.Priority) != value {
-				return false
-			}
-		case "status":
-			if issue.State.ID != value && issue.State.Type != value {
-				return false
-			}
-		case "label":
-			if !slices.ContainsFunc(issue.Labels, func(label domain.IssueLabel) bool { return label.ID == value || strings.EqualFold(label.Name, value) }) {
-				return false
-			}
-		case "project":
-			if issue.Project == nil || issue.Project.ID != value {
-				return false
-			}
-		}
-	}
-	return true
+	return rule.Matches(issue)
 }
 
 // slaWinner is the rule that decides the issue's SLA: the first enabled rule, in list

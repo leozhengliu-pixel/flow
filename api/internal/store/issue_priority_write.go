@@ -78,7 +78,7 @@ type issuePriorityInputs struct {
 	recheck bool
 }
 
-// Cycle settings can change without advancing the authorization epoch.
+// Automation settings can change without advancing the authorization epoch.
 // For priority edits read both the epoch and the retained image's revision
 // after locking the issue, before running any automation.
 func (s *SQLiteStore) issuePointEpoch(ctx context.Context, tx *sqlTx, read *IssueWriteAuthorizationRead, priority *issuePriorityInputs) (string, error) {
@@ -135,23 +135,21 @@ func (p *issuePriorityInputs) cycleKeys(ctx context.Context, admitted copyStamp)
 
 // The issue is locked. Compare just the inputs to its team's automation in
 // one snapshot, without taking metadata locks after the issue lock.
-func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *IssueWriteAuthorizationRead, p *issuePriorityInputs) error {
-	team := p.target.Team.ID
+func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *IssueWriteAuthorizationRead, p *issuePriorityInputs, priority int) error {
+	issue := *p.target
+	issue.Priority = priority
+	team := issue.Team.ID
 	settings := p.data.CycleSettings[team]
-	cycle := issueUpdateReadsCurrentCycle(domain.IssueUpdateInput{}, *p.target, settings, false)
-	triage := p.target.State.Type == "backlog" && p.target.TriagedAt == nil && p.data.WorkspaceSettings.FeatureFlags["triage-intelligence"]
+	cycle := issueUpdateReadsCurrentCycle(domain.IssueUpdateInput{}, issue, settings, false)
+	flag := p.data.WorkspaceSettings.FeatureFlags["triage-intelligence"]
+	triage := flag && issue.State.Type == "backlog" && issue.TriagedAt == nil
 	sla, _ := p.data.Settings["sla"].(map[string]any)
-	business := sla["enabled"] != false && slices.ContainsFunc(p.data.SLARules, func(rule domain.SLARule) bool {
-		return rule.Enabled && !rule.Removes() && rule.BusinessHours && (len(rule.TeamIDs) == 0 || slices.Contains(rule.TeamIDs, team))
-	})
-	if p.target.CycleID != nil && !triage && !business {
-		return nil
-	}
+	enabled := sla["enabled"] != false
 	if !issueKeyUsable(RecordKey{"cycleSettings", team}) {
 		return errMutationCopyStale
 	}
 
-	// Three capped rows, driver copies, key parameters and typed decoding.
+	// Decode one capped row at a time. Keep only keys and rule decisions.
 	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 4<<20)
 	if err != nil {
 		return err
@@ -163,65 +161,135 @@ func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *
 		manifest := recordJournalIdentitySQL(s.dialect, s.jsonText("w.data", metadataCollectionsKey+"."+field))
 		return "(" + s.jsonText("w.data", field) + " IS NULL OR " + manifest + "='" + kind + "')"
 	}
-	var columns []string
-	var joins, order string
-	var args, dest []any
-	where := "w.workspace_key=? AND w.workspace_id=?"
-	type inputRow struct {
-		size sql.NullInt64
-		raw  []byte
-	}
-	var cycles, policy, current inputRow
-	point := func(alias, field string, ids []string, row *inputRow) {
-		joins += " LEFT JOIN workspace_metadata_records " + alias + " ON " + alias + ".workspace_key=w.workspace_key AND " + alias + ".field='" + field + "'"
-		if len(ids) > 0 {
-			key, values := bindBootstrapRecordKeys(alias+".record_key", ids, s.dialect == "sqlite")
-			joins += " AND " + key
-			args = append(args, values...)
+	// Keep the point lookups independent and the arrays in collection order.
+	// A separate header distinguishes empty collections from an inline field.
+	header := "SELECT NULL AS field,0 AS collection_order,NULL AS record_key,0 AS row_size,NULL AS body FROM workspace_states w WHERE w.workspace_key=? AND w.workspace_id=?"
+	args := []any{read.query.Workspace, read.pointStamp.workspaceID}
+	size := metadataByteLength(s.dialect, "r.data")
+	columns := "SELECT r.field,r.collection_order,r.record_key," + size + ",CASE WHEN " + size + "<=" + strconv.Itoa(MetadataRecordPageMaxBytes) + " THEN r.data END FROM workspace_metadata_records r WHERE r.workspace_key=? AND r.field='"
+	var selects []string
+	add := func(field, kind, condition string, values ...any) {
+		header += " AND " + shape(field, kind)
+		query := columns + field + "' AND " + condition
+		if field == "cycles" {
+			query = "SELECT * FROM (" + query + " ORDER BY r.collection_order,r.record_key LIMIT 1) current_cycle"
 		}
-		size := metadataByteLength(s.dialect, alias+".data")
-		columns = append(columns, size, "CASE WHEN "+size+"<="+strconv.Itoa(MetadataRecordPageMaxBytes)+" THEN "+alias+".data END")
-		dest = append(dest, &row.size, &row.raw)
+		selects = append(selects, query)
+		args = append(args, read.query.Workspace)
+		args = append(args, values...)
 	}
-	if p.target.CycleID == nil {
-		point("cs", "cycleSettings", []string{team}, &cycles)
-		where += " AND " + shape("cycleSettings", "map")
+	point := func(field, id string) {
+		key, values := bindBootstrapRecordKeys("r.record_key", []string{id}, s.dialect == "sqlite")
+		add(field, "map", key, values...)
 	}
-	if triage || business {
-		point("ts", "teamSettings", []string{team}, &policy)
-		where += " AND " + shape("teamSettings", "map")
+	point("settings", "sla")
+	point("workspaceSettings", "featureFlags")
+	var deadlines prioritySLACheck
+	if enabled {
+		if err := deadlines.retain(p.data, issue); err != nil {
+			return err
+		}
+		add("issueSlas", "array", recordJournalIdentitySQL(s.dialect, s.jsonText("r.data", "issueId"))+"=?", issue.ID)
+		scope := s.jsonText("r.data", "teamIds") + " IS NULL OR " + s.jsonArrayLength("r.data", "teamIds") + "=0 OR " + s.searchJSONArrayMember("r.data", "teamIds")
+		values := []any{team}
+		if len(deadlines.existing) != 0 {
+			keys, ids := bindBootstrapRecordKeys("r.record_key", deadlines.existing, s.dialect == "sqlite")
+			scope += " OR " + keys
+			values = append(values, ids...)
+		}
+		add("slaRules", "array", "("+scope+")", values...)
+	}
+	if issue.CycleID == nil {
+		point("cycleSettings", team)
+	}
+	if triage || deadlines.business {
+		point("teamSettings", team)
 	}
 	if cycle {
 		ids, known, err := p.cycleKeys(ctx, read.pointStamp)
 		if err != nil {
 			return err
 		}
-		where += " AND " + shape("cycles", "array")
-		if !known || len(ids) > 0 {
-			// Without a complete key list use the row writer's team/status
-			// selector. Only the first matching cycle reaches the callback.
-			point("c", "cycles", ids, &current)
-			joins += " AND " + recordJournalIdentitySQL(s.dialect, s.jsonText("c.data", "teamId")) + "=? AND " + recordJournalIdentitySQL(s.dialect, s.jsonText("c.data", "status")) + "='current'"
-			args = append(args, team)
-			order = " ORDER BY c.collection_order,c.record_key"
+		if known && len(ids) == 0 {
+			header += " AND " + shape("cycles", "array")
+		} else {
+			condition := recordJournalIdentitySQL(s.dialect, s.jsonText("r.data", "teamId")) + "=? AND " + recordJournalIdentitySQL(s.dialect, s.jsonText("r.data", "status")) + "='current'"
+			values := []any{team}
+			if known {
+				keys, keysArgs := bindBootstrapRecordKeys("r.record_key", ids, s.dialect == "sqlite")
+				condition += " AND " + keys
+				values = append(values, keysArgs...)
+			}
+			add("cycles", "array", condition, values...)
 		}
 	}
-	query := "SELECT " + strings.Join(columns, ",") + " FROM workspace_states w" + joins + " WHERE " + where + order + " LIMIT 1"
-	err = tx.QueryRowContext(ctx, query, append(args, read.query.Workspace, read.pointStamp.workspaceID)...).Scan(dest...)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errMutationCopyStale
-	}
+	// Allow one header and one overflow sentinel in addition to the batch.
+	query := "SELECT field,row_size,body FROM (" + header + " UNION ALL " + strings.Join(selects, " UNION ALL ") +
+		") priority_inputs ORDER BY field,collection_order,record_key LIMIT " + strconv.Itoa(recordFenceBatch+2)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
-	for _, row := range []*inputRow{&cycles, &policy, &current} {
-		if row.size.Valid && (row.raw == nil || int64(len(row.raw)) != row.size.Int64) {
+	defer rows.Close()
+	var found bool
+	var count int
+	var cycles, policy, current []byte
+	var liveSLA struct {
+		Enabled  *bool
+		WorkWeek string
+	}
+	var flags struct {
+		Triage bool `json:"triage-intelligence"`
+	}
+	for rows.Next() {
+		var field sql.NullString
+		var n int
+		var raw []byte
+		if err := rows.Scan(&field, &n, &raw); err != nil {
+			return err
+		}
+		if !field.Valid {
+			found = true
+			continue
+		}
+		count++
+		if count > recordFenceBatch || raw == nil || len(raw) != n {
+			return errMutationCopyStale
+		}
+		switch field.String {
+		case "cycleSettings":
+			cycles = raw
+		case "teamSettings":
+			policy = raw
+		case "cycles":
+			current = raw
+		case "settings":
+			if json.Unmarshal(raw, &liveSLA) != nil {
+				return errMutationCopyStale
+			}
+		case "workspaceSettings":
+			if json.Unmarshal(raw, &flags) != nil {
+				return errMutationCopyStale
+			}
+		case "issueSlas", "slaRules":
+			if err := deadlines.compare(field.String, raw, issue); err != nil {
+				return err
+			}
+		default:
 			return errMutationCopyStale
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !found || len(deadlines.rules) != 0 || len(deadlines.agreements) != 0 || flag != flags.Triage ||
+		enabled != (liveSLA.Enabled == nil || *liveSLA.Enabled) ||
+		deadlines.business && (sla["workWeek"] == "sunThu") != (liveSLA.WorkWeek == "sunThu") {
+		return errMutationCopyStale
+	}
 	if p.target.CycleID == nil {
 		var live domain.CycleSettings
-		if cycles.raw != nil && json.Unmarshal(cycles.raw, &live) != nil {
+		if cycles != nil && json.Unmarshal(cycles, &live) != nil {
 			return errMutationCopyStale
 		}
 		if live.Enabled != settings.Enabled || settings.Enabled && (p.target.State.Type == "started" && (live.AutoAddActive || live.AutoAddStarted) != (settings.AutoAddActive || settings.AutoAddStarted) ||
@@ -230,24 +298,21 @@ func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *
 			return errMutationCopyStale
 		}
 	}
-	if triage || business {
+	if triage || deadlines.business {
 		var live struct {
 			TeamID        string `json:"teamId"`
 			TriageEnabled bool   `json:"triageEnabled"`
 			Timezone      string `json:"timezone"`
 		}
-		if policy.raw != nil && json.Unmarshal(policy.raw, &live) != nil {
+		if policy != nil && json.Unmarshal(policy, &live) != nil {
 			return errMutationCopyStale
 		}
 		if live.TeamID != "" && live.TeamID != team {
 			return errMutationCopyStale
 		}
-		if live.TeamID == "" {
-			live.Timezone = "Etc/UTC"
-			live.TriageEnabled = false
-		}
 		before := p.data.TeamSettings[team]
-		if triage && live.TriageEnabled != before.TriageEnabled || business && live.Timezone != before.Timezone {
+		if triage && (live.TeamID != "" && live.TriageEnabled) != (before.TeamID != "" && before.TriageEnabled) ||
+			deadlines.business && priorityTimezone(live.Timezone) != priorityTimezone(before.Timezone) {
 			return errMutationCopyStale
 		}
 	}
@@ -256,7 +321,7 @@ func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *
 			ID, TeamID, Status string
 			StartsAt, EndsAt   time.Time
 		}
-		if current.raw != nil && (json.Unmarshal(current.raw, &live) != nil || live.TeamID != team || live.Status != "current" || live.ID == "") {
+		if current != nil && (json.Unmarshal(current, &live) != nil || live.TeamID != team || live.Status != "current" || live.ID == "") {
 			return errMutationCopyStale
 		}
 		for _, retained := range p.data.Cycles {
@@ -269,7 +334,7 @@ func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *
 			}
 			return nil
 		}
-		if current.raw != nil {
+		if current != nil {
 			return errMutationCopyStale
 		}
 	}

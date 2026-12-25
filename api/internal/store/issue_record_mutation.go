@@ -641,7 +641,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return err
 		}
 		if priorityInputs != nil && priorityInputs.recheck {
-			if err := s.checkPriorityInputs(ctx, tx, read, priorityInputs); err != nil {
+			if err := s.checkPriorityInputs(ctx, tx, read, priorityInputs, *input.Priority); err != nil {
 				result = domain.Issue{}
 				return beforeCommitReadError(ctx, err)
 			}

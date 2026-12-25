@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Recurring issues use the latest team time zone after a missed workspace refresh.
 - Loop output contracts retry when a concurrent update interrupts workspace recovery.
 - Search returns 403 for missing workspace membership with viewer caching enabled or disabled.
-- Priority edits check the issue team’s current cycle settings and keep their first attempt across unrelated project edits.
+- Priority edits check current cycle settings, deadline rules and triage settings while keeping their first attempt across unrelated project and team rule edits.
 - Documents keep accepted collaborative edits and their attribution when an editor leaves the workspace.
 - Document saves support older workspaces with inline teams, projects or documents and use the workspace defaults for unset sign-in settings.
 - Chat requests reuse the existing Ask for an issue when the server is catching up.
