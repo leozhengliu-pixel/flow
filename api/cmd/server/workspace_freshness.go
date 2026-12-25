@@ -153,8 +153,27 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	// the default one. The request itself keeps its empty key: public routes
 	// answer it differently from a request that names a workspace.
 	if workspace == "" && s.authDisabled && s.store != nil {
+		key := s.store.DefaultWorkspaceKey()
+		err := s.ensureCurrentNamedWorkspace(ctx, key)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Another server removed or renamed the default workspace. The request
+		// named none, so it reads the one that is the default without it.
+		if s.store.DefaultWorkspaceKey() == key {
+			reload, cancel := context.WithTimeout(ctx, workspaceFreshnessTimeout)
+			err = s.store.ReloadAllWorkspaces(reload)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
 		workspace = s.store.DefaultWorkspaceKey()
 	}
+	return s.ensureCurrentNamedWorkspace(ctx, workspace)
+}
+
+func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace string) error {
 	if workspace == "" {
 		return nil
 	}

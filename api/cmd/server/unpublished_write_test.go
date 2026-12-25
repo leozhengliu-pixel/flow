@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -299,6 +300,40 @@ func TestUnpublishedRefreshUnderWrites(t *testing.T) {
 	}
 	if err := f.service.refreshUnpublishedWorkspace(t.Context(), ws); err != nil || repo.WorkspaceNeedsRefresh(ws) || !installedStatus(t, repo, ws, "missed-status-2") {
 		t.Fatal("next reader did not install the last write", err)
+	}
+}
+
+// Another server can remove the default workspace before this one hears of it.
+// A request that names no workspace then reads the next default.
+func TestRemovedDefaultWorkspaceOnPeer(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	removed := authRequest[domain.Bootstrap](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces",
+		map[string]string{"name": "Removed default", "urlKey": idgen.New("removed-")}, "", http.StatusCreated).Workspace.URLKey
+	if repo.DefaultWorkspaceKey() != removed {
+		t.Fatalf("default workspace is %q", repo.DefaultWorkspaceKey())
+	}
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{
+		Mode: "standalone", Addrs: []string{miniredis.RunT(t).Addr()}, Prefix: removed, ConnectTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	s := &server{store: repo, authDisabled: true, coordinator: coordinator, uploadPath: t.TempDir()}
+	if err := openScaleServerTestStore(t, config).DeleteWorkspace(t.Context(), removed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ensureCurrentWorkspace(t.Context(), removed); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("a request for the removed workspace got %v", err)
+	}
+	if err := s.ensureCurrentWorkspace(t.Context(), ""); err != nil {
+		t.Fatalf("a request without a workspace got %v", err)
+	}
+	if next := repo.DefaultWorkspaceKey(); next == "" || next == removed || !repo.HasWorkspace(next) || repo.HasWorkspace(removed) {
+		t.Fatalf("default workspace is %q", next)
 	}
 }
 

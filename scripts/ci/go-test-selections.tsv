@@ -933,6 +933,7 @@ dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
 dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
+dialect	./cmd/server	TestRemovedDefaultWorkspaceOnPeer
 dialect	./cmd/server	TestRemovedRelationChecksEpoch
 dialect	./cmd/server	TestRemovedRelationNeedsSightOfBothIssues
 dialect	./cmd/server	TestRequestActorDifferential
