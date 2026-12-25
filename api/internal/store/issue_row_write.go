@@ -17,9 +17,9 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// issueRowWrite updates one issue from locked rows alone. It holds no process
-// or workspace lock, and it neither reads, installs nor waits for the
-// installed workspace: only writes of the same records can conflict.
+// issueRowWrite updates one issue from locked rows. It retains the installed
+// inputs before opening the transaction and checks them against SQL under
+// the row locks. The transaction takes no store or residency lock.
 //
 // Lock order: referenced metadata rows (and the documents a team move
 // changes), the issue rows by ID, the number sequence, changed notification
@@ -251,11 +251,12 @@ func (w *issueRowWrite) moves(target domain.Issue) bool {
 }
 
 // references lists the records this update starts to refer to, and the
-// projects whose milestones or teams decide the outcome.
-func (w *issueRowWrite) references(target domain.Issue) (refs, projects map[RecordKey]bool) {
+// projects whose milestones or teams decide the outcome. An unusable key
+// requires the SQL root check for inline collections.
+func (w *issueRowWrite) references(target domain.Issue) (refs, projects map[RecordKey]bool, unusable bool) {
 	refs, projects = maps.Clone(w.extraRefs), map[RecordKey]bool{}
 	for kind, id := range map[string]*string{"states": w.input.StateID, "projects": w.input.ProjectID, "cycles": w.input.CycleID, "teams": w.input.TeamID, "teamSettings": w.input.TeamID} {
-		if id != nil {
+		if id != nil && (*id != "" || kind != "projects" && kind != "cycles") {
 			refs[RecordKey{kind, *id}] = true
 		}
 	}
@@ -269,16 +270,18 @@ func (w *issueRowWrite) references(target domain.Issue) (refs, projects map[Reco
 	}
 	for key := range refs {
 		if !issueKeyUsable(key) {
+			unusable = true
 			delete(refs, key)
 		} else if key.Kind == "projects" {
 			projects[key] = true
 		}
 	}
-	return refs, projects
+	return refs, projects, unusable
 }
 
-// lockReferences holds refs FOR SHARE and documents FOR UPDATE, in one pass.
-func (w *issueRowWrite) lockReferences(ctx context.Context, tx *sqlTx, refs map[RecordKey]bool, documents []RecordKey) error {
+// lockReferences holds refs FOR SHARE and documents FOR UPDATE, in one pass,
+// and reports any referenced keys absent from workspace_metadata_records.
+func (w *issueRowWrite) lockReferences(ctx context.Context, tx *sqlTx, refs map[RecordKey]bool, documents []RecordKey) ([]RecordKey, error) {
 	var before, after []RecordKey
 	for key := range refs {
 		if key.Kind < "documents" {
@@ -287,14 +290,18 @@ func (w *issueRowWrite) lockReferences(ctx context.Context, tx *sqlTx, refs map[
 			after = append(after, key)
 		}
 	}
-	if _, err := lockReferencedRecords(ctx, tx, w.workspace, before); err != nil {
-		return err
+	missingBefore, err := lockReferencedRecords(ctx, tx, w.workspace, before)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := lockRecordRows(ctx, tx, w.workspace, documents, true); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := lockReferencedRecords(ctx, tx, w.workspace, after)
-	return err
+	missingAfter, err := lockReferencedRecords(ctx, tx, w.workspace, after)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(missingBefore, missingAfter), nil
 }
 
 // issueUpdateReadsStates reports whether an update can look up a status. The
@@ -487,6 +494,14 @@ func (w *issueRowWrite) commit(ctx context.Context, tx *sqlTx) error {
 func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	s := w.store
 	w.written, w.affected = nil, nil
+	rows := &issueRowInputs{issueHotInputs: issueHotInputs{store: s}, workspace: w.workspace, workspaceID: w.authority.workspaceID, rows: map[RecordKey]metadataCacheRow{}, projects: map[string]issueProjectRow{}}
+	stored, source, err := rows.retainInstalled(ctx)
+	if err != nil {
+		return err
+	}
+	if source != nil {
+		defer source.Release()
+	}
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
@@ -496,14 +511,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
 		return err
 	}
-	rows := &issueRowInputs{issueHotInputs: issueHotInputs{store: s}, tx: tx, workspace: w.workspace, rows: map[RecordKey]metadataCacheRow{}, projects: map[string]issueProjectRow{}}
+	rows.tx = tx
 	defer rows.close()
-	if err := rows.load(ctx); err != nil {
-		return err
-	}
-	if rows.workspaceID != w.authority.workspaceID {
-		return ErrResourceAccessChanged
-	}
 	seed, err := w.readIssue(ctx, tx, w.id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w.refuse(ctx, tx, err) // Deleted since the request was admitted.
@@ -511,7 +520,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	if err != nil {
 		return err
 	}
-	refs, projects := w.references(seed)
+	refs, projects, unusable := w.references(seed)
 	var documents []RecordKey
 	if w.moves(seed) {
 		if documents, err = rows.related(ctx, "documents", "issueId", []string{w.id}); err != nil {
@@ -522,7 +531,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	if err != nil {
 		return err
 	}
-	if err := w.lockReferences(ctx, tx, refs, documents); err != nil {
+	missing, err := w.lockReferences(ctx, tx, refs, documents)
+	if err != nil {
 		return err
 	}
 	locked, err := w.issueRows(ctx, tx, rows, slices.Collect(maps.Keys(planned)), true)
@@ -606,14 +616,35 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	if err := w.loadPoints(ctx, rows, original, issues, refs, projects, documents); err != nil {
-		return err
+	fromCopy := false
+	if !unusable && len(missing) == 0 && source != nil {
+		fromCopy, err = rows.matchesInstalled(ctx, stored.Workspace.ID, source)
+		if err != nil {
+			return err
+		}
 	}
-	stored, source, err := rows.assemble(ctx)
-	if err != nil {
-		return err
+	if fromCopy {
+		if moving && len(documents) != 0 {
+			if err := rows.refresh(ctx, documents); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := rows.load(ctx); err != nil {
+			return err
+		}
+		if rows.workspaceID != w.authority.workspaceID {
+			return ErrResourceAccessChanged
+		}
+		if err := w.loadPoints(ctx, rows, original, issues, refs, projects, documents); err != nil {
+			return err
+		}
+		stored, source, err = rows.assemble(ctx)
+		if err != nil {
+			return err
+		}
+		defer source.Release()
 	}
-	defer source.Release()
 
 	fields := issueRecordCallbackFields(w.scope.Payload)
 	storedMetadata := stored
@@ -668,7 +699,11 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	recipients := w.chat
 	if !recipients && s.webhookConfigured() {
-		if recipients, err = rows.recipientsConfigured(ctx); err != nil {
+		if fromCopy {
+			if recipients, err = logicalWebhookRecipients(ctx, source); err != nil {
+				return err
+			}
+		} else if recipients, err = rows.recipientsConfigured(ctx); err != nil {
 			return err
 		}
 	}
@@ -703,7 +738,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	scopes := []metadataRecordChange(nil)
 	if original.Team.ID != w.result.Team.ID {
-		if scopes, err = w.documentScopes(rows, storedMetadata.Documents, metadata.Documents); err != nil {
+		if scopes, err = w.documentScopes(ctx, tx, rows, storedMetadata.Documents, metadata.Documents); err != nil {
 			return err
 		}
 	}
@@ -866,7 +901,7 @@ func (w *issueRowWrite) checkLocks(previous map[string]domain.Issue, issues []do
 
 // documentScopes changes the derived team scope inside each locked document
 // row and leaves every other stored byte of its fields alone.
-func (w *issueRowWrite) documentScopes(rows *issueRowInputs, before, after []domain.Document) ([]metadataRecordChange, error) {
+func (w *issueRowWrite) documentScopes(ctx context.Context, tx *sqlTx, rows *issueRowInputs, before, after []domain.Document) ([]metadataRecordChange, error) {
 	next, _ := documentScopes(before, after)
 	var changes []metadataRecordChange
 	for index, document := range next {
@@ -875,7 +910,14 @@ func (w *issueRowWrite) documentScopes(rows *issueRowInputs, before, after []dom
 		}
 		row, found := rows.rows[RecordKey{"documents", document.ID}]
 		if !found {
-			return nil, ErrMetadataRecordQuery
+			inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, w.workspace, "documents")
+			if err != nil {
+				return nil, err
+			}
+			if inline {
+				return nil, ErrIssueWriteShape
+			}
+			return nil, ErrConcurrentWrite
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(row.Data, &fields); err != nil {

@@ -810,3 +810,79 @@ func TestIssueUpdateReadsByKey(t *testing.T) {
 		t.Fatalf("%d refreshes", p.refreshes.Load())
 	}
 }
+
+func TestIssueUpdateInlineReferences(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	p.seed(t, "edit-team", [2]string{"inline-label"}, [2]string{"inline-project"})
+	labelID, projectID := strings.Repeat("é", 96), strings.Repeat("界", 64)
+	if err := p.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), p.workspace, "test.inline_refs", "", nil, func(data *domain.Bootstrap) error {
+		data.Labels = append(data.Labels, domain.IssueLabel{ID: labelID, Name: "Inline", Scope: "edit-team"})
+		data.Projects = append(data.Projects, domain.Project{ID: projectID, Name: "Inline", TeamIDs: []string{"edit-team"},
+			Milestones: []domain.ProjectMilestone{{ID: "inline-first", ProjectID: projectID, Name: "First"}}})
+		for i := range data.Issues {
+			if data.Issues[i].ID == "inline-project" {
+				data.Issues[i].Project = &domain.ProjectSummary{ID: projectID, Name: "Inline"}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.installed.ReloadWorkspace(t.Context(), p.workspace); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ id, body string }{
+		{"inline-label", fmt.Sprintf(`{"labelIds":[%q]}`, labelID)},
+		{"inline-project", `{"projectMilestoneId":"inline-first"}`},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			locked, fallback := false, false
+			w := p.patch(t, p.peer, p.admin, tc.id, tc.body, func(query string) {
+				if strings.HasPrefix(query, "SELECT id,data FROM issue_records") {
+					locked = true
+				}
+				if locked && strings.Contains(query, "THEN data ELSE NULL END FROM workspace_states") {
+					fallback = true
+				}
+			})
+			if w.Code != http.StatusOK || !fallback {
+				t.Fatalf("PATCH status=%d locked=%t fallback=%t", w.Code, locked, fallback)
+			}
+			got, err := p.writer.IssueRecord(t.Context(), p.workspace, tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.id == "inline-label" {
+				if len(got.Labels) != 1 || got.Labels[0].ID != labelID {
+					t.Fatal("label was not saved")
+				}
+			} else if got.ProjectMilestoneID == nil || *got.ProjectMilestoneID != "inline-first" {
+				t.Fatal("milestone was not saved")
+			}
+		})
+	}
+}
+
+func TestIssueUpdateInstalledCycleAutomation(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	p.seed(t, "edit-team", [2]string{"auto-cycle"})
+	if err := p.installed.ReloadWorkspace(t.Context(), p.workspace); err != nil {
+		t.Fatal(err)
+	}
+	locks, checks, reads := 0, 0, 0
+	w := p.patch(t, p.peer, p.admin, "auto-cycle", `{"stateId":"edit-team-doing"}`, func(query string) {
+		if strings.HasPrefix(query, "SELECT id,data FROM issue_records") {
+			locks++
+		}
+		if locks > 0 && strings.Contains(query, "record_journal_coverage") && strings.Contains(query, "workspace_cache_revisions") {
+			checks++
+		}
+		if locks > 0 && strings.Contains(query, "THEN data ELSE NULL END FROM workspace_states") {
+			reads++
+		}
+	})
+	got := decodeRecorder[domain.Issue](t, w, http.StatusOK)
+	if got.CycleID == nil || *got.CycleID != "edit-cycle" || checks < 2 || reads != 0 {
+		t.Fatalf("cycle=%v locks=%d stamp checks=%d SQL fallbacks=%d", got.CycleID, locks, checks, reads)
+	}
+}

@@ -21,9 +21,11 @@ import (
 // perform: nothing was written, and the installed workspace still can.
 var ErrIssueWriteShape = errors.New("issue update needs the installed workspace")
 
-// issueRowFields are read whole: the workspace's teams and rules, which the
-// callback walks. Every other field is read by key or by the few records that
-// a condition selects. The installed copy supplies none of them.
+// issueRowFields are read whole on the SQL fallback: the workspace's teams and
+// rules, which the callback walks. Every other field is read by key or by the
+// few records that a condition selects. When the installed copy matches the
+// transaction's metadata stamp and journal coverage after row locks,
+// it supplies these inputs without SQL metadata reads.
 var issueRowFields = []string{"cycleSettings", "labelGroups", "slaRules", "teamParents", "teamSettings", "teams", "workspaceSettings"}
 
 var issueKeyFields = []string{"cycles", "documents", "issueSlas", "labels", "notificationPreferences", "projects", "pushSubscriptions", "settings", "states", "userSettings", "users"}
@@ -51,6 +53,52 @@ type issueProjectRow struct {
 
 func issueKeyUsable(key RecordKey) bool {
 	return key.ID != "" && validMetadataKey(key) && utf8.ValidString(key.ID)
+}
+
+// retainInstalled pairs the resident policy with its logical source before
+// opening a transaction. The caller owns the source through this attempt.
+func (r *issueRowInputs) retainInstalled(ctx context.Context) (domain.Bootstrap, *metadataLogicalSource, error) {
+	s := r.store
+	free := metadataLogicalUnpinnedContext(ctx)
+	s.mu.RLock()
+	data, found, err := s.storedWorkspaceForReadLocked(free, r.workspace)
+	var src *metadataLogicalSource
+	if err == nil && found {
+		src, err = s.retainMetadataLogicalSource(free, r.workspace)
+	}
+	s.mu.RUnlock()
+	if errors.Is(err, ErrBoundedMetadataCoverage) {
+		return domain.Bootstrap{}, nil, nil
+	}
+	if err != nil || src == nil {
+		return domain.Bootstrap{}, nil, err
+	}
+	policy := domain.Bootstrap{
+		Workspace:         data.Workspace,
+		Teams:             data.Teams,
+		TeamSettings:      data.TeamSettings,
+		TeamParents:       data.TeamParents,
+		WorkspaceSettings: data.WorkspaceSettings,
+		TeamByID:          data.TeamByID,
+		TeamByKey:         data.TeamByKey,
+		TeamChildren:      data.TeamChildren,
+	}
+	return policy, src, nil
+}
+
+// Check the retained generation only after locking the referenced rows.
+func (r *issueRowInputs) matchesInstalled(ctx context.Context, workspaceID string, src *metadataLogicalSource) (bool, error) {
+	stamp, err := readMetadataStampWithCoverage(ctx, r.tx, r.workspace)
+	if errors.Is(err, ErrRecordJournalCoverage) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if stamp.workspaceID != r.workspaceID {
+		return false, ErrResourceAccessChanged
+	}
+	return stamp.workspaceID == workspaceID && !src.behind.Load() && stamp.revision >= 0 && src.Stamp() == stamp, nil
 }
 
 // load reads the core fields and the complete small collections, without locks.
