@@ -85,6 +85,14 @@ func MayHaveCommitted(err error) bool {
 // from committing. Callers can retry the entire operation.
 var ErrDatabaseWriteBusy = errors.New("database write is busy")
 
+var errCommitLockConflict = errors.New("database lock conflict at commit")
+
+// DatabaseWriteContended identifies the busy response for lock conflicts.
+// Only ErrDatabaseWriteBusy confirms that the write can be repeated.
+func DatabaseWriteContended(err error) bool {
+	return errors.Is(err, ErrDatabaseWriteBusy) || errors.Is(err, errCommitLockConflict)
+}
+
 // ErrDatabaseUnavailable marks a connection failure or deadline in a
 // pre-write read. Only callers that know that nothing was committed wrap it.
 var ErrDatabaseUnavailable = errors.New("database temporarily unavailable")

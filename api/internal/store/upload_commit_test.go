@@ -68,7 +68,7 @@ func TestUploadCommitAttempts(t *testing.T) {
 		}
 		return (&sqlTx{Tx: tx, ctx: ctx}).Commit()
 	}, nil)
-	if calls != 1 || errors.Is(err, ErrDatabaseWriteBusy) || !errors.Is(err, failure) || !errors.Is(err, ErrCommitOutcomeUnknown) {
+	if calls != 1 || !DatabaseWriteContended(err) || errors.Is(err, ErrDatabaseWriteBusy) || !errors.Is(err, failure) || !errors.Is(err, ErrCommitOutcomeUnknown) {
 		t.Fatalf("attempts=%d err=%v", calls, err)
 	}
 }

@@ -179,7 +179,7 @@ func storeBusyRetryAfter(err error) time.Duration {
 		return workspaceLockBusyRetryAfter
 	case errors.Is(err, store.ErrWriteLockBusy):
 		return store.WriteLockBusyRetryAfter
-	case store.MetadataWorkContended(err), errors.Is(err, store.ErrRecordSpoolContended), errors.Is(err, store.ErrDatabaseWriteBusy), errors.Is(err, store.ErrDatabaseUnavailable):
+	case store.MetadataWorkContended(err), errors.Is(err, store.ErrRecordSpoolContended), store.DatabaseWriteContended(err), errors.Is(err, store.ErrDatabaseUnavailable):
 		return busyDeadlineRetryAfter
 	case store.IsDatabaseConnectionError(err):
 		return busyDeadlineRetryAfter

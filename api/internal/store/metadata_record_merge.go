@@ -1682,7 +1682,7 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 			// rerunning the transaction or dropping its commit outcome.
 			var failure *commitFailure
 			if errors.As(err, &failure) && (databaseDeadlock(failure.error) || databaseLockWait(failure.error)) {
-				return fmt.Errorf("%w: %w", ErrDatabaseWriteBusy, err)
+				return fmt.Errorf("%w: %w", errCommitLockConflict, err)
 			}
 			return err
 		}
