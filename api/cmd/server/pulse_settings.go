@@ -111,11 +111,7 @@ func (s *server) preparePulseSummaries(ctx context.Context, key string, now time
 	}
 	// Keep now fixed across retries so the window cannot move during catch-up.
 	return s.store.RunPulseSchedule(ctx, key, func(ctx context.Context) error {
-		refresh := s.store.RefreshInstalledMetadataSource
-		if s.store.PulseSchedulePinned(ctx) {
-			refresh = nil
-		}
-		return s.preparePulseWindow(ctx, key, now, refresh, nil)
+		return s.preparePulseWindow(ctx, key, now, s.store.RefreshInstalledMetadataSource, nil)
 	})
 }
 
@@ -206,6 +202,9 @@ func (s *server) preparePulseWindow(ctx context.Context, key string, now time.Ti
 	}
 	// Only a due window needs a refresh. Recheck the schedule and cursor
 	// on the fresh copy before loading the feed for this same tick.
+	if s.store.PulseScheduleNeedsSnapshot(ctx) {
+		refresh = s.store.PinPulseSchedule
+	}
 	if refresh != nil {
 		read.Close()
 		if err := refresh(ctx, key); err != nil {

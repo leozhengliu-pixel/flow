@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -14,15 +16,39 @@ type pulseScheduleSnapshot struct {
 	stamp copyStamp
 	epoch string
 	read  *PulseRead
+	owner *ResourceRead
 }
 
 var errPulseScheduleChanged = errors.New("Pulse schedule needs a new window")
 
-// PulseSchedulePinned reports whether RunPulseSchedule has already verified
-// the workspace snapshot for this tick.
-func (s *SQLiteStore) PulseSchedulePinned(ctx context.Context) bool {
+// PulseScheduleNeedsSnapshot lets idle ticks finish on installed settings.
+func (s *SQLiteStore) PulseScheduleNeedsSnapshot(ctx context.Context) bool {
 	batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot)
-	return batch != nil
+	return batch != nil && batch.owner.source == nil
+}
+
+// PinPulseSchedule selects the due feed and its epoch in one SQL snapshot.
+// A peer may advance the workspace while the scheduler uses that generation.
+func (s *SQLiteStore) PinPulseSchedule(ctx context.Context, workspace string) error {
+	batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot)
+	if batch == nil || batch.owner.store != s {
+		return ErrMetadataRecordQuery
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var gaps int
+	batch.stamp, batch.epoch, err = s.readAccessStamp(ctx, tx, workspace, &gaps)
+	if err != nil {
+		return err
+	}
+	if gaps != 0 {
+		return ErrRecordJournalCoverage
+	}
+	fields := strings.Fields("workspace workspaceSettings settings userSettings teamSettings users teams projects initiatives initiativeRelations subscriptions savedViews projectUpdates initiativeUpdates")
+	return batch.owner.recoverSnapshotSource(ctx, tx, workspace, batch.stamp, fields)
 }
 
 func (s *SQLiteStore) RunPulseSchedule(ctx context.Context, workspace string, run func(context.Context) error) error {
@@ -32,26 +58,8 @@ func (s *SQLiteStore) RunPulseSchedule(ctx context.Context, workspace string, ru
 	ctx = metadataLogicalUnpinnedContext(ctx)
 	var result error
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		var gaps int
-		stamp, epoch, err := s.readAccessStamp(ctx, s.db, workspace, &gaps)
-		if err != nil {
-			return PreWriteDatabaseError(err)
-		}
-		if gaps != 0 || s.metadataResidency.checkInstalledStamp(workspace, stamp) != nil {
-			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
-				return err
-			}
-			// A refresh can include a later policy change. Bind the new epoch
-			// to the generation used for membership and visibility decisions.
-			stamp, epoch, err = s.readAccessStamp(ctx, s.db, workspace, &gaps)
-			if err != nil {
-				return PreWriteDatabaseError(err)
-			}
-			if gaps != 0 {
-				return ErrRecordJournalCoverage
-			}
-		}
-		batch := &pulseScheduleSnapshot{stamp: stamp, epoch: epoch}
+		batch := &pulseScheduleSnapshot{owner: &ResourceRead{store: s}}
+		defer batch.owner.Close()
 		result = run(context.WithValue(ctx, pulseScheduleKey{}, batch))
 		if errors.Is(result, errPulseScheduleChanged) {
 			return ErrConcurrentWrite
@@ -64,6 +72,11 @@ func (s *SQLiteStore) RunPulseSchedule(ctx context.Context, workspace string, ru
 	}
 	if err != nil {
 		return err
+	}
+	if (errors.Is(result, sql.ErrNoRows) || errors.Is(result, ErrResourceAccessChanged)) && !errors.Is(result, ErrCommitOutcomeUnknown) {
+		if _, err := readMetadataStamp(ctx, s.db, workspace); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 	}
 	return result
 }

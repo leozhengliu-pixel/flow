@@ -102,10 +102,6 @@ func (s *SQLiteStore) BeginPulseUnreadRead(ctx context.Context, workspace string
 func (s *SQLiteStore) BeginPulseScheduleRead(ctx context.Context, workspace string) (*PulseRead, bool, error) {
 	read, found, err := s.beginPulseRead(ctx, workspace, false, pulseReadSchedule)
 	if batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot); batch != nil && err == nil && found {
-		if read.source == nil || read.source.behind.Load() || read.source.Stamp() != batch.stamp {
-			read.Close()
-			return nil, false, errPulseScheduleChanged
-		}
 		batch.read = read
 	}
 	return read, found, err
@@ -147,7 +143,13 @@ func (s *SQLiteStore) beginPulseRead(ctx context.Context, workspace string, inde
 			read.Close()
 		}
 	}()
-	read.source, err = owner.retainSource(ctx, owner.workspace)
+	if batch, _ := ctx.Value(pulseScheduleKey{}).(*pulseScheduleSnapshot); schedule && batch != nil && batch.owner.source != nil {
+		if err = batch.owner.source.Retain(); err == nil {
+			read.source = batch.owner.source
+		}
+	} else {
+		read.source, err = owner.retainSource(ctx, owner.workspace)
+	}
 	if err != nil {
 		return nil, true, err
 	}
