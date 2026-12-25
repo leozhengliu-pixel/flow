@@ -326,6 +326,10 @@ func (s *SQLiteStore) issueReferenceInstalled(ctx context.Context, workspace str
 }
 
 func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string, labels ...string) func(context.Context, *sqlTx, []string, bool) error {
+	return s.planIssueReferences(workspace, cycle, project, state, labels, nil)
+}
+
+func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, state *string, labels []string, documents *[]RecordKey) func(context.Context, *sqlTx, []string, bool) error {
 	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
 		if tx.dialect == "sqlite" {
 			return nil
@@ -338,7 +342,7 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 		var stale []metadataRecordKey
 		for _, key := range []RecordKey{{"cycles", optionalString(cycle)}, {"projects", optionalString(project)}, {"states", optionalString(state)}} {
 			if key.Kind == "projects" {
-				if err := s.lockIssueDocuments(ctx, tx, workspace, moving); err != nil {
+				if err := s.lockIssueDocuments(ctx, tx, workspace, moving, documents); err != nil {
 					return err
 				}
 				for batch := range slices.Chunk(slices.Sorted(slices.Values(labels)), recordFenceBatch) {
@@ -383,7 +387,7 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 	}
 }
 
-func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string) error {
+func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string, planned *[]RecordKey) error {
 	if len(moving) == 0 {
 		return nil
 	}
@@ -392,6 +396,25 @@ func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspa
 	if err != nil {
 		return err
 	}
+	if planned != nil {
+		*planned = documents
+	}
 	_, err = lockRecordRows(ctx, tx, workspace, documents, true)
 	return err
+}
+
+// The issue lock now holds attachment membership steady. A changed set
+// needs a new lock pass, starting with the documents again.
+func (s *SQLiteStore) checkIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string, planned []RecordKey) error {
+	rows := issueRowInputs{issueHotInputs: issueHotInputs{store: s}, tx: tx, workspace: workspace}
+	current, err := rows.related(ctx, "documents", "issueId", moving)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(planned, compareRecordKeys)
+	slices.SortFunc(current, compareRecordKeys)
+	if !slices.Equal(slices.Compact(planned), slices.Compact(current)) {
+		return ErrConcurrentWrite
+	}
+	return nil
 }

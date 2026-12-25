@@ -612,6 +612,9 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	moving := w.moves(original)
 	next := 0
 	if moving {
+		if err := s.checkIssueDocuments(ctx, tx, w.workspace, []string{w.id}, documents); err != nil {
+			return err
+		}
 		if next, err = s.lockedNextIssueNumber(ctx, tx, w.workspace); err != nil {
 			return err
 		}
