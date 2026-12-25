@@ -176,6 +176,16 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return err
 		}
 		if !enabled {
+			// A disabled tick never reaches the transaction's stamp check.
+			if s.coordinator == nil {
+				stamp, err := readMetadataStamp(ctx, s.db, workspace)
+				if err != nil {
+					return PreWriteDatabaseError(err)
+				}
+				if stamp != source.Stamp() || source.behind.Load() {
+					return errMutationCopyStale
+				}
+			}
 			return ErrNoMutation
 		}
 		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
@@ -217,8 +227,8 @@ func (s *SQLiteStore) CommitPulseSummaries(ctx context.Context, workspace string
 			return ErrResourceAccessChanged
 		}
 		exactSource := source.Stamp() == baseStamp
-		if s.coordinator != nil && !exactSource {
-			return ErrConcurrentWrite
+		if !exactSource || source.behind.Load() {
+			return errMutationCopyStale
 		}
 		identityCtx := WithMetadataRecords(ctx, MetadataRecordScope{})
 		storageBefore, err := s.decodeWorkspaceMetadata(identityCtx, workspace, root, tx)
@@ -685,6 +695,9 @@ func pulseSummaryForkCursor(ctx context.Context, source *metadataLogicalSource, 
 
 func (s *SQLiteStore) refreshPulseSummaryCursor(ctx context.Context, workspace string) func(error) error {
 	return func(conflict error) error {
+		if s.coordinator == nil && errors.Is(conflict, errMutationCopyStale) {
+			return PreWriteDatabaseError(s.refreshCoordinatedSource(ctx, workspace))
+		}
 		keys, handled := conflictedMetadataKeys(conflict)
 		if !handled {
 			return nil

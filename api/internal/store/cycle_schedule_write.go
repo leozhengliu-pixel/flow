@@ -384,7 +384,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			defer traceUnlocked(ctx)
 		}
 		traceStart(ctx, "scoped")
-		if !pointDocument && s.coordinator != nil {
+		if !pointDocument && s.needsWriterRefresh(workspace) {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -524,7 +524,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if baseStamp.workspaceID != attempt.data.Workspace.ID {
 			return ErrResourceAccessChanged
 		}
-		if !pointDocument && (s.coordinator != nil || sessionDelete) && (stored.Stamp() != baseStamp || stored.behind.Load()) {
+		if !pointDocument && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
 		}
 		var point *smallRecordAttempt
@@ -1433,7 +1433,8 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		traceStart(ctx, "full")
-		if s.coordinator != nil {
+		// Full schedules can finish in the callback before opening a write transaction.
+		if s.needsWriterRefresh(workspace) || profile.kind() == scopedImageCycleSchedule || profile.kind() == scopedImageAdvancedSchedule || profile.kind() == scopedImageRecurringOccurrence {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -1621,7 +1622,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		if baseStamp.workspaceID == "" || baseStamp.workspaceID != stored.Stamp().workspaceID {
 			return ErrResourceAccessChanged
 		}
-		if s.coordinator != nil && (stored.Stamp() != baseStamp || stored.behind.Load()) {
+		if stored.Stamp() != baseStamp || stored.behind.Load() {
 			return errMutationCopyStale
 		}
 		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {

@@ -353,7 +353,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 			return err
 		}
 		defer stored.Release()
-		if s.coordinator != nil {
+		if event != "agent.session_read" || s.needsWriterRefresh(workspace) || stored.behind.Load() {
 			// The preflight may have lost a race while acquiring either
 			// lock. Check the exact source the session callback will use.
 			readStamp := readMetadataStamp
@@ -501,6 +501,10 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		if stamp.workspaceID == "" || stamp.workspaceID != stored.Stamp().workspaceID {
 			return ErrResourceAccessChanged
 		}
+		if stamp != stored.Stamp() || stored.behind.Load() {
+			callbackStarted = false // Internal retry, not an error returned by the callback.
+			return errMutationCopyStale
+		}
 		persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, []string{"agentSessions", "agentActivities"})
 		persistCtx = context.WithValue(persistCtx, agentSessionLifecycleWriteKey{}, true)
 		merged, err := s.persistLegacyMetadataImage(persistCtx, tx, workspace, stored, target)
@@ -558,7 +562,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 	refresh := s.refreshAgentSessionLifecycleConflict(refreshCtx, workspace)
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		callbackStarted = false
-		if s.coordinator != nil {
+		if s.needsWriterRefresh(workspace) {
 			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", PreWriteDatabaseError(err))
 			}

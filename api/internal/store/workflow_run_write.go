@@ -120,7 +120,7 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		noteBackgroundWriteLocked(ctx)
-		if s.coordinator != nil {
+		if s.needsWriterRefresh(workspace) {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -195,6 +195,13 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	defer stored.Release()
+	// Inline records can send a scheduled run here before the point
+	// transaction opens. The callback may decide there is nothing due.
+	if s.coordinator == nil && (w.payload["trigger"] == "schedule" || w.payload["trigger"] == "retry") {
+		if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
+			return err
+		}
+	}
 	base, err := s.newLegacyRecordBase(ctx, stored)
 	if err != nil {
 		return err
@@ -284,6 +291,9 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 	}
 	if stamp.workspaceID != stored.Stamp().workspaceID {
 		return ErrResourceAccessChanged
+	}
+	if stamp != stored.Stamp() || stored.behind.Load() {
+		return errMutationCopyStale
 	}
 	if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 		return err

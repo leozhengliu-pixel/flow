@@ -622,8 +622,8 @@ func (s *SQLiteStore) RecordWebhookDeliveryFailure(ctx context.Context, workspac
 			return ErrResourceAccessChanged
 		}
 		exactSource := source.Stamp() == baseStamp
-		if s.coordinator != nil && !exactSource {
-			return ErrConcurrentWrite
+		if !exactSource || source.behind.Load() {
+			return errMutationCopyStale
 		}
 		identityCtx := WithMetadataRecords(ctx, MetadataRecordScope{})
 		storageBefore, err := s.decodeWorkspaceMetadata(identityCtx, workspace, root, tx)

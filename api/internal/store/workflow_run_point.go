@@ -105,6 +105,9 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	if stamp.workspaceID != stored.Stamp().workspaceID {
 		return ErrResourceAccessChanged
 	}
+	if stamp != stored.Stamp() || stored.behind.Load() {
+		return errMutationCopyStale
+	}
 	if collides, err := workflowRunRecordIDExists(ctx, tx, workspace, workflowID); err != nil || collides {
 		if err == nil {
 			err = errWorkflowRunFullImage
@@ -191,9 +194,6 @@ func (s *SQLiteStore) workflowRunPointAttempt(ctx context.Context, w *workflowRu
 	numbers := func(ctx context.Context) (int, bool, error) {
 		if tx.dialect == "sqlite" {
 			if err := writeIssueNumber(ctx, tx, workspace, 0); err != nil {
-				if sqliteBusy(err) {
-					err = errors.Join(ErrConcurrentWrite, err)
-				}
 				return 0, false, err
 			}
 		} else if _, err := lockIssueCreateSequence(ctx, tx, workspace, s.lockClause()); err != nil {

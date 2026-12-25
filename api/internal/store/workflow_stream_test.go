@@ -454,14 +454,6 @@ func TestWorkflowLargeConflictRetrySuccess(t *testing.T) {
 	peer.Error = strings.Repeat("large peer error ", 320000)
 	peer.Output = map[string]string{"body": strings.Repeat("large peer output ", 320000)}
 	peer.NextRetryAt = &nextRetry
-	tx, err := fixture.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	journalScalePut(t, tx, workspace, "workflowRuns", peer.ID, peer)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
 	appended := domain.WorkflowRun{
 		ID: "sw219-retried", WorkflowID: base.WorkflowID, Status: "succeeded", Attempt: 2,
 		Output: map[string]string{}, ScheduledAt: at, StartedAt: at,
@@ -481,6 +473,18 @@ func TestWorkflowLargeConflictRetrySuccess(t *testing.T) {
 		attempts++
 		if len(data.WorkflowRuns) != 1 || data.WorkflowRuns[0].NextRetryAt == nil {
 			return errors.New("retry callback lost its failed predecessor")
+		}
+		// Commit after selection so this still exercises a replay of the
+		// large predecessor. Earlier commits are now read before the callback.
+		if attempts == 1 {
+			tx, err := fixture.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journalScalePut(t, tx, workspace, "workflowRuns", peer.ID, peer)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
 		}
 		wantRetry := at
 		if attempts > 1 {
