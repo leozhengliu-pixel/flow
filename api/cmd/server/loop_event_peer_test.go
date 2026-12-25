@@ -227,26 +227,34 @@ func TestLoopEventPeerProject(t *testing.T) {
 				})
 			}
 			event := domain.DomainEvent{Type: "project.updated", AggregateID: id}
-			if change == "created" || change == "moved" {
-				// Install a different summary between preparation and commit.
-				// The event must route even when this edit cannot install.
-				edit := func(key string, overlap func()) {
-					ctx, _ := store.WithPostCommitPlan(store.ContextWithActor(t.Context(), actor), event.Type)
-					scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "projects", ID: key}}}
-					summary := "edited on peer"
-					ok, err := f.reader.TryProjectSummary(store.WithScopedSelectionWrite(ctx), f.workspace, workspaceID, key, domain.ProjectMutationInput{Summary: &summary}, scope, func(data *domain.Bootstrap) error {
-						if overlap != nil {
-							overlap()
-							overlap = nil
+			ctx := t.Context()
+			checkPeer := change == "created" || change == "moved"
+			keyed := false
+			if checkPeer {
+				// Summary preparation takes its source after the edit callback.
+				// Install a different generation after SQL commit, before the
+				// prepared image compares its source with the installed one.
+				restore := f.reader.SetObservedCommitAnswerForTesting(func() error {
+					return f.reader.EditInstalledMetadataFixtureForTesting(ctx, f.workspace, []string{"projects"}, func(data *domain.Bootstrap) {
+						for i := range data.Projects {
+							if data.Projects[i].ID == "scope-hidden-project" {
+								data.Projects[i].Summary = "Concurrent edit"
+							}
 						}
-						data.Projects[0].Summary, data.Projects[0].UpdatedAt = summary, time.Now().UTC()
-						return nil
 					})
-					if err != nil || !ok {
-						t.Fatalf("summary handled=%t err=%v", ok, err)
-					}
+				})
+				write, _ := store.WithPostCommitPlan(store.ContextWithActor(ctx, actor), event.Type)
+				write = store.WithSQLStatementObserver(store.WithScopedSelectionWrite(write), func(string) {})
+				scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "projects", ID: id}}}
+				summary := "edited on peer"
+				ok, err := f.reader.TryProjectSummary(write, f.workspace, workspaceID, id, domain.ProjectMutationInput{Summary: &summary}, scope, func(data *domain.Bootstrap) error {
+					data.Projects[0].Summary, data.Projects[0].UpdatedAt = summary, time.Now().UTC()
+					return nil
+				})
+				restore()
+				if err != nil || !ok {
+					t.Fatalf("summary handled=%t err=%v", ok, err)
 				}
-				edit(id, func() { edit("scope-hidden-project", nil) })
 				installed, ok, err := f.reader.BeginLoopRunStartRead(t.Context(), f.workspace, first)
 				if err != nil || !ok {
 					t.Fatal(err)
@@ -259,9 +267,18 @@ func TestLoopEventPeerProject(t *testing.T) {
 				if err != nil || !behind {
 					t.Fatal("expected the previous installed project after the overlapping edit", err)
 				}
+				ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+					if len(args) >= 3 && args[0] == f.workspace && args[1] == "projects" && args[2] == id &&
+						strings.Contains(query, "FROM workspace_metadata_records WHERE") && strings.Contains(query, "record_key") {
+						keyed = true
+					}
+				})
 			}
-			if err := f.service.dispatchLoopTriggers(t.Context(), &routedEvent{workspace: f.workspace, event: event}); err != nil {
+			if err := f.service.dispatchLoopTriggers(ctx, &routedEvent{workspace: f.workspace, event: event}); err != nil {
 				t.Fatal(err)
+			}
+			if checkPeer && !keyed {
+				t.Error("expected routing to read the project by key")
 			}
 			a, b := f.runs(t, first), f.runs(t, second)
 			want := map[string][2]int{"created": {0, 1}, "moved": {0, 1}, "missing": {0, 0}, "teamless": {1, 1}}[change]
