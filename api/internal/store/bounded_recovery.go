@@ -1460,9 +1460,6 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	if expected != nil && current != expected {
 		residency.mu.Unlock()
 		s.mu.Unlock()
-		if snapshot {
-			return errResidentReloadRace
-		}
 		if len(sources) == 1 {
 			sources[0].Release()
 		}

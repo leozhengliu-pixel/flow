@@ -12,8 +12,7 @@ type WorkspaceReloadTrace struct {
 	RepairAdvanced bool // An attempt installed a snapshot or retained a newer private base.
 	// Count the first failed predicate at each rejected delta. A local
 	// displacement need not imply that the winner has full coverage.
-	RaceNumbering, RaceScan, RaceInstall, RaceRevision          int
-	RacePending, RaceHead, RaceBoundary                         int
+	RaceScan, RaceInstall, RaceRevision, RaceBoundary           int
 	DeltaAttempts, DeltaRaces, FullAttempts                     int
 	ProjectRecoveries                                           int
 	ProjectReasons                                              uint32
