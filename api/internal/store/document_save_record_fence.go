@@ -1130,7 +1130,20 @@ func (e *residentDocumentEdit) checkSaveFence(ctx context.Context, tx *sqlTx, ch
 	if missing, err := lockReferencedRecords(ctx, tx, e.workspace, refs); err != nil {
 		return err
 	} else if len(missing) != 0 {
-		return ErrConcurrentWrite
+		// Inline teams have no individual rows. Their policy is covered by
+		// the root journal and the epoch checked after the version locks.
+		for _, key := range missing {
+			if key.Kind != "teams" {
+				return ErrConcurrentWrite
+			}
+		}
+		inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, e.workspace, "teams")
+		if err != nil {
+			return err
+		}
+		if !inline {
+			return ErrConcurrentWrite
+		}
 	}
 	if len(f.issues) != 0 {
 		rows := e.store.newIssueMutationRows(tx, e.workspace)
