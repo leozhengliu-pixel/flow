@@ -2672,6 +2672,7 @@ dialect	./internal/store	TestPointDocumentDeleteCredentials
 dialect	./internal/store	TestPointDocumentDeleteDuringCallback
 dialect	./internal/store	TestPointDocumentDeleteJournalBaseline
 dialect	./internal/store	TestPointDocumentDeleteJournalSQL
+dialect	./internal/store	TestPointDocumentDeleteLastRootOrder
 dialect	./internal/store	TestPointDocumentDeleteLockedReadBound
 dialect	./internal/store	TestPointDocumentDeletePeerBoundary
 dialect	./internal/store	TestPointDocumentDeletePeerDifferential

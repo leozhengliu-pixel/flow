@@ -610,3 +610,38 @@ func TestPointDocumentDeleteJournalBaseline(t *testing.T) {
 	exec("UPDATE workspace_record_journal_heads SET pruned=? WHERE workspace_id=?", fence.head, stamp.workspaceID)
 	check("pruned", false)
 }
+
+func TestPointDocumentDeleteLastRootOrder(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	const id = "document_last"
+	at := time.Now().UTC()
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "last document fixture"), ws, "test.last_document", "", nil, func(data *domain.Bootstrap) error {
+		data.Documents = []domain.Document{{ID: id, SlugID: id, Title: id, Creator: data.Viewer, CreatedAt: at, UpdatedAt: at, Version: 1}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	var order []string
+	ctx := WithSQLStatementObserver(ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer), func(q string) {
+		switch {
+		case strings.Contains(q, "FROM workspace_states WHERE workspace_key=? FOR UPDATE"):
+			order = append(order, "root")
+		case strings.HasPrefix(q, "SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=? FOR UPDATE"):
+			order = append(order, "document")
+		case strings.HasPrefix(q, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core'"):
+			if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
+				t.Error("last document requires the exclusive root version")
+			}
+			order = append(order, "version")
+		case strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE"):
+			order = append(order, "epoch")
+		}
+	})
+	if err := projectLinkDelete(view, ws, id, at)(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect != "sqlite" && !strings.HasPrefix(strings.Join(order, ","), "root,document,version,epoch") {
+		t.Fatalf("last document lock order %v", order)
+	}
+}
