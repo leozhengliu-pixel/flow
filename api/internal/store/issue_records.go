@@ -45,25 +45,41 @@ func (s *SQLiteStore) migrateIssueCollections(ctx context.Context) error {
 // With base (the records a full mutation loaded, see recordBase) rows other
 // servers committed after the load are kept rather than deleted or
 // overwritten.
-func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, metadata domain.Bootstrap, base map[string]recordFingerprint) error {
+func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, metadata domain.Bootstrap, snapshot *recordBase) error {
+	base := snapshot.issueRecords()
 	refs := newIssueReferences(metadata)
 	// Compatibility mutations supply the full collection; compare the existing
 	// row payloads so unchanged entities never become database writes.
-	rows, err := tx.QueryContext(ctx, `SELECT id,collection_order FROM issue_records WHERE workspace_key=?`, workspace)
+	query := `SELECT id,collection_order FROM issue_records WHERE workspace_key=?`
+	args := []any{workspace}
+	if tx.dialect == "sqlite" && snapshot != nil && snapshot.checkNumber {
+		// SQLite serializes writers only inside the transaction. Include
+		// its counter in the position scan before inserting any issues.
+		query += ` UNION ALL SELECT NULL,COALESCE(MAX(last_number),0) FROM issue_number_sequences WHERE workspace_key=?`
+		args = append(args, workspace)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	previous := map[string]bool{}
 	positions := map[string]int{}
 	for rows.Next() {
-		var id string
+		var id sql.NullString
 		var position int
 		if err := rows.Scan(&id, &position); err != nil {
 			rows.Close()
 			return err
 		}
-		previous[id] = true
-		positions[id] = position
+		if !id.Valid {
+			if position != snapshot.lastNumber {
+				rows.Close()
+				return ErrConcurrentWrite
+			}
+			continue
+		}
+		previous[id.String] = true
+		positions[id.String] = position
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()

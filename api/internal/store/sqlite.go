@@ -2584,6 +2584,12 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		slices.Sort(kinds)
+		// Edits which only keep or remove existing issues can still merge
+		// with unrelated creates. New rows depend on the loaded numbering.
+		base.checkNumber = base.issues != nil && slices.ContainsFunc(issues, func(issue domain.Issue) bool {
+			_, loaded := base.issues[issue.ID]
+			return !loaded
+		})
 		if err := s.lockReplacedRecords(ctx, tx, workspaceKey, base, issues != nil, kinds); err != nil {
 			return err
 		}
@@ -2621,7 +2627,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	if issues != nil {
-		if err := s.replaceIssueRecords(ctx, tx, workspaceKey, issues, data, base.issueRecords()); err != nil {
+		if err := s.replaceIssueRecords(ctx, tx, workspaceKey, issues, data, base); err != nil {
 			return err
 		}
 	}
@@ -2906,7 +2912,7 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 		}
 		// Rows still under the new key (a deleted workspace's, or written
 		// under another workspace's previous key) would join this one.
-		if table, err := s.workspaceKeyInUse(ctx, workspace.URLKey); err != nil {
+		if table, err := s.probeWorkspaceKey(ctx, workspace.URLKey, true); err != nil {
 			return domain.Bootstrap{}, err
 		} else if table != "" {
 			return domain.Bootstrap{}, ErrWorkspaceKeyTaken
@@ -2979,12 +2985,6 @@ func (s *SQLiteStore) updateWorkspace(ctx context.Context, workspaceKey string, 
 				if err := lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? ORDER BY "+field+","+order+" FOR UPDATE", workspaceKey); err != nil {
 					return err
 				}
-			}
-			if err := lockProgressJobsForMove(ctx, tx, workspaceKey); err != nil {
-				return err
-			}
-			if err := renameChatWorkspace(ctx, tx, workspaceKey, workspace.URLKey); err != nil {
-				return err
 			}
 			// Every other workspace_key table, JSON naming the workspace,
 			// credential IDs and token references derived from the key. The

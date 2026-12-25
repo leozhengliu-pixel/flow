@@ -60,7 +60,8 @@ func TestWorkflowLegacyHistoryReplay(t *testing.T) {
 				}
 				return attempts
 			}
-			want, count, events := []int{2, 3}, 2, 1
+			// A predecessor committed before the attempt must be visible on the first callback.
+			want, count, events := []int{3}, 2, 1
 			switch change {
 			case "rollover":
 				if got := execute(peer, "workflow_peer"); !slices.Equal(got, []int{2}) {

@@ -180,7 +180,7 @@ func legacyRecordBaseLiteral(ctx context.Context, f scaleFixture, tx *sqlTx, wor
 	if err := syncContentRecordsFrom(ctx, tx, workspace, "comment", target.Comments, target, base.contentKind("comment")); err != nil {
 		return err
 	}
-	return f.replaceIssueRecords(ctx, tx, workspace, target.Issues, target, base.issueRecords())
+	return f.replaceIssueRecords(ctx, tx, workspace, target.Issues, target, base)
 }
 
 func legacyRecordBasePeer(t *testing.T, tx *sqlTx, workspace, mode string, data domain.Bootstrap) {

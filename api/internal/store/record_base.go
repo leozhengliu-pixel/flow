@@ -36,7 +36,9 @@ const fullMutationAttempts = 5
 //     still as loaded.
 type recordBase struct {
 	// issues is nil when the issues were not loaded from their records.
-	issues map[string]recordFingerprint
+	issues      map[string]recordFingerprint
+	lastNumber  int
+	checkNumber bool
 	// content holds the loaded records by kind; a kind missing from it was
 	// not loaded from records.
 	content map[string]map[contentRecordKey]recordFingerprint
@@ -138,7 +140,11 @@ func contentRecordHash[T any](value T) (string, [32]byte, error) {
 // readIssueRecordsWithBase reads the workspace's issues like
 // readIssueRecords and remembers each stored payload's hash in base.
 func (s *SQLiteStore) readIssueRecordsWithBase(ctx context.Context, workspace string, base *recordBase) ([]domain.Issue, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,data FROM issue_records WHERE workspace_key=? ORDER BY collection_order,id`, workspace)
+	// The counter and the collection must come from one statement, even
+	// when the last issue was deleted and the sequence is still ahead.
+	rows, err := s.db.QueryContext(ctx, `SELECT i.id,i.data,n.last_number
+		FROM (SELECT COALESCE(MAX(last_number),0) AS last_number FROM issue_number_sequences WHERE workspace_key=?) n
+		LEFT JOIN issue_records i ON i.workspace_key=? ORDER BY i.collection_order,i.id`, workspace, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +152,13 @@ func (s *SQLiteStore) readIssueRecordsWithBase(ctx context.Context, workspace st
 	issues := []domain.Issue{}
 	fingerprints := map[string]recordFingerprint{}
 	for rows.Next() {
-		var id string
+		var id sql.NullString
 		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
+		if err := rows.Scan(&id, &raw, &base.lastNumber); err != nil {
 			return nil, err
+		}
+		if !id.Valid {
+			continue
 		}
 		var issue domain.Issue
 		if err := json.Unmarshal(raw, &issue); err != nil {
@@ -157,7 +166,7 @@ func (s *SQLiteStore) readIssueRecordsWithBase(ctx context.Context, workspace st
 		}
 		normalizeIssueRecord(&issue)
 		issues = append(issues, issue)
-		fingerprints[id] = recordFingerprint{stored: sha256.Sum256(raw)}
+		fingerprints[id.String] = recordFingerprint{stored: sha256.Sum256(raw)}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -212,7 +221,7 @@ func readContentRecordsWithBase[T any](ctx context.Context, s *SQLiteStore, work
 
 // Lock all existing issues in key order. If another create committed
 // between this scan and the sequence lock, repeat with its rows too.
-func lockReplacementIssues(ctx context.Context, tx *sqlTx, workspace string) error {
+func lockReplacementIssues(ctx context.Context, tx *sqlTx, workspace string, expected *int) error {
 	table, order := issueLockOrder(tx.dialect)
 	rows, err := tx.QueryContext(ctx, "SELECT id FROM "+table+" WHERE workspace_key=? ORDER BY "+order+" FOR UPDATE", workspace)
 	if err != nil {
@@ -225,9 +234,12 @@ func lockReplacementIssues(ctx context.Context, tx *sqlTx, workspace string) err
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	var last int
-	if err := tx.QueryRowContext(ctx, `SELECT last_number FROM issue_number_sequences WHERE workspace_key=? FOR UPDATE`, workspace).Scan(&last); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	last, err := lockIssueCreateSequence(ctx, tx, workspace, " FOR UPDATE")
+	if err != nil {
 		return err
+	}
+	if expected != nil && *expected != last {
+		return ErrConcurrentWrite
 	}
 	var count int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&count); err != nil {
@@ -250,7 +262,11 @@ func (s *SQLiteStore) lockReplacedRecords(ctx context.Context, tx *sqlTx, worksp
 		return nil
 	}
 	if issues && base.issues != nil {
-		if err := lockReplacementIssues(ctx, tx, workspace); err != nil {
+		var expected *int
+		if base.checkNumber {
+			expected = &base.lastNumber
+		}
+		if err := lockReplacementIssues(ctx, tx, workspace, expected); err != nil {
 			return err
 		}
 	}

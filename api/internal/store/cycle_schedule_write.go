@@ -384,7 +384,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			defer traceUnlocked(ctx)
 		}
 		traceStart(ctx, "scoped")
-		if !pointDocument && s.coordinator != nil {
+		if !pointDocument && s.needsWriterRefresh(workspace) {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -524,7 +524,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if baseStamp.workspaceID != attempt.data.Workspace.ID {
 			return ErrResourceAccessChanged
 		}
-		if !pointDocument && (s.coordinator != nil || sessionDelete) && (stored.Stamp() != baseStamp || stored.behind.Load()) {
+		if !pointDocument && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
 		}
 		var point *smallRecordAttempt
@@ -1433,7 +1433,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		traceStart(ctx, "full")
-		if s.coordinator != nil {
+		if s.needsWriterRefresh(workspace) {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -1469,6 +1469,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		defer beforeImage.Release()
 		defer base.Close()
+		if err := base.checkJobSource(ctx, workspace, stored); err != nil {
+			return err
+		}
 		display, err := s.refreshLegacyDisplayImage(ctx, beforeImage)
 		if err != nil {
 			return err
@@ -1613,14 +1616,15 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		base.checkNumber = base.loaded["issue"] && len(attempt.data.Issues) > len(attempt.before.Issues)
+		baseStamp, err := issueImageStamp(ctx, tx, workspace, base)
 		if err != nil {
 			return err
 		}
 		if baseStamp.workspaceID == "" || baseStamp.workspaceID != stored.Stamp().workspaceID {
 			return ErrResourceAccessChanged
 		}
-		if s.coordinator != nil && (stored.Stamp() != baseStamp || stored.behind.Load()) {
+		if stored.Stamp() != baseStamp || stored.behind.Load() {
 			return errMutationCopyStale
 		}
 		if err := checkExpectedAuthzEpoch(ctx, tx, baseStamp.workspaceID); err != nil {

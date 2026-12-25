@@ -168,9 +168,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"live_team_reuse.go": "c6ef6be493e5e437eb1e482e20452e1db65626a4bad1bdbbb3ffd4292196135e",
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
-		"workflow_run_write.go": "35e692a5a0ca725ab864a617ec51b2e1908c050b2c33aec2ade9b741889cad4e",
+		"workflow_run_write.go": "35064a92a3a68c37f006450715a8cab0e55a0111f62a5b0854ed812d1c5d9b06",
 		// Async search defers replacement of search rows only. No issue read origin changes.
-		"issue_records.go": "e8f199ffaf42b8ac517412414b9dfd2f30d5b9a8bc0e752702f02688c84a002d",
+		"issue_records.go": "a620b5446cf195b8f479bb159fe8f133b400baa36a70a2abd49b89941ab79081",
 		"issue_query.go":   "6dadaae4de4537374edd547942ade59c6a60f45755c5084177e712fa17c6cfa6",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
@@ -285,7 +285,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "ea0033d4430838e04ebc85108d9ddcfd562b3975f3208dd5f4f07d33b9cfc5b4",
+		"cycle_schedule_write.go":        "54eb79f81e19d34be82b5485a60f283a598fa8caf8dae74f90d6e178cff873c1",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column

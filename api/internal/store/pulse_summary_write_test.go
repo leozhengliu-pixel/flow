@@ -530,10 +530,10 @@ func TestScalePulseSummaryCommitStamp(t *testing.T) {
 	ctx, ws := t.Context(), f.data.Workspace.URLKey
 	candidates := scalePulseSummaryCandidates(idgen.New("summary-stamp-"), 1, false)
 	scalePulseSummarySeed(t, f, candidates, 0)
-	for _, mode := range []string{"exact", "partial"} {
+	for _, mode := range []string{"exact", "refreshed", "partial"} {
 		t.Run(mode, func(t *testing.T) {
 			view := coldIncrementalReloadedView(t, f, ws)
-			if mode == "partial" {
+			if mode == "refreshed" {
 				peer := coldIncrementalReloadedView(t, f, ws)
 				id := f.data.Viewer.ID
 				if err := peer.MutateUserSettings(ctx, ws, id, map[string]string{"language": "fr"}, func(data *domain.Bootstrap) error {
@@ -549,7 +549,16 @@ func TestScalePulseSummaryCommitStamp(t *testing.T) {
 			prior := coldIncrementalReloadedView(t, f, ws)
 			base := prior.metadataResidency.logical[ws].Stamp()
 			candidates[0].End = candidates[0].End.Add(24 * time.Hour)
-			if err := view.CommitPulseSummaries(ctx, ws, candidates, scalePulseSummaryPrepare); err != nil {
+			// A missed publication after selection must still leave a partial stamp.
+			writeCtx := ctx
+			if mode == "partial" {
+				writeCtx = WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "INTO workspace_metadata_records") || strings.HasPrefix(q, "UPDATE workspace_metadata_records") {
+						view.metadataResidency.logical[ws].behind.Store(true)
+					}
+				})
+			}
+			if err := view.CommitPulseSummaries(writeCtx, ws, candidates, scalePulseSummaryPrepare); err != nil {
 				t.Fatal(err)
 			}
 			final, err := readMetadataStamp(ctx, f.db, ws)

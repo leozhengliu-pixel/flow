@@ -52,6 +52,7 @@ func (r *workflowRunAttempt) Close() {
 // publishes after the attempt that committed.
 type workflowRunWrite struct {
 	workspace, workflowID    string
+	viewer                   domain.User
 	resourceType, resourceID string
 	payload                  map[string]string
 	webhook                  bool
@@ -119,7 +120,7 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		noteBackgroundWriteLocked(ctx)
-		if s.coordinator != nil {
+		if s.needsWriterRefresh(workspace) {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -128,6 +129,9 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: not found", workspace)
 		}
+		s.mu.RLock()
+		w.viewer = s.viewer
+		s.mu.RUnlock()
 		err := s.workflowRunPointAttempt(ctx, w)
 		if !errors.Is(err, errWorkflowRunFullImage) {
 			return err
@@ -201,6 +205,9 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	defer before.Release()
+	if err := base.checkJobSource(ctx, workspace, stored); err != nil {
+		return err
+	}
 	display, err := s.refreshLegacyDisplayImage(ctx, before)
 	if err != nil {
 		return err
@@ -273,12 +280,16 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 			return err
 		}
 	}
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	base.checkNumber = base.loaded["issue"] && len(attempt.inputs.data.Issues) > len(attempt.inputs.before.Issues)
+	stamp, err := issueImageStamp(ctx, tx, workspace, base)
 	if err != nil {
 		return err
 	}
 	if stamp.workspaceID != stored.Stamp().workspaceID {
 		return ErrResourceAccessChanged
+	}
+	if stamp != stored.Stamp() || stored.behind.Load() {
+		return errMutationCopyStale
 	}
 	if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 		return err
@@ -391,9 +402,7 @@ func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite
 		return err
 	}
 	defer publication.Close()
-	s.mu.RLock()
-	viewer := s.viewer
-	s.mu.RUnlock()
+	viewer := w.viewer
 	viewerWork, err := metadataAggregatePayloadEncodingWork(ctx, reflect.ValueOf(viewer), 0)
 	if err != nil {
 		return err

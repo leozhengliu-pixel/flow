@@ -22,6 +22,9 @@ type legacyRecordBase struct {
 	stage           *migrationStage
 	owner           *ResourceRead
 	loaded          map[string]bool
+	issueStamp      copyStamp
+	lastNumber      int
+	checkNumber     bool
 	lockedTx        *sqlTx
 	lockedWorkspace string
 	lockedTarget    *metadataLogicalSource
@@ -421,7 +424,11 @@ func (b *legacyRecordBase) lock(ctx context.Context, tx *sqlTx, workspace string
 		return nil
 	}
 	if active["issue"] && b.loaded["issue"] {
-		if err := lockReplacementIssues(ctx, tx, workspace); err != nil {
+		var expected *int
+		if b.checkNumber {
+			expected = &b.lastNumber
+		}
+		if err := lockReplacementIssues(ctx, tx, workspace, expected); err != nil {
 			return err
 		}
 	}
