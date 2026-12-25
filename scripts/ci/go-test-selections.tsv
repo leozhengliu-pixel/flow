@@ -1725,6 +1725,7 @@ dialect	./internal/store	TestCatalogSeedsVersionsBeforeCheckpoint
 dialect	./internal/store	TestCatalogWorkspaceSettingsLifecycle
 dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskRefreshOutsideLocks
+dialect	./internal/store	TestChatAskStandaloneAfterMissedInstall
 dialect	./internal/store	TestChatAskWarmReload
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
 dialect	./internal/store	TestChatTeamPolicyEncodedIDs
