@@ -13,6 +13,9 @@ import (
 
 // recordMetadataEvent publishes one cleanup event per person without issues.
 func (s *SQLiteStore) recordMetadataEvent(ctx context.Context, workspace, eventType, aggregateID string, users []string) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
@@ -29,9 +32,13 @@ func (s *SQLiteStore) recordMetadataEvent(ctx context.Context, workspace, eventT
 	tx, err := s.db.BeginTx(ctx, nil)
 	// Only retry a page individually after a known rollback.
 	defer func() {
-		if err != nil && len(users) > 1 && (tx == nil || !tx.commitStarted) {
+		if err != nil && len(users) > 1 && (tx == nil || !tx.commitStarted) && ctx.Err() == nil {
 			var failures []error
 			for _, user := range users {
+				if canceled := ctx.Err(); canceled != nil {
+					err = interruptedTeamCleanup(failures, canceled)
+					return
+				}
 				failures = append(failures, s.recordMetadataEvent(ctx, workspace, eventType, aggregateID, []string{user}))
 			}
 			err = errors.Join(failures...)
@@ -51,6 +58,9 @@ func (s *SQLiteStore) recordMetadataEvent(ctx context.Context, workspace, eventT
 	events := make([]domain.DomainEvent, len(users))
 	args := make([]any, 0, len(users)*9)
 	for i, user := range users {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		raw, err := json.Marshal(map[string]string{"userId": user})
 		if err != nil {
 			return err

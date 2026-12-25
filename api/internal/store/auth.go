@@ -2276,13 +2276,19 @@ func ensureAnotherTeamOwner(ctx context.Context, tx *sqlTx, workspaceID, teamID,
 // team's issues assigned to or subscribed by the member are loaded (through
 // the assignee column and subscriber index), never the whole workspace.
 func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, teamID string, users ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	issues, err := s.teamMemberIssueIDs(ctx, workspaceKey, teamID, users)
-	if err != nil && len(users) == 1 {
+	if err != nil && (len(users) == 1 || ctx.Err() != nil) {
 		return err
 	}
 	var empty []string
 	var failures []error
 	for _, userID := range users {
+		if canceled := ctx.Err(); canceled != nil {
+			return interruptedTeamCleanup(failures, canceled)
+		}
 		switch {
 		case err != nil:
 			failures = append(failures, s.cleanupTeamMemberData(ctx, workspaceKey, teamID, userID))
@@ -2293,9 +2299,21 @@ func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, t
 		}
 	}
 	if len(empty) > 0 {
+		if canceled := ctx.Err(); canceled != nil {
+			return interruptedTeamCleanup(failures, canceled)
+		}
 		failures = append(failures, s.recordMetadataEvent(ctx, workspaceKey, "team_member.cleaned_up", teamID, empty))
 	}
 	return errors.Join(failures...)
+}
+
+// Cancellation between people stops the page even if the last write succeeded.
+func interruptedTeamCleanup(failures []error, canceled error) error {
+	err := errors.Join(failures...)
+	if errors.Is(err, canceled) {
+		return err
+	}
+	return errors.Join(err, canceled)
 }
 
 func (s *SQLiteStore) cleanupTeamMemberIssues(ctx context.Context, workspaceKey, teamID, userID string, ids []string) error {
@@ -2316,6 +2334,9 @@ func (s *SQLiteStore) cleanupTeamMemberIssues(ctx context.Context, workspaceKey,
 	ids = slices.Compact(ids)
 	const chunk = 500
 	for start := 0; start < len(ids); start += chunk {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		scope := WithIssueRecordMutations(ctx, ids[start:min(start+chunk, len(ids))]...)
 		if err := s.MutateWorkspace(scope, workspaceKey, "team_member.cleaned_up", teamID, payload, cleanup); err != nil {
 			return err
