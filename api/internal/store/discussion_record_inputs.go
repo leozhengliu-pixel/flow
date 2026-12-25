@@ -413,6 +413,29 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 	return nil
 }
 
+// loadTeamDirectory reads split teams and teamSettings rows directly in tx.
+// checkCollections has already verified neither collection has inline entries,
+// and reading each row in one statement avoids READ COMMITTED length/slice races.
+func (r *discussionWriteInputs) loadTeamDirectory(ctx context.Context) (domain.Bootstrap, error) {
+	data := domain.Bootstrap{TeamSettings: map[string]domain.TeamSettings{}}
+	if !r.split["teams"] && !r.split["teamSettings"] {
+		return data, nil
+	}
+	err := r.recordRows(ctx, `field IN ('teams','teamSettings')`, nil, func(field, key string, raw []byte) error {
+		switch field {
+		case "teams":
+			return appendDiscussionRecord(&data.Teams, raw)
+		case "teamSettings":
+			var settings domain.TeamSettings
+			err := unmarshalMetadataRecord(raw, &settings)
+			data.TeamSettings[key] = settings
+			return err
+		}
+		return ErrMetadataRecordQuery
+	})
+	return data, err
+}
+
 func appendDiscussionRecord[T any](items *[]T, raw []byte) error {
 	var item T
 	if err := unmarshalMetadataRecord(raw, &item); err != nil {

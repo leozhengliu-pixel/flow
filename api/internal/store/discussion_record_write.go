@@ -163,7 +163,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		if len(ids) == 1 && len(data.Teams) == 1 && data.Teams[0].ID == ids[0] && data.TeamSettings[ids[0]].ParentTeamID == "" {
 			return local(ids)
 		}
-		return attempt.owner.readAuthorizationTeamDirectory(ctx, tx, workspace)
+		return inputs.loadTeamDirectory(ctx)
 	}
 	var formerErr error
 	var former map[string]bool
