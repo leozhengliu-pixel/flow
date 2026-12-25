@@ -247,7 +247,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "54812b87d917357878a7d424a7bd31d00dba77542b2514cd506bba95954f3726",
+		"resource_access.go":                                  "1faaeb4812df75ad6edf7b0a45bd588e4ebf1fffa090d2d40d709477c22d9cb8",
 		"record_peer_state.go":                                "e92e67f2a7f07b95ebf6b43731051bc48dc0da6ceff62900d2a566e31d14bc32",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
@@ -364,7 +364,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and fill stamp, including canonical-only cache misses. Per-kind
 		// readers close before publication. The MySQL batch stays request-local.
 		// Select compact lead IDs before pagination without loading user profiles.
-		"search_metadata.go": "471e0f74fc19b9df94e291999c33d16dce617218587561873b2ccab31771e4db",
+		"search_metadata.go": "85807bb46495dc38aff96e9a4a205d836776b272ac11340fd3fbeb9835d95415",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
@@ -406,7 +406,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "49f53c4c464c1454cf55d46fc72fc55ae6190af6f9fdc001ecf1dc8ed6ab918a",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
-		"issue_query_viewer.go": "1d07c541347a0e8ceaace910028391b025c4bf2191a177be79ae00e4ec2e7f68",
+		"issue_query_viewer.go": "177f712b04b2e5e392fcf81ce860c4502011e9c1fe0c09714f1824da8421a820",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// Only decoded reviews outlive the request.
 		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",

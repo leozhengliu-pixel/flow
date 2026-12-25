@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 )
 
@@ -28,6 +29,7 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 					return domain.User{}, issueQueryMembership{}, err
 				}
 				key := cache.SharedCacheKey(workspace, "viewer", "snapshot.1", workspaceID, userID, epoch)
+				ctx = coordination.WithoutCacheFillWait(ctx)
 				membership, err := s.cachedIssueMembership(ctx, cache, key, workspaceID, userID, func(ctx context.Context) bool {
 					// Every fill uses the original repeatable snapshot. An
 					// independent live probe here could exhaust the pool.

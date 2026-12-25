@@ -115,9 +115,9 @@ func (s *SQLiteStore) SearchMetadata(ctx context.Context, policy domain.Bootstra
 			return searchCtx, nil, nil
 		}
 		cacheCtx := ctx
-		if cache.cache != nil && releaseSearch != nil {
-			// A previous MySQL miss pinned our batch. A concurrent fill
-			// may need this very connection to produce its result.
+		if cache.cache != nil && (releaseSearch != nil || issueRecordSQLSnapshot(ctx)) {
+			// The request or an earlier batch miss owns a connection
+			// that a concurrent fill may need.
 			cacheCtx = coordination.WithoutCacheFillWait(ctx)
 		}
 		collection, err := cache.read(cacheCtx, kind, prepare, func(searchCtx context.Context) (searchMetadataProjection, error) {

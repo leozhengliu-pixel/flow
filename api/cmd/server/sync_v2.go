@@ -1072,11 +1072,15 @@ func (s *server) syncProjectionSource(r *http.Request, access store.EventAccess,
 	source.bytes = len(event.Payload)*2 + policy.Bytes() + 1024
 	if s.realtime != nil {
 		source.budget = s.realtime.budget
-		release, err := acquireRealtimeWork(ctx, source.budget, 2<<20)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		defer release()
+		// A pinned reader can invalidate the complete transaction
+		// without waiting for a publisher that may need its connection.
+		if !source.budget.acquire(2 << 20) {
+			return nil, nil, store.ErrEventSourceBudget
+		}
+		defer source.budget.release(2 << 20)
 	}
 	if len(ids) > 0 {
 		source.kind, source.issueIDs = "batch", ids

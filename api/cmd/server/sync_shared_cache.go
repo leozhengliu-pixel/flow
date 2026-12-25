@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/store"
 )
 
@@ -49,6 +50,7 @@ func (s *server) sharedSyncPage(ctx context.Context, access store.EventAccess, p
 	if pinnedSyncChanges(ctx) {
 		// Keep snapshot projections separate from live readers during rollout.
 		stamp = "snapshot." + stamp
+		ctx = coordination.WithoutCacheFillWait(ctx)
 	}
 	key := s.coordinator.SharedCacheKey(access.WorkspaceKey(), "sync-page", stamp, version.WorkspaceID,
 		access.AuthzEpoch, access.PrincipalID, access.CredentialScope, fingerprint, after, strconv.Itoa(limit), string(pageInput))

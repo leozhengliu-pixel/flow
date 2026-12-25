@@ -57,12 +57,17 @@ func (s *SQLiteStore) ResolveProjectDirectoryAccess(ctx context.Context, workspa
 func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey, installedPolicy bool, live *EventPolicySource) (AccessContext, error) {
 	if s.metadataResidency != nil {
 		ctx = trackMetadataWorkDemand(ctx)
-		admitted, release, err := s.admitMetadataWork(ctx, 2<<20)
+		var release func()
+		var err error
+		if _, pinned := ctx.Value(workspaceReadKey{}).(workspaceRead); pinned || issueRecordSQLSnapshot(ctx) {
+			ctx, release, err = s.tryAdmitSnapshotWork(ctx, 2<<20, true)
+		} else {
+			ctx, release, err = s.admitMetadataWork(ctx, 2<<20)
+		}
 		if err != nil {
 			return AccessContext{}, err
 		}
 		defer release()
-		ctx = admitted
 	}
 	if workspace == "" || principal == "" {
 		return AccessContext{}, ErrAuthForbidden
