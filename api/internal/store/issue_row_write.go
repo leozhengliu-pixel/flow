@@ -251,11 +251,12 @@ func (w *issueRowWrite) moves(target domain.Issue) bool {
 }
 
 // references lists the records this update starts to refer to, and the
-// projects whose milestones or teams decide the outcome.
-func (w *issueRowWrite) references(target domain.Issue) (refs, projects map[RecordKey]bool) {
+// projects whose milestones or teams decide the outcome. An unusable key
+// requires the SQL root check for inline collections.
+func (w *issueRowWrite) references(target domain.Issue) (refs, projects map[RecordKey]bool, unusable bool) {
 	refs, projects = maps.Clone(w.extraRefs), map[RecordKey]bool{}
 	for kind, id := range map[string]*string{"states": w.input.StateID, "projects": w.input.ProjectID, "cycles": w.input.CycleID, "teams": w.input.TeamID, "teamSettings": w.input.TeamID} {
-		if id != nil {
+		if id != nil && (*id != "" || kind != "projects" && kind != "cycles") {
 			refs[RecordKey{kind, *id}] = true
 		}
 	}
@@ -269,12 +270,13 @@ func (w *issueRowWrite) references(target domain.Issue) (refs, projects map[Reco
 	}
 	for key := range refs {
 		if !issueKeyUsable(key) {
+			unusable = true
 			delete(refs, key)
 		} else if key.Kind == "projects" {
 			projects[key] = true
 		}
 	}
-	return refs, projects
+	return refs, projects, unusable
 }
 
 // lockReferences holds refs FOR SHARE and documents FOR UPDATE, in one pass,
@@ -518,7 +520,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	if err != nil {
 		return err
 	}
-	refs, projects := w.references(seed)
+	refs, projects, unusable := w.references(seed)
 	var documents []RecordKey
 	if w.moves(seed) {
 		if documents, err = rows.related(ctx, "documents", "issueId", []string{w.id}); err != nil {
@@ -615,7 +617,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		}
 	}
 	fromCopy := false
-	if len(missing) == 0 && source != nil {
+	if !unusable && len(missing) == 0 && source != nil {
 		fromCopy, err = rows.matchesInstalled(ctx, stored.Workspace.ID, source)
 		if err != nil {
 			return err
