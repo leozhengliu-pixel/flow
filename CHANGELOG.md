@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent chats can refer to documents with a long history or a large body.
 - Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
 - Requests that wait for new work no longer count as slow. The time they spend working still does.
+- Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
 - You can retry an interrupted erasure to finish removing personal data.
