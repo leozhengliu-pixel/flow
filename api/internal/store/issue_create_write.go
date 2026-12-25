@@ -359,7 +359,8 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		if err := writeIssueNumber(ctx, tx, workspace, last); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, newCount); err != nil {
+		tx.pendingIssueCounts(ctx).total = func() error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, newCount)
 			return err
 		}
 		if err := func() error {

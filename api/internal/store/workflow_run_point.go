@@ -599,12 +599,16 @@ func writeWorkflowRunIssueTotals(ctx context.Context, tx *sqlTx, workspace strin
 	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_records_migrations(workspace_key,migrated_at) VALUES(?,?) ON CONFLICT DO NOTHING`, workspace, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
+	if err := writeIssueNumber(ctx, tx, workspace, largest); err != nil {
+		return err
+	}
 	var total int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM issue_records WHERE workspace_key=?`, workspace).Scan(&total); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=excluded.total`, workspace, total); err != nil {
+	tx.pendingIssueCounts(ctx).total = func() error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=excluded.total`, workspace, total)
 		return err
 	}
-	return writeIssueNumber(ctx, tx, workspace, largest)
+	return nil
 }
