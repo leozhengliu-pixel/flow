@@ -208,7 +208,7 @@ func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode 
 	err := scan()
 	if errors.Is(err, sql.ErrNoRows) {
 		// A missing row cannot be locked. Create it, then lock the winner's.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err == nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch`, workspaceID); err == nil {
 			err = scan()
 		}
 	}

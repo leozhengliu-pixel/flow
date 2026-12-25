@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -66,6 +67,25 @@ func lockRecordRows(ctx context.Context, tx *sqlTx, workspace string, keys []Rec
 		keys = keys[n:]
 	}
 	return present, nil
+}
+
+func lockMetadataRowsBeforeEpoch(ctx context.Context, tx *sqlTx, workspace, where string, args ...any) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	for _, field := range tx.oauthArrays {
+		if ready, err := metadataFieldRecordBacked(ctx, tx, workspace, field, reflect.TypeFor[[]string]()); err != nil {
+			return err
+		} else if !ready {
+			tx.oauthArrays = nil
+			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	table, _ := metadataRowLockOrder(tx.dialect)
+	return lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND ("+where+") ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+" FOR UPDATE", append([]any{workspace}, args...)...)
 }
 
 // metadataRowLockOrder names the canonical table and the order of one field's

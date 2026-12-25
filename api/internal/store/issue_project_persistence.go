@@ -325,7 +325,7 @@ func (s *SQLiteStore) issueReferenceInstalled(ctx context.Context, workspace str
 	return found, err
 }
 
-func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string) func(context.Context, *sqlTx, []string, bool) error {
+func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string, labels ...string) func(context.Context, *sqlTx, []string, bool) error {
 	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
 		if tx.dialect == "sqlite" {
 			return nil
@@ -340,6 +340,13 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 			if key.Kind == "projects" {
 				if err := s.lockIssueDocuments(ctx, tx, workspace, moving); err != nil {
 					return err
+				}
+				for batch := range slices.Chunk(slices.Sorted(slices.Values(labels)), recordFenceBatch) {
+					table, order := metadataRowLockOrder(tx.dialect)
+					clause, args := bindList("record_key", batch)
+					if err := lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND field='labels' AND "+clause+" ORDER BY "+order+" FOR SHARE", append([]any{workspace}, args...)...); err != nil {
+						return err
+					}
 				}
 			}
 			if !issueKeyUsable(key) {

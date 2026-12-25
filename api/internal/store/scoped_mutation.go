@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -271,7 +272,8 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
 			return err
 		}
-		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current)
+		discover := scope.Expand != nil || scope.StatusAutomation
+		records, order, err := s.loadScopedIssues(ctx, tx, workspaceKey, scope, current, !discover)
 		if err != nil {
 			return err
 		}
@@ -282,13 +284,12 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 			}
 			extra := scope.Expand(issues)
 			extra.Resolve, extra.Expand = nil, nil
-			more, _, err := s.loadScopedIssues(ctx, tx, workspaceKey, extra, current)
+			more, _, err := s.loadScopedIssues(ctx, tx, workspaceKey, extra, current, false)
 			if err != nil {
 				return err
 			}
-			for id, record := range more {
-				records[id] = record
-			}
+			maps.Copy(more, records)
+			records = more
 			if extra.AllIssues || len(records) > maxScopedIssues {
 				return errScopeTooLarge
 			}
@@ -303,6 +304,11 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		for _, id := range order {
 			loaded[id], payloads[id] = records[id].issue, records[id].raw
 			current.Issues = append(current.Issues, records[id].issue)
+		}
+		if discover {
+			if err := lockIssuePreimages(ctx, tx, workspaceKey, payloads, nil); err != nil {
+				return err
+			}
 		}
 		keys := scopedResourceKeys(scope.Resources, loaded)
 		nextIssueNumber := current.NextIssueNumber
@@ -566,7 +572,7 @@ func (s *SQLiteStore) invalidateIssueRecords(ctx context.Context, workspace stri
 // every source to ids through indexed lookups first, then reads the records in
 // batches, and returns them with their ids in collection order (the order the
 // full workspace path presents issues to callbacks).
-func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, metadata domain.Bootstrap) (map[string]storedIssueRecord, []string, error) {
+func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, metadata domain.Bootstrap, lock bool) (map[string]storedIssueRecord, []string, error) {
 	direct := slices.Clone(scope.IssueIDs)
 	filtered, scanned := []string{}, []string{}
 	collect := func(target *[]string, query string, args ...any) error {
@@ -680,7 +686,7 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 	if len(direct)+len(filtered)+len(scanned) > maxScopedIssues {
 		return nil, nil, errScopeTooLarge
 	}
-	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, slices.Concat(direct, filtered, scanned), true)
+	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, slices.Concat(direct, filtered, scanned), lock)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -722,13 +728,12 @@ func (s *SQLiteStore) loadScopedIssues(ctx context.Context, tx *sqlTx, workspace
 		if err != nil {
 			return nil, nil, err
 		}
-		extra, err := s.loadIssueRecordsByID(ctx, tx, workspace, family, true)
+		extra, err := s.loadIssueRecordsByID(ctx, tx, workspace, family, lock)
 		if err != nil {
 			return nil, nil, err
 		}
-		for id, record := range extra {
-			records[id] = record
-		}
+		maps.Copy(extra, records)
+		records = extra
 	}
 	if len(records) > maxScopedIssues {
 		return nil, nil, errScopeTooLarge

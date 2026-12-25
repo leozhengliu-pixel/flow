@@ -51,6 +51,7 @@ func (s *SQLiteStore) UninstallApplication(ctx context.Context, workspace, id st
 	var removed domain.ApplicationInstallation
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		removed = domain.ApplicationInstallation{}
 		var raw []byte
 		if err := tx.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND id=?`+lock, current.Workspace.URLKey, id).Scan(&raw); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -71,6 +72,10 @@ func (s *SQLiteStore) UninstallApplication(ctx context.Context, workspace, id st
 			return current, err
 		}
 		if err := oauthMetadataSelect(ctx, tx, &current, "users", []string{"ID"}, removed.UserID); err != nil {
+			return current, err
+		}
+		removed.Active = false
+		if err := lockApplicationRows(ctx, tx, removed); err != nil {
 			return current, err
 		}
 		next, err := revokeApplicationCredentialsTx(ctx, tx, current.Workspace.URLKey, removed.UserID, current)
@@ -111,7 +116,6 @@ func (s *SQLiteStore) UninstallApplication(ctx context.Context, workspace, id st
 				return current, err
 			}
 		}
-		removed.Active = false
 		user := removed.User()
 		userRaw, err := json.Marshal(user)
 		if err != nil {

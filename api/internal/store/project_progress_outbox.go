@@ -349,7 +349,7 @@ func (s *SQLiteStore) publishProjectProgress(ctx context.Context, job PostCommit
 	// The coverage row serializes only publishers of this project. It is
 	// never read or locked by issue writers.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO project_progress_coverage(workspace_id,project_hash,source_seq,generation)
-        VALUES(?,?,0,0) ON CONFLICT(workspace_id,project_hash) DO NOTHING`, page.workspaceID, page.hash); err != nil {
+        VALUES(?,?,0,0) ON CONFLICT(workspace_id,project_hash) DO UPDATE SET generation=project_progress_coverage.generation`, page.workspaceID, page.hash); err != nil {
 		return err
 	}
 	var current, seq int64

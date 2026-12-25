@@ -53,6 +53,7 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 	}
 	workspace := initialGrant.WorkspaceKey
 	grant := initialGrant
+	initialKey := key
 	var event domain.DomainEvent
 	replayed := ""
 	point := s.SmallRecordWritesEnabled()
@@ -65,7 +66,7 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 		// Use the transaction's context to enforce its deadline on statements.
 		ctx := tx.context()
 		replayed = ""
-		grant = initialGrant
+		grant, key, event = initialGrant, initialKey, domain.DomainEvent{}
 		err := func() error {
 			policyLock := lock
 			if point && lock != "" {

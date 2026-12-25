@@ -1,0 +1,92 @@
+package store
+
+import (
+	"testing"
+
+	"flow/api/internal/domain"
+)
+
+func TestDocumentRestoreLockOrder(t *testing.T) {
+	f, view, ws := pointRestoreFixture(t)
+	ctx := ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer)
+	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='trash' AND record_key=?", []any{ws, restorePeerEntryID}}, epochRow(f), func() error {
+		return view.RestorePortfolioDocument(ctx, ws, restorePeerEntryID, func(data *domain.Bootstrap, doc *domain.Document) error {
+			doc.Version++
+			data.Documents = []domain.Document{*doc}
+			data.Trash = nil
+			return nil
+		})
+	})
+}
+
+func TestMetadataDeltaEpochLockOrder(t *testing.T) {
+	for _, name := range []string{"root", "removed row", "image row"} {
+		t.Run(name, func(t *testing.T) {
+			f, _, ws := lockOrderFixture(t)
+			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithExpectedAuthzEpoch(WithColdWork(t.Context(), "lock order fixture"), epoch)
+			before := scaleColdTeamNative(t, f.SQLiteStore, ws)
+			held := rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}
+			if name != "root" {
+				held = rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-0'", []any{ws}}
+			}
+			requireLockOrder(t, f, held, epochRow(f), func() error {
+				tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				if err := checkExpectedAuthzEpoch(ctx, tx, f.data.Workspace.ID); err != nil {
+					return err
+				}
+
+				after := before
+				after.Workspace.Name += " changed"
+				for i, label := range before.Labels {
+					if label.ID == "ci-label-0" {
+						after.Labels = append(before.Labels[:i:i], before.Labels[i+1:]...)
+						break
+					}
+				}
+				if name == "image row" {
+					after.Workspace = before.Workspace
+					stamp, err := readMetadataStamp(ctx, tx, ws)
+					if err != nil {
+						return err
+					}
+					left, err := captureMetadataLogicalSource(ctx, before, stamp)
+					if err != nil {
+						return err
+					}
+					defer left.Release()
+					right, err := captureMetadataLogicalSource(ctx, after, stamp)
+					if err != nil {
+						return err
+					}
+					defer right.Release()
+					image, err := f.persistLegacyMetadataImage(ctx, tx, ws, left, right)
+					if image != nil {
+						image.Release()
+					}
+					return err
+				}
+				_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
+				return err
+			})
+		})
+	}
+}
+
+func TestIssueDeleteMetadataLockOrder(t *testing.T) {
+	d := newIssueDeleteFixture(t, func(data *domain.Bootstrap) error {
+		data.SLAEvents = append(data.SLAEvents, domain.SLAEvent{ID: "sla_event_created_0", IssueID: data.Issues[0].ID, Type: "started", CreatedAt: data.Issues[0].CreatedAt})
+		return nil
+	})
+	f := scaleFixture{d.store, d.data}
+	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='slaEvents' AND record_key='sla_event_created_0'", []any{d.data.Workspace.URLKey}}, epochRow(f), func() error {
+		return d.remove(d.ctx, func(data *domain.Bootstrap) error { data.SLAEvents = nil; return nil })
+	})
+}

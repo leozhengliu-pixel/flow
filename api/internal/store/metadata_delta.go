@@ -219,6 +219,33 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	before, after := compactImportInputs(collectionMetadata(before)), compactImportInputs(collectionMetadata(*target))
 	changed := changedMetadataFields(before, after)
 	if len(changed) > 0 {
+		if tx.expectedEpoch != nil {
+			var left, right domain.Bootstrap
+			for _, f := range changed {
+				reflect.ValueOf(&left).Elem().Field(f.index).Set(reflect.ValueOf(&before).Elem().Field(f.index))
+				reflect.ValueOf(&right).Elem().Field(f.index).Set(reflect.ValueOf(&after).Elem().Field(f.index))
+			}
+			rows, root, err := scaleRecordChanges(ctx, owner, left, right)
+			if err == nil && len(root) > 0 && tx.dialect != "sqlite" {
+				err = lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace)
+			}
+			if err != nil {
+				return false, err
+			}
+			tx.deltaInserts = map[metadataRecordKey]bool{}
+			defer func() { tx.deltaInserts = nil }()
+			var keys []RecordKey
+			for _, r := range rows {
+				keys = append(keys, RecordKey{r.field, r.key})
+				tx.deltaInserts[metadataRecordKey{r.field, r.key}] = r.insert
+			}
+			for _, id := range initiativeLinkBasisFrom(ctx).records()["projects"] {
+				keys = append(keys, RecordKey{"projects", id})
+			}
+			if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+				return false, err
+			}
+		}
 		// The repair of initiative links adds to an initiative what a project
 		// says. That project's row is locked and read again here too.
 		basis := initiativeLinkBasisFrom(ctx)
@@ -364,8 +391,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 		return true, nil
 	}
 	// Another write may have changed other fields of the document since it
-	// was read: patch only these fields onto the document as stored, locked
-	// after the records (the order full writes take them in).
+	// was read. Patch only these fields onto the locked document.
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"

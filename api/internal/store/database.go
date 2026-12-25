@@ -183,6 +183,8 @@ type sqlTx struct {
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata map[metadataRecordKey]bool
+	oauthArrays     []string                   // shapes checked before locking application and grant records
+	deltaInserts    map[metadataRecordKey]bool // non-nil while the delta holds its ordered record locks
 	// expectedEpoch: the policy epoch this transaction was decided at and
 	// does not hold yet (authz_epoch.go).
 	expectedEpoch  *expectedAuthzEpoch

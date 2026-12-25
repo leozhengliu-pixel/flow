@@ -544,7 +544,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err := lockReferences(ctx, tx, moving, true); err != nil {
 			return err
 		}
-		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids, needsFamily && issueRenumbering(ctx), update.ParentID)
+		inherited, err := s.lockInheritedIssueGrants(ctx, tx, workspace, ids, needsFamily, update.ParentID)
 		if err != nil {
 			return err
 		}

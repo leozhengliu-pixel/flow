@@ -248,8 +248,43 @@ func TestMySQLJournalTriggerMigrationGuard(t *testing.T) {
 		fmt.Fprintln(hash, spec.name, spec.table, spec.event, recordJournalTriggerTiming(spec), mysqlRecordJournalTriggerBody(spec))
 	}
 	latest := recordJournalTriggerMigrations[len(recordJournalTriggerMigrations)-1].version
-	const reviewed = "53:6a08378f4caa8c005bbcf5b96d7d26f4a292500c4864b485760d8105e8878b24"
+	const reviewed = "58:c10b325623816c566ba9dbf572d9cec0a3cb701a9b8b91b93d47bfe3d954e844"
 	if got := fmt.Sprintf("%d:%x", latest, hash.Sum(nil)); got != reviewed {
 		t.Fatalf("MySQL trigger definitions changed: %s. Register a trigger-body migration and update the reviewed digest.", got)
+	}
+}
+
+func TestMySQLAccountLockOrderUpgrade(t *testing.T) {
+	config := newCaptureSchema(t, false).privileged
+	previous := openCaptureStore(t, config, RecordJournalCaptureTriggers)
+	defer previous.Close()
+	ctx := t.Context()
+	const name = "flow_rj_auth_users_update"
+	const order = " ORDER BY CAST(workspace_id AS BINARY)"
+	if _, err := previous.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version=?", mysqlAccountEpochOrderVersion); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range recordJournalTriggerSpecs("mysql") {
+		if spec.name == name {
+			if !strings.Contains(spec.body, order) {
+				t.Fatal("missing workspace order")
+			}
+			spec.body = strings.Replace(spec.body, order, "", 1)
+			if err := previous.ensureMySQLRecordJournalTrigger(ctx, spec, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := previous.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := openCaptureStore(t, config, RecordJournalCaptureTriggers)
+	defer upgraded.Close()
+	var body string
+	if err := upgraded.db.QueryRowContext(ctx, "SELECT action_statement FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?", name).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := upgraded.migrationApplied(ctx, mysqlAccountEpochOrderVersion); err != nil || !applied || !strings.Contains(body, order) {
+		t.Fatalf("ordered account trigger after upgrade: applied=%t err=%v", applied, err)
 	}
 }

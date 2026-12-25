@@ -54,6 +54,8 @@ type issueDeleteImage struct {
 	ordinals  map[string][]int
 	policy    domain.Bootstrap
 	family    []string
+	lockKeys  []RecordKey
+	inline    string
 }
 
 func (*issueDeleteImage) kind() scopedImageWriteKind { return scopedImageIssueDelete }
@@ -229,14 +231,6 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			}
 		}
 	}
-	if !simple && tx.dialect != "sqlite" {
-		if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
-			return nil, err
-		}
-		if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
-			return nil, err
-		}
-	}
 	if !p.selection.KeepChildren {
 		childrenByParent := map[string][]string{}
 		for id, record := range records {
@@ -256,6 +250,23 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 			}
 		}
 		p.family = queue[1:]
+	}
+	if !simple && tx.dialect != "sqlite" {
+		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}, inline: "COALESCE(" + s.jsonText("data", metadataCollectionsKey+".trash") + ",'')<>'array'"}
+		if slices.ContainsFunc(sortedKeys(p.deleting), func(id string) bool { return records[id].issue.Project != nil }) {
+			probe.inline += " OR NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "projects") + ")"
+		}
+		if _, err := probe.inputs(ctx, attempt.rows.owner, source); err != nil {
+			return nil, err
+		} else if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=(SELECT workspace_key FROM workspace_states WHERE workspace_key=? AND ("+probe.inline+") LIMIT 1) FOR UPDATE", workspace); err != nil {
+			return nil, err
+		} else if _, err := lockRecordRows(ctx, tx, workspace, probe.lockKeys, true); err != nil {
+			return nil, err
+		} else if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
+			return nil, err
+		} else if err := checkDeleteChildren(ctx, tx, workspace, parents, records); err != nil {
+			return nil, err
+		}
 	}
 	if !simple {
 		if err := lockIssuePermissions(ctx, tx, workspace, sortedKeys(p.deleting)); err != nil {
@@ -422,6 +433,14 @@ func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, sour
 				} else if !slices.ContainsFunc(value.Interface().([]string), func(id string) bool { return p.deleting[id] }) {
 					return nil
 				}
+			}
+			if p.lockKeys != nil {
+				if len(p.lockKeys) == 0 || p.lockKeys[len(p.lockKeys)-1].Kind != selected.field {
+					p.inline += " OR COALESCE(" + owner.store.jsonText("data", metadataCollectionsKey+"."+selected.field) + ",'')<>'array'"
+				}
+				id, err := legacyScheduleParentID(ctx, owner, node)
+				p.lockKeys = append(p.lockKeys, RecordKey{selected.field, id})
+				return err
 			}
 			if selected.link {
 				header, err := cycleScheduleProjectNode(ctx, owner, node, selected.key, "ID")

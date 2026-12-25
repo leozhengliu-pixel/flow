@@ -1833,6 +1833,7 @@ dialect	./internal/store	TestDocumentPointWriteGolden
 dialect	./internal/store	TestDocumentProfileNativeMerge
 dialect	./internal/store	TestDocumentReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDocumentReloadWinner
+dialect	./internal/store	TestDocumentRestoreLockOrder
 dialect	./internal/store	TestDocumentSaveAccessPools
 dialect	./internal/store	TestDocumentSaveAcrossProjectSummary
 dialect	./internal/store	TestDocumentSaveAuthorizationDeadline
@@ -1897,6 +1898,8 @@ dialect	./internal/store	TestEventReceiversOnReplicaBehind
 dialect	./internal/store	TestEventReceiversRefusedWithoutWorkRoom
 dialect	./internal/store	TestEventReceiversStatementsStayConstant
 dialect	./internal/store	TestEventsNumbered
+dialect	./internal/store	TestExclusiveMissingCounterQueue
+dialect	./internal/store	TestExclusiveProgressCoverageQueue
 dialect	./internal/store	TestExclusiveReservationsQueue
 dialect	./internal/store	TestExpiredTeamPolicyParentLease
 dialect	./internal/store	TestExpiredTeamPolicySelectedBudget
@@ -1912,6 +1915,8 @@ dialect	./internal/store	TestFailedCommitRecoveryDoesNotCertifyPolicy
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
 dialect	./internal/store	TestFirstProjectLocksRootBeforeVersion
+dialect	./internal/store	TestForceReauthDeleteError
+dialect	./internal/store	TestForceReauthLockOrder
 dialect	./internal/store	TestFormerMemberDecodeAccounting
 dialect	./internal/store	TestFormerMembersHandleLifetime
 dialect	./internal/store	TestFormerMembersInstalledLogicalOutcomes
@@ -1972,6 +1977,7 @@ dialect	./internal/store	TestInlineRootScopedPages
 dialect	./internal/store	TestInlineRootWriterTwoCapturesDifferential
 dialect	./internal/store	TestInlineUpdateCancellationAndRelease
 dialect	./internal/store	TestInlineUpdateEligibilityAndTransitions
+dialect	./internal/store	TestInstallApplicationLockOrder
 dialect	./internal/store	TestInstalledAccessorsSurviveReload
 dialect	./internal/store	TestInstalledCopyHoldsCountedCommits
 dialect	./internal/store	TestInstalledCopyKeyCache
@@ -2059,8 +2065,10 @@ dialect	./internal/store	TestIssueCommentCreationCommitStampGuard
 dialect	./internal/store	TestIssueCommentCreationKeepsInstalledMetadata
 dialect	./internal/store	TestIssueCommentCreationPolicySnapshot
 dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
+dialect	./internal/store	TestIssueCreateCountLockOrder
 dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
+dialect	./internal/store	TestIssueCreateLabelLockOrder
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
 dialect	./internal/store	TestIssueCreateProjectConcurrentChange
@@ -2085,6 +2093,8 @@ dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
+dialect	./internal/store	TestIssueDeleteLockOrderPeers
+dialect	./internal/store	TestIssueDeleteMetadataLockOrder
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
 dialect	./internal/store	TestIssueDeleteRecheckPeer
@@ -2104,6 +2114,7 @@ dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
 dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
+dialect	./internal/store	TestIssueFamilyLockOrder
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFinalPointReads
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
@@ -2419,6 +2430,8 @@ dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
 dialect	./internal/store	TestMetadataCommitWorkspaceIdentity
+dialect	./internal/store	TestMetadataDeltaEpochLockOrder
+dialect	./internal/store	TestMetadataDeltaLockOrderScope
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
@@ -2436,6 +2449,8 @@ dialect	./internal/store	TestMetadataWorkWriteWaitEndsAtAdmissionDeadline
 dialect	./internal/store	TestMigrationStageQuotaAndCleanup
 dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
 dialect	./internal/store	TestMutateWorkspaceForwarding
+dialect	./internal/store	TestMySQLAccountLockOrderUpgrade
+dialect	./internal/store	TestMySQLAccountTriggerLockOrder
 dialect	./internal/store	TestMySQLNativeJSONBoundary
 dialect	./internal/store	TestNativeByteWork
 dialect	./internal/store	TestNativeCommentEpochRetry
@@ -2467,8 +2482,11 @@ dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
+dialect	./internal/store	TestOAuthLockOrderRetry
+dialect	./internal/store	TestOAuthRecordOnlyLockOrder
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
+dialect	./internal/store	TestOAuthRevokeLockOrder
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
 dialect	./internal/store	TestOrdinalKernelDisplayBeforeActorAndCompleteFactory
 dialect	./internal/store	TestOrdinalKernelRetriesWithCapturedLargeOutput
@@ -3156,6 +3174,7 @@ dialect	./internal/store	TestResourcePolicyMemoBindingAndLifetime
 dialect	./internal/store	TestResourcePolicyMemoFailuresAndOwners
 dialect	./internal/store	TestResourceReadInlineCollections
 dialect	./internal/store	TestResourceSlugWarmColdBeforeImage
+dialect	./internal/store	TestResyncFieldVersionLockOrder
 dialect	./internal/store	TestRetainedUploadCurrentGeneration
 dialect	./internal/store	TestRetainedUploadLargeAndFailures
 dialect	./internal/store	TestRetainedUploadNativeDifferential
@@ -3871,6 +3890,7 @@ dialect	./internal/store	TestWorkflowDueReadInstalledChoiceAndGeneration
 dialect	./internal/store	TestWorkflowHistoryFence
 dialect	./internal/store	TestWorkflowIgnoredBodiesWarmReload
 dialect	./internal/store	TestWorkflowInlineRootLifecycleFieldDifferential
+dialect	./internal/store	TestWorkflowIssueCountLockOrderTail
 dialect	./internal/store	TestWorkflowLargeConflictRefresh
 dialect	./internal/store	TestWorkflowLargeConflictRetrySuccess
 dialect	./internal/store	TestWorkflowLargeRetainedRunBodies
@@ -3943,6 +3963,7 @@ dialect	./internal/store	TestWriterRefreshPools
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
+mysql-capture	./internal/store	TestMySQLAccountLockOrderUpgrade
 mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade
 mysql-capture	./internal/store	TestMySQLRootVersionDifferential
 mysql-capture	./internal/store	TestMySQLRootVersionMigration

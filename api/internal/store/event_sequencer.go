@@ -523,7 +523,7 @@ func (tx *sqlTx) lockEventHead(ctx context.Context, workspaceID string) (int64, 
 	var head int64
 	err := tx.QueryRowContext(ctx, `SELECT head FROM workspace_event_seq WHERE workspace_id=?`+lock, workspaceID).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_event_seq(workspace_id,head,pruned) VALUES(?,0,0) ON CONFLICT DO NOTHING`, workspaceID); err == nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_event_seq(workspace_id,head,pruned) VALUES(?,0,0) ON CONFLICT(workspace_id) DO UPDATE SET head=workspace_event_seq.head`, workspaceID); err == nil {
 			err = tx.QueryRowContext(ctx, `SELECT head FROM workspace_event_seq WHERE workspace_id=?`+lock, workspaceID).Scan(&head)
 		}
 	}

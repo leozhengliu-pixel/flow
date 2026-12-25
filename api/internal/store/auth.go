@@ -1084,8 +1084,15 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 		user.EmailVerified = true
 	}
 	if forceReauth {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID)
-		if err := revokeChatIdentities(ctx, s.db, user.ID); err != nil {
+		if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+			if err := lockAccountRows(ctx, tx, user.ID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID); err != nil {
+				return err
+			}
+			return revokeChatIdentities(ctx, tx, user.ID)
+		}); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 		s.accountAccessChanged(user.ID)

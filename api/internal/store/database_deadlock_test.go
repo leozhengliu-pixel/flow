@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 
 	"github.com/go-sql-driver/mysql"
@@ -215,5 +216,51 @@ func TestEraseAccountRetriesInCatalogOrder(t *testing.T) {
 	}
 	if got, err := f.UserByID(ctx, user.ID); err != nil || !got.Deleted {
 		t.Fatal("account still active", err)
+	}
+}
+
+func TestOAuthLockOrderRetry(t *testing.T) {
+	f, view, ws := lockOrderFixture(t)
+	legacy := &SQLiteStore{db: f.db, dialect: f.dialect, workspaces: map[string]domain.Bootstrap{ws: scaleColdTeamNative(t, f.SQLiteStore, ws)}}
+	for _, repo := range []*SQLiteStore{legacy, view} {
+		for _, mode := range []string{"retry", "callback", "exhausted", "unknown", "commit"} {
+			var calls int
+			prior := repo.db.commitHooks.Swap(&commitHooks{commitAnswer: func(*sqlTx) error {
+				if mode == "commit" {
+					return errors.New("no commit answer")
+				}
+				return nil
+			}})
+			err := repo.oauthMetadataTransaction(t.Context(), ws, func(tx *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
+				calls++
+				deadlock := &pgconn.PgError{Code: "40P01"}
+				switch mode {
+				case "retry":
+					if calls == 1 {
+						tx.writeErr = deadlock
+					}
+				case "callback":
+					if calls == 1 {
+						return current, deadlock
+					}
+				case "exhausted":
+					return current, deadlock
+				case "unknown":
+					return current, errors.Join(ErrCommitOutcomeUnknown, deadlock)
+				}
+				return current, nil
+			})
+			repo.db.commitHooks.Store(prior)
+			want, expected := 1, ErrCommitOutcomeUnknown
+			switch mode {
+			case "retry", "callback":
+				want, expected = 2, nil
+			case "exhausted":
+				want, expected = fullMutationAttempts, ErrDatabaseWriteBusy
+			}
+			if calls != want || !errors.Is(err, expected) {
+				t.Errorf("bounded=%t %s calls=%d: %v", repo.BoundedMetadataEnabled(), mode, calls, err)
+			}
+		}
 	}
 }

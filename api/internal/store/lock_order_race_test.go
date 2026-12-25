@@ -318,3 +318,147 @@ func TestSearchPruneRechecksOrphans(t *testing.T) {
 		t.Fatalf("restored=%t remaining=%v err=%v", restored, got, err)
 	}
 }
+
+func TestInstallApplicationLockOrder(t *testing.T) {
+	for _, action := range []string{"install", "uninstall", "grant", "race"} {
+		t.Run(action, func(t *testing.T) {
+			f, view, ws := lockOrderFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("one writer")
+			}
+			ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "lock order fixture")
+			app := domain.ApplicationInstallation{ClientID: "lock-order", Name: "Lock order", InstalledBy: f.data.Viewer.ID, Scopes: []string{"read"}, Active: true, TeamIDs: []string{f.data.Teams[0].ID}}
+			install := func() error { _, err := view.InstallApplication(ctx, ws, app, ""); return err }
+			users := rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='users'", []any{ws}}
+			switch action {
+			case "install":
+				requireLockOrder(t, f, users, epochRow(f), install)
+			case "uninstall":
+				a, err := view.InstallApplication(ctx, ws, app, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireLockOrder(t, f, users, epochRow(f), func() error { _, err := view.UninstallApplication(ctx, ws, a.ID); return err })
+			case "grant":
+				requireLockOrder(t, f, rowLock{"SELECT workspace_id FROM workspace_states WHERE workspace_key=?", []any{ws}}, epochRow(f), func() error {
+					_, err := view.CreateOAuthAuthorizationGrant(ctx, "order-code", domain.OAuthAuthorizationCode{ClientID: app.ClientID, UserID: f.data.Viewer.ID, WorkspaceKey: ws, Scopes: app.Scopes, ExpiresAt: time.Now().Add(time.Hour)}, domain.OAuthAuthorization{ID: "order-grant"}, nil)
+					return err
+				})
+			case "race":
+				requireLockRace(t, f, users, epochRow(f), " FOR SHARE", install)
+			}
+		})
+	}
+}
+
+func TestOAuthRevokeLockOrder(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	ctx := WithColdWork(t.Context(), "lock order fixture")
+	const id = "lock-order-grant"
+	var keyID string
+	if err := f.MutateWorkspace(ctx, ws, "test.grant", id, nil, func(data *domain.Bootstrap) error {
+		data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: id, ClientID: "client-0", UserID: f.data.Viewer.ID, Scopes: []string{"read"}, CreatedAt: time.Now().UTC()})
+		keyID = data.APIKeys[0].ID
+		data.APIKeys[0].AuthorizationID = id
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND record_key=?", []any{ws, keyID}}, epochRow(f), func() error {
+		return view.RevokeOAuthAuthorizationRecords(ctx, ws, id, f.data.Viewer.ID)
+	})
+}
+
+// Complete both transactions with ordinary blocking locks. The peer holds
+// its first row until the writer reaches it, then takes the second row.
+func requireLockRace(t *testing.T, f scaleFixture, first, second rowLock, clause string, write func() error) {
+	t.Helper()
+	ctx := t.Context()
+	peer := beginFenceTx(t, f.SQLiteStore)
+	defer peer.Rollback()
+	if f.dialect == "mysql" {
+		// Give the peer a larger lock set so it can finish its check.
+		if err := lockRows(ctx, peer, "SELECT version FROM record_versions WHERE workspace_key=? FOR SHARE", f.data.Workspace.URLKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lockRows(ctx, peer, first.query+clause, first.args...); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var writeErr error
+	go func() { defer close(done); writeErr = write() }()
+	if !awaitRowLockWait(t, f.SQLiteStore, done) {
+		t.Fatalf("writer did not wait: %v", writeErr)
+	}
+	err := lockRows(ctx, peer, second.query+clause, second.args...)
+	peer.Rollback()
+	<-done
+	if err != nil || writeErr != nil {
+		t.Fatalf("peer %v, writer %v", err, writeErr)
+	}
+}
+
+func TestIssueCreateLabelLockOrder(t *testing.T) {
+	for _, race := range []bool{false, true} {
+		t.Run(fmt.Sprint("race-", race), func(t *testing.T) {
+			f, p := projectIssueFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("one writer")
+			}
+			ws := f.data.Workspace.URLKey
+			p.input.LabelIDs = []string{"ci-label-0"}
+			row := func(field, key string) rowLock {
+				return rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", []any{ws, field, key}}
+			}
+			create := func() error {
+				_, err := p.create(ContextWithActor(t.Context(), f.data.Viewer), func(data *domain.Bootstrap) error {
+					for _, label := range data.Labels {
+						if label.ID == p.input.LabelIDs[0] {
+							data.Issues[0].Labels = []domain.IssueLabel{label}
+							return projectIssueCallback(data)
+						}
+					}
+					return errors.New("missing label input")
+				})
+				return err
+			}
+			label, project := row("labels", p.input.LabelIDs[0]), row("projects", *p.input.ProjectID)
+			if race {
+				requireLockRace(t, f, label, project, " FOR UPDATE", create)
+			} else {
+				requireLockOrder(t, f, label, project, create)
+			}
+		})
+	}
+}
+
+func TestIssueFamilyLockOrder(t *testing.T) {
+	for _, mode := range []string{"batch", "expand", "status"} {
+		t.Run(mode, func(t *testing.T) {
+			f, parent, child, _ := issueFamilyFixture(t)
+			ws := f.data.Workspace.URLKey
+			row := func(id string) rowLock {
+				return rowLock{"SELECT id FROM issue_records WHERE workspace_key=? AND id=?", []any{ws, id}}
+			}
+			stop := errors.New("family selected")
+			requireLockOrder(t, f, row(parent.ID), row(child.ID), func() error {
+				var err error
+				if mode == "batch" {
+					err = runIssueBatchTarget(t, f.SQLiteStore, ws, child.ID, domain.IssueUpdateInput{StateID: &child.State.ID}, func(*domain.Bootstrap) error { return stop })
+				} else {
+					scope := MutationScope{IssueIDs: []string{child.ID}, StatusAutomation: mode == "status"}
+					if mode == "expand" {
+						scope.Expand = func([]domain.Issue) MutationScope { return MutationScope{IssueIDs: []string{parent.ID}} }
+					}
+					err = f.mutateScoped(t.Context(), ws, "issue.updated", nil, scope, func(*domain.Bootstrap) (string, error) { return "", stop })
+				}
+				if errors.Is(err, stop) {
+					return nil
+				}
+				return fmt.Errorf("family callback: %v", err)
+			})
+		})
+	}
+}

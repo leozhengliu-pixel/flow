@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -626,12 +627,12 @@ func (t *oauthMetadataBoundedTx) close() {
 var errOAuthMetadataStale = fmt.Errorf("%w: installed OAuth metadata image is stale", ErrConcurrentWrite)
 
 // boundedOAuthMetadataTransaction is oauthMetadataTransaction for the bounded
-// store. The callback runs once at most: only a stale image found before it
-// runs is retried.
+// store. Refresh a stale image only before the callback starts.
 func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	callbackStarted := false
-	apply := func() error {
+	var installErr error
+	write := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -709,8 +710,10 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		if publication == nil {
 			return nil
 		}
-		return publication.Install()
+		installErr = publication.Install()
+		return nil
 	}
+	apply := func() error { return mutationAttempts(ctx, fullMutationAttempts, write, returnOAuthConflict) }
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {
@@ -722,7 +725,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 			err = apply()
 		}
 		if callbackStarted || !errors.Is(err, errOAuthMetadataStale) || attempt >= fullMutationAttempts {
-			return err
+			return cmp.Or(err, installErr)
 		}
 	}
 }

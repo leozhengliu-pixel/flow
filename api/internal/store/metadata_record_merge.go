@@ -1531,7 +1531,7 @@ func lockStoredMetadataRecords(ctx context.Context, tx *sqlTx, workspace, field 
 		return budget.lockRecords(ctx, tx, workspace, field, keys)
 	}
 	lock := ""
-	if tx.dialect != "sqlite" {
+	if tx.dialect != "sqlite" && tx.deltaInserts == nil {
 		lock = " FOR UPDATE"
 	}
 	stored := make(map[string][]byte, len(keys))

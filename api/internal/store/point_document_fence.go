@@ -17,6 +17,7 @@ import (
 // be current. This projection belongs to the attempt, never to the installed
 // source: that source may be missing commits from another replica.
 type documentCreateFence struct {
+	restore     *documentDeleteFence
 	generation  string
 	root        int64
 	teams       map[string]int64
@@ -90,6 +91,15 @@ func (f *documentCreateFence) inputs(ctx context.Context, a *smallRecordAttempt,
 func (f *documentCreateFence) lock(ctx context.Context, a *smallRecordAttempt, doc domain.Document, lockEpoch func() error) error {
 	if err := f.reserve(ctx, a, doc); err != nil {
 		return err
+	}
+	if entry := f.restore; entry != nil {
+		versions, err := a.tx.lockRecordVersions(a.workspace, []RecordKey{entry.key}, true)
+		if err != nil {
+			return err
+		}
+		if v, ok := versions[entry.key]; !ok || v.deleted || v.version != entry.version {
+			return ErrConcurrentWrite
+		}
 	}
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams"}, f.teams); err != nil {
 		return err

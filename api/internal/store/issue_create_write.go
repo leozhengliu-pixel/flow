@@ -83,7 +83,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	// held above; released once they are published (or abandoned).
 	releaseEvent := func() {}
 	defer func() { releaseEvent() }()
-	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID)
+	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID, input.LabelIDs...)
 	metadataWritten := false
 	pointProjects := newLegacyMetadataPointRequest([]string{"projects"})
 	traceStart(ctx, "issue_create")
@@ -359,9 +359,11 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		if err := writeIssueNumber(ctx, tx, workspace, last); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, newCount); err != nil {
+		counts := tx.pendingIssueCounts(ctx)
+		counts.totals = append(counts.totals, func() error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO issue_collection_counts(workspace_key,total) VALUES(?,?) ON CONFLICT(workspace_key) DO UPDATE SET total=issue_collection_counts.total+excluded.total`, workspace, newCount)
 			return err
-		}
+		})
 		if err := func() error {
 			releaseContent, err := reserveIssueBatchContentEncoding(ctx, s, data)
 			if err != nil {
