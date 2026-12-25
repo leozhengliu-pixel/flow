@@ -783,11 +783,25 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 			if status := read(); status == http.StatusOK {
 				t.Fatal("the reader opens the issue before the change")
 			}
+			// SQLite repeats a batch as the only writer: it finds the
+			// ancestors at rest the second time.
+			sqlite := platformDatabaseFixtureScaleDatabaseConfig(t).Driver == "sqlite"
+			waited := make(chan int, 1)
+			later := sqlite && test.status == http.StatusConflict
+			if later {
+				test.reads, test.status = 2, http.StatusOK
+			}
 			reads.Store(0)
 			between.Store(false)
 			meanwhile = func() {
 				method, path, input := test.change(reads.Load(), root.ID, middle.ID)
 				if method == "" {
+					return
+				}
+				if later && reads.Load() > 1 {
+					// The repeated batch holds the only writer, so this change
+					// waits for it and is stored right after it.
+					go func() { waited <- authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace) }()
 					return
 				}
 				if status := authRequestStatus(t, p.admin, method, p.url(1)+path, input, p.workspace); status != http.StatusOK {
@@ -812,6 +826,16 @@ func TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile(t *testing.T) {
 			}
 			if got := reads.Load(); got == 0 || test.reads != 0 && got != test.reads {
 				t.Errorf("the batch read the ancestors %d times, want %d", got, test.reads)
+			}
+			if later {
+				select {
+				case status := <-waited:
+					if status != http.StatusOK {
+						t.Errorf("the change that waited for the batch: %d", status)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("the change that waited for the batch did not finish")
+				}
 			}
 			if test.status != http.StatusOK {
 				return
