@@ -644,7 +644,7 @@ func TestApplicationNotificationsOfAnUnreadIssue(t *testing.T) {
 	for name, team := range map[string]string{"own": f.team.ID, "foreign": f.other.ID} {
 		issues[name] = requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + name, "teamId": team}, http.StatusCreated).ID
 	}
-	f.s.queueAppUserNotification(t.Context(), f.workspace, "organization", hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
+	f.s.queueAppUserNotification(t.Context(), f.workspace, f.s.store.MustWorkspaceID(f.workspace), hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
 	delivery, found := f.delivery(t, hook, "notification:removed")
 	if !found || delivery.PublicTeamIDs != nil {
 		t.Fatalf("queued=%t teams=%v, want unrecorded teams", found, delivery.PublicTeamIDs)

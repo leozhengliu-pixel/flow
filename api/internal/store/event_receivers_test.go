@@ -418,7 +418,13 @@ func TestEventReceiversEmptyWebhooks(t *testing.T) {
 	if err != nil || next.Workspace.ID == f.data.Workspace.ID || next.Workspace.URLKey != f.ws {
 		t.Fatal("workspace replacement", err)
 	}
-	check(f.view, false)
+	// The copy belongs to the workspace that had this address before.
+	ctx, done := f.view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
+	read, _, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
+	read.Close()
+	if closed := done(); !errors.Is(err, ErrResourceAccessChanged) || closed != nil {
+		t.Fatalf("receivers of a replaced workspace: %v, %v", err, closed)
+	}
 }
 
 func TestEventReceiversInlineWebhooks(t *testing.T) {
