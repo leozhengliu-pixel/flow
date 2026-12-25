@@ -236,8 +236,8 @@
     "getUserSettings": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads the authenticated user's settings from the current installed copy or selects that user's record from SQL when behind.",
-      "accessors": ["requestAccountSettings"],
+      "reason": "Reads the caller's settings from the current copy or normalizes the selected SQL record. Missing records and large roots use a snapshot with the directory for defaults. The response owns the selection through encoding.",
+      "accessors": ["requestAccountSettings", "BeginSavedSettingsRead"],
       "temperature": "hot",
       "temperatureReason": "Serves GET /api/account/settings."
     },

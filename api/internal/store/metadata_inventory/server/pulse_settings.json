@@ -5,7 +5,7 @@
     "preparePulseWindow": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Only a due window needs a fresh feed. PinPulseSchedule reads the feed and access epoch in one snapshot on coordinated stores. Standalone callers refresh once. BeginPulseScheduleRead pins the schedule, feed and ordered member inputs through the batch callback. CommitPulseSummaries checks the prepared cursor, delivery policy and access epoch in the transaction, restarting window preparation if the cursor or epoch moved. Application and guest members advance their cursors. TestPulseScheduleFencedPeers, TestPulseSummaryPeerCommit and TestDeliverySchedulerIdleWorkspaceWork cover these paths.",
+      "reason": "Only a due window needs a fresh feed. PinPulseSchedule reads the feed and access epoch in one snapshot on coordinated stores. A disabled snapshot starts a peer refresh. Scheduled windows can retry through the workspace writer after rollback. Standalone callers refresh once. BeginPulseScheduleRead pins the schedule, feed and ordered member inputs through the batch callback. CommitPulseSummaries checks the prepared cursor, delivery policy and access epoch in the transaction, restarting window preparation if the cursor or epoch moved. Application and guest members advance their cursors. TestPulseScheduleFencedPeers, TestPulseSummaryPeerCommit and TestDeliverySchedulerIdleWorkspaceWork cover these paths.",
       "accessors": [
         "BeginPulseScheduleRead",
         "CommitPulseSummaries"
