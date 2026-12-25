@@ -219,3 +219,37 @@ func TestDeliveryWorkspaceHandoffs(t *testing.T) {
 		t.Errorf("notification claim: %v", err)
 	}
 }
+
+func TestDeliveryWorkspaceDetails(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	now := time.Now().UTC()
+	f.write(t, func(data *domain.Bootstrap) {
+		data.Issues = []domain.Issue{{ID: "issue", Identifier: "TEST-1", Title: "Test", Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, CreatedAt: now, UpdatedAt: now}}
+		data.Comments = map[string][]domain.Comment{"issue": {{ID: "comment", Body: "Reply", User: data.Viewer, CreatedAt: now}}}
+		data.Notifications = []domain.Notification{{ID: "notice", RecipientID: data.Viewer.ID, Actor: data.Viewer, Type: "comment", CreatedAt: now}}
+	})
+	for _, id := range []string{f.data.Workspace.ID, "previous-workspace"} {
+		ctx := WithDeliveryWorkspace(t.Context(), id)
+		match := id == f.data.Workspace.ID
+		check := func(name string, err error) {
+			t.Helper()
+			if match && err != nil || !match && !errors.Is(err, sql.ErrNoRows) {
+				t.Errorf("%s match=%v: %v", name, match, err)
+			}
+		}
+		_, err := f.view.IssueRecord(ctx, f.ws, "issue")
+		check("issue", err)
+		_, err = f.view.ResourceComment(ctx, f.ws, "issue", "comment")
+		check("comment", err)
+		_, err = f.view.NotificationRecord(ctx, f.ws, f.data.Viewer.ID, "notice")
+		check("notice", err)
+		_, err = f.view.WebhookDeliveryIssueTeam(ctx, f.ws, "issue")
+		check("team", err)
+		_, err = f.view.WebhookDeliveryCommentParent(ctx, f.ws, "comment")
+		check("parent", err)
+		reason, err := f.view.WebhookTeamScopeRejection(ctx, f.ws, []string{f.team}, []string{f.team})
+		if err != nil || (reason == "") != match {
+			t.Errorf("team scope match=%v: %q %v", match, reason, err)
+		}
+	}
+}
