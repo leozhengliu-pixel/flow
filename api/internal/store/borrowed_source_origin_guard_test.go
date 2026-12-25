@@ -240,7 +240,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "43ce054f3a76baaafafafebeb83958ee00813da123ab32c661d2f3c56454604d",
 		"authz_epoch.go":                                      "dd456d4418b8a5abc52d10dd35418e8031b8c8408f14531463e83156a38c38ba",
 		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
-		"database.go":                                         "c72547114a1fd1d11faa38e98c29a2b83f09e7d49b837eada27eb5176ac0e352",
+		"database.go":                                         "2f874f8acf1249f2a154aa8ce6721fc0a81e873d7ac79d6fd088294cdd81df0b",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "03cd8a659059cf92e27475a76807996fa0080dc5c9c1dbc4fe41113d85da5fa3",
@@ -265,8 +265,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "c75a3ac99bbaa25359079b28fc7156ac5514341bb01a19e9d6f2aebbd6f37443",
-		"issue_create_session.go":               "3c4a8c4259f058e25bdebb8fd480a8c3fbd360dc44a12afa1f50ac15ef0e3f9e",
+		"issue_delete_point.go":                 "333492e223dc6cac72956d95b78c975e1ecd320a4adbcd7c68b9792a45c42e4a",
+		"issue_create_session.go":               "0682b9bf050baa1e989c3af75bd0a3c0d4707823b8c5d6096619772b168fce2d",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "e4af948df68e5fe37b427de332641dc51511b1348ba53056e200e45e54b5d01b",
@@ -310,7 +310,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// database. Otherwise an owned connection measures the pool acquisition.
 		"presence_read_timing.go":     "ac8e95ed3557883392921ee12388272a153c06ff57862e6b6997833c16c9846d",
 		"issue_facet_read.go":         "98b02b88f014f186111efe99880444e103e3b85b2e8ec94e83e2ce1c197f73af",
-		"legacy_discussion_write.go":  "c19ac47537f522fd65eaea166cdc8fd16d9e09a4756d3ec158d973e98d116ca1",
+		"legacy_discussion_write.go":  "dfba85d85a34e54e781a8f32b3225f838e4b397a54269762ca683cc6ae7752c2",
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "7009c118759baaa3a026b543e136a56ffeb9297703a370345a55f8e2fcbe55f9",
@@ -384,7 +384,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Both logical and resident-policy installs check the sum on the live pool.
 		// The helper masks inherited snapshots and retains only the decision, never the reader.
 		// Session creation uses the same expected-source swap as summary writes after commit.
-		"logical_publication.go": "324634942904f1f307a7980c8573ed507a37ddb7aeaa91f895a501958001c0d6",
+		"logical_publication.go": "3dbbbfd06e1d3a91edcd68d02c72b3756444548e15d6ef2908b5321b0a52253e",
 		// The editor binds the membership query to its own SQL snapshot.
 		// Its application read belongs to the attempt. Only the epoch
 		// accompanies the policy to check the notification directory.

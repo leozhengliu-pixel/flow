@@ -486,7 +486,7 @@ func (w *issueRowWrite) commit(ctx context.Context, tx *sqlTx) error {
 		drop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		w.store.invalidateIssueRecords(drop, w.workspace, w.written)
-		return errIssueUpdateUncertain
+		return errors.Join(ErrCommitOutcomeUnknown, errIssueUpdateUncertain)
 	}
 	return err
 }
@@ -1083,7 +1083,7 @@ func (s *SQLiteStore) updateIssueRows(ctx context.Context, workspace, id string,
 	err = mutationAttempts(withCriticalAdmission(ctx), fullMutationAttempts, func(ctx context.Context) error {
 		return s.retryMetadataWriteWork(ctx, w.apply)
 	}, nil)
-	if err != nil && !errors.Is(err, errIssueUpdateUncertain) {
+	if err != nil && !errors.Is(err, ErrCommitOutcomeUnknown) {
 		// Nothing is written. A statement that lost its transaction to the
 		// ended request may not say so itself.
 		err = PreWriteDatabaseError(errors.Join(err, ctx.Err()))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 )
 
@@ -34,15 +35,29 @@ func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpubli
 	r.unpublished.Store(workspace, &mark)
 }
 
+// noteMissedInstall records that a committed write could not replace the
+// installed copy of workspace, so the next reader refreshes it from SQL.
+func (s *SQLiteStore) noteMissedInstall(ctx context.Context, workspace string, err error) {
+	slog.ErrorContext(ctx, "committed metadata installation failed", "workspace", workspace, "error", err)
+	s.markUnpublishedState(workspace, true)
+}
+
 // markUnpublished records that a write to workspace committed but did not reach
 // the installed copy. Every writer that keeps its success response in that case
 // calls it after the commit; the next reader refreshes the copy or is refused.
-func (s *SQLiteStore) markUnpublished(workspace string) {
+func (s *SQLiteStore) markUnpublished(workspace string) { s.markUnpublishedState(workspace, false) }
+
+func (s *SQLiteStore) markUnpublishedState(workspace string, behind bool) {
 	for s.coldParent != nil {
 		s = s.coldParent
 	}
 	if r := s.metadataResidency; r != nil {
 		r.mu.Lock()
+		if behind {
+			if current := r.logical[workspace]; current != nil {
+				current.behind.Store(true)
+			}
+		}
 		r.markUnpublishedLocked(workspace, unpublishedWrite{})
 		r.mu.Unlock()
 	}
@@ -136,21 +151,22 @@ func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 }
 
 // A checked commit can cover several workspaces, including writes without
-// an install callback. Mark each affected serving copy on an unknown outcome.
-func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool) {
+// an install callback. Mark each affected serving copy on an unknown outcome
+// or missed post-commit installation.
+func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRevisionKey]bool, passive bool) {
 	for workspace, capture := range tx.metadataCommitStamps {
 		if target := capture.saveCatchUp; target != nil {
-			target.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, true)
+			target.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, passive)
 			if target.metadataResidency != s.metadataResidency {
-				s.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, true)
+				s.markSaveUnpublished(workspace, capture.keyUseWorkspaceID, passive)
 			}
 			continue
 		}
-		s.markUnpublished(workspace)
+		s.markUnpublishedState(workspace, !passive)
 	}
 	for key := range revisions {
 		if key.kind == cacheKindMetadata && tx.metadataCommitStamps[key.workspace] == nil {
-			s.markUnpublished(key.workspace)
+			s.markUnpublishedState(key.workspace, !passive)
 		}
 	}
 }

@@ -33,7 +33,7 @@ func (s *SQLiteStore) AddCodingArtifact(ctx context.Context, workspaceKey string
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO coding_session_artifacts(id,session_id,workspace_key,object_key,data,created_at) VALUES(?,?,?,?,?,?)`, artifact.ID, artifact.SessionID, workspaceKey, objectKey, raw, artifact.CreatedAt.UnixMilli())
+	_, err = s.db.execTx(ctx, `INSERT INTO coding_session_artifacts(id,session_id,workspace_key,object_key,data,created_at) VALUES(?,?,?,?,?,?)`, artifact.ID, artifact.SessionID, workspaceKey, objectKey, raw, artifact.CreatedAt.UnixMilli())
 	if err == nil {
 		return nil
 	}

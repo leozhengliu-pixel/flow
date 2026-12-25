@@ -184,7 +184,9 @@ func (p *metadataLogicalPublication) Install() error {
 		stamp = final
 	}
 	if err := p.candidate.setPublicationStamp(stamp, final, p.capture.behind, p.capture.confirmed); err != nil {
-		return err
+		p.store.noteMissedInstall(p.ctx, p.workspace, err)
+		p.Close()
+		return nil
 	}
 	if p.expected != nil {
 		defer telemetry.Begin(p.ctx, telemetry.MetadataInstall).End()

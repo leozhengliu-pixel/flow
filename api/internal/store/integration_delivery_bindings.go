@@ -81,6 +81,7 @@ func (s *SQLiteStore) refreshIntegrationDeliveryConflict(ctx context.Context, wo
 		}
 		defer tx.Rollback()
 		replacements := map[metadataRecordKey]metadataLogicalNode{}
+		behind := false
 		for _, key := range selected {
 			if err := owner.reserve(ctx, uint64(len(key.key))*8+512); err != nil {
 				return err
@@ -90,6 +91,7 @@ func (s *SQLiteStore) refreshIntegrationDeliveryConflict(ctx context.Context, wo
 				workspace, key.field, key.key).Scan(&size)
 			if errors.Is(err, sql.ErrNoRows) {
 				replacements[key] = metadataLogicalNode{}
+				behind = true
 				continue
 			}
 			if err != nil {
@@ -116,6 +118,16 @@ func (s *SQLiteStore) refreshIntegrationDeliveryConflict(ctx context.Context, wo
 					return err
 				}
 				replacements[key] = node
+				if !behind {
+					stored, err := legacySessionInstalledRowStored(ctx, owner, nil, workspace, source, key.field, key.key, spool)
+					if err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						stored = false
+					}
+					behind = !stored
+				}
 				return nil
 			}()
 			if err != nil {
@@ -156,12 +168,12 @@ func (s *SQLiteStore) refreshIntegrationDeliveryConflict(ctx context.Context, wo
 		if err := candidate.setStamp(stamp); err != nil {
 			return err
 		}
-		candidate.behind.Store(source.behind.Load())
+		candidate.behind.Store(behind || source.behind.Load())
 		policy, cost, err := s.metadataLogicalPolicy(ctx, candidate)
 		if err != nil {
 			return err
 		}
-		if err := s.installResidentPolicy(workspace, policy, stamp, 0, cost, candidate); err != nil {
+		if err := s.installConflictRefresh(workspace, policy, stamp, cost, source, candidate); err != nil {
 			return err
 		}
 		candidate = nil

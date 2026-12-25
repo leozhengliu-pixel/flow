@@ -461,7 +461,7 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 	}
 	if publication != nil {
 		if err := publication.Install(); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
 		}
 	} else if !s.BoundedMetadataEnabled() {
 		s.installLegacyAgentPoint(workspace, after, tx, stamp)

@@ -416,12 +416,14 @@ func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metad
 			prior.workspaceID != a.base.workspaceID || prior.revision >= 0 && prior != a.base)
 		publication.reload = false
 	}
-	install := publication.Install
-	if afterInstall != nil {
-		install = func() error {
+	install := func() error {
+		if afterInstall != nil {
 			defer afterInstall()
-			return publication.Install()
 		}
+		if err := publication.Install(); err != nil {
+			a.store.noteMissedInstall(ctx, a.workspace, err)
+		}
+		return nil
 	}
 	if err := a.tx.commitChecked(install, check); err != nil {
 		return err

@@ -191,14 +191,19 @@ func (s *SQLiteStore) FinishPersonalDataExport(ctx context.Context, id, objectKe
 	if errText != "" {
 		status, objectKey, size = PersonalDataExportFailed, "", 0
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE personal_data_exports SET status=?,object_key=?,size=?,error_text=?,completed_at=?,expires_at=? WHERE id=? AND status IN ('queued','running')`, status, objectKey, size, storableText(errText, 512), formatStoredTime(now), formatStoredTime(expires), id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE personal_data_exports SET status=?,object_key=?,size=?,error_text=?,completed_at=?,expires_at=? WHERE id=? AND status IN ('queued','running')`, status, objectKey, size, storableText(errText, 512), formatStoredTime(now), formatStoredTime(expires), id)
 	if err != nil {
 		return err
 	}
 	if count, err := result.RowsAffected(); err == nil && count == 0 {
 		return ErrPersonalDataExportGone
 	}
-	return nil
+	return tx.Commit()
 }
 
 // LivePersonalDataExports lists the exports of userIDs that are queued,

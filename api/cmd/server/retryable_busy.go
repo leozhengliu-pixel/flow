@@ -23,7 +23,7 @@ const busyDeadlineRetryAfter = 2 * time.Second
 // own deadline. A cancelled context (the client left) is not busy.
 func retryableBusy(err error) (time.Duration, bool) {
 	switch {
-	case err == nil, errors.Is(err, context.Canceled):
+	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, store.ErrCommitOutcomeUnknown):
 		return 0, false
 	case errors.Is(err, store.ErrColdMetadataBusy):
 		return store.ColdMetadataBusyRetryAfter, true
@@ -87,7 +87,7 @@ const metadataWorkRefusedMessage = "The server cannot take on this change right 
 // server fault (500). Return the same Retry-After as other budget refusals
 // so clients back off before sending more work.
 func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, store.ErrMetadataWorkBudget) {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) || !errors.Is(err, store.ErrMetadataWorkBudget) {
 		return false
 	}
 	noteWriteRefusal(w, err)
@@ -103,10 +103,13 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 // writeStoreRefusal preserves the retry delay when a store operation
 // reports both a busy database and a concurrent write.
 func writeStoreRefusal(w http.ResponseWriter, err error) bool {
-	return writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) || writeStoreConflict(w, err)
+	return !errors.Is(err, store.ErrCommitOutcomeUnknown) && (writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) || writeStoreConflict(w, err))
 }
 
 func writeStoreConflict(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		return false
+	}
 	if errors.Is(err, store.ErrResourceAccessChanged) {
 		writeProjectionBusy(w, busyDeadlineRetryAfter)
 		return true
@@ -120,7 +123,7 @@ func writeStoreConflict(w http.ResponseWriter, err error) bool {
 
 // Delivery clients can retry a temporary failure but treat a 409 as final.
 func writeReceiverConflict(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, store.ErrConcurrentWrite) {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) || !errors.Is(err, store.ErrConcurrentWrite) {
 		return false
 	}
 	status, detail := protocolStoreFailure(w, err)
@@ -180,6 +183,9 @@ func storeBusyRetryAfter(err error) time.Duration {
 // storeReadRetryAfter also covers deadlines returned by credential and
 // realtime reads. A bare deadline on a general write is ambiguous.
 func storeReadRetryAfter(err error) time.Duration {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		return 0
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return busyDeadlineRetryAfter
 	}
@@ -189,6 +195,9 @@ func storeReadRetryAfter(err error) time.Duration {
 // SCIM and OAuth keep their own error bodies. An exchange that exhausted
 // its database retries can carry both a busy error and a write conflict.
 func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		return 0, ""
+	}
 	if setRetryAfter(w, storeReadRetryAfter(err)) {
 		return http.StatusServiceUnavailable, databaseUnavailableMessage
 	}
@@ -208,6 +217,9 @@ func databaseReadUnavailable(err error) bool {
 }
 
 func writeStoreReadUnavailable(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		return false
+	}
 	if storeReadRetryAfter(err) > 0 {
 		if r := apiErrorRequest(w); r != nil && isPublicDirectoryRequest(r) {
 			logDirectoryRefusal(r, "handler", directoryRefusalCause(err), workBudgetLogAttrs(err)...)

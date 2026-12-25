@@ -962,9 +962,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			written = true
 			traceMark(ctx, "ordinal-commit")
-			err = publication.Install()
+			if installErr := publication.Install(); installErr != nil {
+				s.noteMissedInstall(ctx, workspace, installErr)
+			}
 			traceMark(ctx, "ordinal-install")
-			return err
+			return nil
 		}
 		traceMark(ctx, "persist-refresh")
 		capture := tx.captureMetadataCommitStampFrom(workspace, baseStamp)
@@ -1010,7 +1012,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		traceMark(ctx, "commit")
 		finalStamp, ready := capture.result()
 		if !ready {
-			return ErrBoundedMetadataCoverage
+			s.noteMissedInstall(ctx, workspace, ErrBoundedMetadataCoverage)
+			return nil
 		}
 		behind := capture.behind || logicalSource.lacksCommit(baseStamp) || exactSource && !capture.confirmed && !s.committedStampCurrent(ctx, workspace, finalStamp)
 		candidate.stampCommitted(finalStamp, exactSource, behind, capture.confirmed)
@@ -1018,7 +1021,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			// The writeMu serializes policy cost changes in this store. The
 			// precommit check guarantees installation fits after commit too.
 			if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, !keepSelection, candidate); err != nil {
-				return err
+				s.noteMissedInstall(ctx, workspace, err)
+				return nil
 			}
 			candidate = nil
 			return nil

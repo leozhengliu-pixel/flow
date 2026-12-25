@@ -165,7 +165,7 @@ func (b issueCreateSession) commitFailure(ctx context.Context, committed bool, c
 	r.mu.Unlock()
 	if !committed {
 		slog.ErrorContext(ctx, "issue creation commit outcome unknown", "workspace", b.workspace, "cause", DatabaseErrorCode(cause))
-		return errIssueCreateUncertain
+		return errors.Join(ErrCommitOutcomeUnknown, errIssueCreateUncertain)
 	}
 	// The durable event and issue exist. Keep the success response and
 	// publish once. The next reader must recover the missing installation.

@@ -123,7 +123,7 @@ func (s *SQLiteStore) CreateFileUpload(ctx context.Context, upload FileUpload, q
 		return ErrFileUploadQuota
 	}
 	upload.Status = FileUploadPending
-	_, err := s.db.ExecContext(ctx, `INSERT INTO file_uploads(`+fileUploadColumns+`,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.execTx(ctx, `INSERT INTO file_uploads(`+fileUploadColumns+`,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		upload.ID, upload.WorkspaceKey, upload.UserID, upload.ObjectKey, upload.Filename, upload.ContentType, upload.ExpectedSize, 0, upload.Purpose, upload.Title, upload.Subtitle, upload.Status, formatUploadTime(upload.ExpiresAt), formatUploadTime(now), formatUploadTime(now))
 	return err
 }
@@ -155,12 +155,20 @@ func (s *SQLiteStore) transitionFileUpload(ctx context.Context, id, from, to str
 		statement += " AND expires_at>?"
 		values = append(values, formatUploadTime(now))
 	}
-	result, err := s.db.ExecContext(ctx, statement, values...)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, statement, values...)
 	if err != nil {
 		return false, err
 	}
 	affected, err := result.RowsAffected()
-	return affected == 1, err
+	if err != nil || affected != 1 {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // BeginFileUpload claims a pending upload for one PUT.
