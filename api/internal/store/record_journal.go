@@ -257,20 +257,6 @@ type pendingRecordJournal struct {
 	events    []string
 	bytes     int
 	oversize  bool
-	hasDirty  bool
-}
-
-// eventOnly is private journal evidence for search. Leave the public
-// invalidation intact for consumers of legacy side tables.
-func (p *pendingRecordJournal) marshal() ([]byte, error) {
-	only := !p.oversize && !p.hasDirty && len(p.events) > 0 && len(p.change.Records) == 0 && len(p.change.Invalidations) == 1 && p.change.Invalidations[0] == "workspace"
-	if !only {
-		return json.Marshal(p.change)
-	}
-	return json.Marshal(struct {
-		CommittedChange
-		EventOnly bool `json:"eventOnly"`
-	}{p.change, true})
 }
 
 func (pending *pendingRecordJournal) add(delta RecordDelta) {
@@ -506,7 +492,6 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			entry := batch[i]
 			dirty := entry.recordJournalDirty
 			p := get(dirty.workspace)
-			p.hasDirty = true
 			if dirty.source == "workspace_metadata_records" || dirty.source == "workspace_states" {
 				tx.queueCacheRevision(dirty.workspace, cacheKindMetadata)
 			} else if dirty.source == "issue_records" || dirty.source == "workspace_content_records" {
@@ -655,7 +640,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if err != nil {
 			return err
 		}
-		raw, err := p.marshal()
+		raw, err := json.Marshal(p.change)
 		if err != nil {
 			return err
 		}
