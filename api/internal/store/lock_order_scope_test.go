@@ -107,7 +107,7 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 }
 
 func TestIssueDeleteLockOrderPeers(t *testing.T) {
-	for _, action := range []string{"delete", "root", "issue", "document"} {
+	for _, action := range []string{"delete", "root", "issue", "document", "settings"} {
 		t.Run(action, func(t *testing.T) {
 			d := newIssueDeleteFixture(t, nil)
 			if action != "delete" && d.store.dialect == "sqlite" {
@@ -143,7 +143,7 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 			stop := errors.New("peer committed")
 			statements := 0
 			ctx := WithSQLStatementObserver(WithMetadataOutputOwner(d.ctx, func(close func()) bool { t.Cleanup(close); return true }), func(string) { statements++ })
-			err = d.store.DeleteIssueScoped(ctx, ws, d.selection, map[string]string{"id": id}, func(_ domain.Bootstrap, target domain.Issue) bool { return target.ID == id }, func(data *domain.Bootstrap, children []string) error {
+			err = d.store.DeleteIssueScoped(ctx, ws, d.selection, map[string]string{"id": id}, func(_ domain.Bootstrap, target domain.Issue) bool { return target.ID == id || target.ID == "peer-0" }, func(data *domain.Bootstrap, children []string) error {
 				if len(data.Issues) != 2 || !slices.Contains(children, "peer-0") {
 					return fmt.Errorf("family not loaded: %v", children)
 				}
@@ -164,6 +164,22 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 					defer probe.Rollback()
 					if err := lockRows(other, probe, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", ws); err != nil {
 						return fmt.Errorf("family deletion held root: %w", err)
+					}
+					return stop
+				}
+				if action == "settings" {
+					var root bool
+					other = WithSQLStatementObserver(other, func(q string) {
+						if strings.Contains(q, "FROM workspace_states WHERE workspace_key=?") && strings.HasSuffix(q, "FOR UPDATE") {
+							root = true
+						}
+					})
+					err := peer.MutateWorkspaceScoped(other, ws, "workspace.settings_updated", "", nil, MetadataRecordScope{Fields: []string{"workspaceSettings"}}, func(data *domain.Bootstrap) error {
+						data.WorkspaceSettings.RestrictFileUploads = !data.WorkspaceSettings.RestrictFileUploads
+						return nil
+					})
+					if err != nil || !root {
+						return fmt.Errorf("settings write root=%v err=%v", root, err)
 					}
 					return stop
 				}
