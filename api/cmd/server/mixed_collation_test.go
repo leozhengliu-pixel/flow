@@ -181,15 +181,16 @@ func TestMySQLMixedCollationWrites(t *testing.T) {
 			// Events numbered after the last metadata write leave this server's
 			// journal boundary behind until the next one. A server that starts
 			// now reads all of it.
-			started := openScaleServerTestStore(t, config)
-			current := false
-			for deadline := time.Now().Add(5 * time.Second); !current && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-				if err := started.ReloadWorkspace(ctx, ws); err != nil {
-					t.Fatal(err)
+			for pending, deadline := 1, time.Now().Add(5*time.Second); pending != 0; time.Sleep(20 * time.Millisecond) {
+				if err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM record_journal WHERE seq IS NULL)+(SELECT COUNT(*) FROM record_journal_event_pending)+(SELECT COUNT(*) FROM domain_event_sequencing)`).Scan(&pending); err != nil || pending != 0 && time.Now().After(deadline) {
+					t.Fatalf("%d events without a number: %v", pending, err)
 				}
-				current = started.InstalledWorkspaceCurrent(ctx, ws)
 			}
-			if !current {
+			started := openScaleServerTestStore(t, config)
+			if err := started.ReloadWorkspace(ctx, ws); err != nil {
+				t.Fatal(err)
+			}
+			if !started.InstalledWorkspaceCurrent(ctx, ws) {
 				t.Error("a server that starts now does not have a current journal boundary")
 			}
 			if n, err := repo.PruneRecordJournal(ctx, f.data.Workspace.ID, now.Add(time.Hour), 0); err != nil || n == 0 {
