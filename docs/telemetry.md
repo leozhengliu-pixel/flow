@@ -79,7 +79,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | Metrics | Signal and dimensions |
 | --- | --- |
 | `flow.http.server.duration`, `.request.size`, `.response.size` | Seconds and byte histograms by registered `http.route`, `flow.method`, and `flow.status`. Sizes count body bytes read by the handler and written to its response. |
-| `flow.http.server.interactive.duration` | Seconds histogram with the same dimensions, restricted to registered interactive routes. Excludes SSE, realtime sockets, agent streams, and terminal sessions. Use `rate(...[5m])` over the cumulative buckets for rolling percentiles. |
+| `flow.http.server.interactive.duration` | Seconds histogram with the same dimensions, restricted to registered interactive routes. Excludes SSE, realtime sockets, agent streams, and terminal sessions. Long polls count without the time they were only waiting. Use `rate(...[5m])` over the cumulative buckets for rolling percentiles. |
 | `flow.http.server.download.stage.duration` | Compatibility bootstrap and export timing in seconds, by route, method, status class, and stage (`flow.kind`). |
 | `flow.http.server.in_flight`, `.body_in_flight_bytes`, `.busy`, `.unavailable` | In-flight requests by route and method, cumulative bytes read by requests still in flight, and HTTP 503 counters with and without `Retry-After` combined. `.busy` counts the subset with `Retry-After`. |
 | `flow.db.statement.duration`, `flow.db.transaction.{retries,failures}` | SQL dispatch duration and query count by route and statement kind. Retry and failure counters identify route, database family, and classified conflict reason. |
@@ -110,7 +110,7 @@ threshold and restart events are sent as soon as the logs exporter is available.
 
 | OTLP event | Contents |
 | --- | --- |
-| `flow.request.slow` | Route pattern, method, status class, duration, summed stage durations, and a trace link when retained. |
+| `flow.request.slow` | Route pattern, method, status class, duration, summed stage durations, and a trace link when retained. The time a long poll was only waiting does not make it slow; the duration includes it. |
 | `flow.request.slow_summary` | Counts by loss reason since the last acknowledged summary. The API also reports losses in its local warning log while the receiver is unavailable. |
 | `flow.memory.high_water` | Threshold name, sampled memory and work peaks, up to eight work holders by kind and route, up to eight active charged HTTP requests with method, body bytes, work bytes and elapsed time, and up to eight compiled goroutine frame counts. The request census tracks up to 512 charged requests at once. |
 | `flow.memory.previous_process_unclean` | Timestamp and numeric snapshot from an unclean stop. Temporary collector failures trigger a retry. An explicit rejection leaves the file for the next startup. Confirm the cause with your runtime or orchestrator. |
