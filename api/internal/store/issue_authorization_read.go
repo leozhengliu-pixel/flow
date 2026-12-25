@@ -108,7 +108,7 @@ func IssueUpdatePolicyNeutral(update domain.IssueUpdateInput) bool {
 // A policy-neutral write holds the epoch shared, so such writes on other
 // issues commit side by side; a team or parent move holds it exclusively,
 // as its own trigger then bumps the epoch.
-func (s *SQLiteStore) validateIssuePointWrite(ctx context.Context, tx *sqlTx, workspace string, priority *metadataLogicalSource) error {
+func (s *SQLiteStore) validateIssuePointWrite(ctx context.Context, tx *sqlTx, workspace string, priority *issuePriorityInputs) error {
 	read, _ := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
 	if read == nil {
 		return nil

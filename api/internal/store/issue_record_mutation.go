@@ -184,14 +184,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		// before that is only for a request whose policy still holds: a
 		// revoked one learns neither the row nor the reason. A database error
 		// or a lost race says nothing, and may have ended the transaction.
-		var prioritySource *metadataLogicalSource
-		if priority {
-			prioritySource = source
-		}
+		var priorityInputs *issuePriorityInputs
 		locked, checked := false, false
 		checkPolicy := func() error {
 			checked = true
-			err := s.validateIssuePointWrite(ctx, tx, workspace, prioritySource)
+			err := s.validateIssuePointWrite(ctx, tx, workspace, priorityInputs)
 			if err != nil {
 				result = domain.Issue{}
 			}
@@ -613,6 +610,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		// take its shared lock after writing the callback's content. Team
 		// and parent changes must still check before their own triggers.
 		read, _ := ctx.Value(issuePointWritePolicyKey{}).(*IssueWriteAuthorizationRead)
+		if priority {
+			priorityInputs = &issuePriorityInputs{source: source, data: &metadata, target: target}
+		}
 		var finishPolicy func() error
 		if read != nil && read.pointPolicyNeutral && tx.dialect != "sqlite" {
 			if read.owner.store != s || read.query.Workspace != workspace {
@@ -629,7 +629,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				}
 				return beforeCommitReadError(ctx, err)
 			}
-			if err := verify(s.issuePointEpoch(ctx, tx, read, prioritySource)); err != nil {
+			if err := verify(s.issuePointEpoch(ctx, tx, read, priorityInputs)); err != nil {
 				checked = true
 				return err
 			}
@@ -639,6 +639,12 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 		} else if err := checkPolicy(); err != nil {
 			return err
+		}
+		if priorityInputs != nil && priorityInputs.recheck {
+			if err := s.checkPriorityInputs(ctx, tx, read, priorityInputs); err != nil {
+				result = domain.Issue{}
+				return beforeCommitReadError(ctx, err)
+			}
 		}
 		if stateID != "" {
 			if err := s.prepareStateProgress(ctx, tx, workspace, &metadata, projectInputs, id, nextState); err != nil {
