@@ -2296,6 +2296,7 @@ dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataRootLockScope
 dialect	./internal/store	TestIssueMigrationProjectDeletion
+dialect	./internal/store	TestIssueMoveFindsUncataloguedDocument
 dialect	./internal/store	TestIssueMoveRechecksAttachedDocuments
 dialect	./internal/store	TestIssueMutationRows
 dialect	./internal/store	TestIssueMutationRowsPeerDelete

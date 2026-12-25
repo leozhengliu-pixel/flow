@@ -184,6 +184,15 @@ func (r *issueRowInputs) related(ctx context.Context, field, relation string, va
 	if err != nil {
 		return nil, err
 	}
+	if complete && field == "documents" && r.store.metadataResidency != nil && r.store.metadataResidency.requireCoverage {
+		// A document written past the journal is missing from the catalog. An
+		// issue that moves would leave it readable by its previous team.
+		if err := checkRecordJournalCoverage(ctx, r.tx, r.workspace); errors.Is(err, ErrRecordJournalCoverage) {
+			complete = false
+		} else if err != nil {
+			return nil, err
+		}
+	}
 	var keys []RecordKey
 	for part := range slices.Chunk(values, recordFenceBatch) {
 		var rows *sql.Rows
@@ -363,7 +372,7 @@ func (r *issueRowInputs) loadProjects(ctx context.Context, ids, complete map[str
 		columns += "," + r.store.jsonText("data", name)
 	}
 	for part := range slices.Chunk(keys, recordFenceBatch) {
-		where, args := bindList("record_key", part)
+		where, args := bindBootstrapRecordKeys("record_key", part, r.tx.dialect == "sqlite")
 		rows, err := r.tx.QueryContext(ctx, `SELECT `+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+where, append([]any{r.workspace}, args...)...)
 		if err != nil {
 			return err
@@ -417,8 +426,12 @@ func (r *issueRowInputs) loadProjects(ctx context.Context, ids, complete map[str
 func (r *issueRowInputs) completeProject(ctx context.Context, header domain.Project) (domain.Project, error) {
 	var project domain.Project
 	var raw []byte
-	err := r.tx.QueryRowContext(ctx, `SELECT `+projectRecordWithoutProgressSQL(r.tx.dialect)+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+
-		r.store.metadataRecordKeyEquals("record_key", "?"), r.workspace, header.ID).Scan(&raw)
+	where, args := r.store.metadataRecordKeyEquals("record_key", "?"), []any{r.workspace, header.ID}
+	if r.tx.dialect == "sqlite" {
+		where, args = bindBootstrapRecordKeys("record_key", []string{header.ID}, true)
+		args = append([]any{r.workspace}, args...)
+	}
+	err := r.tx.QueryRowContext(ctx, `SELECT `+projectRecordWithoutProgressSQL(r.tx.dialect)+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+where, args...).Scan(&raw)
 	if err != nil {
 		return project, err
 	}

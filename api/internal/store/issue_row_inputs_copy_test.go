@@ -1170,7 +1170,11 @@ func TestIssueRowWriteProjectMilestones(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := issueRowCopyFixture{scaleFixture: db, workspace: ws, member: owner, token: token, teamA: db.data.Teams[0], stateA1: db.data.States[0]}
-	for j, fallback := range []bool{false, true} {
+	for j, mode := range []string{"copy", "fallback", "old key"} {
+		if mode == "old key" && db.dialect != "sqlite" {
+			continue
+		}
+		fallback := mode != "copy"
 		issue := f.seedIssue(t, fmt.Sprintf("milestone-%d", j), 9600+j, func(item *domain.Issue) {
 			item.Project = &domain.ProjectSummary{ID: summaryProjectID}
 		})
@@ -1178,9 +1182,16 @@ func TestIssueRowWriteProjectMilestones(t *testing.T) {
 		if fallback {
 			f.view.metadataResidency.logical[ws].behind.Store(true)
 		}
+		ctx := f.authCtx(t)
+		if mode == "old key" {
+			// Workspaces from before the typed keys have them stored as bytes.
+			if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET record_key=CAST(record_key AS BLOB) WHERE workspace_key=? AND field='projects' AND record_key=?`, ws, summaryProjectID); err != nil {
+				t.Fatal(err)
+			}
+		}
 		var obs issueRowSQLObserver
 		input := domain.IssueUpdateInput{ProjectMilestoneID: new("summary-milestone")}
-		got, err := f.view.UpdateIssueRecord(obs.observe(f.authCtx(t)), ws, issue.ID, nil, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, item *domain.Issue) error {
+		got, err := f.view.UpdateIssueRecord(obs.observe(ctx), ws, issue.ID, nil, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, item *domain.Issue) error {
 			for _, p := range data.Projects {
 				if p.ID == summaryProjectID && len(p.Milestones) == 1 && p.Milestones[0].Name == "original" {
 					item.ProjectMilestoneID = &p.Milestones[0].ID
@@ -1190,7 +1201,7 @@ func TestIssueRowWriteProjectMilestones(t *testing.T) {
 			return errors.New("missing project milestone")
 		})
 		if counts := obs.snapshot(); err != nil || optionalString(got.ProjectMilestoneID) != *input.ProjectMilestoneID || (counts.rootBody > 0) != fallback || counts.stampCoverage != 1 {
-			t.Fatalf("fallback=%t counts=%+v: %v", fallback, counts, err)
+			t.Fatalf("%s counts=%+v: %v", mode, counts, err)
 		}
 	}
 }

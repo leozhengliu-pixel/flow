@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,6 +56,32 @@ func TestIssueMoveRechecksAttachedDocuments(t *testing.T) {
 				t.Fatalf("move: %v", err)
 			}
 		})
+	}
+}
+
+// A document written past the journal is not in the catalog of relations. A move
+// must still find it, or its previous team could go on reading it.
+func TestIssueMoveFindsUncataloguedDocument(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "move-uncatalogued", 9461, nil)
+	f.seedAttachedDoc(t, "uncatalogued-doc", issue.ID, "")
+	f.reloadView(t)
+	ctx := WithIssueRenumbering(f.authCtx(t))
+	if result, err := f.db.ExecContext(t.Context(), `DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field='documents' AND relation='issueId'`, f.workspace); err != nil {
+		t.Fatal(err)
+	} else if n, err := result.RowsAffected(); err != nil || n == 0 {
+		t.Fatalf("removed %d relations: %v", n, err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) VALUES(?,0,'','')`, f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	stop, found := errors.New("move callback"), false
+	_, err := f.view.UpdateIssueRecord(ctx, f.workspace, issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{TeamID: &f.teamB.ID}}, func(data *domain.Bootstrap, _ *domain.Issue) error {
+		found = slices.ContainsFunc(data.Documents, func(doc domain.Document) bool { return doc.ID == "uncatalogued-doc" })
+		return stop
+	})
+	if !errors.Is(err, stop) || !found {
+		t.Fatalf("move found the attached document %t: %v", found, err)
 	}
 }
 
