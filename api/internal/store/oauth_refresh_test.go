@@ -123,3 +123,15 @@ func TestOAuthRefreshOutsideLocks(t *testing.T) {
 		})
 	}
 }
+
+func TestOAuthRefreshUnknownWorkspace(t *testing.T) {
+	_, view, ws := coldIncrementalFixture(t)
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	err := view.boundedOAuthMetadataTransaction(t.Context(), ws+"-missing", func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error) {
+		t.Fatal("unexpected callback")
+		return domain.Bootstrap{}, nil
+	})
+	if !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("missing workspace: %v", err)
+	}
+}

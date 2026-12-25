@@ -2592,6 +2592,7 @@ dialect	./internal/store	TestOAuthLockOrderRetry
 dialect	./internal/store	TestOAuthRecordOnlyLockOrder
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
+dialect	./internal/store	TestOAuthRefreshUnknownWorkspace
 dialect	./internal/store	TestOAuthRevokeLockOrder
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
 dialect	./internal/store	TestOrdinalKernelDisplayBeforeActorAndCompleteFactory
