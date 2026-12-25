@@ -439,9 +439,9 @@ func (s *SQLiteStore) reloadPublicationInSlot(ctx context.Context, workspace str
 			ctx = withLastPeerBuild(ctx)
 		}
 		err := s.prepareAndInstallKnown(ctx, workspace, peer, writer)
-		if writer && errors.Is(err, errColdJournalChanged) {
-			// A new journal generation invalidates every old record version.
-			// Only a validated, optimistic snapshot can bridge that gap.
+		if writer && errors.Is(err, errColdPublishInexact) {
+			// A layout or journal change can invalidate the comparison.
+			// Rebuild from a validated snapshot in the same build slot.
 			if handled, fullErr := s.reloadResidentWorkspaceOptimistic(ctx, workspace); handled {
 				err = fullErr
 			}
