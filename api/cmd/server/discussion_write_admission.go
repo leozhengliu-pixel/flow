@@ -52,6 +52,15 @@ func discussionWriteGrant(s *server, r *http.Request, admitted *writeAdmission) 
 	if err != nil || len(issues) == 0 {
 		return false, err
 	}
+	teams := make(map[string]domain.Team, len(data.Teams))
+	for _, team := range data.Teams {
+		teams[team.ID] = team
+	}
+	for i := range issues {
+		if team, ok := teams[issues[i].Team.ID]; ok {
+			issues[i].Team = team
+		}
+	}
 	data = store.ProjectIssuePolicy(data)
 	data.Issues = issues
 	admitted.granted = data

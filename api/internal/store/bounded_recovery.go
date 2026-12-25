@@ -483,8 +483,11 @@ func (s *SQLiteStore) scanCheckedResidentField(ctx context.Context, reader metad
 		}
 		// Validate the whole page before caching the SQL suffix. Hits
 		// already moved to the LRU front and have private visitor copies.
-		for _, row := range batch[hits:] {
-			s.metadataResidency.cacheRow(metadataResidentCacheKey{workspace, stamp.workspaceID, stamp.revision, field, row.Key}, row)
+		// Only fixed snapshots can bind rows to stamp.revision.
+		if fixedSnapshot {
+			for _, row := range batch[hits:] {
+				s.metadataResidency.cacheRow(metadataResidentCacheKey{workspace, stamp.workspaceID, stamp.revision, field, row.Key}, row)
+			}
 		}
 		// Repeated physical aliases can update the same typed struct field.
 		// Apply them in the legacy decoder's order even on mixed cache hits.

@@ -172,6 +172,9 @@ func (r *ApplicationAccessRead) registryAt(ctx context.Context, tx *sqlTx, key s
 		}
 		parser = context.WithValue(parser, authorizationSnapshotKey{}, authorizationSnapshotScope{})
 		if err := read.readDirectorySource(parser, tx, key, []string{"workspace", "oauthApplications"}, false, nil); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, ErrConcurrentWrite
+			}
 			return false, err
 		}
 	}

@@ -68,23 +68,29 @@ const objectFields = 'cycleSettings teamSettings projectUpdates initiativeUpdate
 // plus optional fields that a project edit can clear by omission.
 const optionalProjectFields = ['previousSlugIds', 'icon', 'creator', 'lead', 'startDate', 'targetDate', 'archivedAt']
 
-function issueOnlyChange(tx: SyncTransaction, client: SyncClient) {
+function projectSummaryUnchanged(row: SyncRecord, client: SyncClient) {
+  if (row.completeness !== 'summary' || !row.value) return false
+  const held = client.get(row.key)?.value
+  if (!held || !row.value.name || !row.value.updatedAt) return false
+  for (const field of [...Object.keys(row.value), ...optionalProjectFields]) {
+    if (JSON.stringify(held[field]) !== JSON.stringify(row.value[field])) return false
+  }
+  return true
+}
+
+function projectWindowChangeKind(tx: SyncTransaction, client: SyncClient): 'issue' | 'project' {
+  // Progress of a project can commit after its issues. It shares their cooldown.
   let issue = false
   for (const kind of [...tx.invalidations, ...tx.removals.map(row => row.key.kind)]) {
-    if (modelRecordKind(kind) !== 'issue') return false
+    if (modelRecordKind(kind) !== 'issue') return 'project'
     issue = true
   }
   for (const row of tx.upserts) {
     const kind = modelRecordKind(row.key.kind)
-    if (kind === 'issue') { issue = true; continue }
-    if (kind !== 'project' || row.completeness !== 'summary' || !row.value) return false
-    const held = client.get(row.key)?.value
-    if (!held || !row.value.name || !row.value.updatedAt) return false
-    for (const field of [...Object.keys(row.value), ...optionalProjectFields]) {
-      if (JSON.stringify(held[field]) !== JSON.stringify(row.value[field])) return false
-    }
+    if (kind !== 'issue' && (kind !== 'project' || !projectSummaryUnchanged(row, client))) return 'project'
+    issue = true
   }
-  return issue
+  return issue ? 'issue' : 'project'
 }
 
 export class SyncClient {
@@ -292,7 +298,8 @@ export class SyncClient {
     if (this.surface === 'projects-page') for (const tx of transactions) {
       if (compareSyncVersions(tx.seq, this.cursor) <= 0) continue
       if (!tx.upserts.length && !tx.removals.length && tx.invalidations.every(kind => kind === 'settings')) continue
-      if (issueOnlyChange(tx, this)) this.projectIssueRevision = this.revision + 1
+      const kind = projectWindowChangeKind(tx, this)
+      if (kind === 'issue') this.projectIssueRevision = this.revision + 1
       else this.projectWindowRevision = this.revision + 1
     }
     this.install(rows, invalidations, page.next)

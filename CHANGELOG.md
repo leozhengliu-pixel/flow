@@ -21,6 +21,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Interrupted account settings reads release their snapshot and memory budget.
 - Finishing an upload reports an unconfirmed commit with HTTP 503 and keeps the uploaded file.
 - A failed agent attachment copy removes its temporary file after a confirmed rollback.
+- Background project progress updates keep the Projects page on its 30-second issue refresh cooldown while real project edits still refresh immediately.
+- Fallback comment notification preimage checks batch-lock deliveries and notifications in primary-key order on MySQL and PostgreSQL.
+- Comment notification fallback checks compare notification payloads in Go so upgraded SQLite TEXT rows do not fail with 409 Conflict.
+- Application-keyed project resource writes retry cleanly if an unrelated workspace is deleted or renamed during registry lookup.
+- Discussion writes stop work-budget retries once the callback starts instead of holding duplicate leases across retries.
+- Comment writes on sub-team and shared issues read split team policy rows directly instead of slicing the workspace root under READ COMMITTED.
+- Removing a comment thread subscription succeeds when another person updated subscriptions on the same thread concurrently.
+- Policy rows read under READ COMMITTED are no longer inserted into the shared snapshot policy cache.
+- Comment and reaction access checks use the team's current privacy after team settings change.
 - Workspace requests check the exact workspace key across servers and return 404 when the case differs.
 - Preparing or starting a file upload retries database contention and returns a retry delay if the database stays busy.
 - Removing a linked document during a refresh preserves the checks for current project summaries and workspace access.

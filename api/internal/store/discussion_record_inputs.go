@@ -22,11 +22,12 @@ type discussionWriteInputs struct {
 	creation *domain.CommentCreateInput
 	event    string
 
-	split            map[string]bool // Collections stored as rows.
-	issueRaw         []byte
-	notificationRows [][]byte
-	notifications    int
-	deliveries       int
+	split               map[string]bool // Collections stored as rows.
+	subscriptionThreads []string
+	issueRaw            []byte
+	notificationRows    [][]byte
+	notifications       int
+	deliveries          int
 }
 
 var discussionRecordFields = []string{
@@ -295,10 +296,11 @@ func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock 
 	if r.event == "comment.deleted" && !slices.Contains(threads, target) {
 		threads = append(threads, target)
 	}
+	slices.Sort(threads)
+	r.subscriptionThreads = threads
 	if !r.split["threadSubscriptions"] {
 		return nil, nil
 	}
-	slices.Sort(threads)
 	var items []domain.ThreadSubscription
 	for _, thread := range threads {
 		if err := r.rawRows(ctx, a.store.commentSubscriptionQuery()+lock, []any{a.workspace, thread}, func(raw []byte) error {
@@ -409,6 +411,29 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 	normalize(&states)
 	data.States = states.States
 	return nil
+}
+
+// loadTeamDirectory reads split teams and teamSettings rows directly in tx.
+// checkCollections has already verified neither collection has inline entries,
+// and reading each row in one statement avoids READ COMMITTED length/slice races.
+func (r *discussionWriteInputs) loadTeamDirectory(ctx context.Context) (domain.Bootstrap, error) {
+	data := domain.Bootstrap{TeamSettings: map[string]domain.TeamSettings{}}
+	if !r.split["teams"] && !r.split["teamSettings"] {
+		return data, nil
+	}
+	err := r.recordRows(ctx, `field IN ('teams','teamSettings')`, nil, func(field, key string, raw []byte) error {
+		switch field {
+		case "teams":
+			return appendDiscussionRecord(&data.Teams, raw)
+		case "teamSettings":
+			var settings domain.TeamSettings
+			err := unmarshalMetadataRecord(raw, &settings)
+			data.TeamSettings[key] = settings
+			return err
+		}
+		return ErrMetadataRecordQuery
+	})
+	return data, err
 }
 
 func appendDiscussionRecord[T any](items *[]T, raw []byte) error {

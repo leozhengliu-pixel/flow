@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,5 +212,70 @@ func TestPointDocumentAttachmentSettingsDuringCallback(t *testing.T) {
 	doc := readFencedAttachment(t, f, ws, fencedAttachmentID)
 	if !errors.Is(err, ErrAuthForbidden) || calls != 2 || events != 0 || len(doc.Attachments) != 1 {
 		t.Fatalf("calls=%d events=%d attachments=%d err=%v", calls, events, len(doc.Attachments), err)
+	}
+}
+
+// A READ COMMITTED policy scan can read a newer revision after sampling stamp R.
+// Caching that row under R poisons a concurrent REPEATABLE READ snapshot at R.
+func TestReadCommittedPolicyReadDoesNotPoisonSharedCache(t *testing.T) {
+	f, view, ws, ctx := attachmentFenceFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite transactions use a fixed snapshot")
+	}
+	setDocumentsFlag := func(enabled bool) {
+		t.Helper()
+		payload := map[string]any{"featureFlags": map[string]bool{"documents": enabled}}
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "toggle documents flag"), ws, "workspace_preferences.updated", "workspace", payload, func(data *domain.Bootstrap) error {
+			if data.WorkspaceSettings.FeatureFlags == nil {
+				data.WorkspaceSettings.FeatureFlags = map[string]bool{}
+			}
+			data.WorkspaceSettings.FeatureFlags["documents"] = enabled
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Advance SQL to revision R with documents disabled while view stays at R-1.
+	setDocumentsFlag(false)
+	var raced, toggled bool
+	snapCtx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if raced || !strings.Contains(q, "CASE WHEN LENGTH(data)<=?") || !strings.Contains(q, "FROM workspace_states") {
+			return
+		}
+		raced = true
+		attCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if toggled || !strings.Contains(q, "SELECT record_key,collection_order,") || len(args) < 2 || args[1] != "workspaceSettings" {
+				return
+			}
+			toggled = true
+			setDocumentsFlag(true)
+		})
+		if err := view.AppendDocumentAttachment(attCtx, ws, fencedAttachmentID, "race-file", func(data *domain.Bootstrap) error {
+			return appendFencedFile(t, data, "race-file")
+		}); err != nil {
+			t.Errorf("attachment write failed: %v", err)
+		}
+		setDocumentsFlag(false)
+	})
+	read, err := view.BeginIssueReadSnapshot(snapCtx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if !raced || !toggled {
+		t.Fatalf("race hooks did not fire: raced=%t toggled=%t", raced, toggled)
+	}
+	meta, ok := view.IssueAccessMetadata(read.Context(), ws)
+	if !ok {
+		t.Fatal("missing snapshot issue access metadata")
+	}
+	if _, err := read.End(); err != nil {
+		t.Fatal(err)
+	}
+	if err := read.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if meta.WorkspaceSettings.FeatureFlags["documents"] {
+		t.Fatal("REPEATABLE READ snapshot saw documents=true from cache poisoned under READ COMMITTED")
 	}
 }

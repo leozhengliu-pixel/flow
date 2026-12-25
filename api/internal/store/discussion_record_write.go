@@ -76,9 +76,9 @@ func (s *SQLiteStore) writeDiscussion(ctx context.Context, workspace, eventType 
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	var committed *discussionCommit
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, _ func()) error {
+		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, stopWorkRetry func()) error {
 			var err error
-			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate)
+			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
 			if sqliteBusy(err) {
 				return errors.Join(ErrConcurrentWrite, err)
 			}
@@ -105,7 +105,7 @@ type discussionCommit struct {
 	metadata bool
 }
 
-func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventType string, payload any, write *DiscussionWrite, mutate func(*domain.Bootstrap) (string, error)) (_ *discussionCommit, err error) {
+func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventType string, payload any, write *DiscussionWrite, mutate func(*domain.Bootstrap) (string, error), stopWorkRetry func()) (_ *discussionCommit, err error) {
 	attempt := &boundedDiscussionAttempt{owner: &ResourceRead{store: s}, data: &domain.Bootstrap{}}
 	kept := false
 	defer func() {
@@ -163,7 +163,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		if len(ids) == 1 && len(data.Teams) == 1 && data.Teams[0].ID == ids[0] && data.TeamSettings[ids[0]].ParentTeamID == "" {
 			return local(ids)
 		}
-		return attempt.owner.readAuthorizationTeamDirectory(ctx, tx, workspace)
+		return inputs.loadTeamDirectory(ctx)
 	}
 	var formerErr error
 	var former map[string]bool
@@ -190,6 +190,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		return nil, ErrDiscussionWriteUnsupported
 	}
 	kept = true
+	stopWorkRetry()
 	data.IssueReaders = readers.readers
 	aggregate, err := tx.mutateWithIssueInbox(data, mutate)
 	data.FormerMembers, data.IssueReaders = nil, nil
@@ -409,8 +410,8 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 	if source.Stamp() != r.small.base || source.behind.Load() {
 		return nil, nil
 	}
-	installed, updated, err := r.installedSubscriptions(ctx, source, before, next)
-	if err != nil {
+	installed, updated, ok, err := r.installedSubscriptions(ctx, source, before, next)
+	if err != nil || !ok {
 		return nil, err
 	}
 	candidate, err := s.discussionThreadPostimage(ctx, source, installed, updated, r.write.IssueID)
@@ -428,10 +429,11 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 }
 
 // installedSubscriptions replays the change on every subscription the image
-// holds for this issue: its postimage selects them by issue.
-func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, err error) {
+// holds for this issue: its postimage selects them by issue. ok is false when
+// the image no longer matches the thread rows read under READ COMMITTED.
+func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, ok bool, err error) {
 	if err := source.Retain(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	read := &issueHotInputs{store: r.owner.store, source: source}
 	r.owner.release = append(r.owner.release, read.close)
@@ -439,9 +441,20 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 	if err := read.selectSlice(ctx, "threadSubscriptions", func(record metadataLogicalNode) (bool, error) {
 		return issueHotMatches(ctx, record, "IssueID", issues)
 	}); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	installed = read.data.ThreadSubscriptions
+	var current []domain.ThreadSubscription
+	for _, item := range installed {
+		if slices.Contains(r.subscriptionThreads, item.CommentID) {
+			current = append(current, item)
+		}
+	}
+	byID := func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) }
+	slices.SortFunc(current, byID)
+	if len(current) != len(before) || len(before) > 0 && !reflect.DeepEqual(current, slices.SortedFunc(slices.Values(before), byID)) {
+		return nil, nil, false, nil
+	}
 	values := make(map[string]domain.ThreadSubscription, len(next))
 	for _, item := range next {
 		values[item.ID] = item
@@ -451,7 +464,7 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 		loaded[item.ID] = true
 	}
 	for _, item := range installed {
-		if value, ok := values[item.ID]; ok {
+		if value, found := values[item.ID]; found {
 			item = value
 			delete(values, item.ID)
 		} else if loaded[item.ID] {
@@ -462,5 +475,5 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 	for _, id := range slices.Sorted(maps.Keys(values)) {
 		updated = append(updated, values[id])
 	}
-	return installed, updated, nil
+	return installed, updated, true, nil
 }

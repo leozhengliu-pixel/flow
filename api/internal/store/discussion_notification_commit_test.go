@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,7 +137,7 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 						lockOrder = append(lockOrder, "notification")
 					}
 				}
-				if strings.Contains(q, "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?") {
+				if strings.Contains(q, "SELECT id,data FROM workspace_content_records") && strings.Contains(q, "WHERE workspace_key=? AND kind=? AND resource_id=? AND ") {
 					comparisons.Add(1)
 					lockOrder = append(lockOrder, args[1].(string))
 				}
@@ -256,5 +257,244 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Upgraded SQLite databases can still hold notification rows stored as TEXT.
+// lockFallbackPreimages must match those preimages instead of failing with 409.
+func TestNativeCommentFallbackPreimageAcceptsSQLiteTextNotification(t *testing.T) {
+	f := journalScaleDatabase(t)
+	if f.dialect != "sqlite" {
+		t.Skip("SQLite TEXT/BLOB affinity check")
+	}
+	actor, ws := f.data.Viewer, f.data.Workspace.URLKey
+	_, token, err := f.createSession(t.Context(), actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Add(-time.Minute)
+	recipient := "other-subscriber"
+	issue := domain.Issue{
+		ID: idgen.New("discussion-"), Identifier: "DISC-1", Number: 1, Title: "History", Version: 1,
+		Team: f.data.Teams[0], Creator: actor, CreatedAt: stamp, UpdatedAt: stamp,
+		SubscriberIDs: []string{actor.ID, recipient},
+	}
+	if err := f.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range commentHistoryLimit + 1 {
+		n := domain.Notification{
+			ID: fmt.Sprintf("group_%03d", i), IssueID: issue.ID, RecipientID: recipient,
+			Category: "comments", GroupKey: recipient + ":" + issue.ID + ":comments", Type: "comment",
+			Actor: actor, OccurrenceCount: 1, CreatedAt: stamp, UpdatedAt: stamp,
+		}
+		if i > 0 {
+			n.ReadAt = &stamp
+		}
+		if err := writeContentRecord(t.Context(), tx, ws, "notification", issue.ID, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_content_records SET data=CAST(data AS TEXT) WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id='group_000'`, ws, issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	var storage string
+	if err := f.db.QueryRowContext(t.Context(), `SELECT typeof(data) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id='group_000'`, ws, issue.ID).Scan(&storage); err != nil || storage != "text" {
+		t.Fatalf("storage=%q err=%v", storage, err)
+	}
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare: %+v %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	_, access, err := view.IssueQueryAccess(t.Context(), ws, actor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ContextWithActor(scaleResourceOutputContext(t), actor)
+	read, err := view.BeginIssueWriteAuthorizationRead(ctx, actor.ID, nil, IssueWriteAuthorizationRequest{
+		Query: IssueRecordQuery{Workspace: ws, Access: &access}, IDs: []string{issue.ID}, CommentCreationIssueID: issue.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	ctx, err = read.Context(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := domain.CommentCreateInput{Body: "Plain comment over TEXT notification"}
+	ctx, declared := read.WithNativeCommentNotifications(ctx, token, issue.ID, input, func(data *domain.Bootstrap) {
+		if len(data.Notifications) != 1 || data.Notifications[0].ID != "group_000" {
+			t.Fatalf("unexpected loaded notifications: %+v", data.Notifications)
+		}
+		data.Notifications[0].OccurrenceCount++
+		data.Notifications[0].CommentID = data.Comments[issue.ID][0].ID
+	})
+	if !declared {
+		t.Fatal("native declaration refused")
+	}
+	payload := map[string]string{"body": input.Body, "commentId": "comment_text"}
+	err = view.MutateIssueCommentCreation(ctx, ws, issue.ID, input, payload, func(data *domain.Bootstrap) error {
+		data.Comments[issue.ID] = []domain.Comment{{ID: "comment_text", User: actor, Body: input.Body, Version: 1, CreatedAt: stamp}}
+		RecordIssueActivity(data, issue.ID, domain.ActivityEvent{ID: "activity_comment_text", Type: "comment.created", Actor: actor, Metadata: map[string]string{"commentId": "comment_text"}, CreatedAt: stamp})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("fallback comment over TEXT notification failed: %v", err)
+	}
+	var raw []byte
+	var saved domain.Notification
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id='group_000'`, ws, issue.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil || saved.OccurrenceCount != 2 || saved.CommentID != "comment_text" {
+		t.Fatalf("updated notification=%+v err=%v", saved, err)
+	}
+}
+
+// On MySQL, workspace_content_records orders PRIMARY by utf8mb4_0900_ai_ci
+// ("notif_a" < "notif_B"), opposite to Go ASCII order ("notif_B" < "notif_a").
+// lockFallbackPreimages must lock in PRIMARY order so it does not deadlock with
+// inbox erasure or batch notification updates.
+func TestNativeCommentFallbackPreimageLocksInMySQLPrimaryOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	if f.dialect != "mysql" {
+		t.Skip("MySQL PRIMARY collation lock order")
+	}
+	actor, ws := f.data.Viewer, f.data.Workspace.URLKey
+	_, token, err := f.createSession(t.Context(), actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Add(-time.Minute)
+	recipient := "other-subscriber"
+	issue := domain.Issue{
+		ID: idgen.New("discussion-"), Identifier: "DISC-2", Number: 2, Title: "Collation", Version: 1,
+		Team: f.data.Teams[0], Creator: actor, CreatedAt: stamp, UpdatedAt: stamp,
+		SubscriberIDs: []string{actor.ID, recipient},
+	}
+	if err := f.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range commentHistoryLimit - 1 {
+		n := domain.Notification{
+			ID: fmt.Sprintf("old_%03d", i), IssueID: issue.ID, RecipientID: recipient,
+			Category: "comments", GroupKey: fmt.Sprintf("%s:%s:old:%03d", recipient, issue.ID, i), Type: "comment",
+			Actor: actor, OccurrenceCount: 1, ReadAt: &stamp, CreatedAt: stamp, UpdatedAt: stamp,
+		}
+		if err := writeContentRecord(t.Context(), tx, ws, "notification", issue.ID, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"notif_B", "notif_a"} {
+		n := domain.Notification{
+			ID: id, IssueID: issue.ID, RecipientID: recipient,
+			Category: "comments", GroupKey: recipient + ":" + issue.ID + ":" + id, Type: "comment",
+			Actor: actor, OccurrenceCount: 1, CreatedAt: stamp, UpdatedAt: stamp,
+		}
+		if err := writeContentRecord(t.Context(), tx, ws, "notification", issue.ID, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare: %+v %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	_, access, err := view.IssueQueryAccess(t.Context(), ws, actor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ContextWithActor(scaleResourceOutputContext(t), actor)
+	read, err := view.BeginIssueWriteAuthorizationRead(ctx, actor.ID, nil, IssueWriteAuthorizationRequest{
+		Query: IssueRecordQuery{Workspace: ws, Access: &access}, IDs: []string{issue.ID}, CommentCreationIssueID: issue.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	ctx, err = read.Context(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := domain.CommentCreateInput{Body: "Plain comment over mixed-case notifications"}
+	ctx, declared := read.WithNativeCommentNotifications(ctx, token, issue.ID, input, func(data *domain.Bootstrap) {
+		if len(data.Notifications) != 2 {
+			t.Errorf("expected 2 unread notifications, got %d", len(data.Notifications))
+			return
+		}
+		data.Notifications[0].OccurrenceCount++
+	})
+	if !declared {
+		t.Fatal("native declaration refused")
+	}
+	// Hold "notif_a" first, matching FORCE INDEX (PRIMARY) order on MySQL.
+	holder, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	var held string
+	if err := holder.QueryRowContext(t.Context(), `SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=? FOR UPDATE`, ws, issue.ID, "notif_a").Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	firstLock, secondLock := make(chan struct{}), make(chan struct{})
+	var firstOnce, secondOnce sync.Once
+	var lockQueries atomic.Int64
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "workspace_content_records") && strings.Contains(q, "FOR UPDATE") && !strings.Contains(q, "LIMIT 65") {
+			if lockQueries.Add(1) == 1 {
+				firstOnce.Do(func() { close(firstLock) })
+			} else {
+				secondOnce.Do(func() { close(secondLock) })
+			}
+		}
+	})
+	var calls atomic.Int64
+	done := make(chan error, 1)
+	go func() {
+		payload := map[string]string{"body": input.Body, "commentId": "comment_collation"}
+		done <- view.MutateIssueCommentCreation(ctx, ws, issue.ID, input, payload, func(data *domain.Bootstrap) error {
+			calls.Add(1)
+			data.Comments[issue.ID] = []domain.Comment{{ID: "comment_collation", User: actor, Body: input.Body, Version: 1, CreatedAt: stamp}}
+			RecordIssueActivity(data, issue.ID, domain.ActivityEvent{ID: "activity_comment_collation", Type: "comment.created", Actor: actor, Metadata: map[string]string{"commentId": "comment_collation"}, CreatedAt: stamp})
+			return nil
+		})
+	}()
+	select {
+	case <-firstLock:
+	case err := <-done:
+		t.Fatalf("comment write exited before locking preimages: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for fallback preimage lock")
+	}
+	select {
+	case <-secondLock:
+		// Old code acquired notif_B first and is now requesting notif_a.
+		time.Sleep(50 * time.Millisecond)
+	case <-time.After(150 * time.Millisecond):
+		// Fixed code issued one PRIMARY-ordered lock and is waiting on notif_a.
+	}
+	var secondHeld string
+	holderErr := holder.QueryRowContext(t.Context(), `SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=? FOR UPDATE`, ws, issue.ID, "notif_B").Scan(&secondHeld)
+	_ = holder.Rollback()
+	writeErr := <-done
+	if holderErr != nil || writeErr != nil || calls.Load() != 1 {
+		t.Fatalf("MySQL lock order deadlock/retry: holderErr=%v writeErr=%v calls=%d", holderErr, writeErr, calls.Load())
 	}
 }

@@ -780,3 +780,212 @@ func TestDiscussionSubscriptionRefreshAfterPeerWrite(t *testing.T) {
 		t.Fatal("missing committed mute after refresh")
 	}
 }
+
+// A peer can update or insert another subscription on the same thread between
+// smallRecordBase and lockSubscriptions under READ COMMITTED. persistSubscriptions
+// must not apply the newer diff to the older installed image and fail with 500.
+func TestDiscussionSubscriptionDeleteSurvivesPeerSubscriptionWrite(t *testing.T) {
+	for _, scenario := range []string{"peer-update", "peer-insert"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newDiscussionWriteFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("SQLite serializes transactions before reading the base stamp")
+			}
+			issue := f.issues[0]
+			root := issue.ID + "-root"
+			actorSub := issue.ID + "-actor"
+			watchSub := issue.ID + "-watch"
+			peerSub := issue.ID + "-peer"
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "seed actor subscription"), f.ws, "test.seed_sub", "", nil, func(data *domain.Bootstrap) error {
+				data.ThreadSubscriptions = append(data.ThreadSubscriptions, domain.ThreadSubscription{
+					ID: actorSub, UserID: f.actor.ID, IssueID: issue.ID, CommentID: root, State: "subscribed", CreatedAt: f.at, UpdatedAt: f.at,
+				})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.view.ReloadWorkspace(t.Context(), f.ws); err != nil {
+				t.Fatal(err)
+			}
+			raced := false
+			ctx := WithSQLStatementObserver(scaleResourceOutputContext(t), func(q string) {
+				if raced || !strings.Contains(q, metadataCollectionsKey) {
+					return
+				}
+				raced = true
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "peer subscription write"), f.ws, "test.peer_sub", "", nil, func(data *domain.Bootstrap) error {
+					if scenario == "peer-update" {
+						for i := range data.ThreadSubscriptions {
+							if data.ThreadSubscriptions[i].ID == watchSub {
+								data.ThreadSubscriptions[i].State = "muted"
+								data.ThreadSubscriptions[i].UpdatedAt = f.at.Add(time.Minute)
+								return nil
+							}
+						}
+						return errors.New("missing watcher subscription")
+					}
+					data.ThreadSubscriptions = append(data.ThreadSubscriptions, domain.ThreadSubscription{
+						ID: peerSub, UserID: "user_peer", IssueID: issue.ID, CommentID: root, State: "subscribed", CreatedAt: f.at, UpdatedAt: f.at,
+					})
+					return nil
+				}); err != nil {
+					t.Errorf("peer subscription write failed: %v", err)
+				}
+			})
+			op := discussionOperation{
+				event: "comment.thread_subscription", comment: root,
+				payload: map[string]any{"commentId": root, "state": ""},
+				edit: func(data *domain.Bootstrap, target domain.Issue) error {
+					data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool {
+						return item.IssueID == target.ID && item.CommentID == root && item.UserID == f.actor.ID
+					})
+					return nil
+				},
+			}
+			if err := f.run(t, ctx, issue, op, true); err != nil {
+				t.Fatalf("delete subscription failed: %v", err)
+			}
+			if !raced {
+				t.Fatal("peer subscription hook did not fire")
+			}
+			saved, err := f.view.subscriptionsOf(t.Context(), f.ws, issue.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(saved, func(sub domain.ThreadSubscription) bool { return sub.ID == actorSub }) {
+				t.Fatalf("deleted subscription still stored: %+v", saved)
+			}
+			if scenario == "peer-update" && !slices.ContainsFunc(saved, func(sub domain.ThreadSubscription) bool { return sub.ID == watchSub && sub.State == "muted" }) {
+				t.Fatalf("peer mute missing: %+v", saved)
+			}
+			if scenario == "peer-insert" && !slices.ContainsFunc(saved, func(sub domain.ThreadSubscription) bool { return sub.ID == peerSub }) {
+				t.Fatalf("peer insert missing: %+v", saved)
+			}
+			assertUnpublishedThenRefreshed(t, f.scaleFixture, f.view, f.ws)
+		})
+	}
+}
+
+// Notifying comments on a sub-team issue look up the team hierarchy during the
+// READ COMMITTED write transaction. A concurrent commit that shrinks
+// workspace_states.data must not make IssueReaders fail with unexpected EOF.
+func TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite uses a fixed snapshot across transaction reads")
+	}
+	childTeam := domain.Team{ID: idgen.New("team_"), Key: "SUB", Name: "Sub-team"}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "seed sub-team"), f.ws, "test.seed_subteam", "", nil, func(data *domain.Bootstrap) error {
+		data.Workspace.Name = strings.Repeat("W", 2048)
+		data.Teams = append(data.Teams, childTeam)
+		if data.TeamSettings == nil {
+			data.TeamSettings = map[string]domain.TeamSettings{}
+		}
+		data.TeamSettings[childTeam.ID] = domain.TeamSettings{TeamID: childTeam.ID, ParentTeamID: f.data.Teams[0].ID}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	issue := domain.Issue{
+		ID: idgen.New("issue_"), Title: "Sub-team issue", Version: 1, Number: 10, Identifier: "SUB-1",
+		Team: childTeam, State: f.data.States[0], Creator: f.actor, CreatedAt: f.at, UpdatedAt: f.at,
+		SubscriberIDs: []string{f.actor.ID, f.watcher},
+	}
+	if err := f.ImportIssues(t.Context(), f.ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.view.ReloadWorkspace(t.Context(), f.ws); err != nil {
+		t.Fatal(err)
+	}
+	shrunk := false
+	shrinkRoot := func() {
+		if shrunk {
+			return
+		}
+		shrunk = true
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "shrink workspace root"), f.ws, "test.shrink_root", "", nil, func(data *domain.Bootstrap) error {
+			data.Workspace.Name = "Short"
+			return nil
+		}); err != nil {
+			t.Errorf("shrink root failed: %v", err)
+		}
+	}
+	ctx := WithSQLStatementObserver(scaleResourceOutputContext(t), func(q string) {
+		if strings.Contains(q, "SELECT SUBSTR(data,") && strings.Contains(q, "FROM workspace_states") {
+			shrinkRoot()
+		}
+	})
+	op := f.operations(issue)[0]
+	edit := op.edit
+	op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
+		readers := data.IssueReaders(target, []domain.User{f.actor, {ID: f.watcher}})
+		if !readers[f.actor.ID] || readers[f.watcher] {
+			return fmt.Errorf("unexpected sub-team issue readers %v", readers)
+		}
+		return edit(data, target)
+	}
+	if err := f.run(t, ctx, issue, op, true); err != nil {
+		t.Fatalf("sub-team comment write failed across root resize: %v", err)
+	}
+}
+
+// Once the callback runs, its attempt lease is owned by the caller's output
+// closer. A post-callback work refusal must not retry and accumulate leases.
+func TestDiscussionWriteStopsWorkRetryAfterCallback(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	issue := f.issues[0]
+	before := f.view.MetadataWorkUsedForTesting()
+	var closers []func()
+	defer func() {
+		for _, close := range closers {
+			close()
+		}
+	}()
+	ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
+		closers = append(closers, close)
+		return true
+	})
+	done := make(chan struct{})
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	calls := 0
+	op := f.operations(issue)[0]
+	edit := op.edit
+	op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
+		calls++
+		if calls == 1 {
+			held, err := f.view.HoldMetadataWorkForTesting(f.view.MetadataWorkLimitForTesting() - f.view.MetadataWorkUsedForTesting())
+			if err != nil {
+				return err
+			}
+			release = sync.OnceFunc(held)
+			go func() {
+				select {
+				case <-done:
+				case <-time.After(15 * time.Millisecond):
+					release()
+				}
+			}()
+		}
+		return edit(data, target)
+	}
+	err := f.run(t, ctx, issue, op, true)
+	close(done)
+	if release != nil {
+		release()
+	}
+	if !errors.Is(err, ErrMetadataWorkBudget) || calls != 1 || len(closers) != 1 {
+		t.Fatalf("err=%v calls=%d closers=%d", err, calls, len(closers))
+	}
+	for _, close := range closers {
+		close()
+	}
+	closers = nil
+	if after := f.view.MetadataWorkUsedForTesting(); after != before {
+		t.Fatalf("work leaked: %d -> %d", before, after)
+	}
+}

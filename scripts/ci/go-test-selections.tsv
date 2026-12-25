@@ -351,6 +351,7 @@ dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
+dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
 dialect	./cmd/server	TestDiscussionHTTPOnReplicaBehind
 dialect	./cmd/server	TestDiscussionHTTPPolicyRace
 dialect	./cmd/server	TestDiscussionOutsideAClosedTeam
@@ -1865,6 +1866,8 @@ dialect	./internal/store	TestDiscussionMetadataAtomicPublication
 dialect	./internal/store	TestDiscussionMetadataFailureLeavesCallerTransaction
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
 dialect	./internal/store	TestDiscussionRows
+dialect	./internal/store	TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize
+dialect	./internal/store	TestDiscussionSubscriptionDeleteSurvivesPeerSubscriptionWrite
 dialect	./internal/store	TestDiscussionSubscriptionRefreshAfterPeerWrite
 dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
 dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
@@ -1874,6 +1877,7 @@ dialect	./internal/store	TestDiscussionWriteKeepsUnchangedNotices
 dialect	./internal/store	TestDiscussionWriteMatchesOrdinaryWriter
 dialect	./internal/store	TestDiscussionWriteOnReplicaBehind
 dialect	./internal/store	TestDiscussionWriteRevokedBeforeCommit
+dialect	./internal/store	TestDiscussionWriteStopsWorkRetryAfterCallback
 dialect	./internal/store	TestDiscussionWriteWaitsForRemoval
 dialect	./internal/store	TestDiscussionWriteWithLostCommitAnswer
 dialect	./internal/store	TestDiscussionWriterGolden
@@ -2560,6 +2564,8 @@ dialect	./internal/store	TestMySQLAccountTriggerLockOrder
 dialect	./internal/store	TestMySQLNativeJSONBoundary
 dialect	./internal/store	TestNativeByteWork
 dialect	./internal/store	TestNativeCommentEpochRetry
+dialect	./internal/store	TestNativeCommentFallbackPreimageAcceptsSQLiteTextNotification
+dialect	./internal/store	TestNativeCommentFallbackPreimageLocksInMySQLPrimaryOrder
 dialect	./internal/store	TestNativeCommentMySQLNotificationLockBounds
 dialect	./internal/store	TestNativeCommentNotificationBoundary
 dialect	./internal/store	TestNativeCommentSnapshot
@@ -2943,6 +2949,7 @@ dialect	./internal/store	TestRawMessageFrameJSONOutput
 dialect	./internal/store	TestRawMessageFrameRangeAndBuffer
 dialect	./internal/store	TestRawMessageFrameRoundTrip
 dialect	./internal/store	TestRawMessageNativeOwnership
+dialect	./internal/store	TestReadCommittedPolicyReadDoesNotPoisonSharedCache
 dialect	./internal/store	TestRealtimeEventCursorPools
 dialect	./internal/store	TestRealtimeIssueScopeBytes
 dialect	./internal/store	TestRealtimeIssueScopeRead
@@ -3099,6 +3106,7 @@ dialect	./internal/store	TestScaleActorDirectorySharedPrerequisite
 dialect	./internal/store	TestScaleAgentSessionNativeOwnership
 dialect	./internal/store	TestScaleAgentSessionWarmReloadAndPin
 dialect	./internal/store	TestScaleAggregateUserIndexLookup
+dialect	./internal/store	TestScaleAppCredentialDeletedRegistryWorkspaceRetries
 dialect	./internal/store	TestScaleAppCredentialLivePolicyDuringPeerLag
 dialect	./internal/store	TestScaleAppCredentialLivePolicyRegistry
 dialect	./internal/store	TestScaleApplicationAccessCapturedSourcesAndConcurrentReads
