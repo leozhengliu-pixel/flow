@@ -265,7 +265,7 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 		checkThrough := s.dialect == "mysql" && markRead && through != (contentRecordKey{})
 		if checkThrough {
 			selection = rows.prefix + "SELECT " + columns + ",(n.resource_id<? OR (n.resource_id=? AND n.id<=?))" + rows.from + where
-			bindings = slices.Insert(slices.Clip(args), len(rows.prefixArgs), through.resource, through.resource, through.id)
+			bindings = slices.Insert(slices.Clip(args), len(rows.prefixArgs), []any{through.resource, through.resource, through.id}...)
 		}
 		var last contentRecordKey
 		for {
