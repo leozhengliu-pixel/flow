@@ -21,6 +21,7 @@ type documentBodyFold struct {
 	first, last   time.Time
 	collaboration string
 	authors       []string
+	scoped        bool
 }
 
 func (s *server) runDocumentBodyFolds(ctx context.Context) {
@@ -83,10 +84,23 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	}
 	version, contentVersion := current.version, current.contentVersion
 	base, err := s.store.BeginDocumentCheckpointBase(ctx, head.Workspace, head.RecordID, version, contentVersion, false)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
+		// A collection can move inline after the socket accepted the update.
+		read, readErr := s.store.BeginDocumentDetailRead(ctx, head.Workspace, "", nil, store.DocumentReadRequest{Ref: head.RecordID, SkipProjects: true, ReadOnly: true})
+		if readErr != nil {
+			return readErr
+		}
+		defer read.Close()
+		doc, readErr := documentByID(&read.Data, head.RecordID)
+		if readErr != nil || doc.ID != head.RecordID || doc.Version != version || doc.ContentVersion != contentVersion || firstNonEmpty(doc.CollaborationID, doc.ID) != head.CollaborationID {
+			return errConflict
+		}
+		base = &store.DocumentCheckpointBase{State: doc.ContentState}
+	} else if err != nil {
 		return err
+	} else {
+		defer base.Close()
 	}
-	defer base.Close()
 	engine, err := boundedcrdt.NewDoc(ctx, s.documentBodyAdmission(ctx))
 	if err != nil {
 		return err
@@ -94,12 +108,9 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	defer engine.Close()
 	var seed []byte
 	if base.State == "" && len(base.BinaryState) == 0 {
-		generation, err := s.store.DocumentBodyGenerationForRef(ctx, head.Workspace, head.RecordID)
+		seed, err = s.store.DocumentBodyFoldSeed(ctx, head)
 		if err != nil {
 			return err
-		}
-		if generation.CollaborationID == head.CollaborationID {
-			seed = generation.Seed
 		}
 	}
 	if err := applyDocumentBodyBase(engine, base, seed); err != nil {
@@ -180,16 +191,23 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 		ctx = context.WithValue(ctx, authUserContextKey{}, actor)
 	}
 	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, head.Workspace)
-	ctx = context.WithValue(ctx, documentBodyFoldKey{}, documentBodyFold{
+	fold := documentBodyFold{
 		first: first.CreatedAt, last: last.CreatedAt, collaboration: head.CollaborationID, authors: authors,
-	})
+	}
+	ctx = context.WithValue(ctx, documentBodyFoldKey{}, fold)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPatch, "/api/documents", nil)
 	if err != nil {
 		return err
 	}
 	request.SetPathValue("id", head.RecordID)
 	input := documentInput{Content: &content, ContentState: &state, ContentData: rich, ExpectedVersion: &version, ExpectedContentVersion: &contentVersion}
-	if _, err := s.applyDocumentUpdate(nil, request, input, nil); err != nil {
+	_, err = s.applyDocumentUpdate(nil, request, input, nil)
+	if errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
+		fold.scoped = true
+		request = request.WithContext(context.WithValue(ctx, documentBodyFoldKey{}, fold))
+		_, err = s.applyDocumentUpdate(nil, request, input, nil)
+	}
+	if err != nil {
 		return err
 	}
 	return s.store.CompleteDocumentBodyDeltas(ctx, head, ids)

@@ -317,6 +317,17 @@ type DocumentBodyDeltaHead struct {
 	Workspace, RecordID, CollaborationID string
 }
 
+// DocumentBodyFoldSeed reads the exact generation named by the receipts,
+// even when the document is now stored in the workspace row.
+func (s *SQLiteStore) DocumentBodyFoldSeed(ctx context.Context, head DocumentBodyDeltaHead) ([]byte, error) {
+	var seed []byte
+	err := s.db.QueryRowContext(ctx, "SELECT seed FROM document_body_generations WHERE workspace_key=? AND record_id=? AND collaboration_id=?", head.Workspace, head.RecordID, head.CollaborationID).Scan(&seed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return seed, err
+}
+
 // DueDocumentBodyDeltas is a bounded sweep over the durable pending index.
 // The age limit makes a continuous stream eligible even without an idle gap.
 func (s *SQLiteStore) DueDocumentBodyDeltas(ctx context.Context, idle, oldest time.Time) ([]DocumentBodyDeltaHead, error) {

@@ -747,7 +747,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		request = s.documentSQLRequest(r, input, id, &directory)
 	} else {
 		request.ProjectIDs = documentSaveProjects(input)
-		if foldingBody && s.store.DocumentPointSaveEnabled() {
+		if foldingBody && !fold.scoped && s.store.DocumentPointSaveEnabled() {
+			request.InlineFallback = true
 			request.EditorSave, request.CopyFollowed = true, s.copyFollowsPeers()
 			request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap, _ string) error {
 				directory = s.documentSaveDirectory(data)
