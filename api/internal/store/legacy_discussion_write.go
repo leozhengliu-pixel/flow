@@ -227,7 +227,7 @@ func (s *SQLiteStore) prepareLegacyDiscussionAttempt(ctx context.Context, worksp
 		}
 		var frozen *metadataLogicalSource
 		if family.kind == "issue" {
-			r.target, err = r.discussionTarget(capture, tx, issueID, false)
+			r.target, err = r.discussionTarget(capture, tx, issueID)
 			if !missing {
 				// A warm native image may contain duplicate issue occurrences.
 				// Keep them intact and verify its selected occurrence at write.
@@ -508,7 +508,18 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		// Stabilize the journal generation before the first issue lock.
+		var baseStamp copyStamp
+		if tx.dialect == "sqlite" {
+			baseStamp, err = readMetadataStamp(ctx, tx, workspace)
+		} else {
+			var generation string
+			mode := "SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1 AND " + attempt.Owner.byteLength("generation") + "<=64 FOR SHARE"
+			err = tx.QueryRowContext(ctx, "SELECT "+metadataStampColumns+",COALESCE(("+mode+"),'') FROM workspace_states WHERE workspace_key="+recordJournalIdentity(tx, "?"), workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &generation)
+			if err == nil && generation != attempt.target.generation {
+				return errLegacyDiscussionTargetChanged
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -519,10 +530,22 @@ func (s *SQLiteStore) mutateBoundedLegacyDiscussion(ctx context.Context, workspa
 		if releases && !exact {
 			return errMutationCopyStale
 		}
+		// A native image has no issue replacement pass before content.
+		native := tx.dialect != "sqlite" && !attempt.base.loaded["issue"]
+		if native {
+			if err := attempt.checkDiscussionTarget(ctx, tx, issueID); err != nil {
+				return err
+			}
+		}
 		if err := attempt.base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 			return err
 		}
-		if err := attempt.checkDiscussionTarget(ctx, tx, issueID); err != nil {
+		if !native {
+			if err := attempt.checkDiscussionTarget(ctx, tx, issueID); err != nil {
+				return err
+			}
+		}
+		if err := attempt.checkDiscussionVersion(ctx, tx, issueID); err != nil {
 			return err
 		}
 		if err := s.persistLegacyImportInputs(ctx, tx, workspace, counted); err != nil {
