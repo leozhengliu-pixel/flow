@@ -34,6 +34,7 @@ func TestScaleLegacyRedisReloadsResidentWorkspace(t *testing.T) {
 			if mode := f.service.recordPeerSyncMode(); mode != "off" {
 				t.Fatalf("effective peer mode = %q, want off", mode)
 			}
+			beforeDecodes := f.service.store.WorkspaceMetadataDecodes()
 			queries := 0
 			ctx := store.WithSQLStatementObserver(t.Context(), func(string) { queries++ })
 			for range 3 {
@@ -41,8 +42,8 @@ func TestScaleLegacyRedisReloadsResidentWorkspace(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if queries != 0 {
-				t.Fatalf("unchanged workspace freshness performed %d SQL statements", queries)
+			if queries == 0 || f.service.store.WorkspaceMetadataDecodes() != beforeDecodes {
+				t.Fatalf("unchanged workspace freshness performed %d SQL statements and %d decodes", queries, f.service.store.WorkspaceMetadataDecodes()-beforeDecodes)
 			}
 			pollCtx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
@@ -173,6 +174,7 @@ func TestScaleOffFreshnessDuringRedisOutage(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "")
 	f := scaleNewFixture(t, 1)
 	f.redis.Close()
+	beforeDecodes := f.service.store.WorkspaceMetadataDecodes()
 	queries := 0
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -180,8 +182,8 @@ func TestScaleOffFreshnessDuringRedisOutage(t *testing.T) {
 	if err := f.service.ensureCurrentWorkspace(ctx, f.workspace); err != nil {
 		t.Fatalf("legacy Redis outage freshness failed: %v", err)
 	}
-	if queries != 0 {
-		t.Fatalf("Redis outage added %d SQL statements to an unchanged workspace", queries)
+	if queries == 0 || f.service.store.WorkspaceMetadataDecodes() != beforeDecodes {
+		t.Fatalf("Redis outage performed %d SQL statements and %d decodes on an unchanged workspace", queries, f.service.store.WorkspaceMetadataDecodes()-beforeDecodes)
 	}
 }
 

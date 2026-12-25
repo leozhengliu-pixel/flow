@@ -148,41 +148,29 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	if s.copyFollowsPeers() {
 		return s.awaitCoveringCopy(ctx, workspace, store.PeerWorkspaceState{})
 	}
-	shared, err := s.sharedWorkspaceVersion(ctx, workspace)
-	if err != nil {
-		// Preserve the legacy Redis outage path: load only missing workspaces.
-		shared = 0
+	state, stateErr := s.store.WorkspacePeerState(ctx, workspace)
+	if stateErr != nil {
+		return stateErr
 	}
-	present := s.store.HasWorkspace(workspace)
-	applied := s.workspaceVersions.current(workspace)
-	var first store.PeerWorkspaceState
-	if present && shared > applied {
-		// A bounded writer can install the exact generation before the
-		// legacy Redis version counter is observed here. Confirm that
-		// installed state against SQL before accepting it as fresh.
-		state, stateErr := s.store.WorkspacePeerState(ctx, workspace)
-		if stateErr == nil && state.Current {
-			s.workspaceVersions.record(workspace, shared)
-			return nil
-		}
-		if stateErr == nil {
-			first = state
-		}
-	}
-	if present && shared <= applied {
-		if shared < applied && err == nil {
-			// Redis lost the counter (flushed or replaced): start over from it.
+	if s.store.HasWorkspace(workspace) && state.Current {
+		verCtx, verCancel := context.WithTimeout(ctx, workspaceFreshnessProbeTimeout)
+		shared, err := s.sharedWorkspaceVersion(verCtx, workspace)
+		verCancel()
+		if err == nil {
 			s.workspaceVersions.mu.Lock()
+			if s.workspaceVersions.applied == nil {
+				s.workspaceVersions.applied = map[string]int64{}
+			}
 			s.workspaceVersions.applied[workspace] = shared
 			s.workspaceVersions.mu.Unlock()
 		}
 		return nil
 	}
-	err = s.reloadWorkspaceDeadlineResult(workspace, shared, s.reloadWorkspaceTo(ctx, workspace, shared))
+	err := s.reloadWorkspaceDeadlineResult(workspace, 0, s.reloadWorkspaceTo(ctx, workspace, 0))
 	if err != nil || ctx.Err() != nil || !s.store.BoundedMetadataEnabled() {
 		return err
 	}
-	return s.awaitCoveringCopy(ctx, workspace, first)
+	return s.awaitCoveringCopy(ctx, workspace, state)
 }
 
 // copyFollowsPeers: ensureCurrentWorkspace compares the copy with SQL for every
@@ -554,7 +542,9 @@ func (s *server) reloadWorkspaceTarget(ctx context.Context, workspace string, ta
 			}()
 			// Read the version first: the reload then includes every change it
 			// counts (a writer commits before it bumps the version).
-			version, versionErr = s.sharedWorkspaceVersion(reloadCtx, workspace)
+			verCtx, verCancel := context.WithTimeout(reloadCtx, 500*time.Millisecond)
+			version, versionErr = s.sharedWorkspaceVersion(verCtx, workspace)
+			verCancel()
 			versionWait = time.Since(load.started)
 			// Only the elected successor probes, after sampling its own
 			// target. An older worker's snapshot cannot prove this version.

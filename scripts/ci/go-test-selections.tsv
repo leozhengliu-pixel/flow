@@ -732,6 +732,7 @@ dialect	./cmd/server	TestPeerFollowsTheReplacedStoredViewer
 dialect	./cmd/server	TestPeerInitialHintBoundary
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
+dialect	./cmd/server	TestPeerReadDoesNotTrustRedisCounterAlone
 dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
