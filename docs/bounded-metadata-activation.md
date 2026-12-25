@@ -82,12 +82,13 @@ collections.
 On external MySQL without trigger authority, see
 [MySQL without trigger authority](#mysql-without-trigger-authority).
 
-For SQLite, stop the old server first. For MySQL with application capture
-or retained older triggers, stop all older servers before starting the first
-replacement. On PostgreSQL and MySQL with trigger authority, let the first
-replacement finish installing the capture triggers and pass its health check
-before rolling the other replicas. Keep writes on the old servers until the
-new triggers are in place.
+Stop every older server before you start the first server of this release.
+This applies to SQLite, MySQL and PostgreSQL. This release locks rows in a
+different order. An older server that runs beside it can make edits fail with
+database deadlocks. Start one new server, let it finish installing the
+capture triggers and pass its health check, then start the others. With Helm,
+set `updateStrategy: {type: Recreate}` for this one upgrade. Later upgrades
+between servers of this release can roll as usual.
 Starting an older binary with its journal disabled can remove the shared
 capture triggers. Use the rollback steps below before reintroducing an older
 binary.

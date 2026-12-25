@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Stop every older Flow server before you start this release on SQLite, MySQL or PostgreSQL. Older servers that run beside it can make edits fail with database deadlocks. With Helm, set `updateStrategy: {type: Recreate}` for this upgrade.
 - Busy servers can now pick up changes from other servers between local saves. Servers that refresh workspaces locally can also catch up in the background after overlapping saves.
 - When an app creates a project or changes a project link, Flow checks that the workspace where you registered it still exists. For links, Flow retries if someone renames or deletes another workspace during the check.
 - Flow retries an issue edit if the issue changes size or disappears while Flow reads it.

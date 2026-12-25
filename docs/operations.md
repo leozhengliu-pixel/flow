@@ -526,9 +526,9 @@ history) and restore the version from there if the body should come back.
 
 1. Read `CHANGELOG.md` and back up SQL plus attachments.
 2. Pull an immutable version tag rather than `latest`.
-3. Stop older servers first on SQLite and on MySQL with application capture
-   or retained older triggers. Follow the [journal upgrade procedure](bounded-metadata-activation.md)
-   for the other configurations. Start one new instance and wait for its health check.
+3. For the first upgrade to this release, stop every older server on SQLite,
+   MySQL and PostgreSQL. Follow the [journal upgrade procedure](bounded-metadata-activation.md).
+   Start one new instance and wait for its health check.
 4. Verify journal capture, migrations and a representative workspace before
    replacing the remaining instances.
 5. Retain the old image and backup until the validation window ends.
@@ -794,6 +794,10 @@ new files, and an old replica answers them with `404`. The page then reloads
 once, which normally lands on a new replica, but it can land on an old one
 again. Pick one of these procedures for that single upgrade. Later upgrades
 need none of them.
+
+If the upgrade also needs every older server stopped first (see
+[Upgrade procedure](#upgrade-procedure)), use A. B and C run old and new
+servers side by side.
 
 **A. No mixed versions (`Recreate`).** Every old Pod stops before the new
 ones start, so no page is ever served by both versions. Flow is unavailable
