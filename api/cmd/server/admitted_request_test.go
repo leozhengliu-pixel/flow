@@ -52,7 +52,7 @@ func TestIssueUpdateAdmittedRefusalOrder(t *testing.T) {
 	config.Budgets[apiRateSession] = apiRateBudget{Requests: 2}
 	f.service.apiRateLimiter = newAPIRateLimiter(config, nil)
 	for i, want := range []int{400, 400, 429} {
-		body := `{"title":"` + strings.Repeat("x", 501) + `"}`
+		body := `{"title":"` + strings.Repeat("x", domain.IssueTitleMaxLength+1) + `"}`
 		if i == 1 {
 			body = `{"title":"New title"}`
 		}
@@ -67,6 +67,9 @@ func TestIssueUpdateAdmittedRefusalOrder(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		f.host.Config.Handler.ServeHTTP(w, r)
+		if i == 0 && !strings.Contains(w.Body.String(), "title must be") {
+			t.Errorf("title check: %s", w.Body)
+		}
 		if i == 1 && !strings.Contains(w.Body.String(), "Invalid local mutation ID") {
 			t.Errorf("local check: %s", w.Body)
 		}
