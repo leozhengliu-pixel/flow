@@ -302,7 +302,7 @@ func TestPointLabelDeleteCatalogPages(t *testing.T) {
 	for i := range n {
 		key := fmt.Sprintf("page-project-%03d", i)
 		labels := ids[:3]
-		if i == n-1 {
+		if i == 1 {
 			labels = ids[MetadataRecordBatchMaxKeys:]
 		}
 		if i == 0 {
@@ -315,17 +315,26 @@ func TestPointLabelDeleteCatalogPages(t *testing.T) {
 			}
 		}
 	}
-	pages := 0
+	pages, checks := 0, 0
 	observed := WithSQLStatementObserver(ctx, func(q string) {
 		if strings.HasPrefix(q, "SELECT field,record_key FROM metadata_catalog_relations WHERE") {
-			pages++
+			if strings.Contains(q, " LIMIT 100") {
+				pages++
+			} else {
+				checks++
+			}
 		}
 	})
 	visits := map[string]int{}
+	var order []string
 	err := visitLabelReferenceCandidates(observed, tx, workspace, []string{"projects"}, ids, true, func(k metadataRecordKey, _ metadataRecord) error {
 		visits[k.key]++
+		order = append(order, k.key)
 		return nil
 	}, work)
+	if f.dialect == "postgres" && (!slices.IsSorted(order) || checks != 1) {
+		t.Fatalf("checks=%d order=%v", checks, order)
+	}
 	if err != nil || pages != 3 || len(visits) != n {
 		t.Fatalf("pages=%d unique=%d err=%v", pages, len(visits), err)
 	}
@@ -454,10 +463,9 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 				pages++
 				cursor, order := "(field>? OR (field=? AND record_key>?))", "ORDER BY field,record_key LIMIT 100"
 				if f.dialect == "postgres" {
-					cursor = `(field COLLATE "C">? OR (field COLLATE "C"=? AND record_key COLLATE "C">?))`
-					order = `ORDER BY field COLLATE "C",record_key COLLATE "C" LIMIT 100`
+					cursor = "(field,record_key)>(?,?)"
 				}
-				if !strings.Contains(q, cursor) || !strings.Contains(q, order) || strings.Contains(q, "COLLATE") != (f.dialect == "postgres") || strings.HasSuffix(q, " FOR UPDATE") != (work == nil && f.dialect == "mysql") {
+				if !strings.Contains(q, cursor) || !strings.Contains(q, order) || strings.Contains(q, "COLLATE") || strings.HasSuffix(q, " FOR UPDATE") != (work == nil && f.dialect == "mysql") {
 					t.Errorf("unexpected candidate page %s", q)
 				}
 			}
@@ -481,7 +489,7 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 			return nil
 		}, work)
 		var wantArgs []int
-		if f.dialect == "postgres" && work == nil {
+		if f.dialect == "postgres" {
 			wantArgs = []int{202, 4} // Workspace, one pair per key and the label pattern.
 		}
 		if err != nil || pages != 2 || !slices.Equal(lockArgs, wantArgs) || len(visited) != 101 {
@@ -574,5 +582,162 @@ func TestLabelDeletionSavedViewPostimage(t *testing.T) {
 	}
 	if string(changes["savedViews"][view.ID]) != string(raw) {
 		t.Fatal("published saved view differs from the stored row")
+	}
+}
+
+// Count the actual key ranges returned by discovery. A LIMIT alone bounds
+// the result but cannot prove that each page continues in index order.
+func TestLabelReferenceDiscovery(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	const label = "discovery-label"
+	const total = 1001
+	id := func(i int) string { return fmt.Sprintf("discovery-%c-%04d", "Za"[i%2], i) }
+	put := func(t *testing.T, tx *sqlTx, key string) {
+		t.Helper()
+		journalScalePut(t, tx, ws, "projects", key, domain.Project{ID: key, LabelIDs: []string{label}})
+		if _, err := tx.ExecContext(t.Context(), metadataCatalogRelationInsert+"(?,?,?,?,?,?)"+metadataCatalogRelationConflict, ws, "projects", key, "labelIds", metadataFingerprint([]byte(label)), label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	for i := range total {
+		put(t, tx, id(i))
+	}
+	for _, indexed := range []bool{false, true} {
+		table := "workspace_metadata_records"
+		if indexed {
+			table = "metadata_catalog_relations"
+		}
+		t.Run(table, func(t *testing.T) {
+			work := &ResourceRead{store: f.SQLiteStore}
+			defer work.Close()
+			type statement struct {
+				sql  string
+				args []any
+			}
+			var pages []statement
+			checks := 0
+			locks := 0
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.HasSuffix(q, " FOR UPDATE") {
+					locks++
+				}
+				if !strings.HasPrefix(q, "SELECT field,record_key FROM "+table+" WHERE") {
+					return
+				}
+				stmt := statement{q, slices.Clone(args)}
+				if !strings.Contains(q, " LIMIT 100") {
+					checks++
+					if locks != 11 || strings.Contains(q, " FOR ") {
+						t.Error("expected one unlocked check after the last page lock")
+					}
+					return
+				}
+				if f.dialect == "postgres" && (locks != 0 || strings.Contains(q, "COLLATE") || !strings.Contains(q, "(field,record_key)>(?,?)") || !strings.HasSuffix(q, " ORDER BY field,record_key LIMIT 100")) {
+					t.Errorf("expected an unlocked index walk before locks: %s", q)
+				}
+				pages = append(pages, stmt)
+			})
+			var visited []string
+			err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, []string{label}, indexed, func(k metadataRecordKey, _ metadataRecord) error {
+				visited = append(visited, k.key)
+				return nil
+			}, work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pages) != 11 || len(visited) != total {
+				t.Fatalf("pages=%d visits=%d", len(pages), len(visited))
+			}
+			if f.dialect == "postgres" && (locks != 11 || checks != 1 || !slices.IsSorted(visited)) {
+				t.Fatalf("lock pages=%d final checks=%d sorted=%t", locks, checks, slices.IsSorted(visited))
+			}
+			// Replay the observed reads on the unchanged fixture to count
+			// returned rows and verify each cursor against its predecessor.
+			last := metadataRecordKey{}
+			seen := map[metadataRecordKey]bool{}
+			for i, stmt := range pages {
+				if f.dialect == "postgres" && (stmt.args[2] != last.field || stmt.args[3] != last.key) {
+					t.Fatalf("page %d did not resume at %v", i, last)
+				}
+				batch, err := readLabelReferencePage(t.Context(), tx, stmt.sql, stmt.args, true)
+				if err != nil || len(batch) != min(100, total-i*100) {
+					t.Fatalf("page %d rows=%d error=%v", i, len(batch), err)
+				}
+				for _, row := range batch {
+					if seen[row.key] {
+						t.Fatalf("duplicate discovery %v", row.key)
+					}
+					seen[row.key] = true
+					last = row.key
+				}
+			}
+			if len(seen) != total {
+				t.Fatalf("discovered %d keys", len(seen))
+			}
+			for _, key := range visited {
+				k := metadataRecordKey{"projects", key}
+				if !seen[k] {
+					t.Fatalf("unexpected visit %v", k)
+				}
+				delete(seen, k)
+			}
+		})
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect == "postgres" {
+		// Commit the seed first so a second connection can change a
+		// matching row just before the first waiting lock.
+		seed := beginFenceTx(t, f.SQLiteStore)
+		for i := range 101 {
+			put(t, seed, id(i))
+		}
+		if err := seed.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range []string{"added", "removed", "unlinked", "catalog unlinked"} {
+			t.Run(change, func(t *testing.T) {
+				tx := beginFenceTx(t, f.SQLiteStore)
+				defer tx.Rollback()
+				changed := false
+				ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+					if changed || !strings.Contains(q, "workspace_metadata_records") || !strings.HasSuffix(q, " FOR UPDATE") {
+						return
+					}
+					changed = true
+					peer := beginFenceTx(t, f.SQLiteStore)
+					switch change {
+					case "added":
+						put(t, peer, "zz-late-reference")
+					case "removed":
+						if _, err := peer.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", ws, id(0)); err != nil {
+							t.Fatal(err)
+						}
+					case "catalog unlinked":
+						journalScalePut(t, peer, ws, "projects", id(2), domain.Project{ID: id(2)})
+					case "unlinked":
+						journalScalePut(t, peer, ws, "projects", id(1), domain.Project{ID: id(1)})
+					}
+					if err := peer.Commit(); err != nil {
+						t.Fatal(err)
+					}
+				})
+				work := &ResourceRead{store: f.SQLiteStore}
+				defer work.Close()
+				err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, []string{label}, change == "catalog unlinked", func(k metadataRecordKey, _ metadataRecord) error {
+					if change == "unlinked" && k.key == id(1) || change == "catalog unlinked" && k.key == id(2) {
+						t.Error("visited unlinked project")
+					}
+					return nil
+				}, work)
+				if !changed || !errors.Is(err, ErrConcurrentWrite) {
+					t.Fatalf("peer committed=%t err=%v", changed, err)
+				}
+			})
+		}
 	}
 }
