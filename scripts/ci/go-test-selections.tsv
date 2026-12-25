@@ -584,6 +584,7 @@ dialect	./cmd/server	TestIssueCreateSessionHTTP
 dialect	./cmd/server	TestIssueCreateSessionPolicyRetry
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
+dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
@@ -606,6 +607,8 @@ dialect	./cmd/server	TestIssuePatchTargetPointLookup
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
 dialect	./cmd/server	TestIssuePermissionListHeadAndGetDifferential
 dialect	./cmd/server	TestIssuePointPatchSnapshotBoundary
+dialect	./cmd/server	TestIssuePolicyProjectionLeavesItsSource
+dialect	./cmd/server	TestIssuePriorityDeadlineInputs
 dialect	./cmd/server	TestIssuePriorityPointHTTP
 dialect	./cmd/server	TestIssueReactionRoutesGolden
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
@@ -1940,6 +1943,7 @@ dialect	./internal/store	TestDocumentSaveInstalledFallback
 dialect	./internal/store	TestDocumentSaveKeepsIndexes
 dialect	./internal/store	TestDocumentSaveKeepsIndexesAcrossLinkChanges
 dialect	./internal/store	TestDocumentSaveKeepsIndexesWhenSavesRace
+dialect	./internal/store	TestDocumentSaveLocalFormerMembers
 dialect	./internal/store	TestDocumentSaveMissingInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestDocumentSaveMovedDependencies
 dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
@@ -2235,6 +2239,7 @@ dialect	./internal/store	TestIssueMigrationProjectDeletion
 dialect	./internal/store	TestIssueMoveRechecksAttachedDocuments
 dialect	./internal/store	TestIssueMutationRows
 dialect	./internal/store	TestIssueMutationRowsPeerDelete
+dialect	./internal/store	TestIssueMutationRowsUnlockedRetry
 dialect	./internal/store	TestIssueNoticesWaitForTheEdit
 dialect	./internal/store	TestIssueOccurrenceWaitsForTheEdit
 dialect	./internal/store	TestIssuePayloadCancellationAndRemainingQuota
@@ -2243,8 +2248,10 @@ dialect	./internal/store	TestIssuePayloadTransferEnvelope
 dialect	./internal/store	TestIssuePermissionBodyAndListBounds
 dialect	./internal/store	TestIssuePermissionOwnershipAndScope
 dialect	./internal/store	TestIssuePermissionValueMatrix
+dialect	./internal/store	TestIssuePriorityCurrentCycleSettings
 dialect	./internal/store	TestIssuePriorityParallel
 dialect	./internal/store	TestIssuePriorityPoint
+dialect	./internal/store	TestIssuePriorityUnrelatedProject
 dialect	./internal/store	TestIssueProgressBeforePolicy
 dialect	./internal/store	TestIssueProgressChecksEveryProject
 dialect	./internal/store	TestIssueProviderWhilePinned
@@ -2254,6 +2261,7 @@ dialect	./internal/store	TestIssueReadSnapshotsCountedByRoute
 dialect	./internal/store	TestIssueReadersOfManyPeople
 dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
+dialect	./internal/store	TestIssueRecurrenceUnpublishedTimezone
 dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
@@ -2332,6 +2340,7 @@ dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
 dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder
+dialect	./internal/store	TestLabelDeletionNewProject
 dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
 dialect	./internal/store	TestLabelDeletionSavedViewPostimage
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
@@ -2519,6 +2528,7 @@ dialect	./internal/store	TestLoopContractParentContention
 dialect	./internal/store	TestLoopContractPeerChatPreviousValues
 dialect	./internal/store	TestLoopContractRechecksAfterCoordination
 dialect	./internal/store	TestLoopContractRecoversMissingPublication
+dialect	./internal/store	TestLoopContractRecoveryRace
 dialect	./internal/store	TestLoopContractRejectsCommit
 dialect	./internal/store	TestLoopContractRepairsJournalBeforeCallback
 dialect	./internal/store	TestLoopEventPeerEntities
@@ -3107,6 +3117,7 @@ dialect	./internal/store	TestSQLiteRootVersionDifferential
 dialect	./internal/store	TestSQLiteRootVersionMigration
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestSQLiteUncontendedLateWrite
+dialect	./internal/store	TestSQLiteUnpackBeforeEventMigration
 dialect	./internal/store	TestSQLiteWritePreparationWithBusySnapshots
 dialect	./internal/store	TestSQLiteWriterAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
@@ -3570,6 +3581,7 @@ dialect	./internal/store	TestSearchMetadataCacheTransientGap
 dialect	./internal/store	TestSearchPruneRechecksOrphans
 dialect	./internal/store	TestSearchPruneWhileMetadataLocked
 dialect	./internal/store	TestSearchStaleDocumentCap
+dialect	./internal/store	TestSearchViewerMissingMembership
 dialect	./internal/store	TestSelectedCallbackPersistsDeclaredFieldsAndResponse
 dialect	./internal/store	TestSelectedTestViewDefaultsViewerAndExactKeys
 dialect	./internal/store	TestSelectedTestViewIsolatesMalformedWorkspace

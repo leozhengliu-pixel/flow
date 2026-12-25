@@ -206,7 +206,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "24e3d5f93152717763ef50048091c21eb7688b36d49255ed57e8d86b193efa18",
+		"../../cmd/server/advanced_features.go": "676e08aa6b0c12ab15a6fc7a3f0d0cb79035357014b235763b4f9d5710ba87c4",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
@@ -241,7 +241,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "6a5385e21ca847b4778f3a254b3f706a91d7e2ddb9e1373dc13ecec4f29e7b3e",
 		"authz_epoch.go":                                      "224449d70d2118d7ee1860c8d3bc339afaf6e048b0497414d675f78ff9f5adad",
 		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
-		"database.go":                                         "9d31f073fdf081d243386c4b523ed95e586f66c137a16e48a25e1b536801c20a",
+		"database.go":                                         "6aa6159b60c92123b32a45b1f85feaf220b1d358330eb2ee20bd5d64f6c5e936",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
@@ -259,7 +259,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "8a06f3d5698699c38f9256fad19b92d3ec13bfca59b84be51bfdf43571c79b69",
 		"resource_reads.go":           "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
+<<<<<<< HEAD
 		"issue_authorization_read.go": "646f551f4bb781de48ac9c38c011cb7a7d81d93086fa9b3e5be5f5295b9e6ca7",
+=======
+		"issue_authorization_read.go": "d9380da2a05dd045594c70ca2e3d984b08663bfb4970044ab78d00b1b89f4db5",
+>>>>>>> lr/stale-inputs
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
 		// Session target IDs are copied by value. Project checks use retained inputs and live team scope. The early session lock reads only the bound actor, token and expiry.
@@ -394,7 +398,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "ab8965e0eb9ebbe18f2b5e2253556c8df3102eecfce0c9d28fa6b4778e3f64f4",
+		"document_save_record_fence.go": "8d9619f996cfd2f177f99a4be841d19f1a9c0dcd789e2f1120a8bbfcdb9b4847",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.
@@ -407,7 +411,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "49f53c4c464c1454cf55d46fc72fc55ae6190af6f9fdc001ecf1dc8ed6ab918a",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
-		"issue_query_viewer.go": "177f712b04b2e5e392fcf81ce860c4502011e9c1fe0c09714f1824da8421a820",
+		"issue_query_viewer.go": "cff95fa16b2e04eccd6a0bd3ff16ca7c933b46ccb51404f64562793b4451071e",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// Only decoded reviews outlive the request.
 		"review_list.go": "4a085540dabb337cfc7f121c81628ff2b27feecf58ca4837bf733e913f99a395",

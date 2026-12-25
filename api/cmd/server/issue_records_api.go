@@ -433,9 +433,10 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	// Preserve target access errors before reporting an invalid state. The
 	// writer rechecks the team's workflow against its own snapshot. Inputs it
-	// refuses before the state keep their own answer.
+	// refuses before the state keep their own answer, and a keyed creation
+	// first checks for an existing issue in the transaction.
 	if installed != nil && input.StateID != nil && input.TeamID != "" && input.TemplateID == "" && strings.TrimSpace(input.Title) != "" &&
-		input.DescriptionData == nil && input.DescriptionState == nil && input.ContentState == nil {
+		input.DescriptionData == nil && input.DescriptionState == nil && input.ContentState == nil && store.IssueCreationKey(r.Context()) == "" {
 		unknown, err := installed.UnknownIssueCreateState(r.Context(), input.TeamID, *input.StateID)
 		if err != nil {
 			issueRecordsError(w, err)

@@ -32,8 +32,16 @@ func (s *SQLiteStore) mutateBoundedLoopContract(ctx context.Context, workspace s
 		}
 		defer queue.release()
 
+		// Recovery can race a new publication. Keep it outside both
+		// writer locks, within the same attempt budget as the row check.
+		refresh := true
 		var committed loopContractWrite
 		attempt := func(ctx context.Context) error {
+			if refresh {
+				if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+					return PreWriteDatabaseError(err)
+				}
+			}
 			source, err := s.retainMetadataLogicalSource(ctx, workspace)
 			if err != nil {
 				return err
@@ -103,17 +111,12 @@ func (s *SQLiteStore) mutateBoundedLoopContract(ctx context.Context, workspace s
 			}
 			return err
 		}
-		// Even without a coordinator, a legacy writer can commit outside
-		// the journal wrapper while contract extraction is in flight.
-		if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
-			return PreWriteDatabaseError(err)
-		}
-		refresh := s.refreshSmallRecordSource(ctx, workspace)
 		err := mutationAttempts(ctx, fullMutationAttempts, attempt, func(err error) error {
+			refresh = errors.Is(err, errMutationCopyStale)
 			if errors.Is(err, errLoopContractParentBusy) {
 				return s.waitLoopContractParent(ctx, workspace, loopID)
 			}
-			return refresh(err)
+			return nil
 		})
 		if errors.Is(err, ErrNoMutation) {
 			return nil

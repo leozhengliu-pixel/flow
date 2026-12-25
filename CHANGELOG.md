@@ -10,6 +10,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Selected-team API keys follow project access rules when adding or removing links on projects without teams.
 - Project writes check the registration workspace of an installed app even when its first policy counter has yet to be created.
 - Project and issue writes use the same sign-in defaults as workspace reads for older settings.
+- Document saves with sign-in disabled check former member mentions against the stored directory when there are no membership rows.
+- Issue edits retry when an unlocked issue changes size or disappears between reads.
+- Offline document and project progress unpacking works on SQLite files from before the event field migration.
+- Label removal retries when a new project or initiative appears during the reference scan.
+- Repeating issue creation with the same key returns the original issue after its workflow state is replaced.
+- Recurring issues use the latest team time zone after a missed workspace refresh.
+- Loop output contracts retry when a concurrent update interrupts workspace recovery.
+- Search returns 403 for missing workspace membership with viewer caching enabled or disabled.
+- Priority edits check current cycle settings, deadline rules and triage settings while keeping their first attempt across unrelated project and team rule edits.
 - Documents keep accepted collaborative edits and their attribution when an editor leaves the workspace.
 - Document saves support older workspaces with inline teams, projects or documents and use the workspace defaults for unset sign-in settings.
 - Chat requests reuse the existing Ask for an issue when the server is catching up.

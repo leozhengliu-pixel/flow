@@ -84,7 +84,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 	}
 	// Release links need an exact image even without a coordinator.
 	// Refresh without the callback's timestamp operation or lease.
-	needsRefresh := releases || timing && s.coordinator != nil
+	var needsRefresh bool
 	refreshCtx := ctx
 	if timing {
 		ctx, _ = s.WithMetadataTimestampInputs(ctx)
@@ -208,7 +208,8 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
 		}
-		if needsRefresh && (stored.Stamp() != baseStamp || stored.behind.Load()) {
+		// A local publication can be missed after the preflight.
+		if (releases || timing) && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
 		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
@@ -595,6 +596,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 	refresh := s.refreshConflictedLogicalMetadata(refreshCtx, workspace)
 	err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		callbackStarted = false
+		needsRefresh = releases || timing && s.needsWriterRefresh(workspace)
 		if needsRefresh {
 			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
 				return PreWriteDatabaseError(err)

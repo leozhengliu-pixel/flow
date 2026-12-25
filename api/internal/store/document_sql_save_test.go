@@ -158,3 +158,37 @@ func TestDocumentBodyDeltaRevokedSession(t *testing.T) {
 		t.Fatalf("receipts=%d err=%v", count, err)
 	}
 }
+
+func TestDocumentSaveLocalFormerMembers(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_memberships WHERE workspace_id=?", f.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	const former = "suspended-member"
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "test.members", "", nil, func(data *domain.Bootstrap) error {
+		data.Members = []domain.WorkspaceMember{{User: domain.User{ID: former}, Status: "suspended"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	const doc = "ci-doc-0"
+	request := WithMetadataOutputOwner(withMutationAggregateID(ContextWithServerViewer(ctx, f.data.Viewer), doc), func(close func()) bool { t.Cleanup(close); return true })
+	refused := errors.New("former member mention")
+	for _, mode := range []string{"sql", "installed", "behind"} {
+		if mode == "behind" {
+			view.markUnpublishedState(ws, true)
+		}
+		profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: doc, EditorSave: true, LocalViewer: true, InstalledCopy: mode == "installed"}}
+		handled, err := view.writeResidentDocument(request, ws, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
+			if data.FormerMembers()[former] {
+				return "", refused
+			}
+			return "", ErrNoMutation
+		}, false, &residentWriteOutcome{})
+		if !handled || !errors.Is(err, refused) {
+			t.Errorf("mode=%s handled=%t mention decision=%v", mode, handled, err)
+		}
+	}
+}

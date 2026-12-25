@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"testing"
@@ -232,5 +233,30 @@ func TestSearchMetadataCachePinnedFill(t *testing.T) {
 	})
 	if err != nil || cache.waited || len(cache.keys) != 1 {
 		t.Errorf("search fills=%d waited=%t err=%v", len(cache.keys), cache.waited, err)
+	}
+}
+
+func TestSearchViewerMissingMembership(t *testing.T) {
+	_, view, ws := coldIncrementalFixture(t)
+	redis := miniredis.RunT(t)
+	cache, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{redis.Addr()}, Cache: coordination.SharedCacheConfig{Viewer: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	defer view.SetWorkspaceCoordinator(nil)
+	for _, cached := range []bool{false, true} {
+		if cached {
+			view.SetWorkspaceCoordinator(cache)
+		}
+		read, err := view.BeginIssueReadSnapshot(t.Context(), ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = view.IssueQueryAccess(read.SearchContext(), ws, "missing-search-viewer")
+		read.Close()
+		if !errors.Is(err, ErrAuthForbidden) {
+			t.Errorf("cache=%t missing membership: %v", cached, err)
+		}
 	}
 }

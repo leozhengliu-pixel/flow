@@ -279,3 +279,44 @@ func TestLoopContractRecoversMissingPublication(t *testing.T) {
 		t.Fatal("missing stored loop contract")
 	}
 }
+
+func TestLoopContractRecoveryRace(t *testing.T) {
+	peer, view, ws := coldIncrementalFixture(t)
+	writerPeerChange(t, peer, ws, 1)
+	forgetColdPublications(view.metadataResidency, ws)
+	raced := false
+	hook := func() {
+		if !raced {
+			raced = true
+			writerPeerChange(t, peer, ws, 2)
+		}
+	}
+	prior := residentReloadBeforeInstall.Swap(&hook)
+	defer residentReloadBeforeInstall.Store(prior)
+	const id = "ci-loop-0"
+	ctx := WithColdWork(t.Context(), "loop-output-contract")
+	calls := 0
+	err := view.MutateWorkspace(ctx, ws, "loop.output_contract", id, nil, func(data *domain.Bootstrap) error {
+		calls++
+		contract := &domain.LoopOutputContract{Source: "model", InstructionsHash: "race", Outputs: []domain.LoopContractOutput{}}
+		data.Loops[0].OutputContract = contract
+		data.LoopVersions[0].OutputContract = contract
+		return nil
+	})
+	if err != nil || !raced || calls != 1 {
+		t.Fatalf("raced=%t callbacks=%d err=%v", raced, calls, err)
+	}
+	var events int
+	if err := peer.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='loop.output_contract' AND aggregate_id=?", peer.data.Workspace.ID, id).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("events=%d err=%v", events, err)
+	}
+	got := coldIncrementalAssertExact(t, peer, view, ws, "loop contract after recovery race")
+	if !slices.ContainsFunc(got.Loops, func(l domain.Loop) bool {
+		return l.ID == id && l.OutputContract != nil && l.OutputContract.InstructionsHash == "race"
+	}) ||
+		!slices.ContainsFunc(got.LoopVersions, func(v domain.LoopVersion) bool {
+			return v.LoopID == id && v.OutputContract != nil && v.OutputContract.InstructionsHash == "race"
+		}) {
+		t.Fatal("missing loop or version contract")
+	}
+}

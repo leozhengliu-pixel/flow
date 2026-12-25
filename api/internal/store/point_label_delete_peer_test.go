@@ -741,3 +741,64 @@ func TestLabelReferenceDiscovery(t *testing.T) {
 		}
 	}
 }
+
+func TestLabelDeletionNewProject(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	const label, project = "project-label", "new-project"
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "label.created", label, nil, func(data *domain.Bootstrap) error {
+		data.Labels = append(data.Labels, domain.IssueLabel{ID: label, Name: label, Scope: "Workspace", ResourceType: "project"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := prepareLabelBurstView(t, f)
+	create := func() {
+		t.Helper()
+		err := view.CreateProjectRecord(ContextWithActor(ctx, f.data.Viewer), ws, domain.ProjectMutationInput{LabelIDs: []string{label}}, func(data *domain.Bootstrap, position *float64) (string, error) {
+			data.Projects = []domain.Project{{ID: project, Name: project, Position: *position, LabelIDs: []string{label}}}
+			return project, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.dialect == "sqlite" {
+		// SQLite serializes the writes. Keep the directory the delete saw
+		// and check the same candidate mismatch independently of locking.
+		src, err := view.retainMetadataLogicalSource(ctx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer src.Release()
+		create()
+		changes := map[string]map[string]json.RawMessage{"projects": {project: json.RawMessage(`{"id":"new-project","labelIds":[]}`)}}
+		candidate, err := labelDeletionCandidate(ctx, src, src.Stamp(), changes)
+		if candidate != nil {
+			candidate.Release()
+		}
+		if !errors.Is(err, ErrConcurrentWrite) {
+			t.Fatalf("new project should retry deletion: %v", err)
+		}
+		return
+	}
+	created := false
+	observed := WithSQLStatementObserver(ctx, func(q string) {
+		if !created && strings.HasPrefix(q, "SELECT field,record_key FROM ") && strings.Contains(q, " ORDER BY field,record_key LIMIT 100") {
+			created = true
+			create()
+		}
+	})
+	err := view.MutateLabelDeletion(observed, ws, "label.deleted", label, false, removeTestLabel(label))
+	if err != nil || !created {
+		t.Fatalf("created=%t deletion=%v", created, err)
+	}
+	var raw []byte
+	if err := f.db.QueryRowContext(ctx, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", ws, project).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var got domain.Project
+	if err := json.Unmarshal(raw, &got); err != nil || got.ID != project || len(got.LabelIDs) != 0 {
+		t.Fatalf("project labels=%v err=%v", got.LabelIDs, err)
+	}
+}
