@@ -2087,18 +2087,7 @@ func statesForTeam(data *domain.Bootstrap, teamID string) []domain.WorkflowState
 }
 
 func sortWorkflowStates(states []domain.WorkflowState) {
-	slices.SortStableFunc(states, func(a, b domain.WorkflowState) int {
-		if a.Position < b.Position {
-			return -1
-		}
-		if a.Position > b.Position {
-			return 1
-		}
-		if order := strings.Compare(a.Name, b.Name); order != 0 {
-			return order
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
+	slices.SortStableFunc(states, domain.CompareWorkflowStates)
 }
 
 func workflowStateTeam(data *domain.Bootstrap, teamID string) (string, bool) {

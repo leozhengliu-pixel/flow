@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Creating a simple issue avoids a retry when the team’s default status is missing.
 - Selected-team API keys follow project access rules when adding or removing links on projects without teams.
 - Project writes check the registration workspace of an installed app even when its first policy counter has yet to be created.
 - Project and issue writes use the same sign-in defaults as workspace reads for older settings.
