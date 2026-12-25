@@ -630,6 +630,26 @@ func TestDocumentRoleFollowsReading(t *testing.T) {
 			}
 		}
 	}
+	t.Run("single document memberships", func(t *testing.T) {
+		data := rows(person, "member", "private")
+		data.TeamMembers = append(data.TeamMembers, domain.TeamMember{TeamID: "open", UserID: viewer}, domain.TeamMember{TeamID: "private", UserID: "other"})
+		doc := domain.Document{InheritedTeamIDs: []string{"below"}}
+		policy := store.DocumentRolePolicy(data, doc)
+		if policy.ViewerTeamIDs != nil || !slices.Equal(policy.TeamMembers, data.TeamMembers[:1]) {
+			t.Fatalf("single document retained %d membership rows, want only the viewer's parent", len(policy.TeamMembers))
+		}
+		for _, tc := range []struct{ ids, want []string }{
+			{[]string{}, []string{}},
+			{[]string{"open"}, []string{}},
+			{[]string{"open", "private"}, []string{"private"}},
+		} {
+			data.ViewerTeamIDs = tc.ids
+			policy = store.DocumentRolePolicy(data, doc)
+			if !reflect.DeepEqual(policy.ViewerTeamIDs, tc.want) || len(policy.TeamMembers) != 0 {
+				t.Fatalf("live IDs %#v gave %#v and %d snapshot rows", tc.ids, policy.ViewerTeamIDs, len(policy.TeamMembers))
+			}
+		}
+	})
 	t.Run("recipient memberships", func(t *testing.T) {
 		actor := domain.User{ID: "actor", Active: true}
 		data := rows(actor, "member", "")
