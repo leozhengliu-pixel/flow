@@ -2152,11 +2152,15 @@ dialect	./internal/store	TestIssueRowInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueRowOwnership
 dialect	./internal/store	TestIssueRowWriteCommitLost
 dialect	./internal/store	TestIssueRowWriteCommitRefused
+dialect	./internal/store	TestIssueRowWriteCopyAndFallbackParity
+dialect	./internal/store	TestIssueRowWriteDetectsMetadataChangeBeforeLock
 dialect	./internal/store	TestIssueRowWriteHoldsReferences
+dialect	./internal/store	TestIssueRowWriteInlineFallbackOnCopyPath
 dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision
 dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
 dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
+dialect	./internal/store	TestIssueRowWriteUsesInstalledCopyWhenCurrent
 dialect	./internal/store	TestIssueRowWriteWithoutWorkspaceLock
 dialect	./internal/store	TestIssueSearchCandidateProjectionDifferential
 dialect	./internal/store	TestIssueSearchMigrationDifferential
