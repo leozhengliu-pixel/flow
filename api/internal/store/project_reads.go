@@ -189,6 +189,9 @@ func (s *SQLiteStore) InternalProjectPage(ctx context.Context, access AccessCont
 		data := domain.Bootstrap{Projects: items}
 		err = read.filterRestrictedDocumentLinks(snapshot, p, &data, nil)
 	}
+	if err == nil {
+		err = s.CountProjectPage(snapshot, access, items)
+	}
 	if err != nil {
 		return nil, "", err
 	}

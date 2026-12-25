@@ -46,6 +46,7 @@ type realtimeSocketMessage struct {
 }
 
 type realtimeSocketClient struct {
+	lifetime       context.Context
 	id             uint64
 	clientID       string
 	workspace      string
@@ -58,8 +59,8 @@ type realtimeSocketClient struct {
 	// checkIssue re-reads whether the socket user may open an issue (and
 	// edit its description); checkCredential whether its session or API key
 	// is still valid.
-	checkIssue      func(issueID string) (issue domain.Issue, visible, canEdit bool, err error)
-	checkCredential func() (bool, error)
+	checkIssue      func(ctx context.Context, issueID string) (issue domain.Issue, visible, canEdit bool, err error)
+	checkCredential func(context.Context) (bool, error)
 	closeForRetry   func()
 	// credentialRevoked: the session or key was revoked; it joins nothing.
 	credentialRevoked bool
@@ -68,7 +69,7 @@ type realtimeSocketClient struct {
 	documentAccess map[string]*documentSocketAccess
 	// checkDocument re-reads the socket user's role on a standalone
 	// document (by collaboration id) when its access changes.
-	checkDocument   func(collaborationID string) (role string, conflict bool, err error)
+	checkDocument   func(ctx context.Context, collaborationID string) (role string, conflict bool, err error)
 	checkBodyAccess func(context.Context, string) (documentBodySocketAccess, error)
 	send            chan realtimeSocketMessage
 	queuedBytes     atomic.Int64
@@ -344,7 +345,7 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connection.SetReadLimit(maxCollaborationFrameSize)
-	ctx, cancel := context.WithCancel(background.serving)
+	ctx, cancel := bindLifetime(r.Context(), background.serving)
 	client := s.realtime.addSocket(workspace, clientID, cancel)
 	if client == nil {
 		cancel()
@@ -353,18 +354,19 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	s.realtime.mu.Lock()
 	client.userID = authUser(r).ID
-	client.checkDocument = func(collaborationID string) (string, bool, error) {
-		return s.socketDocumentRole(r, workspace, collaborationID)
+	client.lifetime = ctx
+	client.checkDocument = func(ctx context.Context, collaborationID string) (string, bool, error) {
+		return s.socketDocumentRole(r.WithContext(ctx), workspace, collaborationID)
 	}
 	client.checkBodyAccess = func(ctx context.Context, id string) (documentBodySocketAccess, error) {
 		return s.documentBodyAccess(ctx, client, id)
 	}
 	// Access checks run on other goroutines (access changes, the sweep);
 	// each reads through its own copy of the request.
-	client.checkIssue = func(issueID string) (domain.Issue, bool, bool, error) {
-		return s.socketIssue(r, issueID)
+	client.checkIssue = func(ctx context.Context, issueID string) (domain.Issue, bool, bool, error) {
+		return s.socketIssue(r.WithContext(ctx), issueID)
 	}
-	client.checkCredential = func() (bool, error) { return s.socketCredentialValid(r) }
+	client.checkCredential = func(ctx context.Context) (bool, error) { return s.socketCredentialValid(r.WithContext(ctx)) }
 	client.closeForRetry = sync.OnceFunc(func() {
 		_ = connection.Close(websocket.StatusTryAgainLater, databaseUnavailableMessage)
 		cancel()
@@ -432,6 +434,12 @@ func (s *server) realtimeSocket(w http.ResponseWriter, r *http.Request) {
 			defer releaseInput()
 			return s.handleBudgetedCollaboration(ctx, r, client, messageType, message)
 		}()
+		// Only text commands join documents. A busy join closes the whole
+		// socket so every editor can resume from its saved updates.
+		if messageType == websocket.MessageText && (storeReadRetryAfter(err) > 0 || errors.Is(err, errRealtimeBudget)) {
+			client.closeForRetry()
+			break
+		}
 		if errors.Is(err, errRealtimeBudget) {
 			break
 		}
@@ -487,8 +495,8 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 	revoked := client.credentialRevoked
 	s.realtime.mu.Unlock()
 	if !revoked && client.checkCredential != nil {
-		valid, err := client.checkCredential()
-		if databaseReadUnavailable(err) {
+		valid, err := client.checkCredential(r.Context())
+		if storeReadRetryAfter(err) > 0 {
 			return err
 		}
 		revoked = !valid
@@ -497,6 +505,10 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		sendSocketJSON(client, map[string]any{"type": "document.revoked", "documentId": command.DocumentID, "issueId": command.IssueID})
 		return nil
 	}
+	// Upgrades bypass the normal read middleware. Track each join separately
+	// so the store can distinguish contention from a permanent size refusal.
+	joinCtx, _ := s.store.WithMetadataReadDemand(r.Context())
+	r = r.WithContext(joinCtx)
 	var contentState string
 	var bodyAccess documentBodySocketAccess
 	readOnly := false
@@ -673,7 +685,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 		raw := encodeCollaborationSync(message, size)
 		sent := make(chan error, 1)
 		if !client.enqueue(realtimeSocketMessage{data: raw, sent: sent, documentID: command.DocumentID}, false) {
-			return errors.New("collaboration queue exceeded")
+			return fmt.Errorf("%w: collaboration queue exceeded", errRealtimeBudget)
 		}
 		timer := time.NewTimer(6 * time.Second)
 		defer timer.Stop()
@@ -684,7 +696,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 			bytes = 0
 			return err
 		case <-timer.C:
-			return errors.New("collaboration writer timed out")
+			return fmt.Errorf("collaboration writer timed out: %w", context.DeadlineExceeded)
 		case <-r.Context().Done():
 			return r.Context().Err()
 		}
@@ -775,7 +787,7 @@ func (s *server) handleCollaborationFrame(r *http.Request, client *realtimeSocke
 		// Access changes re-check joined sockets as they happen; this bounds
 		// how long a missed one lets the member keep editing.
 		if !s.issueDocumentAccessFresh(client, documentID) {
-			if allowed, err := s.recheckIssueDocument(client, documentID, issueID); err != nil || !allowed {
+			if allowed, err := s.recheckIssueDocument(ctx, client, documentID, issueID); err != nil || !allowed {
 				return err
 			}
 		}

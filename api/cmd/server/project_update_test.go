@@ -585,7 +585,7 @@ func TestScaleProjectUpdateOutcomes(t *testing.T) {
 			}
 			if wantBudgetRefusal {
 				// The combined edit fits the lowered limit, not a queued write's room.
-				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "workspace is busy loading") ||
+				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), writeLockBusyMessage) || response.Header().Get("Retry-After") != "2" ||
 					!reflect.DeepEqual(canonicalBefore, canonicalAfter) || !reflect.DeepEqual(before, got.Rows) ||
 					len(got.Webhooks)+len(got.Realtime) != 0 {
 					t.Fatalf("combined edit did not leave a retryable, unchanged workspace: %d %s", response.Code, response.Body.String())

@@ -193,7 +193,7 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 	upload, err := s.store.BeginFileUpload(r.Context(), id, now)
 	if errors.Is(err, store.ErrFileUploadNotFound) || err == nil && !slices.Contains(kinds, purposeKind(upload.Purpose)) {
 		if err == nil {
-			_ = s.store.FinishFileUpload(context.WithoutCancel(r.Context()), id, false, 0, now)
+			s.releasePendingUpload(r.Context(), id, now)
 		}
 		writeAPIError(w, http.StatusNotFound, apiErrorNotFound, store.ErrFileUploadNotFound.Error())
 		return
@@ -206,10 +206,10 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 		writeAPIStoreFailure(w, err, "upload unavailable")
 		return
 	}
-	completed := false
+	release := true
 	defer func() {
-		if !completed {
-			_ = s.store.FinishFileUpload(context.WithoutCancel(r.Context()), id, false, 0, fileUploadNow())
+		if release {
+			s.releasePendingUpload(r.Context(), id, fileUploadNow())
 		}
 	}()
 	limit := uploadLimit()
@@ -226,17 +226,27 @@ func (s *server) receiveFileUpload(w http.ResponseWriter, r *http.Request, token
 	}
 	size, err := storage.Put(r.Context(), upload.ObjectKey, body, upload.ContentType)
 	if err != nil || size > limit || size != upload.ExpectedSize {
-		_ = storage.Delete(context.WithoutCancel(r.Context()), upload.ObjectKey)
+		_ = deleteStoredFile(r.Context(), storage, upload.ObjectKey)
 		writeAPIError(w, http.StatusBadRequest, apiErrorInvalidInput, "uploaded size does not match the prepared upload")
 		return
 	}
 	if err := s.store.FinishFileUpload(context.WithoutCancel(r.Context()), id, true, size, fileUploadNow()); err != nil {
-		_ = storage.Delete(context.WithoutCancel(r.Context()), upload.ObjectKey)
+		if uploadCleanupAllowed(r.Context(), upload.WorkspaceKey, upload.ObjectKey, err) {
+			_ = deleteStoredFile(r.Context(), storage, upload.ObjectKey)
+		} else {
+			release = false
+		}
 		writeAPIError(w, http.StatusConflict, apiErrorConflict, store.ErrFileUploadBusy.Error())
 		return
 	}
-	completed = true
+	release = false
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) releasePendingUpload(ctx context.Context, id string, now time.Time) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = s.store.FinishFileUpload(cleanup, id, false, 0, now)
 }
 
 func purposeKind(purpose string) string {
@@ -249,7 +259,8 @@ func purposeKind(purpose string) string {
 func (s *server) cleanupFileUploads(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	expired, err := s.store.ExpiredFileUploads(ctx, fileUploadNow(), 16)
+	now := fileUploadNow()
+	expired, err := s.store.ExpiredFileUploads(ctx, now, 16)
 	if err != nil || len(expired) == 0 {
 		return
 	}
@@ -258,7 +269,11 @@ func (s *server) cleanupFileUploads(ctx context.Context) {
 		return
 	}
 	for _, upload := range expired {
-		if upload.Status == store.FileUploadCompleted || upload.Status == store.FileUploadUploading {
+		claimed, err := s.store.ClaimExpiredFileUpload(ctx, upload, now)
+		if err != nil || !claimed {
+			continue
+		}
+		if upload.Status != store.FileUploadPending {
 			if err := storage.Delete(ctx, upload.ObjectKey); err != nil && !errors.Is(err, os.ErrNotExist) {
 				continue
 			}

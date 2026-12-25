@@ -8,6 +8,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Directory sync now processes large group additions and removals in batches.
+- Project lists count the active issues you can open in each project.
+- You can load your account and create a workspace while the server catches up on changes to your current workspace.
+- Tool calls stop waiting when the server is busy. If a change was refused before it was saved, you can retry with the same key.
+- Uploaded files stay available when saving finishes but the server misses the confirmation.
+- Open editors retry at different times when the server is busy and keep unsent edits until they reconnect.
 - Agent chats can refer to documents with a long history or a large body.
 - Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
 - Requests that wait for new work no longer count as slow. The time they spend working still does.
@@ -24,6 +29,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Administrators outside an archived private team need a separate grant to read its documents, including in the trash. Membership in an archived team no longer grants editing rights.
 - For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
+- Project lists load faster while the server catches up with recent workspace changes.
+
 - Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
@@ -38,6 +45,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you accept an invitation, you join the workspace. Of the invited teams, you join only those the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.
 - Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.
 - Live updates and local issue sync keep their place when a workspace changes its address.
+- Live editors stay connected when permissions change on another document. If a save takes too long or the workspace is temporarily unavailable, the editor reconnects and resumes syncing.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
 - Re-adding someone to a sub-team checks its current parents. When a guest becomes a member or a suspended member returns, they also join the current parents of their existing teams.

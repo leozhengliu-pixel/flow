@@ -75,7 +75,8 @@ const (
 // it waited for room in the work budget and for the write lock, and, when it
 // was refused, the stage and the cause. It is safe for concurrent use.
 type WriteAdmission struct {
-	deadline time.Time
+	mayHaveCommitted atomic.Bool
+	deadline         time.Time
 	// locked: the write holds the store's write lock (coldWriteMutex sets
 	// and clears it); its metadata work may then use the write reserve.
 	locked                atomic.Bool
@@ -129,6 +130,37 @@ func writeLockHeld(ctx context.Context) bool {
 		return true
 	}
 	return false
+}
+
+type toolWriteOutcomeKey struct{}
+
+// WithToolWriteOutcome tracks commits for one call. Sibling calls on the
+// same request get independent marks. Nested tools share the outer mark.
+func WithToolWriteOutcome(ctx context.Context) context.Context {
+	if ctx.Value(toolWriteOutcomeKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
+}
+
+func writeCommitMark(ctx context.Context) *atomic.Bool {
+	if ctx == nil {
+		return nil
+	}
+	if mark, ok := ctx.Value(toolWriteOutcomeKey{}).(*atomic.Bool); ok {
+		return mark
+	}
+	if admission := WriteAdmissionFrom(ctx); admission != nil {
+		return &admission.mayHaveCommitted
+	}
+	return nil
+}
+
+// WriteMayHaveCommitted reports whether a step of this tool call or REST
+// request reached COMMIT without a confirmed rollback.
+func WriteMayHaveCommitted(ctx context.Context) bool {
+	mark := writeCommitMark(ctx)
+	return mark != nil && mark.Load()
 }
 
 // Deadline is when the write stops waiting for admission.

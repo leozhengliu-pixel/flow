@@ -40,10 +40,10 @@ class MockWebSocket {
   send(value: unknown) { this.sent.push(value) }
   open() { this.readyState = MockWebSocket.OPEN; this.onopen?.(new Event('open')) }
   message(data: unknown) { this.onmessage?.({ data } as MessageEvent) }
-  close() {
+  close(code = 1000) {
     if (this.readyState === MockWebSocket.CLOSED) return
     this.readyState = MockWebSocket.CLOSED
-    this.onclose?.(new CloseEvent('close'))
+    this.onclose?.(new CloseEvent('close', { code }))
   }
 }
 
@@ -83,12 +83,112 @@ describe('issue collaboration provider', () => {
     provider.acknowledgeSnapshot(provider.updateIds())
     expect(provider.updateIds()).toEqual([])
 
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     socket.close()
+    random.mockRestore()
     expect(statuses).toContain('disconnected')
     vi.advanceTimersByTime(400)
     expect(MockWebSocket.instances).toHaveLength(2)
     provider.stop()
     provider.destroy()
+  })
+
+  it('rejoins after an error before sync and sends the pending body batch once', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const scope = 'join-retry'
+    const id = 'collab_join_retry'
+    recovery.append.mockResolvedValue(undefined)
+    recovery.seal.mockResolvedValueOnce([]).mockImplementationOnce(async () => [{ id, update: encodeStateAsUpdate(document) }])
+    recovery.clear.mockResolvedValue(undefined)
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, outboxScope: scope })
+    const frames = () => MockWebSocket.instances.flatMap(socket => socket.sent.filter((value): value is Uint8Array => value instanceof Uint8Array && value[0] === 1))
+    onTestFinished(() => {
+      provider.destroy()
+      document.destroy()
+    })
+    provider.start()
+    const first = MockWebSocket.instances[0]
+    first.open()
+    await vi.advanceTimersByTimeAsync(0)
+    document.getText('body').insert(0, 'local text')
+    await vi.advanceTimersByTimeAsync(400)
+    first.message(JSON.stringify({ type: 'error' }))
+    expect(first.readyState).toBe(MockWebSocket.CLOSED)
+    await vi.advanceTimersByTimeAsync(800)
+    expect(MockWebSocket.instances).toHaveLength(2)
+    const second = MockWebSocket.instances[1]
+    second.open()
+    expect(JSON.parse(String(second.sent[0]))).toMatchObject({ type: 'document.join', documentId: 'document-1' })
+    const sync = { type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: true }
+    second.message(JSON.stringify({ ...sync, more: true }))
+    expect(frames()).toHaveLength(0)
+    second.message(JSON.stringify(sync))
+    expect(frames()).toHaveLength(1)
+    second.message(JSON.stringify({ type: 'error' }))
+    expect(second.readyState).toBe(MockWebSocket.OPEN)
+    second.message(frames()[0].buffer)
+    expect(recovery.clear).toHaveBeenCalledWith(scope, [id, 'join_retry'])
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(frames()).toHaveLength(1)
+    expect(document.getText('body').toString()).toBe('local text')
+    expect(provider.isSynced()).toBe(true)
+  })
+
+  it('stops automatic retries after repeated unclassified join refusals', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false })
+    onTestFinished(() => {
+      provider.destroy()
+      document.destroy()
+    })
+    provider.start()
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const socket = MockWebSocket.instances[attempt]
+      socket.open()
+      socket.message(JSON.stringify({ type: 'error' }))
+      expect(socket.readyState).toBe(MockWebSocket.CLOSED)
+      vi.advanceTimersByTime(30_000)
+    }
+    expect(MockWebSocket.instances).toHaveLength(6)
+    provider.retryDocumentUpdates()
+    expect(MockWebSocket.instances).toHaveLength(7)
+  })
+
+  it('spreads the first reconnect and later attempts even at the backoff cap', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false })
+    const random = vi.spyOn(Math, 'random')
+    const timers = vi.spyOn(window, 'setTimeout')
+    onTestFinished(() => {
+      random.mockRestore()
+      timers.mockRestore()
+      provider.destroy()
+      document.destroy()
+    })
+    provider.start()
+    const samples = Array.from({ length: 7 }, () => [] as number[])
+    for (let i = 0; i < 20; i++) {
+      const socket = MockWebSocket.instances.at(-1)!
+      socket.open()
+      socket.message(JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [] }))
+      for (const delays of samples) {
+        random.mockReturnValue((i + 0.5) / 20)
+        const count = MockWebSocket.instances.length
+        MockWebSocket.instances.at(-1)!.close()
+        const delay = Number(timers.mock.calls.at(-1)![1])
+        expect(delay).toBeGreaterThan(0)
+        expect(delay).toBeLessThanOrEqual(10_000)
+        delays.push(delay)
+        vi.advanceTimersByTime(delay)
+        expect(MockWebSocket.instances).toHaveLength(count + 1)
+      }
+    }
+    expect(Math.max(...samples[0])).toBeLessThanOrEqual(800)
+    expect(samples[0].reduce((sum, delay) => sum + delay, 0) / 20).toBeLessThanOrEqual(500)
+    for (const delays of samples) expect(new Set(delays).size).toBeGreaterThanOrEqual(10)
   })
 
   it('applies edits instantly, seals one body batch after idle, and replays the same frame when an ack is lost', async () => {
@@ -127,7 +227,9 @@ describe('issue collaboration provider', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(frames(first)).toHaveLength(1)
 
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     first.close()
+    random.mockRestore()
     await vi.advanceTimersByTimeAsync(400)
     const second = sync()
     expect(frames(second)).toEqual(frames(first))
@@ -373,6 +475,66 @@ describe('issue collaboration provider', () => {
       const provider = new IssueCollaborationProvider({ document: doc, workspaceKey: 'workspace', issueId: 'issue-1', documentId: 'document-1', viewer, seededWithoutServerState: false })
       return { provider, doc }
     }
+
+    it.each(['visible', 'resumed', 'online', 'online with outbox'])('starts a fresh retry series when %s and survives ten busy joins', async (wake) => {
+      const { IssueCollaborationProvider } = await import('./issue-collaboration')
+      const doc = new Doc()
+      const outboxScope = wake === 'online with outbox' ? 'busy-join' : undefined
+      if (outboxScope) {
+        recovery.append.mockResolvedValue(undefined)
+        recovery.seal.mockResolvedValueOnce([]).mockImplementationOnce(async () => [{ id: 'collab_busy', update: encodeStateAsUpdate(doc) }])
+        recovery.clear.mockResolvedValue(undefined)
+      }
+      const provider = new IssueCollaborationProvider({ document: doc, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, outboxScope })
+      const refuse = () => {
+        const socket = MockWebSocket.instances.at(-1)!
+        socket.open()
+        socket.message(JSON.stringify({ type: 'error' }))
+      }
+      try {
+        provider.start()
+        for (let i = 0; i < 6; i++) {
+          refuse()
+          await vi.advanceTimersByTimeAsync(10_000)
+        }
+        expect(MockWebSocket.instances).toHaveLength(6)
+        if (wake.startsWith('online')) window.dispatchEvent(new Event('online'))
+        else {
+          setVisibility('hidden')
+          if (wake === 'resumed') vi.advanceTimersByTime(20_001)
+          setVisibility('visible')
+        }
+        expect(MockWebSocket.instances).toHaveLength(7)
+        refuse()
+        vi.advanceTimersByTime(600)
+        expect(MockWebSocket.instances).toHaveLength(8)
+
+        doc.getText('content').insert(0, 'pending')
+        const frames = () => MockWebSocket.instances.flatMap(socket => socket.sent.filter((value): value is Uint8Array => value instanceof Uint8Array && value[0] === 1))
+        for (let i = 0; i < 10; i++) {
+          const socket = MockWebSocket.instances.at(-1)!
+          socket.open()
+          socket.close(1013)
+          await vi.advanceTimersByTimeAsync(10_000)
+          expect(MockWebSocket.instances.at(-1)).not.toBe(socket)
+        }
+        expect(frames()).toHaveLength(0)
+        const live = MockWebSocket.instances.at(-1)!
+        live.open()
+        live.message(JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: Boolean(outboxScope) }))
+        expect(frames()).toHaveLength(1)
+        const update = encodeStateAsUpdate(doc)
+        expect(frames()[0].slice(-update.length)).toEqual(update)
+        live.message(frames()[0].buffer)
+        vi.advanceTimersByTime(15_000)
+        expect(frames()).toHaveLength(1)
+        expect(doc.getText('content').toString()).toBe('pending')
+        expect(provider.isSynced()).toBe(true)
+      } finally {
+        provider.destroy()
+        doc.destroy()
+      }
+    })
 
     it('releases the socket after a grace period in a hidden tab and reconnects when shown', async () => {
       const { provider, doc } = await syncedProvider()

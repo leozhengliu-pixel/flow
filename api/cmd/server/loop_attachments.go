@@ -95,7 +95,7 @@ func (s *server) uploadLoopAttachment(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		_ = storage.Delete(r.Context(), objectKey)
+		discardFailedUpload(r.Context(), storage, workspaceKey(r), objectKey, err)
 	} else {
 		for _, key := range expired {
 			_ = storage.Delete(context.WithoutCancel(r.Context()), key)

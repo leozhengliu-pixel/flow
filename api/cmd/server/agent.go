@@ -479,7 +479,7 @@ func (s *server) beginAgentSession(r *http.Request, input agentSessionInput) (do
 		return nil, nil
 	})
 	if err != nil {
-		s.deleteAgentAttachments(r.Context(), agentUploads(attachments, false))
+		s.discardAgentUploads(r, agentUploads(attachments, false), err)
 	}
 	return session, err
 }
@@ -529,7 +529,7 @@ func (s *server) appendAgentSessionMessage(r *http.Request, id string, input age
 		return &activity, nil
 	})
 	if err != nil {
-		s.deleteAgentAttachments(r.Context(), agentUploads(attachments, false))
+		s.discardAgentUploads(r, agentUploads(attachments, false), err)
 	}
 	return err
 }
@@ -593,7 +593,7 @@ func (s *server) replaceAgentSessionMessage(r *http.Request, id, messageID strin
 		return nil, errNotFound
 	})
 	if err != nil {
-		s.deleteAgentAttachments(r.Context(), attachments)
+		s.discardAgentUploads(r, attachments, err)
 		return err
 	}
 	s.deleteAgentAttachments(r.Context(), removed)
