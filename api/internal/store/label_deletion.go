@@ -559,7 +559,10 @@ func applyLabelMetadataChanges(data domain.Bootstrap, changes map[string]map[str
 	return data, nil
 }
 
-// locked preimage instead, and publish exactly the bytes persisted in SQL.
+// Only labelIds belongs to the cascade. Re-encoding the project would
+// discard explicit empty histories and unknown fields. Splice the validated
+// value into the locked preimage instead, and publish exactly the bytes
+// persisted in SQL.
 func projectLabelRemoval(ctx context.Context, work *ResourceRead, id string, before []byte, projects []domain.Project, removed map[string]bool) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
