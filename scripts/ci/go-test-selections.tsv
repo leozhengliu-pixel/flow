@@ -2908,6 +2908,7 @@ dialect	./internal/store	TestProjectProgressOutboxWorkspaceRename
 dialect	./internal/store	TestProjectProgressPinnedSnapshot
 dialect	./internal/store	TestProjectProgressRefreshAfterBusyWriter
 dialect	./internal/store	TestProjectProgressRefreshOutsideLock
+dialect	./internal/store	TestProjectProgressStartupRepairsJournalGap
 dialect	./internal/store	TestProjectProgressStoreAuthorization
 dialect	./internal/store	TestProjectQueryCacheDifferential
 dialect	./internal/store	TestProjectQueryCacheReadGuards
