@@ -431,7 +431,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Recipient and chat checks use only the attempt's transaction.
 		// The private receiver source owns its pages and is closed before
 		// the predicate returns. Only a boolean reaches publication.
-		"fenced_webhook.go": "105424e65033408af110f1eaaa7b48d2981d0559690b3384aa60851077c8da3c",
+		"fenced_webhook.go": "15593c59d8f5e55b13896ba39f29015bf28980671c006b13c7a2e73b29ba33e0",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
 		"team_mutation.go": "5a3b475bf7da5beff924a584b9e3bb2ce5890077ad49d7f13d75a939e28786f4",
