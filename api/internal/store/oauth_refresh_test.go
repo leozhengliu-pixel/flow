@@ -135,3 +135,25 @@ func TestOAuthRefreshUnknownWorkspace(t *testing.T) {
 		t.Fatalf("missing workspace: %v", err)
 	}
 }
+
+func TestOAuthRefreshInstallRace(t *testing.T) {
+	peer, view, ws := coldIncrementalFixture(t)
+	writerPeerChange(t, peer, ws, 1)
+	installs, callbacks := 0, 0
+	hook := func() {
+		installs++
+		if installs <= 2 {
+			writerPeerChange(t, peer, ws, installs+1)
+		}
+	}
+	previous := residentReloadBeforeInstall.Swap(&hook)
+	defer residentReloadBeforeInstall.Store(previous)
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	err := view.boundedOAuthMetadataTransaction(t.Context(), ws, func(_ *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		callbacks++
+		return current, nil
+	})
+	if err != nil || callbacks != 1 || installs != 3 {
+		t.Fatalf("refresh installs=%d callbacks=%d: %v", installs, callbacks, err)
+	}
+}

@@ -2591,6 +2591,7 @@ dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthLockOrderRetry
 dialect	./internal/store	TestOAuthRecordOnlyLockOrder
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
+dialect	./internal/store	TestOAuthRefreshInstallRace
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
 dialect	./internal/store	TestOAuthRefreshUnknownWorkspace
 dialect	./internal/store	TestOAuthRevokeLockOrder
