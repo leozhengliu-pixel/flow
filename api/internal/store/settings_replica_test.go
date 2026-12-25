@@ -342,3 +342,34 @@ func TestMetadataInlinePreimage(t *testing.T) {
 		})
 	}
 }
+
+func TestMetadataInlineRetry(t *testing.T) {
+	f, view, ws, actor, token := settingsFenceFixture(t)
+	peer := coldIncrementalReloadedView(t, f, ws)
+	peer.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	session := settingsSession(t, peer, ws, actor, token)
+	long := strings.Repeat("x", 192)
+	calls := 0
+	err := view.MutateWorkspace(WithColdWork(t.Context(), "settings conversion"), ws, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
+		calls++
+		if calls == 1 {
+			if err := peer.MutateUserSettings(session, ws, actor.ID, nil, func(d *domain.Bootstrap) error {
+				v := d.UserSettings[actor.ID]
+				v.Language = "fr"
+				d.UserSettings[actor.ID] = v
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		data.UserSettings[long] = domain.UserSettings{UserID: long}
+		return nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatal("conversion attempts", calls, err)
+	}
+	got := scaleColdTeamNative(t, coldIncrementalReloadedView(t, f, ws), ws)
+	if got.UserSettings[actor.ID].Language != "fr" || got.UserSettings[long].UserID != long {
+		t.Fatal("conversion omitted a saved value")
+	}
+}

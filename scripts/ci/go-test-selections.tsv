@@ -2427,6 +2427,7 @@ dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
 dialect	./internal/store	TestMetadataInlineConversion
 dialect	./internal/store	TestMetadataInlinePreimage
+dialect	./internal/store	TestMetadataInlineRetry
 dialect	./internal/store	TestMetadataSearchCatalogPageRunsOncePerPage
 dialect	./internal/store	TestMetadataSearchCatalogPagesReadNoSummaryJSON
 dialect	./internal/store	TestMetadataSearchDocumentLinkTeams
