@@ -2149,6 +2149,8 @@ dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
+dialect	./internal/store	TestIssueDeleteCountCommit
+dialect	./internal/store	TestIssueDeleteCountLockOrder
 dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
 dialect	./internal/store	TestIssueDeleteQueuesProgressWithBusyProject

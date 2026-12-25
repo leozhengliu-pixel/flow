@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -59,5 +61,90 @@ func TestIssueCreateCountLockOrder(t *testing.T) {
 				t.Fatalf("collection total written %d times", counts)
 			}
 		})
+	}
+}
+
+func checkIssueDeletePair(t *testing.T, d *issueDeleteFixture, first, second rowLock) {
+	t.Helper()
+	ws := d.data.Workspace.URLKey
+	checkWriterPair(t, scaleFixture{d.store, d.data}, first, second, func(ctx context.Context) error {
+		ctx = WithIssueRecordMutations(ContextWithActor(ctx, d.data.Viewer), d.selection.ID)
+		ctx, err := d.store.WithIssueDeleteSession(ctx, ws, d.data.Workspace.ID, d.token, d.selection, allowProjectFixtureMethod)
+		if err != nil {
+			return err
+		}
+		if _, ok := ctx.Value(issueDeleteSessionKey{}).(issueDeleteSession); !ok {
+			return errors.New("missing delete session")
+		}
+		return d.remove(ctx, nil)
+	})
+	d.check(t, 1, 1)
+}
+
+func TestIssueDeleteCountLockOrder(t *testing.T) {
+	d := newIssueDeleteFixture(t, nil)
+	ws := d.data.Workspace.URLKey
+	if rolloutCollectionShapes(t, d.store, ws)["trash"] != "array" {
+		t.Fatal("expected record-backed trash")
+	}
+	if _, err := d.store.db.ExecContext(t.Context(), "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT(workspace_id) DO NOTHING", d.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	checkIssueDeletePair(t, d, epochRow(scaleFixture{d.store, d.data}), rowLock{"SELECT total FROM issue_collection_counts WHERE workspace_key=?", []any{ws}})
+}
+
+func TestIssueDeleteCountCommit(t *testing.T) {
+	d := newIssueDeleteFixture(t, nil)
+	ws := d.data.Workspace.URLKey
+	check := func(want int) {
+		t.Helper()
+		var total, actual int
+		if err := d.store.db.QueryRowContext(t.Context(), "SELECT total,(SELECT COUNT(*) FROM issue_records WHERE workspace_key=?) FROM issue_collection_counts WHERE workspace_key=?", ws, ws).Scan(&total, &actual); err != nil || total != want || actual != want {
+			t.Fatalf("total=%d rows=%d want=%d err=%v", total, actual, want, err)
+		}
+	}
+	check(1)
+	stop := errors.New("rollback after count")
+	attempts, writes := 0, 0
+	prior := d.store.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+		if tx.metadataCommitStamps[ws] == nil {
+			return
+		}
+		attempts++
+		var total int
+		if err := tx.QueryRowContext(t.Context(), "SELECT total FROM issue_collection_counts WHERE workspace_key=?", ws).Scan(&total); err != nil || total != 1 {
+			t.Errorf("before counter flush: total=%d err=%v", total, err)
+		}
+		if attempts <= 2 {
+			// Roll back after the actual SQL, once to the caller and once
+			// to a fresh transaction inside the writer's retry loop.
+			if err := tx.flushIssueCounts(); err != nil {
+				tx.writeErr = err
+				return
+			}
+			tx.writeErr = stop
+			if attempts == 2 {
+				tx.writeErr = ErrConcurrentWrite
+			}
+		}
+	}})
+	defer d.store.db.commitHooks.Store(prior)
+	ctx := WithSQLStatementObserver(d.ctx, func(q string) {
+		if strings.HasPrefix(q, "UPDATE issue_collection_counts") {
+			writes++
+		}
+	})
+	if err := d.remove(ctx, nil); !errors.Is(err, stop) {
+		t.Fatalf("rollback: %v", err)
+	}
+	check(1)
+	d.check(t, 1, 0)
+	if err := d.remove(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	d.check(t, 3, 1)
+	if attempts != 3 || writes != 3 {
+		t.Fatalf("attempts=%d total writes=%d", attempts, writes)
 	}
 }
