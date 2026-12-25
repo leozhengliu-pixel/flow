@@ -581,10 +581,7 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				if dialect == "sqlite" {
 					spec.body = sqliteRecordJournalEpochSQL("workspace_id", "1", ` FROM workspace_memberships WHERE `+match+` GROUP BY workspace_id`)
 				} else {
-					order := rowLockOrder(dialect, "workspace_id")
-					if dialect == "mysql" {
-						order = "CAST(workspace_id AS BINARY)"
-					}
+					order := rowLockOrder(dialect, recordJournalIdentitySQL(dialect, "workspace_id"))
 					q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT workspace_id,1 FROM (SELECT DISTINCT workspace_id FROM workspace_memberships WHERE ` + match + `) AS affected ORDER BY ` + order + ` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
 					spec.body = rewriteSQL(q, dialect) + ";"
 				}

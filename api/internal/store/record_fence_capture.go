@@ -140,10 +140,7 @@ func metadataRootVersionTrigger(dialect, event string) string {
 // Repair can change the canonical key set without another trigger firing.
 func (tx *sqlTx) invalidateFieldVersions(ctx context.Context, filter string, args []any) error {
 	fields := "(SELECT '" + strings.Join(orderedFenceableFields, "' AS name UNION ALL SELECT '") + "' AS name) AS f"
-	order := rowLockOrder(tx.dialect, "workspace_key,f.name")
-	if tx.dialect == "mysql" {
-		order = "workspace_key,CAST(f.name AS BINARY)"
-	}
+	order := rowLockOrder(tx.dialect, "workspace_key,"+recordJournalIdentitySQL(tx.dialect, "f.name"))
 	_, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) SELECT workspace_key,f.name,1 FROM workspace_states CROSS JOIN "+fields+" WHERE "+filter+" ORDER BY "+order+" ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1", args...)
 	return err
 }
