@@ -334,21 +334,36 @@ func TestSCIMDirectoryJournalKeys(t *testing.T) {
 }
 
 func TestSCIMDirectoryCleanupInterrupted(t *testing.T) {
-	owned := journalScaleDatabase(t)
-	f := newRemovalCleanupFixtureIn(t, owned.SQLiteStore, owned.data, 3, 0)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	ctx = WithSQLStatementObserver(ctx, func(q string) {
-		if strings.HasPrefix(q, "INSERT INTO domain_events(") {
-			cancel()
-		}
-	})
-	changes, err := f.sync(t, ctx)
-	if ctx.Err() == nil || len(changes) != 3 || err != nil && !errors.Is(err, context.Canceled) {
-		t.Fatalf("interruption: %v %v", changes, err)
-	}
-	var count int
-	if err := f.repo.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='team_member.cleaned_up'", f.data.Workspace.ID).Scan(&count); err != nil || count != 3 {
-		t.Fatalf("cleanup events %d: %v", count, err)
+	for _, mode := range []string{"cancelable", "detached"} {
+		t.Run(mode, func(t *testing.T) {
+			owned := journalScaleDatabase(t)
+			f := newRemovalCleanupFixtureIn(t, owned.SQLiteStore, owned.data, 3, 0)
+			request, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx := request
+			wantEvents := 0
+			if mode == "detached" {
+				ctx = context.WithoutCancel(request)
+				wantEvents = len(f.people)
+			}
+			inserts := 0
+			ctx = WithSQLStatementObserver(ctx, func(q string) {
+				if strings.HasPrefix(q, "INSERT INTO domain_events(") {
+					inserts++
+					cancel()
+				}
+			})
+			changes, err := f.sync(t, ctx)
+			if request.Err() == nil || inserts != 1 || len(changes) != len(f.people) || !errors.Is(err, ctx.Err()) {
+				t.Fatalf("interruption: %d inserts, changes %v, error %v, want %v", inserts, changes, err, ctx.Err())
+			}
+			if changes, err := f.sync(t, t.Context()); err != nil || len(changes) != 0 {
+				t.Fatalf("repeated removal: %v %v", changes, err)
+			}
+			var count int
+			if err := f.repo.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='team_member.cleaned_up'", f.data.Workspace.ID).Scan(&count); err != nil || count != wantEvents {
+				t.Fatalf("cleanup events %d, want %d: %v", count, wantEvents, err)
+			}
+		})
 	}
 }
