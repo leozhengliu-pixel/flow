@@ -12,6 +12,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Administrators outside an archived private team need a separate grant to read its documents, including in the trash. Membership in an archived team no longer grants editing rights.
 - For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
+- Agent chats can refer to documents with a long history or a large body.
+- Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
+- Requests that wait for new work no longer count as slow. The time they spend working still does.
 - Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.

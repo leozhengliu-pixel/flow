@@ -126,7 +126,7 @@ func TestTelemetryBrowserSaturationKeepsServerExports(t *testing.T) {
 	if !browserMetric.Load() || !browserLog.Load() || r.browser.metricDrops.Load() != 1 || r.browser.logDrops.Load() != 1 {
 		t.Fatal("the rejecting collector did not exercise both independent browser exporters")
 	}
-	r.requests(labels{route: "/api/issues", method: "GET", status: "2xx"}, time.Millisecond, 0, 0, false, false)
+	r.requests(labels{route: "/api/issues", method: "GET", status: "2xx"}, time.Millisecond, time.Millisecond, 0, 0, false, false)
 	r.observe(sqlDuration, labels{route: "/api/issues", kind: "SELECT"}, .001)
 	r.queueEvent(event{kind: highWater, diagnostic: &diagnosticEvent{snapshot: snapshot{At: time.Now()}, level: 0}})
 	r.flushSignal(t.Context(), metrics, time.Now())

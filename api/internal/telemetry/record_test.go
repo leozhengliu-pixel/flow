@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	logsservice "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -99,6 +100,43 @@ func TestTelemetryStreamsAreExcludedFromSlowEventsAndDashboard(t *testing.T) {
 	if checked != 2 {
 		t.Fatal("expected both p95 panels")
 	}
+}
+
+func TestIdleTimeOfALongPollIsNotSlow(t *testing.T) {
+	const route = "/internal/agent-runtime/claim"
+	startedRecorders.Add(1)
+	t.Cleanup(func() { startedRecorders.Add(-1) })
+	for _, test := range []struct {
+		name string
+		work time.Duration
+		slow int
+	}{{"only waited", 0, 0}, {"worked for long as well", 2 * time.Second, 1}} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, err := New(Options{Enabled: true, SlowRequest: time.Second, Routes: []string{route},
+					Targets: [3]Target{traces: {URL: "http://127.0.0.1"}, logs: {URL: "http://127.0.0.1"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := r.BeginRequest(t.Context(), route, "POST")
+				for range 2 {
+					resume := Idle(ctx)
+					time.Sleep(10 * time.Second)
+					resume()
+				}
+				time.Sleep(test.work)
+				r.EndRequest(ctx, 200, false, 0)
+				if len(r.eventQueue) != test.slow || len(r.traceQueue) != test.slow {
+					t.Fatalf("%d slow events and %d traces, want %d", len(r.eventQueue), len(r.traceQueue), test.slow)
+				}
+				l := labels{route: route, method: "POST", status: "2xx"}
+				if total, active := r.instruments.hist[seriesKey{httpDuration, l}].sum, r.instruments.hist[seriesKey{interactiveDuration, l}].sum; total != (20*time.Second+test.work).Seconds() || active != test.work.Seconds() {
+					t.Fatalf("recorded %gs in total and %gs of work", total, active)
+				}
+			})
+		})
+	}
+	Idle(t.Context())()
 }
 
 func TestBootstrapReadTelemetrySeparatesQueueAndService(t *testing.T) {

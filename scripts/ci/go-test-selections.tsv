@@ -1277,6 +1277,7 @@ dialect	./internal/store	TestActorRetryIsolation
 dialect	./internal/store	TestActorRoleReadUnderTheStoreLock
 dialect	./internal/store	TestActualDeliveryWriterWarmReload
 dialect	./internal/store	TestAgentConversationPointDifferential
+dialect	./internal/store	TestAgentPromptReadsStoredDocumentBodies
 dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
 dialect	./internal/store	TestAgentWebAccessFreshPolicyAndCapacity
