@@ -330,10 +330,12 @@ func issueUpdateReadsCurrentCycle(input domain.IssueUpdateInput, target domain.I
 	if !settings.Enabled || optionalString(input.CycleID) != "" || target.CycleID != nil && input.CycleID == nil && input.TeamID == nil {
 		return false // It ends in a cycle already.
 	}
+	// A team move retimes a legacy schedule and can supply its first due date.
+	retime := input.TeamID != nil && *input.TeamID != target.Team.ID && target.Recurrence != ""
 	active := settings.AutoAddActive || settings.AutoAddStarted
 	return active && (newState || target.State.Type == "started") ||
 		settings.AutoAddCompleted && (newState || target.State.Type == "completed") ||
-		settings.AutoAddDueDate && (target.DueDate != nil || input.DueDate != nil || input.Recurrence != nil || input.NextOccurrenceAt != nil)
+		settings.AutoAddDueDate && (retime || target.DueDate != nil || input.DueDate != nil || input.Recurrence != nil || input.NextOccurrenceAt != nil)
 }
 
 // loadPoints reads the records named by the issues and the input.
