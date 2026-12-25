@@ -1085,7 +1085,9 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
 		return err
 	}
 	if token := e.profile.request.EditorSessionToken; token != "" {
-		deadline, err := lockSessionLifetime(ctx, tx, e.workspace, token, e.actor.ID)
+		_, versioned := e.saveFence.settings["workspaceSettings"]
+		fencedCopy := e.saveFence.installed && e.saveFence.create == nil && versioned && e.store.RecordJournalCapture() == RecordJournalCaptureTriggers
+		deadline, err := lockSessionLifetimeCached(ctx, tx, e.workspace, token, e.actor.ID, e.base.data.WorkspaceSettings.SessionDurationDays, fencedCopy)
 		if err != nil {
 			return err
 		}

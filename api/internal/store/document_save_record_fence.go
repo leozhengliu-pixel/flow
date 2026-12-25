@@ -1071,22 +1071,14 @@ type documentSaveCheck struct {
 // locks in their usual order without another round trip for either probe.
 func (e *residentDocumentEdit) readSaveCheck(ctx context.Context, tx *sqlTx) (documentSaveCheck, error) {
 	var check documentSaveCheck
-	probe, args := documentIDProbe(e.workspace, e.profile.request.Ref)
-	coverage, values := recordJournalCoverageSQL(tx, e.workspace)
-	query := `SELECT workspace_id,rev,gaps,
-		CASE WHEN rev<>? THEN ` + probe + ` ELSE 0 END,
-		CASE WHEN rev<>? THEN (` + projectVersionSumSQL + `) ELSE 0 END
-		FROM (SELECT ` + metadataStampColumns + ` AS rev,(` + coverage + `) AS gaps
-		FROM workspace_states WHERE workspace_key=?) current_stamp`
-	revision := e.saveFence.stamp.revision
-	args = append([]any{revision}, args...)
-	args = append(args, revision, e.workspace, e.workspace, cacheKindMetadata)
-	args = append(args, values...)
-	var gaps int
-	err := tx.QueryRowContext(ctx, query, append(args, e.workspace)...).Scan(&check.stamp.workspaceID, &check.stamp.revision, &gaps, &check.direct, &check.projects)
-	if err == nil && gaps != 0 {
-		err = ErrRecordJournalCoverage
+	var err error
+	check.stamp, err = readMetadataStampWithCoverageLocked(ctx, tx, e.workspace, "")
+	if err != nil || check.stamp.workspaceID != e.saveFence.stamp.workspaceID || check.stamp.revision == e.saveFence.stamp.revision {
+		return check, err
 	}
+	// Only a moving stamp can change resolution or the reverse project set.
+	probe, args := documentIDProbe(e.workspace, e.profile.request.Ref)
+	err = tx.QueryRowContext(ctx, "SELECT "+probe+",("+projectVersionSumSQL+")", append(args, e.workspace)...).Scan(&check.direct, &check.projects)
 	return check, err
 }
 

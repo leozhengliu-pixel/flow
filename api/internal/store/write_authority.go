@@ -119,6 +119,10 @@ func sessionDeadline(created, expires string, duration time.Duration) (time.Time
 // commit instead of locking the row a second time. A change of the duration
 // setting moves the workspace's epoch, which the caller checks.
 func lockSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userID string) (time.Time, error) {
+	return lockSessionLifetimeCached(ctx, tx, workspace, token, userID, 0, false)
+}
+
+func lockSessionLifetimeCached(ctx context.Context, tx *sqlTx, workspace, token, userID string, cachedDays int, useCached bool) (time.Time, error) {
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR SHARE"
@@ -130,6 +134,16 @@ func lockSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userI
 	}
 	if err != nil {
 		return time.Time{}, err
+	}
+	// An installed editor also locks the settings version and epoch. Confirm
+	// an apparent expiry against SQL in case the duration was extended.
+	if useCached {
+		if cachedDays < 1 {
+			cachedDays = 30
+		}
+		if deadline, err := sessionDeadline(created, expires, time.Duration(cachedDays)*24*time.Hour); err == nil && time.Now().Before(deadline) {
+			return deadline, nil
+		}
 	}
 	// The root holds the setting only while its collection is not split.
 	var split, inline sql.NullString
