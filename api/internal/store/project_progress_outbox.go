@@ -256,16 +256,14 @@ func (s *SQLiteStore) applyProjectProgress(ctx context.Context, job PostCommitJo
 	return "", s.publishProjectProgress(ctx, job, owner, page)
 }
 
-// A key move rewrites record_versions before the project rows. A worker
-// locks its jobs before either of those tables. Decline the move if any
-// publication or prune already owns a job, including a coalesced sibling.
-// No issue writer or worker needs to acquire a lock for this check.
+// A move rewrites every job under the old key. Workers can already hold
+// their claims while taking issue or project locks, so decline any busy job.
 func lockProgressJobsForMove(ctx context.Context, tx *sqlTx, workspace string) error {
 	if tx.dialect == "sqlite" {
 		return nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM post_commit_jobs
-		WHERE workspace_key=? AND kind=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` FOR UPDATE NOWAIT`, workspace, PostCommitProjectProgress)
+		WHERE workspace_key=? ORDER BY `+rowLockOrder(tx.dialect, "id")+` FOR UPDATE NOWAIT`, workspace)
 	if err == nil {
 		for rows.Next() {
 			var id string
