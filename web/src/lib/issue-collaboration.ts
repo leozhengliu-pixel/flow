@@ -383,7 +383,9 @@ export class IssueCollaborationProvider {
       this.notifyOutbox()
       if (!this.destroyed && this.started && !this.suspended && this.joinErrors <= maxJoinErrorRetries) {
         activeBrowserTelemetry()?.record({ kind: 'reconnect', status: 'collaboration' })
-        const delay = Math.min(10_000, 400 * 2 ** this.retry++)
+        // Keep the first retry at 200–600 ms and vary even capped retries.
+        const ceiling = Math.min(10_000, 600 * 2 ** this.retry++)
+        const delay = ceiling * (1 + 2 * Math.random()) / 3
         this.reconnectTimer = window.setTimeout(this.connect, delay)
       }
     }

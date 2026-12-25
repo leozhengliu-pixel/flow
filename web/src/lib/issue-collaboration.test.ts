@@ -83,7 +83,9 @@ describe('issue collaboration provider', () => {
     provider.acknowledgeSnapshot(provider.updateIds())
     expect(provider.updateIds()).toEqual([])
 
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     socket.close()
+    random.mockRestore()
     expect(statuses).toContain('disconnected')
     vi.advanceTimersByTime(400)
     expect(MockWebSocket.instances).toHaveLength(2)
@@ -154,6 +156,41 @@ describe('issue collaboration provider', () => {
     expect(MockWebSocket.instances).toHaveLength(7)
   })
 
+  it('spreads the first reconnect and later attempts even at the backoff cap', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false })
+    const random = vi.spyOn(Math, 'random')
+    const timers = vi.spyOn(window, 'setTimeout')
+    onTestFinished(() => {
+      random.mockRestore()
+      timers.mockRestore()
+      provider.destroy()
+      document.destroy()
+    })
+    provider.start()
+    const samples = Array.from({ length: 7 }, () => [] as number[])
+    for (let i = 0; i < 20; i++) {
+      const socket = MockWebSocket.instances.at(-1)!
+      socket.open()
+      socket.message(JSON.stringify({ type: 'document.sync', documentId: 'document-1', updates: [] }))
+      for (const delays of samples) {
+        random.mockReturnValue((i + 0.5) / 20)
+        const count = MockWebSocket.instances.length
+        MockWebSocket.instances.at(-1)!.close()
+        const delay = Number(timers.mock.calls.at(-1)![1])
+        expect(delay).toBeGreaterThan(0)
+        expect(delay).toBeLessThanOrEqual(10_000)
+        delays.push(delay)
+        vi.advanceTimersByTime(delay)
+        expect(MockWebSocket.instances).toHaveLength(count + 1)
+      }
+    }
+    expect(Math.max(...samples[0])).toBeLessThanOrEqual(800)
+    expect(samples[0].reduce((sum, delay) => sum + delay, 0) / 20).toBeLessThanOrEqual(500)
+    for (const delays of samples) expect(new Set(delays).size).toBeGreaterThanOrEqual(10)
+  })
+
   it('applies edits instantly, seals one body batch after idle, and replays the same frame when an ack is lost', async () => {
     const { IssueCollaborationProvider } = await import('./issue-collaboration')
     const { mergeUpdates } = await import('yjs')
@@ -190,7 +227,9 @@ describe('issue collaboration provider', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(frames(first)).toHaveLength(1)
 
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     first.close()
+    random.mockRestore()
     await vi.advanceTimersByTimeAsync(400)
     const second = sync()
     expect(frames(second)).toEqual(frames(first))
