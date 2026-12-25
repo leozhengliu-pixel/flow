@@ -3,9 +3,41 @@ package store
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
+
+func applicationDocumentFixture(t *testing.T, kept bool) (DatabaseConfig, scaleFixture, *SQLiteStore) {
+	t.Helper()
+	config := preparationDatabase(t)
+	if kept {
+		previous := openCaptureStore(t, config, RecordJournalCaptureTriggers)
+		t.Cleanup(func() { previous.Close() })
+		restoreVersion52Triggers(t, previous)
+	}
+	config.RecordJournalCapture = RecordJournalCaptureApplication
+	f := openJournalScaleDatabase(t, config)
+	if !f.db.appCapture.Load() || f.db.captureTriggers.Load() != kept {
+		t.Fatal("unexpected application capture mode")
+	}
+	ws := f.data.Workspace.URLKey
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "document settings"), ws, "test.settings", "", nil, func(data *domain.Bootstrap) error {
+		if data.WorkspaceSettings.FeatureFlags == nil {
+			data.WorkspaceSettings.FeatureFlags = map[string]bool{}
+		}
+		data.WorkspaceSettings.FeatureFlags["documents"] = true
+		now := time.Now().UTC()
+		data.Documents = append(data.Documents, domain.Document{ID: fencedAttachmentID, SlugID: "upgrade-doc",
+			Title: "Before", Content: "Original", Creator: data.Viewer, Version: 1, CreatedAt: now, UpdatedAt: now})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scaleCompleteWorkspaceCatalog(t, f, ws)
+	view := coldIncrementalReloadedView(t, f, ws)
+	return config, f, view
+}
 
 func TestDocumentAttachmentDuringTriggerSwitchback(t *testing.T) {
 	if journalScaleDatabaseConfig(t).Driver != "mysql" {

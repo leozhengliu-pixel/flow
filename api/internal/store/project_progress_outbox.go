@@ -525,7 +525,7 @@ func (s *SQLiteStore) projectProgressPage(ctx context.Context, job PostCommitJob
 func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob, prefix string) error {
 	// Seek by the project hash. The claimed row is checked explicitly
 	// and never competes for a slot with unclaimed siblings.
-	query := `SELECT q.id,COALESCE(q.source_seq,j.seq),q.data FROM (
+	query := `SELECT q.id,COALESCE(q.source_seq,j.seq),j.id IS NULL,q.data FROM (
 			SELECT id,source_seq,data FROM post_commit_jobs WHERE id=?
 			UNION ALL
 			SELECT * FROM (SELECT id,source_seq,data FROM post_commit_jobs
@@ -539,11 +539,13 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		return err
 	}
 	defer rows.Close()
+	pruned := false
 	for rows.Next() {
 		var key string
 		var seq sql.NullInt64
+		var gone bool
 		var raw []byte
-		if err := rows.Scan(&key, &seq, &raw); err != nil {
+		if err := rows.Scan(&key, &seq, &gone, &raw); err != nil {
 			return err
 		}
 		var source PostCommitJob
@@ -555,7 +557,10 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		}
 		if !seq.Valid {
 			if key == job.ID {
-				return ErrRecordJournalUnavailable
+				if !gone {
+					return ErrRecordJournalUnavailable
+				}
+				pruned = true
 			}
 			continue
 		}
@@ -567,8 +572,25 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		}
 		p.seq = max(p.seq, seq.Int64)
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
+	}
+	if pruned {
+		// A server of an earlier version prunes the journal without saving
+		// this job's cursor. This snapshot contains every event up to the
+		// floor, including the job's own unless it still waits for a number.
+		var floor int64
+		err := tx.QueryRowContext(ctx, `SELECT pruned FROM workspace_record_journal_heads h WHERE workspace_id=?
+			AND NOT EXISTS (SELECT 1 FROM record_journal_event_pending WHERE event_id=?)
+			AND NOT EXISTS (SELECT 1 FROM domain_event_sequencing WHERE workspace_id=? AND event_id=?)`,
+			p.workspaceID, job.Subject, p.workspaceID, job.Subject).Scan(&floor)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && floor == 0 {
+			return ErrRecordJournalUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		p.seq = max(p.seq, floor)
 	}
 	if p.seq == 0 {
 		return ErrRecordJournalUnavailable

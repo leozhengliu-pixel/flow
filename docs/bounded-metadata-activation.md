@@ -118,6 +118,10 @@ triggers, and the account issues no trigger DDL. Startup logs
 database remembers the choice, so later automatic starts keep it.
 
 Application capture needs every writer to run this release or later.
+When upgrading with application capture, or while triggers of an earlier
+release are kept, stop every older server before the first new one starts.
+An older server does not count its workspace settings changes for the new
+servers, so a document save at the same moment could miss them.
 Change canonical tables only through Flow: after editing them with SQL
 outside the application, run `server record-journal-capture resync` so
 every workspace is repaired and clients resynchronize. A write Flow cannot
