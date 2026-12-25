@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -144,6 +145,12 @@ func TestDocumentUploadCommit(t *testing.T) {
 					return pgx.ErrTxCommitRollback
 				}
 			}
+			if name == "install" {
+				// Clear any pending check from an earlier lost reply.
+				if err := s.store.RefreshUnpublishedWorkspace(t.Context(), workspace); err != nil {
+					t.Fatal(err)
+				}
+			}
 			s.store.SetWriteCommitForTesting(t, true, before, commit, name == "install")
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
 			r.SetPathValue("id", doc.ID)
@@ -158,8 +165,20 @@ func TestDocumentUploadCommit(t *testing.T) {
 					t.Errorf("status=%d header=%v body=%s", w.Code, w.Header(), w.Body)
 				}
 			}
-			if calls != 1 || w.Code < 400 || name == "refused" && w.Code != 403 {
+			if calls != 1 {
 				t.Fatalf("attempts=%d status=%d: %s", calls, w.Code, w.Body)
+			}
+			if name == "install" {
+				// SQL confirmed the upload. Only the local copy needs a refresh.
+				var saved domain.Attachment
+				if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.URL != "/uploads/"+objects.key {
+					t.Fatalf("committed upload status=%d: %s", w.Code, w.Body)
+				}
+				if !s.store.WorkspaceUnpublished(workspace) {
+					t.Error("missing refresh mark after failed install")
+				}
+			} else if w.Code < 400 || name == "refused" && w.Code != http.StatusForbidden {
+				t.Fatalf("status=%d: %s", w.Code, w.Body)
 			}
 			if err := s.store.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
 				t.Fatal(err)
