@@ -3792,6 +3792,7 @@ dialect	./internal/store	TestWebhookDeletionWaitsForFailure
 dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
 dialect	./internal/store	TestWebhookFailuresShareRetention
+dialect	./internal/store	TestWebhookFallbackAfterRollback
 dialect	./internal/store	TestWebhookHealthImportedRows
 dialect	./internal/store	TestWebhookHealthPeerProgress
 dialect	./internal/store	TestWebhookHealthReadableAfterSet
