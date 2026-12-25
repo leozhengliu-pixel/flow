@@ -504,6 +504,8 @@ dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestLiveEditAcknowledgedUpdates
 dialect	./cmd/server	TestLiveEditConcurrentDocumentPolicy
 dialect	./cmd/server	TestLiveEditFrameSQLDeadline
+dialect	./cmd/server	TestLiveEditPeerLifecycleNotices
+dialect	./cmd/server	TestLiveEditWorkspaceRefreshRetry
 dialect	./cmd/server	TestLoadedTeamNeverDecidesIssueAccess
 dialect	./cmd/server	TestLocalStoreIssuePageResetsRacedCheckpoint
 dialect	./cmd/server	TestLocalStoreIssueWriteReplay

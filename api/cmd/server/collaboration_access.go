@@ -344,8 +344,15 @@ func (s *server) runSocketAccessChecks(ctx context.Context, workspace string) {
 			if ctx.Err() != nil {
 				return
 			}
+			// An incomplete refresh cannot decide access. Stop delivery
+			// and ask editors to reconnect on temporary failures.
+			retry := storeReadRetryAfter(err) > 0
 			for _, item := range s.realtime.socketAccessWork(workspace, *scope) {
-				s.realtime.revokeSocketCredential(item.client)
+				if retry && item.client.closeForRetry != nil {
+					item.client.closeForRetry()
+				} else {
+					item.client.cancel()
+				}
 			}
 			continue
 		}
