@@ -2054,6 +2054,7 @@ dialect	./internal/store	TestProjectVisibilityLargeHeader
 dialect	./internal/store	TestProjectVisibilityLiteral
 dialect	./internal/store	TestProjectVisibilityWarmReloadBound
 dialect	./internal/store	TestProjectionScalarAdmission
+dialect	./internal/store	TestProviderMembershipKeepsSuspension
 dialect	./internal/store	TestPublicationActualAdmission
 dialect	./internal/store	TestPublicationAdmissionFailureOwnership
 dialect	./internal/store	TestPublicationInvalidUTF8DirectoryAdmission

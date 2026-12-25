@@ -912,12 +912,28 @@ func (s *SQLiteStore) UnlinkAuthIdentity(ctx context.Context, userID, identityID
 	return nil
 }
 
+// EnsureWorkspaceMembership adds a person who signs in through the workspace's
+// identity provider. A suspended member stays suspended: only an administrator
+// or an invitation brings them back.
 func (s *SQLiteStore) EnsureWorkspaceMembership(ctx context.Context, workspaceID, userID string) error {
-	if err := s.refuseErasedMember(ctx, s.db, workspaceID, userID); err != nil {
-		return err
-	}
-	now := formatStoredTime(time.Now())
-	_, err := s.db.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET status='active',last_seen_at=excluded.last_seen_at`, workspaceID, userID, "member", "active", now, now)
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		now := formatStoredTime(time.Now())
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, workspaceID, userID, "member", "active", now, now); err != nil {
+			return err
+		}
+		// Read under the row's lock, after an erasure or suspension that held it.
+		if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
+			return err
+		}
+		var status string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, workspaceID, userID).Scan(&status); err != nil {
+			return err
+		}
+		if status != "active" {
+			return ErrAuthForbidden
+		}
+		return nil
+	})
 	if err == nil {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	}

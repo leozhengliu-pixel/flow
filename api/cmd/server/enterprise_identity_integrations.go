@@ -497,7 +497,10 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if autoProvision {
-		if err = s.store.EnsureWorkspaceMembership(ctx, workspaceID, session.User.ID); err != nil {
+		if err = s.store.EnsureWorkspaceMembership(ctx, workspaceID, session.User.ID); errors.Is(err, store.ErrAuthForbidden) {
+			writeError(w, http.StatusForbidden, "workspace access is suspended")
+			return
+		} else if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not grant workspace access")
 			return
 		}
