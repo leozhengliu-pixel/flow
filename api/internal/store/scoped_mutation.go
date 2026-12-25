@@ -466,6 +466,9 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
 			return err
 		}
+		if err := lockCreationMetadata(ctx, tx, workspaceKey, stored, next, loaded); err != nil {
+			return err
+		}
 		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, nil)
 		if err != nil {
 			return err

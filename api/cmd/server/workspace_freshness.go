@@ -85,7 +85,7 @@ func (s *server) advanceOwn(workspace string, n int64, event domain.RealtimeEven
 	if v.applied[workspace] != n-1 {
 		return
 	}
-	if (event.Type == "user_settings.updated" || event.Type == "pulse.summary_scheduled") && s.store != nil && s.store.WorkspaceNeedsRefresh(workspace) {
+	if (event.Type == "user_settings.updated" || event.Type == "pulse.summary_scheduled" || event.Type == "oauth_authorization.revoked") && s.store != nil && s.store.WorkspaceNeedsRefresh(workspace) {
 		return
 	}
 	if event.Type == "project.updated" && s.store.BoundedMetadataEnabled() && !s.store.InstalledProjectEvent(workspace, event.ID) {
@@ -153,8 +153,27 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	// the default one. The request itself keeps its empty key: public routes
 	// answer it differently from a request that names a workspace.
 	if workspace == "" && s.authDisabled && s.store != nil {
+		key := s.store.DefaultWorkspaceKey()
+		err := s.ensureCurrentNamedWorkspace(ctx, key)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Another server removed or renamed the default workspace. The request
+		// named none, so it reads the one that is the default without it.
+		if s.store.DefaultWorkspaceKey() == key {
+			reload, cancel := context.WithTimeout(ctx, workspaceFreshnessTimeout)
+			err = s.store.ReloadAllWorkspaces(reload)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
 		workspace = s.store.DefaultWorkspaceKey()
 	}
+	return s.ensureCurrentNamedWorkspace(ctx, workspace)
+}
+
+func (s *server) ensureCurrentNamedWorkspace(ctx context.Context, workspace string) error {
 	if workspace == "" {
 		return nil
 	}

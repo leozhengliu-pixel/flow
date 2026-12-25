@@ -56,6 +56,58 @@ func TestProjectCreateWithoutAuthenticationUsesFirstTeam(t *testing.T) {
 	}
 }
 
+// Without sign-in every team is open, one that the default viewer never joined
+// included. A team that does not exist is a wrong request, not a refusal.
+func TestProjectEditsWithoutAuthenticationInAnyTeam(t *testing.T) {
+	f := apiKeyScopeFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws, viewer := f.data.Workspace.URLKey, f.data.Viewer
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), viewer)), ws, "test.closed_team", "", nil, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, domain.Team{ID: "closed-team", Key: "CLO", Name: "Closed", Private: true})
+		data.TeamSettings["closed-team"] = domain.TeamSettings{TeamID: "closed-team", Access: "private"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := &server{store: f.repository, uploadPath: t.TempDir(), authDisabled: true}
+	send := func(serverViewer bool, method, path, body string, values map[string]string, handle http.HandlerFunc) *httptest.ResponseRecorder {
+		ctx := context.WithValue(t.Context(), workspaceKeyContextKey{}, ws)
+		ctx = store.ContextWithActor(context.WithValue(ctx, authUserContextKey{}, viewer), viewer)
+		if serverViewer {
+			ctx = store.ContextWithServerViewer(ctx, viewer)
+		}
+		ctx, finish := beginMetadataOutputReads(store.WithColdWork(ctx, "request without authentication"))
+		defer finish()
+		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		for name, value := range values {
+			r.SetPathValue(name, value)
+		}
+		w := httptest.NewRecorder()
+		handle(w, r)
+		return w
+	}
+	const closed = `{"name":"In a closed team","teamIds":["closed-team"]}`
+	if w := send(false, http.MethodPost, "/api/projects", closed, nil, service.createProject); w.Code != http.StatusForbidden {
+		t.Fatalf("an ordinary actor outside the team: %d %s", w.Code, w.Body)
+	}
+	w := send(true, http.MethodPost, "/api/projects", closed, nil, service.createProject)
+	var project domain.Project
+	if err := json.Unmarshal(w.Body.Bytes(), &project); err != nil || w.Code != http.StatusCreated || !slices.Equal(project.TeamIDs, []string{"closed-team"}) {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if w := send(true, http.MethodPost, "/api/projects", `{"name":"Nowhere","teamIds":["absent-team"]}`, nil, service.createProject); w.Code != http.StatusBadRequest {
+		t.Errorf("unknown team: %d %s", w.Code, w.Body)
+	}
+	path := "/api/projects/" + project.ID + "/resources"
+	w = send(true, http.MethodPost, path, `{"url":"https://example.test/plan"}`, map[string]string{"id": project.ID}, service.createProjectResource)
+	var resource domain.ProjectResource
+	if err := json.Unmarshal(w.Body.Bytes(), &resource); err != nil || w.Code != http.StatusCreated || resource.ID == "" {
+		t.Fatalf("add a link: %d %s", w.Code, w.Body)
+	}
+	if w := send(true, http.MethodDelete, path+"/"+resource.ID, "", map[string]string{"id": project.ID, "resourceId": resource.ID}, service.deleteProjectResource); w.Code != http.StatusNoContent {
+		t.Errorf("remove the link: %d %s", w.Code, w.Body)
+	}
+}
+
 // outageContext belongs to a request whose database stops answering on demand.
 type outageContext struct {
 	context.Context

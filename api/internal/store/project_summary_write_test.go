@@ -106,6 +106,51 @@ func TestProjectScopedSummaryRetryAndPublication(t *testing.T) {
 	}
 }
 
+// A project deleted between the callback and its locks is an unknown project,
+// not a busy database. Someone who lost access meanwhile learns nothing.
+func TestProjectScopedSummaryDeletedProject(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "member", true: "signed out"}[revoked], func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			_, token, err := f.createSession(t.Context(), f.data.Viewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithProjectResourceSession(summaryEditContext(t.Context(), f.data.Viewer), token, allowProjectFixtureMethod)
+			unknown := errors.New("unknown project")
+			calls, missing := 0, 0
+			summary := "deleted meanwhile"
+			err = view.MutateWorkspaceScoped(ctx, ws, "project.updated", summaryProjectID, domain.ProjectMutationInput{Summary: &summary}, MetadataRecordScope{Write: []RecordKey{{"projects", summaryProjectID}}}, func(data *domain.Bootstrap) error {
+				if calls++; len(data.Projects) == 0 {
+					missing++
+					return unknown
+				}
+				tx := beginFenceTx(t, f.SQLiteStore)
+				if _, err := tx.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", ws, summaryProjectID); err != nil {
+					return err
+				}
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+				if revoked {
+					if err := f.Logout(t.Context(), token); err != nil {
+						return err
+					}
+				}
+				data.Projects[0].Summary, data.Projects[0].UpdatedAt = summary, time.Now().UTC()
+				return nil
+			})
+			want, answered := unknown, 1
+			if revoked {
+				want, answered = ErrAuthForbidden, 0
+			}
+			if !errors.Is(err, want) || errors.Is(err, ErrDatabaseWriteBusy) || calls != 1+answered || missing != answered {
+				t.Fatalf("callbacks=%d without the project=%d err=%v", calls, missing, err)
+			}
+		})
+	}
+}
+
 // Reproduce a commit during preparation, before the local write lock.
 // Distinguish another user's edit on a different project from
 // an update to our own project. Only the winning attempt may publish.

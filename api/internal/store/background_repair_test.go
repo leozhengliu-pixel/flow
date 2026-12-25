@@ -256,6 +256,27 @@ func TestBackgroundRepairCatalogRemoval(t *testing.T) {
 	}
 }
 
+// A writer can commit just before the removal and mark its missed installation
+// while the catalog is being replaced. No later write or reader has to come.
+func TestBackgroundRepairMarkDuringCatalogRemoval(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	removeRepairWorkspace(t, f, ws)
+	err := view.loadResidentWorkspaces(t.Context(), func(ctx context.Context) error {
+		if !view.InstalledWorkspaceForTesting(ws) {
+			t.Error("the copy is gone already")
+		}
+		view.markUnpublished(ws)
+		return view.writeMu.LockContext(ctx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view.workerOwner().workers.Wait()
+	if view.WorkspaceUnpublished(ws) || view.InstalledWorkspaceForTesting(ws) {
+		t.Fatal("the removed workspace is still marked")
+	}
+}
+
 func TestBackgroundRepairFirstLoad(t *testing.T) {
 	for _, path := range []string{"settled", "missed", "removed"} {
 		t.Run(path, func(t *testing.T) {

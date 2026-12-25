@@ -123,6 +123,35 @@ func cycleIssueScope(ctx context.Context, allCycles bool, teams func(domain.Boot
 	}})
 }
 
+// cycleScheduleScope loads the issues that maintenance at now moves. Only
+// transitions out of an ended cycle migrate issues: the current cycle's, or,
+// after a long pause, an upcoming cycle whose days are already over too. The
+// same pass can only start a cycle in another team. An issue edit locks the
+// cycle it enters before the issue, so these cycles are locked first here too.
+func cycleScheduleScope(data domain.Bootstrap, now time.Time) store.MutationScope {
+	migrates := map[string]bool{}
+	for _, team := range data.Teams {
+		if cycleScheduleDue(&data, team.ID, now) {
+			migrates[team.ID] = cycleScheduleMigrates(&data, team.ID, now)
+		}
+	}
+	left, changed := []string{}, []string{}
+	for _, cycle := range data.Cycles {
+		moves, due := migrates[cycle.TeamID]
+		if !due || cycle.Status != "current" && cycle.Status != "upcoming" {
+			continue
+		}
+		changed = append(changed, cycle.ID)
+		if moves {
+			left = append(left, cycle.ID)
+		}
+	}
+	if len(left) == 0 {
+		return store.MutationScope{}
+	}
+	return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "cycle_id", Values: left}}, Retires: retiredRecords("cycles", changed...)}
+}
+
 func retiredRecords(kind string, ids ...string) []store.RecordKey {
 	keys := make([]store.RecordKey, len(ids))
 	for i, id := range ids {

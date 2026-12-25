@@ -132,3 +132,64 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 		})
 	}
 }
+
+// A new workspace delivers daily, its people have no time zone of their own,
+// and its team has one. The first tick stores the cursors; every later tick
+// writes only that row and must not take the loaded feed for a changed zone.
+func TestPulseScheduleTeamTimezone(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, writer)
+	ctx := t.Context()
+	ws, id, team := f.data.Workspace.URLKey, f.data.Viewer.ID, f.data.Teams[0].ID
+	if err := writer.MutateWorkspace(workspaceFixtureContext(ctx), ws, "workspace.updated", "", nil, func(data *domain.Bootstrap) error {
+		if zone := data.UserSettings[id].Timezone; zone != "" {
+			t.Errorf("default personal time zone = %q", zone)
+		}
+		if zone := data.TeamSettings[team].Timezone; zone != "Etc/UTC" {
+			t.Errorf("default team time zone = %q", zone)
+		}
+		data.Projects = append(data.Projects, domain.Project{ID: "scheduled-" + id, Name: "Scheduled project", TeamIDs: []string{team}, MemberIDs: []string{id}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer := openScaleServerTestStore(t, config)
+	locks := 0
+	peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		locks++
+		return apply()
+	}))
+	scheduler := &server{store: peer}
+	end := time.Date(2026, 11, 16, 6, 0, 0, 0, time.UTC)
+	for day := range 3 {
+		end := end.AddDate(0, 0, day)
+		update := "update-" + strconv.Itoa(day)
+		if err := writer.MutateWorkspace(workspaceFixtureContext(ctx), ws, "workspace.updated", "", nil, func(data *domain.Bootstrap) error {
+			if data.ProjectUpdates == nil {
+				data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+			}
+			project := "scheduled-" + id
+			data.ProjectUpdates[project] = append([]domain.ProjectUpdate{{ID: update, ProjectID: project, Body: "Update", User: domain.User{ID: "writer"}, CreatedAt: end.Add(-time.Hour)}}, data.ProjectUpdates[project]...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		locks = 0
+		if err := scheduler.preparePulseSummaries(ctx, ws, end.Add(time.Hour)); err != nil {
+			t.Fatalf("tick %d: %v", day, err)
+		}
+		if day > 0 && locks != 0 {
+			t.Fatalf("tick %d took the workspace lock %d times", day, locks)
+		}
+		rows, err := writer.ReadCanonicalRecords(ctx, ws, []store.RecordKey{{Kind: "settings", ID: "pulseDeliveryCursors"}}, "detail")
+		var cursors map[string]time.Time
+		if err != nil || len(rows.Items) != 1 || json.Unmarshal(rows.Items[0].Data, &cursors) != nil || !cursors[id].Equal(end) {
+			t.Fatalf("tick %d left the cursor at %v (%v)", day, cursors[id], err)
+		}
+		n, err := writer.NotificationRecord(ctx, ws, id, "pulse_"+id+"_"+strconv.FormatInt(end.Unix(), 10))
+		if err != nil || n.Payload == nil || !slices.Equal(n.Payload.UpdateIDs, []string{update}) {
+			t.Fatalf("tick %d has no summary of its update (%v)", day, err)
+		}
+	}
+}

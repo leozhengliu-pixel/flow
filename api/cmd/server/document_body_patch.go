@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -192,35 +193,64 @@ type documentBodyHead struct {
 	role           string
 }
 
+// documentBodySnapshot reads the access to one document and checks that it still
+// holds. The policy also moves for people who have nothing to do with the
+// document, so read it again as often as BeginDocumentDetailRead does. There is
+// no read when the documents are not stored as rows.
+func (s *server) documentBodySnapshot(ctx context.Context, workspace, id, userID string) (*store.IssueReadSnapshot, domain.Bootstrap, error) {
+	first := ""
+	for attempt := 1; ; attempt++ {
+		fields := store.WriteCollections{Documents: true}
+		read, err := s.store.BeginIssueReadSnapshot(ctx, workspace, &fields)
+		if err != nil {
+			return nil, domain.Bootstrap{}, err
+		}
+		workspaceID, _ := read.Authority()
+		if attempt == 1 {
+			first = workspaceID
+		} else if workspaceID != first {
+			read.Close()
+			return nil, domain.Bootstrap{}, store.ErrAuthForbidden
+		}
+		if fields.NeedsInstalledWrite() {
+			read.Close()
+			return nil, domain.Bootstrap{}, nil
+		}
+		data, err := read.DocumentSaveAccess(workspace, userID, id, nil)
+		if err == nil {
+			_, err = read.End()
+		}
+		if err == nil {
+			err = read.Validate()
+		}
+		if err == nil {
+			return read, data, nil
+		}
+		read.Close()
+		if !errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAuthForbidden) || attempt == 3 {
+			return nil, domain.Bootstrap{}, err
+		}
+	}
+}
+
 // Return only the body fence. Keep the permission projection and any
 // retained document strings inside their read lifetime.
 func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID string, key *domain.APIKey) (documentBodyHead, error) {
 	var data domain.Bootstrap
 	snapshot := s.store.DocumentPointSaveEnabled() && key == nil
 	if snapshot {
-		fields := store.WriteCollections{Documents: true}
-		read, err := s.store.BeginIssueReadSnapshot(ctx, workspace, &fields)
+		read, access, err := s.documentBodySnapshot(ctx, workspace, id, userID)
 		if err != nil {
 			return documentBodyHead{}, err
 		}
-		if fields.NeedsInstalledWrite() {
-			read.Close()
+		if read == nil {
 			if err := s.ensureCurrentWorkspace(ctx, workspace); err != nil {
 				return documentBodyHead{}, err
 			}
 			snapshot = false
 		} else {
 			defer read.Close()
-			data, err = read.DocumentSaveAccess(workspace, userID, id, nil)
-			if err != nil {
-				return documentBodyHead{}, err
-			}
-			if _, err := read.End(); err != nil {
-				return documentBodyHead{}, err
-			}
-			if err := read.Validate(); err != nil {
-				return documentBodyHead{}, err
-			}
+			data = access
 		}
 	}
 	if !snapshot {

@@ -755,7 +755,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	s.changeLogMinRows.Store(DefaultChangeLogMinRows)
 	notify := s.publishNotificationSignals
 	s.db.notified.Store(&notify)
-	startupCtx := telemetry.WithRecorder(ctx, config.Telemetry)
+	startupCtx := context.WithValue(telemetry.WithRecorder(ctx, config.Telemetry), heldStartupLockKey{}, startup)
 	s.lifecycle, s.stopLifecycle = context.WithCancel(telemetry.WithRecorder(context.Background(), config.Telemetry))
 	// Startup runs schema checks, loads workspace metadata and applies
 	// idempotent data migrations. Stage timings are logged for slow opens.
@@ -923,9 +923,10 @@ func databaseConnection(config DatabaseConfig, driver string) (sqlDriver, dsn, s
 // WithStartupLock runs action while no other server on this database runs
 // startup schema or seed work. It is for one-off startup tasks that write
 // shared rows (for example installing built-in applications); waiting
-// servers then see the result instead of racing to create the same rows.
+// servers then see the result instead of racing to create the same rows. A
+// repair during startup itself runs under the lock startup already holds.
 func (s *SQLiteStore) WithStartupLock(ctx context.Context, name string, action func(context.Context) error) error {
-	if s.startupLock == nil {
+	if held, _ := ctx.Value(heldStartupLockKey{}).(*startupLock); s.startupLock == nil || held.held() {
 		return action(ctx)
 	}
 	backend, err := s.startupLock(ctx)

@@ -1,6 +1,8 @@
 package store
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -235,5 +237,20 @@ func TestInitiativeLinkRepairConcurrentRemoval(t *testing.T) {
 		if len(stored[side[2]]) != 0 {
 			t.Errorf("%s names %v after the removal", side[2], stored[side[2]])
 		}
+	}
+}
+
+// The refresh after a conflict takes a limited number of records, so a project
+// that lost many links counts once.
+func TestInitiativeLinkConflictNamesProjectsOnce(t *testing.T) {
+	basis := &initiativeLinkBasis{}
+	for i := range MetadataRecordBatchMaxKeys + 1 {
+		basis.links = append(basis.links, initiativeLink{"many", fmt.Sprintf("initiative-%d", i)})
+	}
+	basis.links = append(basis.links, initiativeLink{"kept", "initiative-0"}, initiativeLink{"gone", "initiative-0"})
+	err := basis.check([]domain.Project{{ID: "many"}, {ID: "kept", Initiatives: []string{"initiative-0"}}})
+	var conflict *metadataConflictError
+	if !errors.As(err, &conflict) || !slices.Equal(conflict.keys, []metadataRecordKey{{"projects", "many"}, {"projects", "gone"}}) {
+		t.Fatalf("conflict = %+v (%v)", conflict, err)
 	}
 }

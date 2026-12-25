@@ -86,6 +86,22 @@ type startupLock struct {
 	once     sync.Once
 }
 
+// heldStartupLockKey carries the lock of the startup that a context belongs to.
+type heldStartupLockKey struct{}
+
+// held reports whether l was acquired and not released since.
+func (l *startupLock) held() bool {
+	if l == nil {
+		return false
+	}
+	select {
+	case <-l.stop:
+		return false
+	default:
+		return true
+	}
+}
+
 // acquireStartupLock waits until backend's lock is free, logging who holds
 // it, and fails with ErrStartupLockTimeout after options.timeout.
 func acquireStartupLock(ctx context.Context, backend startupLockBackend, options startupLockOptions) (*startupLock, error) {

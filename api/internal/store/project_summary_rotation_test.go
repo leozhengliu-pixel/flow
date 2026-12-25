@@ -373,11 +373,33 @@ func TestProjectScopedSummaryRotationRevoked(t *testing.T) {
 // An already stale directory must be refreshable by the authenticated edit.
 // In contrast, a profile changed during the callback must abort that write.
 func TestProjectScopedSummaryRotationProfileRefresh(t *testing.T) {
+	for _, change := range []string{"profile", "confirmed address", "new address"} {
+		t.Run(change, func(t *testing.T) { testSummaryRotationRefresh(t, change) })
+	}
+}
+
+func testSummaryRotationRefresh(t *testing.T, change string) {
 	f, _, ws := coldIncrementalFixture(t)
 	ctx := t.Context()
 	actor, token := rotationMember(t, f, true)
-	actor, err := f.UpdateProfile(ctx, actor.ID, "new display", "new username", "")
+	var err error
+	switch change {
+	case "profile":
+		_, err = f.UpdateProfile(ctx, actor.ID, "new display", "new username", "")
+	case "confirmed address":
+		// As VerifyEmail stores it, in either direction.
+		verified := any(formatStoredTime(time.Now()))
+		if actor.EmailVerified {
+			verified = nil
+		}
+		_, err = f.db.ExecContext(ctx, "UPDATE auth_users SET email_verified_at=? WHERE id=?", verified, actor.ID)
+	case "new address":
+		_, err = f.db.ExecContext(ctx, "UPDATE auth_users SET email=? WHERE id=?", actor.ID+"-new@example.test", actor.ID)
+	}
 	if err != nil {
+		t.Fatal(err)
+	}
+	if actor, err = f.authUserByID(ctx, actor.ID); err != nil {
 		t.Fatal(err)
 	}
 	view := coldIncrementalReloadedView(t, f, ws)

@@ -774,6 +774,7 @@ dialect	./cmd/server	TestNotificationReadCallerEffects
 dialect	./cmd/server	TestOAuthApplicationByClientIDRoutes
 dialect	./cmd/server	TestOAuthAuthorityAndWorkspaceIsolation
 dialect	./cmd/server	TestOAuthAuthorizationRevocationOnReplicaBehind
+dialect	./cmd/server	TestOAuthAuthorizationRevocationWorkspaceGone
 dialect	./cmd/server	TestOAuthColdRoutes
 dialect	./cmd/server	TestOAuthConsentLargeTeamSettings
 dialect	./cmd/server	TestOAuthMetadataBudget
@@ -826,6 +827,7 @@ dialect	./cmd/server	TestProjectEditFromAnswerKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditTeamAccessChange
 dialect	./cmd/server	TestProjectEditWithoutAccess
+dialect	./cmd/server	TestProjectEditsWithoutAuthenticationInAnyTeam
 dialect	./cmd/server	TestProjectFrameAccessRace
 dialect	./cmd/server	TestProjectFrameAfterBuild
 dialect	./cmd/server	TestProjectFrameBeforeBuild
@@ -877,6 +879,7 @@ dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseScheduleFencedPeers
 dialect	./cmd/server	TestPulseScheduleIdleReplica
 dialect	./cmd/server	TestPulseSchedulePeerDisabled
+dialect	./cmd/server	TestPulseScheduleTeamTimezone
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
 dialect	./cmd/server	TestPulseSummaryPeerCommit
@@ -930,6 +933,7 @@ dialect	./cmd/server	TestReleaseSlugNormalization
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
 dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
+dialect	./cmd/server	TestRemovedDefaultWorkspaceOnPeer
 dialect	./cmd/server	TestRemovedRelationChecksEpoch
 dialect	./cmd/server	TestRemovedRelationNeedsSightOfBothIssues
 dialect	./cmd/server	TestRequestActorDifferential
@@ -1395,6 +1399,7 @@ dialect	./cmd/server	TestSlackNoticeGoesToTheConnector
 dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
+dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStoredViewerAcrossSummarySwitch
@@ -1700,6 +1705,7 @@ dialect	./internal/store	TestBackgroundRepairCoverage
 dialect	./internal/store	TestBackgroundRepairFirstLoad
 dialect	./internal/store	TestBackgroundRepairFollowedSave
 dialect	./internal/store	TestBackgroundRepairLateSave
+dialect	./internal/store	TestBackgroundRepairMarkDuringCatalogRemoval
 dialect	./internal/store	TestBackgroundRepairMissingWorkspace
 dialect	./internal/store	TestBackgroundRepairMovedRevision
 dialect	./internal/store	TestBackgroundRepairNeedsReader
@@ -2777,6 +2783,7 @@ dialect	./internal/store	TestPointProjectArchiveMixedPrefix
 dialect	./internal/store	TestPointProjectArchivePeerCompletedPrefix
 dialect	./internal/store	TestPointProjectArchiveRechecksInputs
 dialect	./internal/store	TestPointProjectCreateAfterUnrelatedPeerCommit
+dialect	./internal/store	TestPointProjectCreateApplicationAttribution
 dialect	./internal/store	TestPointProjectCreateApplicationHome
 dialect	./internal/store	TestPointProjectCreateDefaultTeam
 dialect	./internal/store	TestPointProjectCreateFirstStatus
@@ -2904,6 +2911,7 @@ dialect	./internal/store	TestProjectProgressOutboxWorkspaceRename
 dialect	./internal/store	TestProjectProgressPinnedSnapshot
 dialect	./internal/store	TestProjectProgressRefreshAfterBusyWriter
 dialect	./internal/store	TestProjectProgressRefreshOutsideLock
+dialect	./internal/store	TestProjectProgressStartupRepairsJournalGap
 dialect	./internal/store	TestProjectProgressStoreAuthorization
 dialect	./internal/store	TestProjectQueryCacheDifferential
 dialect	./internal/store	TestProjectQueryCacheReadGuards
@@ -2913,6 +2921,7 @@ dialect	./internal/store	TestProjectScopedSummaryActorOnly
 dialect	./internal/store	TestProjectScopedSummaryAuthority
 dialect	./internal/store	TestProjectScopedSummaryBehindPeer
 dialect	./internal/store	TestProjectScopedSummaryCreatorEvidence
+dialect	./internal/store	TestProjectScopedSummaryDeletedProject
 dialect	./internal/store	TestProjectScopedSummaryDeliveryOverlap
 dialect	./internal/store	TestProjectScopedSummaryEligibility
 dialect	./internal/store	TestProjectScopedSummaryEpoch
@@ -3742,6 +3751,7 @@ dialect	./internal/store	TestTeamSetupPeerBeforeCreate
 dialect	./internal/store	TestTeamStartupArchiveBurst
 dialect	./internal/store	TestTeamStartupBuiltinRefresh
 dialect	./internal/store	TestTeamVisibilityIndexDifferential
+dialect	./internal/store	TestTemplatedCreationLockOrder
 dialect	./internal/store	TestThreadWriterDifferential
 dialect	./internal/store	TestThreadWriterRejectsOtherEdits
 dialect	./internal/store	TestTimestampInputsForeignConcurrentAndCancellation

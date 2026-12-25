@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -414,6 +415,30 @@ func TestPointProjectCreateApplicationHome(t *testing.T) {
 	var count int
 	if err := view.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", workspace, "cancelled-project").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("unexpected project rows=%d err=%v", count, err)
+	}
+}
+
+// A project that an application creates for a person names the application.
+func TestPointProjectCreateApplicationAttribution(t *testing.T) {
+	ctx, f, view, workspace, _ := pointProjectApplicationFixture(t)
+	actor := f.data.Viewer
+	actor.Via = &domain.ActorBot{ID: "fixture-client", Type: domain.ActorBotTypeOAuthApplication, Name: "Project fixture"}
+	ctx = ContextWithActor(ctx, actor)
+	calls := 0
+	err := view.CreateProjectRecord(ctx, workspace, domain.ProjectMutationInput{}, func(data *domain.Bootstrap, position *float64) (string, error) {
+		calls++
+		if position == nil {
+			return "", ErrBoundedMetadataCoverage
+		}
+		if data.Viewer.ID != actor.ID || !reflect.DeepEqual(data.Viewer.Via, actor.Via) || data.Viewer.Via == actor.Via {
+			t.Errorf("callback viewer %q acts via %+v", data.Viewer.ID, data.Viewer.Via)
+		}
+		now := time.Now().UTC()
+		data.Projects = []domain.Project{{ID: "attributed-project", Name: "attributed-project", Position: *position, CreatedAt: now, UpdatedAt: now}}
+		return "attributed-project", nil
+	})
+	if err != nil || calls != 1 {
+		t.Fatalf("callbacks=%d err=%v", calls, err)
 	}
 }
 
