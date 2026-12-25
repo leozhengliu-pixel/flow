@@ -194,7 +194,8 @@ func TestLiveEditConcurrentDocumentPolicy(t *testing.T) {
 }
 
 // Keep the write pool occupied with transactions paused before their first
-// read. Cancel all of them before allowing any registration to complete.
+// read. A repeated registration opens one only to add a missing seed, after an
+// initial read outside it. Cancel all of them before any can complete.
 func holdLiveEditPool(t *testing.T, repo *store.SQLiteStore, workspace, record string) func() {
 	t.Helper()
 	size := repo.TelemetryStats(true).DB[0].MaxOpen
@@ -211,11 +212,16 @@ func holdLiveEditPool(t *testing.T, repo *store.SQLiteStore, workspace, record s
 	ready := make(chan struct{}, size)
 	for range size {
 		workers.Go(func() {
+			first := true
 			observed := store.WithSQLStatementObserver(ctx, func(string) {
+				if first {
+					first = false
+					return
+				}
 				ready <- struct{}{}
 				<-ctx.Done()
 			})
-			if err := repo.RegisterDocumentBodyGeneration(observed, workspace, record, record, nil); ctx.Err() == nil {
+			if err := repo.RegisterDocumentBodyGeneration(observed, workspace, record, record, []byte("held")); ctx.Err() == nil {
 				t.Errorf("unexpected end of pool reservation: %v", err)
 			}
 		})
