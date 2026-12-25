@@ -147,3 +147,34 @@ func TestSQLiteUncontendedLateWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSQLiteWriterLateAdmission(t *testing.T) {
+	s, err := OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "late.db"), MaxOpenConns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	held, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	// The admission window has closed, but the second connection is free.
+	waits := s.db.Stats().WaitCount
+	edit, _ := WithInteractiveWrite(ctx, time.Now())
+	tx, err := s.db.BeginTx(edit, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	full, _ := WithInteractiveWrite(ctx, time.Now())
+	if extra, err := s.db.BeginTx(full, nil); err == nil {
+		extra.Rollback()
+		t.Fatal("admitted a third transaction")
+	} else if !errors.Is(err, ErrWriteLockBusy) || ctx.Err() != nil || s.db.Stats().WaitCount != waits {
+		t.Fatalf("full pool admission: %v, request error: %v, waits: %d", err, ctx.Err(), s.db.Stats().WaitCount-waits)
+	}
+}

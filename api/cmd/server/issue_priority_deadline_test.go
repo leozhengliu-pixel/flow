@@ -23,6 +23,7 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 		{"disabled", 2, 0},
 		{"triage", 2, 60},
 		{"existing deadline", 2, 90},
+		{"added deadline", 1, 60},
 	} {
 		t.Run(tc.change, func(t *testing.T) {
 			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
@@ -34,6 +35,7 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 			first := domain.SLARule{ID: "first", Enabled: true, TeamIDs: []string{team}, Filters: map[string]any{"priority": 2}, TargetMinutes: 60}
 			second := domain.SLARule{ID: "second", Enabled: true, TargetMinutes: 120, Filters: first.Filters}
 			other := domain.SLARule{ID: "other", Enabled: true, TeamIDs: []string{"another-team"}, TargetMinutes: 10}
+			prior := domain.IssueSLA{ID: "prior", IssueID: issue.ID, RuleID: first.ID, Status: "active", StartedAt: now, DueAt: now.Add(90 * time.Minute)}
 			write := func(seed bool) {
 				t.Helper()
 				seedCtx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "cycleSettings", "slaRules", "issueSlas", "settings", "workspaceSettings")
@@ -46,6 +48,10 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 						}
 						data.CycleSettings[team] = domain.CycleSettings{Enabled: false}
 						data.SLARules = []domain.SLARule{first, second, other}
+						if tc.change == "existing deadline" {
+							data.IssueSLAs = []domain.IssueSLA{prior}
+							data.IssueSLAs[0].DueAt = now.Add(45 * time.Minute)
+						}
 						if tc.change == "added" {
 							data.SLARules = data.SLARules[1:]
 						}
@@ -72,7 +78,9 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 					case "triage":
 						data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
 					case "existing deadline":
-						data.IssueSLAs = append(data.IssueSLAs, domain.IssueSLA{ID: "prior", IssueID: issue.ID, RuleID: first.ID, Status: "active", StartedAt: now, DueAt: now.Add(90 * time.Minute)})
+						data.IssueSLAs[0].DueAt = prior.DueAt
+					case "added deadline":
+						data.IssueSLAs = append(data.IssueSLAs, prior)
 					}
 					return nil
 				})
@@ -131,6 +139,18 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 			}
 			if err != nil || got.Priority != 2 || attempts != tc.attempts || calls != 1 || !due.Equal(want) || triage != (tc.change == "triage") {
 				t.Fatalf("attempts=%d calls=%d priority=%d deadline=%v triage=%t err=%v", attempts, calls, got.Priority, due, triage, err)
+			}
+			// The edit rechecks deadlines it retained. Its callback can compute
+			// a new deadline, but the ticker sees only the stored agreement.
+			if tc.change == "existing deadline" || tc.change == "added deadline" {
+				if err := repo.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+				stored := advancedScheduleNative(t, repo, ws).IssueSLAs
+				if len(stored) != 1 || stored[0].ID != prior.ID || stored[0].IssueID != issue.ID ||
+					stored[0].RuleID != first.ID || stored[0].Status != "active" || !stored[0].DueAt.Equal(prior.DueAt) {
+					t.Fatalf("stored deadlines: %+v", stored)
+				}
 			}
 		})
 	}

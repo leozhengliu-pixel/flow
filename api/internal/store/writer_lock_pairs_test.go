@@ -276,7 +276,7 @@ func TestWriterPairLabelIssue(t *testing.T) {
 				payload := domain.BatchIssueUpdateInput{IssueIDs: []string{f.issue.ID}, Update: input}
 				return f.view.mutateBoundedIssueBatch(ctx, f.workspace, "issue.batch_updated", payload, func(data *domain.Bootstrap) (string, error) {
 					data.Issues[0].Labels = []domain.IssueLabel{{ID: label}}
-					return f.issue.ID, nil
+					return idgen.New("issue_batch_"), nil
 				})
 			})
 		})

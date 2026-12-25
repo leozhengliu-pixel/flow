@@ -3152,6 +3152,7 @@ dialect	./internal/store	TestSQLiteUncontendedLateWrite
 dialect	./internal/store	TestSQLiteUnpackBeforeEventMigration
 dialect	./internal/store	TestSQLiteWritePreparationWithBusySnapshots
 dialect	./internal/store	TestSQLiteWriterAdmission
+dialect	./internal/store	TestSQLiteWriterLateAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
 dialect	./internal/store	TestSQLiteWriterPriority
 dialect	./internal/store	TestSavedSettingsReadReleasesBudget

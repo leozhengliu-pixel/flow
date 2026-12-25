@@ -77,6 +77,7 @@ func TestIssueCreateHiddenTeamStateAnswersLikeUnknown(t *testing.T) {
 				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", bytes.NewReader(raw))
 				r.Header.Set("Content-Type", "application/json")
 				r.Header.Set("X-Workspace-Key", ws)
+				r.Header.Set("X-Request-ID", "issue-create-state-comparison")
 				sign(r)
 				w := httptest.NewRecorder()
 				f.host.Config.Handler.ServeHTTP(w, r)
