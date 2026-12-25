@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workspace exports resume after an interruption. If an export still fails, you can retry it.
+
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
 - You can retry an interrupted erasure to finish removing personal data.

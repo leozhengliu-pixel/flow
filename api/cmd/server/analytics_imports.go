@@ -264,6 +264,8 @@ func (s *server) retryExport(w http.ResponseWriter, r *http.Request) {
 			return errInvalid
 		}
 		data.ExportJobs[index].Status = "queued"
+		data.ExportJobs[index].RecoveryAt = ""
+		data.ExportJobs[index].RetriedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		data.ExportJobs[index].Error = ""
 		data.ExportJobs[index].CompletedAt = nil
 		updated = data.ExportJobs[index]
