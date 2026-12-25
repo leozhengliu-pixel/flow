@@ -764,6 +764,7 @@ dialect	./cmd/server	TestPeerFollowsTheReplacedStoredViewer
 dialect	./cmd/server	TestPeerInitialHintBoundary
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone
 dialect	./cmd/server	TestPeerPrunedReplayResyncsAfterInstall
+dialect	./cmd/server	TestPeerWorkspaceKeyCase
 dialect	./cmd/server	TestPendingProjectProgressIsStoredOnceAcrossRestarts
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
@@ -1504,6 +1505,7 @@ dialect	./cmd/server	TestUnreadableWriteBodyOrder
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential
+dialect	./cmd/server	TestUploadStartRetryAfter
 dialect	./cmd/server	TestUserIdentityReplayProfile
 dialect	./cmd/server	TestUserIdentityReplayUsername
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
@@ -3657,6 +3659,7 @@ dialect	./internal/store	TestUnpublishedRepairRetirement
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestUploadRecordCommit
+dialect	./internal/store	TestUploadSQLiteBusy
 dialect	./internal/store	TestUploadUnmatchedTransitionsRollBack
 dialect	./internal/store	TestUserSettingsRefreshOffLock
 dialect	./internal/store	TestUserSettingsRefreshRefusal
@@ -3727,6 +3730,7 @@ dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
 dialect	./internal/store	TestWorkspaceKeyFieldCounters
+dialect	./internal/store	TestWorkspaceKeyPlan
 dialect	./internal/store	TestWorkspacePurgeAndRenameOrder
 dialect	./internal/store	TestWorkspacePurgeOverlappingPostgresBatches
 dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows

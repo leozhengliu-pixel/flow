@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Workspace requests check the exact workspace key across servers and return 404 when the case differs.
+- Preparing or starting a file upload retries database contention and returns a retry delay if the database stays busy.
+- Removing a linked document during a refresh preserves the checks for current project summaries and workspace access.
+- Open documents keep their confirmed sharing details during a reconnect and respect narrower permissions in the refreshed document.
+- Realtime clients connecting with the workspace header now get the required sign-in step when the session check returns a policy refusal.
 - When permissions change during a refresh, the workspace retries interrupted updates and saves navigation from the latest valid response.
 - Issuing an OAuth access token lets workspace requests continue while the server refreshes its copy of the new key.
 - Personal settings edits check session expiry and keep the furthest Pulse read position. Tabs read the saved settings again when a refresh overlaps an edit. Account settings include the same defaults while a server catches up. Pulse rechecks the saved cursor and notification preferences when retrying a delivery window. Previously stored digests keep their delivery state while new digests go out.

@@ -224,7 +224,7 @@ func (s *SQLiteStore) ReadMemberJournalStamp(ctx context.Context, workspace, vie
 		CROSS JOIN record_journal_mode j
 		LEFT JOIN workspace_authz_epochs a ON a.workspace_id=`+id+`
 		LEFT JOIN workspace_record_journal_heads h ON h.workspace_id=`+id+`
-		WHERE w.workspace_key=? AND m.user_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL AND j.id=1 AND j.enabled=1`,
+		WHERE `+s.metadataRecordKeyEquals("w.workspace_key", "?")+` AND m.user_id=? AND m.status='active' AND u.active=1 AND u.deleted_at IS NULL AND j.id=1 AND j.enabled=1`,
 		[]any{workspace, viewer}, &workspaceID, &generation, &number, &seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrAuthForbidden
@@ -297,8 +297,9 @@ func (s *SQLiteStore) readAccessStamp(ctx context.Context, reader metadataRowRea
 // Old workspace rows can also lack a documents manifest until the first create.
 func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metadataRowReader, workspace string, gaps *int, fields *WriteCollections, save *documentSaveStamp) (copyStamp, string, error) {
 	var stamp copyStamp
+	keyMatch := s.metadataRecordKeyEquals("workspace_key", "?")
 	if !s.db.journalReady.Load() {
-		err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE workspace_key=?`, []any{workspace, cacheKindMetadata, workspace}, &stamp.workspaceID, &stamp.revision)
+		err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, `SELECT `+metadataStampColumns+` FROM workspace_states WHERE `+keyMatch, []any{workspace, cacheKindMetadata, workspace}, &stamp.workspaceID, &stamp.revision)
 		return stamp, "", err
 	}
 	var epoch int64
@@ -344,7 +345,7 @@ func (s *SQLiteStore) readAccessStampForWrite(ctx context.Context, reader metada
 		args = append(args, workspace, workspace, save.id, workspace)
 		dest = append(dest, &save.settings, &save.document, &save.projects, &save.live, &save.markers)
 	}
-	query += " FROM workspace_states CROSS JOIN record_journal_mode m" + join + " WHERE workspace_key=? AND m.id=1"
+	query += " FROM workspace_states CROSS JOIN record_journal_mode m" + join + " WHERE " + keyMatch + " AND m.id=1"
 	err := s.db.scanAuthorizationRow(ctx, reader, telemetry.AuthorizationStamp, telemetry.PresenceAccessStamp, query, append(args, workspace), dest...)
 	if err == nil && enabled == 0 {
 		err = ErrRecordJournalUnavailable

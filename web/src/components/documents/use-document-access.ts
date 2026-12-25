@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ApiError } from '@/lib/api-client'
 import { DOCUMENT_ACCESS_CHANGED_EVENT, getDocumentAccess, type DocumentAccess } from '@/lib/document-access-api'
+import type { BootstrapData, FlowDocument } from '@/types/flow'
+import { documentViewerRole, lesserDocumentRole } from './document-role'
 
 export type DocumentAccessState =
   | { status: 'loading'; access?: undefined }
@@ -17,9 +19,18 @@ const LOADING: DocumentAccessState = { status: 'loading' }
  * popover opens (`refresh`) and after any permission event for the document, and takes the state a write answered with (`replace`).
  * The state belongs to one document: another document starts loading again.
  */
-export function useDocumentAccess(documentId: string, enabled: boolean) {
-  const [box, setBox] = useState<{ id: string; value: DocumentAccessState }>({ id: documentId, value: LOADING })
-  const state = box.id === documentId ? box.value : LOADING
+export function useDocumentAccess(documentId: string, enabled: boolean, page?: { data: BootstrapData; document: FlowDocument }) {
+  const document = page?.document
+  const [box, setBox] = useState<{ id: string; value: DocumentAccessState; resyncFrom?: FlowDocument }>({ id: documentId, value: LOADING })
+  let state = box.id === documentId ? box.value : LOADING
+  // The replacement document and the access request can arrive in either order.
+  // Until access succeeds, its last answer and the document both limit controls.
+  if (box.resyncFrom && page && box.resyncFrom !== document && state.access) {
+    const viewerRole = lesserDocumentRole(state.access.viewerRole, documentViewerRole(page.data, page.document))
+    if (viewerRole !== state.access.viewerRole) {
+      state = { ...state, access: { ...state.access, viewerRole, canManage: false, canRestrict: false } }
+    }
+  }
   const generation = useRef(0)
   const refresh = useCallback(() => {
     const ticket = ++generation.current
@@ -27,8 +38,13 @@ export function useDocumentAccess(documentId: string, enabled: boolean) {
       access => { if (ticket === generation.current) setBox({ id: documentId, value: { status: 'ready', access } }) },
       (error: unknown) => {
         if (ticket !== generation.current) return
-        if (error instanceof ApiError && (error.status === 404 || error.status === 405 || error.status === 501)) setBox({ id: documentId, value: { status: 'unsupported' } })
-        else setBox(current => ({ id: documentId, value: { status: 'error', access: current.id === documentId ? current.value.access : undefined } }))
+        setBox(current => {
+          if (current.id === documentId && current.value.access) {
+            return { ...current, value: { status: 'error', access: current.value.access } }
+          }
+          const unsupported = error instanceof ApiError && [404, 405, 501].includes(error.status)
+          return { id: documentId, value: unsupported ? { status: 'unsupported' } : { status: 'error' } }
+        })
       },
     )
   }, [documentId])
@@ -42,12 +58,11 @@ export function useDocumentAccess(documentId: string, enabled: boolean) {
     if (!enabled) return
     const onChange = (event: Event) => {
       const detail = (event as CustomEvent<{ documentId?: string; resync?: boolean }>).detail
-      // A replacement document carries its own grants even if the access read fails.
-      if (detail?.resync) setBox({ id: documentId, value: LOADING })
+      if (detail?.resync && document) setBox(current => current.id === documentId && !current.resyncFrom ? { ...current, resyncFrom: document } : current)
       if (!detail?.documentId || detail.documentId === documentId) void refresh()
     }
     window.addEventListener(DOCUMENT_ACCESS_CHANGED_EVENT, onChange)
     return () => window.removeEventListener(DOCUMENT_ACCESS_CHANGED_EVENT, onChange)
-  }, [documentId, enabled, refresh])
+  }, [document, documentId, enabled, refresh])
   return { state, refresh, replace }
 }

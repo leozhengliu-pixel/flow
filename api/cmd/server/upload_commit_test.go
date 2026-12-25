@@ -459,3 +459,43 @@ func TestUploadCommitCheckpointResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestUploadStartRetryAfter(t *testing.T) {
+	s, _ := uploadCommitServer(t)
+	now := fileUploadNow()
+	workspace := s.store.DefaultWorkspaceKey()
+	u := store.FileUpload{ID: secretHash("pending"), WorkspaceKey: workspace, Filename: "file.txt", ObjectKey: "pending", Purpose: "asset", ExpectedSize: 4, ExpiresAt: now.Add(time.Hour)}
+	if err := s.store.CreateFileUpload(t.Context(), u, store.FileUploadQuota{}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut} {
+		for _, outcome := range []string{"busy", "unknown"} {
+			t.Run(method+"/"+outcome, func(t *testing.T) {
+				attempts := 0
+				s.store.SetWriteCommitForTesting(t, false, func() error {
+					attempts++
+					if outcome == "busy" {
+						return store.ErrConcurrentWrite
+					}
+					return nil
+				}, func(tx *sql.Tx) error {
+					return errors.Join(loseUploadReply(tx), store.ErrConcurrentWrite)
+				}, false)
+				w := httptest.NewRecorder()
+				if method == http.MethodPost {
+					r := httptest.NewRequestWithContext(t.Context(), method, "/api/files", strings.NewReader(`{"filename":"file.txt","size":4}`))
+					r.Header.Set("Content-Type", "application/json")
+					r.Header.Set("X-Workspace-Key", workspace)
+					s.createFileUpload(w, r)
+				} else {
+					s.receiveFileUpload(w, httptest.NewRequestWithContext(t.Context(), method, "/", strings.NewReader("file")), "pending", "asset")
+				}
+				retry := w.Header().Get("Retry-After")
+				if w.Code != http.StatusServiceUnavailable || outcome == "busy" && (attempts < 2 || retry == "") ||
+					outcome == "unknown" && (attempts != 1 || retry != "" || !strings.Contains(w.Body.String(), "write_unconfirmed")) {
+					t.Fatalf("status=%d attempts=%d retry=%q", w.Code, attempts, retry)
+				}
+			})
+		}
+	}
+}

@@ -1,5 +1,6 @@
 import { ApiError } from '@/lib/api-client'
 import { retainCreatedDocumentBody, withCreatedDocumentLinks } from '@/lib/confirmed-write'
+import { retainProjectRead } from '@/lib/project-journal'
 import { deriveResourceCounts } from '@/lib/resource-counts'
 import { archiveProjectUpdateReminders, syncIssueProjectSummaries } from '@/lib/workspace-metadata-refresh'
 import type { BootstrapData, Comment, DocumentContentDraft, Draft, FlowDocument, Initiative, InitiativeUpdate, Project, ProjectUpdate, RealtimeEvent, Team } from '@/types/flow'
@@ -238,9 +239,9 @@ export function removeDocument(current: BootstrapData, id: string): BootstrapDat
   return {
     ...current,
     documents: documents.filter(item => item.id !== document.id),
-    projects: document.projectIds?.length ? current.projects.map(project => (project.resources ?? []).some(resource => resource.id === document.id)
+    projects: document.projectIds?.length ? retainProjectRead(current.projects, current.projects.map(project => (project.resources ?? []).some(resource => resource.id === document.id)
       ? { ...project, resources: (project.resources ?? []).filter(resource => resource.id !== document.id) }
-      : project) : current.projects,
+      : project)) : current.projects,
     documentContentDrafts: (current.documentContentDrafts ?? []).filter(draft => draft.documentId !== document.id),
     comments,
   }
