@@ -45,6 +45,16 @@ type workspaceReload struct {
 	exhausted   bool
 	reader      chan struct{}
 	savePending bool // another save asked for a refresh during this load
+	retired     bool // the workspace key changed or left the catalog
+}
+
+func (v *workspaceVersions) forgetSaveRetry(workspace string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.saveRetry, workspace)
+	if load := v.loading[workspace]; load != nil {
+		load.retired = true
+	}
 }
 
 var diagnoseWorkspaceRefusal func(*server, *http.Request, string, error, time.Duration)
@@ -346,7 +356,9 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 				diagnoseWorkspaceReload(load.started, 0, trace, err)
 			}
 			versions.mu.Lock()
-			if load.exhausted {
+			if load.retired {
+				load.savePending = false
+			} else if load.exhausted {
 				now := time.Now()
 				if versions.saveRetry == nil {
 					versions.saveRetry = make(map[string]time.Time)

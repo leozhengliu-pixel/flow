@@ -237,7 +237,12 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 				}
 			}
 			if err != nil && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
-				r.journalRepairFailed.Store(workspace, time.Now())
+				// A removal during the reload also retires its retry state.
+				r.mu.Lock()
+				if _, pending := r.unpublished.Load(workspace); pending || r.logical[workspace] != nil {
+					r.journalRepairFailed.Store(workspace, time.Now())
+				}
+				r.mu.Unlock()
 			} else {
 				r.journalRepairFailed.Delete(workspace)
 			}

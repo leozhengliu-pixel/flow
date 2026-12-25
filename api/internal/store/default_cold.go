@@ -957,6 +957,7 @@ func (s *SQLiteStore) dropResidentWorkspace(workspace string) {
 	source := r.logical[workspace]
 	delete(r.logical, workspace)
 	r.unpublished.Delete(workspace)
+	r.journalRepairFailed.Delete(workspace)
 	delete(r.documentDisplay, workspace)
 	delete(r.stamps, workspace)
 	delete(r.applied, workspace)
