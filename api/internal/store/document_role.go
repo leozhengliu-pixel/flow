@@ -22,10 +22,29 @@ func DocumentRole(data domain.Bootstrap, document domain.Document, key *domain.A
 	return e.Role(document)
 }
 
-// DocumentRolePolicy narrows the team graph for a single document. Its rows
-// and their ancestors are the same for every recipient of a notification.
+// DocumentRolePolicy narrows the teams to those a single document can reach and
+// the memberships to its viewer's own in those teams. It serves one viewer:
+// notifications select the teams once and evaluate each recipient on them.
 func DocumentRolePolicy(data domain.Bootstrap, document domain.Document) domain.Bootstrap {
-	SelectDocumentRoleTeams(&data, document)
+	wanted := SelectDocumentRoleTeams(&data, document)
+	if data.ViewerTeamIDs != nil {
+		// An empty live list still supersedes the snapshot.
+		ids := []string{}
+		for _, id := range data.ViewerTeamIDs {
+			if wanted[id] {
+				ids = append(ids, id)
+			}
+		}
+		data.ViewerTeamIDs, data.TeamMembers = ids, nil
+	} else {
+		var members []domain.TeamMember
+		for _, m := range data.TeamMembers {
+			if m.UserID == data.Viewer.ID && wanted[m.TeamID] {
+				members = append(members, m)
+			}
+		}
+		data.TeamMembers = members
+	}
 	return data
 }
 

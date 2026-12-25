@@ -36,6 +36,7 @@ const rows: MyIssuesRowData[] = [
   row('done', { state: type('completed'), priority: 1 }), row('canceled', { state: type('canceled') }),
   row('triage', { state: type('backlog'), teamId: 'team-t', triage: true }), row('triaged', { state: type('backlog'), teamId: 'team-t', triagedAt: hours(-1), triage: false }),
   row('agent', { delegate: { id: 'agent', name: 'Agent' }, agentSessionId: 'session', priority: 1 }), row('agent-backlog', { state: type('backlog'), delegate: { id: 'agent', name: 'Agent' }, agentSessionId: 'session' }),
+  ...['pending', 'active', 'awaitingInput', 'error', 'complete', 'canceled', 'merged', 'stale'].map(agentSessionState => row(`agent-${agentSessionState}`, { delegate: { id: 'agent', name: 'Agent' }, agentSessionId: 'session', agentSessionState })),
   row('urgent', { priority: 1, cycleId: current.id }),
   row('sla-breached'), row('sla-high'), row('sla-medium'), row('sla-low'), row('sla-met'), row('sla-removed'),
   row('cycle', { cycleId: current.id, blockingCount: 1 }), row('cycle-backlog', { state: type('backlog'), cycleId: current.id }), row('past-cycle', { cycleId: past.id }),
@@ -49,7 +50,7 @@ function matches(node: Record<string, unknown>, item: MyIssuesRowData): boolean 
   if (Array.isArray(node.or)) return node.or.some(child => matches(child, item))
   if (node.not) return !matches(node.not as Record<string, unknown>, item)
   const field = String(node.field)
-  const value = ({ statusType: item.state.type, team: item.teamId, triagedAt: item.triagedAt, delegateId: item.delegate?.id, agentSessionId: item.agentSessionId, priority: String(item.priority), id: item.id, cycle: item.cycleId, 'relation:blocks': (item.blockingCount ?? 0) > 0 ? 'true' : '' } as Record<string, string | undefined>)[field]
+  const value = ({ statusType: item.state.type, team: item.teamId, triagedAt: item.triagedAt, delegateId: item.delegate?.id, agentSessionId: item.agentSessionId, agentSessionState: item.agentSessionState, priority: String(item.priority), id: item.id, cycle: item.cycleId, 'relation:blocks': (item.blockingCount ?? 0) > 0 ? 'true' : '' } as Record<string, string | undefined>)[field]
   if (node.operator === 'isEmpty') return !value
   if (node.operator === 'isNotEmpty') return Boolean(value)
   return (node.values as string[]).includes(value ?? '')
@@ -64,6 +65,8 @@ describe('Focus grouping on server-backed lists', () => {
       const bucket = cases.find(entry => matches(entry.filter, item))?.value
       expect([item.id, bucket]).toEqual([item.id, focusDescriptor(item, { data: { ...makeBootstrap(), ...data }, now: NOW }).id])
     }
+    const waiting = rows.filter(item => cases.find(entry => matches(entry.filter, item))?.value === 'focus-agents').map(item => item.id)
+    expect(waiting).toEqual(['agent', 'agent-pending', 'agent-active', 'agent-awaitingInput', 'agent-error'])
     expect(cases.map(entry => entry.value)).toEqual(['focus-completed', 'focus-canceled', 'focus-triage', 'focus-agents', 'focus-urgent', 'focus-sla-breached', 'focus-sla-high', 'focus-sla-medium', 'focus-sla-low', 'focus-cycle-cycle-now', 'focus-blocking', 'focus-backlog', 'focus-active'])
   })
 

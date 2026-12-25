@@ -510,15 +510,22 @@ func (s *SQLiteStore) persistMetadataTx(ctx context.Context, tx *sqlTx, workspac
 // collection (webhooks, loops, integration deliveries) use it instead of
 // copying every record in the workspace under the read lock.
 func (s *SQLiteStore) WorkspaceMetadataFields(workspace string, fields ...string) (domain.Bootstrap, bool) {
-	if view, release, handled := s.coldAccessorView(context.Background(), "WorkspaceMetadataFields", workspace, append(make([]string, 0, len(fields)), fields...)); handled {
+	data, ok, _ := s.WorkspaceMetadataFieldsContext(context.Background(), workspace, fields...)
+	return data, ok
+}
+
+// WorkspaceMetadataFieldsContext retains the caller's wait limits and
+// distinguishes a refused view from a missing workspace.
+func (s *SQLiteStore) WorkspaceMetadataFieldsContext(ctx context.Context, workspace string, fields ...string) (domain.Bootstrap, bool, error) {
+	if view, release, handled, err := s.coldAccessorViewKept(ctx, "WorkspaceMetadataFields", workspace, append(make([]string, 0, len(fields)), fields...), false, false); handled {
 		defer release()
 		if view == nil {
-			return domain.Bootstrap{}, false
+			return domain.Bootstrap{}, false, err
 		}
-		return view.WorkspaceMetadataFields(view.lastWorkspaceKey, fields...)
+		return view.WorkspaceMetadataFieldsContext(ctx, view.lastWorkspaceKey, fields...)
 	}
 	if s.skeletalFields(fields) {
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, false, nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -527,7 +534,7 @@ func (s *SQLiteStore) WorkspaceMetadataFields(workspace string, fields ...string
 	}
 	data, ok := s.workspaces[workspace]
 	if !ok {
-		return domain.Bootstrap{}, false
+		return domain.Bootstrap{}, false, nil
 	}
 	result := domain.Bootstrap{Workspace: data.Workspace}
 	source, target := reflect.ValueOf(&data).Elem(), reflect.ValueOf(&result).Elem()
@@ -538,7 +545,7 @@ func (s *SQLiteStore) WorkspaceMetadataFields(workspace string, fields ...string
 			}
 		}
 	}
-	return cloneBootstrap(result), true
+	return cloneBootstrap(result), true, nil
 }
 
 // writeArrayFieldDelta persists a changed record-backed entity list without

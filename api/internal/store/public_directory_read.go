@@ -38,7 +38,7 @@ func (s *SQLiteStore) beginDirectorySnapshot(ctx context.Context) (*sqlTx, func(
 		conn.Close()
 		return nil, nil, err
 	}
-	read := &sqlTx{Tx: tx, database: s.db, dialect: s.dialect, ctx: ctx}
+	read := &sqlTx{Tx: tx, readOnly: true, database: s.db, dialect: s.dialect, ctx: ctx}
 	read.watchMySQLRead(metadataReadOptions(s.dialect))
 	return read, sync.OnceFunc(func() {
 		read.Rollback()
@@ -352,12 +352,40 @@ func (r *ResourceRead) recoverSnapshotSource(ctx context.Context, tx *sqlTx, wor
 }
 
 func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, normalize bool) error {
+	mode := directoryStored
+	if normalize {
+		mode = directoryNormalized
+	}
+	return r.recoverDirectoryFields(ctx, tx, workspace, stamp, fields, mode)
+}
+
+type directoryRecoveryMode uint8
+
+const (
+	directoryStored directoryRecoveryMode = iota
+	directoryNormalized
+	directoryProjects
+)
+
+func (r *ResourceRead) recoverDirectoryFields(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, mode directoryRecoveryMode) error {
 	if r.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
 		return nil
 	}
-	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, normalize)
+	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, mode == directoryNormalized)
+	// Only unscoped project pages with complete coverage can share a
+	// derivation. Keep them separate from raw reads and other generations.
+	if mode == directoryProjects && !key.scoped && r.store.metadataResidency != nil && r.store.metadataResidency.requireCoverage && r.store.RecordJournalReady() {
+		coverage, args := recordJournalCoverageSQL(tx, workspace)
+		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN (`+coverage+`)=0 AND m.capturing=1
+			AND NOT (`+r.store.recordJournalWorkspaceMarkersSQL()+`) THEN m.generation ELSE '' END
+			FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1`,
+			append(args, workspace)...).Scan(&key.projectGeneration)
+		if err != nil {
+			return err
+		}
+	}
 	if !shared || r.store.metadataResidency == nil {
-		return r.recoverDirectorySourceAlone(ctx, tx, workspace, stamp, fields, normalize)
+		return r.recoverDirectorySourceAlone(ctx, tx, fields, key)
 	}
 	// One recovery per workspace generation and field set runs at a time
 	// (snapshot_recovery_flight.go).
@@ -365,7 +393,7 @@ func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, wo
 	for {
 		flight, leader := flights.join(key)
 		if leader {
-			return r.leadSnapshotRecovery(ctx, tx, workspace, stamp, fields, normalize, key, flight)
+			return r.leadSnapshotRecovery(ctx, tx, fields, key, flight)
 		}
 		source, retry, err := flights.wait(ctx, flight)
 		if err == nil {
@@ -386,7 +414,7 @@ func (r *ResourceRead) recoverDirectorySource(ctx context.Context, tx *sqlTx, wo
 	}
 }
 
-func (r *ResourceRead) leadSnapshotRecovery(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, normalize bool, key snapshotRecoveryKey, flight *snapshotRecoveryFlight) (err error) {
+func (r *ResourceRead) leadSnapshotRecovery(ctx context.Context, tx *sqlTx, fields []string, key snapshotRecoveryKey, flight *snapshotRecoveryFlight) (err error) {
 	flights := &r.store.metadataResidency.snapshotRecoveries
 	finished := false
 	defer func() {
@@ -398,7 +426,7 @@ func (r *ResourceRead) leadSnapshotRecovery(ctx context.Context, tx *sqlTx, work
 	if hook := snapshotRecoveryLeading.Load(); hook != nil {
 		(*hook)(ctx)
 	}
-	err = r.recoverDirectorySourceAlone(ctx, tx, workspace, stamp, fields, normalize)
+	err = r.recoverDirectorySourceAlone(ctx, tx, fields, key)
 	// The leader's own deadline or work admission ended its recovery: a
 	// waiter recovers instead. Any other error is the generation's.
 	retry := err != nil && (ctx.Err() != nil || errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, errMetadataWorkContended))
@@ -408,19 +436,19 @@ func (r *ResourceRead) leadSnapshotRecovery(ctx context.Context, tx *sqlTx, work
 }
 
 // recoverDirectorySourceAlone recovers the generation at tx's snapshot,
-// whose stored stamp is stamp. A normalized recovery outside a request's
+// whose stored stamp is key.stamp. A normalized recovery outside a request's
 // authorization scope derives it from the known publication when it can: the
 // rows changed since that publication instead of every row of fields (under
 // concurrent writers the full read took seconds). The derived generation
 // holds every field, normalized as an installed one is.
-func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, normalize bool) error {
+func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlTx, fields []string, key snapshotRecoveryKey) error {
 	parser, release, err := r.store.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if _, scoped := parser.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); normalize && !scoped {
-		source, derived, err := r.store.snapshotSourceFromKnown(parser, tx, workspace, stamp, r)
+	if !key.scoped && (key.normalize || key.projectGeneration != "") {
+		source, derived, err := r.store.snapshotSourceFromKnown(parser, tx, key, r)
 		if err != nil {
 			return err
 		}
@@ -434,7 +462,7 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 		}
 	}
 	snapshotRecoveryFullReads.Add(1)
-	return r.readDirectorySource(parser, tx, workspace, fields, normalize, nil)
+	return r.readDirectorySource(parser, tx, key.workspace, fields, key.normalize, nil)
 }
 
 func (r *ResourceRead) readDirectorySource(parser context.Context, tx *sqlTx, workspace string, fields []string, normalize bool, shared map[string]metadataLogicalNode) error {

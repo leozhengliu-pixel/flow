@@ -112,7 +112,7 @@ func writeConnection[T any](w http.ResponseWriter, r *http.Request, items []T, f
 	writeCheckedConnection(w, r, items, fields, key, nil, orderings...)
 }
 
-func writeCheckedConnection[T any](w http.ResponseWriter, r *http.Request, items []T, fields map[string]func(T) any, key func(T, string) pageKey, check func() error, orderings ...string) {
+func writeCheckedConnection[T any](w http.ResponseWriter, r *http.Request, items []T, fields map[string]func(T) any, key func(T, string) pageKey, check func([]T) error, orderings ...string) {
 	args, err := parsePageArgs(r, orderings...)
 	if err != nil {
 		writePageArgsError(w, err)
@@ -125,7 +125,7 @@ func writeCheckedConnection[T any](w http.ResponseWriter, r *http.Request, items
 	}
 	page := paginateConnection(filtered, func(item T) pageKey { return key(item, args.OrderBy) }, args)
 	if check != nil {
-		if err := check(); err != nil {
+		if err := check(page.Nodes); err != nil {
 			issueRequestAccessError(w, r, err)
 			return
 		}
@@ -722,7 +722,12 @@ func (s *server) listProjectsConnection(w http.ResponseWriter, r *http.Request) 
 		"archivedAt": func(p domain.Project) any { return filterTime(p.ArchivedAt) },
 	}, func(p domain.Project, orderBy string) pageKey {
 		return orderedKey(orderBy, p.ID, p.CreatedAt, p.UpdatedAt)
-	}, func() error {
+	}, func(projects []domain.Project) error {
+		if !s.authDisabled {
+			if err := s.store.CountProjectPage(r.Context(), access, projects); err != nil {
+				return err
+			}
+		}
 		return s.validateProjectDirectoryAccess(r, access)
 	})
 }
@@ -773,7 +778,7 @@ func (s *server) listProjectMilestonesConnection(w http.ResponseWriter, r *http.
 		"updatedAt":  func(m domain.ProjectMilestone) any { return m.UpdatedAt },
 	}, func(m domain.ProjectMilestone, orderBy string) pageKey {
 		return orderedKey(orderBy, m.ID, m.CreatedAt, m.UpdatedAt)
-	}, func() error {
+	}, func([]domain.ProjectMilestone) error {
 		return s.validateProjectDirectoryAccess(r, access)
 	})
 }
@@ -923,7 +928,8 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 		if deferAuthorizationRetry(r, err) {
 			return
 		}
-		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
+		projectPolicyMoved := kind == "projects" && errors.Is(err, store.ErrAccessPolicyMoved)
+		if attempt == 2 || !projectPolicyMoved && !errors.Is(err, store.ErrResourceAccessChanged) {
 			if kind == "labels" {
 				publicDirectoryError(w, r, err)
 				return
@@ -933,6 +939,11 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 			}
 			publicResourceDirectoryError(w, err)
 			return
+		}
+		if projectPolicyMoved {
+			// Resolve access again for the next directory snapshot. The
+			// middleware's cached policy predates this read.
+			r = r.WithContext(context.WithValue(r.Context(), projectDirectoryAccessKey{}, nil))
 		}
 		// A usage timestamp can advance the workspace revision during
 		// authentication or encoding. Retry from a fresh projection, but
@@ -1263,14 +1274,24 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		first, last := winners[0].key.cursor(args.OrderBy), winners[len(winners)-1].key.cursor(args.OrderBy)
 		info.StartCursor, info.EndCursor = &first, &last
 	}
-	if kind == "labels" {
+	if kind == "labels" || kind == "projects" && !s.authDisabled && len(winners) > 0 {
 		tokens := make([]store.ResourceDirectoryToken, 0, len(winners))
 		for _, winner := range winners {
 			tokens = append(tokens, winner.token)
 		}
-		initiatives := key == nil || key.Actor != "app" || apiKeyHasScope(*key, "initiative:read") || apiKeyHasScope(*key, "initiative:write")
-		if err := read.CountLabelPage(ctx, tokens, initiatives); err != nil {
-			return err
+		if kind == "projects" {
+			access, err := s.projectDirectoryAccess(r, workspace)
+			if err != nil {
+				return err
+			}
+			if err := read.CountProjectIssues(ctx, access, tokens); err != nil {
+				return err
+			}
+		} else {
+			initiatives := key == nil || key.Actor != "app" || apiKeyHasScope(*key, "initiative:read") || apiKeyHasScope(*key, "initiative:write")
+			if err := read.CountLabelPage(ctx, tokens, initiatives); err != nil {
+				return err
+			}
 		}
 	}
 	return s.writeResourceConnection(w, r.WithContext(ctx), read, kind, winners, info)

@@ -159,9 +159,7 @@ func (s *server) copyAgentDocumentAttachment(r *http.Request, documentID, key st
 		}
 	}
 	if err != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = storage.Delete(cleanup, objectKey)
+		discardFailedUpload(ctx, storage, workspaceKey(r), objectKey, err)
 	}
 	return attachment, err
 }

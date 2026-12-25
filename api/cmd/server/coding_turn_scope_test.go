@@ -70,6 +70,18 @@ func TestCodingTurnScopePromptDoesNotWaitOnTheModel(t *testing.T) {
 			t.Fatalf("a turn with a pending scope was delivered: %+v", item.Turn)
 		}
 	}
+	const inboxRoute, ordinary = "/internal/coding-runtime/inbox", "/api/issues/{id}"
+	log := newSlowRequestLog(t, 1500*time.Millisecond, inboxRoute, ordinary)
+	log.request(ctx, inboxRoute, http.MethodGet, func(ctx context.Context) {
+		start := time.Now()
+		if held, err := e.s.coding.service.Inbox(ctx, token, 1<<40, 2*time.Second); err != nil || len(held.Items) != 0 || time.Since(start) < 1900*time.Millisecond {
+			t.Errorf("the inbox did not wait: %+v %v after %s", held, err, time.Since(start))
+		}
+	})
+	log.request(ctx, ordinary, http.MethodGet, func(context.Context) { time.Sleep(1600 * time.Millisecond) })
+	if !log.has(t, ordinary) || log.has(t, inboxRoute) {
+		t.Error("a waiting inbox was reported as slow, or an ordinary slow request was not")
+	}
 	release <- struct{}{}
 	e.decode(e.do(http.MethodGet, "/internal/coding-runtime/inbox?after=0&wait="+strconv.Itoa(10), nil, token, nil), http.StatusOK, &inbox)
 	var delivered *coding.Turn

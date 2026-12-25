@@ -50,6 +50,31 @@ func (s *SQLiteStore) RegisterDocumentBodyGeneration(ctx context.Context, worksp
 	if len(seed) > MaxDocumentBodySeedBytes {
 		return ErrMetadataWorkBudget
 	}
+	if held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead); held.database == s.db {
+		return ErrMetadataRecordQuery
+	}
+	// Read the current body and its committed marker in one snapshot. The
+	// marker already prevents replacement, so a rejoin needs no write lock.
+	var current string
+	var registered, seeded bool
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(`+s.jsonText("d.data", "collaborationId")+`,''),d.record_key),
+		g.collaboration_id IS NOT NULL, g.seed IS NOT NULL
+		FROM workspace_metadata_records d LEFT JOIN document_body_generations g
+		ON g.workspace_key=d.workspace_key AND g.record_id=d.record_key AND g.collaboration_id=?
+		WHERE d.workspace_key=? AND d.field='documents' AND d.record_key=?`,
+		collaboration, workspace, record).Scan(&current, &registered, &seeded)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && current != collaboration {
+		return ErrDocumentBodyGeneration
+	}
+	if err != nil {
+		return err
+	}
+	if registered && (len(seed) == 0 || seeded) {
+		return nil
+	}
+
+	// A first registration or missing seed must recheck under the same
+	// document lock used by checkDocumentBodyReplacement.
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
@@ -86,8 +111,7 @@ func checkDocumentBodyReplacement(ctx context.Context, tx *sqlTx, workspace, id 
 	if !ok || id != replace.RecordID {
 		return nil
 	}
-	// Any concurrent join must finish registering under the same document
-	// row lock before this check can permit a generation replacement.
+	// Serialize the first registration and replacement on the document row.
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"

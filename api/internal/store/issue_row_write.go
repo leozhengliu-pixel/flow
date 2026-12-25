@@ -954,10 +954,7 @@ type issueInbox struct {
 
 func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issueInbox, error) {
 	inbox := issueInbox{notifications: []domain.Notification{}}
-	plan := issueOccurrencePlan(ctx)
-	if plan != nil {
-		plan.unread = make(map[contentRecordKey][32]byte)
-	}
+	tx.inboxReads = make(map[contentRecordKey]inboxRead)
 	rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
 	if err != nil {
 		return inbox, err
@@ -972,9 +969,8 @@ func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issue
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return inbox, err
 		}
-		if plan != nil {
-			plan.unread[contentRecordKey{id, item.ID}] = occurrenceFingerprint(raw, false)
-		}
+		fields, readAt, _ := occurrenceFingerprint(raw)
+		tx.inboxReads[contentRecordKey{id, item.ID}] = inboxRead{fields: fields, read: readAt != nil}
 		inbox.notifications = append(inbox.notifications, item)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -1001,7 +997,7 @@ func (b issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string
 		i := slices.IndexFunc(changed, func(n domain.Notification) bool {
 			return n.ID == key.id && resource(n) == key.resource
 		})
-		return i >= 0 && resolveIssueRead(ctx, key, raw, &changed[i])
+		return i >= 0 && resolveIssueRead(ctx, key, tx.inboxReads[key], raw, &changed[i])
 	}
 	err := lockUnchangedContent(ctx, tx, workspace, "notification", stored, resource, resolve)
 	return changed, changedDeliveries, err

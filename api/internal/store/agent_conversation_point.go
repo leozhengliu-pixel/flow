@@ -250,7 +250,7 @@ func (s *SQLiteStore) MutateAgentConversation(ctx context.Context, workspace, ow
 				return s.writeAgentConversation(ctx, workspace, ownerID, aggregate, eventType, payload, create, callbackStarted, edit)
 			}
 			if s.coordinator != nil {
-				return s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
+				return s.withWorkspaceWriteLock(ctx, workspace, apply)
 			}
 			return apply()
 		})

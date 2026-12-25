@@ -52,7 +52,7 @@ func TestColdPublicationLease(t *testing.T) {
 		}
 		coldBeforeNormalize.Store(&check)
 		defer coldBeforeNormalize.Store(nil)
-		source, ok, err := view.snapshotSourceFromKnown(read, tx, ws, stamp, owner)
+		source, ok, err := view.snapshotSourceFromKnown(read, tx, snapshotRecoveryKey{workspace: ws, stamp: stamp}, owner)
 		if source != nil {
 			defer source.Release()
 		}

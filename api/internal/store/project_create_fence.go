@@ -106,7 +106,9 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 		read := &ResourceRead{store: s}
 		defer read.Close()
 		parser := context.WithValue(ctx, authorizationSnapshotKey{}, authorizationSnapshotScope{})
-		if err := read.recoverDirectorySourceAlone(parser, a.tx, a.workspace, stamp, []string{"workspace", "viewer", "teams", "projectStatuses"}, true); err != nil {
+		fields := []string{"workspace", "viewer", "teams", "projectStatuses"}
+		key, _ := snapshotRecoveryKeyFor(parser, a.workspace, stamp, fields, true)
+		if err := read.recoverDirectorySourceAlone(parser, a.tx, fields, key); err != nil {
 			return nil, data, 0, err
 		}
 		source = read.source

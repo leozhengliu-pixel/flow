@@ -393,7 +393,7 @@ func deletedDocumentPolicies(data domain.Bootstrap) func(domain.Document) domain
 	}
 	var known map[string]bool
 	if workspaceAdminRole(data.ViewerRole) {
-		known = make(map[string]bool, len(data.Teams)+len(data.ArchivedDocumentTeams))
+		known = make(map[string]bool, len(data.Teams))
 		for _, team := range data.Teams {
 			known[team.ID] = true
 		}

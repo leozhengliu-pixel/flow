@@ -73,7 +73,7 @@ func (s *SQLiteStore) beginDocumentRestore(ctx context.Context, owner *ResourceR
 			return nil, err
 		}
 		defer release()
-		source, found, err := s.snapshotSourceFromKnown(parser, tx, workspace, stamp, owner)
+		source, found, err := s.snapshotSourceFromKnown(parser, tx, snapshotRecoveryKey{workspace: workspace, stamp: stamp}, owner)
 		if err != nil || !found {
 			return nil, err
 		}

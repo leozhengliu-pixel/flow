@@ -17,11 +17,13 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // callFlowTool runs a Flow tool for MCP clients and the built-in agent, and
 // logs failures (they don't go through an HTTP route of their own).
 func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
+	ctx = store.WithToolWriteOutcome(ctx)
 	// A model or client can send NUL in any text argument (see json_nul.go).
 	stripArgumentNUL(args)
 	if mcpPatchNotAList(args) {
@@ -34,12 +36,13 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	if _, batch := args["ids"]; batch && mcpBatchDeleteTools()[name] {
 		return s.callFlowBatchDelete(ctx, actor, name, args)
 	}
+	started := time.Now()
 	ctx, release, err := s.toolCalls().acquire(ctx)
 	if err != nil {
-		return nil, err
+		logToolFailure(ctx, name, started, err)
+		return nil, publicToolError(ctx, name, err)
 	}
 	defer release()
-	started := time.Now()
 	result, err := s.runFlowTool(ctx, actor, name, args)
 	if actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged) {
 		// Read again under the same admitted bearer. The first attempt has
@@ -47,14 +50,36 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 		result, err = s.runFlowTool(ctx, actor, name, args)
 	}
 	if err != nil {
-		logger := requestLoggerFrom(ctx)
-		if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
-			logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds())
-		} else {
-			logger.WarnContext(ctx, "flow tool failed", "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
-		}
+		logToolFailure(ctx, name, started, err)
 	}
 	return result, publicToolError(ctx, name, err)
+}
+
+func logToolName(name string) string {
+	name = agentToolBaseName(name)
+	if _, known := agentChangeToolAccess()[name]; known {
+		return name
+	}
+	return "other"
+}
+
+func logToolFailure(ctx context.Context, name string, started time.Time, err error) {
+	logger := requestLoggerFrom(ctx)
+	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
+		logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds())
+		return
+	}
+	tool := logToolName(name)
+	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
+	if databaseUnavailable(err) {
+		logger.WarnContext(ctx, "database unavailable", "tool", tool, "cause", requestErrorCode(err))
+		return
+	}
+	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.WriteMayHaveCommitted(ctx) {
+		stage, cause := writeRefusalStage(err)
+		telemetry.RecordWriteRefusal(ctx, stage, cause)
+		logger.WarnContext(ctx, "write refused", "tool", tool, "stage", stage.String(), "cause", requestErrorCode(err))
+	}
 }
 
 // requesterView is the workspace as the person sees it for whom an application
@@ -65,7 +90,7 @@ func (s *server) requesterView(ctx context.Context, actor mcpActor, data domain.
 	}
 	viewer, err := s.store.UserByID(ctx, actor.AuthorizationUserID)
 	if err != nil || !viewer.Active {
-		return data, fmt.Errorf("requester access was revoked")
+		return data, toolAccessError(err, errors.New("requester access was revoked"))
 	}
 	data.Viewer = viewer
 	data.ViewerRole, _, err = s.store.WorkspaceRole(ctx, data.Workspace.ID, viewer.ID)
@@ -75,7 +100,7 @@ func (s *server) requesterView(ctx context.Context, actor mcpActor, data domain.
 func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
 	// Tools also run outside HTTP routing, including in background agent
 	// work. Compatibility tools must be allowed to borrow a COLD view.
-	ctx = store.WithColdWork(ctx, "flow tool")
+	ctx = store.WithColdTool(ctx)
 	if s.store.BoundedMetadataEnabled() {
 		var finish func()
 		ctx, finish = beginMetadataOutputReads(ctx)
@@ -90,7 +115,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 		if actor.APIKey.ID != "" && actor.APIKey.SecretHash != "" {
 			authentication, authErr := s.recheckAdmittedAPIKey(ctx, actor.WorkspaceKey, authenticatedCredential{userID: actor.User.ID, apiKey: &actor.APIKey})
 			if authErr != nil || known && !mcpToolAllowed(tool, authentication.Key, false, args) {
-				return nil, fmt.Errorf("credential access was revoked")
+				return nil, toolAccessError(authErr, errors.New("credential access was revoked"))
 			}
 			authentication.User.Via = actor.User.Via
 			actor.User, actor.APIKey = authentication.User, authentication.Key
@@ -551,7 +576,7 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	}
 	data, access, err := s.store.IssueQueryAccess(ctx, actor.WorkspaceKey, userID)
 	if err != nil {
-		return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
+		return domain.Bootstrap{}, toolAccessError(err, errors.New("workspace access denied"))
 	}
 	fields := []string{"users", "members", "labels", "cycles", "cycleSettings", "projects", "releases", "issueSuggestions"}
 	if name == "get_team" {
@@ -578,7 +603,10 @@ func (s *server) mcpWorkspaceDataForTool(ctx context.Context, actor mcpActor, na
 	}
 	fields = internalIssueToolFields(name, args, fields)
 	if len(fields) > 0 {
-		catalog, ok := s.store.WorkspaceMetadataFields(actor.WorkspaceKey, fields...)
+		catalog, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, actor.WorkspaceKey, fields...)
+		if err != nil {
+			return domain.Bootstrap{}, workspaceProjectionError{cause: err}
+		}
 		if !ok {
 			return domain.Bootstrap{}, fmt.Errorf("workspace access denied")
 		}
@@ -691,6 +719,17 @@ func accessRole(data domain.Bootstrap, userID string) string {
 
 func (s *server) mcpWorkspaceData(ctx context.Context, actor mcpActor) (domain.Bootstrap, error) {
 	return s.mcpWorkspaceDataFrom(ctx, actor, s.store.PagedWorkspaceMetadata)
+}
+
+// toolAccessError keeps a failed read distinct from an access decision.
+func toolAccessError(err, denial error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if storeReadRetryAfter(err) != 0 || isRetryableBusy(err) {
+		return workspaceProjectionError{cause: err}
+	}
+	return denial
 }
 
 // workspaceProjectionError preserves the store cause for classification. Its

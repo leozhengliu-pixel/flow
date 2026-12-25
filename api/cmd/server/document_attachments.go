@@ -61,8 +61,8 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 	if err == nil {
 		attachment, err = s.recordAttachmentWithRetry(r.Context(), workspaceKey(r), documentID, attachment, r)
 	}
-	if attachmentWriteRefused(err) {
-		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
+	if err != nil {
+		discardFailedUpload(r.Context(), storage, workspaceKey(r), objectKey, err)
 	}
 	respondMutation(w, err, http.StatusCreated, attachment)
 }

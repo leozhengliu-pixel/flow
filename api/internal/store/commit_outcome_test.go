@@ -294,7 +294,7 @@ func TestCommitRolledBack(t *testing.T) {
 				t.Error("expected the connection back in the pool")
 			}
 			db.Close()
-			if !errors.Is(err, failure) || tx.commitStarted == known {
+			if !errors.Is(err, failure) || tx.commitStarted == known || errors.Is(err, ErrCommitOutcomeUnknown) == known || MayHaveCommitted(err) == known {
 				t.Errorf("%v: unknown=%t, want %t", err, tx.commitStarted, !known)
 			}
 		}

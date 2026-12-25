@@ -83,7 +83,7 @@ func (s *SQLiteStore) beginDocumentDelete(ctx context.Context, owner *ResourceRe
 			return nil, err
 		}
 		defer release()
-		source, ok, err := s.snapshotSourceFromKnown(parser, tx, workspace, stamp, owner)
+		source, ok, err := s.snapshotSourceFromKnown(parser, tx, snapshotRecoveryKey{workspace: workspace, stamp: stamp}, owner)
 		if err != nil || !ok {
 			return nil, err
 		}

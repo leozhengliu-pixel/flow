@@ -1692,7 +1692,13 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 	var err error
 	for number := 1; ; number++ {
 		err = attempt(ctx)
-		if errors.Is(err, ErrCommitOutcomeUnknown) {
+		if MayHaveCommitted(err) {
+			// Keep the existing busy response for a lock error without
+			// rerunning the transaction or dropping its commit outcome.
+			var failure *commitFailure
+			if errors.As(err, &failure) && (databaseDeadlock(failure.error) || databaseLockWait(failure.error)) {
+				return fmt.Errorf("%w: %w", errCommitLockConflict, err)
+			}
 			return err
 		}
 		if databaseDeadlock(err) {

@@ -211,13 +211,13 @@ func (i *instruments) add(key seriesKey, value int64) {
 	i.count[key] += value
 }
 
-func (r *Recorder) requests(l labels, elapsed time.Duration, read, written int64, unavailable, busy bool) {
+func (r *Recorder) requests(l labels, elapsed, active time.Duration, read, written int64, unavailable, busy bool) {
 	i := &r.instruments
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.observe(seriesKey{httpDuration, l}, elapsed.Seconds())
 	if l.route != Unmatched && !longLivedRoute(l.route) {
-		i.observe(seriesKey{interactiveDuration, l}, elapsed.Seconds())
+		i.observe(seriesKey{interactiveDuration, l}, active.Seconds())
 	}
 	i.observe(seriesKey{httpRequestSize, l}, float64(read))
 	i.observe(seriesKey{httpResponseSize, l}, float64(written))

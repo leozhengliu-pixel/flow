@@ -62,7 +62,7 @@ func checkColdProjects(t *testing.T, f scaleFixture, tx *sqlTx, want ...domain.P
 	}
 	owner := &ResourceRead{store: view}
 	defer owner.Close()
-	derived, ok, err := view.snapshotSourceFromKnown(ctx, tx, workspace, stamp, owner)
+	derived, ok, err := view.snapshotSourceFromKnown(ctx, tx, snapshotRecoveryKey{workspace: workspace, stamp: stamp}, owner)
 	if derived != nil {
 		derived.Release()
 	}

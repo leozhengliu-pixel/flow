@@ -223,6 +223,10 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		defer boundedPage.Close()
 		page = boundedPage.Page
 	}
+	if err == nil && projected != nil && !s.authDisabled {
+		enter(telemetry.ProjectListIssueCounts)
+		err = s.store.CountProjectPage(r.Context(), recordAccess, page.Items)
+	}
 	if err != nil {
 		if !s.writePolicyMoved(w, r, &err) {
 			issueRecordsError(w, err)

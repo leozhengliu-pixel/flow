@@ -156,20 +156,25 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 	recipient, user := f.join(t, "Subscriber", "member", team)
 	peer := open()
 	api := f.host.URL + "/api/"
-	for _, action := range []string{"single", "markRead", "markAllRead", "favorite", "snooze"} {
+	for _, action := range []string{"single", "markRead", "markAllRead", "favorite", "snooze", "reread", "rereadAll", "rereadArchive"} {
 		t.Run(action, func(t *testing.T) {
 			issue := authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", map[string]string{"teamId": team, "title": action}, workspace, 201)
 			path := api + "issue-records/" + issue.ID
 			authRequest[domain.Issue](t, f.admin, "PATCH", path, map[string]string{"title": "First"}, workspace, 200)
 			first := oneUnreadNotice(t, f, recipient, issue.ID)
 			switch action {
+			case "reread", "rereadAll", "rereadArchive":
+				input := domain.NotificationBatchInput{Action: "markRead", IDs: []string{first.ID}}
+				if count, err := peer.BatchNotificationRecords(t.Context(), workspace, user.ID, input, nil); err != nil || count != 1 {
+					t.Fatalf("initial read matched %d: %v", count, err)
+				}
 			case "favorite":
 				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
 			case "snooze":
 				authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]time.Time{"snoozedUntil": time.Now().UTC().Add(time.Hour)}, workspace, 200)
 			}
 			method, body := "PATCH", `{"title":"Second"}`
-			if action == "markAllRead" {
+			if action == "markAllRead" || action == "rereadAll" {
 				method, path, body = "POST", api+"issues/batch", fmt.Sprintf(`{"issueIds":[%q],"update":{"title":"Second"}}`, issue.ID)
 			}
 			r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -187,7 +192,7 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 					return
 				}
 				read = true
-				if action == "single" || action == "favorite" {
+				if action == "single" || action == "favorite" || strings.HasPrefix(action, "reread") {
 					n, err := peer.UpdateNotificationRecord(t.Context(), workspace, user.ID, first.ID, "notification.updated", nil, func(n *domain.Notification) {
 						now := time.Now().UTC()
 						n.ReadAt, n.UpdatedAt = &now, now
@@ -195,24 +200,37 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 					if err != nil || n.ReadAt == nil {
 						t.Errorf("single read: %v", err)
 					}
-					return
+					if !strings.HasPrefix(action, "reread") {
+						return
+					}
 				}
 				input := domain.NotificationBatchInput{Action: action}
-				if action == "markRead" || action == "snooze" {
+				if action == "rereadAll" {
+					input.Action = "markAllRead"
+				} else if action == "markRead" || action == "snooze" || action == "reread" || action == "rereadArchive" {
 					input.Action = "markRead"
 					input.IDs = []string{first.ID}
 				}
 				if count, err := peer.BatchNotificationRecords(t.Context(), workspace, user.ID, input, nil); err != nil || count < 1 {
 					t.Errorf("batch matched %d: %v", count, err)
 				}
+				if action == "rereadArchive" {
+					input.Action = "archive"
+					if count, err := peer.BatchNotificationRecords(t.Context(), workspace, user.ID, input, nil); err != nil || count != 1 {
+						t.Errorf("archive matched %d: %v", count, err)
+					}
+				}
 			})
 			w := httptest.NewRecorder()
 			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
 			expected := 1
-			if action == "favorite" || action == "snooze" {
+			if action == "favorite" || action == "snooze" || action == "rereadArchive" {
 				expected = 2
 			}
-			if w.Code != 200 || !read || locks == 0 || cfg.Driver != "sqlite" && locks != expected {
+			// SQLite may restart before taking the late lock when promoting
+			// its snapshot. The repeated read must pass the first comparison.
+			checkLocks := cfg.Driver != "sqlite" || action == "reread" || action == "rereadAll"
+			if w.Code != 200 || !read || locks == 0 || checkLocks && locks != expected {
 				t.Fatalf("status %d, read %t, locks %d", w.Code, read, locks)
 			}
 			got := oneUnreadNotice(t, f, recipient, issue.ID)

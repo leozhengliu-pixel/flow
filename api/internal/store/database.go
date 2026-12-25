@@ -149,6 +149,7 @@ type sqlDatabase struct {
 // drops any cached copy of what it changed.
 type commitHooks struct {
 	commitAnswer                             func(*sqlTx) error
+	commitSQL                                func(*sqlTx) error
 	metadataShard                            func(*sqlTx, string) int
 	afterMetadataStamps                      func(*sqlTx)
 	beforeMetadataCheck                      func(*sqlTx, context.CancelFunc)
@@ -170,6 +171,7 @@ type sqlTx struct {
 	searchModes         map[string]bool
 	signals             []notificationSignal
 	issueInbox          *recordBase
+	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
 	issueCounts *pendingIssueCounts
@@ -449,7 +451,11 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
-	err = tx.Tx.Commit()
+	if hooks != nil && hooks.commitSQL != nil {
+		err = hooks.commitSQL(tx)
+	} else {
+		err = tx.Tx.Commit()
+	}
 	if err == nil && hooks != nil && hooks.commitAnswer != nil {
 		err = hooks.commitAnswer(tx)
 	}
@@ -460,15 +466,24 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		tx.releaseCheckpointConn()
 	}
 	if err != nil {
+		tx.commitStarted = !commitRolledBack(err)
+	}
+	// commitChecked itself increments metadataWrites once. Plain read
+	// transactions do not count as a step of a multi-part write.
+	if tx.commitStarted && tx.metadataWrites > 1 {
+		if mark := writeCommitMark(tx.ctx); mark != nil {
+			mark.Store(true)
+		}
+	}
+	if err != nil {
 		if write != nil {
 			write.fail()
 		}
-		tx.commitStarted = !commitRolledBack(err)
 		if tx.commitStarted && tx.database != nil && tx.database.store != nil {
 			tx.markUnpublishedWorkspaces(tx.database.store, revisions)
 		}
 		if tx.commitStarted && !tx.readOnly {
-			return fmt.Errorf("%w: %w", ErrCommitOutcomeUnknown, err)
+			return &commitFailure{error: err, unknown: true}
 		}
 		return err
 	}
@@ -511,7 +526,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		for _, capture := range tx.metadataCommitStamps {
 			capture.ready = true
 		}
-		err = install()
+		err = afterCommitError(install())
 	}
 	if len(tx.sequencing) != 0 {
 		sequencing := telemetry.Begin(tx.ctx, telemetry.CommitEvents)
@@ -992,16 +1007,7 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 		return nil, errors.New("cannot write inside a workspace read snapshot")
 	}
 	if (d.journalReady.Load() || d.appCapture.Load()) && journalWriteStatement(query) {
-		tx, err := d.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		result, err := tx.ExecContext(ctx, query, args...)
-		if err != nil {
-			return result, err
-		}
-		return result, tx.Commit()
+		return d.execTransaction(ctx, query, args...)
 	}
 	if _, err := d.admitRawUTF8(ctx, d.DB, false, args); err != nil {
 		return nil, err
@@ -1012,6 +1018,22 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 		return pool.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 	}
 	return d.DB.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+}
+
+// execTransaction gives a single statement the same commit outcome as a
+// multi-statement write. Callers that inspect the result after commit
+// must distinguish an inspection error from a failed statement.
+func (d *sqlDatabase) execTransaction(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return result, err
+	}
+	return result, tx.Commit()
 }
 
 func (d *sqlDatabase) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {

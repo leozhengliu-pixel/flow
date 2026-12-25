@@ -278,7 +278,7 @@ func (f *projectArchiveFence) archiveProjectSource(ctx context.Context, a *small
 		return nil, err
 	}
 	defer release()
-	source, ok, err := a.store.snapshotSourceFromKnown(parser, a.tx, a.workspace, a.base, a.owner)
+	source, ok, err := a.store.snapshotSourceFromKnown(parser, a.tx, snapshotRecoveryKey{workspace: a.workspace, stamp: a.base}, a.owner)
 	if err != nil || ok {
 		return source, err
 	}

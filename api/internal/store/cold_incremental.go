@@ -1362,7 +1362,8 @@ func SnapshotRecoveryStatsForTesting() map[string]int64 {
 // is no known publication older than the snapshot or the derivation cannot be
 // shown exact; the caller then reads the snapshot's rows in full. The caller
 // owns the returned source.
-func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, owner *ResourceRead) (_ *metadataLogicalSource, ok bool, err error) {
+func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, key snapshotRecoveryKey, owner *ResourceRead) (_ *metadataLogicalSource, ok bool, err error) {
+	workspace, stamp := key.workspace, key.stamp
 	if coldIncrementalDisabled.Load() || s.metadataResidency == nil || stamp.workspaceID == "" || stamp.revision < 0 {
 		return nil, false, nil
 	}
@@ -1373,6 +1374,9 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, wo
 	base := &coldPublishBase{workspace: workspace, source: known.source, state: known.state}
 	defer base.release()
 	if known.source.behind.Load() || known.state.stamp.workspaceID != stamp.workspaceID || known.state.stamp.revision > stamp.revision {
+		return nil, false, nil
+	}
+	if key.projectGeneration != "" && (known.state.generation != key.projectGeneration || known.state.stamp.revision < 0 || known.source.Stamp() != known.state.stamp) {
 		return nil, false, nil
 	}
 	// The derivation reads the rows of tx's snapshot, so stamp must be its.

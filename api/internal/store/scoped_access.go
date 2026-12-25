@@ -327,6 +327,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 	}()
 	// written: an attempt committed (a work refusal after it is not rerun).
 	written := false
+	defer func() {
+		if written {
+			err = afterCommitError(err)
+		}
+	}()
 	apply := func(ctx context.Context, prepared *residentScopedProjectEdit) error {
 		display = projectDisplayReceipt{}
 		if releaseEvent != nil {

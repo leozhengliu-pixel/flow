@@ -1373,6 +1373,7 @@ func (s *server) agentToolRequiresApproval(name string) bool {
 // token or an application agent. Its error text reaches the model and the
 // chat, so a database or driver error is replaced (publicToolError).
 func (s *server) executeAgentTool(r *http.Request, data domain.Bootstrap, call domain.AgentToolCall) ([]byte, error) {
+	r = r.WithContext(store.WithToolWriteOutcome(r.Context()))
 	if err := normalizeAgentToolArguments(&call); err != nil {
 		return nil, err
 	}
@@ -1505,7 +1506,7 @@ func (s *server) runAgentToolCall(r *http.Request, data domain.Bootstrap, call d
 	ctx := context.WithValue(r.Context(), authUserContextKey{}, data.Viewer)
 	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, workspaceKey(r))
 	ctx = store.ContextWithActor(ctx, data.Viewer)
-	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdWork(ctx, "agent tool"))
+	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(ctx))
 	defer finish()
 	// The agent's writes are made on the server, not by the tab that asked (it applies nothing itself): their realtime
 	// events go to that tab too. With the asking tab's client id it dropped them as its own echo, so the document a

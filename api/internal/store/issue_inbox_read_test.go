@@ -453,3 +453,83 @@ func TestNotificationBatchPageStatements(t *testing.T) {
 		})
 	}
 }
+
+// Capture the edit's preimage before opening its write transaction. This lets
+// SQLite see the committed timestamp change at the same comparison as the servers.
+func TestIssueInboxRepeatedRead(t *testing.T) {
+	for _, action := range []string{"markRead", "markAllRead", "archive"} {
+		t.Run(action, func(t *testing.T) {
+			f := issueRows(t, true, 2)
+			ctx, id := f.context(t), f.notice(0)
+			bulk := func(action string) {
+				input := domain.NotificationBatchInput{Action: action}
+				if action != "markAllRead" {
+					input.IDs = []string{id}
+				}
+				if count, err := f.other.BatchNotificationRecords(ctx, f.workspace, f.viewer.ID, input, nil); err != nil || count < 1 {
+					t.Fatalf("%s matched %d: %v", action, count, err)
+				}
+			}
+			bulk("markRead")
+			var locked domain.Notification
+			attempts := 0
+			err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+				attempts++
+				var raw []byte
+				if err := f.other.db.QueryRowContext(ctx, "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", f.workspace, f.issue.ID, id).Scan(&raw); err != nil {
+					return err
+				}
+				var old domain.Notification
+				if err := json.Unmarshal(raw, &old); err != nil {
+					return err
+				}
+				if attempts == 1 {
+					// Bulk reads preserve the first timestamp. A single read can change it.
+					if _, err := f.other.UpdateNotificationRecord(ctx, f.workspace, f.viewer.ID, id, "notification.updated", nil, func(n *domain.Notification) {
+						now := time.Now().UTC()
+						n.ReadAt, n.UpdatedAt = &now, now
+					}); err != nil {
+						return err
+					}
+					bulk("markRead")
+					if action != "markRead" {
+						bulk(action)
+					}
+					if !f.row(t, "notification", id, &locked) || locked.ReadAt == nil || old.ReadAt == nil || old.ReadAt.Equal(*locked.ReadAt) {
+						t.Fatal("missing repeated read")
+					}
+				}
+				tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				tx.beginIssueInbox()
+				tx.recordInboxRow("notification", f.issue.ID, id, raw)
+				data := domain.Bootstrap{Notifications: []domain.Notification{old}}
+				if err := tx.issueInbox.fingerprintLoaded(data); err != nil {
+					return err
+				}
+				data.Notifications[0].Text = "Edited"
+				err = tx.writeIssueInbox(ctx, f.workspace, data)
+				if action == "archive" && attempts == 1 && !errors.Is(err, ErrConcurrentWrite) {
+					t.Fatalf("expected archive conflict, got %v", err)
+				}
+				if err != nil {
+					return err
+				}
+				return tx.Commit()
+			}, nil)
+			want := 1
+			if action == "archive" {
+				want = 2
+			}
+			var got, other domain.Notification
+			if err != nil || attempts != want || !f.row(t, "notification", id, &got) || !f.row(t, "notification", f.notice(1), &other) ||
+				got.Text != "Edited" || got.ReadAt == nil || !got.ReadAt.Equal(*locked.ReadAt) || !got.UpdatedAt.Equal(locked.UpdatedAt) ||
+				(got.ArchivedAt != nil) != (action == "archive") || (other.ReadAt != nil) != (action == "markAllRead") {
+				t.Fatalf("attempts=%d read=%v updated=%v archive=%v error=%v", attempts, got.ReadAt, got.UpdatedAt, got.ArchivedAt, err)
+			}
+		})
+	}
+}

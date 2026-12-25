@@ -30,14 +30,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - While sending mail, the server queues requests for immediate email from other workspaces and handles them in order.
 - When a notification changes during an email send, the latest update keeps its own delivery result and retry time.
 - A new update set for immediate email no longer waits for an earlier digest or retry.
-- Keep Inbox changes and delivery progress for notifications an issue or comment edit leaves untouched. A new update in the same activity can still show up as unread after you read, archive or delete the earlier notification.
+- Issue and comment edits preserve your Inbox changes and delivery progress on notifications they leave untouched. If you read, archive or delete a notification, a later edit in the same activity can appear as unread again.
 - When a Pulse summary is due, Flow checks for updates and time zone changes saved on other servers. If the check fails, scheduled loops still run.
 - The API now recognizes personal settings and workspace preferences regardless of capitalization, including nested fields. It rejects updates that use two spellings of the same field.
 - When team permissions change in quick succession, Flow pauses briefly before checking access again so team requests are less likely to fail.
+- Project lists count the active issues you can open in each project.
+- You can load your account and create a workspace while the server catches up on changes to your current workspace.
+- Tool calls stop waiting when the server is busy. If a change was refused before it was saved, you can retry with the same key.
+- Uploaded files stay available when saving finishes but the server misses the confirmation.
+- Open editors retry at different times when the server is busy and keep unsent edits until they reconnect.
+- Agent chats can refer to documents with a long history or a large body.
+- Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
+- Requests that wait for new work no longer count as slow. The time they spend working still does.
 - Workspace permissions on a document now check both the teams the reader can see and the access rules of its linked teams.
 - If a document links to an archived team through a project or issue, restore the team first, even if the document also links to it directly. Separate grants still apply.
 - Administrators outside an archived private team need a separate grant to read its documents, including in the trash. Membership in an archived team no longer grants editing rights.
 - For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
+- Project lists load faster while the server catches up with recent workspace changes.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
@@ -51,6 +60,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Document edits that notify more than five people save Inbox updates and deliveries in batches within the same transaction.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
 - Live updates and local issue sync keep their place when a workspace changes its address.
+- Live editors stay connected when permissions change on another document. If a save takes too long or the workspace is temporarily unavailable, the editor reconnects and resumes syncing.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
 - Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team. When a guest becomes a member or a suspended member returns, they also join the current parents of their existing teams.

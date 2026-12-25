@@ -19,21 +19,21 @@ func (tx *sqlTx) reserveInboxRetry(ctx context.Context) error {
 	return nil
 }
 
-// Keep only hashes in this transaction. Readers record the SQL bytes before
-// display refresh, then fingerprintLoaded records what the callback sees.
+// Keep the stored hashes and read state before display refresh.
+// fingerprintLoaded records what the callback sees.
 func (tx *sqlTx) beginIssueInbox() {
-	if p := issueOccurrencePlan(tx.context()); p != nil {
-		p.unread = make(map[contentRecordKey][32]byte)
-	}
+	tx.inboxReads = make(map[contentRecordKey]inboxRead)
 	tx.issueInbox = &recordBase{content: map[string]map[contentRecordKey]recordFingerprint{"delivery": {}, "notification": {}}}
 }
 
 func (tx *sqlTx) recordInboxRow(kind, resource, id string, raw []byte) {
 	if records := tx.issueInbox.contentKind(kind); records != nil {
-		if p := issueOccurrencePlan(tx.context()); kind == "notification" && p != nil && p.unread != nil {
-			p.unread[contentRecordKey{resource, id}] = occurrenceFingerprint(raw, false)
+		key := contentRecordKey{resource, id}
+		if kind == "notification" {
+			fields, readAt, _ := occurrenceFingerprint(raw)
+			tx.inboxReads[key] = inboxRead{fields: fields, read: readAt != nil}
 		}
-		records[contentRecordKey{resource, id}] = recordFingerprint{stored: sha256.Sum256(raw)}
+		records[key] = recordFingerprint{stored: sha256.Sum256(raw)}
 	}
 }
 
@@ -49,6 +49,7 @@ func (tx *sqlTx) mutateWithIssueInbox(data *domain.Bootstrap, mutate func(*domai
 func (tx *sqlTx) writeIssueInbox(ctx context.Context, workspace string, data domain.Bootstrap) error {
 	b := tx.issueInbox
 	tx.issueInbox = nil
+	defer func() { tx.inboxReads = nil }()
 	if err := writeInboxKind(ctx, tx, workspace, "delivery", b.content["delivery"], map[string][]domain.NotificationDelivery{"": data.NotificationDeliveries}); err != nil {
 		return err
 	}
@@ -126,7 +127,7 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind, reso
 				return ErrConcurrentWrite
 			}
 			n, ok := any(&items[resource][index]).(*domain.Notification)
-			if !ok || !resolveIssueRead(ctx, key, locked[id].raw, n) {
+			if !ok || !resolveIssueRead(ctx, key, tx.inboxReads[key], locked[id].raw, n) {
 				return ErrConcurrentWrite
 			}
 		}
