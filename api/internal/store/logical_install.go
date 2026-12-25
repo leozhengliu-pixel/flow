@@ -179,10 +179,12 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		s.workspaces[workspace] = policy.data
 		r.stamps[workspace], r.applied[workspace] = candidate.Stamp(), 0
 	}
-	if candidate.behind.Load() && committed.revision >= 0 {
-		r.markUnpublishedLocked(workspace, unpublishedWrite{})
-	}
 	r.logical[workspace] = candidate
+	if candidate.behind.Load() && committed.revision >= 0 || candidate.Stamp().revision < 0 && r.saveCatchUp.Load() != nil {
+		r.markUnpublishedLocked(workspace, unpublishedWrite{})
+	} else if previous == nil && s.SaveCatchUpPending(workspace) {
+		r.wakeRepair(workspace)
+	}
 	if len(last) != 0 && last[0] {
 		s.lastWorkspaceKey = workspace
 	}

@@ -263,8 +263,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "c75a3ac99bbaa25359079b28fc7156ac5514341bb01a19e9d6f2aebbd6f37443",
-		"issue_create_session.go":               "3c4a8c4259f058e25bdebb8fd480a8c3fbd360dc44a12afa1f50ac15ef0e3f9e",
+		"issue_delete_point.go":                 "1b4316a3266153f38ecfb364f678c901589141e23de22a24537938d000a778d9",
+		"issue_create_session.go":               "921249e838a5ed3414ff45e0ebb12969ae073a9379794db08eee741abc8f36b8",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "e4af948df68e5fe37b427de332641dc51511b1348ba53056e200e45e54b5d01b",
@@ -393,7 +393,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "f0b70cd538d40841a8ade4eb01af1b1c9210e422b5b9c2a2d98f3c9c63f4208b",
+		"document_save_record_fence.go": "e785fabc4ab6fefd3331c60c9cb6b05df7dc83fdf27d795d96aeae1efdbbe009",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.

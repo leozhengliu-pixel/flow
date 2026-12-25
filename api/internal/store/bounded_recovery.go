@@ -1149,6 +1149,11 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.policy, r.policyBytes = costs, total
 	r.stamps, r.applied = stamps, heads
 	r.logical, sources = sources, r.logical
+	for key, old := range sources {
+		if current := r.logical[key]; current == nil || current.Stamp().workspaceID != old.Stamp().workspaceID {
+			r.forgetUnpublished(key)
+		}
+	}
 	s.lastWorkspaceKey, s.viewer = lastWorkspace, viewer
 	displaced = retireCatalogPublications(r, sources, displaced)
 	for key, state := range states {
@@ -1536,11 +1541,13 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		if residency.logical == nil {
 			residency.logical = map[string]*metadataLogicalSource{}
 		}
-		if !snapshot && sources[0].behind.Load() {
-			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
-		}
 		previous = residency.logical[workspace]
 		residency.logical[workspace] = sources[0]
+		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.saveCatchUp.Load() != nil) {
+			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
+		} else if previous == nil && s.SaveCatchUpPending(workspace) {
+			residency.wakeRepair(workspace)
+		}
 	}
 	residency.mu.Unlock()
 	s.mu.Unlock()

@@ -1172,12 +1172,12 @@ func (e *residentDocumentEdit) lockSaveVersions(ctx context.Context, tx *sqlTx) 
 func (e *residentDocumentEdit) commitEditorSave(ctx context.Context, tx *sqlTx, base copyStamp, outcome *residentWriteOutcome) error {
 	capture := tx.captureMetadataCommitStampFrom(e.workspace, base)
 	capture.recordFenced = true
-	if !e.profile.request.CopyFollowed {
+	if !e.profile.request.CopyFollowed || e.store.metadataResidency.saveCatchUp.Load() != nil {
 		capture.saveCatchUp = e.store
 	}
 	err := tx.commitChecked(func() error {
 		outcome.written = true
-		if lost := e.installSave(ctx, capture); lost != "" && !e.profile.request.CopyFollowed && e.store.installedLacksSave(ctx, e.workspace, capture) {
+		if lost := e.installSave(ctx, capture); lost != "" && capture.saveCatchUp != nil && (e.profile.request.CopyFollowed || e.store.installedLacksSave(ctx, e.workspace, capture)) {
 			countSaveLookup("save-unpublished." + lost)
 			e.store.markSaveUnpublished(e.workspace, "", false)
 		}

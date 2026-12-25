@@ -1200,7 +1200,7 @@ func (s *SQLiteStore) forgetCatalogWorkspaceLocked(workspaceKey string, remainin
 		delete(residency.applied, workspaceKey)
 		removedSource := residency.logical[workspaceKey]
 		delete(residency.logical, workspaceKey)
-		residency.unpublished.Delete(workspaceKey)
+		residency.forgetUnpublished(workspaceKey)
 		delete(residency.documentDisplay, workspaceKey)
 		for key, element := range residency.cache {
 			if key.workspace == workspaceKey {

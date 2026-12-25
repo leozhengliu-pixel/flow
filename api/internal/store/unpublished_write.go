@@ -14,7 +14,7 @@ import (
 // legacy version counter already includes this server's own event.
 type unpublishedWrite struct {
 	keyOnly bool
-	passive bool // The commit outcome is unknown. Leave the check to a reader.
+	passive bool // Only unknown outcomes, with no install to retry.
 }
 
 type saveCatchUpSink struct {
@@ -26,12 +26,23 @@ type saveCatchUpSink struct {
 // A first load can still be preparing its copy when a write commits.
 // Each missed write gets its own identity for CompareAndDelete.
 func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) {
+	// All marks require SQL proof. Only a set of entirely unknown
+	// outcomes may wait for the reader to start that check.
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
-		mark.passive = mark.passive || prior.passive
+		mark.passive = mark.passive && prior.passive
 	}
 	r.unpublished.Store(workspace, &mark)
+	if !mark.passive && r.logical[workspace] != nil {
+		r.wakeRepair(workspace)
+	}
+}
+
+func (r *metadataResidency) wakeRepair(workspace string) {
+	if sink := r.saveCatchUp.Load(); sink != nil && r.requireCoverage {
+		sink.wake(workspace)
+	}
 }
 
 // markUnpublished records that a write to workspace committed but did not reach
@@ -48,8 +59,8 @@ func (s *SQLiteStore) markUnpublished(workspace string) {
 	}
 }
 
-// SetSaveCatchUpSink connects missed save and key-use installs to the
-// server that owns the workspace refresh workers.
+// SetSaveCatchUpSink connects missed installations to the server's
+// refresh workers. The callback must not wait or enter the residency lock.
 func (s *SQLiteStore) SetSaveCatchUpSink(sink func(string), followsPeers func() bool) {
 	if r := s.metadataResidency; r != nil {
 		if sink == nil {
@@ -81,8 +92,20 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 	}
 	r.markUnpublishedLocked(workspace, unpublishedWrite{keyOnly: keyOnly && !source.lacksOwnCommit(), passive: passive})
 	r.mu.Unlock()
-	if !passive && r.requireCoverage && sink != nil {
-		sink.wake(workspace)
+}
+
+// SaveCatchUpPending is safe under the server's refresh lock.
+func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
+	if s.metadataResidency == nil {
+		return false
+	}
+	mark, ok := s.metadataResidency.unpublished.Load(workspace)
+	return ok && !mark.(*unpublishedWrite).passive
+}
+
+func (r *metadataResidency) forgetUnpublished(workspace string) {
+	if _, ok := r.unpublished.LoadAndDelete(workspace); ok {
+		r.wakeRepair(workspace)
 	}
 }
 
@@ -121,7 +144,7 @@ func (s *SQLiteStore) commitOrMark(tx *sqlTx, workspace string) error {
 	err := tx.Commit()
 	// commitChecked already marked the owning store for every capture.
 	if err != nil && tx.commitStarted && (tx.metadataCommitStamps[workspace] == nil || tx.database == nil || tx.database.store != s) {
-		s.markUnpublished(workspace)
+		s.markSaveUnpublished(workspace, "", true)
 	}
 	return err
 }
@@ -137,11 +160,11 @@ func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRe
 			}
 			continue
 		}
-		s.markUnpublished(workspace)
+		s.markSaveUnpublished(workspace, "", true)
 	}
 	for key := range revisions {
 		if key.kind == cacheKindMetadata && tx.metadataCommitStamps[key.workspace] == nil {
-			s.markUnpublished(key.workspace)
+			s.markSaveUnpublished(key.workspace, "", true)
 		}
 	}
 }
@@ -191,10 +214,8 @@ func (r *metadataResidency) deferKeyUse(workspace string, mark *unpublishedWrite
 		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{keyOnly: true})
 	}
 	r.mu.Unlock()
-	if optional && r.requireCoverage {
-		if sink := r.saveCatchUp.Load(); sink != nil {
-			sink.wake(workspace)
-		}
+	if optional {
+		r.wakeRepair(workspace)
 	}
 	return optional
 }
