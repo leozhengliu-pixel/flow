@@ -11,6 +11,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // A state of a team the person cannot see answers like a state that does not
@@ -51,28 +52,52 @@ func TestIssueCreateHiddenTeamStateAnswersLikeUnknown(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			create := func(title, state string) (int, string) {
+			session := func(r *http.Request) {
+				for _, cookie := range member.Jar.Cookies(origin) {
+					r.AddCookie(cookie)
+				}
+			}
+			apiKey := signedByKey(scaleKey(t, f, []string{"read", "write"}, []string{team}))
+			create := func(title, state, key string, sign func(*http.Request)) (int, string) {
 				t.Helper()
 				raw, err := json.Marshal(map[string]string{"title": title, "teamId": team, "stateId": state})
 				if err != nil {
 					t.Fatal(err)
 				}
-				r := httptest.NewRequest(http.MethodPost, "/api/issue-records", bytes.NewReader(raw))
+				ctx := t.Context()
+				checkedKey := false
+				if key != "" {
+					ctx = store.WithIssueCreationKey(ctx, key)
+					ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+						if len(args) == 2 && args[1] == key && strings.Contains(query, " FROM issue_records WHERE workspace_key=? AND id=?") {
+							checkedKey = true
+						}
+					})
+				}
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issue-records", bytes.NewReader(raw))
 				r.Header.Set("Content-Type", "application/json")
 				r.Header.Set("X-Workspace-Key", ws)
-				for _, cookie := range member.Jar.Cookies(origin) {
-					r.AddCookie(cookie)
-				}
+				sign(r)
 				w := httptest.NewRecorder()
 				f.host.Config.Handler.ServeHTTP(w, r)
+				if key != "" && title != "" && !checkedKey {
+					t.Error("creation did not check the key before validating the state")
+				}
 				return w.Code, w.Body.String()
 			}
-			for _, tc := range []struct{ title, want string }{{"", "title is required"}, {"Probe", "unknown state"}} {
-				hiddenStatus, hiddenBody := create(tc.title, hidden)
-				missingStatus, missingBody := create(tc.title, idgen.New("missing-state-"))
-				if hiddenStatus != http.StatusBadRequest || missingStatus != http.StatusBadRequest || hiddenBody != missingBody || !strings.Contains(hiddenBody, tc.want) {
-					t.Errorf("title %q: hidden team state %d %s, missing state %d %s; want both 400 %q",
-						tc.title, hiddenStatus, hiddenBody, missingStatus, missingBody, tc.want)
+			for _, auth := range []struct {
+				name string
+				sign func(*http.Request)
+			}{{"member", session}, {"team-restricted API key", apiKey}} {
+				for _, key := range []string{"", idgen.New("issue_")} {
+					for _, tc := range []struct{ title, want string }{{"", "title is required"}, {"Probe", "unknown state"}} {
+						hiddenStatus, hiddenBody := create(tc.title, hidden, key, auth.sign)
+						missingStatus, missingBody := create(tc.title, idgen.New("missing-state-"), key, auth.sign)
+						if hiddenStatus != http.StatusBadRequest || missingStatus != http.StatusBadRequest || hiddenBody != missingBody || !strings.Contains(hiddenBody, tc.want) {
+							t.Errorf("%s keyed=%t title %q: hidden team state %d %s, missing state %d %s; want both 400 %q",
+								auth.name, key != "", tc.title, hiddenStatus, hiddenBody, missingStatus, missingBody, tc.want)
+						}
+					}
 				}
 			}
 		})
