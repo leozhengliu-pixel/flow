@@ -259,6 +259,70 @@ func TestSCIMDirectoryCleanupEvents(t *testing.T) {
 	}
 }
 
+func TestSCIMDirectoryCleanupCancellation(t *testing.T) {
+	owned := journalScaleDatabase(t)
+	f := newRemovalCleanupFixtureIn(t, owned.SQLiteStore, owned.data, 3, 1)
+	key := f.data.Workspace.URLKey
+	for _, tc := range []struct {
+		stage          string
+		reads, inserts int
+	}{
+		{"before lookup", 0, 0},
+		{"lookup", 1, 0},
+		{"issue", 1, 1},
+		{"events", 0, 1},
+		{"individual event", 0, 2},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(WithColdWork(t.Context(), "directory cleanup"))
+			defer cancel()
+			reads, inserts := 0, 0
+			ctx = WithSQLStatementObserver(ctx, func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT id,assignee_id FROM issue_records"):
+					reads++
+					if tc.stage == "lookup" {
+						cancel()
+					}
+				case strings.HasPrefix(q, "INSERT INTO domain_events("):
+					inserts++
+					if inserts == tc.inserts {
+						cancel()
+					}
+				}
+			})
+			var err error
+			switch tc.stage {
+			case "before lookup", "lookup", "issue":
+				if tc.stage == "before lookup" {
+					cancel()
+				}
+				// Queue an empty member before the first issue cleanup.
+				users := append([]string{"without-issues"}, f.people...)
+				err = f.repo.cleanupTeamMemberData(ctx, key, f.team, users...)
+			default:
+				if tc.stage == "individual event" {
+					f.repo.db.commitHooks.Store(&commitHooks{beforeCommit: func(tx *sqlTx) {
+						if inserts == 1 {
+							tx.writeErr = errors.New("refused event page")
+						}
+					}})
+					defer f.repo.db.commitHooks.Store(nil)
+				}
+				err = f.repo.recordMetadataEvent(ctx, key, "team_member.cleaned_up", f.team, f.people)
+			}
+			if reads != tc.reads || inserts != tc.inserts {
+				t.Errorf("lookups %d, event inserts %d, want %d and %d", reads, inserts, tc.reads, tc.inserts)
+			}
+			// BeginTx on a canceled context fails before the SQL observer
+			// sees a statement. Each repeated attempt adds another error.
+			if ctx.Err() == nil || !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
+				t.Fatalf("want one cancellation, got %v", err)
+			}
+		})
+	}
+}
+
 func TestSCIMDirectoryEventRollback(t *testing.T) {
 	owned := journalScaleDatabase(t)
 	f := newRemovalCleanupFixtureIn(t, owned.SQLiteStore, owned.data, 3, 0)

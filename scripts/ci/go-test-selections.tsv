@@ -2149,6 +2149,7 @@ dialect	./internal/store	TestReviewSourceTrustedMutationHold
 dialect	./internal/store	TestSCIMAdministratorAfterProvisioningEnds
 dialect	./internal/store	TestSCIMAdministratorAfterWorkspaceChange
 dialect	./internal/store	TestSCIMAdministratorHandover
+dialect	./internal/store	TestSCIMDirectoryCleanupCancellation
 dialect	./internal/store	TestSCIMDirectoryCleanupEvents
 dialect	./internal/store	TestSCIMDirectoryCleanupInterrupted
 dialect	./internal/store	TestSCIMDirectoryEventRollback
