@@ -3759,6 +3759,17 @@ dialect	./internal/store	TestWriterCatchUpRevalidatesBeforeInstall
 dialect	./internal/store	TestWriterCatchUpSelectedViewBase
 dialect	./internal/store	TestWriterCatchUpSharedBuild
 dialect	./internal/store	TestWriterCatchUpSharedTakeover
+dialect	./internal/store	TestWriterPairAttachmentPolicy
+dialect	./internal/store	TestWriterPairCycleProjectFields
+dialect	./internal/store	TestWriterPairDocumentIssue
+dialect	./internal/store	TestWriterPairLabelIssue
+dialect	./internal/store	TestWriterPairLinkedDocumentProject
+dialect	./internal/store	TestWriterPairProjectPolicy
+dialect	./internal/store	TestWriterPairRenameLabelJob
+dialect	./internal/store	TestWriterPairSettingsIssue
+dialect	./internal/store	TestWriterPairTemplateParent
+dialect	./internal/store	TestWriterPairThreadIssue
+dialect	./internal/store	TestWriterPairWebhookRoot
 dialect	./internal/store	TestWriterRefreshPools
 dialect	./internal/store	TestWriterRefreshProbePanic
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock

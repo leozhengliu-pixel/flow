@@ -1,0 +1,334 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+)
+
+func pairMetadataRow(ws, field, id string) rowLock {
+	return rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", []any{ws, field, id}}
+}
+
+func pairIssueRow(ws, id string) rowLock {
+	return rowLock{"SELECT id FROM issue_records WHERE workspace_key=? AND id=?", []any{ws, id}}
+}
+
+// Run the writer up to its first wait on the peer. Complete the peer's
+// locking read before releasing its first row. Check both possible victims,
+// including an attempt that the writer successfully retried.
+func checkWriterPair(t *testing.T, f scaleFixture, first, second rowLock, write func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(scaleResourceOutputContext(t), 30*time.Second)
+	defer cancel()
+	ctx, trace := newMutationTrace(ctx, time.Now())
+	if f.dialect == "sqlite" {
+		if err := write(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	requireWhileRowLocked(t, f, first, func(peer *sqlTx) error {
+		var key any
+		return peer.QueryRowContext(ctx, second.query+" FOR UPDATE", second.args...).Scan(&key)
+	}, func() error { return write(ctx) })
+	for _, stage := range trace.stages {
+		if stage.name == "deadlock-retry" {
+			t.Fatal("writer needed a deadlock retry")
+		}
+	}
+}
+
+func TestWriterPairRenameLabelJob(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	ctx, ws, id := t.Context(), f.data.Workspace.URLKey, idgen.New("job_")
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO post_commit_jobs(id,workspace_key,kind,due_at,data) VALUES(?,?,?,?,?)", id, ws, PostCommitCascadeIssueLabels, int64(0), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect == "sqlite" {
+		tx := beginFenceTx(t, f.SQLiteStore)
+		if err := lockProgressJobsForMove(ctx, tx, ws); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	requireWhileRowLocked(t, f, pairIssueRow(ws, issue.ID), func(move *sqlTx) error {
+		err := lockProgressJobsForMove(ctx, move, ws)
+		if errors.Is(err, ErrConcurrentWrite) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = move.ExecContext(ctx, "UPDATE post_commit_jobs SET workspace_key=? WHERE workspace_key=?", ws+"-new", ws)
+		if err == nil {
+			return errors.New("move did not decline the claimed job")
+		}
+		return err
+	}, func() error {
+		worker, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer worker.Rollback()
+		var one int
+		if err := worker.QueryRowContext(ctx, "SELECT 1 FROM post_commit_jobs WHERE id=? AND workspace_key=? FOR UPDATE", id, ws).Scan(&one); err != nil {
+			return err
+		}
+		rows, err := f.lockIssueLabelProjections(ctx, worker, ws, []string{issue.ID}, false)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+		}
+		return rows.Err()
+	})
+}
+
+func TestWriterPairSettingsIssue(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	ws, team := f.data.Workspace.URLKey, issue.Team.ID
+	checkWriterPair(t, f, pairMetadataRow(ws, "teamSettings", team), pairIssueRow(ws, issue.ID), func(ctx context.Context) error {
+		ctx = WithTeamIssueCascade(WithColdWork(ctx, "settings cascade"), func(*domain.Bootstrap) []string { return []string{team} })
+		return f.MutateWorkspace(ctx, ws, "team.settings_updated", team, nil, func(data *domain.Bootstrap) error {
+			if len(data.Issues) != 1 || data.Issues[0].ID != issue.ID {
+				return errors.New("missing cascade issue")
+			}
+			settings := data.TeamSettings[team]
+			settings.Access = "private"
+			data.TeamSettings[team] = settings
+			return nil
+		})
+	})
+}
+
+func TestWriterPairAttachmentPolicy(t *testing.T) {
+	f, _, ws, _ := attachmentFenceFixture(t)
+	epoch, err := f.documentBodySocketEpoch(t.Context(), f.db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkWriterPair(t, f, pairMetadataRow(ws, "documents", fencedAttachmentID), epochRow(f), func(ctx context.Context) error {
+		ctx = WithDocumentAttachmentAuthority(WithColdWork(ctx, "attachment fallback"), f.data.Workspace.ID, f.data.Viewer.ID, "")
+		ctx, err := WithAttachmentKeyEpoch(ctx, epoch, nil)
+		if err != nil {
+			return err
+		}
+		return f.MutateWorkspace(ctx, ws, "document.attachment_created", fencedAttachmentID, nil, func(data *domain.Bootstrap) error {
+			for i := range data.Documents {
+				d := &data.Documents[i]
+				if d.ID == fencedAttachmentID {
+					d.Attachments = append(d.Attachments, domain.Attachment{ID: "ordered"})
+					return nil
+				}
+			}
+			return errors.New("missing attachment document")
+		})
+	})
+}
+
+func TestWriterPairThreadIssue(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	issue := f.issues[0]
+	for _, op := range f.operations(issue) {
+		if op.event == "comment.deleted" {
+			checkWriterPair(t, f.scaleFixture, pairMetadataRow(f.ws, "threadSubscriptions", issue.ID+"-watch"), pairIssueRow(f.ws, issue.ID), func(ctx context.Context) error {
+				return f.run(t, ctx, issue, op, false)
+			})
+			return
+		}
+	}
+	t.Fatal("missing comment deletion")
+}
+
+func TestWriterPairLinkedDocumentProject(t *testing.T) {
+	f, view, ws := lockOrderFixture(t)
+	create := projectLinkCreate(view, ws, "linked-document", []string{summaryProjectID}, time.Now().UTC())
+	checkWriterPair(t, f, pairMetadataRow(ws, "projects", summaryProjectID), epochRow(f), create)
+}
+
+func TestWriterPairDocumentIssue(t *testing.T) {
+	const id = "linked-document"
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, []domain.Document{{ID: id, IssueID: "p21-issue", Title: "Before", Version: 1}})
+	view, ws := documentPointView(t, f), f.data.Workspace.URLKey
+	edit := documentPointWrite(view, ws, documentPointEdit{ref: id, title: "After", projects: []string{}}, time.Now().UTC())
+	checkWriterPair(t, f, pairMetadataRow(ws, "documents", id), pairIssueRow(ws, issue.ID), func(ctx context.Context) error {
+		return edit(WithDocumentSubscriberValidation(ctx))
+	})
+}
+
+func TestWriterPairCycleProjectFields(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "cycle fixture"), ws, "test.cycle", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = append(data.Cycles, domain.Cycle{ID: "retired-cycle", TeamID: data.Teams[0].ID})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,'teamSettings',0) ON CONFLICT(workspace_key,field) DO NOTHING", ws); err != nil {
+		t.Fatal(err)
+	}
+	field := rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='teamSettings'", []any{ws}}
+	checkWriterPair(t, f, field, epochRow(f), func(ctx context.Context) error {
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		return writeMetadataRecordChanges(ctx, tx, ws, newIssueReferences(f.data), []metadataRecordChange{
+			{field: "teamSettings", key: "child", insert: true, raw: []byte(`{"teamId":"child","parentTeamId":"parent"}`)},
+			{field: "cycles", key: "retired-cycle", drop: true},
+		})
+	})
+}
+
+// The metadata transaction owns the policy epoch. Its root or directory
+// counter update waits on the project's version fence before lockPolicy.
+func TestWriterPairProjectPolicy(t *testing.T) {
+	for _, kind := range []string{"root", "users"} {
+		t.Run(kind, func(t *testing.T) {
+			f, view, ws := lockOrderFixture(t)
+			if f.dialect == "sqlite" {
+				if err := editSummary(summaryEditContext(t.Context(), f.data.Viewer), view, ws, "ordered", nil); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			project := beginFenceTx(t, f.SQLiteStore)
+			peer := beginFenceTx(t, f.SQLiteStore)
+			a := newSmallRecordAttempt(view, project, &ResourceRead{store: view}, ws, copyStamp{workspaceID: f.data.Workspace.ID}, nil)
+			var fence projectResourceFence
+			epoch, err := a.authorizationEpoch(ctx, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fence.epoch = epoch
+			if !fence.epoch.Valid {
+				t.Fatal("missing policy epoch")
+			}
+			row := rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}}
+			if kind == "users" {
+				row = rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='users'", []any{ws}}
+			}
+			var version int64
+			if err := project.QueryRowContext(ctx, row.query+" FOR SHARE", row.args...).Scan(&version); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lockAuthzEpochRow(ctx, peer, f.data.Workspace.ID, authzEpochExclusive); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			var peerErr error
+			go func() {
+				defer close(done)
+				defer peer.Rollback()
+				peerErr = lockRows(ctx, peer, row.query+" FOR UPDATE", row.args...)
+			}()
+			if !awaitRowLockWait(t, f.SQLiteStore, done) {
+				t.Fatalf("missing version wait: %v", peerErr)
+			}
+			err = fence.lockPolicy(ctx, a, domain.Bootstrap{})
+			_ = project.Rollback()
+			<-done
+			if !errors.Is(err, ErrConcurrentWrite) || peerErr != nil {
+				t.Fatalf("project conflict %v, metadata %v", err, peerErr)
+			}
+		})
+	}
+}
+
+func TestWriterPairLabelIssue(t *testing.T) {
+	for _, mode := range []string{"batch", "single"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newIssueRowFixture(t)
+			const label = "ci-label-1"
+			input := domain.IssueUpdateInput{LabelIDs: &[]string{label}}
+			checkWriterPair(t, f.scaleFixture, pairMetadataRow(f.workspace, "labels", label), pairIssueRow(f.workspace, f.issue.ID), func(ctx context.Context) error {
+				ctx = ContextWithActor(ctx, f.data.Viewer)
+				if mode == "single" {
+					_, err := f.update(ctx, input, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+						issue.Labels = []domain.IssueLabel{{ID: label}}
+						return nil
+					})
+					return err
+				}
+				ctx = ContextWithIssueBatchUpdate(WithIssueRecordMutations(ctx, f.issue.ID), input)
+				payload := domain.BatchIssueUpdateInput{IssueIDs: []string{f.issue.ID}, Update: input}
+				return f.view.mutateBoundedIssueBatch(ctx, f.workspace, "issue.batch_updated", payload, func(data *domain.Bootstrap) (string, error) {
+					data.Issues[0].Labels = []domain.IssueLabel{{ID: label}}
+					return f.issue.ID, nil
+				})
+			})
+		})
+	}
+}
+
+func TestWriterPairTemplateParent(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	ws, project := f.data.Workspace.URLKey, *p.input.ProjectID
+	parent := domain.Issue{ID: "template-parent", Identifier: "TPL-1", Number: 1, Version: 1, Title: "Parent", Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, Project: &domain.ProjectSummary{ID: project}, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	p.input.ProjectID, p.input.TemplateID, p.input.ParentID = nil, "project-template", &parent.ID
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "template fixture"), ws, "test.template", "", nil, func(data *domain.Bootstrap) error {
+		data.Issues = append(data.Issues, parent)
+		data.IssueTemplates = append(data.IssueTemplates, domain.IssueTemplate{ID: p.input.TemplateID, ProjectID: project})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.store = coldIncrementalReloadedView(t, f, ws)
+	checkWriterPair(t, f, pairMetadataRow(ws, "projects", project), pairIssueRow(ws, parent.ID), func(ctx context.Context) error {
+		_, err := p.create(ContextWithActor(ctx, f.data.Viewer), func(data *domain.Bootstrap) error {
+			created := &data.Issues[len(data.Issues)-1]
+			created.Project, created.ParentID = parent.Project, &parent.ID
+			return nil
+		})
+		return err
+	})
+}
+
+func TestWriterPairWebhookRoot(t *testing.T) {
+	for _, mode := range []string{"health", "failure"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, ws := coldIncrementalFixture(t)
+			const id = "webhook_ordered"
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "webhook fixture"), ws, "test.hook", id, nil, func(data *domain.Bootstrap) error {
+				data.Webhooks = []domain.Webhook{{ID: id, Enabled: true, URL: "https://example.test/event", TeamRestriction: "all"}}
+				data.WebhookFailureEvents = nil
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "failure" {
+				rootCollection(t, f.SQLiteStore, ws, "webhookFailureEvents", []byte("null"))
+			}
+			scaleCompleteWorkspaceCatalog(t, f, ws)
+			view := coldIncrementalReloadedView(t, f, ws)
+			root := rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}}
+			hook := pairMetadataRow(ws, "webhooks", id)
+			if mode == "health" {
+				hook = rowLock{"SELECT v.version FROM workspace_metadata_records m JOIN record_versions v ON v.workspace_key=m.workspace_key AND v.field=m.field AND v.record_key=m.record_key WHERE m.workspace_key=? AND m.field='webhooks' AND m.record_key=?", []any{ws, id}}
+			}
+			checkWriterPair(t, f, hook, root, func(ctx context.Context) error {
+				var handled bool
+				var err error
+				now := time.Now().UTC()
+				if mode == "health" {
+					handled, err = view.TryWebhookHealth(ctx, ws, id, &now)
+				} else {
+					handled, err = view.tryWebhookFailure(ctx, ws, domain.WebhookFailureEvent{ID: "first-failure", WebhookID: id, CreatedAt: now}, 503)
+				}
+				if err == nil && !handled {
+					return errors.New("worker declined the webhook")
+				}
+				return err
+			})
+		})
+	}
+}
