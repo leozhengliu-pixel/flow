@@ -260,9 +260,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"record_selection.go":         "8a06f3d5698699c38f9256fad19b92d3ec13bfca59b84be51bfdf43571c79b69",
 		"resource_reads.go":           "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
 <<<<<<< HEAD
-		"issue_authorization_read.go": "646f551f4bb781de48ac9c38c011cb7a7d81d93086fa9b3e5be5f5295b9e6ca7",
+		"issue_authorization_read.go": "5a98cb2eb54db5a1fe35e4cc6a0b361303e5f349916c3cf4010f4f6fd72427d0",
 =======
-		"issue_authorization_read.go": "d9380da2a05dd045594c70ca2e3d984b08663bfb4970044ab78d00b1b89f4db5",
+		"issue_authorization_read.go": "5a98cb2eb54db5a1fe35e4cc6a0b361303e5f349916c3cf4010f4f6fd72427d0",
 >>>>>>> lr/stale-inputs
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
