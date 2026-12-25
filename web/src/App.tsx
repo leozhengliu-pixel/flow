@@ -468,12 +468,6 @@ function workspaceDataReducer(current: WorkspaceDataState, update: WorkspaceData
   return data === current.data && deletedLabels === current.deletedLabels ? current : { data, deletedLabels };
 }
 
-// Server timestamps are UTC. Preserve fractional seconds beyond milliseconds.
-function newerSettings(next?: UserSettings, shown?: UserSettings) {
-  const instant = (value?: UserSettings) => value?.updatedAt?.replace(/Z$/, '') ?? '';
-  return instant(next) > instant(shown);
-}
-
 function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const location = useLocation(),
     navigateTo = useRouteNavigation(),
@@ -2321,6 +2315,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // An earlier settings refresh can finish after the local PATCH.
       const personalEdit = event.type === 'user_settings.updated' && event.aggregateId === viewerId;
       const answerAtStart = settingsAnswer.current;
+      // A save can be timestamped before it takes the row lock. If its
+      // answer crossed our read, start a new read after that answer.
+      const settledSettings = async () => {
+        for (;;) {
+          const answer = settingsAnswer.current;
+          const settings = await fetchUserSettings(workspace);
+          if (answer === settingsAnswer.current) return settings;
+        }
+      };
       if (event.type === 'workspace_preferences.updated' || personalEdit || /^(workspace_member|team_member|membership)\./.test(event.type)) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED));
       }
@@ -2393,10 +2396,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             return;
           }
           if (personalEdit) {
-            const settings = await fetchUserSettings(workspace);
-            const answered = answerAtStart !== settingsAnswer.current;
+            const settings = await settledSettings();
             setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, activeSync)
-              && (!answered || newerSettings(settings, current.userSettings[viewerId]))
+              && settings.userId === viewerId
               ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
               : current);
             return;
@@ -2559,15 +2561,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const payload=event.payload as Record<string,unknown> | undefined;
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
-      const keepSettings = personalEdit && answerAtStart !== settingsAnswer.current;
+      const crossed = personalEdit && answerAtStart !== settingsAnswer.current;
+      const saved = crossed ? await settledSettings() : undefined;
       const applies = (current: BootstrapData | null): current is BootstrapData =>
         current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument() && !retiredProjectRead(next);
       setData(current=>{
         if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
         let merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
-        if (keepSettings && !newerSettings(merged.userSettings[viewerId], current.userSettings[viewerId])) {
-          merged = { ...merged, userSettings: { ...merged.userSettings, [viewerId]: current.userSettings[viewerId] } };
+        if (crossed) {
+          merged = { ...merged, userSettings: { ...merged.userSettings, [viewerId]: saved?.userId === viewerId ? saved : current.userSettings[viewerId] } };
         }
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
         if(deletedWorkflowState){
