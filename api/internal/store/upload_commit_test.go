@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,5 +103,66 @@ func TestCommittedInstallFailureKeepsOutcome(t *testing.T) {
 	}, nil)
 	if calls != 1 || !MayHaveCommitted(err) || errors.Is(err, ErrCommitOutcomeUnknown) || !errors.Is(err, cause) || PreWriteDatabaseError(err) != failure {
 		t.Fatalf("install failure: attempts=%d err=%v", calls, err)
+	}
+}
+
+func TestUploadSQLiteBusy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "uploads.db")
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, now := t.Context(), time.Now().UTC()
+	if _, err := s.db.DB.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	upload := FileUpload{ID: "pending", WorkspaceKey: "test", UserID: "user", ObjectKey: "file", Purpose: "asset", ExpiresAt: now.Add(time.Hour)}
+	check := func(prefix string, write func(context.Context) error) {
+		t.Helper()
+		for _, release := range []bool{false, true} {
+			lock, err := other.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lock.ExecContext(ctx, "UPDATE file_uploads SET status=status WHERE id=?", upload.ID); err != nil {
+				_ = lock.Rollback()
+				t.Fatal(err)
+			}
+			attempts := 0
+			err = write(WithSQLStatementObserver(ctx, func(query string) {
+				if strings.HasPrefix(query, prefix) {
+					attempts++
+					if release && attempts == 2 {
+						if err := lock.Rollback(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}))
+			_ = lock.Rollback()
+			if release {
+				if err != nil || attempts != 2 {
+					t.Fatalf("%s after release: attempts=%d err=%v", prefix, attempts, err)
+				}
+			} else if attempts != fullMutationAttempts || !errors.Is(err, ErrDatabaseWriteBusy) || !sqliteBusy(err) || MayHaveCommitted(err) {
+				t.Fatalf("%s while busy: attempts=%d err=%v", prefix, attempts, err)
+			}
+		}
+	}
+	check("INSERT INTO file_uploads", func(ctx context.Context) error {
+		return s.CreateFileUpload(ctx, upload, FileUploadQuota{}, now)
+	})
+	check("UPDATE file_uploads", func(ctx context.Context) error {
+		_, err := s.BeginFileUpload(ctx, upload.ID, now)
+		return err
+	})
+	if _, err := s.BeginFileUpload(ctx, upload.ID, now); !errors.Is(err, ErrFileUploadBusy) {
+		t.Fatalf("already claimed: %v", err)
 	}
 }

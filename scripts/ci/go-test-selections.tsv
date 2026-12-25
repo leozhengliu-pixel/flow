@@ -1502,6 +1502,7 @@ dialect	./cmd/server	TestUnreadableWriteBodyOrder
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential
+dialect	./cmd/server	TestUploadStartRetryAfter
 dialect	./cmd/server	TestUserIdentityReplayProfile
 dialect	./cmd/server	TestUserIdentityReplayUsername
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
@@ -3652,6 +3653,7 @@ dialect	./internal/store	TestUnpublishedRename
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestUploadRecordCommit
+dialect	./internal/store	TestUploadSQLiteBusy
 dialect	./internal/store	TestUploadUnmatchedTransitionsRollBack
 dialect	./internal/store	TestUserSettingsRefreshOffLock
 dialect	./internal/store	TestUserSettingsRefreshRefusal
