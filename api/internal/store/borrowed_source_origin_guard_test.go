@@ -427,7 +427,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		// The person an agent run acts for is read through the attempt's own
 		// transaction, and both policies end with it. No reader is retained.
-		"project_resource_fence.go": "aefe84664345510fc7afbab62f46a0504fba6cd13f78d40ac623f4df67e93690",
+		"project_resource_fence.go": "bde45550503ac322d96e64689ac2a72f11eba3a1f0aab72652eefc19dc29f33d",
 		// Recipient and chat checks use only the attempt's transaction.
 		// The private receiver source owns its pages and is closed before
 		// the predicate returns. Only a boolean reaches publication.

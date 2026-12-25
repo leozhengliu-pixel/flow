@@ -60,6 +60,7 @@ func (f *projectResourceFence) validateSession(ctx context.Context, a *smallReco
 	if stamp.workspaceID != a.base.workspaceID {
 		return ErrResourceAccessChanged
 	}
+	normalizeStoredMetadata(&policy)
 	if !joined {
 		auth, err = a.store.SessionAuthentication(ctx, session.token)
 		if err != nil {

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project and issue writes use the same sign-in defaults as workspace reads for older settings.
 - Documents keep accepted collaborative edits and their attribution when an editor leaves the workspace.
 - Document saves support older workspaces with inline teams, projects or documents and use the workspace defaults for unset sign-in settings.
 - Chat requests reuse the existing Ask for an issue when the server is catching up.
