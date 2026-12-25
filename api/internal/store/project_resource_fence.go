@@ -411,7 +411,10 @@ func (a *smallRecordAttempt) requireActiveAccount(ctx context.Context, id string
 // and role the caller has read in this attempt.
 func (f *projectResourceFence) authorizeTeams(ctx context.Context, a *smallRecordAttempt, principal domain.Bootstrap, access resourceAccessPolicy) error {
 	if len(f.project.TeamIDs) == 0 {
-		if access.selected() {
+		// Existing resources follow projectAllowed. Creation has no stored
+		// project yet, and a run also carries its own team limit.
+		_, run := ctx.Value(projectResourceRunScopeKey{}).(projectResourceRunScope)
+		if access.selected() && (f.project.ID == "" || run) {
 			return ErrAuthForbidden
 		}
 		return nil
