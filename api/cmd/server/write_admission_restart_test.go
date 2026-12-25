@@ -35,7 +35,7 @@ func TestRefusalReasonAfterTheSessionEnded(t *testing.T) {
 			ended := false
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				// End the session after the snapshot has opened.
-				if !ended && strings.HasPrefix(query, "SELECT created_at,expires_at FROM auth_sessions") {
+				if !ended && strings.HasPrefix(query, "SELECT created_at,expires_at,user_id FROM auth_sessions") {
 					ended = true
 					if err := f.peers.stores[1].Logout(t.Context(), token); err != nil {
 						t.Error(err)
