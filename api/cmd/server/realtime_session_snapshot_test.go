@@ -709,3 +709,43 @@ func TestRealtimeSessionNotificationRace(t *testing.T) {
 		})
 	}
 }
+
+func TestRealtimeSessionMembershipResponse(t *testing.T) {
+	p := newSyncChangesPair(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Stream reader", idgen.New("reader-")+"@example.test", "member")
+	ws := p.data.Workspace
+	token := sessionTokenOf(t, client, p.host.URL)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+		data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.repository.SetSessionAuthentication(t.Context(), token, "enterprise:idp", "", true); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	changed := false
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		if changed || !strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") {
+			return
+		}
+		changed = true
+		if err := p.repository.SetSessionAuthentication(t.Context(), token, "password", "", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.repository.SuspendMember(t.Context(), ws.ID, user.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/realtime/events", nil)
+	req.Header.Set("X-Workspace-Key", ws.URLKey)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+	rec := httptest.NewRecorder()
+	newHandler(p.peer).ServeHTTP(rec, req)
+	var body map[string]string
+	if !changed || rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["error"] != "You don't have access to this workspace" || body["code"] != "" {
+		t.Fatalf("changed=%t status=%d code=%q error=%q", changed, rec.Code, body["code"], body["error"])
+	}
+}
