@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Interrupted account settings reads release their snapshot and memory budget.
 - Finishing an upload reports an unconfirmed commit with HTTP 503 and keeps the uploaded file.
 - A failed agent attachment copy removes its temporary file after a confirmed rollback.
 - Workspace requests check the exact workspace key across servers and return 404 when the case differs.
