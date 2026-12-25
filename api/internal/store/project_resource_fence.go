@@ -191,7 +191,7 @@ func (a *smallRecordAttempt) readProjectResourceFence(ctx context.Context, id st
 		revision = "0"
 		args = nil
 	}
-	args = append(args, metadataWorkBytes()/16, a.workspace, id)
+	args = append(args, metadataWorkBytes()/16, a.base.workspaceID, a.workspace, id)
 	if s.dialect == "sqlite" {
 		key, versionKey = "record_key IN (?,?)", "v.record_key IN (?,?)"
 		storage = "CASE WHEN typeof(record_key)='blob' THEN 1 ELSE 0 END"
@@ -204,7 +204,7 @@ func (a *smallRecordAttempt) readProjectResourceFence(ctx context.Context, id st
 		v.version,v.deleted,p.collection_order,p.blob_key,CASE WHEN ` + metadataByteLength(s.dialect, "p.header") + `<=? THEN p.header END
 		FROM workspace_states w JOIN record_versions b ON b.workspace_key=w.workspace_key
 		  AND b.field='@core' AND b.record_key='root' AND b.deleted=0
-		LEFT JOIN workspace_authz_epochs e ON e.workspace_id=w.workspace_id
+		LEFT JOIN workspace_authz_epochs e ON e.workspace_id=?
 		LEFT JOIN (SELECT workspace_key,collection_order,` + storage + ` AS blob_key,` + projectRecordWithoutProgressSQL(s.dialect) + ` AS header
 		  FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND ` + key + `) p ON p.workspace_key=w.workspace_key
 		LEFT JOIN record_versions v ON v.workspace_key=w.workspace_key AND v.field='projects' AND ` + versionKey + `

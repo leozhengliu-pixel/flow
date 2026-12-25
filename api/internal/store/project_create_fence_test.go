@@ -451,3 +451,42 @@ func TestFirstProjectLocksRootBeforeVersion(t *testing.T) {
 		rowLock{"SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", []any{ws}},
 		func() error { return pointProjectCreate(ctx, view, ws, "first-project", nil) })
 }
+
+func TestPointProjectCreateWithoutIndex(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "project creation")
+	const id = "project-without-index"
+	source, err := view.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	var reserved int64
+	defer func() { documentProjectIndexBytes.Add(-reserved) }()
+	prepared, legacy := false, false
+	err = view.CreateProjectRecord(ctx, workspace, domain.ProjectMutationInput{}, func(data *domain.Bootstrap, position *float64) (string, error) {
+		project := domain.Project{ID: id, Name: id}
+		if position != nil {
+			// The position was computed before the index was evicted.
+			prepared = true
+			project.Position = *position
+			field, _, _ := metadataLogicalField("projects")
+			frame := source.fields[field]
+			frame.source.pendingMu.Lock()
+			frame.source.dropFrameMemo(frame.offset, frame.offset+frame.size)
+			frame.source.pendingMu.Unlock()
+			reserved = documentProjectIndexLimit - documentProjectIndexBytes.Load()
+			documentProjectIndexBytes.Add(reserved)
+		} else {
+			legacy = true
+		}
+		data.Projects = append([]domain.Project{project}, data.Projects...)
+		return id, nil
+	})
+	if err != nil || !prepared || !legacy {
+		t.Fatalf("prepared=%t legacy=%t err=%v", prepared, legacy, err)
+	}
+	if got := documentPointStoredProject(t, f, id); got.Name != id {
+		t.Fatal("missing project")
+	}
+}

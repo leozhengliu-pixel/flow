@@ -93,7 +93,7 @@ func (w *issueRowWrite) ancestors(ctx context.Context, tx *sqlTx, starts ...stri
 	for _, id := range starts {
 		for id != "" && !seen[id] {
 			if len(seen) > 64 {
-				return nil, fmt.Errorf("%w: issue ancestor limit exceeded", ErrInvalidValue)
+				return nil, w.refuse(ctx, tx, fmt.Errorf("%w: issue ancestor limit exceeded", ErrInvalidValue))
 			}
 			var parent sql.NullString
 			err := tx.QueryRowContext(ctx, `SELECT parent_id FROM issue_records WHERE workspace_key=? AND id=?`, w.workspace, id).Scan(&parent)
@@ -220,7 +220,7 @@ func (w *issueRowWrite) family(ctx context.Context, tx *sqlTx, target domain.Iss
 		}
 	}
 	if len(load) > 1000 {
-		return nil, nil, fmt.Errorf("%w: issue family exceeds the synchronous mutation limit", ErrInvalidValue)
+		return nil, nil, w.refuse(ctx, tx, fmt.Errorf("%w: issue family exceeds the synchronous mutation limit", ErrInvalidValue))
 	}
 	return lock, load, nil
 }
@@ -330,10 +330,12 @@ func issueUpdateReadsCurrentCycle(input domain.IssueUpdateInput, target domain.I
 	if !settings.Enabled || optionalString(input.CycleID) != "" || target.CycleID != nil && input.CycleID == nil && input.TeamID == nil {
 		return false // It ends in a cycle already.
 	}
+	// A team move retimes a legacy schedule and can supply its first due date.
+	retime := input.TeamID != nil && *input.TeamID != target.Team.ID && target.Recurrence != ""
 	active := settings.AutoAddActive || settings.AutoAddStarted
 	return active && (newState || target.State.Type == "started") ||
 		settings.AutoAddCompleted && (newState || target.State.Type == "completed") ||
-		settings.AutoAddDueDate && (target.DueDate != nil || input.DueDate != nil || input.Recurrence != nil || input.NextOccurrenceAt != nil)
+		settings.AutoAddDueDate && (retime || target.DueDate != nil || input.DueDate != nil || input.Recurrence != nil || input.NextOccurrenceAt != nil)
 }
 
 // loadPoints reads the records named by the issues and the input.

@@ -162,7 +162,11 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 		return err
 	}
 	defer telemetry.Begin(ctx, telemetry.MetadataInstall).End()
-	retired := s.swapLogicalCandidate(use.workspace, candidate, source, nil, serving)
+	mode := swapCommitted
+	if serving {
+		mode = swapExact
+	}
+	retired := s.swapLogicalCandidate(use.workspace, candidate, source, nil, mode)
 	published = retired != candidate
 	if retired != nil {
 		retired.Release()

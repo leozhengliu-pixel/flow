@@ -201,7 +201,7 @@ func (p *metadataLogicalPublication) Install() (err error) {
 			}
 			p.store.writeMu.Lock()
 			traceLocked(p.ctx)
-			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, false, p.issueDeleteInstall && p.last)
+			retired := p.store.swapLogicalCandidate(p.workspace, p.candidate, p.expected, p.policy, swapCommitted, p.issueDeleteInstall && p.last)
 			traceUnlocked(p.ctx)
 			p.store.writeMu.Unlock()
 			if retired != nil {

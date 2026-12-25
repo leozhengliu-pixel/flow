@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,5 +137,88 @@ func TestPointDocumentRestorePersistsProjectResources(t *testing.T) {
 	}
 	if len(storedProject(t, peer.SQLiteStore, ws, projectID).Resources) != 0 {
 		t.Fatal("restored document still linked in the stored project")
+	}
+}
+
+func TestPointDocumentRestoreLegacyTrash(t *testing.T) {
+	for _, kind := range []string{"different-resource", "long-id", "moved-inline"} {
+		t.Run(kind, func(t *testing.T) {
+			peer, view, workspace := pointRestoreFixture(t)
+			id := restorePeerDocumentID
+			if kind == "long-id" {
+				id = strings.Repeat("d", 192)
+			}
+			change := func() error {
+				return peer.MutateWorkspace(WithColdWork(t.Context(), "trash fixture"), workspace, "test.trash_layout", "", nil, func(data *domain.Bootstrap) error {
+					for i := range data.Trash {
+						entry := &data.Trash[i]
+						if entry.ID != restorePeerEntryID {
+							continue
+						}
+						switch kind {
+						case "different-resource":
+							entry.ResourceID = "old-document"
+						case "long-id":
+							var doc domain.Document
+							if err := json.Unmarshal(entry.Payload, &doc); err != nil {
+								return err
+							}
+							doc.ID, entry.ResourceID = id, id
+							raw, err := json.Marshal(doc)
+							if err != nil {
+								return err
+							}
+							entry.Payload = raw
+						case "moved-inline":
+							other := *entry
+							other.ID = "trash_duplicate"
+							data.Trash = append(data.Trash, other, other)
+						}
+						return nil
+					}
+					return sql.ErrNoRows
+				})
+			}
+			if kind != "moved-inline" {
+				if err := change(); err != nil {
+					t.Fatal(err)
+				}
+				view = coldIncrementalReloadedView(t, peer, workspace)
+			}
+			calls := 0
+			ctx := ContextWithActor(scaleResourceOutputContext(t), peer.data.Viewer)
+			err := view.RestorePortfolioDocument(ctx, workspace, restorePeerEntryID, func(data *domain.Bootstrap, doc *domain.Document) error {
+				calls++
+				if doc == nil || doc.ID != id {
+					t.Fatal("wrong restore payload")
+				}
+				if kind == "moved-inline" && calls == 1 {
+					if err := change(); err != nil {
+						return err
+					}
+				}
+				data.Documents = []domain.Document{*doc}
+				data.Trash = nil
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := coldIncrementalReloadedView(t, peer, workspace)
+			count := 0
+			for _, doc := range scaleIssueNative(t, stored, workspace, "documents").([]domain.Document) {
+				if doc.ID == id {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("restored %d documents", count)
+			}
+			for _, entry := range scaleIssueNative(t, stored, workspace, "trash").([]domain.TrashEntry) {
+				if entry.ID == restorePeerEntryID {
+					t.Fatal("entry still in trash")
+				}
+			}
+		})
 	}
 }

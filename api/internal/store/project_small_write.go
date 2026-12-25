@@ -296,7 +296,7 @@ func (s *SQLiteStore) CreateProjectRecord(ctx context.Context, workspace string,
 			return err
 		}
 		if index == nil {
-			return ErrBoundedMetadataCoverage
+			return ErrMetadataFieldInline
 		}
 		if len(index.projects[id]) != 0 {
 			if a.source.Stamp() != a.base || a.source.behind.Load() {

@@ -886,3 +886,25 @@ func TestIssueUpdateInstalledCycleAutomation(t *testing.T) {
 		t.Fatalf("cycle=%v locks=%d stamp checks=%d SQL fallbacks=%d", got.CycleID, locks, checks, reads)
 	}
 }
+
+func TestIssueUpdateRecurringMoveCycle(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	const id = "legacy-recurring"
+	p.seed(t, "edit-next", [2]string{id})
+	if err := p.writer.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), p.data.Viewer)), p.workspace, "test.issue_schedule", id, nil, func(data *domain.Bootstrap) error {
+		next := time.Now().UTC().Add(12 * time.Hour)
+		issue := &data.Issues[slices.IndexFunc(data.Issues, func(i domain.Issue) bool { return i.ID == id })]
+		issue.Recurrence, issue.NextOccurrenceAt = "weekly", &next
+		settings := data.CycleSettings["edit-team"]
+		settings.AutoAddActive, settings.AutoAddCompleted = false, false
+		data.CycleSettings["edit-team"] = settings
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := p.patch(t, p.peer, p.admin, id, `{"teamId":"edit-team"}`, nil)
+	got := decodeRecorder[domain.Issue](t, w, http.StatusOK)
+	if got.DueDate == nil || optionalID(got.CycleID) != "edit-cycle" || p.refreshes.Load() != 0 {
+		t.Fatalf("due=%q cycle=%q refreshes=%d", optionalID(got.DueDate), optionalID(got.CycleID), p.refreshes.Load())
+	}
+}

@@ -1268,7 +1268,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 		candidate.Release()
 		return "lock"
 	}
-	retired := s.swapLogicalCandidate(e.workspace, candidate, source, nil, true, true)
+	retired := s.swapLogicalCandidate(e.workspace, candidate, source, nil, swapExact, true)
 	s.writeMu.Unlock()
 	if retired != nil {
 		retired.Release()

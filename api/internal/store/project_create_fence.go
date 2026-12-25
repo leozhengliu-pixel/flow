@@ -76,8 +76,8 @@ func (a *smallRecordAttempt) prepareProjectCreate(ctx context.Context, input dom
 		",CASE WHEN "+journalNoInlineArraySQL(s.dialect, "w.data", "projects")+` THEN 1 ELSE 0 END
         FROM workspace_states w JOIN record_versions v ON v.workspace_key=w.workspace_key
             AND v.field='@core' AND v.record_key='root' AND v.deleted=0
-        LEFT JOIN workspace_authz_epochs e ON e.workspace_id=w.workspace_id
-        CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, a.workspace, stamp.workspaceID).Scan(&f.auth.generation, &f.auth.root, &f.auth.epoch, &shape, &split)
+        LEFT JOIN workspace_authz_epochs e ON e.workspace_id=?
+        CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND w.workspace_id=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, stamp.workspaceID, a.workspace, stamp.workspaceID).Scan(&f.auth.generation, &f.auth.root, &f.auth.epoch, &shape, &split)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, data, 0, ErrRecordJournalCoverage
 	}

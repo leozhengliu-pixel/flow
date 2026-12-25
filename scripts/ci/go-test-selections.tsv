@@ -651,6 +651,7 @@ dialect	./cmd/server	TestIssueUpdateInlineReferences
 dialect	./cmd/server	TestIssueUpdateInstalledCycleAutomation
 dialect	./cmd/server	TestIssueUpdateOnLaggingReplica
 dialect	./cmd/server	TestIssueUpdateReadsByKey
+dialect	./cmd/server	TestIssueUpdateRecurringMoveCycle
 dialect	./cmd/server	TestIssueUpdateRestartsUsedUp
 dialect	./cmd/server	TestIssueUpdateStalePeerRouteDifferential
 dialect	./cmd/server	TestIssueUpdateStoredMoveAudienceDifferential
@@ -742,6 +743,7 @@ dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
+dialect	./cmd/server	TestMySQLMixedCollationWrites
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
 dialect	./cmd/server	TestNewCommentsNeedCommentAccess
@@ -2313,6 +2315,7 @@ dialect	./internal/store	TestIssueRowWriteCommitRefused
 dialect	./internal/store	TestIssueRowWriteConcurrentWorkspaceWriter
 dialect	./internal/store	TestIssueRowWriteCopyAndFallbackParity
 dialect	./internal/store	TestIssueRowWriteDetectsMetadataChangeBeforeLock
+dialect	./internal/store	TestIssueRowWriteFamilyLimitAuthority
 dialect	./internal/store	TestIssueRowWriteHoldsReferences
 dialect	./internal/store	TestIssueRowWriteInlineFallbackOnCopyPath
 dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision
@@ -2750,6 +2753,7 @@ dialect	./internal/store	TestPointDocumentRestoreChatChanged
 dialect	./internal/store	TestPointDocumentRestoreCredentials
 dialect	./internal/store	TestPointDocumentRestoreDuringCallback
 dialect	./internal/store	TestPointDocumentRestoreJournalBaseline
+dialect	./internal/store	TestPointDocumentRestoreLegacyTrash
 dialect	./internal/store	TestPointDocumentRestorePersistsProjectResources
 dialect	./internal/store	TestPointFencesLockEpochLast
 dialect	./internal/store	TestPointLabelDeleteAfterUnrelatedPeerCommit
@@ -2765,6 +2769,7 @@ dialect	./internal/store	TestPointProjectArchiveBatch
 dialect	./internal/store	TestPointProjectArchiveFallbackSettingsChange
 dialect	./internal/store	TestPointProjectArchiveImportedAggregate
 dialect	./internal/store	TestPointProjectArchiveInlineDuplicates
+dialect	./internal/store	TestPointProjectArchiveKeepsNewerInstall
 dialect	./internal/store	TestPointProjectArchiveLateAggregate
 dialect	./internal/store	TestPointProjectArchiveLateInstall
 dialect	./internal/store	TestPointProjectArchiveMissingVersion
@@ -2781,6 +2786,7 @@ dialect	./internal/store	TestPointProjectCreatePeerRankChanges
 dialect	./internal/store	TestPointProjectCreateRejectsOccupiedKey
 dialect	./internal/store	TestPointProjectCreateSessionRevoked
 dialect	./internal/store	TestPointProjectCreateUnrelatedDuringCallback
+dialect	./internal/store	TestPointProjectCreateWithoutIndex
 dialect	./internal/store	TestPointProjectRegistrationEpoch
 dialect	./internal/store	TestPointProjectResourceActorSuspended
 dialect	./internal/store	TestPointProjectResourceAfterUnrelatedPeerCommit
