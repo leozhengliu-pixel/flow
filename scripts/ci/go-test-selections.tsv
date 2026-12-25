@@ -2239,6 +2239,7 @@ dialect	./internal/store	TestIssueReadSnapshotsCountedByRoute
 dialect	./internal/store	TestIssueReadersOfManyPeople
 dialect	./internal/store	TestIssueRecurrenceTimingOutcomes
 dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
+dialect	./internal/store	TestIssueRecurrenceUnpublishedTimezone
 dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty

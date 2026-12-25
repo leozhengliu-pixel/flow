@@ -410,3 +410,28 @@ func TestIssueRecurrenceTimingQuotaAndProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueRecurrenceUnpublishedTimezone(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	ws, team := f.data.Workspace.URLKey, issue.Team.ID
+	view := scaleIssuePersistenceView(t, f, true, false)
+	const zone = "Asia/Kathmandu"
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "team.settings_updated", team, nil, func(data *domain.Bootstrap) error {
+		settings := data.TeamSettings[team]
+		settings.Timezone = zone
+		data.TeamSettings[team] = settings
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view.markUnpublished(ws)
+	ctx := ContextWithIssueRecurrenceTimingMutation(WithMutationScope(t.Context(), MutationScope{IssueIDs: []string{issue.ID}}))
+	var seen string
+	err := view.MutateWorkspace(ctx, ws, "issue.updated", issue.ID, map[string]string{"automation": "recurring"}, func(data *domain.Bootstrap) error {
+		seen = data.TeamSettings[team].Timezone
+		return ErrNoMutation
+	})
+	if err != nil || seen != zone {
+		t.Fatalf("recurrence timezone=%q want %q err=%v", seen, zone, err)
+	}
+}
