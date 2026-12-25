@@ -51,6 +51,7 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 		})
 		oidcProviderVerificationServer(t, tokens)
 		s := &server{store: repo, allowedOrigin: "https://flow.example.test", externalAuth: &externalAuth{config: config.AuthConfig{AutoProvision: true}}}
+		defer s.Shutdown(t.Context())
 		sessions := func() int {
 			t.Helper()
 			items, err := repo.ListSessions(ctx, user.ID, "")
@@ -80,7 +81,25 @@ func TestEnterpriseOIDCMembershipCallback(t *testing.T) {
 				t.Errorf("sessions = %d, want %d", got, before)
 			}
 		}
+		// The new session is committed before the authentication context is saved.
+		interrupted, cancel := context.WithCancel(ctx)
+		defer cancel()
+		callback(store.WithSQLStatementObserver(interrupted, func(query string) {
+			if strings.HasPrefix(query, "INSERT INTO auth_session_security") && strings.Contains(query, "ON CONFLICT") {
+				cancel()
+			}
+		}), http.StatusInternalServerError)
+		if interrupted.Err() == nil {
+			t.Fatal("did not reach the authentication context write")
+		}
 		callback(ctx, http.StatusFound)
+		if err := repo.UpdateMemberRole(ctx, ws.ID, user.ID, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		callback(ctx, http.StatusFound)
+		if role, status, err := repo.WorkspaceRole(ctx, ws.ID, user.ID); err != nil || role != "member" || status != "active" {
+			t.Fatalf("mapped role = %s/%s, %v", role, status, err)
+		}
 		if err := repo.UpdateMemberRole(ctx, ws.ID, user.ID, "admin"); err != nil {
 			t.Fatal(err)
 		}
@@ -161,6 +180,8 @@ func TestSuspendedMemberInviteLink(t *testing.T) {
 		}
 		link := idgen.New("invite-")
 		if err := repo.MutateWorkspace(ctx, ws.URLKey, "invite_link.created", "", nil, func(data *domain.Bootstrap) error {
+			// Keep an explicit list so the join handler checks a new welcome delivery.
+			data.Members = []domain.WorkspaceMember{{User: f.data.Viewer, Role: "owner", Status: "active", JoinedAt: ws.CreatedAt}}
 			data.WorkspaceSettings.InviteLinksEnabled = true
 			data.WorkspaceSettings.WelcomeMessageEnabled = true
 			data.WorkspaceSettings.WelcomeMessage = "Welcome"
@@ -173,8 +194,11 @@ func TestSuspendedMemberInviteLink(t *testing.T) {
 			t.Errorf("join = %d, want 403", status)
 		}
 		data, ok := repo.BootstrapFor(ws.URLKey)
-		if !ok || slices.ContainsFunc(data.Notifications, func(n domain.Notification) bool { return n.RecipientID == user.ID && n.Type == "welcomeMessage" }) {
-			t.Error("expected workspace without a welcome message for the suspended member")
+		if !ok || slices.ContainsFunc(data.Members, func(m domain.WorkspaceMember) bool { return m.User.ID == user.ID && m.Status == "active" }) {
+			t.Error("expected workspace without an active member entry")
+		}
+		if slices.ContainsFunc(data.Notifications, func(n domain.Notification) bool { return n.RecipientID == user.ID && n.Type == "welcomeMessage" }) {
+			t.Error("unexpected welcome message for the suspended member")
 		}
 	}
 }
