@@ -153,7 +153,10 @@ func (s *server) copyAgentDocumentAttachment(r *http.Request, documentID, key st
 	if storedSize >= 0 && size != storedSize {
 		err = fmt.Errorf("the stored file changed during the copy. Ask the user to upload it to this conversation again")
 	} else {
-		attachment, err = s.recordDocumentAttachment(ctx, workspaceKey(r), documentID, attachment)
+		attachment, err = s.recordAttachmentWithRetry(ctx, workspaceKey(r), documentID, attachment, r)
+		if !attachmentWriteRefused(err) {
+			return attachment, err
+		}
 	}
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

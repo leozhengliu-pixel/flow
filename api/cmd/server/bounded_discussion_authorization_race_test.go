@@ -285,8 +285,13 @@ func TestIssueCommentCreationHTTPAuthority(t *testing.T) {
 			}
 			after := read()
 			want, code := 1, http.StatusCreated
-			if scenario == "downgrade" || scenario == "grant-churn" || scenario == "keyed-grant" {
+			if scenario == "downgrade" {
 				want, code = 0, http.StatusForbidden
+			} else if scenario == "grant-churn" || scenario == "keyed-grant" {
+				want, code = 0, http.StatusServiceUnavailable
+				if w.Header().Get("Retry-After") == "" {
+					t.Error("missing Retry-After on a rolled back comment")
+				}
 			}
 			if w.Code != code {
 				t.Errorf("comment status=%d, want %d", w.Code, code)

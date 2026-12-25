@@ -31,12 +31,14 @@ func commentRetryFrom(r *http.Request) *commentRetry {
 }
 
 func canRetryComment(r *http.Request) bool {
-	if !strings.HasSuffix(r.URL.Path, "/comments") || r.URL.RawQuery != "" || r.RequestURI != r.URL.Path || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("Authorization") != "" ||
+	if !strings.HasSuffix(r.URL.Path, "/comments") || r.URL.RawQuery != "" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("Authorization") != "" ||
 		commentRetryFrom(r) != nil || r.Context().Value(requestResourceReadsKey{}) != nil || !store.InteractiveWrite(r.Context()) {
 		return false
 	}
 	parts, ok := scaleEscapedRouteParts(r, "/api/issue-records/{id}/comments")
-	return ok && len(parts) == 4 && !issueIdentifierPattern.MatchString(parts[2])
+	// boundedLegacyIssueWrites rewrites the path but preserves the request URI.
+	return ok && len(parts) == 4 && !issueIdentifierPattern.MatchString(parts[2]) &&
+		(r.RequestURI == r.URL.Path || r.RequestURI == "/api/issues/"+parts[2]+"/comments")
 }
 
 func retryCommentAuthorization(w http.ResponseWriter, r *http.Request, next http.Handler) {

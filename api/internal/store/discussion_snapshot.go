@@ -97,6 +97,12 @@ func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy co
 
 var errCommentEpochChanged = issuePointPolicyChanged(false)
 
+// CommentEpochChanged identifies the two rollback results of checkCommentEpoch.
+func CommentEpochChanged(err error) bool {
+	_, retry := err.(*NativeCommentRetry)
+	return retry || err == errCommentEpochChanged
+}
+
 type nativeCommentRetryKey struct{}
 
 // NativeCommentRetry reports a stale authorization before any persistent
