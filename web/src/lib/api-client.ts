@@ -16,10 +16,6 @@ export class ApiError<T = unknown> extends Error {
   /** Values for the message of the error code (a provider name, a limit). */
   params?: Record<string, string>
 
-  get writeUnconfirmed() {
-    return this.status === 503 && this.code === 'write_unconfirmed'
-  }
-
   constructor(message: string, status: number, code?: string, current?: T, params?: Record<string, string>) {
     super(message)
     this.name = 'ApiError'
@@ -36,7 +32,7 @@ export class ApiError<T = unknown> extends Error {
  */
 export function isConnectivityError(error: unknown): boolean {
   if (error instanceof SnapshotUnconfirmedError) return false
-  if (error instanceof ApiError) return !error.writeUnconfirmed && [408, 502, 503, 504].includes(error.status)
+  if (error instanceof ApiError) return [408, 502, 503, 504].includes(error.status)
   return error instanceof TypeError
 }
 
@@ -153,7 +149,6 @@ async function retryPost<T>(url: string, init: ApiRequestInit, attempts = 3): Pr
       response = await apiFetch(url, init)
       return await parseResponse<T>(response)
     } catch (error) {
-      if (error instanceof ApiError && error.writeUnconfirmed) throw error
       const status = error instanceof ApiError ? error.status : 0
       const retryable = status === 429 || (keyed && (isConnectivityError(error) || (status >= 500 && status < 600)))
       if (attempt + 1 >= attempts || init.signal?.aborted || !retryable) throw error

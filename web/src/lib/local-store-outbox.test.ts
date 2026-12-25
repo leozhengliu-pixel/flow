@@ -94,18 +94,6 @@ function fixture() {
   return { events, pending, retain, tab, enqueue, patch, manifest, append }
 }
 
-it('settles an unconfirmed edit without resending it', async () => {
-  const { tab, patch, enqueue, pending } = fixture()
-  try {
-    patch.mockResolvedValueOnce(Response.json({ code: 'write_unconfirmed' }, { status: 503 }))
-    tab.owner(true)
-    await enqueue()
-    await vi.advanceTimersByTimeAsync(50)
-    expect(patch).toHaveBeenCalledTimes(1)
-    expect(pending).toHaveLength(0)
-  } finally { tab.close() }
-})
-
 it.each(['offline', 503, 429])('retries a queued edit after %s with the same mutation ID before logout', async (failure) => {
   const { tab, patch, enqueue, events, pending } = fixture()
   try {

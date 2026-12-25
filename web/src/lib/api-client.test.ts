@@ -194,15 +194,6 @@ describe('POST retries', () => {
     expect(keys[3]).not.toBe(keys[0])
   })
 
-  it('stops a keyed create when the server cannot confirm the write', async () => {
-    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 'write_unconfirmed' }, { status: 503 }))
-    const result = request('/api/documents', { method: 'POST', body: '{}' })
-    const assertion = expect(result).rejects.toMatchObject({ status: 503, code: 'write_unconfirmed' })
-    await vi.runAllTimersAsync()
-    await assertion
-    expect(send).toHaveBeenCalledTimes(1)
-  })
-
   const postFailures = [
     { name: 'HTTP 500', respond: () => new Response(null, { status: 500 }), error: { status: 500 }, unkeyedAttempts: 1 },
     { name: 'HTTP 429', respond: () => new Response(null, { status: 429, headers: { 'Retry-After': '1' } }), error: { status: 429 }, unkeyedAttempts: 3 },

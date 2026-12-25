@@ -200,7 +200,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
           outcome = { ok: true, rebaseVersion }
         } catch (error) {
           if (sending.aborted || !valid()) return
-          if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || (error.status >= 500 && !error.writeUnconfirmed)) throw error
+          if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) throw error
           outcome = { ok: false, status: error.status, code: error.code, message: error.message }
         }
         if (sending.aborted || !valid()) return
