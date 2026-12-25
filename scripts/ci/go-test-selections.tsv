@@ -3047,6 +3047,7 @@ dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteRootVersionDifferential
 dialect	./internal/store	TestSQLiteRootVersionMigration
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
+dialect	./internal/store	TestSQLiteWritePreparationWithBusySnapshots
 dialect	./internal/store	TestSQLiteWriterAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
 dialect	./internal/store	TestSQLiteWriterPriority
