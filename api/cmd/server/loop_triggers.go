@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -614,6 +615,9 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		return nil
 	}
 	if err := read.LoadTriggerEntity(ctx, event); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		return fmt.Errorf("entity: %w", err)
 	}
 	resolved, ok := s.resolveLoopEvent(workspace, read.Data, event)

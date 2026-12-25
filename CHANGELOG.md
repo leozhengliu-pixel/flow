@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project and cycle events use the current team assignments when matching loops across servers.
 - Event-triggered runs check the current loop definition before recording the version they run.
 - Unknown issue targets now return a validation error without retrying the write.
 - When you roll back a migration, issues added later stay in the workspace without the imported project, milestone, or cycle.
