@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -228,4 +229,41 @@ func testTeamAccessSurvivesConcurrentRevisionChange(t *testing.T, repository *st
 			}
 		})
 	}
+}
+
+func TestTeamRowAuthorizationRetries(t *testing.T) {
+	db := newScaleDatabase(t)
+	members, err := db.repo.ListTeamMembers(t.Context(), db.workspaceID)
+	if err != nil || len(members) == 0 {
+		t.Fatal("team fixture", err)
+	}
+	member := members[0]
+	var changed time.Time
+	reads := 0
+	store.SetTeamAccessReadHookForTesting(func() {
+		if reads > 0 {
+			if elapsed, want := time.Since(changed), time.Duration(reads)*25*time.Millisecond; elapsed < want {
+				t.Errorf("retry %d after %v, want at least %v", reads, elapsed, want)
+			}
+		}
+		reads++
+		if reads <= 2 {
+			metadataReloadSourceExec(t, db, "UPDATE workspace_authz_epochs SET epoch=epoch+1 WHERE workspace_id=?", db.workspaceID)
+			changed = time.Now()
+		}
+	})
+	defer store.SetTeamAccessReadHookForTesting(nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/teams/"+member.TeamID+"/members", nil)
+	if !(&server{store: db.repo}).boundedTeamRowAuthorization(r, db.key, member.UserID, member.TeamID) || reads != 3 {
+		t.Fatalf("expected authorization on the third read, got %d reads", reads)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		time.AfterFunc(time.Millisecond, cancel)
+		if waitTeamAuthorizationRetry(ctx, 1) != context.Canceled || time.Since(start) != time.Millisecond {
+			t.Fatal("retry did not stop at cancellation")
+		}
+	})
 }

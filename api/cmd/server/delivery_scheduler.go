@@ -127,10 +127,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 				continue
 			}
 			if err := s.preparePulseSummaries(ctx, key, now); err != nil {
-				if !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
-					sweepErr = errors.Join(sweepErr, err)
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
-				continue
+				if s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+					continue
+				}
+				sweepErr = errors.Join(sweepErr, err)
 			}
 			s.runDueLoops(key, now)
 			s.rotateDueGitLabTokens(ctx, key, now)

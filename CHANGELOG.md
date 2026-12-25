@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent chats can refer to documents with a long history or a large body.
 - Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
 - Requests that wait for new work no longer count as slow. The time they spend working still does.
+- When a Pulse summary is due, Flow checks for updates and time zone changes saved on other servers. If the check fails, scheduled loops still run.
+- The API now recognizes personal settings and workspace preferences regardless of capitalization, including nested fields. It rejects updates that use two spellings of the same field.
+- When team permissions change in quick succession, Flow pauses briefly before checking access again so team requests are less likely to fail.
 - Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
