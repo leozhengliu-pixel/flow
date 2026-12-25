@@ -21,7 +21,7 @@ type NotificationDeliverySelection struct {
 	Limit                   int
 }
 
-func (s *SQLiteStore) dueNotificationDeliveryQuery(workspace string, selection NotificationDeliverySelection, now time.Time) (string, []any) {
+func (s *SQLiteStore) dueNotificationDeliveryQuery(workspace, workspaceID string, selection NotificationDeliverySelection, now time.Time) (string, []any) {
 	status, statuses := bindList("status", selection.Statuses)
 	// An unset next-attempt is stored as ''. It sorts before UTC timestamps,
 	// so both kinds of due row fit one range on content_status_idx.
@@ -39,6 +39,8 @@ func (s *SQLiteStore) dueNotificationDeliveryQuery(workspace string, selection N
 	if selection.ExcludeTerminalFailures {
 		query += ` AND (status<>'failed' OR next_attempt_at<>'')`
 	}
+	query += " AND EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=? AND " + s.metadataRecordKeyEquals("workspace_id", "?") + ")"
+	args = append(args, workspace, workspaceID)
 	limit := selection.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
@@ -79,7 +81,8 @@ func (s *SQLiteStore) notificationDeliverySnapshot(ctx context.Context, workspac
 		return data, fmt.Errorf("workspace not found")
 	}
 	workspace = data.Workspace.URLKey
-	query, args := s.dueNotificationDeliveryQuery(workspace, selection, now)
+	ownerID := data.Workspace.ID
+	query, args := s.dueNotificationDeliveryQuery(workspace, ownerID, selection, now)
 	rows, err := s.db.QueryContext(ctx, `SELECT data`+query, args...)
 	if err != nil {
 		return data, err
@@ -110,11 +113,16 @@ func (s *SQLiteStore) notificationDeliverySnapshot(ctx context.Context, workspac
 	if data, ok = s.WorkspaceMetadata(workspace); !ok {
 		return data, fmt.Errorf("workspace not found")
 	}
+	if ownerID != data.Workspace.ID {
+		return domain.Bootstrap{}, ErrResourceAccessChanged
+	}
+	ctx = WithDeliveryWorkspace(ctx, ownerID)
 	data.NotificationDeliveries = deliveries
 	seen := map[string]bool{}
 	for _, delivery := range data.NotificationDeliveries {
 		var raw []byte
-		if err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=?`, workspace, delivery.NotificationID).Scan(&raw); err != nil {
+		filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, delivery.NotificationID})
+		if err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=?`+filter, args...).Scan(&raw); err != nil {
 			continue
 		}
 		var notification domain.Notification
@@ -231,9 +239,10 @@ func (s *SQLiteStore) mutateNotificationDelivery(ctx context.Context, workspace,
 	if s.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
 	if owner != nil {
 		var size int64
-		if err := tx.QueryRowContext(ctx, `SELECT `+s.visibilityLength("data")+` FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`+lock, workspace, id).Scan(&size); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT `+s.visibilityLength("data")+` FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`+filter+lock, args...).Scan(&size); err != nil {
 			return err
 		}
 		if size < 0 || size > (int64(metadataWorkBytes())-4096)/32 {
@@ -244,7 +253,7 @@ func (s *SQLiteStore) mutateNotificationDelivery(ctx context.Context, workspace,
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`+lock, workspace, id).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`+filter+lock, args...).Scan(&raw); err != nil {
 		return err
 	}
 	if owner != nil {

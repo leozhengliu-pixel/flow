@@ -70,6 +70,7 @@ func (s *server) dispatchChatNotifications(ctx context.Context, key string) {
 			if err != nil {
 				continue
 			}
+			ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 			pending.NotificationDeliveries = read.Deliveries
 		} else {
 			pending, err = s.store.NotificationDeliveries(ctx, key, selection, now)

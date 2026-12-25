@@ -294,7 +294,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. No new origin, scope filter or carrier.
-		"delivery_context.go":              "d2eeaf43dd1352691fcc9510a53322d56a73fdb4f409ee0efd0f0bc13cd80114",
+		"delivery_context.go":              "72a493fdd9f7de7c80c84eee8c20c5472b374f4804eb766b50e3b536f00b355d",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "48bbd86540a1e4693ef231e893d17165fe6cf8f44f2f79769b231dc083d83aa5",

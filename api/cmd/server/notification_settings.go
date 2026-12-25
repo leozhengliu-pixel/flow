@@ -66,6 +66,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 			return
 		}
 		defer read.Close()
+		ctx = store.WithDeliveryWorkspace(ctx, read.WorkspaceID)
 		data, unread = read.Data, read.Unread
 	} else {
 		data, err = s.store.NotificationDeliverySnapshot(ctx, workspace, selection, now)

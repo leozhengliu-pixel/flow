@@ -321,7 +321,7 @@ func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 			if tc.err == error(failure) {
 				accessErr = failure
 			}
-			p.peers.servers[0].finishNotificationEmail(p.workspace, delivery, "failed", tc.err.Error(), accessErr)
+			p.peers.servers[0].finishNotificationEmail(t.Context(), p.workspace, delivery, "failed", tc.err.Error(), accessErr)
 		}
 		if err := p.peers.stores[0].MutateNotificationDelivery(t.Context(), p.workspace, delivery.ID, func(item *domain.NotificationDelivery) error {
 			if item.Status != tc.status || item.Attempts != tc.attempts+1 || item.Error != tc.err.Error() || (item.NextAttemptAt == nil) != tc.last {

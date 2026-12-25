@@ -299,7 +299,7 @@ func TestNotificationReadDueLimitAndOffConnections(t *testing.T) {
 		}
 	}
 	if f.dialect == "sqlite" {
-		query, args := f.dueNotificationDeliveryQuery(workspace, pendingEmail, now)
+		query, args := f.dueNotificationDeliveryQuery(workspace, f.data.Workspace.ID, pendingEmail, now)
 		var id, parent, unused int
 		var plan string
 		if err := f.db.QueryRowContext(t.Context(), "EXPLAIN QUERY PLAN SELECT data"+query, args...).Scan(&id, &parent, &unused, &plan); err != nil {

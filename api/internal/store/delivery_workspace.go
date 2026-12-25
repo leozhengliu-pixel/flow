@@ -10,19 +10,20 @@ func WithDeliveryWorkspace(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, deliveryWorkspaceKey{}, id)
 }
 
-func deliveryWorkspaceID(ctx context.Context) string {
+// DeliveryWorkspaceID returns the workspace captured for this delivery.
+func DeliveryWorkspaceID(ctx context.Context) string {
 	id, _ := ctx.Value(deliveryWorkspaceKey{}).(string)
 	return id
 }
 
 func deliveryWorkspaceChanged(ctx context.Context, current string) bool {
-	expected := deliveryWorkspaceID(ctx)
+	expected := DeliveryWorkspaceID(ctx)
 	return expected != "" && expected != current
 }
 
 // Include the workspace check in the statement that reads or changes the row.
 func (s *SQLiteStore) deliveryOwnerFilter(ctx context.Context, workspace string, args []any) (string, []any) {
-	id := deliveryWorkspaceID(ctx)
+	id := DeliveryWorkspaceID(ctx)
 	if id == "" {
 		return "", args
 	}
