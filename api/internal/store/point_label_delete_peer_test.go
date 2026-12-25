@@ -555,7 +555,7 @@ func TestLabelDeletionNewProject(t *testing.T) {
 	view := prepareLabelBurstView(t, f)
 	create := func() {
 		t.Helper()
-		err := view.CreateProjectRecord(ContextWithActor(ctx, f.data.Viewer), ws, domain.ProjectMutationInput{}, func(data *domain.Bootstrap, position *float64) (string, error) {
+		err := view.CreateProjectRecord(ContextWithActor(ctx, f.data.Viewer), ws, domain.ProjectMutationInput{LabelIDs: []string{label}}, func(data *domain.Bootstrap, position *float64) (string, error) {
 			data.Projects = []domain.Project{{ID: project, Name: project, Position: *position, LabelIDs: []string{label}}}
 			return project, nil
 		})
