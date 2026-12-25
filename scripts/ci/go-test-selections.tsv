@@ -389,6 +389,7 @@ dialect	./cmd/server	TestDocumentInlineCreateReceipt
 dialect	./cmd/server	TestDocumentInlineEditAnswers
 dialect	./cmd/server	TestDocumentInlineLocalWrites
 dialect	./cmd/server	TestDocumentInlineProjectsPendingCheckpoint
+dialect	./cmd/server	TestDocumentInlineSaveWithOldSettings
 dialect	./cmd/server	TestDocumentInlineStandaloneSave
 dialect	./cmd/server	TestDocumentKeyRestrictedLinks
 dialect	./cmd/server	TestDocumentLargeEditAcrossWritePaths

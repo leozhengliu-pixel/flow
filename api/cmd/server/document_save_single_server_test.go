@@ -299,3 +299,31 @@ func TestDocumentSaveWithAKey(t *testing.T) {
 		}
 	}, nil)
 }
+
+func TestDocumentInlineSaveWithOldSettings(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	fixture := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+	f := initiativeLinkFixture{scalePlatformFixture: fixture, key: fixture.data.Workspace.URLKey, public: fixture.data.Teams[0].ID}
+	client, _ := f.join(t, "Writer", "member", f.public)
+	d := newDocumentSaves(t, f.admin, f.host, f.key, f.public)
+	db := rtSQL(t, config)
+	defer db.Close()
+	inlineCollections(t, f, db, "repeated", "documents")
+	placeholder := "?"
+	if strings.HasPrefix(config.Driver, "postgres") {
+		placeholder = "$1"
+	}
+	if _, err := db.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE field='workspaceSettings' AND workspace_key="+placeholder, f.key); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.key); err != nil {
+		t.Fatal(err)
+	}
+	sign, _ := d.session(client)
+	if w := d.save(t.Context(), sign, `{"title":"After"}`); w.Code != http.StatusOK {
+		t.Fatalf("title save: %d %s", w.Code, w.Body)
+	}
+	if doc := f.storedDocument(t, strings.TrimPrefix(d.path, "/api/documents/")); doc.Title != "After" {
+		t.Errorf("title %q", doc.Title)
+	}
+}
