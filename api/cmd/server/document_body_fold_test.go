@@ -87,3 +87,19 @@ func TestDocumentBodyFoldAfterMembershipChange(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentBodyFoldWithInlineCollections(t *testing.T) {
+	for _, field := range []string{"projects", "documents"} {
+		t.Run(field, func(t *testing.T) {
+			f := newInitiativeLinkFixture(t)
+			db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			defer db.Close()
+			id := f.document(t, map[string]any{"title": "Before"})
+			author := f.storedDocument(t, id).Creator.ID
+			head := queueDocumentFold(t, f, id, author)
+			inlineCollections(t, f, db, "repeated", field)
+			checkDocumentFold(t, f, head, author)
+			storedInline(t, f, db, field)
+		})
+	}
+}
