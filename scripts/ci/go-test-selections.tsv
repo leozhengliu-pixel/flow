@@ -3046,6 +3046,7 @@ dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteRootVersionDifferential
 dialect	./internal/store	TestSQLiteRootVersionMigration
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
+dialect	./internal/store	TestSavedSettingsReadReleasesBudget
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership
 dialect	./internal/store	TestScaleAccountNoopPreservesTimestampAndWriteBudget
