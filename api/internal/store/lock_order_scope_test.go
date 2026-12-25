@@ -96,6 +96,11 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
+			// Bind against the epoch after creating the document and both issues.
+			d.ctx, err = d.store.WithIssueDeleteSession(d.ctx, ws, d.data.Workspace.ID, d.token, d.selection, allowProjectFixtureMethod)
+			if err != nil {
+				t.Fatal(err)
+			}
 			peer := coldIncrementalReloadedView(t, scaleFixture{d.store.testViewOwner, d.data}, ws)
 			stop := errors.New("peer committed")
 			statements := 0
