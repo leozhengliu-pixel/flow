@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"flow/api/internal/domain"
@@ -248,7 +247,7 @@ func (r *issueRowInputs) loadStates(ctx context.Context, teams map[string]bool) 
 // loadLabelsNamed reads the labels that carry one of the names, in any case.
 // The caller compares the names again.
 func (r *issueRowInputs) loadLabelsNamed(ctx context.Context, names []string) error {
-	name := `TRIM(` + r.store.jsonText("data", "name") + `)`
+	name := `TRIM(` + r.store.writeNameSQL("name") + `)`
 	folded, lengths := []string{}, []any{}
 	for _, value := range names {
 		value = strings.TrimSpace(value)
@@ -275,51 +274,49 @@ func (r *issueRowInputs) loadLabelsNamed(ctx context.Context, names []string) er
 	return nil
 }
 
-// mentioned returns the users whose handle the new description text can name:
-// what domain.UserMatchesTextMention selects, or a little more.
+// A literal "null" is a possible handle or label. Check the JSON type
+// before unquoting so that only an absent or null field loses its value.
+func (s *SQLiteStore) writeNameSQL(field string) string {
+	if s.dialect != "mysql" {
+		return s.jsonText("data", field)
+	}
+	value := "JSON_EXTRACT(CONVERT(data USING utf8mb4),'$." + field + "')"
+	return "CASE WHEN JSON_TYPE(" + value + ")='STRING' THEN JSON_UNQUOTE(" + value + ") END"
+}
+
+// ASCII and Han names can be matched in SQL with ASCII lowercasing. For
+// other scripts let Go fold the original handles. Keep the common result a
+// single bare key even for large directories with a shared family name.
 func (r *issueRowInputs) mentioned(ctx context.Context, text string) ([]RecordKey, error) {
-	text = strings.ReplaceAll(strings.ToLower(text), "\x00", "")
-	if !strings.Contains(text, "@") {
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, "@") {
 		return nil, nil
 	}
-	body, position, octets := "?", "INSTR(m.body,'@'||%s)", "LENGTH(CAST(%s AS BLOB))"
+	// Printable ASCII, Chinese punctuation and the CJK ideograph blocks.
+	const other = "[^ -~·\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U0003347f]"
+	body, position := "?", "INSTR(m.body,'@'||LOWER(%s))>0"
+	check := "(email||name||display_name) GLOB '*" + other + "*'"
+	candidate := "json_array(record_key,email,name,display_name)"
 	switch r.tx.dialect {
 	case "mysql":
-		body, position = "CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin", "INSTR(m.body,CONCAT('@',%s))"
+		body, position = "CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin", "INSTR(m.body,CONCAT('@',LOWER(%s)))>0"
+		check = "REGEXP_LIKE(CONCAT(email,name,display_name),'" + other + "','c')"
+		candidate = "CAST(JSON_ARRAY(CONVERT(record_key USING utf8mb4),email,name,display_name) AS CHAR CHARACTER SET utf8mb4)"
 	case "postgres":
-		body, position, octets = "CAST(? AS TEXT)", "STRPOS(m.body,'@'||%s)", "OCTET_LENGTH(%s)"
+		body, position = "CAST(? AS TEXT)", `STRPOS(m.body,'@'||LOWER(%s COLLATE "C"))>0`
+		check = `(email||name||display_name) COLLATE "C" ~ '` + other + "'"
+		candidate = "json_build_array(record_key,email,name,display_name)::text"
 	}
-	args, first := []any{text}, []string{}
-	if r.tx.dialect != "mysql" {
-		// LOWER may know ASCII letters only: then the first letter decides.
-		seen := map[rune]bool{}
-		for _, part := range strings.Split(text, "@")[1:] {
-			start, size := utf8.DecodeRuneInString(part)
-			if size == 0 || seen[start] {
-				continue
-			}
-			for letter := start; !seen[letter]; letter = unicode.SimpleFold(letter) {
-				seen[letter] = true
-				first = append(first, string(letter))
-			}
-		}
-	}
-	args = append(args, r.workspace)
-	var matches []string
-	for _, field := range []string{"email", "name", "displayName"} {
-		handle := `COALESCE(` + r.store.jsonText("u.data", field) + `,'')`
-		if field == "displayName" {
-			handle = `REPLACE(` + handle + `,' ','')`
-		}
-		matches = append(matches, fmt.Sprintf(position, `LOWER(`+handle+`)`)+">0")
-		if len(first) != 0 {
-			where, values := bindList(`SUBSTR(`+handle+`,1,1)`, first)
-			matches = append(matches, fmt.Sprintf(octets, handle)+`<>LENGTH(`+handle+`) AND `+where)
-			args = append(args, values...)
-		}
-	}
-	rows, err := r.tx.QueryContext(ctx, `SELECT u.record_key FROM (SELECT `+body+` AS body) m CROSS JOIN workspace_metadata_records u
-		WHERE u.workspace_key=? AND u.field='users' AND (`+strings.Join(matches, " OR ")+`)`, args...)
+	// Reserve '[' for the handle tuple. Encode imported keys starting
+	// with the same character as tuples too.
+	query := `SELECT CASE WHEN ` + check + ` OR SUBSTR(record_key,1,1)='[' THEN ` + candidate + ` ELSE record_key END
+		FROM (SELECT ` + body + ` AS body) m CROSS JOIN (
+			SELECT record_key,COALESCE(` + r.store.writeNameSQL("email") + `,'') AS email,
+			COALESCE(` + r.store.writeNameSQL("name") + `,'') AS name,
+			COALESCE(` + r.store.writeNameSQL("displayName") + `,'') AS display_name
+			FROM workspace_metadata_records WHERE workspace_key=? AND field='users'
+		) u WHERE ` + check + " OR " + fmt.Sprintf(position, "email") + " OR " + fmt.Sprintf(position, "name") + " OR " + fmt.Sprintf(position, "REPLACE(display_name,' ','')")
+	rows, err := r.tx.QueryContext(ctx, query, strings.ReplaceAll(lower, "\x00", ""), r.workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -329,6 +326,16 @@ func (r *issueRowInputs) mentioned(ctx context.Context, text string) ([]RecordKe
 		key := RecordKey{Kind: "users"}
 		if err := rows.Scan(&key.ID); err != nil {
 			return nil, err
+		}
+		if strings.HasPrefix(key.ID, "[") {
+			var fields [4]string
+			if err := json.Unmarshal([]byte(key.ID), &fields); err != nil {
+				return nil, err
+			}
+			if !domain.UserMatchesTextMention(lower, domain.User{Email: fields[1], Name: fields[2], DisplayName: fields[3]}) {
+				continue
+			}
+			key.ID = fields[0]
 		}
 		keys = append(keys, key)
 	}

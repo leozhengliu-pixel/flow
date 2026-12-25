@@ -177,7 +177,7 @@ func (r *discussionWriteInputs) mentioned(ctx context.Context, text string, add 
 		return nil
 	}
 	a := r.small
-	rows, err := a.tx.QueryContext(ctx, `SELECT record_key,`+a.store.jsonText("data", "email")+`,`+a.store.jsonText("data", "name")+`,`+a.store.jsonText("data", "displayName")+
+	rows, err := a.tx.QueryContext(ctx, `SELECT record_key,`+a.store.writeNameSQL("email")+`,`+a.store.writeNameSQL("name")+`,`+a.store.writeNameSQL("displayName")+
 		` FROM workspace_metadata_records WHERE workspace_key=? AND field='users'`, a.workspace)
 	if err != nil {
 		return err
