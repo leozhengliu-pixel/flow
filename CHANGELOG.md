@@ -7,67 +7,67 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Servers that refresh workspace copies locally can now catch up in the background after overlapping saves.
-- Creating a simple issue avoids a retry when the team’s default status is missing.
-- Selected-team API keys follow project access rules when adding or removing links on projects without teams.
-- Project writes check the registration workspace of an installed app even when its first policy counter has yet to be created.
-- Project and issue writes use the same sign-in defaults as workspace reads for older settings.
-- Document saves with sign-in disabled check former member mentions against the stored directory when there are no membership rows.
-- Issue edits retry when an unlocked issue changes size or disappears between reads.
-- Offline document and project progress unpacking works on SQLite files from before the event field migration.
-- Label removal retries when a new project or initiative appears during the reference scan.
-- Repeating issue creation with the same key returns the original issue after its workflow state is replaced.
-- Recurring issues use the latest team time zone after a missed workspace refresh.
-- Loop output contracts retry when a concurrent update interrupts workspace recovery.
-- Search returns 403 for missing workspace membership with viewer caching enabled or disabled.
-- Priority edits check current cycle settings, deadline rules and triage settings while keeping their first attempt across unrelated project and team rule edits.
-- Workspace updates can save duplicate project or cycle IDs inline when label counts or team defaults change in the same write.
-- Documents keep accepted collaborative edits and their attribution when an editor leaves the workspace.
-- Document saves support older workspaces with inline teams, projects or documents and use the workspace defaults for unset sign-in settings.
-- Chat requests reuse the existing Ask for an issue when the server is catching up.
-- A workspace refresh retries when a local write replaces the copy being updated.
-- Writers can refresh a workspace after its storage layout changes.
-- SQLite servers refresh workspace changes after a missed installation or an uncertain commit.
-- Loop output contracts are saved when a server needs to rebuild its workspace copy.
-- Restoring a document now saves changes to project links across reloads.
-- On standalone SQLite servers, comment, project and document writes can prepare while searches occupy both snapshot connections.
-- On standalone SQLite servers, edits take priority over queued background transactions on the single writer and report a retry delay when admission times out.
-- Issue and comment creation reserve the SQLite writer on contention retries and return a retry delay when it remains busy.
-- Interrupted account settings reads release their snapshot and memory budget.
-- Finishing an upload reports an unconfirmed commit with HTTP 503 and keeps the uploaded file.
-- A failed agent attachment copy removes its temporary file after a confirmed rollback.
-- With sign-in switched off, deleting a label or label group works again in a workspace the default person is no member of.
-- On SQLite, a comment from a signed-in session is no longer refused when only an API key or app authorization changed after its access check.
-- An event handled on another server starts no loop once Loops are switched off for the workspace.
-- Creating an issue answers a workflow state of another team like an unknown state, and reports an empty title or an archived team first, as before.
-- Background project progress updates keep the Projects page on its 30-second issue refresh cooldown while real project edits still refresh immediately.
-- Fallback comment notification preimage checks batch-lock deliveries and notifications in primary-key order on MySQL and PostgreSQL.
-- Comment notification fallback checks compare notification payloads in Go so upgraded SQLite TEXT rows do not fail with 409 Conflict.
-- Application-keyed project resource writes retry cleanly if an unrelated workspace is deleted or renamed during registry lookup.
-- Discussion writes stop work-budget retries once the callback starts instead of holding duplicate leases across retries.
-- Comment writes on sub-team and shared issues read split team policy rows directly instead of slicing the workspace root under READ COMMITTED.
-- Removing a comment thread subscription succeeds when another person updated subscriptions on the same thread concurrently.
-- Policy rows read under READ COMMITTED are no longer inserted into the shared snapshot policy cache.
-- Comment and reaction access checks use the team's current privacy after team settings change.
-- Workspace requests check the exact workspace key across servers and return 404 when the case differs.
-- Preparing or starting a file upload retries database contention and returns a retry delay if the database stays busy.
-- Removing a linked document during a refresh preserves the checks for current project summaries and workspace access.
-- Open documents keep their confirmed sharing details during a reconnect and respect narrower permissions in the refreshed document.
-- Realtime clients connecting with the workspace header now get the required sign-in step when the session check returns a policy refusal.
-- When permissions change during a refresh, the workspace retries interrupted updates and saves navigation from the latest valid response.
-- Issuing an OAuth access token lets workspace requests continue while the server refreshes its copy of the new key.
-- Personal settings edits check session expiry and keep the furthest Pulse read position. Tabs read the saved settings again when a refresh overlaps an edit. Account settings include the same defaults while a server catches up. Pulse rechecks the saved cursor and notification preferences when retrying a delivery window. Previously stored digests keep their delivery state while new digests go out.
-- Project and cycle events use the current team assignments when matching loops across servers.
-- Event-triggered runs check the current loop definition before recording the version they run.
-- When you roll back a migration, issues added later stay in the workspace without the imported project, milestone, or cycle.
-- Creating or editing an issue checks that the cycle chosen by automation is still available.
-- Creating an issue from a template or accepting a triage suggestion reports a validation error if the project was deleted.
-- Live Inbox updates keep their connection while other notifications change and recheck access before delivery.
-- Document saves apply pending changes before a title or text edit and report a conflict if another edit arrives during the retry. Waiting saves check which checkpoint was applied.
-- Delegated comment tools check the application’s current teams alongside the requester’s access.
-- External sign-in asks you to retry when the database is busy and leaves the attempt out of the failed sign-in log.
-- The Inbox checks access again before returning notifications and retries once if the policy changes.
-- Realtime issue comment events include the comment ID when the viewer can read the issue.
+- Servers that refresh workspaces locally can now catch up in the background after overlapping saves. They retry if another save interrupts the refresh.
+- On MySQL and PostgreSQL, creating a simple issue no longer needs a retry when the team’s default status is missing.
+- A team-limited API key can add or remove links on a project with no team if the key can edit that project.
+- When an installed app creates a project or changes project links, Flow checks that its registration workspace still exists.
+- In older workspaces, Flow uses the same sign-in defaults when you open the workspace and when you save projects, issues or documents.
+- With sign-in off, Flow checks document mentions against the workspace’s own member list to identify former members.
+- If an issue changes size or disappears while Flow reads it for an edit, Flow retries the edit.
+- On SQLite, you can run `flow-api documents unpack` and `flow-api project-progress unpack` offline before applying migration 54.
+- Flow checks again for new projects and initiatives when you delete a label so it removes the label from them too.
+- Retrying issue creation with the same key returns the original issue, even if the team has since replaced its status.
+- When you edit a recurring issue’s schedule, Flow uses the team’s latest time zone even if the server missed the change.
+- Flow saves a loop’s expected outputs even while the server reloads the workspace. It retries if another change interrupts the reload.
+- The search API returns 403 if you don’t belong to the workspace.
+- Priority changes use the latest cycle settings, deadline rules and triage settings. Unrelated changes to projects or other teams’ rules no longer force a retry.
+- Flow preserves projects and cycles with duplicate IDs even when the same update changes label counts or team defaults.
+- Documents keep accepted edits and credit their authors even after they leave the workspace.
+- You can save documents in older workspaces that use an earlier storage format for teams, projects or documents.
+- Chat reuses the issue’s existing Ask even while the server catches up on workspace changes.
+- Flow can reload a workspace during a save even after its storage format changes.
+- Flow reloads a workspace if it missed an update, even when the version looks current. This also works on SQLite.
+- When you restore a document, changes to its project links now survive a reload.
+- On standalone SQLite servers, Flow can start saving comments, projects and documents even when searches use both read connections.
+- On a standalone SQLite server, Flow gives edits priority over waiting background tasks. If an edit waits too long, Flow tells you when to retry.
+- On SQLite, Flow retries requests to create issues and comments when the database is busy. If it stays busy, the API tells you when to retry.
+- When a request for account settings stops early, Flow frees the memory it reserved for that request.
+- If Flow can’t confirm that an upload finished, it keeps the file and returns 503.
+- If an agent fails to copy an attachment to a document, Flow deletes the temporary file once it confirms the failure.
+- With sign-in off, you can delete labels and label groups even if the server’s default user doesn’t belong to the workspace.
+- On SQLite, you can still post a comment while signed in if someone changes only an API key or an app’s permissions.
+- Once you turn off Loops for a workspace, events on other servers no longer start loops there.
+- When you create an issue, Flow can report an unknown status without waiting for other saves. It treats another team’s status as unknown and still reports a missing title or archived team first.
+- Background progress updates keep the Projects page on its usual 30-second schedule for refreshing issue counts. Direct project edits still appear immediately.
+- After you upgrade Flow on SQLite, older notifications no longer cause a false 409 Conflict when you save a comment.
+- If someone renames or deletes an unrelated workspace while an app changes a project link, Flow retries the change.
+- Flow stops automatic retries if it reaches its memory limit while applying a comment change.
+- Flow uses the team’s current privacy settings for comments and reactions, including on shared issues and sub-team issues.
+- You can unsubscribe from a comment thread even if someone else changes their subscription at the same time.
+- Workspace keys are case-sensitive on every server. The API returns 404 if the capitalization differs.
+- If the database is busy when you prepare or start an upload, Flow retries. If it stays busy, the API tells you when to retry.
+- If you remove a linked document during a refresh, Flow still checks your access and looks for newer project summaries.
+- Open documents keep their last confirmed sharing details while you reconnect. The editor applies any new restrictions as soon as it refreshes.
+- When live updates require another sign-in step, Flow tells clients that use `X-Workspace-Key` which step to take.
+- If permissions change during a refresh, Flow retries interrupted updates and uses the latest successful refresh for your navigation menu.
+- After Flow issues an OAuth access token, you can keep using the workspace while the server loads the new token.
+- Flow checks that your session is still valid before saving your personal settings.
+- Saving personal settings no longer moves your reading position backward in Pulse.
+- If you edit settings while another tab refreshes, that tab checks the saved settings again.
+- Account settings show the same defaults even while the server catches up on changes.
+- Before retrying a Pulse summary, Flow checks which updates it already covered and which notifications you want.
+- Sending a new digest leaves the delivery status of earlier digests unchanged.
+- Every server uses the current team assignments to decide which loops a project or cycle change should start.
+- When an event starts a loop, Flow checks the latest definition before recording which version the run uses.
+- When you undo an import, Flow keeps issues you added later. It clears their links to projects, milestones and cycles removed in the process.
+- When you create or edit an issue, Flow checks that the cycle an automation chose is still available.
+- If someone deleted the project, Flow reports a validation error when you create an issue from a template or accept a triage suggestion.
+- Live Inbox updates stay connected when other notifications change. Flow checks your access before each delivery.
+- Flow applies pending changes before saving a document’s title or text. If another edit arrives while Flow retries the save, it reports a conflict.
+- When a tool acts on your behalf in a comment thread, Flow checks both your access and the app’s current teams.
+- If the database is busy during external sign-in, Flow asks you to retry and leaves the attempt out of the failed sign-in log.
+- The Inbox checks your access again before showing notifications and retries once if permissions change.
+- Live updates for issue comments include the comment ID if you can read the issue.
 - Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
@@ -94,7 +94,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
 - Project lists load faster while the server catches up with recent workspace changes.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
-- Suspended members who return by invitation get the invited role.
+- Suspended members who return by invitation get the role in the invitation.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
 - The directory waits for activation before inviting an existing account. It saves the account, profile, membership and any invitation together before sending email.
 - Directory updates check that the workspace still exists and that people added to a group still belong to its directory.
@@ -102,27 +102,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Directory group audits show the members and roles each update actually changed, including changes made after a role mapping is edited.
 - When you accept an invitation, you join the workspace. Of the invited teams, you join only those the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.
 - Only active workspace owners and admins can send or resend invitations for either role. We check the sender’s role again when the invitation is accepted. Resends also follow current team, guest and email domain rules.
-- Apply inherited workspace permissions to documents using the teams the reader can see. Team-limited API keys use the same document permissions for details, history, lists and links on projects and initiatives.
-- Document edits that notify more than five people save Inbox updates and deliveries in batches within the same transaction.
+- API keys limited to selected teams now follow the same document permissions for details, history, lists and links on projects and initiatives.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
 - Live updates and local issue sync keep their place when a workspace changes its address.
 - Live editors stay connected when permissions change on another document. If a save takes too long or the workspace is temporarily unavailable, the editor reconnects and resumes syncing.
 - Issue edits now start sending immediate notification emails as soon as the edit is saved.
 - Directory group sync adds members to parent teams. Leaving the group keeps those parent memberships.
-- Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team. When a guest becomes a member or a suspended member returns, they also join the current parents of their existing teams.
-- Removing a person from a workspace no longer locks other people's Inbox items on MySQL.
+- Flow checks the current parent teams when someone adds you back to a sub-team or you accept an invitation. This check applies even if you already belong to the sub-team.
+- When a guest becomes a member or a suspended member returns, they also join the current parent teams of their existing teams.
+- On MySQL, removing someone from a workspace no longer blocks updates to other people’s Inbox items.
 
-- Saving a document at an invalid address now returns the same response as an unknown document.
-- Renaming a workspace retries briefly when an edit is saving at the same time.
-- Updating several Inbox notifications retries briefly when another change is saving the same notifications.
-- Signing in and signing out now retry when a workspace change briefly blocks them.
-- The Projects list now ignores results and errors from a previous team or filter.
-- The Projects list keeps a saved summary during a refresh and checks again for later edits when the text differs.
-- Issue deletion retries when another session changes workspace access during the request.
-- Document saves now match the full spelling of imported slugs, including trailing spaces.
+- The API returns 404 if you try to save a document at an address with invalid text encoding.
+- Flow retries a workspace rename if someone saves an edit at the same time.
+- When you update several Inbox notifications at once, Flow retries if another change affects the same notifications.
+- Flow retries sign-in and sign-out when workspace changes briefly block them. It also retries sign-out after a database conflict and tells you if sign-out fails.
+- After you switch teams or filters, the Projects list ignores results and errors from your previous selection.
+- The Projects list keeps your saved summary during a refresh. If the text differs, Flow checks again for newer edits.
+- If someone changes workspace access while you delete an issue, Flow retries the deletion.
+- When you save an imported document, Flow matches its full address, including capitalization and trailing spaces.
 - A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.
-- Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests can accept a higher role unless the directory manages their role.
+- Active members keep their workspace role when they accept an invitation to join more teams.
+- Guests can accept a higher role unless the directory manages their role.
 - New members managed by the directory join with their current directory role, including group assignments. Existing managed members keep their role.
 - A recorded suspension takes precedence over an earlier invitation.
 - Invitations can be accepted once. Flow checks that the invitation is still open and has not expired before saving changes.
@@ -179,13 +180,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Make Triage Intelligence suggestions for an issue that arrives by email only from its own team. No person is signed in for such an issue, so suggestions now compare it with that team's issues and with the projects and labels its members can see, and never propose another team. The model is used while the built-in agent is active and has access to the team; otherwise suggestions come from the built-in comparison. The issue no longer subscribes anyone on arrival. Suggestions made up after a restart also stay within the team.
 - Projects and Initiatives stay open when teammates edit or comment on issues, and the inbox badge updates in place. On Projects, numbers that come from issues (issue counts, milestone progress, customers) follow within 30 seconds; an edit of a project itself shows at once.
 - Update `github.com/yuin/goldmark` to v1.7.17.
-- Check each archived team again before permanent deletion. Continue with other teams when one needs more room and retry it on the next sweep.
-- Retry sign-out after a database deadlock and report a failure if sign-out cannot finish.
-- Refresh affected workspaces when the database cannot confirm a write’s outcome.
-- Refresh workspace copies marked behind even when their revision matches.
-- Save document titles and text without searching all projects first. The server uses its own list of linked projects when the database confirms that the list is current, keeps it up to date with every save, and searches as before when it cannot be sure.
-- Answer a save with 503 and `Retry-After` instead of an internal error when an access check before the commit reaches its own time limit on a slow database. Nothing was saved at that point, so clients can safely send the change again. If the commit itself times out, the server returns 503 with `write_unconfirmed` and no `Retry-After`. The change may have been saved.
-- Do less database work while other people edit issues. When open clients have to load a change again anyway, such as a field edit, the server no longer reads the issues first.
+- Flow checks each archived team again before deleting it permanently. If the server lacks resources for one team, it continues with the others and retries that team at the next cleanup.
+- Flow refreshes the affected workspaces if the database can’t confirm a save, including on SQLite.
+- When you edit a document’s title or text, Flow skips searching every project if it knows which projects link to the document.
+- If an access check times out before Flow saves a change, the API returns 503 with `Retry-After`. You can safely retry after that delay.
+- If confirmation times out, the API returns 503 with `write_unconfirmed` and no `Retry-After`. The change may have gone through, so check the item before trying again.
+- Flow makes fewer database requests for live issue updates that require a reload. Standalone servers also make fewer requests for issues with no individual access grants.
 - Show in the Inbox only notifications about what the person can open at that moment: in the list, the unread number, the realtime updates, the MCP tool that lists notifications and the chat command "inbox". The others are neither counted nor changed by "Mark all as read", and are back when the person has access again. A Pulse summary is listed while the person can open everything it names; its link opens a summary of the updates they can see. A notification left over from a deleted issue is no longer listed. An open Inbox follows a change of team membership or permissions without a reload of the page.
 - Check access again when a notification email, email digest or personal chat message is sent. One about an issue, document, review, project, initiative or update thread goes only to active members who can open it at that moment, a Pulse summary only to those who can open everything it names, a notice about a disabled webhook only to administrators who can open the webhook, a request to approve a coding session only to people who can open the session, and a digest lists and counts only what its recipient can open. If access cannot be checked, nothing is sent and the check is retried up to 8 times. A digest entry that cannot be read waits for the next digest. An agent's reply creates a notification only for people who can open the issue or project of its thread. Invitations, sign-in links and password mail are unchanged.
 - Send reminders about project updates by email, email digest and personal chat message with the project's name, a link to the project and the line the Inbox shows. A reminder that was archived or deleted meanwhile, or is older than three days, is not sent. Desktop notifications show the same line.
@@ -271,48 +271,50 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open documents, people and trash pages in workspaces whose summary data is too large for one bounded read. The server answered 503 with "The workspace is busy loading for other people" although it was idle, so the page tried again a few times and then failed. It now answers at once with the compatibility manifest, and the page loads through the workspace bootstrap. A server that really is busy still answers 503 with `Retry-After`.
 - Show a team's cycles again on pages that open from the paged workspace directories (a document opened by direct link, team documents, Recently deleted and Members). The server left the team out of each cycle there and then hid every cycle for having no readable team, so the sidebar lost its Current and Upcoming cycle links and cycle favorites, and documents grouped by cycle all landed under "No cycle". The cycles directory now carries each cycle's team, number and dates, and still leaves out cycles of teams the viewer or API key cannot read.
 - Keep an issue list that was opened by direct link or rebuilt up to date. Adding the sidebar's drafts to the loaded page made it lose its place in the workspace's change history, so it no longer refreshed from that history and did not rebuild after an access change.
-- Open a workspace at the first request while other servers keep changing it. A server that was catching up could answer 503 several times until the changes paused. It now shows everything saved before the request, and still refuses access that was withdrawn meanwhile.
-- Stop a shared dashboard link at once on every server when it is withdrawn, and leave out a team that was made private. A server that had not loaded the change could still show the old dashboard for a moment. If the database cannot be reached, the answer is 503.
-- Stop a cycle calendar link at once on every server when its cycle is deleted. A server that had not loaded the change could still serve the calendar for a moment. If the database cannot be reached, the answer is 503.
-- Apply a tightened sign-in policy to uploaded files at once on every server. A server that had not loaded the change could still serve a file for a moment. If the database cannot be reached, the answer is 503.
-- Answer 503 with Retry-After instead of 403 when other people's access changes twice while a list, issue, search or notification read is running. The read is still refused if the reader's own access was removed.
-- Answer 503 with Retry-After instead of 403 or 404 when another person's access changes while a team, label, cycle, document, comment list, project list or project progress is read through the public API.
-- Save issue field edits without waiting for the server to load other people's changes. An edit no longer fails with a busy error because this server has not caught up. If the database stops answering before the edit is saved, the request can be retried. If it stops answering during commit, the server returns 503 with `write_unconfirmed` and no `Retry-After`. Check the issue before repeating the edit.
-- Save an agent’s edit of a sub-issue while someone else edits its parent. On MySQL and PostgreSQL with several servers, the two edits could block each other until one of them failed. Now one waits for the other.
-- Let an agent change the status or parent of an issue while someone else edits its sub-issues. On MySQL and PostgreSQL with several servers, these edits could also block each other until one of them failed.
-- Answer an issue edit that cannot be saved with its reason instead of an internal error: not found when the issue was deleted meanwhile, a bad request when its sub-issues are too many or too deep, and a retryable error while the database does not answer, also when the edit sets a parent.
-- Do not show older workspace settings after a change that the server saved but could not load into memory because it was short of working memory. The next request now loads the change first, or answers 503 to be retried.
-- Keep document saves, moves, archiving and restoration available while another server’s workspace changes are still loading.
+- You can open a workspace while other servers keep saving changes. Flow shows changes saved before your request and still checks that you have access.
+- Every server immediately disables revoked dashboard links and hides teams that become private. If the database is unavailable, the link returns 503.
+- Deleting a cycle immediately disables its calendar link on every server. If the database is unavailable, the link returns 503.
+- Every server applies stricter sign-in rules to uploaded files immediately. If the database is unavailable, file requests return 503.
+- If other people’s access changes twice while you load a list, an issue, search results or notifications, the API returns 503 with `Retry-After`. Flow still denies access if you lose permission.
+- The public API can also return 503 with `Retry-After` when another person’s access changes during a request. This covers teams, labels, cycles, documents, comment lists, project lists and project progress.
+- You can edit issue fields while the server catches up on other changes. If you get `write_unconfirmed`, check the issue before repeating the edit.
+- On MySQL and PostgreSQL with multiple servers, an agent can edit a sub-issue while you edit its parent. It can also change an issue’s status or parent while you edit its sub-issues.
+- If someone deletes an issue while you edit it, the API returns 404.
+- The API returns 400 if an edit would create too many sub-issues or nest them too deeply.
+- If the database stops responding before Flow saves an issue edit, the API returns 503 with `Retry-After`. This includes changes to the parent issue.
+- If the server ran short of memory after saving workspace settings, it reloads them before answering the next request. If it can’t, it returns 503 so you can retry.
+- You can save, move, archive and restore documents while the server loads changes from another server.
 
-- Record a failed webhook delivery while other servers keep changing the workspace. Such a record could be lost before.
+- Flow records failed webhook deliveries even while other servers keep changing the workspace.
 - List projects much faster in a workspace with many projects and long progress histories when a replica reads them from the database. Each project is checked in one pass, and the slow request log names the step that took the time.
-- Report a server error instead of "Join a team before creating a project" when the server cannot read your teams.
-- Answer a project edit, a new project or a new project link with a retryable 503 when the database stops responding before the change is saved. It was a server error (500).
-- Save issue comments, replies, edits, resolutions, reactions and thread subscriptions from the database rows they touch. They no longer wait for a replica to load another server's change, or for other writes in the workspace, and an unrelated permission change no longer answers 403. A policy that keeps changing during the request now answers 503 with Retry-After.
-- Send webhooks, chat notifications and loop events to the receivers stored in the database when a replica has not loaded the latest change. A receiver another server just added is reached, and one it disabled or removed is not.
-- Keep a file uploaded to a document when a project, cycle or initiative is created during the upload. The upload is refused only if the person has really lost access.
-- Avoid failed or retried saves when project, document, member and application changes overlap. Deleting a project, cycle, milestone or label now waits for an issue change that is about to use it, so no issue keeps pointing at the deleted item.
-- Reuse an issue event source for live and replay requests at the same version without serving a newer record to an older replay.
+- If Flow can’t load your teams when you create a project, it reports a server error. It no longer asks you to join a team in that case.
+- The API returns 503 if the database stops responding before Flow saves a project or adds a project link. You can retry the request.
+- You can manage issue comments, replies, resolutions, reactions and thread subscriptions while the server catches up on other changes.
+- Unrelated permission changes no longer cause a 403 when you update an issue discussion. If permissions keep changing, the API returns 503 with `Retry-After`.
+- Flow uses the latest destinations for webhooks, chat notifications and loop events, even when another server just added, disabled or removed one.
+- If you still have access, Flow keeps your document upload when someone creates a project, cycle or initiative during the upload.
+- Overlapping changes to projects, documents, members and apps are less likely to interrupt a save.
+- When you delete a project, cycle, milestone or label, Flow waits for issue edits that use it. This keeps issues from linking to deleted items.
+- When you reconnect, Flow replays older issue updates without substituting newer issue details.
 
-- Read team visibility with the issue body for standalone realtime issues with no individual grants, saving one database round trip.
+- Flow refreshes live issue and comment updates if another edit arrives before delivery. It checks your access again before sending them.
 
-- Rebuild live issue and comment events against the current workspace when a concurrent edit lands before projection. Recheck permissions before delivery.
+- Flow makes fewer database requests when it checks workspace sign-in settings for a session.
+- For a plain text issue comment, the API returns 408 if cancellation stops the save. It returns 201 if Flow already saved the comment.
+- If permissions change while you post a simple issue comment from a signed-in session, Flow checks your access once more before refusing it.
+- The Projects list stays on screen while Flow rechecks your access and loads changes from other servers. This change doesn’t apply to team-limited API keys or app tokens.
+- On MySQL, attachment uploads and scheduled notifications still work if the database records the same change twice.
 
-- Check split workspace setting keys with the session policy snapshot to avoid a separate database query.
-- Return HTTP 408 when a plain issue comment request is canceled and the write reports cancellation. A successful write still returns HTTP 201.
-- Recheck access once before refusing a plain issue comment when permissions change elsewhere in the workspace during the request.
-- Refresh project lists from committed changes across replicas. An editor can keep seeing the current page while the other replica catches up.
-- Keep attachment uploads and scheduled notifications working when MySQL captures a change through both the writer and a trigger.
+- If your profile matches the directory or you’re new to it, editing a project summary leaves the workspace’s active default viewer unchanged. Activity still credits you.
+- Busy servers can pick up changes from other servers between local saves. This makes temporary workspace errors less likely when many people edit at once.
+- Project edits no longer fail just because another server changes the workspace’s default viewer.
+- After you edit an issue, its project chart may briefly show the previous progress. If the project is open, the chart updates automatically when Flow finishes recalculating.
 
-- Editing a project summary in the selected workspace no longer changes the default viewer for members with matching profiles, including their first edit before the directory has caught up. Activity still names the person who made the edit.
-- Let a replica install another replica's change ahead of the writes already queued behind its workspace write lock. A replica that learned of a change made elsewhere prepared the newer workspace data without the lock, then waited for the lock behind every queued write, and those writes could not save on the older data anyway, while requests that needed current data waited and could be answered 503 "Workspace is temporarily unavailable". A peer freshness install now takes the lock as soon as the current holder releases it (at most once between two waiting writes, so a stream of changes from other replicas cannot hold local writes back); a writer refreshing its own stale copy keeps its place in the normal queue. Every write still checks the installed data again once it holds the lock. With 50 people editing issues across two servers, the longest peer install wait fell from 2.6 s to 0.2 s on MySQL and from 2.2 s to 0.1 s on PostgreSQL, and PostgreSQL's 7 refused issue edits went to none.
-- Answer the project list on a replica that has not yet loaded another replica's latest change from the database, instead of waiting up to 3 s for the reload and answering 503. As issue reads already do, the list reads its access and its page in one database snapshot and checks before answering that access has not changed since (a change reruns the list once with fresh access). API keys limited to teams and app tokens keep the previous behavior.
-- Prevent intermittent project edit failures when another server changes the workspace viewer while the editor checks event recipients.
-- Update project progress histories in the background after issue edits on record-backed projects. Charts can briefly show the previous progress while the worker processes committed changes. An open project then updates its chart.
-
-- Record chat delivery results without holding the workspace write lock for the full update. Issue deletion reads fewer unrelated records, and creating an issue with an unknown state can now return a validation error without waiting behind another writer.
-- Count issues shared from private teams by looking up the shared issues directly on MySQL. This avoids scanning other teams’ issues when members group a large list by status or priority.
-- Look up the record changed by a write using its collection and ID when building previous values and realtime events. This reduces time under the write lock. Reactions and links on imported issues keep the existing lookup order when an embedded object shares their ID. Load-rig metrics report remaining whole-workspace searches as `aggregateImageSearches`.
+- Other workspace edits can proceed while Flow records chat delivery results.
+- Flow needs to read less of the workspace when you delete an issue.
+- On MySQL, Flow can count issues shared from private teams without scanning other teams’ issues. This reduces database work when you group a large list by status or priority.
+- Flow can prepare live updates without searching the whole workspace for the item you changed.
+- The `aggregateImageSearches` metric in load tests counts how often Flow searches the entire workspace for a changed item.
 - Search PostgreSQL workspaces without lowercasing every candidate document on each search. PostgreSQL now keeps its issue and record search copies in lowercase (a trigger on both search tables stores `lower(content)` for every writer) and matches them with `LIKE lower(term)`, which finds exactly what the previous `ILIKE` found: PostgreSQL defines `ILIKE` as `LIKE` over `lower()` of both sides. With a term that most documents contain, the trigram index cannot narrow the candidates and `ILIKE` lowered each of them again on every search. On the small PostgreSQL workspace (1,000 issues, 2,465 records) the issue match statement went from about 19 ms to 2 ms and a broad record match from 121 ms to 7 ms; with 50 users searching on two replicas, search p50 went from 5.5 s to 1.5 s, p95 from 7.9 s to 3.4 s and throughput from 6.9 to 22 searches per second. MySQL and SQLite are unchanged. **One-time PostgreSQL search reindex:** the first start of this release on an existing PostgreSQL database rewrites every search copy once, 64 issues and 128 records per transaction, and resumes where it stopped after an interruption; that start takes longer in proportion to the number of issues and records (about 7.6 s for the small workspace above; other replicas wait for it and rewrite nothing). Replicas of the previous release keep finding the same results while it runs, and later starts rewrite nothing.
 - Keep a loaded issue list on screen while it refreshes after a related change. A change to a project, label, favorite, saved view, customer or setting (alone or together with a document) made every open Issues, team issues and board view swap its rows for skeleton rows, mark the list busy and close an open filter sub-menu until the issue workspace loaded again. The list now keeps its rows and open menus while the same requests run, and the new rows replace the old ones in one step. A change of access (a new authorization epoch, which creating a project or renaming a workflow state also advance), a write that may remove an issue the viewer can no longer see, a team rename (it also writes the workspace record), any other kind of change, or a change the journal page does not fully show still resets the list as before. If the refresh keeps failing, the rows stay loaded behind the usual error state and Retry replaces them; a refusal from the server still drops them.
 - Show the sidebar's Drafts row and count on a document or issue opened by direct link or reload. Those pages load from a sync surface that carries no drafts; the web app now reads the signed-in user's own drafts from the new internal `GET /api/drafts` (selected by owner in SQL, at most 1,000 drafts or 4 MiB) beside the page load. Draft create, update and delete events keep the count live.
