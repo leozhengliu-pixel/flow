@@ -13,7 +13,7 @@ import (
 )
 
 func TestMetadataDeltaLockOrderScope(t *testing.T) {
-	for _, action := range []string{"edit", "insert conflict", "peer insert", "remove"} {
+	for _, action := range []string{"edit", "project", "insert conflict", "peer insert", "remove"} {
 		t.Run(action, func(t *testing.T) {
 			f, _, ws := lockOrderFixture(t)
 			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
@@ -25,6 +25,10 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 			after.Labels = slices.Clone(before.Labels)
 			i := slices.IndexFunc(before.Labels, func(l domain.IssueLabel) bool { return l.ID == "ci-label-0" })
 			switch action {
+			case "project":
+				after.Projects = slices.Clone(before.Projects)
+				j := slices.IndexFunc(before.Projects, func(p domain.Project) bool { return p.ID == "ci-project-00" })
+				after.Projects[j].Name += " updated"
 			case "edit":
 				after.Labels[i].Name += " updated"
 			case "remove":
@@ -71,7 +75,7 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
-			t.Logf("%s statements=%d", action, statements)
+			t.Logf("%s through delta statements=%d", action, statements)
 			if action == "peer insert" && !inserted {
 				t.Fatalf("did not reach the epoch check: %v", err)
 			}
@@ -85,7 +89,7 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			if f.dialect != "sqlite" {
-				for _, q := range []string{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-1'"} {
+				for _, q := range []string{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-1'", "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='ci-project-01'"} {
 					peer := beginFenceTx(t, f.SQLiteStore)
 					err := lockRows(t.Context(), peer, q+" FOR UPDATE NOWAIT", ws)
 					peer.Rollback()
@@ -94,6 +98,10 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 					}
 				}
 			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s through commit statements=%d", action, statements)
 		})
 	}
 }
