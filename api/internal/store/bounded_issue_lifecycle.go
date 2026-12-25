@@ -54,6 +54,7 @@ type issueDeleteImage struct {
 	ordinals  map[string][]int
 	policy    domain.Bootstrap
 	family    []string
+	lockKeys  []RecordKey
 }
 
 func (*issueDeleteImage) kind() scopedImageWriteKind { return scopedImageIssueDelete }
@@ -250,16 +251,16 @@ func (p *issueDeleteImage) loadRecords(ctx context.Context, attempt *scopedImage
 		p.family = queue[1:]
 	}
 	if !simple && tx.dialect != "sqlite" {
-		var keys []RecordKey
+		probe := issueDeleteImage{selection: p.selection, deleting: p.deleting, lockKeys: []RecordKey{}}
 		scratch := &ResourceRead{store: attempt.owner.store, allowance: attempt.owner.allowance}
 		defer scratch.Close()
-		if _, err := p.selectInputs(ctx, scratch, source, &keys); err != nil {
+		if _, err := probe.inputs(ctx, scratch, source); err != nil {
 			return nil, err
 		}
-		if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, ""); err != nil {
+		if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
 			return nil, err
 		}
-		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+		if _, err := lockRecordRows(ctx, tx, workspace, probe.lockKeys, true); err != nil {
 			return nil, err
 		}
 		if err := lockDiscoveredIssues(ctx, attempt.rows, records); err != nil {
@@ -389,10 +390,6 @@ var issueDeleteRows = []struct {
 }
 
 func (p *issueDeleteImage) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {
-	return p.selectInputs(ctx, owner, source, nil)
-}
-
-func (p *issueDeleteImage) selectInputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, keys *[]RecordKey) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{}
 	p.ordinals = map[string][]int{}
 	out := reflect.ValueOf(&data).Elem()
@@ -439,22 +436,10 @@ func (p *issueDeleteImage) selectInputs(ctx context.Context, owner *ResourceRead
 					return nil
 				}
 			}
-			if keys != nil {
-				id, err := legacyMetadataRecordField(ctx, node, "ID")
-				if err != nil || id.typ == nil {
-					return err
-				}
-				name, ok, err := metadataLogicalReferenceID(ctx, id)
-				if err != nil {
-					return err
-				}
-				if ok && name != "" {
-					if err := owner.reserve(ctx, uint64(len(name))+64); err != nil {
-						return err
-					}
-					*keys = append(*keys, RecordKey{selected.field, name})
-				}
-				return nil
+			if p.lockKeys != nil {
+				id, err := legacyScheduleParentID(ctx, owner, node)
+				p.lockKeys = append(p.lockKeys, RecordKey{selected.field, id})
+				return err
 			}
 			if selected.link {
 				header, err := cycleScheduleProjectNode(ctx, owner, node, selected.key, "ID")
