@@ -339,11 +339,12 @@ func (r *LoopScheduleRead) loadTriggerRecord(ctx context.Context, field, id stri
 	return sql.ErrNoRows
 }
 
-// LoadTriggerContext retains only team policy and matching source references.
-// It keeps native order/keys, including duplicate asks and member entries.
+// LoadTriggerContext retains only team policy, the feature flags and matching
+// source references. It keeps native order/keys, including duplicate asks and
+// member entries.
 func (r *LoopScheduleRead) LoadTriggerContext(ctx context.Context, issue *domain.Issue, action string, previous map[string]json.RawMessage) error {
 	if err := r.project(ctx, r.field("workspaceSettings"), reflect.ValueOf(&r.Data.WorkspaceSettings).Elem(),
-		strings.Fields("ExternalLoopTriggers TrustedSourcesMode TrustedSourcesAllowlist")); err != nil {
+		strings.Fields("ExternalLoopTriggers TrustedSourcesMode TrustedSourcesAllowlist FeatureFlags")); err != nil {
 		return err
 	}
 	needed := map[string]bool{}
