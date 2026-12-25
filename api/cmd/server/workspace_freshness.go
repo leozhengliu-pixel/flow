@@ -148,15 +148,16 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	if s.copyFollowsPeers() {
 		return s.awaitCoveringCopy(ctx, workspace, store.PeerWorkspaceState{})
 	}
+	// Read the counter first: SQL then covers every change it counts.
+	verCtx, verCancel := context.WithTimeout(ctx, workspaceFreshnessProbeTimeout)
+	shared, versionErr := s.sharedWorkspaceVersion(verCtx, workspace)
+	verCancel()
 	state, stateErr := s.store.WorkspacePeerState(ctx, workspace)
 	if stateErr != nil {
 		return stateErr
 	}
 	if s.store.HasWorkspace(workspace) && state.Current {
-		verCtx, verCancel := context.WithTimeout(ctx, workspaceFreshnessProbeTimeout)
-		shared, err := s.sharedWorkspaceVersion(verCtx, workspace)
-		verCancel()
-		if err == nil {
+		if versionErr == nil {
 			s.workspaceVersions.mu.Lock()
 			if s.workspaceVersions.applied == nil {
 				s.workspaceVersions.applied = map[string]int64{}

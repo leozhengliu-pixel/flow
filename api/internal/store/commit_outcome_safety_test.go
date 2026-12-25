@@ -99,8 +99,9 @@ func TestStandaloneExecUnknownCommitOutcome(t *testing.T) {
 		restore := failCommit()
 		err := f.AddCodingArtifact(ctx, workspace, artifact, "coding_artifact_unknown_1.png")
 		restore()
-		if !errors.Is(err, ErrCommitOutcomeUnknown) {
-			t.Fatalf("AddCodingArtifact returned %v, want ErrCommitOutcomeUnknown", err)
+		// The stored row answers the question that the lost COMMIT left open.
+		if err != nil {
+			t.Fatalf("AddCodingArtifact returned %v after its row was stored", err)
 		}
 		// Duplicate insert on an already stored artifact remains idempotent.
 		if err := f.AddCodingArtifact(ctx, workspace, artifact, "coding_artifact_unknown_1.png"); err != nil {

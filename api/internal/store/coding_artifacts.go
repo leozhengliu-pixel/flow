@@ -37,9 +37,6 @@ func (s *SQLiteStore) AddCodingArtifact(ctx context.Context, workspaceKey string
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrCommitOutcomeUnknown) {
-		return err
-	}
 	existing, _, lookupErr := s.CodingArtifact(ctx, workspaceKey, artifact.SessionID, artifact.ID)
 	if lookupErr == nil && existing.ID == artifact.ID {
 		return nil
