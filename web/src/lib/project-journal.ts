@@ -156,6 +156,13 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
 type Read = { directoryOverlays?: WeakSet<Project[]>; state: Journal; started: number; proof?: Position }
 const reads = new WeakMap<Project[], Read>()
 
+// Removing document links changes resources but keeps the same project read.
+export function retainProjectRead(source: Project[], projects: Project[]) {
+  const read = reads.get(source)
+  if (read) reads.set(projects, read)
+  return projects
+}
+
 export function beginProjectRead(key: string, headers?: Record<string, string>) {
   const state = journal(key)
   const started = state.delivered
