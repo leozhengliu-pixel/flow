@@ -591,11 +591,6 @@ func deleteTeamIssueContent(ctx context.Context, tx *sqlTx, workspace string, id
 }
 
 func deleteRowsByIDs(ctx context.Context, tx *sqlTx, table, column, workspace string, ids []string) error {
-	if table == "issue_search_documents" {
-		if async, err := tx.asyncSearch(ctx, workspace); err != nil || async {
-			return err
-		}
-	}
 	const batch = 500
 	for start := 0; start < len(ids); start += batch {
 		chunk := ids[start:min(start+batch, len(ids))]

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -43,13 +42,6 @@ func (s *server) startBackgroundWorkers() {
 	s.goWorker(func(ctx context.Context) { s.runDocumentBodyFolds(s.coldWorkerContext(ctx)) })
 	if s.store.DocumentCheckpointRecoveryEnabled() {
 		s.goWorker(s.runDocumentCheckpoints)
-	}
-	if s.store.RecordJournalReady() {
-		s.goWorker(func(ctx context.Context) {
-			s.store.RunSearchJournal(ctx, func(err error) {
-				slog.Warn("search journal page deferred", "code", store.DatabaseErrorCode(err))
-			})
-		})
 	}
 	if s.store.ProjectProgressCompactionEnabled() {
 		s.goWorker(s.runProjectProgressCompaction)

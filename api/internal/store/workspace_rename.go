@@ -825,9 +825,6 @@ func (s *SQLiteStore) applyWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move
 		}
 		move.blobs = late
 	}
-	if err := moveSearchCheckpoint(ctx, tx, move); err != nil {
-		return 0, err
-	}
 	moved, err := s.moveWorkspaceKeyRows(ctx, tx, move.plans, move.OldKey, move.NewKey, move.adopt)
 	if err != nil {
 		return moved, err

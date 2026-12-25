@@ -82,9 +82,6 @@ type sqlDatabase struct {
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
 	projectSplitReads             atomic.Bool
-	searchAsync                   atomic.Bool
-	searchStamps                  atomic.Bool // the search tables have their source stamp columns
-	searchRules                   string      // immutable fingerprint computed before serving
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -167,7 +164,6 @@ type sqlTx struct {
 	writeErr            error
 	database            *sqlDatabase
 	projectSplit        *projectSplitPin
-	searchModes         map[string]bool
 	signals             []notificationSignal
 	issueInbox          *recordBase
 	// issueCounts: the issue counter deltas and revisions this transaction
@@ -757,15 +753,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureWebhookDeliveries", s.ensureWebhookDeliveries},
 		{"ensureOffloadedContent", s.ensureOffloadedContent},
 		{"detectPackedDocuments", s.detectPackedDocuments},
-		{"detectSearchJournal", func(ctx context.Context) error {
-			if err := s.detectSearchJournal(ctx); err != nil {
-				return err
-			}
-			if purpose == openDatabaseServing && s.db.searchAsync.Load() {
-				return s.verifyActiveSearchJournal(ctx)
-			}
-			return nil
-		}},
 		{"applySearchIndexCap", s.applySearchIndexCap},
 		{"ensureMetadataSearchIndex", s.ensureMetadataSearchIndex},
 		{"ensureAPIKeyLookup", s.ensureAPIKeyLookup},

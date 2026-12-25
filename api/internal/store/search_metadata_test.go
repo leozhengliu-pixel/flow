@@ -911,3 +911,58 @@ func TestMetadataSearchDocumentLinkTeams(t *testing.T) {
 		t.Fatalf("expected the document shared with the guest, got %d rows, error %v", len(got.Documents), err)
 	}
 }
+
+func putSearchFixture(t *testing.T, f scaleFixture, field, id string, value any) {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := writeMetadataRecordRow(t.Context(), tx, f.data.Workspace.URLKey, metadataRecordKey{field, id}, metadataRecord{data: raw}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchStaleDocumentCap(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	const term = "Kestrel01"
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES(?,'documents',?,?)", workspace, "d4-gone", term); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := f.SearchDocumentIDs(ctx, workspace, []string{term}, true, 1); err != nil || len(ids) != 0 {
+		t.Errorf("tombstone consumed a result slot, count=%d err=%v", len(ids), err)
+	}
+	for _, name := range []string{"d4-before", "d4-live"} {
+		putSearchFixture(t, f, "documents", name, domain.Document{ID: name, Title: term + " 中文"})
+	}
+
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := deleteMetadataRecordRow(ctx, tx, workspace, metadataRecordKey{"documents", "d4-before"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	putSearchFixture(t, f, "documents", "d4-before", domain.Document{ID: "d4-before", Title: "Replacement"})
+	for _, all := range []bool{true, false} {
+		for _, terms := range [][]string{{term}, {"中文"}, {term, "中文"}} {
+			ids, err := f.SearchDocumentIDs(ctx, workspace, terms, all, 1)
+			if err != nil || !slices.Equal(ids, []string{"d4-live"}) {
+				t.Errorf("document limit, all=%v terms=%d count=%d err=%v", all, len(terms), len(ids), err)
+			}
+		}
+	}
+}

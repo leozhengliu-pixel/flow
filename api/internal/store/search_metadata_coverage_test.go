@@ -38,7 +38,6 @@ func TestSearchMetadataCacheCoverage(t *testing.T) {
 	workspace := f.data.Workspace.URLKey
 	project := domain.Project{ID: "search-coverage", Name: "Kestrel01", TeamIDs: []string{f.data.Teams[0].ID}, UpdatedAt: time.Now().UTC()}
 	view, policy, access := searchCatalogPageReader(t, f, []domain.Project{project})
-	readSearchCopyFixture(t, f, "projects", project.ID).install(t, f, "projects", project.ID)
 
 	// The final stamp check must use the connection held by the fill.
 	f.db.SetMaxOpenConns(1)
@@ -85,10 +84,10 @@ func TestSearchMetadataCacheCoverage(t *testing.T) {
 						t.Fatal(err)
 					}
 				}()
-				search(project.Name, 1, 0)
+				search(project.Name, 1, 1)
 				search("Puffinzz", 1, 0)
-				// Same term, different key. This transient miss must stay local.
-				search(project.Name, 2, 0)
+				// Same term, different key. Keep synchronous matches local during the gap.
+				search(project.Name, 2, 1)
 				if cache.calls != calls {
 					t.Errorf("lookup or fill during coverage gap: %d calls", cache.calls-calls)
 				}
@@ -125,8 +124,6 @@ func TestSearchMetadataCacheTransientGap(t *testing.T) {
 	view, policy, access := searchCatalogPageReader(t, f, []domain.Project{project})
 	customer := domain.Customer{ID: "cache-gap-customer", Name: "Zephyr"}
 	putSearchFixture(t, f, "customers", customer.ID, customer)
-	readSearchCopyFixture(t, f, "customers", customer.ID).install(t, f, "customers", customer.ID)
-	readSearchCopyFixture(t, f, "projects", project.ID).install(t, f, "projects", project.ID)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -191,14 +188,14 @@ func TestSearchMetadataCacheTransientGap(t *testing.T) {
 					cleared = true
 				}
 			})
-			search(observed, 0)
+			search(observed, 1)
 			if !cleared {
 				t.Fatal("did not bracket candidate read with the journal gap")
 			}
 			hits := cache.hits
 			search(ctx, 1)
 			if cache.hits != hits {
-				t.Error("cached transient empty result survived repair")
+				t.Error("cached result from a journal gap survived repair")
 			}
 			search(ctx, 1)
 			if cache.hits != hits+1 {

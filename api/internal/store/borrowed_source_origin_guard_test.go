@@ -169,8 +169,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// SQL-reader borrower only. The MySQL history check uses the full
 		// writer's own transaction and retains no reader or metadata source.
 		"workflow_run_write.go": "35e692a5a0ca725ab864a617ec51b2e1908c050b2c33aec2ade9b741889cad4e",
-		// Async search defers replacement of search rows only. No issue read origin changes.
-		"issue_records.go": "e8f199ffaf42b8ac517412414b9dfd2f30d5b9a8bc0e752702f02688c84a002d",
+		"issue_records.go": "aea585d5f54770407af94356569fc277ce6c50d015ba7ae836a7a13a46e47469",
 		"issue_query.go":   "6dadaae4de4537374edd547942ade59c6a60f45755c5084177e712fa17c6cfa6",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
@@ -239,7 +238,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "b14b0238beed508ff1220a456b4eade4a0e98c9cb232b65e351508bb0c58323f",
 		"authz_epoch.go":                                      "63d55437bda4d9f8f27f2d7fdc8ca9d0636c07f7af6f1276482d3817f10165af",
 		"content_records.go":                                  "8835a005ba14b1f8a725eba4407dddf1ac51952f1b1327994f6b31311dcff25e",
-		"database.go":                                         "e1195422869515675c5d2e22d24246a793883c4602f078233d861cddac8000c8",
+		"database.go":                                         "fa27d8c6121dbc3154f2decd642b2258ea7f08db0863ae02c620778d6018819e",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "aa2f0bc0f323267c127a28815dbbdeb653246ee9bed7589ddba2c25ac495f621",
@@ -364,7 +363,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and fill stamp, including canonical-only cache misses. Per-kind
 		// readers close before publication. The MySQL batch stays request-local.
 		// Select compact lead IDs before pagination without loading user profiles.
-		"search_metadata.go": "471e0f74fc19b9df94e291999c33d16dce617218587561873b2ccab31771e4db",
+		"search_metadata.go": "7c6586ff015027f13c89a39f6636c54ff860aeb62ef29b9f2fff70a7aaadf47b",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.

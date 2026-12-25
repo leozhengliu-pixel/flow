@@ -1101,18 +1101,12 @@ func (p *legacyMetadataWritePlan) persistProjectProgressRow(ctx context.Context,
 	if dataBytes <= legacyProjectDirectBytes {
 		return p.writeProjectProgressDirect(ctx, owner, id, order, data, dataBytes, next, body)
 	}
-	async, err := p.tx.asyncSearch(ctx, p.workspace)
-	if err != nil {
+	var searchBytes legacyProjectByteCounter
+	if err := legacyProjectSearchContent(ctx, owner, next, body, &searchBytes); err != nil {
 		return err
 	}
-	var searchBytes legacyProjectByteCounter
-	if !async {
-		if err := legacyProjectSearchContent(ctx, owner, next, body, &searchBytes); err != nil {
-			return err
-		}
-	}
 	// Preserve the stage's fixed SQL overhead and charge only actual
-	// payload bytes. Async mode never materializes or stages search content.
+	// payload bytes.
 	stage, err := beginMetadataSQLWriteStage(ctx, p.tx, metadataSQLStageTarget{
 		workspace: p.workspace, field: "projects", key: id, order: order,
 		dataBytes: dataBytes, searchBytes: int(searchBytes),
@@ -1142,9 +1136,6 @@ func (p *legacyMetadataWritePlan) persistProjectProgressRow(ctx context.Context,
 	}
 	if err := writeReleaseIssueRecords(ctx, p.tx, p.workspace, "projects", id, next); err != nil {
 		return err
-	}
-	if async {
-		return stage.Close(ctx)
 	}
 	search, err := stage.writer(ctx, "content")
 	if err != nil {
@@ -1195,23 +1186,14 @@ func (p *legacyMetadataWritePlan) writeProjectProgressDirect(ctx context.Context
 	if _, err := io.ReadFull(data, raw); err != nil {
 		return err
 	}
-	async, err := p.tx.asyncSearch(ctx, p.workspace)
-	if err != nil {
-		return err
-	}
 	var search bytes.Buffer
-	if !async {
-		if err := legacyProjectSearchContent(ctx, owner, header, body, &search); err != nil {
-			return err
-		}
+	if err := legacyProjectSearchContent(ctx, owner, header, body, &search); err != nil {
+		return err
 	}
 	if _, err := p.tx.ExecContext(ctx, metadataSQLStageLegacyRowSQL, p.workspace, "projects", id, order, raw); err != nil {
 		return err
 	}
 	p.tx.metadataWritten = true
-	if async {
-		return ctx.Err()
-	}
 	return syncMetadataSearchContent(ctx, p.tx, p.workspace, "projects", id, search.String())
 }
 

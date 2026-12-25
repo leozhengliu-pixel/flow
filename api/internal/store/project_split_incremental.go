@@ -701,3 +701,59 @@ func (r *ResourceRead) readCompactProjectPatch(ctx context.Context, tx *sqlTx, w
 	}
 	return value, nil
 }
+
+const journalChangeBaseWork = 4096
+
+// CommittedChange decodes into typed slices. Charge the encoded bytes,
+// strings and decoder scratch, plus space for slice growth, the coalesced
+// page and its key map per array element. Count even nulls before decoding.
+// Object members do not allocate separate maps in RecordDelta or RecordKey.
+func consumeSearchJournalChange(b *metadataHydrationBudget, raw []byte) bool {
+	if len(raw) > b.bytes {
+		return false
+	}
+	work := journalChangeBaseWork + 8*len(raw)
+	var parent [64]byte
+	depth := 0
+	quoted, escape := false, false
+	for _, c := range raw {
+		if quoted {
+			if escape {
+				escape = false
+			} else if c == '\\' {
+				escape = true
+			} else if c == '"' {
+				quoted = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			quoted = true
+		case '[', '{':
+			if depth == len(parent) {
+				return false
+			}
+			parent[depth] = c
+			depth++
+			if c == '[' {
+				work += 1024
+			}
+		case ']', '}':
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case ',':
+			if depth > 0 && parent[depth-1] == '[' {
+				work += 1024
+			}
+		}
+	}
+	if work > b.work {
+		return false
+	}
+	b.bytes -= len(raw)
+	b.work -= work
+	return true
+}

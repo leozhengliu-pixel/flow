@@ -1001,13 +1001,6 @@ func (b *legacyRecordBase) persistIssues(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		for _, table := range []string{"issue_subscriber_records", "issue_actor_records", "issue_attribute_records", "issue_attachment_records", "issue_search_documents", "issue_identifier_aliases"} {
-			if table == "issue_search_documents" {
-				if async, err := tx.asyncSearch(ctx, workspace); err != nil {
-					return err
-				} else if async {
-					continue
-				}
-			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE workspace_key=? AND issue_id=?", workspace, id); err != nil {
 				return err
 			}

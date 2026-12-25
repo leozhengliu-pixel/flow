@@ -108,7 +108,6 @@ workspace_metadata_records.go:writeMetadataRecordRowObserved
 `
 
 const scaleReviewedDynamicWriters = `
-search_journal_apply.go:writeSearchDelta
 chat_integrations.go:DeleteChatIntegration
 chat_integrations.go:PurgeChatHistory
 chat_threads.go:purgeChatThreads

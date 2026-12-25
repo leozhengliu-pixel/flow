@@ -65,16 +65,9 @@ func (s *SQLiteStore) writeInitiativeProjectLinks(ctx context.Context, tx *sqlTx
 			if !ok {
 				return false, nil
 			}
-			async, err := tx.asyncSearch(ctx, workspace)
-			if err != nil {
+			search, ok, err := initiativeProjectLinkSearch(b, tx.database.searchMaxChars, &searchRemaining)
+			if err != nil || !ok {
 				return false, err
-			}
-			var search string
-			if !async {
-				search, ok, err = initiativeProjectLinkSearch(b, tx.database.searchMaxChars, &searchRemaining)
-				if err != nil || !ok {
-					return false, err
-				}
 			}
 			edits[a.ID] = initiativeProjectLinkEdit{oldLink, newLink, search}
 			links[a.ID] = initiativeProjectLink{
@@ -283,9 +276,6 @@ func initiativeProjectLinkSearch(project domain.Project, limit int, remaining *i
 }
 
 func writeInitiativeProjectLinkSearch(ctx context.Context, tx *sqlTx, workspace string, batch []string, edits map[string]initiativeProjectLinkEdit) error {
-	if async, err := tx.asyncSearch(ctx, workspace); err != nil || async {
-		return err
-	}
 	if tx.dialect != "mysql" {
 		args := make([]any, 0, len(batch)*3)
 		for _, key := range batch {

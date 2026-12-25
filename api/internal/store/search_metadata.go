@@ -573,7 +573,7 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 	args = append(args, fieldsArgs...)
 	source, match, value := s.metadataTermMatch(term)
 	args = append(args, value, maxHits+1)
-	rows, err := s.db.QueryContext(ctx, "SELECT "+fieldIndex+",s.record_key FROM "+source+" WHERE s.workspace_key=? AND "+clause+" AND "+match+" AND "+s.searchCandidateCurrent("s", "s.field", "record_key")+" LIMIT ?", args...)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+fieldIndex+",s.record_key FROM "+source+" WHERE s.workspace_key=? AND "+clause+" AND "+match+" LIMIT ?", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +597,7 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 // term; its placeholders are workspace, field and the returned value.
 func (s *SQLiteStore) metadataTermSelection(term string) (string, string) {
 	source, match, value := s.metadataTermMatch(term)
-	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match + " AND " + s.searchCandidateCurrent("s", "s.field", "record_key"), value
+	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match, value
 }
 
 func (s *SQLiteStore) metadataTermMatch(term string) (source, match, value string) {
@@ -650,9 +650,8 @@ func (s *SQLiteStore) SearchDocumentIDs(ctx context.Context, workspace string, t
 	}
 	args = append(args, limit)
 	// A dangling hit must not displace a live key at the candidate cap.
-	current := s.searchCandidateCurrent("d", "d.field", "record_key")
 	exists := "EXISTS (SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=d.workspace_key AND m.field=d.field AND " + s.metadataRecordKeyEquals("m.record_key", "d.record_key") + ")"
-	rows, err := s.db.QueryContext(ctx, "SELECT d.record_key FROM metadata_search_documents d WHERE d.workspace_key=? AND d.field=? AND ("+strings.Join(matches, join)+") AND "+current+" AND "+exists+" LIMIT ?", args...)
+	rows, err := s.db.QueryContext(ctx, "SELECT d.record_key FROM metadata_search_documents d WHERE d.workspace_key=? AND d.field=? AND ("+strings.Join(matches, join)+") AND "+exists+" LIMIT ?", args...)
 	if err != nil {
 		return nil, err
 	}

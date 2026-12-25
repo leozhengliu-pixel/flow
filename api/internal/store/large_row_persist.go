@@ -171,9 +171,6 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 		return true, err
 	}
 	if metadataSearchFieldSet[name] {
-		if async, err := p.tx.asyncSearch(ctx, p.workspace); err != nil || async {
-			return true, err
-		}
 		if err := largeRowPhase(ctx, p.store, func(scratch *ResourceRead) error {
 			content := &legacyProjectAdmittedBuffer{ctx: ctx, owner: scratch}
 			if err := largeRowSearchContent(ctx, scratch, fields, content); err != nil {
