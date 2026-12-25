@@ -20,7 +20,7 @@ func TestDocumentRestoreLockOrder(t *testing.T) {
 }
 
 func TestMetadataDeltaEpochLockOrder(t *testing.T) {
-	for _, name := range []string{"root", "removed row"} {
+	for _, name := range []string{"root", "removed row", "image row"} {
 		t.Run(name, func(t *testing.T) {
 			f, _, ws := lockOrderFixture(t)
 			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
@@ -50,6 +50,28 @@ func TestMetadataDeltaEpochLockOrder(t *testing.T) {
 						after.Labels = append(before.Labels[:i:i], before.Labels[i+1:]...)
 						break
 					}
+				}
+				if name == "image row" {
+					after.Workspace = before.Workspace
+					stamp, err := readMetadataStamp(ctx, tx, ws)
+					if err != nil {
+						return err
+					}
+					left, err := captureMetadataLogicalSource(ctx, before, stamp)
+					if err != nil {
+						return err
+					}
+					defer left.Release()
+					right, err := captureMetadataLogicalSource(ctx, after, stamp)
+					if err != nil {
+						return err
+					}
+					defer right.Release()
+					image, err := f.persistLegacyMetadataImage(ctx, tx, ws, left, right)
+					if image != nil {
+						image.Release()
+					}
+					return err
 				}
 				_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
 				return err

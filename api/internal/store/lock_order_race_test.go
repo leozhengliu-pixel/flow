@@ -399,3 +399,66 @@ func requireLockRace(t *testing.T, f scaleFixture, first, second rowLock, clause
 		t.Fatalf("peer %v, writer %v", err, writeErr)
 	}
 }
+
+func TestIssueCreateLabelLockOrder(t *testing.T) {
+	for _, race := range []bool{false, true} {
+		t.Run(fmt.Sprint("race-", race), func(t *testing.T) {
+			f, p := projectIssueFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("one writer")
+			}
+			ws := f.data.Workspace.URLKey
+			p.input.LabelIDs = []string{"ci-label-0"}
+			row := func(field, key string) rowLock {
+				return rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", []any{ws, field, key}}
+			}
+			create := func() error {
+				_, err := p.create(ContextWithActor(t.Context(), f.data.Viewer), func(data *domain.Bootstrap) error {
+					for _, label := range data.Labels {
+						if label.ID == p.input.LabelIDs[0] {
+							data.Issues[0].Labels = []domain.IssueLabel{label}
+							return projectIssueCallback(data)
+						}
+					}
+					return errors.New("missing label input")
+				})
+				return err
+			}
+			label, project := row("labels", p.input.LabelIDs[0]), row("projects", *p.input.ProjectID)
+			if race {
+				requireLockRace(t, f, label, project, " FOR UPDATE", create)
+			} else {
+				requireLockOrder(t, f, label, project, create)
+			}
+		})
+	}
+}
+
+func TestIssueFamilyLockOrder(t *testing.T) {
+	for _, mode := range []string{"batch", "expand", "status"} {
+		t.Run(mode, func(t *testing.T) {
+			f, parent, child, _ := issueFamilyFixture(t)
+			ws := f.data.Workspace.URLKey
+			row := func(id string) rowLock {
+				return rowLock{"SELECT id FROM issue_records WHERE workspace_key=? AND id=?", []any{ws, id}}
+			}
+			stop := errors.New("family selected")
+			requireLockOrder(t, f, row(parent.ID), row(child.ID), func() error {
+				var err error
+				if mode == "batch" {
+					err = runIssueBatchTarget(t, f.SQLiteStore, ws, child.ID, domain.IssueUpdateInput{StateID: &child.State.ID}, func(*domain.Bootstrap) error { return stop })
+				} else {
+					scope := MutationScope{IssueIDs: []string{child.ID}, StatusAutomation: mode == "status"}
+					if mode == "expand" {
+						scope.Expand = func([]domain.Issue) MutationScope { return MutationScope{IssueIDs: []string{parent.ID}} }
+					}
+					err = f.mutateScoped(t.Context(), ws, "issue.updated", nil, scope, func(*domain.Bootstrap) (string, error) { return "", stop })
+				}
+				if errors.Is(err, stop) {
+					return nil
+				}
+				return fmt.Errorf("family callback: %v", err)
+			})
+		})
+	}
+}

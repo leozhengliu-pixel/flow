@@ -2057,6 +2057,7 @@ dialect	./internal/store	TestIssueCommentCreationPostCommitUnlock
 dialect	./internal/store	TestIssueCreateCountLockOrder
 dialect	./internal/store	TestIssueCreateInlineProjectLockOrder
 dialect	./internal/store	TestIssueCreateInlineWorkflowTargets
+dialect	./internal/store	TestIssueCreateLabelLockOrder
 dialect	./internal/store	TestIssueCreateProjectAfterTeamUnlocked
 dialect	./internal/store	TestIssueCreateProjectBinding
 dialect	./internal/store	TestIssueCreateProjectConcurrentChange
@@ -2101,6 +2102,7 @@ dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
 dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
+dialect	./internal/store	TestIssueFamilyLockOrder
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFinalPointReads
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
