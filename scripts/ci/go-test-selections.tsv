@@ -2849,6 +2849,7 @@ dialect	./internal/store	TestResidentPolicyKeys
 dialect	./internal/store	TestResidentPolicyKeysWorkspaceSettings
 dialect	./internal/store	TestResidentPolicyOrderCanonical
 dialect	./internal/store	TestResidentPolicyOrderInlinePrefix
+dialect	./internal/store	TestResidentPublicationStampPools
 dialect	./internal/store	TestResidentScannerMixedStorageOracle
 dialect	./internal/store	TestResidentScannerMovingReader
 dialect	./internal/store	TestResidentScannerTail
