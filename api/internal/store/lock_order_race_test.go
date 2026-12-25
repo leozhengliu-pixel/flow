@@ -355,15 +355,17 @@ func TestOAuthRevokeLockOrder(t *testing.T) {
 	f, _, ws := lockOrderFixture(t)
 	ctx := WithColdWork(t.Context(), "lock order fixture")
 	const id = "lock-order-grant"
+	var keyID string
 	if err := f.MutateWorkspace(ctx, ws, "test.grant", id, nil, func(data *domain.Bootstrap) error {
 		data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: id, ClientID: "client-0", UserID: f.data.Viewer.ID, Scopes: []string{"read"}, CreatedAt: time.Now().UTC()})
+		keyID = data.APIKeys[0].ID
 		data.APIKeys[0].AuthorizationID = id
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	view := coldIncrementalReloadedView(t, f, ws)
-	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND record_key=?", []any{ws, f.workspaces[ws].APIKeys[0].ID}}, epochRow(f), func() error {
+	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND record_key=?", []any{ws, keyID}}, epochRow(f), func() error {
 		return view.RevokeOAuthAuthorizationRecords(ctx, ws, id, f.data.Viewer.ID)
 	})
 }

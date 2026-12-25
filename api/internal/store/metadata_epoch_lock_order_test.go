@@ -28,6 +28,7 @@ func TestMetadataDeltaEpochLockOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := WithExpectedAuthzEpoch(WithColdWork(t.Context(), "lock order fixture"), epoch)
+			before := scaleColdTeamNative(t, f.SQLiteStore, ws)
 			held := rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}
 			if name != "root" {
 				held = rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-0'", []any{ws}}
@@ -41,7 +42,7 @@ func TestMetadataDeltaEpochLockOrder(t *testing.T) {
 				if err := checkExpectedAuthzEpoch(ctx, tx, f.data.Workspace.ID); err != nil {
 					return err
 				}
-				before := f.workspaces[ws]
+
 				after := before
 				after.Workspace.Name += " changed"
 				for i, label := range before.Labels {

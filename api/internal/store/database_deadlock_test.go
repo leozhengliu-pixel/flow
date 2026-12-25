@@ -221,7 +221,8 @@ func TestEraseAccountRetriesInCatalogOrder(t *testing.T) {
 
 func TestOAuthLockOrderRetry(t *testing.T) {
 	f, view, ws := lockOrderFixture(t)
-	for _, repo := range []*SQLiteStore{f.SQLiteStore, view} {
+	legacy := &SQLiteStore{db: f.db, dialect: f.dialect, workspaces: map[string]domain.Bootstrap{ws: scaleColdTeamNative(t, f.SQLiteStore, ws)}}
+	for _, repo := range []*SQLiteStore{legacy, view} {
 		for _, unknown := range []bool{false, true} {
 			var calls int
 			err := repo.oauthMetadataTransaction(t.Context(), ws, func(tx *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {

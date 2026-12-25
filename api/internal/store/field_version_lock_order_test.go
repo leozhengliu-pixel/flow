@@ -11,6 +11,9 @@ import (
 )
 
 func TestResyncFieldVersionLockOrder(t *testing.T) {
+	if !strings.Contains(metadataRootVersionTrigger("postgres", "UPDATE"), "ORDER BY f.name") {
+		t.Error("root update has no field order")
+	}
 	f, _, ws := lockOrderFixture(t)
 	field := func(name string) rowLock {
 		return rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field=?", []any{ws, name}}
@@ -28,9 +31,6 @@ func TestResyncFieldVersionLockOrder(t *testing.T) {
 		defer tx.Rollback()
 		return tx.invalidateFieldVersions(t.Context(), "workspace_key=?", []any{ws})
 	})
-	if !strings.Contains(metadataRootVersionTrigger("postgres", "UPDATE"), "ORDER BY f.name") {
-		t.Fatal("root update has no field order")
-	}
 }
 
 func TestExclusiveProgressCoverageQueue(t *testing.T) {
