@@ -69,7 +69,7 @@ func TestProjectPageIssueCounts(t *testing.T) {
 				continue
 			}
 			add := func(project, kind string) {
-				n := len(data.Issues) + 1
+				n := len(data.Issues) + 901
 				id := team.ID + "-" + kind
 				issue := domain.Issue{ID: id, Identifier: fmt.Sprintf("%s-%d", team.Key, n), Number: n, Title: id, Team: team, State: data.States[0], Creator: data.Viewer, Project: &domain.ProjectSummary{ID: project, Name: project}, CreatedAt: now, UpdatedAt: now}
 				switch kind {
