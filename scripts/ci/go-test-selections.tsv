@@ -1306,6 +1306,7 @@ dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
 dialect	./cmd/server	TestSettingsSessionExpiry
+dialect	./cmd/server	TestSettingsStatements
 dialect	./cmd/server	TestSettingsUnavailableWorkspace
 dialect	./cmd/server	TestSharedDashboardAndViewTeamAccess
 dialect	./cmd/server	TestSharedIssueFollowsTeamSetting
