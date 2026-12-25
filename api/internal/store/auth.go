@@ -2049,12 +2049,25 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 			return err
 		}
 	}
-	return s.writeMemberRole(ctx, workspaceID, userID, role)
+	return s.writeMemberRole(ctx, workspaceID, userID, role, false)
+}
+
+// UpdateProviderRole applies a sign-in role only to an active member.
+func (s *SQLiteStore) UpdateProviderRole(ctx context.Context, workspaceID, userID, role string) (bool, error) {
+	if !validWorkspaceRole(role) {
+		return false, ErrAuthForbidden
+	}
+	current, err := s.mutationWorkspaceRole(ctx, workspaceID, userID)
+	if err != nil || strings.EqualFold(current, role) {
+		return false, err
+	}
+	err = s.writeMemberRole(ctx, workspaceID, userID, role, true)
+	return err == nil, err
 }
 
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
-func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string) error {
+func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string, activeOnly bool) error {
 	planned := map[string]bool{}
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -2063,7 +2076,11 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
+		query := `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`
+		if activeOnly {
+			query += " AND status='active'"
+		}
+		result, err := tx.ExecContext(ctx, query, role, workspaceID, userID)
 		if err != nil {
 			return err
 		}

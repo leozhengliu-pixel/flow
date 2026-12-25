@@ -351,8 +351,9 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		redirectAuthError(w, r, appURL, "could not create Flow session")
 		return
 	}
+	clearExternalState(w, r)
 	if err := s.store.SetSessionAuthentication(r.Context(), sessionToken, providerID, issuer, verifiedMFAClaim(claims)); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save authentication context")
+		s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
 	if role := externalOIDCRole(s.externalAuth.config.OIDC, claims); role != "" {
@@ -360,16 +361,31 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 			if s.scimManagesMember(r.Context(), membership.Workspace.ID, session.User.ID) {
 				continue // SCIM provisioning owns this member's role
 			}
-			if err := s.setMemberRole(r.Context(), membership.Workspace.ID, membership.Workspace.URLKey, session.User.ID, role); err != nil {
-				writeError(w, http.StatusForbidden, "could not apply identity role")
+			if err := s.setProviderRole(r.Context(), membership.Workspace.ID, membership.Workspace.URLKey, session.User.ID, role); err != nil {
+				s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "could not apply identity role")
 				return
 			}
 		}
 	}
-	clearExternalState(w, r)
 	setSessionCookie(w, r, sessionToken, session.ExpiresAt)
 	s.afterSignIn(w, r, session)
 	http.Redirect(w, r, oidcSuccessRedirect(s.externalAuth.appURL, state, r), http.StatusFound)
+}
+
+// The provider session exists before the workspace decides whether to admit it.
+func (s *server) refuseExternalSession(w http.ResponseWriter, r *http.Request, token string, status int, message string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	_ = s.store.Logout(ctx, token)
+	writeError(w, status, message)
+}
+
+func (s *server) setProviderRole(ctx context.Context, workspaceID, workspace, userID, role string) error {
+	changed, err := s.store.UpdateProviderRole(ctx, workspaceID, userID, role)
+	if changed {
+		s.queueApplicationWebhookReconcile(workspace, true)
+	}
+	return err
 }
 
 func externalOIDCRole(provider config.OIDCProvider, claims map[string]any) string {
