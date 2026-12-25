@@ -43,7 +43,8 @@ func TestCycleWebhookRetriesDocumentRead(t *testing.T) {
 			t.Fatalf("no team check: %v", err)
 		}
 		release()
-		if !store.MetadataWorkContended(err) || e.step != 0 {
+		// Assignment notifications are done, the webhooks are not.
+		if !store.MetadataWorkContended(err) || e.step != 1 {
 			t.Fatalf("routing error=%v step=%d", err, e.step)
 		}
 		if !f.service.waitForRoom(e) {
