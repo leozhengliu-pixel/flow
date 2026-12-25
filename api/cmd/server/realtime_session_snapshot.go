@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -98,8 +99,8 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 		// answer asks for a new sign-in.
 		refused := &scimBulkRecorder{header: http.Header{}}
 		if !s.authorizeAuthenticationPolicy(refused, r, session.metadata, session.metadata.ViewerRole) {
-			if s.streamCredentialEnded(r.Context()) {
-				writeStreamCredentialError(w, errStreamCredentialEnded)
+			if err := s.freshStreamCredentialError(r.Context()); err != nil {
+				writeStreamCredentialError(w, err)
 				return nil, false
 			}
 			maps.Copy(w.Header(), refused.header)
@@ -135,12 +136,8 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 			}
 		}
 		if !writeAuthorizationReadFailure(w, r, err) {
-			if s.streamCredentialEnded(r.Context()) {
-				err = errStreamCredentialEnded
-			} else {
-				err = errStreamAccessRefused
-			}
-			writeStreamCredentialError(w, err)
+			// Without an answer about the credential this is not a refusal.
+			writeStreamCredentialError(w, cmp.Or(s.freshStreamCredentialError(r.Context()), errStreamAccessRefused))
 		}
 		return nil, false
 	}
