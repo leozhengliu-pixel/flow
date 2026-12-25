@@ -363,7 +363,7 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 	}
 	// Keep the same build slot through recovery. Otherwise another reload
 	// can prepare the same revision before the fallback installs it.
-	peer := s.metadataResidency.requireCoverage && peerInstall(ctx)
+	peer := s.metadataResidency.requireCoverage && PeerInstall(ctx)
 	var deltaErr error
 	inSlot := s.metadataResidency.requireCoverage && !coldIncrementalDisabled.Load() &&
 		ctx.Value(coldReloadFullKey{}) == nil && ctx.Value(refreshWithoutWaitKey{}) == nil

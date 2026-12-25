@@ -1297,7 +1297,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		markBuildPhase(ctx, "full.install")
 		defer s.writeMu.Unlock()
 		probe := ctx
-		if peerInstall(ctx) {
+		if PeerInstall(ctx) {
 			probe = s.db.withCriticalReads(ctx)
 		}
 		current, currentHead, currentGeneration, err := s.readResidentPublicationStamp(probe, workspace, data.Workspace.ID)
@@ -1321,7 +1321,7 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 		advanced := currentHead > head && behind == baseBehind
 		// The last attempt still brings the copy forward (canInstallOlderBuild).
 		older = unchanged && current != stamp && currentHead >= head && currentGeneration == generation && state != nil &&
-			s.canInstallOlderBuild(ctx, workspace, base, baseBehind, state, head, current)
+			s.canInstallOlderBuild(ctx, workspace, base, baseBehind, state, current)
 		if !older && (!unchanged || current != stamp || currentHead != head && !advanced || currentGeneration != generation) {
 			return errResidentReloadRace
 		}

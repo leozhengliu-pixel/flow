@@ -63,12 +63,6 @@ func (c ProjectChildren) AddRevision(revision domain.ProjectDescriptionRevision)
 	c.project.DescriptionRevisions = prependRevision(c.Revisions(), revision)
 }
 
-func (c ProjectChildren) DeleteRevision(id string) {
-	c.project.DescriptionRevisions = slices.DeleteFunc(c.Revisions(), func(item domain.ProjectDescriptionRevision) bool {
-		return item.ID == id
-	})
-}
-
 func prependRevision(history []domain.ProjectDescriptionRevision, revision domain.ProjectDescriptionRevision) []domain.ProjectDescriptionRevision {
 	next := make([]domain.ProjectDescriptionRevision, len(history)+1)
 	next[0] = revision

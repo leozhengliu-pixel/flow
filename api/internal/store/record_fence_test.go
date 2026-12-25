@@ -34,6 +34,27 @@ func beginFenceTx(t *testing.T, repo *SQLiteStore) *sqlTx {
 	return tx
 }
 
+// The whole-field fence is reserved for cold inputs. A missing counter has
+// to be materialized before locking it, or an insert could escape the check.
+func fenceFields(tx *sqlTx, workspace string, fields []string, source *metadataLogicalSource) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	for _, field := range fields {
+		if !slices.Contains(fenceableFields, field) {
+			return ErrMetadataRecordQuery
+		}
+	}
+	state, err := validateFenceSource(tx, workspace, source)
+	if err != nil {
+		return err
+	}
+	if state.fieldVersions == nil {
+		return ErrRecordJournalCoverage
+	}
+	return fenceFieldVersions(tx, workspace, fields, state.fieldVersions)
+}
+
 func TestRecordFenceSnapshot(t *testing.T) {
 	f, view, workspace, source := fenceFixture(t)
 	ctx := t.Context()

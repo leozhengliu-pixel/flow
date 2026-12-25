@@ -65,7 +65,7 @@ func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 			if scenario == "missingSession" {
 				session = "absent-session"
 			}
-			declared := read.NativeCommentContext(ctx, session, target.ID, input)
+			declared := read.nativeCommentContext(ctx, session, target.ID, input, false)
 			if scenario == "audience" {
 				if declared.Value(nativeCommentSessionKey{}) != nil {
 					t.Fatal("another subscriber needs the full notification writer")
@@ -79,7 +79,7 @@ func testNativeCommentSnapshot(t *testing.T, scenarios ...string) {
 				{Body: "@recipient"}, {Body: "Rich", BodyData: map[string]any{}}, {Body: "Reply", ParentID: &target.ID},
 				{Body: "Anchor", AnchorID: "a"}, {Body: "Quote", QuotedText: "quoted"},
 			} {
-				if read.NativeCommentContext(ctx, session, target.ID, excluded).Value(nativeCommentSessionKey{}) != nil {
+				if read.nativeCommentContext(ctx, session, target.ID, excluded, false).Value(nativeCommentSessionKey{}) != nil {
 					t.Fatal("non-plain input selected snapshot")
 				}
 			}

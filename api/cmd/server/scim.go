@@ -1113,13 +1113,3 @@ func (s *server) scimRole(workspaceKey, value string) string {
 	}
 	return value
 }
-
-// Clean up a new group only when its membership edit is known to have failed.
-func (s *server) cleanupSCIMGroupCreate(ctx context.Context, workspaceID, id string, cause error) {
-	if store.MayHaveCommitted(cause) {
-		return
-	}
-	if err := s.store.DeleteSCIMGroup(ctx, workspaceID, id); err != nil {
-		log.Printf("SCIM group cleanup: %v", err)
-	}
-}

@@ -43,27 +43,6 @@ func lockMemberTeams(ctx context.Context, tx *sqlTx, workspaceID string, userIDs
 	return lockTeamMemberRows(ctx, tx, workspaceID, keys)
 }
 
-// lockTeamChangeRows is lockMemberRows for a change of one member's place in
-// one team, whose owner checks also read the rest of that team.
-func lockTeamChangeRows(ctx context.Context, tx *sqlTx, workspaceID, teamID, userID, actorID string) error {
-	if tx.dialect == "sqlite" {
-		return nil
-	}
-	ids := []string{userID}
-	if actorID != "" && actorID != userID {
-		ids = append(ids, actorID)
-	}
-	if err := lockMembershipRows(ctx, tx, workspaceID, false, ids...); err != nil {
-		return err
-	}
-	clause, args := bindList("user_id", ids)
-	keys, err := memberTeamRows(ctx, tx, "workspace_id=? AND (team_id=? OR "+clause+")", append([]any{workspaceID, teamID}, args...)...)
-	if err != nil {
-		return err
-	}
-	return lockTeamMemberRows(ctx, tx, workspaceID, keys)
-}
-
 func lockMembershipRows(ctx context.Context, tx *sqlTx, workspaceID string, account bool, userIDs ...string) error {
 	userIDs = slices.Compact(slices.Sorted(slices.Values(userIDs)))
 	for batch := range slices.Chunk(userIDs, recordFenceBatch) {

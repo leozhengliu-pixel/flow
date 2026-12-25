@@ -9,6 +9,12 @@ import (
 	"flow/api/internal/domain"
 )
 
+func (c ProjectChildren) DeleteRevision(id string) {
+	c.project.DescriptionRevisions = slices.DeleteFunc(c.Revisions(), func(item domain.ProjectDescriptionRevision) bool {
+		return item.ID == id
+	})
+}
+
 func TestProjectChildrenDifferential(t *testing.T) {
 	const id = "project"
 	var project domain.Project

@@ -179,8 +179,8 @@ func TestProjectSummaryHTTPDuringPeerLag(t *testing.T) {
 			if err != nil || version == "" || deleted {
 				t.Fatalf("missing version: %v", err)
 			}
-			current, ok, err := side.repo.ReadProjectEvent(ctx, ws, id, after.epoch, project, version)
-			if err != nil || !ok || current.Summary != "from second replica" {
+			current, _, refs, ok, err := side.repo.ReadLinkedProjectEvent(ctx, ws, id, after.epoch, project, version)
+			if err != nil || !ok || len(refs) != 0 || current.Summary != "from second replica" {
 				t.Errorf("canonical summary current=%t err=%v", ok, err)
 			}
 			if ok {
@@ -193,9 +193,13 @@ func TestProjectSummaryHTTPDuringPeerLag(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					valid, err := side.repo.ProjectEventCurrent(ctx, ws, id, after.epoch, project, version, encoded)
-					if err != nil || valid != same {
-						t.Fatalf("summary comparison same=%t valid=%t err=%v", same, valid, err)
+					proof, err := side.repo.ProveLiveProject(ctx, ws, id, after.epoch, project, version, encoded)
+					want := ""
+					if same {
+						want = version
+					}
+					if err != nil || proof != want {
+						t.Fatalf("summary comparison same=%t proof=%q err=%v", same, proof, err)
 					}
 				}
 			}

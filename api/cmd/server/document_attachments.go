@@ -226,7 +226,7 @@ func (s *server) recordDocumentAttachmentOnce(ctx context.Context, workspace, do
 		if !sameAdmittedKeyScope(current.Key, *cred.apiKey) {
 			return attachment, store.ErrAuthForbidden
 		}
-		ctx, err = store.WithAttachmentKeyEpoch(ctx, epoch, current.Key.ExpiresAt, current.Key.Actor == "app" && apiKeyTeamRestrictionSelected(current.Key))
+		ctx, err = store.WithAttachmentKeyEpoch(ctx, epoch, current.Key.ExpiresAt)
 		if err != nil {
 			return attachment, err
 		}

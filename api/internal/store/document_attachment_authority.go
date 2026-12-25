@@ -18,7 +18,6 @@ type attachmentAuthority struct {
 	workspaceID, userID, session string
 	epoch                        string
 	expires                      *time.Time
-	inheritedScope               bool
 }
 
 // WithDocumentAttachmentAuthority binds an upload to its original workspace.
@@ -63,12 +62,12 @@ func WithAttachmentSessionPolicy(ctx context.Context, epoch string, expires time
 
 // WithAttachmentKeyEpoch carries the stamp read before validating a live
 // API key. A later change is reported as ErrAttachmentPolicyChanged.
-func WithAttachmentKeyEpoch(ctx context.Context, epoch string, expires *time.Time, inheritedScope bool) (context.Context, error) {
+func WithAttachmentKeyEpoch(ctx context.Context, epoch string, expires *time.Time) (context.Context, error) {
 	authority, ok := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	if !ok || authority.workspaceID == "" || epoch == "" || authority.session != "" {
 		return nil, ErrAuthForbidden
 	}
-	authority.epoch, authority.expires, authority.inheritedScope = epoch, expires, inheritedScope
+	authority.epoch, authority.expires = epoch, expires
 	return context.WithValue(ctx, attachmentAuthorityKey{}, authority), nil
 }
 

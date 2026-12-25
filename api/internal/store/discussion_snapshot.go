@@ -22,13 +22,9 @@ func commentOnlyActor(issue domain.Issue, viewer string) bool {
 	return !slices.ContainsFunc(issue.SubscriberIDs, func(id string) bool { return id != viewer })
 }
 
-// NativeCommentContext selects the replayable, text-only HTTP callback using
+// nativeCommentContext selects the replayable, text-only HTTP callback using
 // the existing authorization projection. Its audience is a routing hint. The
 // full issue in the read transaction must independently pass the same test.
-func (r *IssueWriteAuthorizationRead) NativeCommentContext(ctx context.Context, token, issue string, input domain.CommentCreateInput) context.Context {
-	return r.nativeCommentContext(ctx, token, issue, input, false)
-}
-
 func (r *IssueWriteAuthorizationRead) nativeCommentContext(ctx context.Context, token, issue string, input domain.CommentCreateInput, multiple bool) context.Context {
 	policy, ok := ctx.Value(commentCreationPolicyKey{}).(commentCreationPolicy)
 	actor, hasActor := actorFromContext(ctx)

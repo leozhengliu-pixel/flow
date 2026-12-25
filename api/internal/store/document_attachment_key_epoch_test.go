@@ -40,7 +40,7 @@ func TestPointDocumentAttachmentKeyEpoch(t *testing.T) {
 				past := time.Unix(1, 0)
 				expires = &past
 			}
-			ctx, err = WithAttachmentKeyEpoch(ctx, epoch, expires, false)
+			ctx, err = WithAttachmentKeyEpoch(ctx, epoch, expires)
 			if err != nil {
 				t.Fatal(err)
 			}

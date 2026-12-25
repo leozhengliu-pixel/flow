@@ -537,7 +537,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		}
 		return errResidentReloadRace
 	}
-	older := stamp != prepared.state.stamp && s.canInstallOlderBuild(ctx, workspace, base, baseBehind, prepared.state, prepared.head, stamp)
+	older := stamp != prepared.state.stamp && s.canInstallOlderBuild(ctx, workspace, base, baseBehind, prepared.state, stamp)
 	if stamp != prepared.state.stamp && !older {
 		if trace != nil {
 			trace.RaceRevision++
@@ -1732,10 +1732,6 @@ func (plan *coldPublishPlan) arrayOrder(before *coldPublishState, name string) [
 
 // Point updates preserve recovery order when every key survives and the
 // array ordering inputs match. Both slices are read-only after planning.
-func coldPublishOrders(before, after map[string]coldPublishRecord, isMap bool) ([]string, []string) {
-	return coldPublishOrdersFrom(nil, before, after, isMap)
-}
-
 func coldPublishOrdersFrom(old []string, before, after map[string]coldPublishRecord, isMap bool) ([]string, []string) {
 	if old == nil {
 		old = coldPublishRecoveryOrder(before, isMap)

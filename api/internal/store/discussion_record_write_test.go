@@ -452,7 +452,7 @@ func (f *discussionWriteFixture) native(t *testing.T, ctx context.Context, issue
 		t.Fatal(err)
 	}
 	if merge == nil {
-		ctx = read.NativeCommentContext(ctx, f.session, issue, input)
+		ctx = read.nativeCommentContext(ctx, f.session, issue, input, false)
 	} else {
 		ctx, _ = read.WithNativeCommentNotifications(ctx, f.session, issue, input, merge)
 	}

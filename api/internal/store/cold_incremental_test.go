@@ -1412,7 +1412,7 @@ func TestColdPublishOrders(t *testing.T) {
 			{"z": {order: 6}, "a": {order: 5}, "b": {order: 5}},
 			{"z": {order: -3}, "a": {order: 5}, "b": {order: 5}, "d": {order: 4}},
 		} {
-			old, next := coldPublishOrders(before, after, isMap)
+			old, next := coldPublishOrdersFrom(nil, before, after, isMap)
 			if !slices.Equal(old, coldPublishRecoveryOrder(before, isMap)) || !slices.Equal(next, coldPublishRecoveryOrder(after, isMap)) {
 				t.Fatalf("map=%v after=%v orders=%v %v", isMap, after, old, next)
 			}

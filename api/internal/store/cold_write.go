@@ -76,7 +76,7 @@ func (m *coldWriteMutex) LockInstall(ctx context.Context, key reloadInstallKey) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !peerInstall(ctx) {
+	if !PeerInstall(ctx) {
 		return m.lockAs(ctx, nil)
 	}
 	return m.lockAs(ctx, key)
@@ -92,9 +92,7 @@ func WithPeerInstall(ctx context.Context) context.Context {
 }
 
 // PeerInstall reports whether ctx is a peer install (WithPeerInstall).
-func PeerInstall(ctx context.Context) bool { return peerInstall(ctx) }
-
-func peerInstall(ctx context.Context) bool {
+func PeerInstall(ctx context.Context) bool {
 	marked, _ := ctx.Value(peerInstallKey{}).(bool)
 	return marked
 }

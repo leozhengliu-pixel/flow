@@ -7,7 +7,7 @@ type lastPeerBuildKey struct{}
 // withLastPeerBuild marks the last attempt of a refresh that brings in other
 // servers' commits. The mark ends with that refresh.
 func withLastPeerBuild(ctx context.Context) context.Context {
-	if !peerInstall(ctx) {
+	if !PeerInstall(ctx) {
 		return ctx
 	}
 	return context.WithValue(ctx, lastPeerBuildKey{}, true)
@@ -24,7 +24,7 @@ func withLastPeerBuild(ctx context.Context) context.Context {
 // checked under the write lock that it is still installed. A general miss
 // may include a commit newer than the build. Key activity alone can wait
 // while the prefix advances. The worker keeps its outstanding mark.
-func (s *SQLiteStore) canInstallOlderBuild(ctx context.Context, workspace string, base *metadataLogicalSource, baseBehind bool, build *coldPublishState, head int64, current copyStamp) bool {
+func (s *SQLiteStore) canInstallOlderBuild(ctx context.Context, workspace string, base *metadataLogicalSource, baseBehind bool, build *coldPublishState, current copyStamp) bool {
 	if last, _ := ctx.Value(lastPeerBuildKey{}).(bool); !last || base == nil || baseBehind || base.behind.Load() {
 		return false
 	}

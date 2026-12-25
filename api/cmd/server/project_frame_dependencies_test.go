@@ -76,7 +76,9 @@ func TestProjectFrameDependencies(t *testing.T) {
 	if err != nil || deleted || version != src.recordVersion {
 		t.Fatal("root version", err)
 	}
-	if _, ok, err := reader.ReadProjectEvent(ctx, ws, a.version.WorkspaceID, a.epoch, root, version); err != nil || ok {
+	replay := context.WithValue(ctx, eventDeliverySuppressKey{}, true)
+	unbound := &EventSource{kind: "pulse", event: event, version: a.version, authzEpoch: a.epoch, recordVersion: version}
+	if ok, err := s.loadLiveProject(replay, ws, unbound); err != nil || ok {
 		t.Fatalf("unbound dependency image accepted ok=%v err=%v", ok, err)
 	}
 	if len(src.projectRefs) != 2 || src.projectRefs[0].ID != dep || src.projectRefs[1].ID != "scope-hidden-project" || !slices.Equal(src.rules.projects[root].DependencyIDs, []string{dep, "scope-hidden-project"}) {
@@ -96,7 +98,6 @@ func TestProjectFrameDependencies(t *testing.T) {
 	if err != nil || !current.pulseBehind || !current.projectProof || !slices.Equal(current.projectRefs, src.projectRefs) || calls != 3 {
 		t.Fatalf("linked peer image SQL=%d err=%v", calls, err)
 	}
-	replay := context.WithValue(ctx, eventDeliverySuppressKey{}, true)
 	if _, err := s.eventSourceForDelivery(replay, ws, event, now, currentPolicy); !errors.Is(err, errProjectImageMissing) {
 		t.Fatalf("replay used a live reference: %v", err)
 	}

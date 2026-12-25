@@ -5,7 +5,6 @@ package coordination
 import (
 	"context"
 	"errors"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,14 +83,3 @@ func WorkspaceLockCounters() map[string]int64 {
 
 // WorkspaceLockCounterPrefix starts every WorkspaceLockCounters key.
 const WorkspaceLockCounterPrefix = "workspaceLock "
-
-// WorkspaceLockRoutes lists the routes with statistics, sorted.
-func WorkspaceLockRoutes() []string {
-	routes := []string{}
-	workspaceLockStatsByRoute.Range(func(key, _ any) bool {
-		routes = append(routes, key.(string))
-		return true
-	})
-	sort.Strings(routes)
-	return routes
-}

@@ -124,7 +124,7 @@ func (s *SQLiteStore) LinkedProjectEventCurrent(ctx context.Context, workspace, 
 	if len(refs) > maxProjectEventDependencies {
 		return false, nil
 	}
-	return s.checkProjectEvent(ctx, workspace, workspaceID, epoch, id, version, nil, nil, refs)
+	return s.readProjectEventProof(ctx, workspace, workspaceID, epoch, id, version, nil, nil, refs, nil)
 }
 
 func (s *SQLiteStore) projectDependencyPredicates(refs []ProjectEventDependency, args []any) (string, []any) {

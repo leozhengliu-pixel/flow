@@ -123,7 +123,7 @@ func TestProjectFrameCurrentBinding(t *testing.T) {
 	} {
 		calls := 0
 		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { calls++ })
-		ok, err := repo.ProjectEventCurrent(ctx, ws, c.w, c.e, c.k, c.r, nil)
+		ok, err := repo.LinkedProjectEventCurrent(ctx, ws, c.w, c.e, c.k, c.r, nil)
 		if err != nil || ok != c.want || calls != 1 {
 			t.Fatalf("current=%t want=%t sql=%d err=%v", ok, c.want, calls, err)
 		}

@@ -13,30 +13,6 @@ import (
 
 const ProjectEventProofBytes = 64 << 10
 
-// ProjectEventCurrent binds an event to one live journal entry. For a new
-// proof, also compare the complete source to the canonical row. A nil value
-// checks only the version already proved by that comparison. Neither path
-// authenticates the viewer.
-func (s *SQLiteStore) ProjectEventCurrent(ctx context.Context, workspace, workspaceID, epoch, id, version string, expected []byte) (bool, error) {
-	return s.checkProjectEvent(ctx, workspace, workspaceID, epoch, id, version, expected, nil, nil)
-}
-
-// ReadProjectEvent returns a bounded canonical project only when the complete
-// row and its record fence agree in one live snapshot. The caller must still
-// apply viewer-specific projection and validate immediately before delivery.
-func (s *SQLiteStore) ReadProjectEvent(ctx context.Context, workspace, workspaceID, epoch, id, version string) (domain.Project, bool, error) {
-	var p domain.Project
-	ok, err := s.checkProjectEvent(ctx, workspace, workspaceID, epoch, id, version, nil, &p, nil)
-	if !ok || len(p.DependencyIDs) != 0 {
-		return domain.Project{}, false, err
-	}
-	return p, true, nil
-}
-
-func (s *SQLiteStore) checkProjectEvent(ctx context.Context, workspace, workspaceID, epoch, id, version string, expected []byte, target *domain.Project, refs []ProjectEventDependency) (bool, error) {
-	return s.readProjectEventProof(ctx, workspace, workspaceID, epoch, id, version, expected, target, refs, nil)
-}
-
 // ProveLiveProject compares an installed project with a versioned SQL image.
 func (s *SQLiteStore) ProveLiveProject(ctx context.Context, workspace, workspaceID, epoch, id, version string, expected []byte) (string, error) {
 	if version == "" || len(expected) == 0 {

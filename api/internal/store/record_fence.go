@@ -121,27 +121,6 @@ func validateFenceSource(tx *sqlTx, workspace string, source *metadataLogicalSou
 	return state, nil
 }
 
-// The whole-field fence is reserved for cold inputs. A missing counter has
-// to be materialized before locking it, or an insert could escape the check.
-func fenceFields(tx *sqlTx, workspace string, fields []string, source *metadataLogicalSource) error {
-	if len(fields) == 0 {
-		return nil
-	}
-	for _, field := range fields {
-		if !slices.Contains(fenceableFields, field) {
-			return ErrMetadataRecordQuery
-		}
-	}
-	state, err := validateFenceSource(tx, workspace, source)
-	if err != nil {
-		return err
-	}
-	if state.fieldVersions == nil {
-		return ErrRecordJournalCoverage
-	}
-	return fenceFieldVersions(tx, workspace, fields, state.fieldVersions)
-}
-
 // A narrow SQL projection can carry its own counters without certifying
 // the rest of a lagging installed generation.
 func fenceFieldVersions(tx *sqlTx, workspace string, fields []string, expected map[string]int64) error {
