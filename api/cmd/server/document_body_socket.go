@@ -51,7 +51,7 @@ func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtime
 		return body, nil
 	}
 	if client.checkCredential != nil {
-		valid, err := client.checkCredential()
+		valid, err := client.checkCredential(ctx)
 		if databaseReadUnavailable(err) {
 			return documentBodySocketAccess{}, err
 		}
@@ -63,7 +63,7 @@ func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtime
 	if err := s.ensureCurrentWorkspace(ctx, client.workspace); err != nil {
 		return documentBodySocketAccess{}, err
 	}
-	role, conflict, err := client.checkDocument(id)
+	role, conflict, err := client.checkDocument(ctx, id)
 	if errors.Is(err, store.ErrResourceAccessChanged) {
 		return documentBodySocketAccess{}, store.ErrResourceAccessChanged
 	}
