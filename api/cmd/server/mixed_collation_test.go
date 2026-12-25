@@ -55,8 +55,17 @@ func projectCollationDatabase(t *testing.T, upgraded bool) store.DatabaseConfig 
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
+	// Both sides of a foreign key change here, one table at a time.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "SET SESSION foreign_key_checks=0"); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range tables {
-		if _, err := db.ExecContext(ctx, "ALTER TABLE `"+strings.ReplaceAll(table, "`", "``")+"` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE `"+strings.ReplaceAll(table, "`", "``")+"` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
 			t.Fatalf("convert %s: %v", table, err)
 		}
 	}
@@ -75,7 +84,10 @@ func TestMySQLMixedCollationWrites(t *testing.T) {
 	}
 	for _, layout := range []string{"ordinary", "upgraded"} {
 		t.Run(layout, func(t *testing.T) {
-			repo := openScaleServerTestStore(t, projectCollationDatabase(t, layout == "upgraded"))
+			config := projectCollationDatabase(t, layout == "upgraded")
+			db := (&scaleDatabase{config: config}).sqlDB(t)
+			defer db.Close()
+			repo := openScaleServerTestStore(t, config)
 			if !repo.SmallRecordWritesEnabled() || !repo.RecordJournalReady() {
 				t.Fatal("expected journaled record writes")
 			}
@@ -167,7 +179,14 @@ func TestMySQLMixedCollationWrites(t *testing.T) {
 				t.Fatal("missing current cycle")
 			}
 			if !repo.InstalledWorkspaceCurrent(ctx, ws) {
-				t.Error("reloaded journal boundary is not current")
+				state, err := repo.WorkspacePeerState(ctx, ws)
+				var dirty, unnumbered, events, sequencing int
+				if scan := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM record_journal_dirty),
+ (SELECT COUNT(*) FROM record_journal WHERE seq IS NULL),(SELECT COUNT(*) FROM record_journal_event_pending),
+ (SELECT COUNT(*) FROM domain_event_sequencing)`).Scan(&dirty, &unnumbered, &events, &sequencing); scan != nil {
+					t.Error(scan)
+				}
+				t.Errorf("reloaded journal boundary is not current: state=%+v err=%v dirty=%d unnumbered=%d events=%d sequencing=%d", state, err, dirty, unnumbered, events, sequencing)
 			}
 			if n, err := repo.PruneRecordJournal(ctx, f.data.Workspace.ID, now.Add(time.Hour), 0); err != nil || n == 0 {
 				t.Fatalf("pruned %d journal entries: %v", n, err)
