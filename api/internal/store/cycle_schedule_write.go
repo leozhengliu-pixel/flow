@@ -549,17 +549,6 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			} else if authzEpoch, err = point.authorizationEpoch(ctx, ""); err != nil {
 				return err
 			}
-			if portfolioDocument.restore != nil && restoreFence == nil {
-				// Inline trash has no separate row. Its revision is checked
-				// before the conditional workspace image write below.
-				if err := point.lockArrayRecord(ctx, "trash", portfolioDocument.ref); err != nil && !errors.Is(err, ErrMetadataFieldInline) {
-					return err
-				}
-			} else if deleteFence == nil && portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
-				if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
-					return err
-				}
-			}
 		}
 		if deleting && hasActor {
 			role, err = deletion.actorRole(ctx, tx, baseStamp.workspaceID, actor.ID)
@@ -699,6 +688,30 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 			} else if err := portfolioDocument.pointInputs(ctx, point, &attempt.data); err != nil {
 				return err
+			}
+			if createFence == nil && deleteFence == nil {
+				// The linked document writer owns the selected project resources.
+				// Take their rows after documents and before trash and policy.
+				if portfolioDocument.restore == nil && portfolioDocument.create == nil && portfolioDocument.documentOrdinal >= 0 {
+					if err := point.lockArrayRecord(ctx, "documents", portfolioDocument.documentID); err != nil {
+						return err
+					}
+				}
+				if tx.dialect != "sqlite" && len(attempt.data.Projects) != 0 {
+					keys := make([]RecordKey, 0, len(attempt.data.Projects))
+					for _, project := range attempt.data.Projects {
+						keys = append(keys, RecordKey{"projects", project.ID})
+					}
+					if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+						return err
+					}
+				}
+				if portfolioDocument.restore != nil {
+					// Inline trash is checked by the conditional image write.
+					if err := point.lockArrayRecord(ctx, "trash", portfolioDocument.ref); err != nil && !errors.Is(err, ErrMetadataFieldInline) {
+						return err
+					}
+				}
 			}
 		}
 		for _, name := range []string{"issues", "comments", "activities", "notifications", "notificationDeliveries"} {
