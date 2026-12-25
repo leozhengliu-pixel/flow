@@ -635,6 +635,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 	callbackStarted := false
 	var installErr error
 	write := func(ctx context.Context) error {
+		callbackStarted = false
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
