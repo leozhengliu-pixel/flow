@@ -317,8 +317,12 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 	}
 	const pageSize = 100
 	columns := "field,record_key,collection_order,data"
-	// PostgreSQL discovers keys in index order. Only the selected page
-	// needs byte-ordered locks, even when its payloads are read together.
+	// Earlier pages stay locked. Advance the cursor in the same byte
+	// order as the record locks, including across field boundaries.
+	field := rowLockOrder(tx.dialect, "field")
+	key := rowLockOrder(tx.dialect, "record_key")
+	cursor := "(" + field + ">? OR (" + field + "=? AND " + key + ">?))"
+	order := rowLockOrder(tx.dialect, "field,record_key")
 	scanLock := lock
 	keysOnly := work != nil || tx.dialect == "postgres"
 	if keysOnly {
@@ -357,7 +361,7 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 			}
 		}
 		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-			` AND (field>? OR (field=? AND record_key>?)) AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
+			` AND ` + cursor + ` AND ` + matches + ` ORDER BY ` + order + ` LIMIT 100` + scanLock
 		last := metadataRecordKey{}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
@@ -369,7 +373,6 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 			if len(batch) == 0 {
 				break
 			}
-			// Advance by the discovery order before changing the lock order.
 			last = batch[len(batch)-1].key
 			if tx.dialect == "postgres" {
 				if work == nil {
@@ -380,7 +383,7 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 					where, bindings := recordFencePredicate(workspace, keys, false)
 					// Recheck the reference on the locked version before visiting it.
 					locked := "SELECT field,record_key,collection_order,data FROM workspace_metadata_records WHERE " + where +
-						" AND " + matches + " ORDER BY " + rowLockOrder(tx.dialect, "field,record_key") + lock
+						" AND " + matches + " ORDER BY " + order + lock
 					batch, err = readLabelReferencePage(ctx, tx, locked, append(bindings, patterns...), false)
 					if err != nil {
 						return err
@@ -388,11 +391,6 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 					if len(batch) != len(keys) {
 						return ErrConcurrentWrite
 					}
-				} else {
-					// The bounded reader locks each exact row before sizing it.
-					slices.SortFunc(batch, func(a, b labelReferenceRow) int {
-						return compareRecordKeys(RecordKey{a.key.field, a.key.key}, RecordKey{b.key.field, b.key.key})
-					})
 				}
 			}
 			for _, item := range batch {
