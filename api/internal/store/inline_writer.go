@@ -87,8 +87,8 @@ func (s *SQLiteStore) discussionStreamedRootWork(ctx context.Context, tx *sqlTx,
 	if s.dialect != "sqlite" {
 		// Several chunk reads must observe one root after the selected
 		// metadata row locks, matching the legacy streamed writer order.
-		if err := tx.QueryRowContext(ctx, "SELECT "+work.byteLength("data")+" FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace).Scan(&size); err != nil {
-			return err
+		if err := tx.QueryRowContext(ctx, "SELECT "+work.byteLength("data")+" FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", workspace).Scan(&size); err != nil {
+			return deleteLockError(err)
 		}
 	}
 	if size < 0 || size > int64(s.maxStateBytes) {

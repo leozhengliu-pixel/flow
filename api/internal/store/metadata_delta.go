@@ -232,6 +232,18 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			lockRoot = true
 		}
 	}
+	// A nil collection and a collection without unique row keys change
+	// the root manifest even if no record has an individual edit.
+	if !lockRoot && tx.dialect != "sqlite" && !tx.metadataRootNoWait && tx.metadataWrites == 0 {
+		for _, field := range changed {
+			if field.name == "workspace" || field.name == "viewer" ||
+				!splitDeltaField(reflect.ValueOf(&before).Elem().Field(field.index)) ||
+				!splitDeltaField(reflect.ValueOf(&after).Elem().Field(field.index)) {
+				lockRoot = true
+				break
+			}
+		}
+	}
 	var rows []metadataRecordChange
 	if len(changed) > 0 && tx.expectedEpoch != nil {
 		var left, right domain.Bootstrap
@@ -247,9 +259,9 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 		lockRoot = lockRoot || len(root) > 0 && tx.dialect != "sqlite"
 	}
 	if lockRoot {
-		err = tx.QueryRowContext(ctx, readRoot+fenceLock(tx, true), workspace).Scan(&previousID, &previousRoot)
+		err = tx.QueryRowContext(ctx, readRoot+tx.metadataRootLock(), workspace).Scan(&previousID, &previousRoot)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, err
+			return false, deleteLockError(err)
 		}
 	}
 	if len(changed) > 0 {
@@ -412,10 +424,11 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	if previousID == after.Workspace.ID && bytes.Equal(previousRoot, raw) {
 		return true, nil
 	}
-	// Only an unlocked read can have missed a concurrent root edit.
+	// A rebase or a different stored layout can still require a root patch.
 	if !lockRoot {
-		if err := tx.QueryRowContext(ctx, readRoot+fenceLock(tx, true), workspace).Scan(&previousID, &previousRoot); err != nil {
-			return false, err
+		tx.metadataRootNoWait = true
+		if err := tx.QueryRowContext(ctx, readRoot+tx.metadataRootLock(), workspace).Scan(&previousID, &previousRoot); err != nil {
+			return false, deleteLockError(err)
 		}
 		root, storedShapes = map[string]json.RawMessage{}, map[string]string{}
 		if err := json.Unmarshal(previousRoot, &root); err != nil {
@@ -439,6 +452,41 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	tx.metadataWritten = true
 	_, err = tx.ExecContext(ctx, `UPDATE workspace_states SET workspace_id=?,data=?,updated_at=? WHERE workspace_key=?`, after.Workspace.ID, raw, formatStoredTime(time.Now()), workspace)
 	return true, err
+}
+
+func splitDeltaField(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Slice:
+		if value.IsNil() || value.Type().Elem().Kind() != reflect.Struct {
+			return false
+		}
+		id, ok := value.Type().Elem().FieldByName("ID")
+		if !ok || id.Type.Kind() != reflect.String || len(id.Index) != 1 {
+			return false
+		}
+		seen := make(map[string]bool, value.Len())
+		for i := 0; i < value.Len(); i++ {
+			if !addMetadataArrayID(seen, value.Index(i).Field(id.Index[0]).String()) {
+				return false
+			}
+		}
+		return true
+	case reflect.Map:
+		if value.Type().Key().Kind() != reflect.String {
+			return false
+		}
+		keys := value.MapRange()
+		for keys.Next() {
+			if keys.Key().Len() > 191 {
+				return false
+			}
+		}
+		return !value.IsNil()
+	default:
+		// Workspace and viewer are handled by the caller. Other structs
+		// are stored as dictionaries.
+		return value.Kind() == reflect.Struct
+	}
 }
 
 type inlinePreimageKey struct{}
