@@ -2678,6 +2678,7 @@ dialect	./internal/store	TestPointDocumentDeletePeerBoundary
 dialect	./internal/store	TestPointDocumentDeletePeerDifferential
 dialect	./internal/store	TestPointDocumentDeletePeerReadBound
 dialect	./internal/store	TestPointDocumentDeletePersistenceDifferential
+dialect	./internal/store	TestPointDocumentDeleteTrashVersionOrder
 dialect	./internal/store	TestPointDocumentRestoreAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointDocumentRestoreChatChanged
 dialect	./internal/store	TestPointDocumentRestoreCredentials

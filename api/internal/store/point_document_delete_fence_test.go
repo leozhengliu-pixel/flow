@@ -645,3 +645,25 @@ func TestPointDocumentDeleteLastRootOrder(t *testing.T) {
 		t.Fatalf("last document lock order %v", order)
 	}
 }
+
+func TestPointDocumentDeleteTrashVersionOrder(t *testing.T) {
+	f, view, ws, id := deletePeerFixture(t, 0)
+	epoch, trash := false, false
+	ctx := WithSQLStatementArgsObserverForTesting(ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer), func(q string, args []any) {
+		if strings.HasPrefix(q, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=? FOR UPDATE") {
+			epoch = true
+		}
+		if strings.HasPrefix(q, "SELECT field,record_key,version,deleted FROM record_versions") && len(args) >= 3 && args[1] == "trash" && args[2] == "trash-"+id {
+			trash = true
+			if epoch {
+				t.Error("trash version locked after the epoch")
+			}
+		}
+	})
+	if err := projectLinkDelete(view, ws, id, time.Now().UTC())(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !trash || f.dialect != "sqlite" && !epoch {
+		t.Fatalf("trash version=%t epoch=%t", trash, epoch)
+	}
+}
