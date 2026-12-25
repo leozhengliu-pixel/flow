@@ -126,6 +126,11 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 	// Keep the notification directory separate from the actor's own
 	// membership rows, which determine the editor's grant.
 	policy := e.base.data
+	if inline {
+		// The inline snapshot returns before the usual normalization. Check
+		// the credential against the same defaults as the installed writer.
+		normalizeStoredMetadata(&policy)
+	}
 	if e.profile.request.PrepareEditorSave != nil && e.eventType == "document.updated" {
 		if err := e.readSaveMemberships(ctx, tx, &policy); err != nil {
 			return err
