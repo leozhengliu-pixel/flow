@@ -219,13 +219,32 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	before, after := compactImportInputs(collectionMetadata(before)), compactImportInputs(collectionMetadata(*target))
 	changed := changedMetadataFields(before, after)
 	if len(changed) > 0 {
-		if tx.expectedEpoch != nil && tx.dialect != "sqlite" {
-			names := make([]string, 0, len(changed))
-			for _, field := range changed {
-				names = append(names, field.name)
+		if tx.expectedEpoch != nil {
+			var left, right domain.Bootstrap
+			for _, f := range changed {
+				reflect.ValueOf(&left).Elem().Field(f.index).Set(reflect.ValueOf(&before).Elem().Field(f.index))
+				reflect.ValueOf(&right).Elem().Field(f.index).Set(reflect.ValueOf(&after).Elem().Field(f.index))
 			}
-			where, args := bindList("field", names)
-			if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, where, args...); err != nil {
+			rows, root, err := scaleRecordChanges(ctx, owner, left, right)
+			if err != nil {
+				return false, err
+			}
+			if len(root) > 0 && tx.dialect != "sqlite" {
+				if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+					return false, err
+				}
+			}
+			tx.deltaInserts = map[metadataRecordKey]bool{}
+			defer func() { tx.deltaInserts = nil }()
+			var keys []RecordKey
+			for _, r := range rows {
+				keys = append(keys, RecordKey{r.field, r.key})
+				tx.deltaInserts[metadataRecordKey{r.field, r.key}] = r.insert
+			}
+			for _, id := range initiativeLinkBasisFrom(ctx).records()["projects"] {
+				keys = append(keys, RecordKey{"projects", id})
+			}
+			if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
 				return false, err
 			}
 		}

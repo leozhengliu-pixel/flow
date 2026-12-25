@@ -469,6 +469,9 @@ func applyMetadataRecords(ctx context.Context, tx *sqlTx, workspace string, refs
 	}
 	for key, value := range wanted {
 		old, exists := previous[key]
+		if exists && tx.deltaInserts[key] {
+			return ErrConcurrentWrite
+		}
 		delete(previous, key)
 		if known != nil && !exists {
 			if _, wasKnown := known[key]; wasKnown {
@@ -602,11 +605,11 @@ func writeMetadataRecordRowObserved(ctx context.Context, tx *sqlTx, workspace st
 	}
 	const insert = `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)`
 	query := insert + ` ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET collection_order=excluded.collection_order,data=excluded.data`
-	if dual && previous == nil {
+	if tx.deltaInserts[key] || dual && previous == nil {
 		query = insert
 	}
 	if _, err := tx.ExecContext(ctx, query, workspace, key.field, key.key, value.order, stored); err != nil {
-		if dual && previous == nil {
+		if tx.deltaInserts[key] || dual && previous == nil {
 			return tx.projectSplitInsertError(err)
 		}
 		return err

@@ -171,7 +171,7 @@ func (b *legacyMetadataDeltaReadBudget) lockRecords(ctx context.Context, tx *sql
 	nowait := tx.mysqlWorkflowDefinitionNowait(workspace, field)
 	if nowait {
 		lock = " FOR UPDATE NOWAIT"
-	} else if tx.dialect != "sqlite" {
+	} else if tx.dialect != "sqlite" && tx.deltaInserts == nil {
 		lock = " FOR UPDATE"
 	}
 	for start := 0; start < len(keys); start += MetadataRecordBatchMaxKeys {
