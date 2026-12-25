@@ -133,10 +133,14 @@ func (s *SQLiteStore) QueryNotifications(ctx context.Context, q NotificationQuer
 	}
 	if !q.SkipUnreadCount {
 		unread, unreadArgs := s.notificationWhere(q, "readAt")
+		filter, unreadArgs := s.deliveryOwnerFilter(ctx, q.Workspace, unreadArgs)
+		unread += filter
 		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records n WHERE "+unread, unreadArgs...).Scan(&result.UnreadCount); err != nil {
 			return result, err
 		}
 	}
+	filter, args := s.deliveryOwnerFilter(ctx, q.Workspace, args)
+	where += filter
 	limit := q.pageSize()
 	rows, err := s.db.QueryContext(ctx, "SELECT n.data,n.created_at,n.id FROM workspace_content_records n WHERE "+where+" ORDER BY n.created_at DESC,n.id DESC LIMIT ?", append(args, limit+1)...)
 	if err != nil {

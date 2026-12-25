@@ -47,7 +47,7 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	now := time.Now().UTC()
 	run := domain.LoopRun{ID: idgen.New("loop_run_"), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
 	if trigger.EntityType == "issue" {
-		if issue, err := s.store.IssueRecord(store.WithDeliveryWorkspace(ctx, data.Workspace.ID), workspace, trigger.EntityID); err == nil {
+		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil {
 			run.EntityIdentifier = issue.Identifier
 		}
 	} else if trigger.EntityID != "" {

@@ -36,7 +36,11 @@ func (s *SQLiteStore) SetAuditStreamSecret(ctx context.Context, workspace, webho
 // ResealSecrets seals it.
 func (s *SQLiteStore) AuditStreamSecret(ctx context.Context, webhookID string) (string, error) {
 	var stored string
-	err := s.db.QueryRowContext(ctx, `SELECT secret FROM audit_stream_secrets WHERE webhook_id=?`, webhookID).Scan(&stored)
+	var owner sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT secret,(SELECT workspace_id FROM workspace_states WHERE workspace_key=audit_stream_secrets.workspace_key) FROM audit_stream_secrets WHERE webhook_id=?`, webhookID).Scan(&stored, &owner)
+	if err == nil && deliveryWorkspaceChanged(ctx, owner.String) {
+		return "", ErrResourceAccessChanged
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

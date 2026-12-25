@@ -611,6 +611,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		return
 	}
 	organizationID := data.Workspace.ID
+	ctx = store.WithDeliveryWorkspace(ctx, organizationID)
 	for _, hook := range revoked {
 		app := apps[hook.ApplicationClientID]
 		target := firstNonEmpty(app.WebhookURL, hook.URL)
@@ -705,6 +706,7 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 	}
 	defer read.Close()
 	hooks := read.Data
+	ctx = store.WithDeliveryWorkspace(ctx, hooks.Workspace.ID)
 	if len(hooks.Webhooks) == 0 {
 		return
 	}
@@ -858,6 +860,7 @@ func (s *server) sweepIssueSLAWebhooks(ctx context.Context, workspace string, no
 	}
 	defer hookRead.Close()
 	hooks := hookRead.Data
+	ctx = store.WithDeliveryWorkspace(ctx, hooks.Workspace.ID)
 	if len(hooks.Webhooks) == 0 {
 		return
 	}

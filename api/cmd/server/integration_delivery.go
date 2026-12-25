@@ -203,7 +203,7 @@ func (s *server) processIntegrationDeliveryAt(ctx context.Context, workspace, id
 	defer persistCancel()
 	// Background persistence intentionally inherits no actor, cancellation or
 	// request values. Only its captured output shares the outer lifetime.
-	persistCtx = store.WithDeliveryWorkspace(persistCtx, read.WorkspaceID)
+	persistCtx = store.WithDeliveryWorkspace(persistCtx, store.DeliveryWorkspaceID(ctx))
 	persistCtx = store.WithMetadataOutputOwner(persistCtx, func(close func()) bool {
 		return registerRequestReadClose(ctx, close)
 	})

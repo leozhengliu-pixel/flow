@@ -232,6 +232,7 @@ func (s *server) streamAuditLog(ctx context.Context, workspace string, now time.
 	if len(pending) == 0 {
 		return
 	}
+	ctx = store.WithDeliveryWorkspace(ctx, data.Workspace.ID)
 	secret, err := s.store.AuditStreamSecret(ctx, webhook.ID)
 	if err != nil {
 		log.Printf("Audit stream secret workspace=%s: %v", workspace, err)

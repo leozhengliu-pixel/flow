@@ -102,7 +102,11 @@ func (s *SQLiteStore) SetWebhookSigningSecret(ctx context.Context, ref, workspac
 // WebhookSigningSecret returns the secret and whether one is stored.
 func (s *SQLiteStore) WebhookSigningSecret(ctx context.Context, ref string) (string, bool, error) {
 	var stored string
-	err := s.db.QueryRowContext(ctx, `SELECT secret FROM webhook_signing_secrets WHERE ref=?`, ref).Scan(&stored)
+	var owner sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT secret,(SELECT workspace_id FROM workspace_states WHERE workspace_key=webhook_signing_secrets.workspace_key) FROM webhook_signing_secrets WHERE ref=?`, ref).Scan(&stored, &owner)
+	if err == nil && !strings.HasPrefix(ref, "app:") && deliveryWorkspaceChanged(ctx, owner.String) {
+		return "", false, ErrResourceAccessChanged
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -347,8 +351,8 @@ func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain
 	body := truncateText(outcome.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	errorText := truncateText(outcome.Error, 2048)
 	if !insert {
-		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`,
-			status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt)
+		filter, args := s.deliveryOwnerFilter(ctx, delivery.WorkspaceKey, []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt})
+		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`+filter, args...)
 		if err != nil {
 			return delivery, err
 		}
