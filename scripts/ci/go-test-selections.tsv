@@ -2537,6 +2537,7 @@ dialect	./internal/store	TestMetadataDeltaEpochLockOrder
 dialect	./internal/store	TestMetadataDeltaInsertConflict
 dialect	./internal/store	TestMetadataDeltaLockOrderScope
 dialect	./internal/store	TestMetadataDeltaRootLockOnce
+dialect	./internal/store	TestMetadataFieldLockOrder
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes

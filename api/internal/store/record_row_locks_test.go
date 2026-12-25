@@ -383,3 +383,87 @@ func TestLimitedRowLockOrder(t *testing.T) {
 		}
 	}
 }
+
+// Inspect the first locking statement even on the SQLite suite. Stop at the
+// observer, before database/sql sends dialect-specific SQL to the driver.
+func firstMySQLLock(t *testing.T, f scaleFixture, run func(context.Context, *sqlTx) error) (string, []any) {
+	t.Helper()
+	tx := beginFenceTx(t, f.SQLiteStore)
+	defer tx.Rollback()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var query string
+	var args []any
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, values []any) {
+		query, args = q, values
+		cancel()
+	})
+	if err := run(ctx, &sqlTx{Tx: tx.Tx, database: f.db, dialect: "mysql"}); !errors.Is(err, context.Canceled) || !strings.HasSuffix(query, " FOR UPDATE") {
+		t.Fatalf("first locking read: %v", err)
+	}
+	return query, args
+}
+
+func TestMetadataFieldLockOrder(t *testing.T) {
+	row := func(ws, field, key string) rowLock {
+		return rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", []any{ws, field, key}}
+	}
+	t.Run("personal settings", func(t *testing.T) {
+		f, view, ws, actor, _ := settingsFenceFixture(t)
+		read := func(ctx context.Context, tx *sqlTx) error {
+			owner := &ResourceRead{store: view}
+			defer owner.Close()
+			a := newSmallRecordAttempt(view, tx, owner, ws, copyStamp{}, nil)
+			_, err := a.lockPersonalSettings(ctx, actor.ID, &domain.Bootstrap{})
+			return err
+		}
+		query, args := firstMySQLLock(t, f, read)
+		if !strings.Contains(query, "field=?") || !slices.Contains(args, any("userSettings")) || slices.Contains(args, any("users")) {
+			t.Error("first MySQL read must lock only userSettings")
+		}
+		count := 0
+		ctx := WithSQLStatementObserver(t.Context(), func(string) { count++ })
+		write := func() error {
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			return read(ctx, tx)
+		}
+		want := 1
+		if f.dialect == "mysql" {
+			want = 2
+		}
+		if f.dialect == "sqlite" {
+			if err := write(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			requireLockOrder(t, f, row(ws, "userSettings", actor.ID), row(ws, "users", actor.ID), write)
+		}
+		if count != want {
+			t.Fatalf("personal settings reads=%d want %d", count, want)
+		}
+	})
+	t.Run("workspace rename", func(t *testing.T) {
+		f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+		ws := f.data.Workspace.URLKey
+		next := f.data.Workspace
+		next.URLKey = ws + "-moved"
+		rename := func() error {
+			_, err := f.UpdateWorkspace(t.Context(), ws, next)
+			return err
+		}
+		if f.dialect == "sqlite" {
+			if err := rename(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			requireLockOrder(t, f, row(ws, "teamSettings", issue.Team.ID), row(ws, "teams", issue.Team.ID), rename)
+		}
+		if _, err := f.UpdateWorkspace(t.Context(), next.URLKey, f.data.Workspace); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
