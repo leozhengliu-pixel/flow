@@ -590,6 +590,8 @@ dialect	./cmd/server	TestPreferencesDifferential
 dialect	./cmd/server	TestPresenceDifferential
 dialect	./cmd/server	TestPresentLoopDifferential
 dialect	./cmd/server	TestProducerUploadBasenameAuthorization
+dialect	./cmd/server	TestProjectConnectionIssueCounts
+dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
@@ -1970,6 +1972,7 @@ dialect	./internal/store	TestProjectDirectoryCanonicalBodyBound
 dialect	./internal/store	TestProjectDirectoryCurrentAndProjected
 dialect	./internal/store	TestProjectDirectoryLegacyBoundary
 dialect	./internal/store	TestProjectDirectoryLiteral
+dialect	./internal/store	TestProjectDirectoryRecoveryPreservesStoredFields
 dialect	./internal/store	TestProjectDirectoryUsesCurrentSQLSnapshot
 dialect	./internal/store	TestProjectDirectoryWarmReloadAndRelease
 dialect	./internal/store	TestProjectDisplayFieldsClosed

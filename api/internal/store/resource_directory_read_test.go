@@ -614,3 +614,79 @@ func TestScaleResourceDirectoryMemoAuthorityBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	team := f.data.Teams[0].ID
+	project := domain.Project{ID: "stored", Name: "Before", TeamIDs: []string{team}}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_display_seed", project.ID, nil, func(d *domain.Bootstrap) error {
+		d.Projects = []domain.Project{project, {ID: "other", Name: "Other", TeamIDs: []string{team}}}
+		d.ProjectStatuses = []domain.ProjectStatus{{ID: "status", Name: "Current"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	put := func(p domain.Project) {
+		t.Helper()
+		tx, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		journalScalePut(t, tx, workspace, "projects", p.ID, p)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project.Name, project.Progress = "After", 0.5
+	project.Status = domain.ProjectStatus{ID: "status", Name: "Stored"}
+	project.Resources = []domain.ProjectResource{{ID: "link", Type: "link"}}
+	project.ProgressHistoryCompact = true
+	project.ProgressHistory = []domain.ProjectProgressHistoryPoint{{Value: 1}}
+	put(project)
+	check := func(ctx context.Context, wantDerived, wantFull int64) {
+		t.Helper()
+		before := SnapshotRecoveryStatsForTesting()
+		read, err := view.BeginResourceDirectoryRead(ctx, workspace, f.data.Viewer.ID, nil, "projects", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		after := SnapshotRecoveryStatsForTesting()
+		if after["derived"]-before["derived"] != wantDerived || after["fullReads"]-before["fullReads"] != wantFull {
+			t.Errorf("want derived=%d full=%d, counters %v -> %v", wantDerived, wantFull, before, after)
+		}
+		found := false
+		err = read.Visit(ctx, func(header *ResourceDirectoryValue) error {
+			if header.Project.ID != project.ID {
+				return nil
+			}
+			found = true
+			value, err := read.Load(ctx, header.Token)
+			if err != nil {
+				return err
+			}
+			defer value.Close()
+			p := value.Project
+			if header.Project.Status != project.Status || p.Status != project.Status || p.Name != project.Name || p.Progress != project.Progress ||
+				len(p.Resources) != 1 || p.Resources[0].PinnedTeamIDs != nil || p.ProgressHistoryCompact || p.ProgressHistory != nil {
+				t.Error("expected stored project display fields and no progress history")
+			}
+			return nil
+		})
+		if err != nil || !found {
+			t.Fatalf("project found=%t: %v", found, err)
+		}
+	}
+	check(ctx, 1, 0)
+	check(context.WithValue(ctx, authorizationSnapshotKey{}, authorizationSnapshotScope{}), 0, 1)
+	// A fresh reload replaces the embedded status and defaults pinned teams.
+	// A subsequent raw recovery must still serve the stored values.
+	if err := view.ReloadWorkspaceFromSQLForTesting(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	put(domain.Project{ID: "other", Name: "Renamed", TeamIDs: []string{team}})
+	check(ctx, 0, 1)
+}
