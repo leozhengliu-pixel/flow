@@ -591,8 +591,7 @@ func (s *server) reloadWorkspaceDeadlineResult(workspace string, target int64, e
 // the account request needs only the existence of the supplied key.
 func (s *server) requireKnownWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
 	if s.coordinator == nil || workspace == "" {
-		// This checks the request context without waiting for an install.
-		return s.requireCurrentWorkspace(w, r, workspace)
+		return s.workspaceCheckResult(w, r, workspace, time.Now(), r.Context().Err())
 	}
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), workspaceFreshnessTimeout)
