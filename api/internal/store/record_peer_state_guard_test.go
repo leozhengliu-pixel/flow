@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -190,6 +191,28 @@ func TestPinnedReadGuardStoredWorkspaceCallers(t *testing.T) {
 				}
 				return true
 			})
+		}
+	}
+}
+
+// Each reported delta race needs a corresponding refusal in the builder.
+func TestWorkspaceReloadRaceInventory(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "cold_incremental.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := map[string]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		if stmt, ok := node.(*ast.IncDecStmt); ok && stmt.Tok == token.INC {
+			if field, ok := stmt.X.(*ast.SelectorExpr); ok {
+				counted[field.Sel.Name] = true
+			}
+		}
+		return true
+	})
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[WorkspaceReloadTrace]()) {
+		if strings.HasPrefix(field.Name, "Race") && !counted[field.Name] {
+			t.Errorf("reload trace has no increment for %s", field.Name)
 		}
 	}
 }
