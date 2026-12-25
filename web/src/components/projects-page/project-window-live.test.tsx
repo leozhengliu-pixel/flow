@@ -731,3 +731,16 @@ it('keeps the 30-second issue cooldown when async project progress commits in it
   await send({ upserts: [{ ...summary({ ...first, name: 'Edited', updatedAt: '2026-01-04' }), version: '7' }] })
   expect(api.readQueryWindow).toHaveBeenCalledTimes(5)
 })
+
+it('refreshes within the issue cooldown when project progress commits after the refresh', async () => {
+  const { send, client } = await open()
+  await send()
+  await tick(2000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(1000)
+  await send({ upserts: [{ ...summary(first), version: '3' }] })
+  expect(client.projectWindowRevision).toBe(0)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(2)
+  await tick(30000)
+  expect(api.readQueryWindow).toHaveBeenCalledTimes(3)
+})

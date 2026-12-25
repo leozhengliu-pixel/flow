@@ -78,21 +78,19 @@ function projectSummaryUnchanged(row: SyncRecord, client: SyncClient) {
   return true
 }
 
-function projectWindowChangeKind(tx: SyncTransaction, client: SyncClient): 'none' | 'issue' | 'project' {
+function projectWindowChangeKind(tx: SyncTransaction, client: SyncClient): 'issue' | 'project' {
+  // Progress of a project can commit after its issues. It shares their cooldown.
   let issue = false
-  let project = false
   for (const kind of [...tx.invalidations, ...tx.removals.map(row => row.key.kind)]) {
     if (modelRecordKind(kind) !== 'issue') return 'project'
     issue = true
   }
   for (const row of tx.upserts) {
     const kind = modelRecordKind(row.key.kind)
-    if (kind === 'issue') { issue = true; continue }
-    if (kind !== 'project' || !projectSummaryUnchanged(row, client)) return 'project'
-    project = true
+    if (kind !== 'issue' && (kind !== 'project' || !projectSummaryUnchanged(row, client))) return 'project'
+    issue = true
   }
-  if (issue) return 'issue'
-  return project ? 'none' : 'project'
+  return issue ? 'issue' : 'project'
 }
 
 export class SyncClient {
@@ -302,7 +300,7 @@ export class SyncClient {
       if (!tx.upserts.length && !tx.removals.length && tx.invalidations.every(kind => kind === 'settings')) continue
       const kind = projectWindowChangeKind(tx, this)
       if (kind === 'issue') this.projectIssueRevision = this.revision + 1
-      else if (kind === 'project') this.projectWindowRevision = this.revision + 1
+      else this.projectWindowRevision = this.revision + 1
     }
     this.install(rows, invalidations, page.next)
     if (compareSyncVersions(page.head, this.targetHead) > 0) this.targetHead = page.head

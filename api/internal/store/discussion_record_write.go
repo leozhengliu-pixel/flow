@@ -450,8 +450,9 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 			current = append(current, item)
 		}
 	}
-	slices.SortFunc(current, func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) })
-	if len(current) != len(before) || len(before) > 0 && !reflect.DeepEqual(current, before) {
+	byID := func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) }
+	slices.SortFunc(current, byID)
+	if len(current) != len(before) || len(before) > 0 && !reflect.DeepEqual(current, slices.SortedFunc(slices.Values(before), byID)) {
 		return nil, nil, false, nil
 	}
 	values := make(map[string]domain.ThreadSubscription, len(next))
