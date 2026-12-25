@@ -1956,6 +1956,7 @@ dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDroppedCommitIsUnpublished
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
+dialect	./internal/store	TestEmptyIssueFrameEpoch
 dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
 dialect	./internal/store	TestEventReceiversEmptyWebhooks
