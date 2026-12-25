@@ -405,7 +405,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
 		"issue_read_snapshot.go": "198b92fed4ff9af36e93be5bfc89e9dbbe1fb17e9f034ee3f59d9d91f884b629",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
-		"webhook_delivery_read.go": "90183e03283506d77ae400909d46e4ff2af8a7b54685f975d0509f7e9e9ec683",
+		"webhook_delivery_read.go": "c34a84b009032d65b5c1609142818d52c711930574e9803bd1b10e5b843e3d97",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
 		"issue_query_viewer.go": "cff95fa16b2e04eccd6a0bd3ff16ca7c933b46ccb51404f64562793b4451071e",
 		// The review list binds its own SQL reader and owns the policy memo.
