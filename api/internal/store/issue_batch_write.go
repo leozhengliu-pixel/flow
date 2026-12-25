@@ -541,8 +541,8 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				moving = slices.Concat(ids, children)
 			}
 		}
-		var documents []RecordKey
-		lockReferences := s.planIssueReferences(workspace, update.CycleID, update.ProjectID, update.StateID, nil, &documents)
+		var attached []RecordKey
+		lockReferences := s.planIssueReferences(workspace, update.CycleID, update.ProjectID, update.StateID, nil, &attached)
 		if err := lockReferences(ctx, tx, moving, true); err != nil {
 			return err
 		}
@@ -559,7 +559,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		if tx.dialect != "sqlite" && update.TeamID != nil && slices.ContainsFunc(ids, func(id string) bool { return loaded[id].Team.ID != *update.TeamID }) {
-			if err := s.checkIssueDocuments(ctx, tx, workspace, moving, documents); err != nil {
+			if err := s.checkIssueDocuments(ctx, tx, workspace, moving, attached); err != nil {
 				if errors.Is(err, ErrConcurrentWrite) {
 					// The next callback selects its documents from a fresh source.
 					return errMutationCopyStale
