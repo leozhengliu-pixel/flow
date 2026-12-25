@@ -38,6 +38,7 @@ func newAggregateBudgetFixture(t *testing.T) *aggregateBudgetFixture {
 	t.Setenv("FLOW_METADATA_WORK_BYTES", "2147483648")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	if config.Driver == "mysql" {
+		restoreTriggerCapture(t, config)
 		config.RecordJournalCapture = store.RecordJournalCaptureApplication
 	}
 	legacy, err := store.OpenDatabase(config)
@@ -195,4 +196,31 @@ func TestScaleTypedAggregateResolution(t *testing.T) {
 			}
 		})
 	}
+}
+
+// restoreTriggerCapture returns a shared database to its triggers when the
+// test ends. With both kept, each change counts twice in every later test.
+func restoreTriggerCapture(t *testing.T, config store.DatabaseConfig) {
+	t.Helper()
+	open := func() *store.SQLiteStore {
+		repo, err := store.OpenDatabase(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repo
+	}
+	repo := open()
+	capture := repo.RecordJournalCapture()
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if capture != store.RecordJournalCaptureTriggers {
+		return
+	}
+	config.RecordJournalCapture = capture
+	t.Cleanup(func() {
+		if err := open().Close(); err != nil {
+			t.Error(err)
+		}
+	})
 }
