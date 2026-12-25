@@ -74,7 +74,7 @@ func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy co
 	if actual != version {
 		return ErrConcurrentWrite
 	}
-	if err := s.checkCommentEpoch(ctx, tx, policy.workspace, policy.workspaceID, policy.epoch, false); err != nil {
+	if err := s.checkCommentEpoch(ctx, tx, policy.workspace, policy.workspaceID, policy.epoch, false, !policy.credential); err != nil {
 		return err
 	}
 	live, err := readMetadataStampWithCoverage(ctx, tx, policy.workspace)
@@ -111,7 +111,9 @@ func (e *NativeCommentRetry) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, nativeCommentRetryKey{}, e)
 }
 
-func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspace, workspaceID, expected string, lock bool) error {
+// A cookie session (session) also accepts a SQLite epoch that only
+// credentials moved since expected, as its authorization did.
+func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspace, workspaceID, expected string, lock, session bool) error {
 	if suffix := s.documentBodyReadLock(); lock && suffix != "" {
 		if err := s.lockDocumentBodyEpoch(ctx, tx, workspace, expected, suffix); err != nil {
 			return err
@@ -121,7 +123,7 @@ func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspac
 	if err != nil {
 		return beforeCommitReadError(ctx, err)
 	}
-	if epoch != expected {
+	if epoch != expected && !(session && s.dialect == "sqlite" && readSQLiteSessionPolicyEpoch(ctx, tx, workspaceID, expected) == epoch) {
 		if lock {
 			countCommentRefusal("epochLocked")
 		} else {
