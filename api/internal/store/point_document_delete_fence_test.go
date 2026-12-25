@@ -442,6 +442,25 @@ func TestPointDocumentDeleteJournalSQL(t *testing.T) {
 
 	exec("UPDATE record_journal SET payload=? WHERE id=?", []byte(strings.Repeat(" ", 8192)+string(peer)), peerID)
 	check("oversize peer", false)
+	if f.dialect == "sqlite" {
+		// SQLite journal capture also stores JSON as TEXT. Check the SQL
+		// projection itself, before the independent Go length check.
+		exec("UPDATE record_journal SET payload=? WHERE id=?", strings.Repeat("界", 3000), peerID)
+		var query string
+		var bindings []any
+		observe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.Contains(q, "j.body FROM") {
+				query, bindings = q, append([]any(nil), args...)
+			}
+		})
+		if err := fence.checkJournal(observe, attempt, eventID, 1); !errors.Is(err, ErrConcurrentWrite) || query == "" {
+			t.Fatalf("oversize text window: %v", err)
+		}
+		var omitted int
+		if err := tx.QueryRowContext(ctx, "SELECT body IS NULL FROM ("+query+") WHERE id=?", append(bindings, peerID)...).Scan(&omitted); err != nil || omitted != 1 {
+			t.Fatalf("oversize text omitted=%d err=%v", omitted, err)
+		}
+	}
 	exec("UPDATE record_journal SET payload=? WHERE id=?", peer, peerID)
 	exec("DELETE FROM domain_event_sequencing WHERE workspace_id=? AND event_id=?", wid, peerID)
 	for range 2 * (deleteJournalLimit + 2) {
