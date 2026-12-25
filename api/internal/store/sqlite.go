@@ -336,6 +336,9 @@ func (s *SQLiteStore) realtime() func(string, domain.RealtimeEvent) {
 func (s *SQLiteStore) SetWorkspaceCoordinator(coordinator WorkspaceCoordinator) {
 	s.mu.Lock()
 	s.coordinator = coordinator
+	if s.dialect == "sqlite" && s.db != nil {
+		s.db.sqliteCoordinated.Store(coordinator != nil)
+	}
 	drops := s.startupCacheDrops
 	if coordinator != nil {
 		s.startupCacheDrops = nil

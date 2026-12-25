@@ -3049,6 +3049,7 @@ dialect	./internal/store	TestSQLiteRootVersionMigration
 dialect	./internal/store	TestSQLiteSnapshotPoolOwnership
 dialect	./internal/store	TestSQLiteWriterAdmission
 dialect	./internal/store	TestSQLiteWriterPoolDeadline
+dialect	./internal/store	TestSQLiteWriterPriority
 dialect	./internal/store	TestSavedSettingsReadReleasesBudget
 dialect	./internal/store	TestScaleAPIKeyTelemetryDifferential
 dialect	./internal/store	TestScaleAccessContextRevocationAndOwnership

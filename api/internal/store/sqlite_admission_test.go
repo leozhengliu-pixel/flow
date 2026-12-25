@@ -62,3 +62,50 @@ func TestSQLiteWriterPoolDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteWriterPriority(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "priority.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	held, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	order := make(chan string, 2)
+	enqueue := func(ctx context.Context, name string, front int) {
+		t.Helper()
+		go func() {
+			tx, err := s.db.BeginTx(ctx, nil)
+			if err != nil {
+				order <- err.Error()
+				return
+			}
+			order <- name
+			tx.Rollback()
+		}()
+		for {
+			if f, b := s.db.sqliteWriter.waitersForTesting(); f == front && b == 1 {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	enqueue(WithColdWork(ctx, "worker"), "job", 0)
+	edit, _ := WithInteractiveWrite(ctx, time.Time{})
+	enqueue(edit, "edit", 1)
+	if err := held.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if first, second := <-order, <-order; first != "edit" || second != "job" {
+		t.Fatalf("writer order: %s, %s", first, second)
+	}
+}

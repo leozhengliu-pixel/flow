@@ -103,6 +103,8 @@ type sqlDatabase struct {
 	// indexes everything.
 	searchMaxChars int
 	// SQLite WAL pools keep search and other snapshot reads away from the writer.
+	sqliteWriter       writeLockQueue
+	sqliteCoordinated  atomic.Bool
 	snapshots          *sql.DB
 	useSQLiteSnapshots bool // route non-search read transactions as well
 	// sqliteReads serves standalone queries without waiting for the sole
@@ -190,9 +192,9 @@ type sqlTx struct {
 	fenceReservations map[string][]RecordKey
 	// metadataWritten: a metadata record or the workspace document changed,
 	// so the shared metadata cache must be dropped after commit.
-	metadataWritten       bool
-	checkpointPacked      bool
-	releaseCheckpointConn func()
+	metadataWritten  bool
+	checkpointPacked bool
+	releaseConn      func()
 	// The COLD publisher may use this receipt only for a committed transaction.
 	initiativeProjectLinks initiativeProjectLinks
 	// sequencing: the change-log events this transaction inserted without a
@@ -455,8 +457,8 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	commit.End()
 	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
-	if tx.releaseCheckpointConn != nil {
-		tx.releaseCheckpointConn()
+	if tx.releaseConn != nil {
+		tx.releaseConn()
 	}
 	if err != nil {
 		tx.commitStarted = !commitRolledBack(err)
@@ -1080,7 +1082,7 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 		if _, folding := ctx.Value(documentCheckpointKey{}).(DocumentCheckpoint); folding {
 			tx, release, err := d.beginDurableCheckpointTx(ctx, options)
 			if err == nil {
-				tx.releaseCheckpointConn = sync.OnceFunc(release)
+				tx.releaseConn = sync.OnceFunc(release)
 			}
 			return tx, err
 		}
@@ -1089,13 +1091,21 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 		pool = d.snapshots
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
-	tx, err := beginBuildPoolTx(ctx, pool, options)
+	var tx *sql.Tx
+	var release func()
+	var err error
+	if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (options == nil || !options.ReadOnly) {
+		tx, release, err = d.beginSQLiteWrite(ctx, options)
+	} else {
+		tx, err = beginBuildPoolTx(ctx, pool, options)
+	}
 	timing.End()
 	if err != nil {
 		recordTransactionConflict(ctx, d.dialect, err, false)
 		return nil, err
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
+	read.releaseConn = release
 	read.readOnly = options != nil && options.ReadOnly
 	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && read.readOnly && options.Isolation == sql.LevelRepeatableRead
 	read.watchMySQLRead(options)

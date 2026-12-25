@@ -241,11 +241,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "6a5385e21ca847b4778f3a254b3f706a91d7e2ddb9e1373dc13ecec4f29e7b3e",
 		"authz_epoch.go":                                      "65613ae21105e23773e2d75e279b64adf8dc9ecc6f5ea2628ce26ec1600261a4",
 		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
-		"database.go":                                         "af3dce259e661e04c9b850a30c62d92b5e2e4726a607efabe98208b09a792621",
+		"database.go":                                         "312fa0bd5900fae94c267b75a029c630f6813e141e0c3a186ec53055b639e09c",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "ec4136e119c8e29789c4c65753fa736a3870fec913e5031f7e9d940d8e795d67",
-		"account_collection_read.go":                          "29c96a3025a78412d4f69eecba7a562d02d1a8f8247ca755428a54a3c68e21fa",
+		"account_collection_read.go":                          "2d398fd1df66d34656bae422747b7d60ede5e40b660ee3a3b34aa004ee7046d0",
 		"metadata_copy_revision.go":                           "2c466ab60128f707a0abdd6355531e4463ddd526e301eeec57afaeac9bf8a2bf",
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
@@ -375,7 +375,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Live version checks select the critical pool. Sync still calls the snapshot-bound helper directly.
 		// A single issue may take its team and absence of grants from its own SQL row. No borrowed data or transaction escapes.
 		"event_access.go":          "6cfb11ebd92a8ded329a00dc515641197480785abeb493c73711833672348d0c",
-		"record_journal.go":        "968480a536ba517dbeed832c2d046f0117af1af238353dee8ad2facb2a8f4dfd",
+		"record_journal.go":        "b0922005decc569be124c07dcda554a7fed1e6b22a61528bb3208d59f90189c0",
 		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.
