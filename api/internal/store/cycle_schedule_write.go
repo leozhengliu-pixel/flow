@@ -1660,7 +1660,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			return err
 		}
 		// The full fallback can replace whole collections as well as the
-		// progress projects. Stream their locks in one pass before issue rows.
+		// progress projects. Lock them field by field in byte order before issue rows.
 		pending := tx.expectedEpoch != nil && tx.dialect != "sqlite"
 		if pending {
 			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
@@ -1672,8 +1672,8 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 					fields = append(fields, field.name)
 				}
 			}
-			clause, args := bindList("field", fields)
-			if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, clause, args...); err != nil {
+			tx.metadataRootNoWait = true
+			if err := lockMetadataFields(ctx, tx, workspace, fields); err != nil {
 				return err
 			}
 			if err := lockRows(ctx, tx, "SELECT label_id FROM issue_label_tombstones WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "label_id")+" FOR SHARE", workspace); err != nil {
