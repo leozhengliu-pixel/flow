@@ -11,12 +11,14 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/objectstore"
 	"flow/api/internal/store"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type uploadCommitStorage struct {
@@ -108,7 +110,7 @@ func TestDocumentUploadCommit(t *testing.T) {
 	s, objects := uploadCommitServer(t)
 	doc := uploadCommitDocument(t, s)
 	const workspace = "test-workspace"
-	for _, name := range []string{"lost", "rollback", "refused", "cancelled", "install"} {
+	for _, name := range []string{"lost", "busy", "rollback", "refused", "cancelled", "install"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -127,6 +129,13 @@ func TestDocumentUploadCommit(t *testing.T) {
 			switch name {
 			case "lost":
 				commit = loseUploadReply
+			case "busy":
+				commit = func(tx *sql.Tx) error {
+					if err := tx.Commit(); err != nil {
+						return err
+					}
+					return &pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"}
+				}
 			case "rollback":
 				commit = func(tx *sql.Tx) error {
 					if err := tx.Rollback(); err != nil {
@@ -144,7 +153,12 @@ func TestDocumentUploadCommit(t *testing.T) {
 			objects.unbounded = false
 			w := httptest.NewRecorder()
 			s.createDocumentAttachment(w, r)
-			if calls != 1 || w.Code < 400 || name == "lost" && w.Code != 503 || name == "refused" && w.Code != 403 {
+			if name == "lost" || name == "busy" {
+				if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), "not saved") {
+					t.Errorf("status=%d header=%v body=%s", w.Code, w.Header(), w.Body)
+				}
+			}
+			if calls != 1 || w.Code < 400 || name == "refused" && w.Code != 403 {
 				t.Fatalf("attempts=%d status=%d: %s", calls, w.Code, w.Body)
 			}
 			if err := s.store.ReloadWorkspaceFromSQLForTesting(t.Context(), workspace); err != nil {
@@ -159,7 +173,7 @@ func TestDocumentUploadCommit(t *testing.T) {
 					}
 				}
 			}
-			keep := name == "lost" || name == "install"
+			keep := name == "lost" || name == "busy" || name == "install"
 			if found != keep {
 				t.Fatalf("attachment stored=%t", found)
 			}
@@ -400,10 +414,38 @@ func TestUploadCommitRetryAfter(t *testing.T) {
 				t.Errorf("status=%d header=%v body=%s tool=%v", w.Code, w.Header(), w.Body, err)
 			}
 			w = httptest.NewRecorder()
+			status, detail := protocolStoreFailure(w, errors.Join(store.ErrCommitOutcomeUnknown, cause))
+			if status != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || strings.Contains(detail, "not saved") {
+				t.Errorf("protocol status=%d header=%v message=%q", status, w.Header(), detail)
+			}
+			w = httptest.NewRecorder()
 			writeStoreFailure(w, cause, "failure")
 			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 				t.Error("missing retry delay on refusal")
 			}
 		})
+	}
+}
+
+func TestUploadCommitInterruptedReplacement(t *testing.T) {
+	storage, err := (&server{uploadPath: t.TempDir()}).storage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "coding-artifact_s1_retry.png"
+	if _, err := storage.Put(t.Context(), key, strings.NewReader("original"), "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	short := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if _, err := storage.Put(t.Context(), key, short, "image/png"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("put: %v", err)
+	}
+	file, _, _, err := storage.Open(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if b, err := io.ReadAll(file); err != nil || string(b) != "original" {
+		t.Fatalf("original bytes=%q err=%v", b, err)
 	}
 }
