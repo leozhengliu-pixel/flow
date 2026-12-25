@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -51,16 +52,50 @@ func (s *SQLiteStore) workspaceOAuthApplication(ctx context.Context, workspace, 
 	return s.readWorkspaceOAuthApplication(ctx, s.db, workspace, clientID, "")
 }
 
+// A wider grant updates the app account and checks the issuer. Lock the
+// account and both memberships before OAuth metadata. The caller checks
+// the planned identities against the locked application and installation.
+func lockCredentialMembers(ctx context.Context, tx *sqlTx, workspace, workspaceID, clientID, issuerID string) (string, error) {
+	var userID string
+	err := tx.QueryRowContext(ctx, `SELECT user_id FROM application_installations WHERE workspace_key=? AND client_id=?`, workspace, clientID).Scan(&userID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if userID != "" {
+		if err := lockMembershipAccount(ctx, tx, userID); err != nil {
+			return "", err
+		}
+	}
+	err = lockRows(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id IN (?,?) ORDER BY user_id FOR UPDATE`, workspaceID, userID, issuerID)
+	return userID, err
+}
+
 // A confidential client may only mint app-actor credentials in its home workspace.
 // Interactive developer issuance is separately authorized against the live role.
 func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace, clientID, clientSecret, issuerID, actor string, requested []string, key domain.APIKey, approved func(*domain.Bootstrap, string, []string) bool) (domain.APIKey, error) {
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		var plannedUser, plannedIssuer string
+		clientGrant := key.GrantType == "client_credentials"
+		if clientGrant && lock != "" {
+			plan, err := s.readWorkspaceOAuthApplication(ctx, tx, workspace, clientID, "")
+			if err != nil {
+				return current, err
+			}
+			if clientSecret == "" || subtle.ConstantTimeCompare([]byte(clientSecret), []byte(plan.ClientSecret)) != 1 {
+				return current, ErrAuthForbidden
+			}
+			plannedIssuer = cmp.Or(plan.CredentialsAuthorizedBy, plan.CreatorID)
+			plannedUser, err = lockCredentialMembers(ctx, tx, workspace, current.Workspace.ID, clientID, plannedIssuer)
+			if err != nil {
+				return current, err
+			}
+		}
 		app, err := s.readWorkspaceOAuthApplication(ctx, tx, workspace, clientID, lock)
 		if err != nil {
 			return current, err
 		}
-		if key.GrantType == "client_credentials" {
+		if clientGrant {
 			if clientSecret == "" || subtle.ConstantTimeCompare([]byte(clientSecret), []byte(app.ClientSecret)) != 1 {
 				return current, ErrAuthForbidden
 			}
@@ -68,9 +103,9 @@ func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace,
 				return current, ErrOAuthGrantDisabled
 			}
 			actor = "app"
-			issuerID = app.CreatorID
-			if app.CredentialsAuthorizedBy != "" {
-				issuerID = app.CredentialsAuthorizedBy
+			issuerID = cmp.Or(app.CredentialsAuthorizedBy, app.CreatorID)
+			if lock != "" && issuerID != plannedIssuer {
+				return current, ErrAuthForbidden
 			}
 			key.ClientSecretHash = tokenHash(app.ClientSecret)
 		} else {
@@ -109,13 +144,26 @@ func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace,
 			// slice's backing array, which would overwrite the token's scopes.
 			installation := domain.ApplicationInstallation{ClientID: clientID, Name: app.Name, AvatarURL: app.LogoURL, InstalledBy: issuerID, AllPublicTeams: true, Scopes: slices.Clone(scopes), Active: true}
 			var raw []byte
-			err := tx.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND client_id=?`+lock, workspace, clientID).Scan(&raw)
+			installationLock := lock
+			if plannedUser != "" {
+				// Uninstall holds the installation before retiring its account.
+				installationLock += " NOWAIT"
+			}
+			err := tx.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND client_id=?`+installationLock, workspace, clientID).Scan(&raw)
 			if err == nil {
 				if err := json.Unmarshal(raw, &installation); err != nil {
 					return current, err
 				}
 				if !installation.Active {
 					return current, ErrAuthForbidden
+				}
+				if clientGrant {
+					if lock != "" && installation.UserID != plannedUser {
+						return current, ErrAuthForbidden
+					}
+					if err := oauthActiveMembership(ctx, tx, current.Workspace.ID, installation.UserID, lock); err != nil {
+						return current, err
+					}
 				}
 				if slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(installation.Scopes, scope) }) {
 					installation.Scopes = slices.Clone(installation.Scopes)
@@ -131,6 +179,9 @@ func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace,
 					}
 				}
 			} else if IsOAuthNotFound(err) {
+				if plannedUser != "" {
+					return current, ErrAuthForbidden
+				}
 				current, installation, err = s.installApplicationTx(ctx, tx, lock, current, installation, "")
 				if err != nil {
 					return current, err
