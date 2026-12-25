@@ -34,9 +34,11 @@ func TestProjectPageIssueCounts(t *testing.T) {
 		client, user := resourceAccessScaleJoin(t, f, name, idgen.New("counts-")+"@example.test", role, "scope-public")
 		return reader{name, client, "", mcpActor{User: user, WorkspaceKey: workspace}, want}
 	}
+	ctx, finish := beginMetadataOutputReads(t.Context())
+	defer finish()
 	credential := func(name, actor, restriction string, teams []string, want int) reader {
 		token, key := apiKeyScopeCredential(t, f, actor, restriction, teams, []string{"read"})
-		user, err := repo.UserByID(t.Context(), key.SubjectID())
+		user, err := repo.UserByID(ctx, key.SubjectID())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,11 +97,13 @@ func TestProjectPageIssueCounts(t *testing.T) {
 	for _, team := range []string{"scope-public", "scope-private"} {
 		authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+team+"-deleted", nil, workspace, http.StatusNoContent)
 	}
-	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
+	cold, scope := store.WithColdScope(t.Context(), "GET /api/projects")
+	defer scope.Close()
+	legacy, err := repo.ColdRequestView(cold, workspace)
+	if err != nil || legacy.BoundedMetadataEnabled() || !repo.BoundedMetadataEnabled() {
+		t.Fatalf("expected legacy and bounded views: %v", err)
 	}
-	for _, source := range []*store.SQLiteStore{repo, view} {
+	for _, source := range []*store.SQLiteStore{repo, legacy} {
 		service := &server{store: source, uploadPath: t.TempDir()}
 		handler := newTestHandler(t, service)
 		for _, who := range readers {
@@ -182,7 +186,7 @@ func TestProjectPageIssueCounts(t *testing.T) {
 								}
 								delete(want, p.ID)
 							}
-							if statements.Load() > 1 || len(projects) == 0 && statements.Load() != 0 {
+							if int(statements.Load()) != min(1, len(projects)) {
 								t.Errorf("page %d: %d counting statements for %d projects", page, statements.Load(), len(projects))
 							}
 							if (cursor == "") != (len(want) == 0) {
