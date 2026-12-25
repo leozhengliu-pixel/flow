@@ -195,13 +195,6 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	defer stored.Release()
-	// Inline records can send a scheduled run here before the point
-	// transaction opens. The callback may decide there is nothing due.
-	if s.coordinator == nil && (w.payload["trigger"] == "schedule" || w.payload["trigger"] == "retry") {
-		if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
-			return err
-		}
-	}
 	base, err := s.newLegacyRecordBase(ctx, stored)
 	if err != nil {
 		return err
@@ -212,6 +205,9 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	defer before.Release()
+	if err := base.checkJobSource(ctx, workspace, stored); err != nil {
+		return err
+	}
 	display, err := s.refreshLegacyDisplayImage(ctx, before)
 	if err != nil {
 		return err

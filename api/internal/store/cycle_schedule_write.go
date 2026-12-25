@@ -1433,8 +1433,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		traceStart(ctx, "full")
-		// Full schedules can finish in the callback before opening a write transaction.
-		if s.needsWriterRefresh(workspace) || profile.kind() == scopedImageCycleSchedule || profile.kind() == scopedImageAdvancedSchedule || profile.kind() == scopedImageRecurringOccurrence {
+		if s.needsWriterRefresh(workspace) {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -1470,6 +1469,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 		}
 		defer beforeImage.Release()
 		defer base.Close()
+		if err := base.checkJobSource(ctx, workspace, stored); err != nil {
+			return err
+		}
 		display, err := s.refreshLegacyDisplayImage(ctx, beforeImage)
 		if err != nil {
 			return err

@@ -22,6 +22,7 @@ type legacyRecordBase struct {
 	stage           *migrationStage
 	owner           *ResourceRead
 	loaded          map[string]bool
+	issueStamp      copyStamp
 	lastNumber      int
 	checkNumber     bool
 	lockedTx        *sqlTx
