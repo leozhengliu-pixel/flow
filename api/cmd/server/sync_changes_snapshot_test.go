@@ -15,6 +15,8 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
 )
 
 type syncChangesPair struct {
