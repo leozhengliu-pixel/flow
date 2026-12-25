@@ -162,12 +162,30 @@ func TestLoopEventPeerDefinition(t *testing.T) {
 			if !ok || json.Unmarshal(queued.Principal, &principal) != nil || principal.UserID != owner || len(principal.Connectors) != 0 {
 				t.Error("expected the current owner and no connectors")
 			}
-			lc, err := f.service.workerLoopContext(ctx, queued, info)
+			// Each worker payload request owns its cold workspace projection.
+			payload := func() (*loopRunContext, error) {
+				request, scope := store.WithColdScope(ctx, "GET /internal/agent-runtime/runs/{id}/payload")
+				defer scope.Close()
+				return f.service.workerLoopContext(request, queued, info)
+			}
+			lc, err := payload()
 			if err != nil {
 				t.Fatal(err)
 			}
+			if lc.loop.OwnerID != owner || lc.data.Viewer.ID != owner || lc.loop.Instructions != "Report the current project list." {
+				t.Error("worker definition and viewer must match the queued owner and instructions")
+			}
 			if lc.loop.WebSearch || !slices.Equal(lc.scope.toolKey().TeamIDs, []string{"scope-public"}) {
 				t.Error("worker tools did not match the current loop")
+			}
+			// Leave another admin in the workspace and revoke the queued owner
+			// on the writer while the worker still has its original directory.
+			resourceAccessScaleJoin(t, f.platform, "Second admin", idgen.New("loop-admin-")+"@example.test", "admin", "scope-public")
+			if err := f.writer.SuspendMember(ctx, lc.data.Workspace.ID, owner); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := payload(); got != nil || err == nil || err.Error() != "the loop owner cannot access this workspace" {
+				t.Fatalf("expected suspended owner to be refused, got %v", err)
 			}
 		})
 	}
