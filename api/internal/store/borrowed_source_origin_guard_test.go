@@ -184,7 +184,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_body_deltas.go": "499c7fe185241f37c932981f81ae45ad425fff201d2974af628ea2296126baf8",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
 		// Caller-owned document selection validates the SQL binding and recovers only at its exact stamp.
-		"document_detail_read.go": "dc6d477bf6b507802e9c3e82bc86e7fd8bd3deee8744292870537f0eeeb0ceb4",
+		"document_detail_read.go": "8c08b9fd55063102e6fbd3bc521c568920499d4aaa246b363dc53d408bfbc149",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "9206b5b1fcfb366014217e012d8e9b6bbd838a643fd9bfc23e1b92e64acfd887",

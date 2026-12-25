@@ -2369,6 +2369,7 @@ dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
 dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
+dialect	./internal/store	TestKeepPolicyStampGuards
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences

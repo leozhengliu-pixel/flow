@@ -218,6 +218,20 @@ func (r *DocumentRead) selectDocumentSnapshot(ctx context.Context, tx *sqlTx, wo
 		}
 		// residentField verifies the field's identity against this source.
 		r.owner.image = r.owner.store.metadataResidency.cachedResidentImage(workspace)
+		s := r.owner.store
+		residency := s.metadataResidency
+		s.mu.RLock()
+		residency.mu.Lock()
+		policyData, found := s.workspaces[workspace]
+		matches := found && residency.logical[workspace] == r.owner.source &&
+			residency.stamps[workspace] == r.stamp &&
+			!r.owner.source.behind.Load() &&
+			policyData.Workspace.ID == r.stamp.workspaceID
+		residency.mu.Unlock()
+		s.mu.RUnlock()
+		if matches {
+			return r.selectInstalledDocumentDetail(ctx, userID, key, request, policyData)
+		}
 	}
 	for _, field := range policyFields {
 		if err := r.documentNativeField(ctx, field, true); err != nil {
@@ -363,6 +377,24 @@ func (r *DocumentRead) documentDetailChoice(ctx context.Context, request Documen
 			return nil
 		})
 		return choice, err
+	}
+	if request.Ref != "" && !request.Suffix {
+		field, _, _ := metadataLogicalField("documents")
+		if lookup := r.owner.source.fields[field].documentPointIndex(); lookup != nil {
+			ordinal, _ := lookup.resolve(request.Ref)
+			if ordinal < 0 {
+				return choice, ctx.Err()
+			}
+			row := lookup.rows[ordinal]
+			header, err := collaborationNativeDocument(ctx, r.owner, row.node)
+			if err != nil {
+				return choice, err
+			}
+			if visible(header) {
+				return documentNativeChoice{row.node, row.id, ordinal}, ctx.Err()
+			}
+			// An invisible match must not hide a visible duplicate or former slug.
+		}
 	}
 	rank := 0
 	err := r.owner.visitNative(ctx, "documents", func(i int, node metadataLogicalNode) error {

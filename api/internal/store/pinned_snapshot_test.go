@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -142,5 +143,85 @@ func TestBrowserSessionPrincipalGuards(t *testing.T) {
 	}
 	if _, err := snap.WriteAuthority("other-user-id", token, 30*24*time.Hour, nil); !errors.Is(err, ErrAuthForbidden) {
 		t.Fatalf("WriteAuthority with mismatched actor returned %v, want ErrAuthForbidden", err)
+	}
+}
+
+func TestKeepPolicyStampGuards(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+
+	base, err := view.retainMetadataLogicalSource(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Release()
+	beforeStamp, _, ok := view.residentStamp(ws)
+	if !ok || beforeStamp != base.Stamp() {
+		t.Fatalf("unexpected initial stamp: ok=%t resident=%+v base=%+v", ok, beforeStamp, base.Stamp())
+	}
+
+	// (a) Candidate with all policy fields pointer-identical advances r.stamps.
+	nextStamp := copyStamp{workspaceID: beforeStamp.workspaceID, revision: beforeStamp.revision + 1}
+	samePolicy, err := base.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		return nil, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := samePolicy.setPublicationStamp(nextStamp, nextStamp, false, true); err != nil {
+		t.Fatal(err)
+	}
+	retired := view.swapLogicalCandidate(ws, samePolicy, base, nil, true, false)
+	if retired != nil {
+		retired.Release()
+	}
+	afterStamp, applied, ok := view.residentStamp(ws)
+	if !ok || afterStamp != nextStamp || applied != 0 {
+		t.Fatalf("expected stamp %+v applied=0: got stamp=%+v applied=%d ok=%t", nextStamp, afterStamp, applied, ok)
+	}
+
+	// (b) Candidate with a changed policy field (workspaceSettings replaced) must not advance r.stamps.
+	policyStamp := copyStamp{workspaceID: nextStamp.workspaceID, revision: nextStamp.revision + 1}
+	changedPolicy, err := samePolicy.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if name == "workspaceSettings" {
+			settings := f.data.WorkspaceSettings
+			settings.RequireTwoFactor = !settings.RequireTwoFactor
+			return metadataAggregateNativeNode{value: reflect.ValueOf(settings)}, true, nil
+		}
+		return nil, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := changedPolicy.setPublicationStamp(policyStamp, policyStamp, false, true); err != nil {
+		t.Fatal(err)
+	}
+	retired = view.swapLogicalCandidate(ws, changedPolicy, samePolicy, nil, true, false)
+	if retired != nil {
+		retired.Release()
+	}
+	unchangedStamp, _, _ := view.residentStamp(ws)
+	if unchangedStamp != nextStamp {
+		t.Fatalf("policy-changing candidate must not advance resident stamp: got=%+v want=%+v", unchangedStamp, nextStamp)
+	}
+
+	// (c) Candidate marked behind must not advance r.stamps even when policy fields match.
+	behindStamp := copyStamp{workspaceID: policyStamp.workspaceID, revision: policyStamp.revision + 1}
+	behindCand, err := changedPolicy.Transform(ctx, func(name string, original metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		return nil, false, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := behindCand.setPublicationStamp(behindStamp, behindStamp, true, false); err != nil {
+		t.Fatal(err)
+	}
+	retired = view.swapLogicalCandidate(ws, behindCand, changedPolicy, nil, true, false)
+	if retired != nil {
+		retired.Release()
+	}
+	stillStamp, _, _ := view.residentStamp(ws)
+	if stillStamp != nextStamp {
+		t.Fatalf("behind candidate must not advance resident stamp: got=%+v want=%+v", stillStamp, nextStamp)
 	}
 }
