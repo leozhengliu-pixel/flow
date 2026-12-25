@@ -863,8 +863,14 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 		return false
 	}
-	editorSave := false
-	if admittedWrite == nil && r.Method == http.MethodPatch && s.canUseDocumentPointSave(r) {
+	// Only a current installed policy and a live session within its duration
+	// can replace the pinned read. Role, sign-in and feature checks follow.
+	editorPolicy, checkedAge := s.browserTextSession(r, admittedWrite)
+	if checkedAge {
+		admittedWrite = nil
+	}
+	editorSave := checkedAge
+	if !editorSave && admittedWrite == nil && r.Method == http.MethodPatch && s.canUseDocumentPointSave(r) {
 		if _, point := scaleEscapedRouteParts(r, "/api/documents/{id}"); point {
 			if !s.decodeRequestDocumentBody(w, r) {
 				return false
@@ -931,6 +937,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusForbidden, "You don't have access to this workspace")
 			return false
 		}
+	} else if checkedAge {
+		data, ok = editorPolicy, true
 	} else if bootstrapSQL || admittedWrite != nil {
 		data, ok = s.store.IssueAccessMetadata(r.Context(), key)
 	} else {
@@ -972,7 +980,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 					return false
 				}
 			} else {
-				if err == nil {
+				if err == nil && !checkedAge {
 					err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
 					if writeAuthCheckFailure(w, err) {
 						return false
@@ -1096,6 +1104,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	}
 	if admittedWrite != nil {
 		return s.grantWrite(w, r, admittedWrite, data)
+	}
+	if checkedAge {
+		requestDocumentBody(r).editorWorkspaceID = data.Workspace.ID
 	}
 	if editorSave || installedDocumentTextSave(r) {
 		// The writer checks the edit grant and key scope, including earlier
