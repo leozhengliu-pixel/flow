@@ -31,7 +31,8 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 		return nil, nil, PreWriteDatabaseError(err)
 	}
 	release := func() {}
-	if d.Stats().MaxOpenConnections == 1 {
+	pool := d.Stats()
+	if pool.MaxOpenConnections == 1 {
 		if !d.sqliteWriter.tryLock() {
 			start := time.Now()
 			timing := telemetry.Begin(ctx, telemetry.WriteLockWait)
@@ -41,6 +42,10 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 			if err != nil {
 				return refused(err)
 			}
+		} else if admission != nil && pool.InUse == 0 && time.Now().After(admission.lockDeadline()) {
+			// Like the store lock, the admission deadline only limits waits.
+			// A completed transfer can take an immediately available writer.
+			wait = ctx
 		}
 		release = d.sqliteWriter.unlock
 	}
