@@ -310,10 +310,30 @@ func checkPurgeReservation(ctx context.Context, db metadataRowReader, key string
 // rows written under a workspace's previous key) is not given to another
 // workspace: its rows would show up there.
 func (s *SQLiteStore) workspaceKeyInUse(ctx context.Context, key string) (string, error) {
+	return s.probeWorkspaceKey(ctx, key, false)
+}
+
+func (s *SQLiteStore) probeWorkspaceKey(ctx context.Context, key string, rename bool) (string, error) {
 	if err := checkPurgeReservation(ctx, s.db, key); err != nil {
 		return "", err
 	}
-	for _, table := range append(workspaceRenameTables(), "workspace_metadata_records") {
+	tables := append(workspaceRenameTables(), "workspace_metadata_records")
+	if rename && s.dialect != "sqlite" {
+		// Check the five leading bookkeeping tables together, keeping the
+		// four source checks in the move within the same statement count.
+		query := "SELECT CASE"
+		var args []any
+		for _, table := range tables[:5] {
+			query += " WHEN EXISTS (SELECT 1 FROM " + table + " WHERE workspace_key=?) THEN '" + table + "'"
+			args = append(args, key)
+		}
+		var found string
+		if err := s.db.QueryRowContext(ctx, query+" ELSE '' END", args...).Scan(&found); err != nil || found != "" {
+			return found, err
+		}
+		tables = tables[5:]
+	}
+	for _, table := range tables {
 		var found int
 		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE workspace_key=? LIMIT 1`, key).Scan(&found)
 		if err == nil {
@@ -824,6 +844,28 @@ func (s *SQLiteStore) applyWorkspaceKeyMove(ctx context.Context, tx *sqlTx, move
 			move.copied = current
 		}
 		move.blobs = late
+	}
+	// Finish external copies before taking record locks. Hold the sources
+	// of the issue indexes and activity cycle references before any move.
+	if !move.adopt && move.WorkspaceID != "" {
+		if tx.dialect != "sqlite" {
+			if err := lockReplacementIssues(ctx, tx, move.OldKey, nil); err != nil {
+				return 0, err
+			}
+			table := "workspace_content_records"
+			if tx.dialect == "mysql" {
+				table += " FORCE INDEX (PRIMARY)"
+			}
+			if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "kind,resource_id,id")+" FOR UPDATE", move.OldKey); err != nil {
+				return 0, err
+			}
+		}
+		if err := lockProgressJobsForMove(ctx, tx, move.OldKey); err != nil {
+			return 0, err
+		}
+		if err := renameChatWorkspace(ctx, tx, move.OldKey, move.NewKey); err != nil {
+			return 0, err
+		}
 	}
 	if err := moveSearchCheckpoint(ctx, tx, move); err != nil {
 		return 0, err
