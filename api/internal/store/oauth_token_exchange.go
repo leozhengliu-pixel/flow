@@ -276,6 +276,10 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 				return err
 			}
 			current.APIKeys = append([]domain.APIKey{key}, kept...)
+			if point && !supersede {
+				state, _ := oauthMetadataBoundedTxs.Load(tx)
+				state.(*oauthMetadataBoundedTx).issuanceOnly = true
+			}
 			return nil
 		}()
 		return current, err
@@ -376,9 +380,13 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
 				candidate = nil
 			} else if err := s.ReloadWorkspace(ctx, workspace); err != nil {
-				// The credential change is committed. A usage write or another
-				// credential write can leave its installed source behind SQL.
-				s.markUnpublished(workspace)
+				// Authentication reads the issued key and its grant from SQL.
+				// Revocations and app token replacement still require refresh.
+				if state.issuanceOnly {
+					s.markSaveUnpublished(workspace, final.workspaceID, false)
+				} else {
+					s.markUnpublished(workspace)
+				}
 				slog.WarnContext(ctx, "refresh workspace after credential commit", "workspace", workspace, "error", err)
 			}
 		}

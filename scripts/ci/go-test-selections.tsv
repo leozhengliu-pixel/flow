@@ -2249,6 +2249,8 @@ dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
 dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
 dialect	./internal/store	TestIssueRowWriteReleasesInstalledSource
+dialect	./internal/store	TestIssueRowWriteRetainedGroups
+dialect	./internal/store	TestIssueRowWriteSplitInvalidUTF8
 dialect	./internal/store	TestIssueRowWriteSplitMilestones
 dialect	./internal/store	TestIssueRowWriteUnusableReferences
 dialect	./internal/store	TestIssueRowWriteUsesInstalledCopyWhenCurrent
@@ -2561,6 +2563,7 @@ dialect	./internal/store	TestNumberingProgressCommit
 dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp
+dialect	./internal/store	TestOAuthCredentialRefreshFailure
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthLockOrderRetry
 dialect	./internal/store	TestOAuthRecordOnlyLockOrder
