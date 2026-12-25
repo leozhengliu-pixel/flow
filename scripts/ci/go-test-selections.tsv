@@ -327,6 +327,7 @@ dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
+dialect	./cmd/server	TestCycleScheduleInlineConversion
 dialect	./cmd/server	TestCycleScheduleRefusalRollbackAndRelease
 dialect	./cmd/server	TestCycleScheduleTickerOutcomes
 dialect	./cmd/server	TestCycleWebhookDocumentAccess
@@ -2562,6 +2563,7 @@ dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
 dialect	./internal/store	TestMetadataInlineConversion
+dialect	./internal/store	TestMetadataInlineDuplicateProjects
 dialect	./internal/store	TestMetadataInlineExplicitImage
 dialect	./internal/store	TestMetadataInlinePreimage
 dialect	./internal/store	TestMetadataInlineRetry

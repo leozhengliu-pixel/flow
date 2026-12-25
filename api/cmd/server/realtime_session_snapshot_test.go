@@ -508,7 +508,7 @@ func TestRealtimeSessionSignInResponse(t *testing.T) {
 	}{
 		{"method", "password", "authentication_method_required", http.StatusForbidden},
 		{"second factor", "enterprise:idp", "mfa_required", http.StatusForbidden},
-		{"logout", "", "", http.StatusUnauthorized},
+		{"logout", "", "AUTHENTICATION_ERROR", http.StatusUnauthorized},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := p.repository.SetSessionAuthentication(t.Context(), token, "enterprise:idp", "", true); err != nil {
@@ -538,8 +538,9 @@ func TestRealtimeSessionSignInResponse(t *testing.T) {
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			var body map[string]string
-			if !changed || rec.Code != test.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["code"] != test.code {
-				t.Fatalf("session changed=%t, status=%d, code=%q, want %d %q", changed, rec.Code, body["code"], test.status, test.code)
+			if !changed || rec.Code != test.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["code"] != test.code ||
+				test.name == "logout" && body["error"] != "Your session has expired" {
+				t.Fatalf("session changed=%t, status=%d, code=%q, error=%q, want %d %q", changed, rec.Code, body["code"], body["error"], test.status, test.code)
 			}
 		})
 	}
@@ -745,7 +746,7 @@ func TestRealtimeSessionMembershipResponse(t *testing.T) {
 	rec := httptest.NewRecorder()
 	newHandler(p.peer).ServeHTTP(rec, req)
 	var body map[string]string
-	if !changed || rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["error"] != "You don't have access to this workspace" || body["code"] != "" {
+	if !changed || rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["error"] != "You don't have access to this workspace" || body["code"] != "FORBIDDEN" {
 		t.Fatalf("changed=%t status=%d code=%q error=%q", changed, rec.Code, body["code"], body["error"])
 	}
 }

@@ -991,6 +991,24 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 		}
 	}
 	if len(conflicts) > 0 {
+		// A single row cannot reproduce the label counts or team defaults
+		// computed when loading the workspace. With the rows locked, the
+		// exact revision can confirm the callback's full preimage.
+		for _, key := range conflicts {
+			if key.field != "labels" && key.field != "teamSettings" {
+				return nil, false, &metadataConflictError{keys: conflicts}
+			}
+		}
+		write, _ := ctx.Value(metadataWriteKey{}).(*metadataWrite)
+		if write != nil && write.workspace == workspace && write.exact {
+			stamp, err := readMetadataStamp(ctx, tx, workspace)
+			if err != nil {
+				return nil, false, err
+			}
+			if stamp == (copyStamp{workspaceID: write.base.workspaceID, revision: write.base.revision}) {
+				return replaced, touched, nil
+			}
+		}
 		return nil, false, &metadataConflictError{keys: conflicts}
 	}
 	return replaced, touched, nil

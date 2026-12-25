@@ -513,3 +513,25 @@ func TestMetadataInlineExplicitImage(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataInlineDuplicateProjects(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if before := scaleIssuePhysical(t, f.SQLiteStore, ws, "projects"); before.Shape != "array" || len(before.Rows) == 0 {
+		t.Fatal("expected stored project rows")
+	}
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := f.MutateWorkspace(ctx, ws, "test.project_conversion", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = []domain.Project{{ID: "shared", Name: "First"}, {ID: "shared", Name: "Second"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	field := scaleIssuePhysical(t, f.SQLiteStore, ws, "projects")
+	if field.Shape != "" || len(field.Rows) != 0 {
+		t.Fatal("project conversion left split rows")
+	}
+	got := scaleIssueStoredProjects(t, field)
+	if len(got) != 2 || got[0].ID != "shared" || got[1].ID != "shared" || got[0].Name != "First" || got[1].Name != "Second" {
+		t.Fatal("expected both project occurrences in order")
+	}
+}
