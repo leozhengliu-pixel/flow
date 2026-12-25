@@ -3759,6 +3759,7 @@ dialect	./internal/store	TestWriterCatchUpCoverageGap
 dialect	./internal/store	TestWriterCatchUpEntryRaces
 dialect	./internal/store	TestWriterCatchUpFIFO
 dialect	./internal/store	TestWriterCatchUpFullReleasesRetry
+dialect	./internal/store	TestWriterCatchUpManifestChange
 dialect	./internal/store	TestWriterCatchUpProbeWave
 dialect	./internal/store	TestWriterCatchUpRechecksCoverageAtInstall
 dialect	./internal/store	TestWriterCatchUpRequiresLogicalSource

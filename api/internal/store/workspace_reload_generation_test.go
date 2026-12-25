@@ -65,3 +65,21 @@ func TestWorkspaceReloadGenerationTrace(t *testing.T) {
 		coldIncrementalAssertExact(t, peer, view, ws, "manifest presence changed")
 	})
 }
+
+func TestWriterCatchUpManifestChange(t *testing.T) {
+	peer, view, ws, source := fenceFixture(t)
+	prior := *source.fenceState.Load()
+	if !prior.manifestRows {
+		t.Fatal("expected a stored collection manifest")
+	}
+	prior.manifestRows, prior.manifest = false, nil
+	rememberInstalledPublication(coldLabelCacheKey{view.metadataResidency, ws}, source, &prior)
+	writerPeerChange(t, peer, ws, 1)
+
+	var trace WorkspaceReloadTrace
+	err := view.RefreshInstalledMetadataSource(WithWorkspaceReloadTrace(t.Context(), &trace), ws)
+	if err != nil || trace.DeltaAttempts != 1 || trace.FullAttempts != 1 || trace.LockedReload != 0 {
+		t.Fatalf("trace=%+v err=%v", trace, err)
+	}
+	coldIncrementalAssertExact(t, peer, view, ws, "writer after manifest change")
+}
