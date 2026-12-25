@@ -450,3 +450,54 @@ func checkCommentAuthorityDelta(t *testing.T, before, after commentAuthorityStat
 		t.Error("event does not identify the created comment and actor")
 	}
 }
+
+// The target exists at authorization and is removed before the native
+// snapshot starts. Keep the same session and policy throughout the request.
+func TestIssueCommentCreationHTTPDeletedTarget(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws, wid := f.data.Workspace.URLKey, f.data.Workspace.ID
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+		domain.IssueCreateInput{Title: "Comment target", TeamID: f.data.Teams[0].ID}, ws, http.StatusCreated)
+	path := "/api/issue-records/" + issue.ID
+	s := f.service
+	mux := http.NewServeMux()
+	entered := 0
+	mux.HandleFunc("POST /api/issue-records/{id}/comments", s.issueRecordAlias(func(w http.ResponseWriter, r *http.Request) {
+		entered++
+		read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+		credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		if read == nil || entered != 1 || r.PathValue("id") != issue.ID {
+			t.Fatal("expected one authorized comment")
+		}
+		if _, ok := read.WithNativeCommentNotifications(r.Context(), credential.sessionToken, issue.ID, domain.CommentCreateInput{Body: "Once"}, func(*domain.Bootstrap) {}); !ok {
+			t.Fatal("expected native comment preparation")
+		}
+		before, err := repo.AuthzEpoch(t.Context(), wid)
+		if err != nil || before == "" {
+			t.Fatalf("read policy: %v", err)
+		}
+		deleted := resourceAccessScaleRead(t, f, f.admin, "", http.MethodDelete, path, ws)
+		if deleted.Code != http.StatusNoContent {
+			t.Fatalf("delete status=%d", deleted.Code)
+		}
+		if after, err := repo.AuthzEpoch(t.Context(), wid); err != nil || before != after {
+			t.Fatalf("expected unchanged policy after delete: %v", err)
+		}
+		s.createComment(w, r)
+	}))
+	api := s.limitAuthenticatedAPI(s.withHTTPCreateReceipts(mux, mux))
+	handler := s.projectionGate.holdProjections(s.withColdMetadataRouteMux(mux, s.authenticate(api)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, f.host.URL+path+"/comments", strings.NewReader(`{"body":"Once"}`))
+	req.RequestURI = req.URL.Path
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Workspace-Key", ws)
+	for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	requestBodyBudget(markInteractiveWrites(handler)).ServeHTTP(w, req)
+	if entered != 1 || w.Code != http.StatusNotFound {
+		t.Fatalf("entries=%d status=%d body=%s", entered, w.Code, w.Body)
+	}
+}
