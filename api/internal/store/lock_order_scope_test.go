@@ -1,0 +1,184 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+func TestMetadataDeltaLockOrderScope(t *testing.T) {
+	for _, action := range []string{"edit", "insert conflict", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			f, _, ws := lockOrderFixture(t)
+			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := scaleColdTeamNative(t, f.SQLiteStore, ws)
+			after := before
+			after.Labels = slices.Clone(before.Labels)
+			i := slices.IndexFunc(before.Labels, func(l domain.IssueLabel) bool { return l.ID == "ci-label-0" })
+			switch action {
+			case "edit":
+				after.Labels[i].Name += " updated"
+			case "remove":
+				after.Labels = slices.Delete(after.Labels, i, i+1)
+			case "insert conflict":
+				before.Labels = slices.Delete(slices.Clone(before.Labels), i, i+1)
+				after.Labels[i].Name += " competing"
+			}
+			statements := 0
+			ctx := WithSQLStatementObserver(WithExpectedAuthzEpoch(WithColdWork(t.Context(), "lock scope"), epoch), func(string) { statements++ })
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := checkExpectedAuthzEpoch(ctx, tx, f.data.Workspace.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
+			t.Logf("%s statements=%d", action, statements)
+			if action == "insert conflict" {
+				if !errors.Is(err, ErrConcurrentWrite) {
+					t.Fatalf("insert over existing key: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.dialect != "sqlite" {
+				for _, q := range []string{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-1'"} {
+					peer := beginFenceTx(t, f.SQLiteStore)
+					err := lockRows(t.Context(), peer, q+" FOR UPDATE NOWAIT", ws)
+					peer.Rollback()
+					if err != nil {
+						t.Errorf("unrelated lock %s: %v", q, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestIssueDeleteLockOrderPeers(t *testing.T) {
+	for _, action := range []string{"delete", "issue", "document"} {
+		t.Run(action, func(t *testing.T) {
+			d := newIssueDeleteFixture(t, nil)
+			if action != "delete" && d.store.dialect == "sqlite" {
+				t.Skip("one writer")
+			}
+			ws, id := d.data.Workspace.URLKey, d.selection.ID
+			const doc = "document_delete_peer"
+			now := time.Now().UTC()
+			projectLinkWrite(t, projectLinkCreate(d.store, ws, doc, nil, now))
+			tx, err := d.store.db.BeginTx(t.Context(), d.store.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			for n := range 2 {
+				issue := domain.Issue{ID: fmt.Sprintf("peer-%d", n), Identifier: fmt.Sprintf("PEER-%d", 9001+n), Number: 9001 + n, Title: "peer", Version: 1, Creator: d.data.Viewer, Team: d.data.Teams[0], State: d.data.States[0], CreatedAt: now, UpdatedAt: now}
+				if n == 0 {
+					issue.ParentID = &id
+				}
+				if err := d.store.writeIssueRecord(t.Context(), tx, ws, issue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			peer := coldIncrementalReloadedView(t, scaleFixture{d.store.testViewOwner, d.data}, ws)
+			stop := errors.New("peer committed")
+			statements := 0
+			ctx := WithSQLStatementObserver(WithMetadataOutputOwner(d.ctx, func(close func()) bool { t.Cleanup(close); return true }), func(string) { statements++ })
+			err = d.store.DeleteIssueScoped(ctx, ws, d.selection, map[string]string{"id": id}, func(_ domain.Bootstrap, target domain.Issue) bool { return target.ID == id }, func(data *domain.Bootstrap, children []string) error {
+				if len(data.Issues) != 2 || !slices.Contains(children, "peer-0") {
+					return fmt.Errorf("family not loaded: %v", children)
+				}
+				if action == "delete" {
+					for _, issue := range data.Issues {
+						data.Trash = append(data.Trash, domain.TrashEntry{ID: "trash_" + issue.ID, ResourceType: "issue", ResourceID: issue.ID, DeletedAt: now})
+						delete(data.Comments, issue.ID)
+						delete(data.Activities, issue.ID)
+					}
+					data.Issues = nil
+					return nil
+				}
+				// The delete holds its family and content locks throughout the callback.
+				other, cancel := context.WithTimeout(ContextWithActor(scaleResourceOutputContext(t), d.data.Viewer), 3*time.Second)
+				defer cancel()
+				title := "unrelated edit"
+				if action == "issue" {
+					got, err := peer.UpdateIssueRecord(other, ws, "peer-1", nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}}, func(_ *domain.Bootstrap, current *domain.Issue) error { current.Title = title; return nil })
+					if err != nil {
+						return fmt.Errorf("issue edit: %w", err)
+					}
+					if got.Title != title {
+						return errors.New("issue title not saved")
+					}
+				} else {
+					out := &residentWriteOutcome{}
+					req := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: doc, EditorSave: true}}
+					handled, err := peer.writeResidentDocument(withMutationAggregateID(other, doc), ws, "document.updated", nil, req, func(data *domain.Bootstrap) (string, error) { data.Documents[0].Title = title; return doc, nil }, false, out)
+					if err != nil || !handled || !out.written {
+						return fmt.Errorf("document save handled=%v written=%v err=%v", handled, out.written, err)
+					}
+				}
+				return stop
+			})
+			if action == "delete" {
+				t.Logf("family delete statements=%d", statements)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, stop) {
+				t.Fatalf("paused deletion: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkflowIssueCountLockOrderTail(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	ws := p.data.Workspace.URLKey
+	var writes int
+	var early bool
+	committing := false
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "SELECT COUNT(*) FROM issue_records WHERE") && !committing {
+			early = true
+		}
+		if strings.HasPrefix(q, "INSERT INTO issue_collection_counts") {
+			writes++
+		}
+	})
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range 2 {
+		if err := writeWorkflowRunIssueTotals(ctx, tx, ws, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	committing = true
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if early {
+		t.Error("issue total read before the commit tail")
+	}
+	if writes != 2 {
+		t.Errorf("queued two totals, wrote %d", writes)
+	}
+}

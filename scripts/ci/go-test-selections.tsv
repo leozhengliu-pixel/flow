@@ -2082,6 +2082,7 @@ dialect	./internal/store	TestIssueCreateSessionRollback
 dialect	./internal/store	TestIssueCreateSessionUnlocked
 dialect	./internal/store	TestIssueCreationFamilyBeforeNumber
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
+dialect	./internal/store	TestIssueDeleteLockOrderPeers
 dialect	./internal/store	TestIssueDeleteMetadataLockOrder
 dialect	./internal/store	TestIssueDeleteRecheck
 dialect	./internal/store	TestIssueDeleteRecheckOrder
@@ -2419,6 +2420,7 @@ dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
 dialect	./internal/store	TestMetadataCommitWorkspaceIdentity
 dialect	./internal/store	TestMetadataDeltaEpochLockOrder
+dialect	./internal/store	TestMetadataDeltaLockOrderScope
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
@@ -3875,6 +3877,7 @@ dialect	./internal/store	TestWorkflowDueReadInstalledChoiceAndGeneration
 dialect	./internal/store	TestWorkflowHistoryFence
 dialect	./internal/store	TestWorkflowIgnoredBodiesWarmReload
 dialect	./internal/store	TestWorkflowInlineRootLifecycleFieldDifferential
+dialect	./internal/store	TestWorkflowIssueCountLockOrderTail
 dialect	./internal/store	TestWorkflowLargeConflictRefresh
 dialect	./internal/store	TestWorkflowLargeConflictRetrySuccess
 dialect	./internal/store	TestWorkflowLargeRetainedRunBodies
