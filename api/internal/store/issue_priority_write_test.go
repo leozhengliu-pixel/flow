@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +157,49 @@ func TestIssueTitlePriorityPoint(t *testing.T) {
 	read.pointEpoch = "obsolete"
 	if _, err := s.UpdateIssueRecord(ctx, w, issue.ID, nil, scope, update); !errors.Is(err, ErrAuthForbidden) || calls != 1 {
 		t.Fatalf("revoked: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestIssuePriorityCurrentCycleSettings(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	ws, team := f.data.Workspace.URLKey, issue.Team.ID
+	cycle := domain.Cycle{ID: "priority-cycle", TeamID: team, Status: "current"}
+	set := func(enabled bool) {
+		t.Helper()
+		err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "cycle.settings_updated", team, nil, func(data *domain.Bootstrap) error {
+			if enabled {
+				data.Cycles = append(data.Cycles, cycle)
+			}
+			data.CycleSettings[team] = domain.CycleSettings{Enabled: enabled, AutoAddStarted: true}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true)
+	s := scaleIssuePersistenceView(t, f, true, false)
+	ctx := ContextWithActor(priorityTestPolicy(t, s, ws), f.data.Viewer)
+	changed := false
+	// The actor lookup follows retention of the point image and precedes BeginTx.
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if !changed && strings.Contains(q, "SELECT role,status FROM workspace_memberships") {
+			changed = true
+			set(false)
+		}
+	})
+	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Priority: new(2)}}
+	calls := 0
+	got, err := s.UpdateIssueRecord(ctx, ws, issue.ID, nil, scope, func(data *domain.Bootstrap, target *domain.Issue) error {
+		calls++
+		target.Priority = 2
+		settings := data.CycleSettings[team]
+		if settings.Enabled && settings.AutoAddStarted && target.State.Type == "started" {
+			target.CycleID = &cycle.ID
+		}
+		return nil
+	})
+	if !changed || err != nil || calls != 1 || got.Priority != 2 || got.CycleID != nil {
+		t.Fatalf("settings changed=%t callbacks=%d priority=%d assigned=%t err=%v", changed, calls, got.Priority, got.CycleID != nil, err)
 	}
 }

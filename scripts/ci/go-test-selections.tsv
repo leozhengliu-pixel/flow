@@ -2227,6 +2227,7 @@ dialect	./internal/store	TestIssuePayloadTransferEnvelope
 dialect	./internal/store	TestIssuePermissionBodyAndListBounds
 dialect	./internal/store	TestIssuePermissionOwnershipAndScope
 dialect	./internal/store	TestIssuePermissionValueMatrix
+dialect	./internal/store	TestIssuePriorityCurrentCycleSettings
 dialect	./internal/store	TestIssuePriorityParallel
 dialect	./internal/store	TestIssuePriorityPoint
 dialect	./internal/store	TestIssueProgressBeforePolicy
