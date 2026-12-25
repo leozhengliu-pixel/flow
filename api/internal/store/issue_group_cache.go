@@ -118,7 +118,7 @@ func queueIssueCountRevision(ctx context.Context, tx *sqlTx, workspace string) {
 
 type pendingIssueCounts struct {
 	purge     *teamIssueDeletion
-	total     func() error
+	totals    []func() error
 	ctx       context.Context
 	revisions map[string]bool
 	// deltas: counter deltas by workspace (writeIssueStats).
@@ -139,8 +139,8 @@ func (tx *sqlTx) flushIssueCounts() error {
 	if pending == nil {
 		return nil
 	}
-	if pending.total != nil {
-		if err := pending.total(); err != nil {
+	for _, write := range pending.totals {
+		if err := write(); err != nil {
 			return err
 		}
 	}
