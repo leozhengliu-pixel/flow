@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -54,5 +56,45 @@ func TestWebhookDeliveryWorkspaceIdentity(t *testing.T) {
 	data, ok := repo.BootstrapFor(ws)
 	if !ok || len(data.Webhooks) != 1 || !data.Webhooks[0].Enabled || data.Webhooks[0].FailingSince == nil || len(data.WebhookFailureEvents) != 0 {
 		t.Fatal("a delivery result changed another workspace")
+	}
+}
+
+func TestDeliveryWorkspaceChat(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	id := "chat-" + ws
+	record := domain.ChatIntegrationRecord{WorkspaceKey: ws, Provider: chatPersonalProviders()[0], ConnectionID: id, TenantKey: id, AppID: id, Connected: true}
+	if err := repo.PutChatIntegration(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := repo.DeleteChatIntegration(context.Background(), ws, id); err != nil {
+			t.Error(err)
+		}
+	})
+	identity := domain.ChatIdentity{UserID: f.data.Viewer.ID, OpenID: id, TenantKey: id}
+	if err := repo.PutChatIdentity(t.Context(), ws, id, identity); err != nil {
+		t.Fatal(err)
+	}
+	for _, owner := range []string{"previous-workspace", f.data.Workspace.ID} {
+		ctx := store.WithDeliveryWorkspace(t.Context(), owner)
+		match := owner == f.data.Workspace.ID
+		check := func(err error) {
+			t.Helper()
+			if match && err != nil || !match && !errors.Is(err, sql.ErrNoRows) {
+				t.Errorf("match=%v: %v", match, err)
+			}
+		}
+		_, err := repo.ChatIntegration(ctx, ws, record.Provider)
+		check(err)
+		_, err = repo.ChatIntegrationByID(ctx, record.Provider, id)
+		check(err)
+		_, err = repo.ChatIdentityForUser(ctx, ws, id, identity.UserID)
+		check(err)
+		queued, err := repo.EnqueueChatJob(ctx, domain.ChatJob{ID: id, WorkspaceKey: ws, ConnectionID: id, Kind: chatPersonalJobKind, DedupKey: id, Payload: json.RawMessage("{}")})
+		if err != nil || queued != match {
+			t.Errorf("match=%v queued=%v err=%v", match, queued, err)
+		}
 	}
 }
