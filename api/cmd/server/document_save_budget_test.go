@@ -38,17 +38,25 @@ func checkDocumentSaveBudgetIdle(t *testing.T, service *server, key string) {
 }
 
 func TestDocumentSaveBudgetAfterRefresh(t *testing.T) {
+	f, d := repairFixture(t)
+	f.repository.SetSaveCatchUpSink(func(string) {}, nil)
+	defer f.repository.SetSaveCatchUpSink(f.service.startSaveCatchUp, f.service.copyFollowsPeers)
+	defer missRepairSave(t, f, d, 1)()
+
 	synctest.Test(t, func(t *testing.T) {
-		// Without an installed workspace the worker runs its bounded retries.
-		service := &server{store: &store.SQLiteStore{}}
+		// Keep the test clock local. The held install lock keeps attempts out of SQL.
+		service := &server{}
 		defer service.backgroundWork().stop()
-		service.startSaveCatchUp("workspace")
+		service.store = f.repository
+		service.startSaveCatchUp(d.workspace)
 		synctest.Wait()
-		load := personalStreamRefresh(service, "workspace")
+		load := personalStreamRefresh(service, d.workspace)
 		if load == nil {
 			t.Fatal("expected a pending save catch-up")
 		}
-		checkDocumentSaveBudgetIdle(t, service, "workspace")
+		// Let this worker finish its attempts without scheduling another round.
+		service.backgroundWork().stopServing()
+		checkDocumentSaveBudgetIdle(t, service, d.workspace)
 		select {
 		case <-load.done:
 		default:

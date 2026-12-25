@@ -76,14 +76,17 @@ func TestSettingsReadOnReplica(t *testing.T) {
 }
 
 func TestSettingsSessionExpiry(t *testing.T) {
-	for _, stage := range []string{"admission", "commit"} {
+	for _, stage := range []string{"admission", "commit", "logout", "journal gap"} {
 		t.Run(stage, func(t *testing.T) {
 			f := newInitiativeLinkFixture(t)
 			member, user := f.join(t, "Settings", "member", f.public)
 			const path = "/api/account/settings"
 			authRequest[domain.UserSettings](t, member, http.MethodPatch, f.host.URL+path, map[string]string{"language": "en"}, f.key, http.StatusOK)
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
-			db := openScaleDatabase(t, config.Driver, config.URL)
+			if config.Driver == "postgresql" {
+				config.Driver = "postgres"
+			}
+			db := scaleDB{DB: (&scaleDatabase{config: config}).sqlDB(t), driver: config.Driver}
 			defer db.Close()
 			ctx := t.Context()
 			expire := func(column string) {
@@ -91,10 +94,25 @@ func TestSettingsSessionExpiry(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if stage == "admission" {
+			switch stage {
+			case "admission":
 				expire("created_at")
-			} else {
+			case "commit":
+				// A session update outside the store can also leave journal work pending.
 				ctx = afterAdmission(ctx, func() { expire("expires_at") })
+			case "logout":
+				token := sessionTokenOf(t, member, f.host.URL)
+				ctx = afterAdmission(ctx, func() {
+					if err := f.peers.stores[1].Logout(t.Context(), token); err != nil {
+						t.Fatal(err)
+					}
+				})
+			case "journal gap":
+				ctx = afterAdmission(ctx, func() {
+					if n, err := f.peers.stores[1].ScheduleRecordJournalResync(t.Context(), f.key); err != nil || n != 1 {
+						t.Fatalf("schedule journal repair: %d, %v", n, err)
+					}
+				})
 			}
 			w := f.serve(ctx, member, "", http.MethodPatch, path, `{"language":"fr"}`)
 			cleared := false
@@ -103,8 +121,18 @@ func TestSettingsSessionExpiry(t *testing.T) {
 					cleared = true
 				}
 			}
-			if w.Code != http.StatusUnauthorized || !cleared || !strings.Contains(w.Body.String(), "Your workspace session has expired") {
+			if stage == "journal gap" {
+				if w.Code != http.StatusServiceUnavailable || cleared || w.Header().Get("Retry-After") == "" {
+					t.Fatalf("journal response %d, cookie cleared %t", w.Code, cleared)
+				}
+			} else if w.Code != http.StatusUnauthorized || !cleared || !strings.Contains(w.Body.String(), "Your workspace session has expired") {
 				t.Fatalf("session response %d, cookie cleared %t", w.Code, cleared)
+			}
+			var raw []byte
+			var saved domain.UserSettings
+			err := db.QueryRow("SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='userSettings' AND record_key=?", f.key, user.ID).Scan(&raw)
+			if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Language != "en" {
+				t.Fatalf("stored language %q after refusal: %v", saved.Language, err)
 			}
 		})
 	}

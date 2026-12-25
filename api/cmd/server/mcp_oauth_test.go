@@ -18,6 +18,27 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestMCPHandshakeOnLaggingReplica(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	key := scaleKey(t, f.scalePlatformFixture, []string{"read"}, nil)
+	scaleWarmCredential(t, f.writer, f.workspace, key)
+	for _, method := range []string{"initialize", "ping", "tools/list"} {
+		status, reply := mcpWithToken(t, f.handler, key, method, nil, nil)
+		if status != http.StatusOK || reply["result"] == nil {
+			t.Fatalf("%s status %d, expected a result", method, status)
+		}
+	}
+	f.checkBehind(t)
+	if f.reloads.Load() != 0 {
+		t.Fatal("handshake requested a workspace reload")
+	}
+	params := map[string]any{"name": "list_issues", "arguments": map[string]any{}}
+	status, _ := mcpWithToken(t, f.handler, key, "tools/call", params, nil)
+	if status != http.StatusServiceUnavailable || f.reloads.Load() == 0 {
+		t.Fatalf("tool call status %d, reloads %d", status, f.reloads.Load())
+	}
+}
+
 func TestMCPOAuthPKCEAndToolLifecycle(t *testing.T) {
 	repository, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "mcp.db"))
 	if err != nil {

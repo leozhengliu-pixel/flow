@@ -427,6 +427,7 @@ dialect	./cmd/server	TestDocumentRequestsStatementCount
 dialect	./cmd/server	TestDocumentRestoreAsksForPresentTeam
 dialect	./cmd/server	TestDocumentRetiredTeamAccess
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
+dialect	./cmd/server	TestDocumentSaveBudgetAfterRefresh
 dialect	./cmd/server	TestDocumentSaveCatchUpKeyInterval
 dialect	./cmd/server	TestDocumentSaveCatchUpPeerKey
 dialect	./cmd/server	TestDocumentSaveCatchUpReaders
@@ -720,6 +721,7 @@ dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
+dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestMCPToolsColdPerOperation
