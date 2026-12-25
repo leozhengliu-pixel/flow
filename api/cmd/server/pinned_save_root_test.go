@@ -1,0 +1,157 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func TestPinnedSaveRoot(t *testing.T) {
+	t.Run("local", func(t *testing.T) {
+		f := pinnedRequestWorkspace(t, "redis", false)
+		ws := f.data.Workspace.URLKey
+		// A reload at the same revision may keep the creation overlay.
+		bumpMetadataRevision(t, f.config, ws)
+		if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		trigger := f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers
+		version := f.doc.Version
+		save := func(i int) {
+			t.Helper()
+			var sessions, stamps, roots atomic.Int32
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				switch {
+				case strings.Contains(q, "FROM auth_sessions CROSS JOIN workspace_states"):
+					sessions.Add(1)
+					for _, part := range []string{"record_journal_coverage", "metadata_catalog_relations", "document_checkpoints"} {
+						if !strings.Contains(q, part) {
+							t.Errorf("session query lost %s", part)
+						}
+					}
+				case strings.Contains(q, "projects.live"):
+					stamps.Add(1)
+				default:
+					return
+				}
+				if strings.Contains(q, "_flowCollections") || strings.Contains(q, "$.projects") || strings.Contains(q, "{projects}") {
+					roots.Add(1)
+				}
+			})
+			title := fmt.Sprintf("Saved %d", i)
+			got := decodeRecorder[domain.Document](t, f.patch(ctx, "/api/documents/"+f.doc.ID, `{"title":"`+title+`"}`), http.StatusOK)
+			version++
+			if got.ID != f.doc.ID || got.Title != title || got.Version != version {
+				t.Fatalf("save %d returned %q version %d", i, got.Title, got.Version)
+			}
+			if trigger && (sessions.Load() != 1 || stamps.Load() != 1 || roots.Load() != 0) {
+				t.Fatalf("save %d session=%d stamp=%d root checks=%d", i, sessions.Load(), stamps.Load(), roots.Load())
+			}
+		}
+		for i := range 21 {
+			save(i)
+		}
+		decodeRecorder[domain.Project](t, f.patch(t.Context(), "/api/projects/"+f.project.ID, `{"summary":"Edited project"}`), http.StatusOK)
+		save(21)
+		decodeRecorder[domain.Issue](t, f.patch(t.Context(), "/api/issue-records/"+f.issue.ID, `{"title":"Edited issue"}`), http.StatusOK)
+		save(22)
+		decodeRecorder[domain.TeamSettings](t, f.patch(t.Context(), "/api/teams/"+f.teamID+"/settings", `{"description":"Edited team"}`), http.StatusOK)
+		// The team writer publishes from a new SQL snapshot.
+		save(23)
+		bumpMetadataRevision(t, f.config, ws)
+		d := documentSaves{f.admin, f.host, ws, "/api/documents/" + f.doc.ID}
+		_, token := d.session(f.admin)
+		queries := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { queries++ })
+		if _, ok := f.repository.DocumentSaveSession(ctx, ws, f.doc.ID, f.data.Viewer.ID, token); ok || queries != 1 {
+			t.Fatalf("stale session admission=%t statements=%d", ok, queries)
+		}
+	})
+	t.Run("restore", func(t *testing.T) {
+		f := pinnedRequestWorkspace(t, "redis", false)
+		ws := f.data.Workspace.URLKey
+		project := f.project
+		project.ID, project.Name, project.SlugID = idgen.New("project_"), "Restored", ""
+		var entries [2]string
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.trash", "", nil, func(data *domain.Bootstrap) error {
+			for i := range entries {
+				if err := appendTrash(data, "project", project.ID, project.Name, deletedProjectPayload{Project: project}); err != nil {
+					return err
+				}
+				entries[i] = data.Trash[0].ID
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		path := "/api/documents/" + f.doc.ID
+		d := documentSaves{f.admin, f.host, ws, path}
+		_, token := d.session(f.admin)
+		for i, entry := range entries {
+			restored := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/trash/"+entry+"/restore", nil, ws, http.StatusOK)
+			if restored.ID != project.ID {
+				t.Fatal("wrong project restored")
+			}
+			if i == 0 {
+				bumpMetadataRevision(t, f.config, ws)
+				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var queries, roots int
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				queries++
+				if strings.Contains(q, "_flowCollections") {
+					roots++
+				}
+			})
+			_, ok := f.repository.DocumentSaveSession(ctx, ws, f.doc.ID, f.data.Viewer.ID, token)
+			if queries != 1 || ok != (i == 0) || (roots == 1) != (i == 1 || f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
+				t.Fatalf("restore %d session=%t queries=%d root checks=%d", i, ok, queries, roots)
+			}
+		}
+		db := (&scaleDatabase{config: f.config}).sqlDB(t)
+		defer db.Close()
+		storedInline(t, initiativeLinkFixture{key: ws}, db, "projects")
+		head := f.maxJournalSeq(t)
+		got := decodeRecorder[domain.Document](t, f.patch(t.Context(), path, `{"title":"After restore","content":"Stored text"}`), http.StatusOK)
+		if got.ID != f.doc.ID || got.Title != "After restore" || got.Content != "Stored text" || got.Version != f.doc.Version+1 {
+			t.Fatal("unexpected document after restore")
+		}
+		read := decodeRecorder[domain.Document](t, f.get(t.Context(), path), http.StatusOK)
+		if read.Title != got.Title || read.Content != got.Content || read.Version != got.Version {
+			t.Fatal("stored document differs")
+		}
+		rows, err := db.QueryContext(t.Context(), pinnedRequestRebind(f.config.Driver, "SELECT payload FROM record_journal WHERE workspace_id=? AND seq>?"), f.data.Workspace.ID, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		writes := 0
+		for rows.Next() {
+			var raw []byte
+			var change store.CommittedChange
+			if err := rows.Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &change); err != nil {
+				t.Fatal(err)
+			}
+			for _, record := range change.Records {
+				if record.Key.Kind == "documents" && record.Key.ID == got.ID && !record.Deleted {
+					writes++
+				}
+			}
+		}
+		if rows.Err() != nil || writes != 1 {
+			t.Fatalf("journal document writes=%d err=%v", writes, rows.Err())
+		}
+	})
+}
