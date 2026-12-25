@@ -472,7 +472,7 @@
         "server/server.recordWebhookFailure",
         "server/server.sendWelcomeMessage",
         "server/server.testWelcomeMessage",
-        "store/SQLiteStore.cleanupTeamMemberData",
+        "store/SQLiteStore.cleanupTeamMemberIssues",
         "store/SQLiteStore.migrateCommentActions",
         "store/SQLiteStore.migrateIntegrationOAuthTokens",
         "store/SQLiteStore.syncMemberDirectory",
