@@ -141,7 +141,8 @@ func (p *legacyResidentPublication) Close() {
 	}
 }
 
-func (p *legacyResidentPublication) Install() error {
+func (p *legacyResidentPublication) Install() (err error) {
+	defer func() { err = afterCommitError(err) }()
 	if p == nil || p.publication == nil || p.publication.candidate == nil {
 		return ErrBoundedMetadataCoverage
 	}

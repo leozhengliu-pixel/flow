@@ -143,6 +143,7 @@ type sqlDatabase struct {
 // afterSequence when Commit is about to return, which is before the writer
 // drops any cached copy of what it changed.
 type commitHooks struct {
+	commitSQL                                func(*sqlTx) error
 	metadataShard                            func(*sqlTx, string) int
 	afterMetadataStamps                      func(*sqlTx)
 	beforeMetadataCheck                      func(*sqlTx, context.CancelFunc)
@@ -205,6 +206,7 @@ type sqlTx struct {
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
+	readOnly               bool
 	commitStarted          bool // COMMIT was sent and a rollback has not been confirmed.
 	// Staged input must be consumed and deleted before its write commits.
 	metadataSQLStages      int
@@ -392,7 +394,11 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	}
 	tx.commitStarted = true
 	commit := telemetry.Begin(tx.ctx, telemetry.CommitSQL)
-	err = tx.Tx.Commit()
+	if hooks != nil && hooks.commitSQL != nil {
+		err = hooks.commitSQL(tx)
+	} else {
+		err = tx.Tx.Commit()
+	}
 	commit.End()
 	tx.endMySQLRead()
 	tx.endMeasuredWriteLock()
@@ -412,6 +418,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	if err != nil {
 		if write != nil {
 			write.fail()
+		}
+		if tx.commitStarted && !tx.readOnly {
+			return &commitFailure{error: err, unknown: true}
 		}
 		return err
 	}
@@ -450,7 +459,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		for _, capture := range tx.metadataCommitStamps {
 			capture.ready = true
 		}
-		err = install()
+		err = afterCommitError(install())
 	}
 	if len(tx.sequencing) != 0 {
 		sequencing := telemetry.Begin(tx.ctx, telemetry.CommitEvents)
@@ -920,16 +929,7 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 		return nil, errors.New("cannot write inside a workspace read snapshot")
 	}
 	if (d.journalReady.Load() || d.appCapture.Load()) && journalWriteStatement(query) {
-		tx, err := d.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		result, err := tx.ExecContext(ctx, query, args...)
-		if err != nil {
-			return result, err
-		}
-		return result, tx.Commit()
+		return d.execTransaction(ctx, query, args...)
 	}
 	if _, err := d.admitRawUTF8(ctx, d.DB, false, args); err != nil {
 		return nil, err
@@ -940,6 +940,22 @@ func (d *sqlDatabase) ExecContext(ctx context.Context, query string, args ...any
 		return pool.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
 	}
 	return d.DB.ExecContext(ctx, rewriteSQL(query, d.dialect), textArgs(d.dialect, args)...)
+}
+
+// execTransaction gives a single statement the same commit outcome as a
+// multi-statement write. Callers that inspect the result after commit
+// must distinguish an inspection error from a failed statement.
+func (d *sqlDatabase) execTransaction(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return result, err
+	}
+	return result, tx.Commit()
 }
 
 func (d *sqlDatabase) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
@@ -1009,6 +1025,7 @@ func (d *sqlDatabase) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql
 		return nil, err
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
+	read.readOnly = options != nil && options.ReadOnly
 	read.watchMySQLRead(options)
 	return read, nil
 }

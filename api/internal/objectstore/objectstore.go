@@ -3,6 +3,7 @@ package objectstore
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -113,20 +114,24 @@ func (s *localStore) put(key string, reader io.Reader) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	file, err := os.Create(path)
+	// Publish only a complete object. A retry can share the key with
+	// an earlier upload whose contents must survive a failed Put.
+	temp := filepath.Join(s.root, ".upload-"+rand.Text())
+	file, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
 	if err != nil {
 		return 0, err
 	}
-	size, copyErr := io.Copy(file, reader)
-	closeErr := file.Close()
-	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(path)
-		if copyErr != nil {
-			return size, copyErr
-		}
-		return size, closeErr
+	size, err := io.Copy(file, reader)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
-	return size, nil
+	if err == nil {
+		err = os.Rename(temp, path)
+	}
+	if err != nil {
+		_ = os.Remove(temp)
+	}
+	return size, err
 }
 
 func (s *localStore) Open(_ context.Context, key string) (io.ReadCloser, string, int64, error) {

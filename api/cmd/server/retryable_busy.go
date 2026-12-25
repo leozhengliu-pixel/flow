@@ -50,6 +50,13 @@ func setRetryAfter(w http.ResponseWriter, delay time.Duration) bool {
 	return true
 }
 
+// A checkpoint client uses Retry-After on a 503 to repeat its write.
+func setStoreRetryAfter(w http.ResponseWriter, err error, delay time.Duration) {
+	if !store.MayHaveCommitted(err) {
+		setRetryAfter(w, delay)
+	}
+}
+
 // writeStoreBusy writes the shared 503 for a known transient store failure.
 // Connection loss can also happen after a write was sent.
 func writeStoreBusy(w http.ResponseWriter, err error) bool {
@@ -92,15 +99,23 @@ func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 		recorder.failure = err
 	}
 	if databaseUnavailable(err) {
-		if write && errors.Is(err, store.ErrDatabaseUnavailable) && !writeMayHaveCommitted(w) {
+		if write && errors.Is(err, store.ErrDatabaseUnavailable) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
 			noteCreateReceiptRefusal(w, err)
 		}
 		if r := apiErrorRequest(w); r != nil {
 			slog.WarnContext(r.Context(), "database unavailable",
 				"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err))
 		}
-		setRetryAfter(w, retryAfter)
+		setStoreRetryAfter(w, err, retryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
+		return true
+	}
+	if store.MayHaveCommitted(err) {
+		if errors.Is(err, store.ErrWriteLockBusy) {
+			writeError(w, http.StatusServiceUnavailable, "The workspace is busy saving other changes")
+		} else {
+			writeError(w, http.StatusServiceUnavailable, metadataReadBusyMessage)
+		}
 		return true
 	}
 	if write && refusedWrite(err) && !writeMayHaveCommitted(w) {
@@ -125,6 +140,10 @@ const metadataWorkRefusedMessage = "The server cannot take on this change right 
 func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, store.ErrMetadataWorkBudget) {
 		return false
+	}
+	if store.MayHaveCommitted(err) {
+		writeError(w, http.StatusServiceUnavailable, "The server could not confirm this change")
+		return true
 	}
 	if writeMayHaveCommitted(w) {
 		(&metadataReadGate{}).busy(w, busyDeadlineRetryAfter)
@@ -218,7 +237,7 @@ func storeBusyRetryAfter(err error) time.Duration {
 		return workspaceLockBusyRetryAfter
 	case errors.Is(err, store.ErrWriteLockBusy):
 		return store.WriteLockBusyRetryAfter
-	case store.MetadataWorkContended(err), errors.Is(err, store.ErrRecordSpoolContended), errors.Is(err, store.ErrDatabaseWriteBusy), errors.Is(err, store.ErrDatabaseUnavailable):
+	case store.MetadataWorkContended(err), errors.Is(err, store.ErrRecordSpoolContended), store.DatabaseWriteContended(err), errors.Is(err, store.ErrDatabaseUnavailable):
 		return busyDeadlineRetryAfter
 	case store.IsDatabaseConnectionError(err):
 		return busyDeadlineRetryAfter
@@ -238,15 +257,16 @@ func storeReadRetryAfter(err error) time.Duration {
 // SCIM and OAuth keep their own error bodies. An exchange that exhausted
 // its database retries can carry both a busy error and a write conflict.
 func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
-	if setRetryAfter(w, storeReadRetryAfter(err)) {
+	if delay := storeReadRetryAfter(err); delay > 0 {
+		setStoreRetryAfter(w, err, delay)
 		return http.StatusServiceUnavailable, databaseUnavailableMessage
 	}
 	if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataWorkBudget) {
-		setRetryAfter(w, busyDeadlineRetryAfter)
+		setStoreRetryAfter(w, err, busyDeadlineRetryAfter)
 		return http.StatusServiceUnavailable, "The workspace is temporarily unavailable"
 	}
 	if errors.Is(err, store.ErrConcurrentWrite) {
-		setRetryAfter(w, busyDeadlineRetryAfter)
+		setStoreRetryAfter(w, err, busyDeadlineRetryAfter)
 		return http.StatusServiceUnavailable, store.ErrConcurrentWrite.Error()
 	}
 	return 0, ""

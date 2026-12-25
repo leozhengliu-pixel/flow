@@ -161,11 +161,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "6ce7ba164242007cb8ebc9a14a30b246453cc90b21613a6b28fdb81597ef0854",
+		"../../cmd/server/advanced_features.go":  "5f376e287735c451a7b41a4d0d9cf284a1d2756416f93b552cf31a62ab963f3b",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "852b8aa5e93db9de8727e6a172148bf397d47eb0b2f3939d5b1593e5edcafd41",
+		"../../cmd/server/main.go":               "c038c91e3e5edf04dc2c263b95bf591a4781c8e6af6df563096e0367d11663bb",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
-		"../../cmd/server/personal_data.go":      "5fb59ab52bf021aaf426483681da53e265ce8d254564c495ac889f1d30a0048e",
+		"../../cmd/server/personal_data.go":      "c41b46fb61aef910f311b9c2a64fd28d4d46fe0adb7f7fc4dad48f6be4bb996a",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
 		// Background comment-action generator: borrows the issue bootstrap
 		// projection for its own run; never reaches request authorization.
@@ -188,7 +188,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "bb875e048cdc349dd3b3f7baa430cae7267dc01e770af34744ab4f0f4ad4c080",
 		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
 		"content_records.go":                                  "8835a005ba14b1f8a725eba4407dddf1ac51952f1b1327994f6b31311dcff25e",
-		"database.go":                                         "7636f7adbe1458bb089fd513e4af2297c84be6727829c136d7536b39731f3b74",
+		"database.go":                                         "2dac85de1eb4bb4422e73ed8bedabf87491a79e4844ee616d4c1954ac9bb13f9",
 		"issue_access_metadata.go":                            "71db28ad3a29958bc2bd2ccfbd4b743dbfdbea62b44878d1d59c3c3d7fa9ee13",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "5f7e915b4017eb1ef6f8e5ad7c17f5208b8bb80567f65fff4c8c3c9608fffb78",
@@ -284,7 +284,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// reload's builder, exact at the stamp read in the same tx). Project
 		// pages use that derivation only with complete journal coverage.
 		// Scoped and declined project reads keep the stored SQL projection.
-		"public_directory_read.go": "3c6a773f28dc2ecde0b53bbfce7bca20fe11ed2b7686e017781eeefd998120d8",
+		"public_directory_read.go": "fb647b3bacd1b85ec49e822ce9474195c8b4bfeab952fd6685474eea07ee1a7c",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",

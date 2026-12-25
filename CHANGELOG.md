@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project lists count the active issues you can open in each project.
 - You can load your account and create a workspace while the server catches up on changes to your current workspace.
 - Tool calls stop waiting when the server is busy. If a change was refused before it was saved, you can retry with the same key.
+- Uploaded files stay available when saving finishes but the server misses the confirmation.
 - Agent chats can refer to documents with a long history or a large body.
 - Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
 - Requests that wait for new work no longer count as slow. The time they spend working still does.
