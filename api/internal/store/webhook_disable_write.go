@@ -459,7 +459,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		event, realtime = domain.DomainEvent{}, nil
 		s.writeMu.Lock()
 		defer s.writeMu.Unlock()
-		if s.coordinator != nil {
+		if s.coordinator != nil || s.WorkspaceUnpublished(workspace) {
 			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
@@ -473,6 +473,9 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		}
 		defer read.Close()
 		source := read.source
+		if source.behind.Load() {
+			return errMutationCopyStale
+		}
 		owned := &webhookFailureWriteWork{store: s, ctx: ctx}
 		defer owned.close()
 		node, found, err := webhookDisableFirst(ctx, source, "webhooks", webhookID)
