@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,5 +74,35 @@ func TestToolRequestViewWait(t *testing.T) {
 	}
 	if _, err := s.callFlowTool(t.Context(), actor, "list_views", map[string]any{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestToolRequestSlotWait(t *testing.T) {
+	l := newToolCallLimiter(1)
+	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Now().Add(30*time.Millisecond))
+	held, release, err := l.acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	guard, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	nested, stop := context.WithTimeout(held, time.Second)
+	defer stop()
+	_, drop, err := l.acquire(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop()
+	left, leave := context.WithCancel(ctx)
+	leave()
+	if _, _, err := l.acquire(left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller left: %v", err)
+	}
+	if _, _, err := l.acquire(guard); err == nil || guard.Err() != nil || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("slot wait did not refuse before caller deadline: %v", err)
+	}
+	if held.Err() != nil || len(l.slots) != 1 {
+		t.Fatal("slot wait affected the running call")
 	}
 }
