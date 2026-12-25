@@ -117,11 +117,11 @@ func (tx *sqlTx) lockSQLiteOAuthWriter(ctx context.Context) error {
 	return PreWriteDatabaseError(err)
 }
 
+func returnOAuthConflict(err error) error { return err }
+
 const oauthPolicyRows = "field='oauthApplications' OR (field='settings' AND record_key='applicationPolicies') OR (field='workspaceSettings' AND record_key='reviewThirdPartyApplications')"
 
-func oauthRecordMatch(tx *sqlTx) string {
-	return labelReferenceText(tx.dialect) + " LIKE ? ESCAPE '!'"
-}
+func oauthRecordMatch(tx *sqlTx) string { return labelReferenceText(tx.dialect) + " LIKE ? ESCAPE '!'" }
 
 func lockApplicationRows(ctx context.Context, tx *sqlTx, a domain.ApplicationInstallation) error {
 	match := oauthRecordMatch(tx)
@@ -184,9 +184,7 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		s.setWorkspaceLocked(workspace, next)
 		return nil
 	}
-	apply := func() error {
-		return mutationAttempts(ctx, fullMutationAttempts, write, func(err error) error { return err })
-	}
+	apply := func() error { return mutationAttempts(ctx, fullMutationAttempts, write, returnOAuthConflict) }
 	if s.coordinator != nil {
 		return s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
 	}

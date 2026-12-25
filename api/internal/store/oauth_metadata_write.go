@@ -713,9 +713,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		installErr = publication.Install()
 		return nil
 	}
-	apply := func() error {
-		return cmp.Or(mutationAttempts(ctx, fullMutationAttempts, write, func(err error) error { return err }), installErr)
-	}
+	apply := func() error { return mutationAttempts(ctx, fullMutationAttempts, write, returnOAuthConflict) }
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {
@@ -727,7 +725,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 			err = apply()
 		}
 		if callbackStarted || !errors.Is(err, errOAuthMetadataStale) || attempt >= fullMutationAttempts {
-			return err
+			return cmp.Or(err, installErr)
 		}
 	}
 }
