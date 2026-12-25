@@ -157,8 +157,7 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 	}
 	// A workspace created on another server a moment ago holds the link too.
 	if err := s.store.LoadMissingWorkspaces(r.Context()); err != nil {
-		writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
-		return
+		slog.WarnContext(r.Context(), "load workspaces created on other servers", "cause", requestErrorCode(err))
 	}
 	checkMember := func(workspaceID string) bool {
 		erased, err := s.store.ErasedFromWorkspace(r.Context(), workspaceID, user.ID)
