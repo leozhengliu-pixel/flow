@@ -1550,6 +1550,7 @@ dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWaitingEventsKeepEntityOrderAndBounds
 dialect	./cmd/server	TestWebhookChildOutputFailure
+dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookSelectionDifferential
@@ -3799,6 +3800,7 @@ dialect	./internal/store	TestWebhookNeededLegacyBoundary
 dialect	./internal/store	TestWebhookRefreshOutsideLocks
 dialect	./internal/store	TestWebhookRootTeamStatements
 dialect	./internal/store	TestWebhookScopeSnapshot
+dialect	./internal/store	TestWebhookWritersRefreshWorkspaceIdentity
 dialect	./internal/store	TestWindowBodyBoundAndCanonical
 dialect	./internal/store	TestWindowCancellationBudgetAndRevision
 dialect	./internal/store	TestWindowCanonicalKeyTransferGuard

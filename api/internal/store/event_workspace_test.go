@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -101,6 +102,40 @@ func TestEventReceiversWorkspaceIdentity(t *testing.T) {
 				if err := actor.LoadUsers(ctx, "", "actor", true); !errors.Is(err, ErrResourceAccessChanged) || len(actor.Data.Users) != 0 {
 					t.Errorf("subject shared=%v: %v", shared, err)
 				}
+			}
+		})
+	}
+}
+
+func TestWebhookWritersRefreshWorkspaceIdentity(t *testing.T) {
+	for _, writer := range []string{"health", "failure"} {
+		t.Run(writer, func(t *testing.T) {
+			f := newEventReceiverFixture(t)
+			next := reuseEventWorkspace(t, f, true)
+			scaleCompleteWorkspaceCatalog(t, f.scaleFixture, f.ws)
+			const id = "webhook_shared"
+			now := time.Now().UTC()
+			var handled bool
+			var err error
+			if writer == "health" {
+				handled, err = f.view.TryWebhookHealth(t.Context(), f.ws, id, &now)
+			} else {
+				handled, err = f.view.tryWebhookFailure(t.Context(), f.ws, domain.WebhookFailureEvent{ID: "failure", WebhookID: id, CreatedAt: now}, 503)
+			}
+			if err != nil || !handled {
+				t.Fatalf("handled=%v err=%v", handled, err)
+			}
+			if f.view.MustWorkspaceID(f.ws) != next.ID {
+				t.Fatal("current workspace was not installed")
+			}
+			fresh := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+			data := scaleColdTeamNative(t, fresh, f.ws)
+			if writer == "health" {
+				if at := data.Webhooks[0].FailingSince; at == nil || !at.Equal(now) {
+					t.Fatal("missing failing period")
+				}
+			} else if len(data.WebhookFailureEvents) != 1 || data.WebhookFailureEvents[0].ID != "failure" {
+				t.Fatal("missing failure")
 			}
 		})
 	}
