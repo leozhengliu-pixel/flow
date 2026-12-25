@@ -327,10 +327,10 @@ func (s *SQLiteStore) issueReferenceInstalled(ctx context.Context, workspace str
 }
 
 func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string) func(context.Context, *sqlTx, []string, bool) error {
-	return s.planIssueReferences(workspace, cycle, project, state, nil, nil)
+	return s.planIssueReferences(workspace, cycle, project, state, nil, nil, nil)
 }
 
-func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, state *string, create map[RecordKey]bool, documents *[]RecordKey) func(context.Context, *sqlTx, []string, bool) error {
+func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, state *string, labels *[]string, create map[RecordKey]bool, documents *[]RecordKey) func(context.Context, *sqlTx, []string, bool) error {
 	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
 		if tx.dialect == "sqlite" {
 			return nil
@@ -345,6 +345,20 @@ func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, stat
 			if key.Kind == "projects" {
 				if err := s.lockIssueDocuments(ctx, tx, workspace, moving, documents); err != nil {
 					return err
+				}
+				// Explicit labels follow documents and precede projects. The
+				// index writer still checks newly added references for tombstones.
+				if labels != nil {
+					keys := make([]RecordKey, 0, len(*labels))
+					for _, id := range *labels {
+						ref := RecordKey{"labels", id}
+						if issueKeyUsable(ref) {
+							keys = append(keys, ref)
+						}
+					}
+					if _, err := lockReferencedRecords(ctx, tx, workspace, keys); err != nil {
+						return err
+					}
 				}
 			}
 			if len(create) > 0 && (key.Kind == "projects" || key.Kind == "states") {

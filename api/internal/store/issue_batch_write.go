@@ -542,7 +542,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			}
 		}
 		var attached []RecordKey
-		lockReferences := s.planIssueReferences(workspace, update.CycleID, update.ProjectID, update.StateID, nil, &attached)
+		lockReferences := s.planIssueReferences(workspace, update.CycleID, update.ProjectID, update.StateID, update.LabelIDs, nil, &attached)
 		if err := lockReferences(ctx, tx, moving, true); err != nil {
 			return err
 		}
