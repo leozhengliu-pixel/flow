@@ -238,6 +238,10 @@ function statusDescriptor(state: MyIssuesRowData['state'], context: IssueGroupin
   return { id: shown.id, label: shown.name, stateType: shown.type, state: shown, rank: (STATE_TYPE_RANK[shown.type] ?? 9) * 1000 + (order < 0 ? 999 : order), createContext: { stateId: shown.id } }
 }
 
+// Only a session that still needs the viewer belongs under "Agents waiting for input": a finished,
+// stopped or merged session is ordinary issue history, not work waiting on an answer.
+const FINISHED_AGENT_SESSIONS = ['complete', 'canceled', 'merged', 'stale']
+
 /**
  * The reference app "Focus" buckets (IssueListGroupRow): agents waiting, urgent, SLA risk, current cycle,
  * blocking, other active, backlog, triage, completed, canceled.
@@ -249,9 +253,7 @@ export function focusDescriptor(row: MyIssuesRowData, context: IssueGroupingCont
   if (type === 'completed') return bucket('focus-completed')
   if (type === 'canceled') return bucket('focus-canceled')
   if (isTriage(row)) return bucket('focus-triage')
-  // Only a session that still needs the viewer belongs here: a finished, stopped or merged
-  // session is ordinary issue history, not work waiting on an answer.
-  const agentNeedsAnswer = row.agentSessionState !== 'complete' && row.agentSessionState !== 'canceled' && row.agentSessionState !== 'merged' && row.agentSessionState !== 'stale'
+  const agentNeedsAnswer = !FINISHED_AGENT_SESSIONS.includes(row.agentSessionState ?? '')
   if (row.delegate && row.agentSessionId && agentNeedsAnswer && type !== 'backlog') return bucket('focus-agents')
   if (row.priority === 1) return bucket('focus-urgent')
   const sla = slaDescriptor(row, now)
@@ -313,7 +315,7 @@ export function focusGroupCases(data: FocusCaseData, now = Date.now()): { value:
   ]
   if (triageTeams.length) cases.push({ value: 'focus-triage', filter: { and: [{ field: 'team', operator: 'in', values: triageTeams }, type(['backlog']), { field: 'triagedAt', operator: 'isEmpty' }] } })
   cases.push(
-    { value: 'focus-agents', filter: { and: [{ field: 'delegateId', operator: 'isNotEmpty' }, { field: 'agentSessionId', operator: 'isNotEmpty' }, notBacklog] } },
+    { value: 'focus-agents', filter: { and: [{ field: 'delegateId', operator: 'isNotEmpty' }, { field: 'agentSessionId', operator: 'isNotEmpty' }, { not: { field: 'agentSessionState', operator: 'in', values: FINISHED_AGENT_SESSIONS } }, notBacklog] } },
     { value: 'focus-urgent', filter: { field: 'priority', operator: 'in', values: ['1'] } },
   )
   for (const risk of ['sla-breached', 'sla-high', 'sla-medium', 'sla-low']) {

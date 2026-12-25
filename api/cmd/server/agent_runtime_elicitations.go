@@ -10,6 +10,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -159,12 +160,15 @@ func (s *server) watchAgentRunElicitations(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusOK, map[string]any{"supported": true, "version": version, "items": items})
 			return
 		}
+		resume := telemetry.Idle(r.Context())
 		select {
 		case <-wake:
 		case <-deadline.C:
 			wait = 0
 		case <-r.Context().Done():
+			resume()
 			return
 		}
+		resume()
 	}
 }
