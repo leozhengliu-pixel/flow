@@ -24,14 +24,14 @@ func (client *realtimeSocketClient) hasDocumentBodyAccess(id string) bool {
 }
 
 func (s *server) documentBodyAccess(ctx context.Context, client *realtimeSocketClient, id string) (documentBodySocketAccess, error) {
-	access, err := s.resolveDocumentBodyAccess(ctx, client, id)
+	access, err := s.resolveDocumentBodyAccess(ctx, client, id, false)
 	if errors.Is(err, store.ErrResourceAccessChanged) && ctx.Err() == nil {
-		return s.resolveDocumentBodyAccess(ctx, client, id)
+		return s.resolveDocumentBodyAccess(ctx, client, id, true)
 	}
 	return access, err
 }
 
-func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtimeSocketClient, id string) (documentBodySocketAccess, error) {
+func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtimeSocketClient, id string, refresh bool) (documentBodySocketAccess, error) {
 	hub := s.realtime
 	epoch, err := s.store.DocumentBodySocketEpoch(ctx, client.workspace)
 	if err != nil {
@@ -46,22 +46,25 @@ func (s *server) resolveDocumentBodyAccess(ctx context.Context, client *realtime
 	checked, body := access.checkedAt, access.body
 	write := access.canEdit
 	hub.mu.Unlock()
-	if body.epoch == epoch && !checked.IsZero() {
+	if !refresh && body.epoch == epoch && !checked.IsZero() {
 		body.canEdit = write
 		return body, nil
 	}
+	if err := s.ensureCurrentWorkspace(ctx, client.workspace); err != nil {
+		return documentBodySocketAccess{}, err
+	}
 	if client.checkCredential != nil {
 		valid, err := client.checkCredential(ctx)
-		if databaseReadUnavailable(err) {
+		if err != nil && !errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrAuthExpired) && !errors.Is(err, store.ErrAuthInvalid) {
 			return documentBodySocketAccess{}, err
 		}
 		if !valid {
+			if err := s.validateDocumentBodyEpoch(ctx, client.workspace, epoch); err != nil {
+				return documentBodySocketAccess{}, err
+			}
 			hub.revokeSocketCredential(client)
 			return documentBodySocketAccess{}, store.ErrAuthForbidden
 		}
-	}
-	if err := s.ensureCurrentWorkspace(ctx, client.workspace); err != nil {
-		return documentBodySocketAccess{}, err
 	}
 	role, conflict, err := client.checkDocument(ctx, id)
 	if errors.Is(err, store.ErrResourceAccessChanged) {
@@ -120,38 +123,69 @@ func (s *server) handleDocumentBodyDelta(r *http.Request, client *realtimeSocket
 		return errors.New("invalid collaboration update id")
 	}
 	ctx := r.Context()
-	access, err := s.documentBodyAccess(ctx, client, id)
-	if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrDocumentBodyGeneration) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !access.canEdit {
-		sendSocketJSON(client, map[string]any{"type": "document.readonly", "documentId": id})
-		return nil
-	}
-	// Decode before committing, so a malformed frame cannot poison recovery or
-	// prevent later updates from being compacted.
-	mentionAttrs, err := boundedcrdt.ValidateDocumentUpdate(ctx, func(bytes uint64) (func(), error) {
-		return acquireRealtimeWork(ctx, client.budget, int64(bytes))
-	}, payload)
-	if err != nil {
-		return err
-	}
-	if mentionAttrs {
-		if err := s.refuseFormerMemberCollaborationUpdate(r, client, id, payload); err != nil {
+	update := store.DocumentCollaborationUpdate{ID: updateID, DocumentID: id, ClientID: client.clientID, Data: payload}
+	var created, validated, mentionAttrs bool
+	for attempt := 0; ; attempt++ {
+		if attempt == 3 {
+			client.closeForRetry()
+			return nil
+		}
+		if attempt > 0 {
+			if err := store.WaitForAccessRetry(ctx, attempt); err != nil {
+				return err
+			}
+		}
+		// A concurrent check may already have installed the new epoch.
+		// Each retry still needs its own live decision for this editor.
+		access, err := s.resolveDocumentBodyAccess(ctx, client, id, attempt > 0)
+		if errors.Is(err, store.ErrResourceAccessChanged) {
+			continue
+		}
+		if storeReadRetryAfter(err) > 0 {
+			client.closeForRetry()
+			return nil
+		}
+		if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrDocumentBodyGeneration) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-	}
-	update := store.DocumentCollaborationUpdate{ID: updateID, DocumentID: id, ClientID: client.clientID, Data: payload, CreatedAt: time.Now().UTC()}
-	created, err := s.store.AppendDocumentBodyDelta(ctx, client.workspace, access.recordID, access.actorID, access.epoch, update)
-	if errors.Is(err, store.ErrDocumentBodyGeneration) {
-		sendSocketJSON(client, map[string]any{"type": "document.conflict", "documentId": id})
-		return nil
-	}
-	if err != nil {
-		return err
+		if !access.canEdit {
+			sendSocketJSON(client, map[string]any{"type": "document.readonly", "documentId": id})
+			return nil
+		}
+		if !validated {
+			mentionAttrs, err = boundedcrdt.ValidateDocumentUpdate(ctx, func(bytes uint64) (func(), error) {
+				return acquireRealtimeWork(ctx, client.budget, int64(bytes))
+			}, payload)
+			if err != nil {
+				return err
+			}
+			validated = true
+		}
+		if mentionAttrs {
+			if err := s.refuseFormerMemberCollaborationUpdate(r, client, id, payload); err != nil {
+				return err
+			}
+		}
+		update.CreatedAt = time.Now().UTC()
+		created, err = s.store.AppendDocumentBodyDelta(ctx, client.workspace, access.recordID, access.actorID, access.epoch, update)
+		if err == nil {
+			break
+		}
+		if created {
+			// Commit was attempted. Let the receipt settle replay on rejoin.
+			client.closeForRetry()
+			return nil
+		}
+		if errors.Is(err, store.ErrDocumentBodyGeneration) {
+			sendSocketJSON(client, map[string]any{"type": "document.conflict", "documentId": id})
+			return nil
+		}
+		if !errors.Is(err, store.ErrResourceAccessChanged) {
+			return err
+		}
 	}
 	message := realtimeSocketMessage{binary: true, documentID: id, data: encodeCollaborationFrame(collaborationUpdateFrame, id, updateID, payload),
 		bodyAckSocket: client.id, bodyReceived: started}
