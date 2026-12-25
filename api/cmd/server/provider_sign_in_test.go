@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +194,16 @@ func TestSuspendedMemberInviteLink(t *testing.T) {
 		if status := authRequestStatus(t, client, http.MethodPost, f.host.URL+"/api/invite-links/join", map[string]string{"token": link}, ""); status != http.StatusForbidden {
 			t.Errorf("join = %d, want 403", status)
 		}
+		request := outageRequest{http.MethodPost, "/api/invite-links/join", outageFixtureJSON(t, map[string]string{"token": link}), nil}
+		asUser := context.WithValue(ctx, authUserContextKey{}, user)
+		w := serveAtWriterRead(t, asUser, http.HandlerFunc(f.service.joinOrganization), request, "joinOrganization", "SELECT role,status FROM workspace_memberships", func() {
+			if outageInWriter("MutateWorkspaceWithAggregate") {
+				t.Error("membership read inside workspace mutation")
+			}
+		})
+		if w.Code != http.StatusForbidden {
+			t.Errorf("suspended join returned %d", w.Code)
+		}
 		data, ok := repo.BootstrapFor(ws.URLKey)
 		if !ok || slices.ContainsFunc(data.Members, func(m domain.WorkspaceMember) bool { return m.User.ID == user.ID && m.Status == "active" }) {
 			t.Error("expected workspace without an active member entry")
@@ -272,4 +283,146 @@ func TestExternalProviderEnrolment(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestGlobalOIDCRoleAfterSuspension(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		ctx, finish := beginMetadataOutputReads(workspaceFixtureContext(t.Context()))
+		defer finish()
+		e := linkTestEnvOn(t, repo)
+		defer e.s.Shutdown(t.Context())
+		e.s.externalAuth.config.OIDC.RoleClaim = "group"
+		e.s.externalAuth.config.OIDC.RoleMapping = map[string]string{"staff": "admin"}
+		_, user := platformDatabaseFixtureScaleRegisteredClient(t, f.resources, f.host.URL, "Member", idgen.New("member-")+"@example.test")
+		if err := repo.LinkExternalIdentity(ctx, user.ID, "oidc", linkTestIssuer, user.ID, "", "{}"); err != nil {
+			t.Fatal(err)
+		}
+		workspaces := []string{f.data.Workspace.ID}
+		for range 2 {
+			data, err := repo.CreateWorkspace(store.ContextWithActor(ctx, f.data.Viewer), "Other", idgen.New("other-"), "us")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.resources.workspaces = append(f.resources.workspaces, data.Workspace.URLKey)
+			workspaces = append(workspaces, data.Workspace.ID)
+		}
+		for _, ws := range workspaces {
+			if err := repo.EnsureWorkspaceMembership(ctx, ws, user.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.SuspendMember(ctx, workspaces[0], user.ID); err != nil {
+			t.Fatal(err)
+		}
+		// The session already has its workspace list when the provider is recorded.
+		suspended := false
+		call := store.WithSQLStatementObserver(ctx, func(query string) {
+			if !suspended && strings.HasPrefix(query, "INSERT INTO auth_session_security") && strings.Contains(query, "ON CONFLICT") {
+				suspended = true
+				if err := repo.SuspendMember(ctx, workspaces[1], user.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		w := e.callbackContext(call, map[string]any{"sub": user.ID, "name": user.Name, "group": "staff"}, loginState(false), "")
+		if !suspended || w.Code != http.StatusFound || !hasSessionCookie(w) {
+			t.Errorf("global sign-in returned %d, suspended during sign-in = %t, session = %t", w.Code, suspended, hasSessionCookie(w))
+		}
+		for index, ws := range workspaces {
+			wantRole, wantStatus := "member", "suspended"
+			if index == 2 {
+				wantRole, wantStatus = "admin", "active"
+			}
+			if role, status, err := repo.WorkspaceRole(ctx, ws, user.ID); err != nil || role != wantRole || status != wantStatus {
+				t.Errorf("workspace %d: %s/%s, %v, want %s/%s", index, role, status, err, wantRole, wantStatus)
+			}
+		}
+	}
+}
+
+func TestApplicationCredentialRetry(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	newApp := func(name string) (domain.OAuthApplication, outageRequest) {
+		app := authRequest[domain.OAuthApplication](t, f.admin, http.MethodPost, f.host.URL+"/api/oauth-applications", map[string]any{"name": name, "scopes": []string{"read"}, "supportsClientCredentials": true}, ws, http.StatusCreated)
+		return app, outageOAuth("/oauth/token", url.Values{"grant_type": {"client_credentials"}, "scope": {"read"}}, app.ClientID, app.ClientSecret)
+	}
+	app, request := newApp("Automation")
+	id := applicationFormToken(t, f.host, app, "read", http.StatusOK).Subject
+	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{ws, id})
+	handler := f.host.Config.Handler
+	statements := 0
+	ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements++ })
+	if w := request.serve(ctx, handler); w.Code != http.StatusOK || statements == 0 {
+		t.Fatalf("same-scope token returned %d with %d statements", w.Code, statements)
+	}
+	t.Logf("same-scope token request: %d SQL statements", statements)
+	if config.Driver == "sqlite" {
+		return
+	}
+	db := rtSQL(t, config)
+	defer db.Close()
+	query := "SELECT user_id FROM application_installations WHERE user_id=? FOR UPDATE"
+	if strings.HasPrefix(config.Driver, "postgres") {
+		query = strings.Replace(query, "?", "$1", 1)
+	}
+	for _, name := range []string{"busy", "released"} {
+		t.Run(name, func(t *testing.T) {
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			var found string
+			if err := tx.QueryRowContext(t.Context(), query, id).Scan(&found); err != nil {
+				t.Fatal(err)
+			}
+			attempts := 0
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.HasPrefix(q, "SELECT user_id FROM application_installations WHERE workspace_key=") {
+					attempts++
+					if name == "released" && attempts == 2 {
+						if err := tx.Rollback(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			})
+			w := request.serve(ctx, handler)
+			if name == "busy" {
+				if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "temporarily_unavailable") || attempts != 5 {
+					t.Errorf("busy installation returned %d after %d attempts, want retryable 503 after five", w.Code, attempts)
+				}
+			} else if w.Code != http.StatusOK || attempts != 2 {
+				t.Errorf("released installation returned %d after %d attempts", w.Code, attempts)
+			}
+		})
+	}
+	other, first := newApp("New installation")
+	t.Run("installed during planning", func(t *testing.T) {
+		peer, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempts := 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if !strings.HasPrefix(q, "SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND user_id IN") {
+				return
+			}
+			attempts++
+			if attempts == 1 {
+				installed, err := peer.InstallApplication(t.Context(), ws, domain.ApplicationInstallation{ClientID: other.ClientID, Name: other.Name, Active: true, InstalledBy: f.data.Viewer.ID, AllPublicTeams: true, Scopes: []string{"read"}}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{ws, installed.UserID})
+			}
+		})
+		if w := first.serve(ctx, handler); w.Code != http.StatusOK || attempts != 2 {
+			t.Errorf("new installation returned %d after %d attempts", w.Code, attempts)
+		}
+	})
 }

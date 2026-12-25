@@ -119,6 +119,7 @@ dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestApplicationAddsToTeamForPerson
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
+dialect	./cmd/server	TestApplicationCredentialRetry
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationDeliveriesDoNotNeedEveryWorkspace
 dialect	./cmd/server	TestApplicationDeliveriesDoNotWaitForTheReconcile
@@ -406,6 +407,7 @@ dialect	./cmd/server	TestGitLabAggregateSourceHold
 dialect	./cmd/server	TestGitLabInstalledSourceOutcomes
 dialect	./cmd/server	TestGitLabRotationOutcomes
 dialect	./cmd/server	TestGitLabRotationSnapshotCancellation
+dialect	./cmd/server	TestGlobalOIDCRoleAfterSuspension
 dialect	./cmd/server	TestGroupToolRequestDifferential
 dialect	./cmd/server	TestGuardDetectsFlagOnReach
 dialect	./cmd/server	TestGuardRejectsFlagOnReachCompatWrapperBoundary
@@ -1961,6 +1963,7 @@ dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
+dialect	./internal/store	TestOAuthMetadataRetryBudget
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
 dialect	./internal/store	TestOrdinalKernelDisplayBeforeActorAndCompleteFactory
