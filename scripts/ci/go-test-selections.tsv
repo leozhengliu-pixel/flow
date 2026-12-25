@@ -603,7 +603,6 @@ dialect	./cmd/server	TestIssuePatchTargetPointLookup
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
 dialect	./cmd/server	TestIssuePermissionListHeadAndGetDifferential
 dialect	./cmd/server	TestIssuePointPatchSnapshotBoundary
-dialect	./cmd/server	TestIssuePolicyProjectionLeavesItsSource
 dialect	./cmd/server	TestIssuePriorityPointHTTP
 dialect	./cmd/server	TestIssueReactionRoutesGolden
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite
@@ -698,8 +697,8 @@ dialect	./cmd/server	TestLoopTextFailures
 dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
-dialect	./cmd/server	TestLostCommitAnswerKeepsTheCreateKey
 dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
+dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestMCPToolsColdPerOperation
@@ -908,6 +907,8 @@ dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
 dialect	./cmd/server	TestRemovedRelationChecksEpoch
 dialect	./cmd/server	TestRemovedRelationNeedsSightOfBothIssues
 dialect	./cmd/server	TestRequestActorDifferential
+dialect	./cmd/server	TestRequestDuringSteadyPeerWrites
+dialect	./cmd/server	TestRequestNeedsCopyOfItsOwnFirstProbe
 dialect	./cmd/server	TestResidualProducerUploadAuthorization
 dialect	./cmd/server	TestResolvingAThreadLeavesItsText
 dialect	./cmd/server	TestResourceAuthorizationSQL
@@ -930,6 +931,8 @@ dialect	./cmd/server	TestRetainedUploadReleaseDifferential
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewToolMembers
 dialect	./cmd/server	TestReviewToolStoredLinks
+dialect	./cmd/server	TestRevocationDuringLastRefreshBuild
+dialect	./cmd/server	TestRevocationDuringLastRefreshBuildReachesStreams
 dialect	./cmd/server	TestRouteReadModeProjectDuringPeerLag
 dialect	./cmd/server	TestRouteReadModeVariants
 dialect	./cmd/server	TestRouteWriteModes
@@ -1513,12 +1516,14 @@ dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
 dialect	./cmd/server	TestUploadSettingsBudgetDifferential
 dialect	./cmd/server	TestUploadStartRetryAfter
+dialect	./cmd/server	TestUploadWithOldStoredSettings
 dialect	./cmd/server	TestUserIdentityReplayProfile
 dialect	./cmd/server	TestUserIdentityReplayUsername
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWaitingEventsKeepEntityOrderAndBounds
 dialect	./cmd/server	TestWebhookChildOutputFailure
+dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
 dialect	./cmd/server	TestWebhookPreUpgradeQueueTeamScope
 dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
@@ -1654,6 +1659,7 @@ dialect	./internal/store	TestAuditNativeAggregateID
 dialect	./internal/store	TestAuditSynchronousSinkMutation
 dialect	./internal/store	TestAuthTestFixtureConstructorCallers
 dialect	./internal/store	TestAuthTestFixtureDifferential
+dialect	./internal/store	TestAuthenticationPolicyOfOldSettings
 dialect	./internal/store	TestAuthenticationProviderPolicy
 dialect	./internal/store	TestAuthzEpochEditorSaveLegacyOwner
 dialect	./internal/store	TestAuthzEpochLockMissingIssueRowRace
@@ -1712,6 +1718,7 @@ dialect	./internal/store	TestBoundedIssueLifecycleTransaction
 dialect	./internal/store	TestBoundedIssueMetadataRefusal
 dialect	./internal/store	TestBoundedMetadataSearchRepairKeepsDocumentsFindable
 dialect	./internal/store	TestBoundedSavedViewReauthorizesUnderTheWriteLock
+dialect	./internal/store	TestCalendarOfCyclesWithoutRows
 dialect	./internal/store	TestCallbackRecipientAdmission
 dialect	./internal/store	TestCallbackRuleMultiplicityAdmission
 dialect	./internal/store	TestCandidateRowsDifferential
@@ -1798,8 +1805,6 @@ dialect	./internal/store	TestCommitConflictRetried
 dialect	./internal/store	TestCommitConstraintIsKnownFailure
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
 dialect	./internal/store	TestCommitOnLostConnectionNotRetried
-dialect	./internal/store	TestCommitRetryRequiresConfirmedRollback
-dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConfirmedCommitInstallFailureKeepsSuccess
 dialect	./internal/store	TestConflictRefreshDifferential
@@ -2501,6 +2506,7 @@ dialect	./internal/store	TestLoopContractPeerChatPreviousValues
 dialect	./internal/store	TestLoopContractRechecksAfterCoordination
 dialect	./internal/store	TestLoopContractRecoversMissingPublication
 dialect	./internal/store	TestLoopContractRejectsCommit
+dialect	./internal/store	TestLoopContractRepairsJournalBeforeCallback
 dialect	./internal/store	TestLoopEventPeerEntities
 dialect	./internal/store	TestLoopEventPeerStampStatements
 dialect	./internal/store	TestLoopRecordExists
@@ -2515,7 +2521,6 @@ dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
 dialect	./internal/store	TestMemberGroupSharedScope
-dialect	./internal/store	TestMembershipWriteUnconfirmedCommit
 dialect	./internal/store	TestMetadataCommitDelayedWriter
 dialect	./internal/store	TestMetadataCommitMarksEachWorkspace
 dialect	./internal/store	TestMetadataCommitOverlap
@@ -2589,6 +2594,7 @@ dialect	./internal/store	TestOAuthRecordOnlyLockOrder
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
 dialect	./internal/store	TestOAuthRevokeLockOrder
+dialect	./internal/store	TestOlderBuildKeepsLocalCommit
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
 dialect	./internal/store	TestOrdinalKernelDisplayBeforeActorAndCompleteFactory
 dialect	./internal/store	TestOrdinalKernelRetriesWithCapturedLargeOutput
@@ -2740,6 +2746,7 @@ dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallb
 dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
+dialect	./internal/store	TestPostgresRootVersionDifferential
 dialect	./internal/store	TestPostgresSearchFoldMatchesILIKE
 dialect	./internal/store	TestPostgresSearchFoldReindexesExistingCopies
 dialect	./internal/store	TestPostgresSearchFoldWritersStoreLowercase
@@ -3643,7 +3650,6 @@ dialect	./internal/store	TestTeamPurgeFullPublicationUnderReadLoad
 dialect	./internal/store	TestTeamPurgeLocksBeforePolicy
 dialect	./internal/store	TestTeamPurgePagedStatistics
 dialect	./internal/store	TestTeamPurgePublicationUnderReadLoad
-dialect	./internal/store	TestTeamPurgeSQLiteSpillKeyOrder
 dialect	./internal/store	TestTeamPurgeWorkAdmission
 dialect	./internal/store	TestTeamReferenceOrder
 dialect	./internal/store	TestTeamRejoinUsesCurrentParents

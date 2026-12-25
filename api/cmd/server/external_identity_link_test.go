@@ -12,11 +12,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"flow/api/internal/config"
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 
 	"github.com/crewjam/saml/samlsp"
@@ -71,13 +73,8 @@ type linkTestEnv struct {
 	victim domain.AuthSession
 }
 
-func newLinkTestEnv(t *testing.T) *linkTestEnv {
+func newLinkTestEnvWithStore(t *testing.T, repo *store.SQLiteStore) *linkTestEnv {
 	t.Helper()
-	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "link.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { repo.Close() })
 	idp := newLinkTestIDP(t)
 	client := &oidcClient{name: "Test IdP", issuer: linkTestIssuer, oauth: oauth2.Config{ClientID: "cid", Endpoint: oauth2.Endpoint{AuthURL: idp.server.URL + "/authorize", TokenURL: idp.server.URL + "/token"}, Scopes: []string{oidc.ScopeOpenID}},
 		verifier: oidc.NewVerifier(linkTestIssuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&idp.key.PublicKey}}, &oidc.Config{ClientID: "cid"})}
@@ -94,11 +91,23 @@ func newLinkTestEnv(t *testing.T) *linkTestEnv {
 		}
 		s.startOIDCLink(w, r)
 	})
+	return &linkTestEnv{s: s, repo: repo, idp: idp, mux: mux}
+}
+
+func newLinkTestEnv(t *testing.T) *linkTestEnv {
+	t.Helper()
+	repo, err := store.OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "link.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.Close() })
+	env := newLinkTestEnvWithStore(t, repo)
 	victim, _, err := repo.LoginExternal(t.Context(), "victim@example.com", "Victim", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &linkTestEnv{s: s, repo: repo, idp: idp, mux: mux, victim: victim}
+	env.victim = victim
+	return env
 }
 
 func (e *linkTestEnv) callback(t *testing.T, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
@@ -330,15 +339,17 @@ func TestSAMLSignInOutsideAllowedDomainIsRefused(t *testing.T) {
 func TestExternalSignInBusyDoesNotAuditRefusal(t *testing.T) {
 	for _, provider := range []string{"oidc", "saml"} {
 		t.Run(provider, func(t *testing.T) {
-			e := newLinkTestEnv(t)
+			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			e := newLinkTestEnvWithStore(t, repo)
 			e.s.externalAuth.config.AutoProvision = false
 			e.mux.HandleFunc("GET /api/auth/saml/complete", e.s.finishSAML)
-			const email = "new@example.test"
+			email := idgen.New("external-busy-") + "@example.test"
+			uid := idgen.New("external-busy-")
 			request := func() *http.Request {
 				if provider == "saml" {
-					return samlAssertionRequest(samlsp.Attributes{"email": {email}, "uid": {"new"}})
+					return samlAssertionRequest(samlsp.Attributes{"email": {email}, "uid": {uid}})
 				}
-				return e.callbackRequest(map[string]any{"sub": "new", "email": email, "email_verified": true}, loginState(false), "")
+				return e.callbackRequest(map[string]any{"sub": uid, "email": email, "email_verified": true}, loginState(false), "")
 			}
 
 			// An unknown account with provisioning disabled is a real refusal.
@@ -347,7 +358,10 @@ func TestExternalSignInBusyDoesNotAuditRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if failed, ok := findAudit(entries, "account", "sign_in_failed"); !ok || failed.Result != store.AuditResultFailure || failed.Metadata["email"] != email {
+			if !slices.ContainsFunc(entries, func(entry domain.AuditLogEntry) bool {
+				return entry.ResourceType == "account" && entry.Action == "sign_in_failed" &&
+					entry.Result == store.AuditResultFailure && entry.Metadata["email"] == email
+			}) {
 				t.Fatal("expected the refused sign-in in the audit log")
 			}
 

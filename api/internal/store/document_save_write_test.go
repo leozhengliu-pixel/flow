@@ -89,6 +89,11 @@ func TestDocumentPointFallbackReasons(t *testing.T) {
 			})
 			return view
 		}},
+		{name: "document stored more than once", setup: func(t *testing.T) *SQLiteStore {
+			return pointSource(t, func(data *domain.Bootstrap) { data.Documents = append(data.Documents, data.Documents[0]) })
+		}, mutate: func(data *domain.Bootstrap) {
+			data.Documents[0].Title = "Changed"
+		}},
 		{name: "output work budget", editorSave: true, wantErr: ErrMetadataWorkBudget, setup: func(t *testing.T) *SQLiteStore {
 			t.Cleanup(view.SetMetadataWorkLimitForTesting(1024))
 			return view
@@ -272,6 +277,12 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, ref := f.data.Workspace.URLKey, "document_point_00"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
+	advanceStamp := func(t *testing.T) {
+		t.Helper()
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind=?`, workspace, cacheKindMetadata); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writeNotice := func(t *testing.T) {
 		t.Helper()
 		ctx := t.Context()
@@ -297,22 +308,25 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 		reason       string
 		before       func(*testing.T)
 		beforeCommit func(*testing.T)
+		optimistic   bool
 		replace      bool
 		unchanged    bool
 		removeNotice bool
 	}{
+		{reason: "generation changed during the callback", before: advanceStamp, unchanged: true},
+		{reason: "stored stamp moved before the rebase", before: advanceStamp},
 		{reason: "generation replaced before the lock", replace: true},
-		{reason: "content rows changed", beforeCommit: writeNotice},
-		{reason: "notification rows removed", removeNotice: true},
+		{reason: "content rows changed", beforeCommit: writeNotice, optimistic: true},
+		{reason: "notification rows removed", removeNotice: true, optimistic: true},
 	} {
 		t.Run(test.reason, func(t *testing.T) {
 			view := documentPointView(t, f)
-			optimistic := !test.replace
+			optimistic := test.optimistic
 			view.metadataResidency.requireCoverage = optimistic
 			ctx, trace := newMutationTrace(withMutationAggregateID(t.Context(), ref), time.Now())
 			ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
 			request := DocumentUpdateWriteRequest{Ref: ref, EditorSave: optimistic}
-			if test.before != nil {
+			if test.before != nil && optimistic {
 				request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error {
 					test.before(t)
 					return nil
@@ -325,6 +339,9 @@ func TestDocumentPointConcurrentFallbackReasons(t *testing.T) {
 				profile: &documentUpdateImageProfile{request: request, scope: MutationScope{Resources: []string{ref}}}}
 			defer edit.release()
 			err := edit.prepare(ctx, nil, func(data *domain.Bootstrap) (string, error) {
+				if test.before != nil && !optimistic {
+					test.before(t)
+				}
 				if test.unchanged {
 					return ref, ErrNoMutation
 				}
@@ -554,6 +571,16 @@ func TestDocumentSaveStaleInstalledSourceRefusesScopedWriter(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	ctx, trace := newMutationTrace(t.Context(), time.Now())
+	ctx = WithMetadataOutputOwner(ctx, func(close func()) bool { t.Cleanup(close); return true })
+	staleProfile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref}}
+	handled, err := view.writeResidentDocument(ctx, workspace, "document.updated", nil, staleProfile, func(*domain.Bootstrap) (string, error) {
+		t.Fatal("callback used stale metadata")
+		return "", nil
+	}, false, &residentWriteOutcome{})
+	if handled || err != nil || trace.fallbackReason != "generation-behind-the-stored-stamp" || trace.lockHeld != 0 {
+		t.Fatalf("handled=%v reason=%s lock=%v err=%v", handled, trace.fallbackReason, trace.lockHeld, err)
 	}
 	profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}}
 	t.Run("retry the changed document only", func(t *testing.T) {

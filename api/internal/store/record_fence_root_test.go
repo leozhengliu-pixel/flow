@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Reference body from before the root checks shared a statement.
@@ -32,15 +34,156 @@ func TestMySQLRootVersionDifferential(t *testing.T) {
 	checkRootVersions(t, "mysql")
 }
 
-func checkRootVersions(t *testing.T, dialect string) {
-	current := metadataRootVersionTrigger(dialect, "UPDATE")
+func TestPostgresRootVersionDifferential(t *testing.T) {
+	driver := strings.ToLower(os.Getenv("FLOW_TEST_DATABASE_DRIVER"))
+	if driver != "postgres" && driver != "postgresql" {
+		t.Skip("PostgreSQL root version trigger")
+	}
+	current := metadataRootVersionTrigger("postgres", "UPDATE")
 	if n := strings.Count(current, "INSERT INTO metadata_field_versions"); n != 1 {
 		t.Errorf("root version statements = %d, want one", n)
 	}
-	if dialect == "mysql" && (strings.Count(current, "CONVERT(") != 2 || strings.Count(current, "JSON_VALID(") != 2) {
-		t.Error("expected one conversion and validation per root")
+	if n := strings.Count(current, "flow_utf8("); n != 2 {
+		t.Errorf("flow_utf8 calls = %d, want two", n)
 	}
-	values := []any{
+	ctx := t.Context()
+	repo, err := OpenDatabaseContext(ctx, preparationDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	values := rootVersionTestValues()
+	type row struct {
+		key, field string
+		version    int
+	}
+	raw := func(value any) []byte {
+		if b, ok := value.([]byte); ok {
+			return b
+		}
+		return []byte(value.(string))
+	}
+	setupSchema := func(schema, body string) {
+		t.Helper()
+		conn, err := repo.db.DB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_, _ = conn.ExecContext(context.Background(), "SET search_path TO DEFAULT")
+			_ = conn.Close()
+		}()
+		exec := func(q string) {
+			t.Helper()
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec("CREATE SCHEMA " + schema)
+		exec("SET search_path TO " + schema + ", public")
+		exec("CREATE TABLE workspace_states(workspace_key TEXT, data BYTEA)")
+		exec(metadataFieldVersionSchema("VARCHAR(191)"))
+		exec("ALTER TABLE metadata_field_versions ADD seq BIGSERIAL")
+		exec("CREATE FUNCTION capture_fn() RETURNS TRIGGER AS $$ BEGIN " + body + " RETURN NULL; END; $$ LANGUAGE plpgsql")
+		exec("CREATE TRIGGER capture AFTER UPDATE ON workspace_states FOR EACH ROW EXECUTE FUNCTION capture_fn()")
+	}
+	setupSchema("root_old", separateRootVersions("postgres"))
+	setupSchema("root_new", current)
+
+	openRunner := func(schema string) (func(any, any) ([]row, string), func()) {
+		conn, err := repo.db.DB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := conn.ExecContext(ctx, q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec("SET search_path TO " + schema + ", public")
+		exec("BEGIN")
+		closeFn := func() {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			_, _ = conn.ExecContext(context.Background(), "SET search_path TO DEFAULT")
+			_ = conn.Close()
+		}
+		run := func(before, after any) ([]row, string) {
+			exec("DELETE FROM metadata_field_versions")
+			exec("DELETE FROM workspace_states")
+			// Two identical transitions exercise both insert and conflict paths.
+			a, b := raw(before), raw(after)
+			exec("INSERT INTO workspace_states VALUES ('ws',$1),('ws',$2)", a, a)
+			exec("SAVEPOINT step")
+			var code string
+			if _, err := conn.ExecContext(ctx, "UPDATE workspace_states SET data=$1", b); err != nil {
+				exec("ROLLBACK TO SAVEPOINT step")
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || (pgErr.Code != "22P02" && pgErr.Code != "22021") {
+					t.Fatalf("%q -> %q: %v", before, after, err)
+				}
+				code = pgErr.Code
+			}
+			exec("RELEASE SAVEPOINT step")
+			rows, err := conn.QueryContext(ctx, "SELECT workspace_key,field,version FROM metadata_field_versions ORDER BY seq")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var result []row
+			for rows.Next() {
+				var r row
+				if err := rows.Scan(&r.key, &r.field, &r.version); err != nil {
+					t.Fatal(err)
+				}
+				result = append(result, r)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return result, code
+		}
+		return run, closeFn
+	}
+
+	// Before repair mode, invalid UTF-8 fails identically in both triggers.
+	oldPre, closeOldPre := openRunner("root_old")
+	newPre, closeNewPre := openRunner("root_new")
+	for _, invalid := range []any{[]byte("{\"teams\":\"\xff\"}"), []byte("{\"integrationDeliveries\":[\"\xff\"]}")} {
+		for _, pair := range [][2]any{{invalid, "{}"}, {"{}", invalid}} {
+			want, oldErr := oldPre(pair[0], pair[1])
+			got, newErr := newPre(pair[0], pair[1])
+			if oldErr != "22021" || newErr != oldErr || !slices.Equal(want, got) {
+				t.Fatalf("pre-repair %q -> %q: versions %v err %q, want %v err %q", pair[0], pair[1], got, newErr, want, oldErr)
+			}
+		}
+	}
+	closeOldPre()
+	closeNewPre()
+
+	// Enable flow_utf8 repair so malformed UTF-8 inside valid JSON strings
+	// exercises the trigger path as well as malformed JSON errors.
+	if _, err := repo.db.DB.ExecContext(ctx, "SELECT flow_utf8_enable_repair()"); err != nil {
+		t.Fatal(err)
+	}
+	old, closeOld := openRunner("root_old")
+	defer closeOld()
+	next, closeNext := openRunner("root_new")
+	defer closeNext()
+	for _, before := range values {
+		for _, after := range values {
+			want, oldErr := old(before, after)
+			got, newErr := next(before, after)
+			if oldErr != newErr || !slices.Equal(want, got) {
+				t.Fatalf("%T %q -> %T %q: versions %v error %q, want %v error %q", before, before, after, after, got, newErr, want, oldErr)
+			}
+		}
+	}
+}
+
+func rootVersionTestValues() []any {
+	return []any{
 		"", "{bad", []byte("{bad"), "{other", "{teams:[]}", `{"teams":[],}`,
 		[]byte("{}\x00a"), []byte("{}\x00b"), []byte{0xff}, "{}",
 		`{"teams":[1.0]}`, `{"teams":[1]}`, `{"teams":"雪"}`, `{"teams":"\u96ea"}`,
@@ -54,6 +197,17 @@ func checkRootVersions(t *testing.T, dialect string) {
 		[]byte("{\"integrationDeliveries\":[\"\xff\"]}"), "{\"teams\":\"\xff\"}",
 		`{"users":[],"states":[1],"labels":{},"workspaceSettings":{},"teamSettings":[],"projectStatuses":[]}`,
 	}
+}
+
+func checkRootVersions(t *testing.T, dialect string) {
+	current := metadataRootVersionTrigger(dialect, "UPDATE")
+	if n := strings.Count(current, "INSERT INTO metadata_field_versions"); n != 1 {
+		t.Errorf("root version statements = %d, want one", n)
+	}
+	if dialect == "mysql" && (strings.Count(current, "CONVERT(") != 2 || strings.Count(current, "JSON_VALID(") != 2) {
+		t.Error("expected one conversion and validation per root")
+	}
+	values := rootVersionTestValues()
 	if dialect == "mysql" {
 		// Valid text with an unrelated key too large for binary JSON.
 		values = append(values, `{"`+strings.Repeat("k", 65536)+`":0,"teams":[1]}`)

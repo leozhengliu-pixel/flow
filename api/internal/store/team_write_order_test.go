@@ -248,18 +248,21 @@ func TestTeamPurgeSQLiteSpillKeyOrder(t *testing.T) {
 }
 
 func TestTeamPurgeCounterOrder(t *testing.T) {
-	repo, err := OpenSQLite(filepath.Join(t.TempDir(), "counts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer repo.Close()
-	tx, err := repo.db.BeginTx(t.Context(), nil)
+	f := journalScaleDatabase(t)
+	tx, err := f.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
 	first := issueStatsKey{Scope: "project", ID: "a", State: "c"}
 	second := issueStatsKey{Scope: "project", ID: "a\x00b", State: "z"}
+	if compareIssueStatsKeys(first, second) >= 0 {
+		t.Fatal("tuple comparator placed NUL-containing key before shorter ID")
+	}
+	if f.dialect == "postgres" {
+		// PostgreSQL VARCHAR rejects NUL bytes; keep SQL execution on valid UTF-8.
+		second.ID = "ab"
+	}
 	var order []string
 	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 		if strings.HasPrefix(q, "INSERT INTO issue_scope_counts(") {
@@ -268,7 +271,7 @@ func TestTeamPurgeCounterOrder(t *testing.T) {
 			}
 		}
 	})
-	if err := applyIssueStats(ctx, tx, "workspace", map[issueStatsKey]int64{second: 1, first: 1}); err != nil {
+	if err := applyIssueStats(ctx, tx, f.data.Workspace.URLKey, map[issueStatsKey]int64{second: 1, first: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(order, []string{first.ID, second.ID}) {

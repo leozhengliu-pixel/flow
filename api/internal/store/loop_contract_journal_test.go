@@ -2,10 +2,8 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -16,19 +14,10 @@ import (
 func TestLoopContractRepairsJournalBeforeCallback(t *testing.T) {
 	for _, mode := range []string{"no-coordinator", "after-preflight"} {
 		t.Run(mode, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "contract.db")
-			repo, err := OpenSQLiteTestFixture(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer repo.Close()
-			db, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
+			f := journalScaleDatabase(t)
+			repo := f.SQLiteStore
 			ctx := WithColdWork(t.Context(), "loop-output-contract")
-			workspace := repo.Bootstrap().Workspace.URLKey
+			workspace := f.data.Workspace.URLKey
 			loop := domain.Loop{ID: "loop_journal", Instructions: "before"}
 			if err := repo.MutateWorkspace(ctx, workspace, "loop.created", loop.ID, nil, func(data *domain.Bootstrap) error {
 				data.Loops = append(data.Loops, loop)
@@ -43,8 +32,13 @@ func TestLoopContractRepairsJournalBeforeCallback(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.ExecContext(ctx, "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='loops' AND record_key=?", raw, workspace, loop.ID); err != nil {
+				if _, err := f.db.DB.ExecContext(ctx, rewriteSQL("UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='loops' AND record_key=?", f.dialect), raw, workspace, loop.ID); err != nil {
 					t.Fatal(err)
+				}
+				if repo.RecordJournalCapture() == RecordJournalCaptureApplication {
+					if count, err := repo.ScheduleRecordJournalResync(ctx, workspace); err != nil || count != 1 {
+						t.Fatalf("schedule resync: %d %v", count, err)
+					}
 				}
 				if err := checkRecordJournalCoverage(ctx, repo.db, workspace); !errors.Is(err, ErrRecordJournalCoverage) {
 					t.Fatalf("expected uncovered edit, got %v", err)
@@ -62,7 +56,7 @@ func TestLoopContractRepairsJournalBeforeCallback(t *testing.T) {
 					return apply()
 				}))
 			}
-			err = repo.MutateWorkspace(ctx, workspace, "loop.output_contract", loop.ID, nil, func(data *domain.Bootstrap) error {
+			err := repo.MutateWorkspace(ctx, workspace, "loop.output_contract", loop.ID, nil, func(data *domain.Bootstrap) error {
 				callbacks++
 				if len(data.Loops) != 1 || data.Loops[0].Instructions != "after" {
 					t.Fatal("stale loop reached callback")
@@ -80,7 +74,7 @@ func TestLoopContractRepairsJournalBeforeCallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			var events int
-			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE event_type='loop.output_contract' AND aggregate_id=?`, loop.ID).Scan(&events); err != nil || events != 1 {
+			if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='loop.output_contract' AND aggregate_id=?`, f.data.Workspace.ID, loop.ID).Scan(&events); err != nil || events != 1 {
 				t.Fatalf("events=%d err=%v", events, err)
 			}
 		})
