@@ -24,10 +24,6 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 			if cache, ok := s.coordinator.(sharedResultCache); ok && cache.SharedCacheEnabled() && cache.SharedCacheViewerEnabled() {
 				// Keep flights separate. A live fill may need the connection
 				// held by this snapshot. Read the profile even on cache hits.
-				user, err := s.authUserByID(ctx, userID)
-				if err != nil {
-					return domain.User{}, issueQueryMembership{}, err
-				}
 				key := cache.SharedCacheKey(workspace, "viewer", "snapshot.1", workspaceID, userID, epoch)
 				ctx = coordination.WithoutCacheFillWait(ctx)
 				membership, err := s.cachedIssueMembership(ctx, cache, key, workspaceID, userID, func(ctx context.Context) bool {
@@ -35,6 +31,10 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 					// independent live probe here could exhaust the pool.
 					return s.searchViewerEpoch(ctx, workspace, workspaceID) == epoch
 				})
+				if err != nil {
+					return domain.User{}, issueQueryMembership{}, err
+				}
+				user, err := s.authUserByID(ctx, userID)
 				return user, membership, err
 			}
 		} else if cache := s.sharedResults(ctx); cache != nil && cache.SharedCacheViewerEnabled() {

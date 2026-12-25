@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Search returns 403 for missing workspace membership with viewer caching enabled or disabled.
 - Priority edits check current cycle settings before assigning a started issue.
 - Documents keep accepted collaborative edits and their attribution when an editor leaves the workspace.
 - Document saves support older workspaces with inline teams, projects or documents and use the workspace defaults for unset sign-in settings.
