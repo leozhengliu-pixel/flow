@@ -274,6 +274,12 @@ func TestPointProjectResourceSessionRevoked(t *testing.T) {
 // elsewhere. Only the registration's workspace advances its policy epoch.
 func pointProjectApplicationFixture(t *testing.T) (context.Context, scaleFixture, *SQLiteStore, string, func() error) {
 	t.Helper()
+	ctx, f, view, workspace, revoke, _, _ := pointProjectApplicationHomeFixture(t)
+	return ctx, f, view, workspace, revoke
+}
+
+func pointProjectApplicationHomeFixture(t *testing.T) (context.Context, scaleFixture, *SQLiteStore, string, func() error, string, func() error) {
+	t.Helper()
 	f, _, workspace := coldIncrementalFixture(t)
 	ctx := ContextWithActor(t.Context(), f.data.Viewer)
 	other, err := f.CreateWorkspace(ctx, "Resource policy fixture", idgen.New("resource-policy-"), "us")
@@ -281,8 +287,19 @@ func pointProjectApplicationFixture(t *testing.T) (context.Context, scaleFixture
 		t.Fatal(err)
 	}
 	home := other.Workspace.URLKey
-	t.Cleanup(func() {
+	var deleted bool
+	purge := func() error {
 		if err := f.DeleteWorkspace(context.Background(), home); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	}
+	t.Cleanup(func() {
+		if deleted {
+			return
+		}
+		if err := purge(); err != nil {
 			t.Error(err)
 		}
 	})
@@ -317,8 +334,9 @@ func pointProjectApplicationFixture(t *testing.T) (context.Context, scaleFixture
 		tx := beginFenceTx(t, f.SQLiteStore)
 		journalScalePut(t, tx, home, "oauthApplications", app.ID, app)
 		return tx.Commit()
-	}
+	}, other.Workspace.ID, purge
 }
+
 func TestPointProjectResourceApplicationHome(t *testing.T) {
 	ctx, f, view, workspace, revoke := pointProjectApplicationFixture(t)
 	const project = "ci-project-05"
@@ -338,4 +356,38 @@ func TestPointProjectResourceApplicationHome(t *testing.T) {
 		t.Fatalf("callbacks=%d events=%d err=%v", callbacks, events, err)
 	}
 	requirePointResources(t, documentPointStoredProject(t, f, project), "first")
+}
+
+func TestPointProjectRegistrationEpoch(t *testing.T) {
+	const project = "ci-project-05"
+	for _, action := range []string{"add", "create", "purge"} {
+		t.Run(action, func(t *testing.T) {
+			ctx, f, view, workspace, _, homeID, purge := pointProjectApplicationHomeFixture(t)
+			if action == "purge" {
+				err := pointProjectAdd(ctx, view, workspace, project, "denied", purge)
+				if !errors.Is(err, ErrAuthForbidden) {
+					t.Fatalf("deleted home: %v", err)
+				}
+				requirePointResources(t, documentPointStoredProject(t, f, project))
+				return
+			}
+			if _, err := f.db.ExecContext(ctx, "DELETE FROM workspace_authz_epochs WHERE workspace_id=?", homeID); err != nil {
+				t.Fatal(err)
+			}
+			if action == "create" {
+				if err := pointProjectCreate(ctx, view, workspace, "registered-project", nil); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := pointProjectAdd(ctx, view, workspace, project, "allowed", nil); err != nil {
+					t.Fatal(err)
+				}
+				requirePointResources(t, documentPointStoredProject(t, f, project), "allowed")
+			}
+			var epoch int64
+			if err := f.db.QueryRowContext(ctx, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?", homeID).Scan(&epoch); err != nil || epoch != 0 {
+				t.Fatalf("initial home epoch=%d err=%v", epoch, err)
+			}
+		})
+	}
 }
