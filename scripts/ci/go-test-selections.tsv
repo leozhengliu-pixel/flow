@@ -600,6 +600,8 @@ dialect	./cmd/server	TestIssueUnknownReferences
 dialect	./cmd/server	TestIssueUpdateAdmissionRace
 dialect	./cmd/server	TestIssueUpdateConcurrentSiblings
 dialect	./cmd/server	TestIssueUpdateDatabaseOutage
+dialect	./cmd/server	TestIssueUpdateInlineReferences
+dialect	./cmd/server	TestIssueUpdateInstalledCycleAutomation
 dialect	./cmd/server	TestIssueUpdateOnLaggingReplica
 dialect	./cmd/server	TestIssueUpdateReadsByKey
 dialect	./cmd/server	TestIssueUpdateRestartsUsedUp
@@ -2152,6 +2154,7 @@ dialect	./internal/store	TestIssueRowInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueRowOwnership
 dialect	./internal/store	TestIssueRowWriteCommitLost
 dialect	./internal/store	TestIssueRowWriteCommitRefused
+dialect	./internal/store	TestIssueRowWriteConcurrentWorkspaceWriter
 dialect	./internal/store	TestIssueRowWriteCopyAndFallbackParity
 dialect	./internal/store	TestIssueRowWriteDetectsMetadataChangeBeforeLock
 dialect	./internal/store	TestIssueRowWriteHoldsReferences
@@ -2160,6 +2163,9 @@ dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision
 dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
 dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
+dialect	./internal/store	TestIssueRowWriteReleasesInstalledSource
+dialect	./internal/store	TestIssueRowWriteSplitMilestones
+dialect	./internal/store	TestIssueRowWriteUnusableReferences
 dialect	./internal/store	TestIssueRowWriteUsesInstalledCopyWhenCurrent
 dialect	./internal/store	TestIssueRowWriteWithoutWorkspaceLock
 dialect	./internal/store	TestIssueSearchCandidateProjectionDifferential

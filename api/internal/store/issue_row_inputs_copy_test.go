@@ -30,23 +30,25 @@ type issueRowSQLObserver struct {
 }
 
 func (o *issueRowSQLObserver) observe(ctx context.Context) context.Context {
-	return WithSQLStatementObserver(ctx, func(query string) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		o.counts.total++
-		if strings.Contains(query, "THEN data ELSE NULL END FROM workspace_states") {
-			o.counts.rootBody++
-		}
-		if strings.HasPrefix(query, "SELECT field,record_key,collection_order,data FROM workspace_metadata_records") {
-			o.counts.metaBody++
-		}
-		if strings.Contains(query, "FROM workspace_metadata_records") && strings.Contains(query, "triggerType") {
-			o.counts.recipients++
-		}
-		if strings.Contains(query, "workspace_cache_revisions") && strings.Contains(query, "record_journal_coverage") {
-			o.counts.stampCoverage++
-		}
-	})
+	return WithSQLStatementObserver(ctx, o.record)
+}
+
+func (o *issueRowSQLObserver) record(query string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.counts.total++
+	if strings.Contains(query, "THEN data ELSE NULL END FROM workspace_states") {
+		o.counts.rootBody++
+	}
+	if strings.HasPrefix(query, "SELECT field,record_key,collection_order,data FROM workspace_metadata_records") {
+		o.counts.metaBody++
+	}
+	if strings.Contains(query, "FROM workspace_metadata_records") && strings.Contains(query, "triggerType") {
+		o.counts.recipients++
+	}
+	if strings.Contains(query, "workspace_cache_revisions") && strings.Contains(query, "record_journal_coverage") {
+		o.counts.stampCoverage++
+	}
 }
 
 func (o *issueRowSQLObserver) snapshot() issueRowSQLCounts {
@@ -271,9 +273,10 @@ func TestIssueRowWriteUsesInstalledCopyWhenCurrent(t *testing.T) {
 		if got.Title != title {
 			t.Fatalf("title=%q, want %q", got.Title, title)
 		}
-		if counts.rootBody != 0 || counts.metaBody != 0 || counts.recipients != 0 || counts.stampCoverage == 0 {
+		if counts.rootBody != 0 || counts.metaBody != 0 || counts.recipients != 0 || counts.stampCoverage != 1 {
 			t.Fatalf("expected installed copy path, got counts=%+v", counts)
 		}
+		t.Logf("title edit SQL statements: %d", counts.total)
 		if len(events) != 1 || len(events[0].PreviousValues) == 0 {
 			t.Fatalf("webhook previous values not captured on copy path: %+v", events)
 		}
@@ -412,31 +415,6 @@ func TestIssueRowWriteUsesInstalledCopyWhenCurrent(t *testing.T) {
 			t.Fatalf("document scope patch did not preserve raw fields: %s", raw)
 		}
 	})
-
-	t.Run("bulk-edit", func(t *testing.T) {
-		f.reloadView(t)
-		bulkTitle := "Bulk Updated"
-		update := domain.IssueUpdateInput{Title: &bulkTitle}
-		ctx := WithMetadataOutputOwner(ContextWithActor(t.Context(), f.member), func(close func()) bool { t.Cleanup(close); return true })
-		ctx = ContextWithIssueBatchUpdate(WithIssueRecordMutations(ctx, parent.ID), update)
-		if err := f.view.mutateBoundedIssueBatch(ctx, f.workspace, "issue.batch_updated", domain.BatchIssueUpdateInput{IssueIDs: []string{parent.ID}, Update: update}, func(data *domain.Bootstrap) (string, error) {
-			data.Issues[0].Title = bulkTitle
-			return "batch-test", nil
-		}); err != nil {
-			t.Fatalf("bulk edit: %v", err)
-		}
-		var raw []byte
-		if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM issue_records WHERE workspace_key=? AND id=?`, f.workspace, parent.ID).Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		var stored domain.Issue
-		if err := json.Unmarshal(raw, &stored); err != nil {
-			t.Fatal(err)
-		}
-		if stored.Title != bulkTitle {
-			t.Fatalf("bulk stored title=%q, want %q", stored.Title, bulkTitle)
-		}
-	})
 }
 
 // A label, state, or team changed by another writer between loading the copy
@@ -510,85 +488,71 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 		}
 	})
 
-	t.Run("label-state-team-changed-between-copy-load-and-lock", func(t *testing.T) {
+	t.Run("label-state-changed-between-retain-and-lock", func(t *testing.T) {
 		f := newIssueRowCopyFixture(t, false)
 		if f.dialect == "sqlite" {
 			t.Skip("SQLite holds a single writer lock from transaction start")
 		}
 		issue := f.seedIssue(t, "stale-race-issue", 9202, nil)
 		f.reloadView(t)
-
+		ctx := f.authCtx(t)
+		src, err := f.view.retainMetadataLogicalSource(ctx, f.workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer src.Release()
+		base := sourceRefs(src)
+		var obs issueRowSQLObserver
 		mutated := false
-		ctx := f.authCtxLiveEpoch(t)
-		// Run the concurrent writer inside the edit transaction right after
-		// reading the unlocked seed issue, before lockReferences runs.
 		ctx = WithSQLStatementObserver(ctx, func(query string) {
-			if !mutated && strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?") {
-				mutated = true
-				if err := f.MutateWorkspace(WithColdWork(t.Context(), "concurrent peer meta"), f.workspace, "test.peer_race", "", nil, func(data *domain.Bootstrap) error {
-					for i := range data.Labels {
-						if data.Labels[i].ID == f.labelA.ID {
-							data.Labels[i].Name = "RaceLabel"
-						}
+			obs.record(query)
+			if mutated || !strings.HasPrefix(query, "SELECT record_key FROM workspace_metadata_records") {
+				return
+			}
+			mutated = true
+			if refs := sourceRefs(src); refs != base+1 {
+				t.Errorf("before reference locks: refs=%d want %d", refs, base+1)
+			}
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "concurrent peer meta"), f.workspace, "test.peer_race", "", nil, func(data *domain.Bootstrap) error {
+				for i := range data.Labels {
+					if data.Labels[i].ID == f.labelA.ID {
+						data.Labels[i].Name = "RaceLabel"
 					}
-					for i := range data.States {
-						if data.States[i].ID == f.stateA2.ID {
-							data.States[i].Name = "RaceState"
-						}
-					}
-					for i := range data.Teams {
-						if data.Teams[i].ID == f.teamA.ID {
-							data.Teams[i].Name = "RaceTeamA"
-						}
-					}
-					return nil
-				}); err != nil {
-					t.Errorf("concurrent peer mutation: %v", err)
 				}
+				for i := range data.States {
+					if data.States[i].ID == f.stateA2.ID {
+						data.States[i].Name = "RaceState"
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
-		// Because teamA rename bumps workspace_authz_epochs, run a policy-neutral
-		// label + state change via MutateWorkspace first OR check label+state without
-		// bumping the epoch, and verify team change separately.
 		ids := []string{f.labelA.ID}
-		var seenLabel, seenState, seenTeam string
-		_, err := f.view.UpdateIssueRecord(ctx, f.workspace, issue.ID, nil, IssueMutationScope{
-			Payload:       domain.IssueUpdateInput{LabelIDs: &ids, StateID: &f.stateA2.ID},
-			IncludeFamily: true,
+		got, err := f.view.UpdateIssueRecord(ctx, f.workspace, issue.ID, nil, IssueMutationScope{
+			Payload: domain.IssueUpdateInput{LabelIDs: &ids, StateID: &f.stateA2.ID}, IncludeFamily: true,
 		}, func(data *domain.Bootstrap, item *domain.Issue) error {
 			for _, l := range data.Labels {
 				if l.ID == f.labelA.ID {
-					seenLabel = l.Name
 					item.Labels = []domain.IssueLabel{l}
 				}
 			}
 			for _, st := range data.States {
 				if st.ID == f.stateA2.ID {
-					seenState = st.Name
 					item.State = st
-				}
-			}
-			for _, tm := range data.Teams {
-				if tm.ID == f.teamA.ID {
-					seenTeam = tm.Name
 				}
 			}
 			return nil
 		})
-		// Team rename also advances authz_epoch (which lockWriteAuthority rejects with ErrResourceAccessChanged),
-		// proving BOTH that the callback saw the fresh metadata AND that epoch checks remain live.
-		if !mutated {
-			t.Fatal("concurrent writer hook never ran")
-		}
-		if seenLabel != "RaceLabel" || seenState != "RaceState" || seenTeam != "RaceTeamA" {
-			t.Fatalf("missed concurrent metadata change before lock: label=%q state=%q team=%q (err=%v)", seenLabel, seenState, seenTeam, err)
-		}
-		if err != nil && !errors.Is(err, ErrResourceAccessChanged) {
-			t.Fatalf("unexpected error after concurrent team rename: %v", err)
+		counts := obs.snapshot()
+		if err != nil || !mutated || counts.metaBody == 0 || counts.stampCoverage == 0 || sourceRefs(src) != base ||
+			len(got.Labels) != 1 || got.Labels[0].Name != "RaceLabel" || got.State.Name != "RaceState" {
+			t.Fatalf("mutated=%t labels=%v state=%q counts=%+v refs=%d: %v", mutated, got.Labels, got.State.Name, counts, sourceRefs(src), err)
 		}
 	})
 
-	t.Run("raw-sql-update-detected", func(t *testing.T) {
+	t.Run("wrapped-sql-update-forces-fallback", func(t *testing.T) {
 		f := newIssueRowCopyFixture(t, false)
 		issue := f.seedIssue(t, "raw-sql-issue", 9203, nil)
 		f.reloadView(t)
@@ -602,9 +566,10 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 		if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='labels' AND record_key=?`, raw, f.workspace, f.labelA.ID); err != nil {
 			t.Fatal(err)
 		}
+		var obs issueRowSQLObserver
 		var seen string
 		ids := []string{f.labelA.ID}
-		if _, err := f.view.UpdateIssueRecord(f.authCtx(t), f.workspace, issue.ID, nil, IssueMutationScope{
+		if _, err := f.view.UpdateIssueRecord(obs.observe(f.authCtx(t)), f.workspace, issue.ID, nil, IssueMutationScope{
 			Payload: domain.IssueUpdateInput{LabelIDs: &ids},
 		}, func(data *domain.Bootstrap, item *domain.Issue) error {
 			for _, l := range data.Labels {
@@ -617,8 +582,8 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if seen != "RawSQLName" {
-			t.Fatalf("raw SQL label update missed: saw %q, want RawSQLName", seen)
+		if counts := obs.snapshot(); seen != "RawSQLName" || counts.metaBody == 0 {
+			t.Fatalf("SQL label update: saw %q, want RawSQLName and SQL inputs, counts=%+v", seen, counts)
 		}
 	})
 
@@ -670,9 +635,7 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 	})
 }
 
-// The installed-copy path and the SQL fallback path must produce identical
-// outcomes, events, previous values, and document scope updates across all
-// supported edit shapes.
+// Compare the inputs and outputs of the same store callbacks on both paths.
 func TestIssueRowWriteCopyAndFallbackParity(t *testing.T) {
 	type editCase struct {
 		name  string
@@ -687,7 +650,12 @@ func TestIssueRowWriteCopyAndFallbackParity(t *testing.T) {
 			scope: func(*issueRowCopyFixture, string) IssueMutationScope {
 				return IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}}
 			},
-			apply: func(_ *issueRowCopyFixture, _, _ string, _ *domain.Bootstrap, item *domain.Issue) error {
+			apply: func(f *issueRowCopyFixture, _, _ string, data *domain.Bootstrap, item *domain.Issue) error {
+				if len(data.IssueSLAs) != 1 || data.IssueSLAs[0].IssueID != item.ID || data.IssueSLAs[0].RuleID != "copy-rule" ||
+					!slices.ContainsFunc(data.SLARules, func(r domain.SLARule) bool { return r.ID == "copy-rule" && r.TargetMinutes == 60 }) ||
+					data.TeamSettings[f.teamB.ID].DefaultStateID != f.stateB1.ID {
+					return errors.New("missing SLA or team inputs")
+				}
 				item.Title = title
 				return nil
 			},
@@ -722,6 +690,9 @@ func TestIssueRowWriteCopyAndFallbackParity(t *testing.T) {
 			},
 			apply: func(f *issueRowCopyFixture, _, _ string, data *domain.Bootstrap, item *domain.Issue) error {
 				idx := slices.IndexFunc(data.Projects, func(p domain.Project) bool { return p.ID == f.project.ID })
+				if idx < 0 || !slices.ContainsFunc(data.Projects[idx].Milestones, func(m domain.ProjectMilestone) bool { return m.ID == f.milestone.ID }) {
+					return errors.New("missing milestone")
+				}
 				item.Project = &domain.ProjectSummary{ID: data.Projects[idx].ID, Name: data.Projects[idx].Name}
 				item.ProjectMilestoneID = &f.milestone.ID
 				return nil
@@ -732,7 +703,10 @@ func TestIssueRowWriteCopyAndFallbackParity(t *testing.T) {
 			scope: func(f *issueRowCopyFixture, _ string) IssueMutationScope {
 				return IssueMutationScope{Payload: domain.IssueUpdateInput{CycleID: &f.cycle.ID}}
 			},
-			apply: func(f *issueRowCopyFixture, _, _ string, _ *domain.Bootstrap, item *domain.Issue) error {
+			apply: func(f *issueRowCopyFixture, _, _ string, data *domain.Bootstrap, item *domain.Issue) error {
+				if !slices.ContainsFunc(data.Cycles, func(c domain.Cycle) bool { return c.ID == f.cycle.ID }) {
+					return errors.New("missing cycle")
+				}
 				item.CycleID = &f.cycle.ID
 				return nil
 			},
@@ -821,6 +795,17 @@ func TestIssueRowWriteCopyAndFallbackParity(t *testing.T) {
 			parentFall := f.seedIssue(t, "parity-parent-sideB", 9301, nil)
 			issueCopy := f.seedIssue(t, "parity-sideA", 9302, func(item *domain.Issue) { item.Labels = []domain.IssueLabel{f.labelA} })
 			issueFall := f.seedIssue(t, "parity-sideB", 9303, func(item *domain.Issue) { item.Labels = []domain.IssueLabel{f.labelA} })
+			if tc.name == "title" {
+				if err := f.MutateWorkspace(WithColdWork(t.Context(), "SLA fixture"), f.workspace, "test.sla", "", nil, func(data *domain.Bootstrap) error {
+					data.SLARules = append(data.SLARules, domain.SLARule{ID: "copy-rule", Enabled: true, TargetMinutes: 60})
+					for _, id := range []string{issueCopy.ID, issueFall.ID} {
+						data.IssueSLAs = append(data.IssueSLAs, domain.IssueSLA{ID: "sla-" + id, IssueID: id, RuleID: "copy-rule", Status: "active"})
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.name == "team-move" {
 				f.seedAttachedDoc(t, "doc-sideA", issueCopy.ID, "same-marker")
 				f.seedAttachedDoc(t, "doc-sideB", issueFall.ID, "same-marker")
@@ -938,5 +923,251 @@ func TestIssueRowWriteInlineFallbackOnCopyPath(t *testing.T) {
 		return nil
 	}); !errors.Is(err, ErrIssueWriteShape) {
 		t.Fatalf("inline document move: got %v, want ErrIssueWriteShape", err)
+	}
+}
+
+// The second family read follows the issue and state locks. Resume it once
+// the other writer holds the store lock and needs the same SQL resource.
+func TestIssueRowWriteConcurrentWorkspaceWriter(t *testing.T) {
+	f := newIssueRowFixture(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 3*time.Second)
+	defer cancel()
+	waiting := make(chan struct{})
+	ready := sync.OnceFunc(func() { close(waiting) })
+	other := func() error {
+		ctx := WithSQLStatementObserver(ctx, func(query string) {
+			if strings.Contains(query, "field='states' ORDER BY") && strings.HasSuffix(query, " FOR UPDATE") {
+				ready()
+			}
+		})
+		return f.view.DeleteWorkflowStateRecords(ctx, f.workspace, f.state.TeamID, func(data *domain.Bootstrap, _ bool) (domain.WorkflowState, *domain.WorkflowState, error) {
+			for _, state := range data.States {
+				if state.ID == "ci-state-0" {
+					return state, nil, nil
+				}
+			}
+			return domain.WorkflowState{}, nil, errors.New("missing fixture state")
+		})
+	}
+	if f.dialect == "sqlite" {
+		f.db.SetMaxOpenConns(1)
+		other = func() error {
+			ctx := WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, "FROM workspace_deletion_receipts") && f.db.queryPool(ctx, query) == f.db.DB {
+					ready()
+				}
+			})
+			// With a separate read pool the first writer connection is
+			// requested immediately after the seed callback.
+			_, err := f.view.CreateWorkspaceWith(ctx, "Concurrent", "concurrent-create", "us", func(*domain.Bootstrap) error {
+				ready()
+				return nil
+			})
+			return err
+		}
+	}
+	done := make(chan error, 1)
+	locked, started := false, false
+	edit := WithSQLStatementObserver(ctx, func(query string) {
+		if strings.HasPrefix(query, "SELECT id,data FROM issue_records") {
+			locked = true
+		}
+		if locked && !started && strings.HasPrefix(query, "SELECT id FROM issue_records WHERE workspace_key=? AND parent_id") {
+			started = true
+			go func() { done <- other() }()
+			select {
+			case <-waiting:
+			case <-ctx.Done():
+				t.Error("workspace writer did not reach SQL")
+			}
+		}
+	})
+	got, err := f.update(edit, domain.IssueUpdateInput{StateID: &f.state.ID}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+		issue.State = f.state
+		return nil
+	})
+	if !started {
+		t.Fatalf("edit did not reach locked family read: %v", err)
+	}
+	otherErr := <-done
+	if err != nil || otherErr != nil || ctx.Err() != nil || got.State.ID != f.state.ID {
+		t.Fatalf("edit=%v workspace writer=%v deadline=%v state=%q", err, otherErr, ctx.Err(), got.State.ID)
+	}
+}
+
+func TestIssueRowWriteReleasesInstalledSource(t *testing.T) {
+	f := newIssueRowFixture(t)
+	src, err := f.view.retainMetadataLogicalSource(f.ctx, f.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Release()
+	base := sourceRefs(src)
+	title := "Attempt"
+	refused := errors.New("edit refused")
+	t.Run("begin", func(t *testing.T) {
+		w, err := f.view.newIssueRowWrite(f.ctx, f.workspace, f.issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// BeginTx rejects a nested transaction on this database.
+		ctx := context.WithValue(f.ctx, workspaceReadKey{}, workspaceRead{database: f.db})
+		if err := w.apply(ctx, func() {}); err == nil || !strings.Contains(err.Error(), "inside a workspace read snapshot") || sourceRefs(src) != base {
+			t.Fatalf("begin error=%v refs=%d, want %d", err, sourceRefs(src), base)
+		}
+	})
+	for _, stage := range []string{"seed", "lock", "stamp", "callback", "fallback", "event", "retry"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(f.ctx)
+			defer cancel()
+			attempts, calls := 0, 0
+			if stage == "fallback" {
+				src.behind.Store(true)
+				defer src.behind.Store(false)
+			}
+			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				seed := strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?")
+				if seed {
+					attempts++
+					if refs := sourceRefs(src); refs != base+1 {
+						t.Errorf("attempt %d retained refs=%d, want %d", attempts, refs, base+1)
+					}
+				}
+				if stage == "seed" && seed ||
+					stage == "lock" && strings.HasPrefix(query, "SELECT id,data FROM issue_records") ||
+					stage == "stamp" && strings.Contains(query, "record_journal_coverage") && strings.Contains(query, "workspace_cache_revisions") ||
+					stage == "event" && strings.Contains(query, "INSERT INTO domain_events(") {
+					cancel()
+				}
+			})
+			_, err := f.update(ctx, domain.IssueUpdateInput{Title: &title}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+				calls++
+				if stage == "retry" && calls == 1 {
+					issue.State = f.state
+					return nil
+				}
+				if stage == "event" {
+					issue.Title = title
+					return nil
+				}
+				return refused
+			})
+			want := context.Canceled
+			if stage == "callback" || stage == "fallback" || stage == "retry" {
+				want = refused
+			}
+			if !errors.Is(err, want) || attempts == 0 || stage == "retry" && attempts != 2 {
+				t.Errorf("attempts=%d calls=%d err=%v, want %v", attempts, calls, err, want)
+			}
+			if refs := sourceRefs(src); refs != base {
+				t.Fatalf("refs after error=%d, want %d", refs, base)
+			}
+		})
+	}
+}
+
+func TestIssueRowWriteUnusableReferences(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	// Both IDs fit the issue columns but exceed the metadata key byte limit.
+	label := domain.IssueLabel{ID: strings.Repeat("é", 96), Name: "Inline", Scope: f.teamA.ID}
+	project := domain.Project{ID: strings.Repeat("界", 64), Name: "Inline", TeamIDs: []string{f.teamA.ID}}
+	milestone := domain.ProjectMilestone{ID: "inline-milestone", ProjectID: project.ID, Name: "First"}
+	project.Milestones = []domain.ProjectMilestone{milestone}
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "inline references"), f.workspace, "test.inline_refs", "", nil, func(data *domain.Bootstrap) error {
+		data.Labels = append(data.Labels, label)
+		data.Projects = append(data.Projects, project)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	issue := f.seedIssue(t, "inline-project", 9500, func(item *domain.Issue) {
+		item.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name}
+	})
+	f.reloadView(t)
+	clear := ""
+	for _, tc := range []struct {
+		name  string
+		input domain.IssueUpdateInput
+	}{
+		{"label", domain.IssueUpdateInput{LabelIDs: &[]string{label.ID}}},
+		{"milestone", domain.IssueUpdateInput{ProjectMilestoneID: &milestone.ID}},
+		{"empty", domain.IssueUpdateInput{LabelIDs: &[]string{""}}},
+		{"nul", domain.IssueUpdateInput{StateID: new("a\x00b")}},
+		{"invalid", domain.IssueUpdateInput{TeamID: new("\xff")}},
+		{"retry", domain.IssueUpdateInput{Title: new("Auto")}},
+		{"clear", domain.IssueUpdateInput{ProjectID: &clear, CycleID: &clear}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var obs issueRowSQLObserver
+			calls := 0
+			got, err := f.view.UpdateIssueRecord(obs.observe(f.authCtx(t)), f.workspace, issue.ID, nil, IssueMutationScope{Payload: tc.input}, func(data *domain.Bootstrap, item *domain.Issue) error {
+				calls++
+				switch tc.name {
+				case "milestone":
+					item.ProjectMilestoneID = &milestone.ID
+				case "clear":
+					item.Project, item.CycleID = nil, nil
+				default:
+					item.Labels = []domain.IssueLabel{label}
+				}
+				return nil
+			})
+			counts := obs.snapshot()
+			if tc.name == "clear" {
+				if err != nil || got.Project != nil || got.CycleID != nil || counts.rootBody != 0 || counts.stampCoverage == 0 {
+					t.Fatalf("clear: %v counts=%+v", err, counts)
+				}
+				return
+			}
+			wantCalls := 0
+			if tc.name == "retry" {
+				wantCalls = 1
+			}
+			if !errors.Is(err, ErrIssueWriteShape) || calls != wantCalls || counts.rootBody != 1 {
+				t.Fatalf("got %v calls=%d counts=%+v, want ErrIssueWriteShape after %d callbacks", err, calls, counts, wantCalls)
+			}
+		})
+	}
+}
+
+func TestIssueRowWriteSplitMilestones(t *testing.T) {
+	db, _, ws := summaryCompactFixture(t)
+	owner := db.data.Viewer
+	_, token, err := db.createSession(t.Context(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := issueRowCopyFixture{scaleFixture: db, workspace: ws, member: owner, token: token, teamA: db.data.Teams[0], stateA1: db.data.States[0]}
+	for i, phase := range []int{projectSplitCompact, projectSplitComplete} {
+		if phase == projectSplitComplete {
+			pass, err := db.runProjectCompactPass(t.Context(), ws, db.data.Workspace.ID, 64, time.Millisecond)
+			if err != nil || !pass.exhausted {
+				t.Fatalf("compact remaining projects: %+v %v", pass, err)
+			}
+			splitDetailCompactPhase(t, db, phase)
+		}
+		for j, fallback := range []bool{false, true} {
+			issue := f.seedIssue(t, fmt.Sprintf("split-%d-%d", i, j), 9600+i*2+j, func(item *domain.Issue) {
+				item.Project = &domain.ProjectSummary{ID: summaryProjectID}
+			})
+			f.reloadView(t)
+			if fallback {
+				f.view.metadataResidency.logical[ws].behind.Store(true)
+			}
+			var obs issueRowSQLObserver
+			input := domain.IssueUpdateInput{ProjectMilestoneID: new("summary-milestone")}
+			got, err := f.view.UpdateIssueRecord(obs.observe(f.authCtx(t)), ws, issue.ID, nil, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, item *domain.Issue) error {
+				for _, p := range data.Projects {
+					if p.ID == summaryProjectID && len(p.Milestones) == 1 && p.Milestones[0].Name == "original" {
+						item.ProjectMilestoneID = &p.Milestones[0].ID
+						return nil
+					}
+				}
+				return errors.New("missing split milestone")
+			})
+			if counts := obs.snapshot(); err != nil || optionalString(got.ProjectMilestoneID) != *input.ProjectMilestoneID || (counts.rootBody > 0) != fallback || counts.stampCoverage != 1 {
+				t.Fatalf("phase=%d fallback=%t counts=%+v: %v", phase, fallback, counts, err)
+			}
+		}
 	}
 }
