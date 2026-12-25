@@ -93,7 +93,7 @@ func (w *issueRowWrite) ancestors(ctx context.Context, tx *sqlTx, starts ...stri
 	for _, id := range starts {
 		for id != "" && !seen[id] {
 			if len(seen) > 64 {
-				return nil, fmt.Errorf("%w: issue ancestor limit exceeded", ErrInvalidValue)
+				return nil, w.refuse(ctx, tx, fmt.Errorf("%w: issue ancestor limit exceeded", ErrInvalidValue))
 			}
 			var parent sql.NullString
 			err := tx.QueryRowContext(ctx, `SELECT parent_id FROM issue_records WHERE workspace_key=? AND id=?`, w.workspace, id).Scan(&parent)
@@ -220,7 +220,7 @@ func (w *issueRowWrite) family(ctx context.Context, tx *sqlTx, target domain.Iss
 		}
 	}
 	if len(load) > 1000 {
-		return nil, nil, fmt.Errorf("%w: issue family exceeds the synchronous mutation limit", ErrInvalidValue)
+		return nil, nil, w.refuse(ctx, tx, fmt.Errorf("%w: issue family exceeds the synchronous mutation limit", ErrInvalidValue))
 	}
 	return lock, load, nil
 }
