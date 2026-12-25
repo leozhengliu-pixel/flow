@@ -55,6 +55,24 @@ func TestUploadRecordCommit(t *testing.T) {
 	}
 }
 
+func TestUploadUnmatchedTransitionsRollBack(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, now := t.Context(), time.Now().UTC()
+	missing := idgen.New("missing_")
+	prior := f.db.commitHooks.Swap(&commitHooks{commitAnswer: func(*sqlTx) error {
+		t.Error("unmatched transition reached commit")
+		return driver.ErrBadConn
+	}})
+	defer f.db.commitHooks.Store(prior)
+
+	if err := f.FinishFileUpload(ctx, missing, true, 4, now); !errors.Is(err, ErrFileUploadBusy) || MayHaveCommitted(err) {
+		t.Errorf("missing upload: %v", err)
+	}
+	if err := f.FinishPersonalDataExport(ctx, missing, missing, 4, "", now, now.Add(time.Hour)); !errors.Is(err, ErrPersonalDataExportGone) || MayHaveCommitted(err) {
+		t.Errorf("missing export: %v", err)
+	}
+}
+
 func TestUploadCommitAttempts(t *testing.T) {
 	failure := &pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "40001"}
 	db := sql.OpenDB(commitErrorConnector{failure: failure})

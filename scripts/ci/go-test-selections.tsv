@@ -3651,6 +3651,7 @@ dialect	./internal/store	TestUnpublishedRename
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestUploadRecordCommit
+dialect	./internal/store	TestUploadUnmatchedTransitionsRollBack
 dialect	./internal/store	TestUserSettingsRefreshOffLock
 dialect	./internal/store	TestUserSettingsRefreshRefusal
 dialect	./internal/store	TestUserSettingsWithLostCommitAnswer
