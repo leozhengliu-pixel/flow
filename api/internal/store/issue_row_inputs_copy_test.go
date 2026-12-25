@@ -1269,7 +1269,7 @@ func TestIssueRowWriteSplitInvalidUTF8(t *testing.T) {
 			states = true
 		case strings.HasPrefix(query, "SELECT record_key FROM workspace_metadata_records") && slices.Contains(args, any("pushSubscriptions")):
 			subscriptions = true
-		case strings.Contains(query, "AS body) m CROSS JOIN workspace_metadata_records"):
+		case strings.Contains(query, "field='users'") && slices.Contains(args, any("@name\uFFFD")):
 			mentions = true
 		default:
 			return
