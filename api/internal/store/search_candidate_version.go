@@ -9,11 +9,9 @@ import (
 
 const searchCandidateSchemaVersion = 56
 
-// The search tables are created after the base schema migrations. The columns
-// are nullable: only an offline journal backfill stamps a document, and until
-// then synchronous writers maintain every copy. MySQL cannot add a column to a
-// table with a FULLTEXT index without copying it and blocking its writers, so
-// an existing MySQL deployment keeps its tables until that backfill runs.
+// Synchronous search documents have nullable source stamps. Adding columns
+// to a MySQL FULLTEXT table would copy it and block writers, so startup
+// leaves older MySQL tables unchanged.
 func (s *SQLiteStore) ensureSearchCandidateVersions(ctx context.Context) error {
 	applied, err := s.migrationApplied(ctx, searchCandidateSchemaVersion)
 	if err != nil {
@@ -37,8 +35,7 @@ func (s *SQLiteStore) ensureSearchCandidateVersions(ctx context.Context) error {
 var searchCandidateTables = []string{"issue_search_documents", "metadata_search_documents"}
 
 // addSearchCandidateVersions can rebuild the search tables on MySQL. Startup
-// calls it there only when no column is missing; the offline backfill calls it
-// for any table.
+// calls it there only when no column is missing.
 func (s *SQLiteStore) addSearchCandidateVersions(ctx context.Context) error {
 	if s.db.searchStamps.Load() {
 		return nil
@@ -103,8 +100,7 @@ func (s *SQLiteStore) missingSearchColumns(ctx context.Context, table string) ([
 }
 
 // Search content and its source stamp must come from the same canonical
-// snapshot. NULL/NULL is reserved for synchronously maintained copies. The
-// journal consumer must backfill them before synchronous maintenance stops.
+// snapshot. NULL/NULL is reserved for synchronously maintained copies.
 // CASE keeps the common synchronous path out of the correlated key lookups.
 // Versioned hits compare the physical key, including binary MySQL identity,
 // before any result cap. A gap or a different generation invalidates a stamp.

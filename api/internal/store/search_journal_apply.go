@@ -72,9 +72,6 @@ func searchJournalVersion(ctx context.Context, tx *sqlTx, workspace string, delt
 
 type searchJournalProjection struct {
 	searchJournalCursor
-	verifyOnly bool
-	// Only a held maintenance page can replace untrusted legacy stamps.
-	backfill *sqlTx
 }
 
 // Use the actual source version, even when an older deletion was numbered
@@ -193,10 +190,7 @@ func (s *SQLiteStore) writeSearchDelta(ctx context.Context, tx *sqlTx, cursor se
 		return err
 	}
 	owned := generation.Valid && generation.String == cursor.generation && old.Valid && old.Int64 > 0 && old.Int64 <= version
-	if !missing && !owned && (cursor.backfill != tx || !live || cursor.verifyOnly) {
-		return errSearchJournalRebuild
-	}
-	if cursor.verifyOnly && (!live || missing || old.Int64 != version || equal != 1) {
+	if !missing && !owned {
 		return errSearchJournalRebuild
 	}
 	if !live && missing || live && owned && old.Int64 == version && equal == 1 {
@@ -213,29 +207,6 @@ func (s *SQLiteStore) writeSearchDelta(ctx context.Context, tx *sqlTx, cursor se
 		result, err = tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+match, stamp...)
 	case missing:
 		result, err = tx.ExecContext(ctx, insert, append(ids, content, version, cursor.generation)...)
-	case !owned:
-		// A legacy stamp can be incomplete. Compare both columns as read,
-		// recomputing the canonical text even if its version already matches.
-		match, stamp = key, ids
-		if generation.Valid {
-			match += " AND source_generation=" + p
-			stamp = append(stamp, generation.String)
-		} else {
-			match += " AND source_generation IS NULL"
-		}
-		if old.Valid {
-			match += " AND source_version=?"
-			stamp = append(stamp, old.Int64)
-		} else {
-			match += " AND source_version IS NULL"
-		}
-		set := "source_version=?,source_generation=?"
-		values := []any{version, cursor.generation}
-		if equal != 1 {
-			set += ",content=" + fold
-			values = append(values, content)
-		}
-		result, err = tx.ExecContext(ctx, "UPDATE "+table+" SET "+set+" WHERE "+match, append(values, stamp...)...)
 	case equal == 1:
 		result, err = tx.ExecContext(ctx, `UPDATE `+table+` SET source_version=? WHERE `+match, append([]any{version}, stamp...)...)
 	default:

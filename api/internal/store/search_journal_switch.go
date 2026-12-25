@@ -10,13 +10,6 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// SearchJournalDeployment holds an offline maintenance interval across all
-// database writers. The caller keeps service stopped across calls and after
-// interruption, then reopens every pool using compatible binaries.
-type SearchJournalDeployment interface {
-	HoldSearchJournal(context.Context, *SQLiteStore, string, string) (release func(), err error)
-}
-
 const searchAsyncPrefix = "async:"
 const searchAsyncSQL = "SUBSTR(c.fence,1,6)='async:'"
 
@@ -25,69 +18,6 @@ func nextSearchFence(previous string) string {
 		return idgen.New(searchAsyncPrefix)
 	}
 	return idgen.New("search_")
-}
-
-// ActivateSearchJournal switches a previously certified workspace. See
-// docs/architecture/search-journal.md for the required deployment and recovery order.
-func (m *DatabaseMaintenance) ActivateSearchJournal(ctx context.Context, workspace, workspaceID string, deployment SearchJournalDeployment) error {
-	s := m.store
-	if workspace == "" || workspaceID == "" {
-		return ErrMetadataCursor
-	}
-	if !s.RecordJournalReady() || deployment == nil {
-		return ErrRecordJournalUnavailable
-	}
-	release, err := deployment.HoldSearchJournal(ctx, s, workspace, workspaceID)
-	if err != nil {
-		return err
-	}
-	if release == nil {
-		return ErrRecordJournalUnavailable
-	}
-	defer release()
-	// DDL can implicitly commit on MySQL. Perform it before opening the
-	// publication snapshot. Until publication all predicates still allow sync.
-	if _, err := s.SearchJournalStatus(ctx, workspace, workspaceID); err != nil {
-		return err
-	}
-	if err := s.installSearchTriggers(ctx, true); err != nil {
-		return err
-	}
-	opts := metadataReadOptions(s.dialect)
-	opts.ReadOnly = false
-	tx, err := s.db.BeginTx(ctx, opts)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	st, err := s.searchJournalStatus(ctx, tx, workspace, workspaceID)
-	if err != nil {
-		return err
-	}
-	if st.Pending || st.Applied != st.Head {
-		return ErrRecordJournalCoverage
-	}
-	c := searchJournalCheckpoint{searchJournalCursor: searchJournalCursor{workspace: workspace, workspaceID: workspaceID, generation: st.Generation, after: st.Applied}, rules: s.searchJournalRules()}
-	if err := tx.QueryRowContext(ctx, `SELECT fence FROM search_journal_checkpoints WHERE workspace_id=?`, workspaceID).Scan(&c.fence); err != nil {
-		return err
-	}
-	if strings.HasPrefix(c.fence, searchAsyncPrefix) {
-		return ErrConcurrentWrite
-	}
-	if err := s.verifySearchJournalCopies(ctx, tx, c.searchJournalCursor); err != nil {
-		return err
-	}
-	if err := s.fenceSearchJournal(ctx, tx, c); err != nil {
-		return err
-	}
-	if err := replaceSearchCheckpoint(ctx, tx, c, workspace, c.after, idgen.New(searchAsyncPrefix)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.db.searchAsync.Store(true)
-	return nil
 }
 
 func replaceSearchCheckpoint(ctx context.Context, tx *sqlTx, c searchJournalCheckpoint, workspace string, next int64, fence string) error {
@@ -124,7 +54,7 @@ func moveSearchCheckpoint(ctx context.Context, tx *sqlTx, move *workspaceKeyMove
 }
 
 // Before any cap or index repair, recognize activated databases and reject
-// rules changes. Reopen with the old settings to retire an incompatible copy.
+// rules changes.
 func (s *SQLiteStore) detectSearchJournal(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS search_journal_checkpoints(
 		workspace_id VARCHAR(191) PRIMARY KEY NOT NULL,bound_key VARCHAR(191) NOT NULL,
@@ -145,7 +75,6 @@ func (s *SQLiteStore) detectSearchJournal(ctx context.Context) error {
 	return nil
 }
 
-// A maintenance connection can still retire a stale binding or generation.
 // Reject an incompatible serving pool before legacy startup repairs run.
 func (s *SQLiteStore) verifyActiveSearchJournal(ctx context.Context) error {
 	id := recordJournalIdentity(s.db, "c.workspace_id")

@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// See docs/architecture/search-journal.md for the baseline and publication rules.
 type searchJournalCheckpoint struct {
 	searchJournalCursor
 	rules, fence string
@@ -74,9 +73,8 @@ func searchJournalPollDelay(enrolled, progress, failed bool) time.Duration {
 
 // Revalidate the binding at publication, after all potentially expensive
 // processing. Lock just these rows in shared mode and abandon the attempt
-// if a rename, reconfiguration or activation already holds one of them.
-// A contender that publishes another prefix or replaces the baseline (even
-// at the same sequence) invalidates this attempt via the checkpoint CAS.
+// if a rename or reconfiguration already holds one of them.
+// A contender that publishes another prefix invalidates this attempt via the checkpoint CAS.
 func (s *SQLiteStore) fenceSearchJournal(ctx context.Context, tx *sqlTx, c searchJournalCheckpoint) error {
 	if c.fence == "" || c.rules != s.searchJournalRules() {
 		return errSearchJournalRebuild
