@@ -488,6 +488,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if len(batch) == 0 {
 			break
 		}
+		var authz []string
 		for i := 0; i < len(batch); i++ {
 			entry := batch[i]
 			dirty := entry.recordJournalDirty
@@ -499,6 +500,20 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			}
 			if dirty.field == "@authz" {
 				p.change.Invalidations = append(p.change.Invalidations, "authz")
+				authz = append(authz, dirty.id)
+				if i+1 < len(batch) && batch[i+1].workspace == dirty.workspace && batch[i+1].field == dirty.field {
+					continue
+				}
+				clause, args := bindList("record_key", authz)
+				query := "DELETE FROM record_journal_dirty"
+				if tx.dialect == "mysql" {
+					query = "DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY)"
+				}
+				if _, err := tx.ExecContext(ctx, query+" WHERE tx_id=? AND workspace_key=? AND field=? AND "+clause, append([]any{tx.journalToken, dirty.workspace, dirty.field}, args...)...); err != nil {
+					return err
+				}
+				authz = authz[:0]
+				continue
 			} else {
 				if dirty.field == "issueSuggestions" && dirty.source == "workspace_metadata_records" && hook == nil {
 					end := i + 1
