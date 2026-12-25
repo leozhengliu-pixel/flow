@@ -826,6 +826,7 @@ dialect	./cmd/server	TestProjectEditFromAnswerKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditTeamAccessChange
 dialect	./cmd/server	TestProjectEditWithoutAccess
+dialect	./cmd/server	TestProjectEditsWithoutAuthenticationInAnyTeam
 dialect	./cmd/server	TestProjectFrameAccessRace
 dialect	./cmd/server	TestProjectFrameAfterBuild
 dialect	./cmd/server	TestProjectFrameBeforeBuild

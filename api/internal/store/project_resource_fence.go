@@ -352,6 +352,10 @@ func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAtte
 		if err := f.authorizeRunRequester(ctx, a, actor, run.requester, access); err != nil {
 			return err
 		}
+	} else if !keyed && !session && ctx.Value(serverViewerKey{}) == actor.ID {
+		// Without sign-in no edit is limited to the viewer's teams. The
+		// callback still refuses a team that does not exist.
+		return nil
 	}
 	return f.authorizeTeams(ctx, a, *data, access)
 }
