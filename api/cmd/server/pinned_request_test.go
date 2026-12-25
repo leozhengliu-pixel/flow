@@ -246,7 +246,7 @@ func (f *pinnedRequestFixture) maxEventSeq(t *testing.T) int64 {
 func TestPinnedRequestStatements(t *testing.T) {
 	f := pinnedRequestWorkspace(t, "redis", false)
 	doc := "/api/documents/" + f.doc.ID
-	// Use an unlinked document for both kinds of save. Keep setup and the
+	// Use an unlinked document for all three saves. Keep setup and the
 	// independent outbound workers out of the request's SQL count.
 	for _, tc := range []struct {
 		name, path, body        string
@@ -254,10 +254,11 @@ func TestPinnedRequestStatements(t *testing.T) {
 	}{
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
-		{"title", doc, `{"title":"Saved"}`, 48, 75, 73},
+		{"title", doc, `{"title":"Saved"}`, 40, 69, 59},
 		// The live age check includes copy freshness. With the directory
 		// warm the editor has the same budget as TestDocumentSaveStatements.
 		{"save", doc, `{"content":"New body"}`, 45, 74, 64},
+		{"both", doc, `{"title":"Together","content":"Combined body"}`, 45, 74, 64},
 		{"issue", "/api/issue-records/" + f.issue.ID, `{"title":"Edited issue"}`, 43, 67, 65},
 		{"project", "/api/projects/" + f.project.ID, `{"summary":"Edited project"}`, 81, 105, 103},
 	} {
@@ -265,7 +266,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.data.Workspace.URLKey); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "save" {
+			if tc.path == doc && tc.body != "" {
 				if dir := f.service.memberDirectoryForWorkspace(t.Context(), f.data.Workspace.ID, true); !dir.loaded || dir.epoch == "" {
 					t.Fatal("missing editor directory")
 				}
@@ -294,7 +295,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 					if strings.HasPrefix(query, "DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=?") {
 						t.Error("short issue journal page drained by key")
 					}
-				case "title", "save":
+				case "title", "save", "both":
 					if strings.Contains(query, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
 						grants.Add(1)
 					}
@@ -328,9 +329,9 @@ func TestPinnedRequestStatements(t *testing.T) {
 			case "postgres", "postgresql":
 				limit = tc.postgres
 			}
-			if tc.name == "title" || tc.name == "save" {
+			if tc.path == doc && tc.body != "" {
 				var want int64
-				if tc.name == "title" || f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication {
+				if f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication {
 					want = 1
 				}
 				if grants.Load() != want || pinnedAge.Load() != want || editorLocks.Load() != 1 {
@@ -399,7 +400,8 @@ func TestPinnedRequestParity(t *testing.T) {
 					t.Fatalf("second document %+v", doc)
 				}
 			}
-			checkDoc(decodeRecorder[domain.Document](t, f.patch(ctx, path, `{"title":"Saved twice","content":"Updated body two"}`), http.StatusOK))
+			second := decodeRecorder[domain.Document](t, f.patch(ctx, path, `{"title":"Saved twice","content":"Updated body two"}`), http.StatusOK)
+			checkDoc(second)
 			checkDoc(decodeRecorder[domain.Document](t, f.get(ctx, path), http.StatusOK))
 			list := decodeRecorder[struct{ Items []domain.Project }](t, f.get(ctx, "/api/projects"), http.StatusOK)
 			found := false
@@ -445,6 +447,9 @@ func TestPinnedRequestParity(t *testing.T) {
 			for _, r := range linked.Resources {
 				if r.ID == f.doc.ID {
 					title = r.Title
+					if r.URL != "/"+ws+"/document/"+second.SlugID {
+						t.Fatalf("project URL %q for slug %q", r.URL, second.SlugID)
+					}
 				}
 			}
 			if linked.Summary != project.Summary || title != "Saved twice" {

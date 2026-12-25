@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,7 +15,60 @@ import (
 	"flow/api/internal/store"
 )
 
+type pinnedSaveKind string
+
+func (kind pinnedSaveKind) fields(value string) map[string]any {
+	fields := map[string]any{}
+	if kind != "text" {
+		fields["title"] = value
+	}
+	if kind != "title" {
+		fields["content"] = value
+	}
+	return fields
+}
+
+func (kind pinnedSaveKind) body(t *testing.T, value string) string {
+	t.Helper()
+	return string(mustJSON(t, kind.fields(value)))
+}
+
 func TestPinnedSaveAdmission(t *testing.T) {
+	for _, kind := range []pinnedSaveKind{"text", "title", "both"} {
+		t.Run(string(kind), func(t *testing.T) { testPinnedSaveAdmission(t, kind) })
+	}
+}
+
+func testPinnedSaveAdmission(t *testing.T, kind pinnedSaveKind) {
+	stale := func(value string) string {
+		fields := kind.fields(value)
+		fields["expectedVersion"] = -1
+		return string(mustJSON(t, fields))
+	}
+	t.Run("slugs", func(t *testing.T) {
+		f := pinnedRequestWorkspace(t, "redis", false)
+		prefix := "/api/documents/"
+		renamed := decodeRecorder[domain.Document](t, f.patch(t.Context(), prefix+f.doc.ID, `{"title":"Renamed"}`), http.StatusOK)
+		if renamed.SlugID == f.doc.SlugID || !slices.Contains(renamed.PreviousSlugIDs, f.doc.SlugID) {
+			t.Fatal("missing former slug")
+		}
+		for i, slug := range []string{renamed.SlugID, f.doc.SlugID} {
+			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), f.data.Workspace.URLKey); err != nil {
+				t.Fatal(err)
+			}
+			var grant atomic.Bool
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
+					grant.Store(true)
+				}
+			})
+			value := []string{"Current", "Former"}[i]
+			got := decodeRecorder[domain.Document](t, f.patch(ctx, prefix+slug, kind.body(t, value)), http.StatusOK)
+			if !grant.Load() || got.ID != renamed.ID || got.Version != renamed.Version+int64(i+1) || kind != "text" && got.Title != value || kind != "title" && got.Content != value {
+				t.Fatalf("slug %q grant=%t doc=%+v", slug, grant.Load(), got)
+			}
+		}
+	})
 	t.Run("mixed_and_limited", func(t *testing.T) {
 		f := pinnedRequestWorkspace(t, "redis", false)
 		path := "/api/documents/" + f.doc.ID
@@ -35,19 +87,23 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				t.Fatalf("grant=%t status=%d %s", granted.Load(), w.Code, w.Body.String())
 			}
 		}
-		save(`{"title":"Mixed","content":"Title and body"}`)
-		save(`{"icon":"book","content":"Icon and body"}`)
+		mixed := kind.fields("Mixed")
+		mixed["color"] = "#112233"
+		save(string(mustJSON(t, mixed)))
+		mixed = kind.fields("Icon")
+		mixed["icon"] = "book"
+		save(string(mustJSON(t, mixed)))
 		limits := defaultAPIRateLimitConfig()
 		limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
 		prior := f.service.apiRateLimits()
 		f.service.apiRateLimiter = newAPIRateLimiter(limits, nil)
 		defer func() { f.service.apiRateLimiter = prior }()
-		save(`{"content":"Within budget"}`)
-		if w := f.patch(t.Context(), path, `{"content":"Over budget"}`); w.Code != http.StatusTooManyRequests {
+		save(kind.body(t, "Within budget"))
+		if w := f.patch(t.Context(), path, kind.body(t, "Over budget")); w.Code != http.StatusTooManyRequests {
 			t.Fatalf("second request: %d %s", w.Code, w.Body.String())
 		}
 	})
-	t.Run("text_policy_before_dispatch", func(t *testing.T) {
+	t.Run("policy_before_dispatch", func(t *testing.T) {
 		f := newPinnedRequestFixture(t, "redis")
 		ws := f.data.Workspace.URLKey
 		client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-policy-")+"@example.test", "member", f.teamID)
@@ -72,29 +128,29 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-				if strings.Contains(q, "FROM document_body_generations g") {
+				if strings.Contains(q, "FROM document_body_generations g") || kind == "title" && strings.Contains(q, "projects.live") {
 					t.Error("handler ran before sign-in refusal")
 				}
 			})
-			w := d.save(ctx, sign, `{"content":"Denied","expectedVersion":-1}`)
+			w := d.save(ctx, sign, stale("Denied"))
 			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), tc.code) {
 				t.Fatalf("want %s, got %d %s", tc.code, w.Code, w.Body.String())
 			}
 		}
 	})
-	t.Run("text_refusals_before_conflict", func(t *testing.T) {
+	t.Run("refusals_before_conflict", func(t *testing.T) {
 		f := newPinnedRequestFixture(t, "redis")
 		ws := f.data.Workspace.URLKey
 		client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Writer", idgen.New("text-editor-")+"@example.test", "member", f.teamID)
 		d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
 		sign, token := d.session(client)
-		const stale = `{"content":"Refused","expectedVersion":-1}`
+		refused := stale("Refused")
 		check := func(want int, message string) {
 			t.Helper()
 			if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
 				t.Fatal(err)
 			}
-			w := d.save(t.Context(), sign, stale)
+			w := d.save(t.Context(), sign, refused)
 			if w.Code != want || !strings.Contains(w.Body.String(), message) || want != http.StatusConflict && strings.Contains(w.Body.String(), "VERSION_CONFLICT") {
 				t.Fatalf("want %d %q, got %d %s", want, message, w.Code, w.Body.String())
 			}
@@ -102,13 +158,13 @@ func TestPinnedSaveAdmission(t *testing.T) {
 		check(http.StatusConflict, "VERSION_CONFLICT")
 		missing := d
 		missing.path = "/api/documents/" + idgen.New("missing-")
-		if w := missing.save(t.Context(), sign, stale); w.Code != http.StatusNotFound {
+		if w := missing.save(t.Context(), sign, refused); w.Code != http.StatusNotFound {
 			t.Fatalf("missing document: %d %s", w.Code, w.Body.String())
 		}
 		t.Run("busy", func(t *testing.T) {
 			var attempted atomic.Bool
 			f.repository.SetWriteCommitForTesting(t, true, func() error { attempted.Store(true); return store.ErrDatabaseWriteBusy }, nil, false)
-			w := d.save(t.Context(), sign, `{"content":"Busy"}`)
+			w := d.save(t.Context(), sign, kind.body(t, "Busy"))
 			if !attempted.Load() || w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("attempted=%t status=%d %s", attempted.Load(), w.Code, w.Body.String())
 			}
@@ -133,12 +189,12 @@ func TestPinnedSaveAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(http.StatusUnauthorized, "")
-		if got := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK); got.Content != f.doc.Content {
+		if got := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK); got.Content != f.doc.Content || got.Title != f.doc.Title {
 			t.Fatal("refused edit changed the stored body")
 		}
 	})
 
-	t.Run("text_deleted_workspace", func(t *testing.T) {
+	t.Run("deleted_workspace", func(t *testing.T) {
 		f := pinnedRequestWorkspace(t, "redis", false)
 		ws := f.data.Workspace.URLKey
 		peer := openScaleServerTestStore(t, f.config)
@@ -146,11 +202,11 @@ func TestPinnedSaveAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.resources.workspaces = slices.DeleteFunc(f.resources.workspaces, func(key string) bool { return key == ws })
-		if w := f.patch(t.Context(), "/api/documents/"+f.doc.ID, `{"content":"Removed","expectedVersion":-1}`); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "workspace not found") {
+		if w := f.patch(t.Context(), "/api/documents/"+f.doc.ID, stale("Removed")); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "workspace not found") {
 			t.Fatalf("removed workspace: %d %s", w.Code, w.Body.String())
 		}
 	})
-	t.Run("text_logout_before_conflict", func(t *testing.T) {
+	t.Run("logout_before_conflict", func(t *testing.T) {
 		f := pinnedRequestWorkspace(t, "redis", false)
 		ws := f.data.Workspace.URLKey
 		peer := openScaleServerTestStore(t, f.config)
@@ -158,18 +214,18 @@ func TestPinnedSaveAdmission(t *testing.T) {
 		sign, token := d.session(f.admin)
 		var ended atomic.Bool
 		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-			if strings.Contains(q, "FROM document_body_generations g") && !ended.Swap(true) {
+			if (strings.Contains(q, "FROM document_body_generations g") || kind == "title" && strings.Contains(q, "projects.live")) && !ended.Swap(true) {
 				if err := peer.Logout(t.Context(), token); err != nil {
 					t.Error(err)
 				}
 			}
 		})
-		if w := d.save(ctx, sign, `{"content":"Signed out","expectedVersion":-1}`); !ended.Load() || w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
+		if w := d.save(ctx, sign, stale("Signed out")); !ended.Load() || w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
 			t.Fatalf("ended=%t status=%d %s", ended.Load(), w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("text_behind_policy", func(t *testing.T) {
+	t.Run("behind_policy", func(t *testing.T) {
 		f := pinnedRequestWorkspace(t, "redis", false)
 		ws := f.data.Workspace.URLKey
 		client, _ := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-age-")+"@example.test", "member", f.teamID)
@@ -200,18 +256,18 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				pinned.Store(true)
 			}
 		})
-		if got := decodeRecorder[domain.Document](t, d.save(ctx, sign, `{"content":"Allowed"}`), http.StatusOK); got.Content != "Allowed" || !pinned.Load() {
+		if got := decodeRecorder[domain.Document](t, d.save(ctx, sign, kind.body(t, "Allowed")), http.StatusOK); kind != "title" && got.Content != "Allowed" || kind != "text" && got.Title != "Allowed" || !pinned.Load() {
 			t.Fatalf("lengthened policy: saved=%q pinned=%t", got.Content, pinned.Load())
 		}
 		if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
 			t.Fatal(err)
 		}
 		policy(peer, 30, false)
-		if w := d.save(t.Context(), sign, `{"content":"Disabled"}`); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "This workspace feature is disabled") {
+		if w := d.save(t.Context(), sign, kind.body(t, "Disabled")); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "This workspace feature is disabled") {
 			t.Fatalf("disabled: %d %s", w.Code, w.Body.String())
 		}
 		policy(peer, 1, true)
-		if w := d.save(t.Context(), sign, `{"content":"Expired","expectedVersion":-1}`); w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
+		if w := d.save(t.Context(), sign, stale("Expired")); w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
 			t.Fatalf("expired: %d %s", w.Code, w.Body.String())
 		}
 	})
@@ -226,7 +282,7 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				editorSign, editorToken := d.session(editorClient)
 
 				// Missing workspace -> 404.
-				req := httptest.NewRequest(http.MethodPatch, f.host.URL+"/api/documents/"+f.doc.ID, strings.NewReader(`{"title":"No ws"}`))
+				req := httptest.NewRequest(http.MethodPatch, f.host.URL+"/api/documents/"+f.doc.ID, strings.NewReader(kind.body(t, "No ws")))
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("X-Workspace-Key", "nonexistent-workspace-key")
 				req.Header.Set("Origin", f.host.URL)
@@ -246,7 +302,7 @@ func TestPinnedSaveAdmission(t *testing.T) {
 						}
 					}
 				})
-				if w := badPath.save(argCtx, editorSign, `{"title":"Bad ref"}`); w.Code != http.StatusNotFound {
+				if w := badPath.save(argCtx, editorSign, kind.body(t, "Bad ref")); w.Code != http.StatusNotFound {
 					t.Errorf("invalid UTF-8 ref returned %d, want 404", w.Code)
 				}
 
@@ -257,7 +313,7 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if w := d.save(t.Context(), editorSign, `{"title":"Feature off"}`); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "This workspace feature is disabled") {
+				if w := d.save(t.Context(), editorSign, kind.body(t, "Feature off")); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "This workspace feature is disabled") {
 					t.Errorf("disabled feature: %d %s", w.Code, w.Body.String())
 				}
 				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
@@ -274,7 +330,7 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if w := d.save(t.Context(), editorSign, `{"title":"No MFA"}`); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"mfa_required"`) {
+				if w := d.save(t.Context(), editorSign, kind.body(t, "No MFA")); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"mfa_required"`) {
 					t.Errorf("require 2FA: %d %s", w.Code, w.Body.String())
 				}
 				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
@@ -286,7 +342,7 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				}
 
 				// Disallowed auth method -> 403 with code authentication_method_required.
-				if w := d.save(t.Context(), editorSign, `{"title":"No email auth"}`); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"authentication_method_required"`) {
+				if w := d.save(t.Context(), editorSign, kind.body(t, "No email auth")); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"authentication_method_required"`) {
 					t.Errorf("email auth off: %d %s", w.Code, w.Body.String())
 				}
 				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
@@ -333,7 +389,7 @@ func TestPinnedSaveAdmission(t *testing.T) {
 						}
 					}
 				})
-				if w := d.save(deactCtx, scimSign, `{"title":"Deactivated save"}`); !flipped.Load() || w.Code != http.StatusForbidden {
+				if w := d.save(deactCtx, scimSign, kind.body(t, "Deactivated save")); !flipped.Load() || w.Code != http.StatusForbidden {
 					t.Errorf("deactivated user: flipped=%t status=%d body=%s", flipped.Load(), w.Code, w.Body.String())
 				}
 				if _, status, err := f.repository.WorkspaceRole(t.Context(), wsID, scimCreated.User.ID); err != nil || status != "active" {
@@ -351,7 +407,7 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if w := d.save(t.Context(), editorSign, `{"content":"Blocked collab body"}`); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"mfa_required"`) {
+				if w := d.save(t.Context(), editorSign, kind.body(t, "Blocked collab body")); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"mfa_required"`) {
 					t.Errorf("collab body denied caller: %d %s", w.Code, w.Body.String())
 				}
 				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
@@ -365,44 +421,84 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				if err := f.repository.BackdateSessionForTesting(t.Context(), editorToken, 40*24*time.Hour); err != nil {
 					t.Fatal(err)
 				}
-				if w := d.save(t.Context(), editorSign, `{"title":"Expired session"}`); w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
+				if w := d.save(t.Context(), editorSign, kind.body(t, "Expired session")); w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
 					t.Errorf("expired session: status=%d body=%s", w.Code, w.Body.String())
 				}
 
 				// Verify none of the refused saves changed the document.
 				saved := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+"/api/documents/"+f.doc.ID, nil, ws, http.StatusOK)
-				if saved.Title != "Initial doc" {
+				if saved.Title != "Initial doc" || saved.Content != f.doc.Content {
 					t.Fatalf("refused save modified document title to %q (wsID=%s)", saved.Title, wsID)
 				}
 			})
 		}
 	})
 
-	// pending checkpoint on Redis lagging peer with blocked refresh (200) vs revoked (403, receipt kept).
+	t.Run("late_checkpoint", func(t *testing.T) {
+		f := newCheckpointHTTPFixture(t)
+		doc := f.create(t, "Before")
+		peer := documentDetailPeer(t, f.db.config, f.db.key)
+		peer.store.SetWorkspaceCoordinator(peer.coordinator)
+		if err := peer.store.ReloadWorkspaceFromSQLForTesting(t.Context(), f.db.key); err != nil {
+			t.Fatal(err)
+		}
+		attempts := 0
+		mux := http.NewServeMux()
+		mux.HandleFunc("PATCH /api/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts == 1 {
+				if writeAdmissionFrom(r.Context()) != nil && peer.store.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+					t.Fatal("ordinary save took a grant")
+				}
+				f.patch(t, f.owner, doc, f.first, http.StatusAccepted)
+			} else if writeAdmissionFrom(r.Context()) == nil {
+				t.Fatal("checkpoint retry needs a fresh grant")
+			}
+			peer.updateDocument(w, r)
+		})
+		handler := peer.documentRequestBodies(peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)))
+		fields := kind.fields("After")
+		if kind != "title" {
+			fields["expectedVersion"] = doc.Version
+		}
+		r := httptest.NewRequest(http.MethodPatch, f.path(doc.ID), strings.NewReader(string(mustJSON(t, fields))))
+		r.Header.Set("X-Workspace-Key", f.db.key)
+		r.Header.Set("Content-Type", "application/json")
+		for _, cookie := range f.owner.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if kind == "title" {
+			got := decodeRecorder[domain.Document](t, w, http.StatusOK)
+			if got.Title != "After" || got.Content != checkpointHTTPBase+" first" || got.Version != doc.Version+2 {
+				t.Fatalf("late checkpoint %+v", got)
+			}
+		} else {
+			got := decodeRecorder[struct{ Current domain.Document }](t, w, http.StatusConflict).Current
+			if got.Title != doc.Title || got.Content != checkpointHTTPBase+" first" || got.Version != doc.Version+1 {
+				t.Fatalf("conflict %+v", got)
+			}
+		}
+		if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, doc.ID); err != nil || head.Receipt != "" {
+			t.Fatal("late checkpoint not folded", err)
+		}
+	})
 	t.Run("pending_checkpoint_redis_peer", func(t *testing.T) {
 		f := newCheckpointHTTPFixture(t)
-		title, _ := f.seed(t, "Title")
+		title, original := f.seed(t, "Title")
 		revoked := f.grant(t, f.create(t, "Editor"), "editor")
 		pending := f.patch(t, f.owner, revoked, f.first, http.StatusAccepted)
 		peer := documentDetailPeer(t, f.db.config, f.db.key)
-		mux := http.NewServeMux()
-		mux.HandleFunc("PATCH /api/documents/{id}", peer.updateDocument)
-		handler := peer.documentRequestBodies(peer.withColdMetadataRouteMux(mux, peer.authenticate(mux)))
-		send := func(ctx context.Context, client *http.Client, id string, body map[string]any) *httptest.ResponseRecorder {
-			r := httptest.NewRequestWithContext(ctx, http.MethodPatch, f.path(id), strings.NewReader(string(mustJSON(t, body))))
-			r.Header.Set("X-Workspace-Key", f.db.key)
-			r.Header.Set("Content-Type", "application/json")
-			for _, cookie := range client.Jar.Cookies(r.URL) {
-				r.AddCookie(cookie)
+		send := checkpointPatchHandler(t, f, peer)
+		w := send(t.Context(), f.owner, title.ID, kind.fields("Edited"))
+		if kind == "title" {
+			renamed := decodeRecorder[domain.Document](t, w, http.StatusOK)
+			if renamed.Title != "Edited" || renamed.Content != checkpointHTTPBase+" first" || renamed.Version != title.Version+2 {
+				t.Fatalf("unexpected folded doc: %+v", renamed)
 			}
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r)
-			return w
-		}
-		w := send(t.Context(), f.owner, title.ID, map[string]any{"title": "Text only"})
-		renamed := decodeRecorder[domain.Document](t, w, http.StatusOK)
-		if renamed.Title != "Text only" || renamed.Content != checkpointHTTPBase+" first" || renamed.Version != title.Version+2 {
-			t.Fatalf("unexpected folded doc: %+v", renamed)
+		} else if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, title.ID); w.Code != http.StatusConflict || err != nil || head.Receipt != original.Receipt {
+			t.Fatalf("unversioned body status=%d receipt kept=%t err=%v", w.Code, head.Receipt == original.Receipt, err)
 		}
 		suspended := false
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
@@ -413,7 +509,11 @@ func TestPinnedSaveAdmission(t *testing.T) {
 				}
 			}
 		})
-		if w := send(ctx, f.viewer, revoked.ID, map[string]any{"title": "Revoked"}); w.Code != http.StatusForbidden {
+		fields := kind.fields("Revoked")
+		if kind != "title" {
+			fields["expectedVersion"] = revoked.Version
+		}
+		if w := send(ctx, f.viewer, revoked.ID, fields); w.Code != http.StatusForbidden {
 			t.Fatalf("revoked checkpoint save returned %d, want 403 (%s)", w.Code, w.Body.String())
 		}
 		if head, err := f.db.repo.DocumentCheckpoint(t.Context(), f.db.key, revoked.ID); !suspended || err != nil || head.Receipt != pending.Receipt {

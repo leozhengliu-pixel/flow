@@ -41,7 +41,7 @@ func TestDocumentSaveHTTPDuringPeerLag(t *testing.T) {
 			if strings.HasPrefix(query, "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?") {
 				admissionRead.Store(true)
 			}
-			if body == `{"content":"Body"}` && strings.Contains(query, "FROM auth_sessions CROSS JOIN workspace_states") {
+			if (body == `{"content":"Body"}` || body == `{"title":"Published"}` || body == `{"title":"revoked"}`) && strings.Contains(query, "FROM auth_sessions CROSS JOIN workspace_states") {
 				bodyAge.Store(true)
 			}
 			if bodyAge.Load() && query == "SELECT created_at FROM auth_sessions WHERE token_hash=?" {
@@ -65,7 +65,7 @@ func TestDocumentSaveHTTPDuringPeerLag(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
-		// A current body save checks the live age at admission and again
+		// A current editor save checks the live age at admission and again
 		// in preparation. Both paths must then lock the session.
 		if w.Code != status || (!admissionRead.Load() && !writerAge.Load()) || !writerRead.Load() || refreshed.Load() {
 			t.Fatalf("%s %s got %d want %d admission read=%t writer read=%t peer read=%t", method, path, w.Code, status, admissionRead.Load(), writerRead.Load(), refreshed.Load())

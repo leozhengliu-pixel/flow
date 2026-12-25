@@ -16,116 +16,118 @@ import (
 )
 
 func TestPinnedCommitRaces(t *testing.T) {
-	t.Run("text_before_lock", func(t *testing.T) {
-		for _, change := range []string{"logout", "suspend", "private", "team", "role", "mfa", "factor", "feature"} {
-			t.Run(change, func(t *testing.T) {
-				f := newPinnedRequestFixture(t, "redis")
-				ws := f.data.Workspace.URLKey
-				peer := openScaleServerTestStore(t, f.config)
-				role := "member"
-				if change == "role" {
-					role = "admin"
-				}
-				client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-race-")+"@example.test", role, f.teamID)
-				d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
-				sign, token := d.session(client)
-				if change == "factor" || change == "team" || change == "role" {
-					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
-						if change == "role" {
-							data.WorkspaceSettings.EmailAuthEnabled = false
-							data.WorkspaceSettings.DisableAdminBypass = false
-						} else if change == "factor" {
-							data.WorkspaceSettings.RequireTwoFactor = true
-						} else {
-							for i := range data.Documents {
-								if data.Documents[i].ID == f.doc.ID {
-									data.Documents[i].Restricted = true
-								}
-							}
-						}
-						return nil
-					}); err != nil {
-						t.Fatal(err)
+	for _, kind := range []pinnedSaveKind{"text", "title", "both"} {
+		t.Run(string(kind)+"_before_lock", func(t *testing.T) {
+			for _, change := range []string{"logout", "suspend", "private", "team", "role", "mfa", "factor", "feature"} {
+				t.Run(change, func(t *testing.T) {
+					f := newPinnedRequestFixture(t, "redis")
+					ws := f.data.Workspace.URLKey
+					peer := openScaleServerTestStore(t, f.config)
+					role := "member"
+					if change == "role" {
+						role = "admin"
 					}
-					if change == "factor" || change == "role" {
-						if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
-				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
-					t.Fatal(err)
-				}
-				before := authRequest[domain.Document](t, client, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK)
-				var changed, granted atomic.Bool
-				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-					if strings.Contains(q, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
-						granted.Store(true)
-					}
-				})
-				restore := store.SetResidentWriteBeforeCommitForTesting(func() {
-					if changed.Swap(true) {
-						return
-					}
-					var err error
-					switch change {
-					case "logout":
-						err = peer.Logout(t.Context(), token)
-					case "role":
-						err = peer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, member.ID, "member")
-					case "team":
-						err = peer.SetTeamMembership(t.Context(), f.data.Workspace.ID, f.teamID, member.ID, "member", false)
-					case "factor":
-						err = peer.SetSessionAuthentication(t.Context(), token, "password", "", false)
-					case "suspend":
-						err = peer.SuspendMember(t.Context(), f.data.Workspace.ID, member.ID)
-					case "private":
-						err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "document.restricted", f.doc.ID, nil, func(data *domain.Bootstrap) error {
-							for i := range data.Documents {
-								if data.Documents[i].ID == f.doc.ID {
-									data.Documents[i].Restricted = true
-									data.Documents[i].Permissions = nil
-								}
-							}
-							return nil
-						})
-					default:
-						err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
-							if change == "mfa" {
+					client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("text-race-")+"@example.test", role, f.teamID)
+					d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
+					sign, token := d.session(client)
+					if change == "factor" || change == "team" || change == "role" {
+						if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+							if change == "role" {
+								data.WorkspaceSettings.EmailAuthEnabled = false
+								data.WorkspaceSettings.DisableAdminBypass = false
+							} else if change == "factor" {
 								data.WorkspaceSettings.RequireTwoFactor = true
 							} else {
-								data.WorkspaceSettings.FeatureFlags = map[string]bool{"documents": false}
+								for i := range data.Documents {
+									if data.Documents[i].ID == f.doc.ID {
+										data.Documents[i].Restricted = true
+									}
+								}
 							}
 							return nil
-						})
+						}); err != nil {
+							t.Fatal(err)
+						}
+						if change == "factor" || change == "role" {
+							if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
+								t.Fatal(err)
+							}
+						}
 					}
-					if err != nil {
-						t.Error(err)
+					if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+						t.Fatal(err)
+					}
+					before := authRequest[domain.Document](t, client, http.MethodGet, f.host.URL+d.path, nil, ws, http.StatusOK)
+					var changed, granted atomic.Bool
+					ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+						if strings.Contains(q, "LEFT JOIN auth_sessions s ON s.token_hash=?") {
+							granted.Store(true)
+						}
+					})
+					restore := store.SetResidentWriteBeforeCommitForTesting(func() {
+						if changed.Swap(true) {
+							return
+						}
+						var err error
+						switch change {
+						case "logout":
+							err = peer.Logout(t.Context(), token)
+						case "role":
+							err = peer.UpdateMemberRole(t.Context(), f.data.Workspace.ID, member.ID, "member")
+						case "team":
+							err = peer.SetTeamMembership(t.Context(), f.data.Workspace.ID, f.teamID, member.ID, "member", false)
+						case "factor":
+							err = peer.SetSessionAuthentication(t.Context(), token, "password", "", false)
+						case "suspend":
+							err = peer.SuspendMember(t.Context(), f.data.Workspace.ID, member.ID)
+						case "private":
+							err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "document.restricted", f.doc.ID, nil, func(data *domain.Bootstrap) error {
+								for i := range data.Documents {
+									if data.Documents[i].ID == f.doc.ID {
+										data.Documents[i].Restricted = true
+										data.Documents[i].Permissions = nil
+									}
+								}
+								return nil
+							})
+						default:
+							err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+								if change == "mfa" {
+									data.WorkspaceSettings.RequireTwoFactor = true
+								} else {
+									data.WorkspaceSettings.FeatureFlags = map[string]bool{"documents": false}
+								}
+								return nil
+							})
+						}
+						if err != nil {
+							t.Error(err)
+						}
+					})
+					w := d.save(ctx, sign, kind.body(t, "Must roll back"))
+					restore()
+					want := http.StatusForbidden
+					if change == "logout" {
+						want = http.StatusUnauthorized
+					}
+					if !changed.Load() || w.Code != want || granted.Load() != (f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
+						t.Fatalf("changed=%t grant=%t status=%d want %d (%s)", changed.Load(), granted.Load(), w.Code, want, w.Body.String())
+					}
+					db := (&scaleDatabase{config: f.config}).sqlDB(t)
+					defer db.Close()
+					var raw []byte
+					if err := db.QueryRowContext(t.Context(), pinnedRequestRebind(f.config.Driver, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`), ws, f.doc.ID).Scan(&raw); err != nil {
+						t.Fatal(err)
+					}
+					var got struct{ Version int64 }
+					if err := json.Unmarshal(raw, &got); err != nil || got.Version != before.Version {
+						t.Fatalf("stored version %d want %d (%v)", got.Version, before.Version, err)
 					}
 				})
-				w := d.save(ctx, sign, `{"content":"Must roll back"}`)
-				restore()
-				want := http.StatusForbidden
-				if change == "logout" {
-					want = http.StatusUnauthorized
-				}
-				if !changed.Load() || w.Code != want || granted.Load() != (f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
-					t.Fatalf("changed=%t grant=%t status=%d want %d (%s)", changed.Load(), granted.Load(), w.Code, want, w.Body.String())
-				}
-				db := (&scaleDatabase{config: f.config}).sqlDB(t)
-				defer db.Close()
-				var raw []byte
-				if err := db.QueryRowContext(t.Context(), pinnedRequestRebind(f.config.Driver, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?`), ws, f.doc.ID).Scan(&raw); err != nil {
-					t.Fatal(err)
-				}
-				var got domain.Document
-				if err := json.Unmarshal(raw, &got); err != nil || got.Version != before.Version {
-					t.Fatalf("stored version %d want %d (%v)", got.Version, before.Version, err)
-				}
-			})
-		}
-	})
+			}
+		})
 
+	}
 	// a brand-new enabled webhook created by a peer between the
 	// project edit's first read and checkRecipients must never be missed.
 	t.Run("receiver_added_mid_edit", func(t *testing.T) {
