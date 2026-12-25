@@ -19,6 +19,13 @@ func TestPointProjectResourceCredentialBoundary(t *testing.T) {
 				t.Fatal("bounded project writer disabled")
 			}
 			workspace := f.data.Workspace.URLKey
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+			if err := repo.MutateWorkspace(ctx, workspace, "test.scope_fixture", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = append(data.Projects, domain.Project{ID: "scope-teamless", Name: "Workspace project", TeamIDs: []string{}})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			secret, _ := apiKeyScopeCredential(t, f, "user", "selected", []string{"scope-public"}, []string{"read", "write"})
 			request := func(method, path string, want int) string {
 				t.Helper()
@@ -51,15 +58,17 @@ func TestPointProjectResourceCredentialBoundary(t *testing.T) {
 					return ""
 				}
 				var created domain.ProjectResource
-				if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.ID == "" || created.ProjectID != "scope-allowed-project" {
+				if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.ID == "" || path != "/api/projects/"+created.ProjectID+"/resources" {
 					t.Fatalf("creation response: %v", err)
 				}
 				return created.ID
 			}
-			const path = "/api/projects/scope-allowed-project/resources"
 			request(http.MethodPost, "/api/projects/scope-hidden-project/resources", http.StatusForbidden)
-			resource := request(http.MethodPost, path, http.StatusCreated)
-			request(http.MethodDelete, path+"/"+resource, http.StatusNoContent)
+			for _, project := range []string{"scope-allowed-project", "scope-teamless"} {
+				path := "/api/projects/" + project + "/resources"
+				resource := request(http.MethodPost, path, http.StatusCreated)
+				request(http.MethodDelete, path+"/"+resource, http.StatusNoContent)
+			}
 		})
 	}
 }
