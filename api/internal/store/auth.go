@@ -234,25 +234,9 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 		return domain.AuthSession{}, "", err
 	}
 	if autoProvision {
-		s.mu.RLock()
-		workspaceKey := s.lastWorkspaceKey
-		if workspaceKey == "" {
-			workspaceKey = firstWorkspaceKey(s.workspaces)
+		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+			return domain.AuthSession{}, "", err
 		}
-		workspace := s.workspaces[workspaceKey]
-		s.mu.RUnlock()
-		if workspace.Workspace.ID != "" && !errors.Is(s.refuseErasedMember(ctx, s.db, workspace.Workspace.ID, user.ID), ErrErasedFromWorkspace) {
-			_, err = s.db.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, user.ID, "member", "active", formatStoredTime(now), formatStoredTime(now))
-			if err == nil && len(workspace.Teams) > 0 {
-				_, err = s.db.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, workspace.Teams[0].ID, user.ID, "member", formatStoredTime(now))
-			}
-			if err == nil {
-				s.syncMemberDirectoryLogged(ctx, workspaceKey, user.ID)
-			}
-		}
-	}
-	if err != nil {
-		return domain.AuthSession{}, "", err
 	}
 	return s.createSession(ctx, user)
 }
@@ -380,11 +364,6 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 				}
 				user.EmailVerified = true
 			}
-			if autoProvision {
-				if err = s.provisionExternalMemberships(ctx, user.ID, time.Now().UTC()); err != nil {
-					return domain.AuthSession{}, "", err
-				}
-			}
 		} else {
 			if !autoProvision {
 				return domain.AuthSession{}, "", ErrAuthInvalid
@@ -398,9 +377,6 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			if err != nil {
 				return domain.AuthSession{}, "", err
 			}
-			if err = s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
-				return domain.AuthSession{}, "", err
-			}
 		}
 	} else {
 		if !autoProvision || name == "" {
@@ -412,11 +388,14 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
-		if err = s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+	}
+	now := time.Now().UTC()
+	// A workspace provider grants membership only in its own callback.
+	if autoProvision && policy.MembershipWorkspaceID == "" {
+		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 	}
-	now := time.Now().UTC()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), user.ID, provider, issuer, subject, externalIdentityKey(provider, issuer, subject), username, claimsJSON, formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return domain.AuthSession{}, "", err
@@ -504,13 +483,30 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 	if workspace.Workspace.ID == "" {
 		return nil
 	}
-	// An account erased from the workspace is not provisioned into it again.
-	if errors.Is(s.refuseErasedMember(ctx, s.db, workspace.Workspace.ID, userID), ErrErasedFromWorkspace) {
+	ws := workspace.Workspace.ID
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := lockLiveProviderAccount(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := s.refuseErasedMember(ctx, tx, ws, userID); err != nil {
+			return err
+		}
+		stamp := formatStoredTime(now)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, ws, userID, "member", "active", stamp, stamp); err != nil {
+			return err
+		}
+		if len(workspace.Teams) == 0 {
+			return nil
+		}
+		if err := oauthActiveMembership(ctx, tx, ws, userID, s.documentBodyReadLock()); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, ws, workspace.Teams[0].ID, userID, "member", stamp)
+		return err
+	})
+	// A global sign-in can still open the person's other workspaces.
+	if errors.Is(err, ErrErasedFromWorkspace) || errors.Is(err, ErrAuthForbidden) {
 		return nil
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, userID, "member", "active", formatStoredTime(now), formatStoredTime(now))
-	if err == nil && len(workspace.Teams) > 0 {
-		_, err = s.db.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, workspace.Teams[0].ID, userID, "member", formatStoredTime(now))
 	}
 	if err == nil {
 		s.syncMemberDirectoryLogged(ctx, workspaceKey, userID)
