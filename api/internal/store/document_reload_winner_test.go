@@ -89,14 +89,8 @@ func checkDocumentReloadWinner(t *testing.T, followed, confirm bool) {
 	if !handled || err != nil || !outcome.written || calls != 1 || commits != 1 {
 		t.Fatalf("handled=%v err=%v written=%v calls=%d commits=%d", handled, err, outcome.written, calls, commits)
 	}
-	if followed {
-		want := 0
-		if !confirm && f.dialect != "sqlite" {
-			want = 1
-		}
-		if wakes != want || view.WorkspaceUnpublished(ws) != (want == 1) {
-			t.Fatalf("got %d repair wakes, want %d", wakes, want)
-		}
+	if followed && (wakes != 0 || view.WorkspaceUnpublished(ws)) {
+		t.Fatalf("peer-followed save left a mark or requested %d repairs", wakes)
 	}
 	source, err := view.retainMetadataLogicalSource(ctx, ws)
 	if err != nil {

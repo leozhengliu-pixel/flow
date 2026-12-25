@@ -50,14 +50,13 @@ func TestBackgroundRepairUnknownCommit(t *testing.T) {
 				miss()
 				unknown()
 			}
-			unlock := f.view.HoldWriteLockForTesting()
-			done := run(t.Context())
-			unlock()
-			if done || !f.view.WorkspaceUnpublished(f.ws) {
-				t.Fatal("the pending install must still need SQL proof")
+			statements := 0
+			run(WithSQLStatementObserver(t.Context(), func(string) { statements++ }))
+			if statements != 0 || f.view.SaveCatchUpPending(f.ws) || !f.view.WorkspaceNeedsRefresh(f.ws) {
+				t.Fatal("only a reader can settle an unknown outcome")
 			}
-			if !run(t.Context()) || f.view.WorkspaceUnpublished(f.ws) {
-				t.Fatal("worker did not settle both writes")
+			if err := f.view.RefreshUnpublishedWorkspace(t.Context(), f.ws); err != nil || f.view.WorkspaceUnpublished(f.ws) {
+				t.Fatal("reader did not settle both writes", err)
 			}
 			coldIncrementalAssertExact(t, f.scaleFixture, f.view, f.ws, order)
 		})
@@ -134,14 +133,15 @@ func TestBackgroundRepairPartialInstall(t *testing.T) {
 }
 
 func TestBackgroundRepairCoverage(t *testing.T) {
-	for _, path := range []string{"logical", "policy", "repair"} {
+	for _, path := range []string{"logical", "policy", "repair", "peer logical", "peer policy"} {
 		t.Run(path, func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
 			r := view.metadataResidency
 			repair := path == "repair"
-			r.requireCoverage = repair
+			peer := path == "peer logical" || path == "peer policy"
+			r.requireCoverage = repair || peer
 			wakes := 0
-			view.SetSaveCatchUpSink(func(string) { wakes++ }, nil)
+			view.SetSaveCatchUpSink(func(string) { wakes++ }, func() bool { return peer })
 			writerPeerChange(t, f, ws, 1)
 			stamp, err := readMetadataStamp(t.Context(), f.db, ws)
 			if err != nil {
@@ -201,12 +201,13 @@ func TestBackgroundRepairMissingWorkspace(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				if !view.writeMu.TryLock() {
+					t.Error("SQL under the install lock")
+				} else {
+					view.writeMu.Unlock()
+				}
 				if query == "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=?" {
-					if view.writeMu.TryLock() {
-						view.writeMu.Unlock()
-					} else {
-						cancel()
-					}
+					cancel()
 				}
 			})
 			if path == "worker" {
@@ -303,6 +304,146 @@ func TestBackgroundRepairFirstLoad(t *testing.T) {
 				t.Fatal("mark still pending")
 			}
 			coldIncrementalAssertExact(t, f, view, ws, path)
+		})
+	}
+}
+
+func TestBackgroundRepairCatalogSnapshot(t *testing.T) {
+	for _, mode := range []string{"first", "replaced", "removed"} {
+		t.Run(mode, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			r := view.metadataResidency
+			if mode == "replaced" {
+				// Model an old identity under the same key at catalog admission.
+				old := r.logical[ws]
+				stamp := old.Stamp()
+				stamp.workspaceID = "previous"
+				old.stampCommitted(stamp, true, false, true)
+				r.stamps[ws] = stamp
+			} else {
+				view.writeMu.Lock()
+				view.dropResidentWorkspace(ws)
+				view.writeMu.Unlock()
+			}
+			view.markUnpublished(ws)
+			if mode == "removed" {
+				r.documentDisplay = map[string]*documentDisplayMemo{ws: {}}
+				r.journalRepairFailed.Store(ws, time.Now())
+				removeRepairWorkspace(t, f, ws)
+			}
+			wakes := 0
+			view.SetSaveCatchUpSink(func(key string) {
+				if key == ws {
+					wakes++
+				}
+			}, nil)
+			err := view.loadResidentWorkspaces(t.Context(), func(ctx context.Context) error {
+				if mode != "removed" {
+					writerPeerChange(t, f, ws, 1)
+					view.markUnpublished(ws)
+					wakes = 0
+				}
+				return view.writeMu.LockContext(ctx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "removed" {
+				if _, ok := r.journalRepairFailed.Load(ws); ok || r.documentDisplay[ws] != nil || view.WorkspaceUnpublished(ws) {
+					t.Fatal("removed key retained a memo without a resident source")
+				}
+				return
+			}
+			if !view.SaveCatchUpPending(ws) || wakes != 1 || view.InstalledWorkspaceCurrent(t.Context(), ws) {
+				t.Fatalf("expected a pending newer write and one catalog wake, got %d", wakes)
+			}
+			if !view.TrySaveCatchUp(t.Context(), ws) || view.WorkspaceUnpublished(ws) {
+				t.Fatal("repair did not settle the new copy")
+			}
+			coldIncrementalAssertExact(t, f, view, ws, mode)
+		})
+	}
+}
+
+func TestBackgroundRepairBusyInstall(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	writerPeerChange(t, f, ws, 1)
+	view.markUnpublished(ws)
+	want, err := readMetadataStamp(t.Context(), f.db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unlock func()
+	hook := func() { unlock = view.HoldWriteLockForTesting(); t.Cleanup(unlock) }
+	defer residentReloadBeforeInstall.Store(residentReloadBeforeInstall.Swap(&hook))
+	var trace WorkspaceReloadTrace
+	done := view.TrySaveCatchUp(WithWorkspaceReloadTrace(t.Context(), &trace), ws)
+	residentReloadBeforeInstall.Store(nil)
+	if unlock == nil {
+		t.Fatal("no prepared installation")
+	}
+	unlock()
+	base, ok := knownColdPublication(coldLabelCacheKey{view.metadataResidency, ws})
+	if !ok {
+		t.Fatal("lost directory")
+	}
+	defer base.source.Release()
+	if done || !trace.RepairAdvanced || !base.buildOnly || base.state.stamp != want || view.InstalledWorkspaceCurrent(t.Context(), ws) || !view.SaveCatchUpPending(ws) {
+		t.Fatal("the completed snapshot must advance only the private directory")
+	}
+	ctx := WithSQLStatementObserver(t.Context(), func(string) {
+		q := &view.writeMu.local
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if q.held {
+			t.Error("repair ran SQL under write lock")
+		}
+	})
+	if !view.TrySaveCatchUp(ctx, ws) || view.WorkspaceUnpublished(ws) {
+		t.Fatal("next attempt did not install")
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "busy install")
+}
+
+func TestBackgroundRepairNeedsReader(t *testing.T) {
+	for _, mode := range []string{"disabled", "gap", "generation", "compact", "directory"} {
+		t.Run(mode, func(t *testing.T) {
+			var f scaleFixture
+			var view *SQLiteStore
+			var ws string
+			if mode == "compact" {
+				f, _, view, ws = completeProjectInsertFixture(t)
+				// The stamp matches but the installed directory cannot certify reuse.
+				view.metadataResidency.logical[ws].fenceState.Store(nil)
+			} else {
+				f, view, ws = coldIncrementalFixture(t)
+				writerPeerChange(t, f, ws, 1)
+			}
+			switch mode {
+			case "disabled":
+				defer coldIncrementalDisabled.Store(coldIncrementalDisabled.Swap(true))
+			case "gap":
+				if _, err := f.ScheduleRecordJournalResync(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+				view.startupLock, view.startupLockTimeout = f.startupLock, f.startupLockTimeout
+			case "generation":
+				// Model a directory retained from an earlier generation.
+				view.metadataResidency.logical[ws].fenceState.Load().generation = "previous"
+			case "directory":
+				forgetColdPublications(view.metadataResidency, ws)
+			}
+			view.markUnpublished(ws)
+			if view.TrySaveCatchUp(t.Context(), ws) || view.SaveCatchUpPending(ws) || !view.WorkspaceNeedsRefresh(ws) {
+				t.Fatal("expected a required reader refresh with no worker pending")
+			}
+			view.TrySaveCatchUp(WithSQLStatementObserver(t.Context(), func(string) { t.Error("idle worker ran SQL") }), ws)
+			if mode != "compact" {
+				if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceUnpublished(ws) {
+					t.Fatal("reader failed to settle", err)
+				}
+				coldIncrementalAssertExact(t, f, view, ws, mode)
+			}
 		})
 	}
 }

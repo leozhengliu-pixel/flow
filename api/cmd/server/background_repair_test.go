@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -44,7 +48,7 @@ func awaitRepair(t *testing.T, repo *store.SQLiteStore, ws string, limit time.Du
 }
 
 func TestBackgroundRepairOverlap(t *testing.T) {
-	for _, mode := range []string{"standalone", "off", "on"} {
+	for _, mode := range []string{"standalone", "off", "on", "shadow"} {
 		t.Run(mode, func(t *testing.T) {
 			var f scalePlatformFixture
 			var second *httptest.Server
@@ -91,6 +95,14 @@ func TestBackgroundRepairOverlap(t *testing.T) {
 				t.Fatalf("overlap %t, save status %d", unlock != nil, w.Code)
 			}
 			unlock()
+			if f.service.copyFollowsPeers() {
+				if f.repository.WorkspaceUnpublished(ws) {
+					t.Fatal("peer save requested a repair")
+				}
+				if err := f.service.ensureCurrentWorkspace(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+			}
 			awaitRepair(t, f.repository, ws, time.Second)
 		})
 	}
@@ -146,62 +158,94 @@ func TestBackgroundRepairBackoff(t *testing.T) {
 func TestBackgroundRepairSteady(t *testing.T) {
 	attempts := repairAttempts(t)
 	f, d := repairFixture(t)
-	current := 0
-	tick := time.NewTicker(40 * time.Millisecond)
-	defer tick.Stop()
 	for i := range 50 {
 		missRepairSave(t, f, d, i)()
-		<-tick.C
-		if !f.repository.WorkspaceUnpublished(d.workspace) && f.repository.InstalledWorkspaceCurrent(t.Context(), d.workspace) {
-			current++
-		}
+		awaitRepair(t, f.repository, d.workspace, time.Second)
+		waitRepairRelease(t, f, d.workspace)
 	}
-	if n := attempts.Load(); current < 45 || n < 45 || n > 200 {
-		t.Fatalf("current %d/50, delta attempts %d", current, n)
+	if n := attempts.Load(); n < 50 || n > 200 {
+		t.Fatalf("delta attempts %d for 50 repairs", n)
+	}
+}
+
+func waitRepairRelease(t *testing.T, f scalePlatformFixture, ws string) {
+	t.Helper()
+	v := &f.service.workspaceVersions
+	v.mu.Lock()
+	load := v.loading[ws]
+	v.mu.Unlock()
+	if load != nil {
+		select {
+		case <-load.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker did not release the slot")
+		}
 	}
 }
 
 func TestBackgroundRepairLifetime(t *testing.T) {
-	for _, remove := range []bool{true, false} {
-		t.Run(fmt.Sprint("delete=", remove), func(t *testing.T) {
+	for _, mode := range []string{"active", "timer", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			prev := diagnoseWorkspaceReload
+			t.Cleanup(func() { diagnoseWorkspaceReload = prev })
 			f, d := repairFixture(t)
-			s := f.service
+			s, repo, ws := f.service, f.repository, d.workspace
+			b := s.backgroundWork()
+			timers := func() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.timers) }
+			repo.SetSaveCatchUpSink(func(string) {}, nil)
 			unlock := missRepairSave(t, f, d, 1)
-			v := &s.workspaceVersions
-			v.mu.Lock()
-			load := v.loading[d.workspace]
-			v.mu.Unlock()
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			if mode == "active" {
+				diagnoseWorkspaceReload = func(time.Time, time.Duration, store.WorkspaceReloadTrace, error) {
+					entered <- struct{}{}
+					<-release
+				}
+			}
+			load := s.startPeerRefresh(ws, nil)
 			if load == nil {
 				t.Fatal("missing worker")
 			}
-			select {
-			case <-load.done:
-			case <-time.After(2 * time.Second):
-				t.Fatal("worker did not release slot")
-			}
-			b := s.backgroundWork()
-			timers := func() int {
-				b.mu.Lock()
-				defer b.mu.Unlock()
-				return len(b.timers)
-			}
-			if timers() != 1 {
-				t.Errorf("expected one retry timer, got %d", timers())
+			if mode == "active" {
+				select {
+				case <-entered:
+				case <-time.After(2 * time.Second):
+					t.Fatal("worker did not finish its attempts")
+				}
+			} else {
+				select {
+				case <-load.done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("worker did not release slot")
+				}
+				if timers() != 1 {
+					t.Fatal("expected a retry timer")
+				}
 			}
 			unlock()
-			if remove {
-				if err := f.repository.DeleteWorkspace(workspaceFixtureContext(t.Context()), d.workspace); err != nil {
+			if mode == "shutdown" {
+				if err := s.Shutdown(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				repo.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
+				if err := repo.DeleteWorkspace(workspaceFixtureContext(t.Context()), ws); err != nil {
 					t.Fatal(err)
 				}
 				f.resources.workspaces = nil
-			} else if err := s.Shutdown(t.Context()); err != nil {
-				t.Fatal(err)
+				if mode == "active" {
+					select {
+					case <-load.reader:
+					case <-time.After(2 * time.Second):
+						t.Fatal("active worker was not interrupted")
+					}
+					resume()
+				}
+				waitRepairRelease(t, f, ws)
 			}
-			v.mu.Lock()
-			active := v.loading[d.workspace] != nil
-			v.mu.Unlock()
-			if active || timers() != 0 {
-				t.Fatalf("worker active %t, timers %d", active, timers())
+			if timers() != 0 {
+				t.Fatalf("timers after retirement: %d", timers())
 			}
 		})
 	}
@@ -211,38 +255,193 @@ func TestBackgroundRepairLifetime(t *testing.T) {
 // worker releases the slot. Only the writer pauses between bursts.
 func TestBackgroundRepairProgress(t *testing.T) {
 	var attempts atomic.Int64
-	next := make(chan struct{})
+	installed, next := make(chan struct{}, 1), make(chan struct{})
 	prev := diagnoseWorkspaceReload
 	t.Cleanup(func() { diagnoseWorkspaceReload = prev })
 	f, d := repairFixture(t)
-	defer close(next)
+	release := sync.OnceFunc(func() { close(next) })
+	defer release()
 	diagnoseWorkspaceReload = func(_ time.Time, _ time.Duration, trace store.WorkspaceReloadTrace, err error) {
 		attempts.Add(int64(trace.DeltaAttempts))
 		if err != nil || trace.FullAttempts != 0 {
 			t.Errorf("repair: %v, full %d", err, trace.FullAttempts)
 		}
-		if !f.repository.WorkspaceUnpublished(d.workspace) {
+		if trace.RepairAdvanced && !f.repository.WorkspaceUnpublished(d.workspace) {
+			select {
+			case installed <- struct{}{}:
+			case <-next:
+				return
+			}
 			<-next
 		}
 	}
-	current := 0
+	missRepairSave(t, f, d, 0)()
+	select {
+	case <-installed:
+	case <-time.After(time.Second):
+		t.Fatal("no initial progress")
+	}
 	for burst := range 20 {
-		tick := time.NewTicker(10 * time.Millisecond)
 		for i := range 10 {
-			<-tick.C
-			missRepairSave(t, f, d, burst*10+i)()
-			select {
-			case next <- struct{}{}:
-			default:
-			}
+			missRepairSave(t, f, d, burst*10+i+1)()
 		}
-		tick.Stop()
-		<-time.After(20 * time.Millisecond)
-		if !f.repository.WorkspaceUnpublished(d.workspace) && f.repository.InstalledWorkspaceCurrent(t.Context(), d.workspace) {
-			current++
+		next <- struct{}{}
+		select {
+		case <-installed:
+		case <-time.After(time.Second):
+			t.Fatal("no progress after burst")
+		}
+		awaitRepair(t, f.repository, d.workspace, time.Second)
+	}
+	release()
+	waitRepairRelease(t, f, d.workspace)
+	if n := attempts.Load(); n < 20 || n > 400 {
+		t.Fatalf("delta attempts %d for 20 bursts", n)
+	}
+}
+
+func TestBackgroundRepairSteadyPeers(t *testing.T) {
+	p := newRevocationPeers(t, "on", false)
+	p.seed(t)
+	if !p.reader.copyFollowsPeers() {
+		t.Fatal("peer synchronization unavailable")
+	}
+	read := revocationRequest{method: http.MethodGet, path: steadyLabelsPath}
+	send := func(q revocationRequest) revocationAnswer { return p.send(t, p.admin, "", p.readerURL, q) }
+	if a := send(read); a.status != http.StatusOK {
+		t.Fatal(a.status)
+	}
+	var wakes atomic.Int64
+	p.reader.store.SetSaveCatchUpSink(func(string) { wakes.Add(1) }, p.reader.copyFollowsPeers)
+	defer p.reader.store.SetSaveCatchUpSink(p.reader.startSaveCatchUp, p.reader.copyFollowsPeers)
+	held := make(chan func(), 1)
+	restore := store.SetResidentWriteBeforeCommitForTesting(sync.OnceFunc(func() {
+		unlock := p.reader.store.HoldWriteLockForTesting()
+		t.Cleanup(unlock)
+		held <- unlock
+	}))
+	defer restore()
+	a := send(revocationRequest{method: http.MethodPatch, path: "/api/documents/seed-document", body: map[string]string{"title": "Local edit"}})
+	restore()
+	if len(held) != 1 || a.status != http.StatusOK {
+		t.Fatalf("missed save status %d", a.status)
+	}
+	(<-held)()
+	if p.reader.store.WorkspaceUnpublished(p.workspace) || wakes.Load() != 0 {
+		t.Error("peer-followed save requested local repair")
+	}
+	hook := func(n int) {
+		if n <= 6 {
+			p.addSteadyLabel(t, fmt.Sprintf("Steady %d.", n))
 		}
 	}
-	if n := attempts.Load(); current < 18 || n < 18 || n > 400 {
-		t.Fatalf("current %d/20 after writer pauses, attempts %d", current, n)
+	p.beforeInstall.Store(&hook)
+	defer p.beforeInstall.Store(nil)
+	for i := range 2 {
+		name := fmt.Sprintf("Steady before %d.", i)
+		p.addSteadyLabel(t, name)
+		a = send(read)
+		if a.status != http.StatusOK || !bytes.Contains(a.body, []byte(name)) || !p.copyHasLabel(name) {
+			t.Fatalf("read %d: status %d, builds %d", i, a.status, p.builds.Load())
+		}
+	}
+	if p.builds.Load() != 6 || wakes.Load() != 0 {
+		t.Fatalf("builds %d wakes %d", p.builds.Load(), wakes.Load())
+	}
+	data, _ := p.reader.store.BootstrapFor(p.workspace)
+	for _, doc := range data.Documents {
+		if doc.ID == "seed-document" && doc.Title == "Local edit" {
+			return
+		}
+	}
+	t.Fatal("covering copy omitted the local save")
+}
+
+func TestBackgroundRepairLimit(t *testing.T) {
+	f, d := repairFixture(t)
+	repo := f.repository
+	repo.SetSaveCatchUpSink(func(string) {}, nil)
+	defer repo.SetSaveCatchUpSink(f.service.startSaveCatchUp, f.service.copyFollowsPeers)
+	work := []documentSaves{d}
+	for range 3 {
+		data, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Repair", idgen.New("repair-"), "us")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := data.Workspace.URLKey
+		f.resources.workspaces = append(f.resources.workspaces, ws)
+		work = append(work, newDocumentSaves(t, f.admin, f.host, ws, data.Teams[0].ID))
+	}
+	for i, save := range work {
+		missRepairSave(t, f, save, i)()
+	}
+	s := f.service
+	v := &s.workspaceVersions
+	v.mu.Lock()
+	for _, save := range work {
+		s.startPeerRefreshLocked(save.workspace, nil)
+	}
+	active := len(v.loading)
+	reader := s.startPeerRefreshLocked(work[2].workspace, repo.RefreshUnpublishedWorkspace)
+	v.mu.Unlock()
+	if active != 2 || reader.reader != nil {
+		t.Fatalf("optional loads %d, reader queued %t", active, reader.reader != nil)
+	}
+	select {
+	case <-reader.done:
+		if reader.err != nil {
+			t.Fatal(reader.err)
+		}
+	case <-time.After(workspaceFreshnessTimeout):
+		t.Fatal("queued reader did not finish")
+	}
+	for _, save := range work {
+		awaitRepair(t, repo, save.workspace, 2*time.Second)
+	}
+}
+
+func TestBackgroundRepairReaderPause(t *testing.T) {
+	f, d := repairFixture(t)
+	f.repository.SetSaveCatchUpSink(func(string) {}, nil)
+	defer f.repository.SetSaveCatchUpSink(f.service.startSaveCatchUp, f.service.copyFollowsPeers)
+	defer missRepairSave(t, f, d, 1)()
+	synctest.Test(t, func(t *testing.T) {
+		s := &server{store: f.repository}
+		defer s.backgroundWork().stop()
+		load := s.startPeerRefresh(d.workspace, nil)
+		synctest.Wait()
+		v := &s.workspaceVersions
+		v.mu.Lock()
+		load.joinReader()
+		v.mu.Unlock()
+		<-load.done
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if retry := v.retries[d.workspace]; retry != nil && retry.delay != 0 {
+			t.Fatalf("reader interruption raised pause to %v", retry.delay)
+		}
+	})
+}
+
+func TestBackgroundRepairIdle(t *testing.T) {
+	f, d := repairFixture(t)
+	repo := f.repository
+	repo.SetSaveCatchUpSink(func(string) {}, nil)
+	defer repo.SetSaveCatchUpSink(f.service.startSaveCatchUp, f.service.copyFollowsPeers)
+	missRepairSave(t, f, d, 1)()
+	store.SetColdIncrementalPublicationForTesting(false)
+	defer store.SetColdIncrementalPublicationForTesting(true)
+	s := f.service
+	load := s.startPeerRefresh(d.workspace, nil)
+	<-load.done
+	v := &s.workspaceVersions
+	v.mu.Lock()
+	retry := v.retries[d.workspace]
+	v.mu.Unlock()
+	if retry != nil || !repo.WorkspaceNeedsRefresh(d.workspace) {
+		t.Fatal("expected a reader mark without a retry timer")
+	}
+	if err := s.refreshUnpublishedWorkspace(t.Context(), d.workspace); err != nil || repo.WorkspaceUnpublished(d.workspace) {
+		t.Fatal("reader did not settle", err)
 	}
 }

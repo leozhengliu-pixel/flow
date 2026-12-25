@@ -303,7 +303,7 @@ func TestUnpublishedRefreshUnderWrites(t *testing.T) {
 }
 
 func TestBackgroundRepairDefaultSave(t *testing.T) {
-	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	f, d := repairFixture(t)
 	repo := f.repository
 	coordinator, err := coordination.Open(t.Context(), coordination.Config{
@@ -316,8 +316,8 @@ func TestBackgroundRepairDefaultSave(t *testing.T) {
 	s := &server{store: repo, authDisabled: true, coordinator: coordinator, uploadPath: t.TempDir()}
 	s.coordinationStarted.Store(true)
 	handler := newTestHandler(t, s)
-	if !s.copyFollowsPeers() || repo.DefaultWorkspaceKey() != d.workspace {
-		t.Fatal("expected peer synchronization and the fixture as default")
+	if s.copyFollowsPeers() || repo.DefaultWorkspaceKey() != d.workspace {
+		t.Fatal("expected local refresh and the fixture as default")
 	}
 	var unlock func()
 	defer store.SetResidentWriteBeforeCommitForTesting(func() {
