@@ -577,10 +577,12 @@ func (s *server) enqueueWebhookEvent(ctx context.Context, workspace string, hook
 			// The teams that admitted the event above, for the check of each attempt.
 			teams = event.teamIDs
 		}
-		s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
+		if err := s.queueWebhookDelivery(ctx, workspace, webhook, domain.WebhookDelivery{
 			ID: webhookDeliveryID(webhook.ID, event.eventID), Kind: domain.WebhookDeliveryKindEvent, EventID: event.eventID,
 			EventType: webhookTypeName(event.resource), Action: event.action, Payload: body, PublicTeamIDs: teams,
-		})
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -612,17 +614,17 @@ func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payl
 }
 
 // queueWebhookDelivery fills the delivery from the webhook, stores it and
-// starts its first attempt.
-func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) bool {
+// starts its first attempt. Return work contention to the event router.
+func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) error {
 	if delivery.Kind == domain.WebhookDeliveryKindEvent {
 		if webhook.PublicTeamsOnly() {
 			public, err := s.store.WebhookTeamsArePublic(ctx, workspace, delivery.PublicTeamIDs)
 			if err != nil {
 				log.Printf("Flow webhook team routing workspace=%s: %v", workspace, err)
-				return false
+				return nil
 			}
 			if !public {
-				return false
+				return nil
 			}
 		} else if webhook.AuditLog {
 			delivery.PublicTeamIDs = nil
@@ -631,8 +633,11 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 	delivery.WorkspaceKey, delivery.WebhookID, delivery.URL = workspace, webhook.ID, webhook.URL
 	if kind, _ := canonicalWebhookResourceType(delivery.EventType); kind == "cycles" {
 		if err := s.projectWebhookDelivery(ctx, &delivery); err != nil {
+			if store.MetadataWorkContended(err) {
+				return err
+			}
 			log.Printf("Flow webhook cycle resources workspace=%s: %v", workspace, err)
-			return false
+			return nil
 		}
 	}
 	if delivery.SecretRef == "" {
@@ -644,12 +649,12 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 	inserted, err := s.store.EnqueueWebhookDelivery(ctx, delivery)
 	if err != nil {
 		log.Printf("Flow webhook enqueue id=%s event=%s: %v", webhook.ID, delivery.EventID, err)
-		return false
+		return nil
 	}
 	if inserted {
 		s.kickWebhookDelivery(delivery.ID)
 	}
-	return inserted
+	return nil
 }
 
 func webhookSecretRef(webhook domain.Webhook) string {
