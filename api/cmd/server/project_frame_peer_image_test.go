@@ -43,6 +43,15 @@ func TestProjectFramePeerImage(t *testing.T) {
 		t.Fatalf("initial authority: %v", err)
 	}
 	event := domain.RealtimeEvent{ID: "live-peer-image", Type: "project.updated", AggregateID: id, Payload: json.RawMessage("{}")}
+	exact := func(t *testing.T) bool {
+		t.Helper()
+		read, found, err := writer.BeginPulseSourceRead(t.Context(), ws)
+		if err != nil || !found {
+			t.Fatalf("writer image missing: %v", err)
+		}
+		defer read.Close()
+		return read.MatchesEventMetadata(authority.version)
+	}
 	check := func(t *testing.T, s *server, behind bool) {
 		t.Helper()
 		r := scaleRequest(ws, f.data.Viewer)
@@ -80,7 +89,9 @@ func TestProjectFramePeerImage(t *testing.T) {
 		if behind {
 			want = 1
 		}
-		if bodyReads != want {
+		// The writer may catch up in the background before the frame reads it.
+		caughtUp := s.store == writer && behind && bodyReads == 0 && exact(t)
+		if bodyReads != want && !caughtUp {
 			t.Fatalf("canonical reads=%d want=%d", bodyReads, want)
 		}
 		if body.Entity.Name != name {
@@ -90,14 +101,9 @@ func TestProjectFramePeerImage(t *testing.T) {
 	// A successful PATCH can leave a partial view. Establish which image
 	// the writer actually retained before counting reads on the delivery path.
 	t.Run("writer", func(t *testing.T) {
-		read, found, err := writer.BeginPulseSourceRead(t.Context(), ws)
-		if err != nil || !found {
-			t.Fatalf("writer image missing: %v", err)
-		}
-		exact := read.MatchesEventMetadata(authority.version)
-		read.Close()
-		t.Logf("writer exact=%t", exact)
-		check(t, &server{store: writer, realtime: newRealtimeHub()}, !exact)
+		current := exact(t)
+		t.Logf("writer exact=%t", current)
+		check(t, &server{store: writer, realtime: newRealtimeHub()}, !current)
 	})
 	t.Run("lagging", func(t *testing.T) { check(t, srv, true) })
 	if err := reader.ReloadWorkspace(t.Context(), ws); err != nil {

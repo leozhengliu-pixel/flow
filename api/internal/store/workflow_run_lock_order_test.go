@@ -18,8 +18,9 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 		t.Skip("SQLite has one writer")
 	}
 	const project = "cd-project-000"
-	var issue string
-	if err := f.db.QueryRowContext(t.Context(), `SELECT id FROM issue_records WHERE workspace_key=? AND archived=0 ORDER BY id LIMIT 1`, workspace).Scan(&issue); err != nil {
+	seed := issueRowCopyFixture{scaleFixture: f, workspace: workspace, member: f.data.Viewer, teamA: f.data.Teams[0], stateA1: f.data.States[0]}
+	issue := seed.seedIssue(t, "lock-order-target", 9700, nil).ID
+	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
 	// An issue that only SQL knows moves the project's count.

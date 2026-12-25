@@ -241,8 +241,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "4d965d6f9253d519a4d6632d35523ad4ca531331e3bf8ff46884397d72da7b62",
 		"authz_epoch.go":                                      "224449d70d2118d7ee1860c8d3bc339afaf6e048b0497414d675f78ff9f5adad",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "bd85c2b711c29a12efa571cd88db21df9a6ebaf04e15a90c028b9e1e68a888e2",
-		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
+		"database.go":                                         "775a641de82d3db70ac9f2d5354b56d327f300912d92ae7b690cd9af7f6e8ead",
+		"issue_access_metadata.go":                            "084f71df0659ab517c89f81d6cfb80a26dc412c10d41197232b699288e69bab2",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "910d9d78971c39fb6fd5b9c4dc373615769092ea981d80eaf7e0e265489b1165",
 		"account_collection_read.go":                          "2d398fd1df66d34656bae422747b7d60ede5e40b660ee3a3b34aa004ee7046d0",
@@ -444,7 +444,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Each issue edit retains one generation before BeginTx. After the
 		// row locks it checks the stamp and coverage before using that copy.
 		// The fallback reads project rows in the same transaction.
-		"issue_row_inputs.go": "75bb1a300660cb4e602b63756488def350b34a92ee3c1f0d1b44e36a49056f7e",
+		"issue_row_inputs.go": "e480190c736794ca175225008ed1ad3cd8b3196d7dd1e1703b5aa606aa5d4f4e",
 	}
 	want := map[string]int{
 		"document_save_record_fence.go:readSavePrincipal:sql":               1,

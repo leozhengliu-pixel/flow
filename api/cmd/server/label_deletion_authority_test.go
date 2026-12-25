@@ -102,10 +102,8 @@ func TestLabelDeletionAuthorityAfterAdmission(t *testing.T) {
 						t.Fatal("missing fixture key")
 					})
 				}
-				var data domain.Bootstrap
-				if agent {
-					data = service.workspaceData(r)
-				}
+				// A chat request hands its tools the viewer without the records.
+				data := domain.Bootstrap{Workspace: f.data.Workspace, WorkspaceSettings: f.data.WorkspaceSettings, Viewer: member, ViewerRole: "member"}
 				if change == "agent-second-factor" {
 					f.mutate(t, "workspace.settings_updated", func(data *domain.Bootstrap) { data.WorkspaceSettings.RequireTwoFactor = true })
 				}
@@ -120,6 +118,9 @@ func TestLabelDeletionAuthorityAfterAdmission(t *testing.T) {
 				}
 				if _, err := service.executeAgentTool(r, data, domain.AgentToolCall{Name: "delete_label", Arguments: json.RawMessage(`{"id":"` + label + `"}`)}); err != nil {
 					t.Log(err)
+					if strings.Contains(err.Error(), "access was revoked") {
+						t.Fatal("the tool never reached the deletion")
+					}
 					w.WriteHeader(http.StatusForbidden)
 					return
 				}

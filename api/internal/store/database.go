@@ -481,9 +481,8 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		tx.commitStarted = !commitRolledBack(err)
 	}
 	// commitChecked itself increments metadataWrites once. Plain read
-	// transactions do not count as a step of a multi-part write, and neither
-	// does a journal repair that a request ran before its own write.
-	if tx.commitStarted && tx.metadataWrites > 1 && !tx.journalRepair {
+	// transactions do not count as a step of a multi-part write.
+	if tx.commitStarted && tx.metadataWrites > 1 {
 		if mark := writeCommitMark(tx.ctx); mark != nil {
 			mark.Store(true)
 		}
