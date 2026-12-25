@@ -48,6 +48,7 @@ func TestProjectSummaryHTTPDuringPeerLag(t *testing.T) {
 		t.Fatal(err)
 	}
 	const project = "scope-allowed-project"
+	title := "Committed peer title"
 	patch := func(t *testing.T, key, body string, status int, want string, expectPoint bool) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -116,7 +117,7 @@ func TestProjectSummaryHTTPDuringPeerLag(t *testing.T) {
 			t.Fatalf("wrong direct write acknowledgement: %v", err)
 		}
 		var got domain.Project
-		if !read.Load() || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != project || got.Summary != want || got.Name != "Committed peer title" {
+		if !read.Load() || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != project || got.Summary != want || got.Name != title {
 			t.Fatalf("wrong project or summary, point=%t", read.Load())
 		}
 	}
@@ -238,16 +239,51 @@ func TestProjectSummaryHTTPDuringPeerLag(t *testing.T) {
 		patch(t, "scope-hidden-project", `{"summary":"denied"}`, http.StatusForbidden, "", false)
 	})
 	t.Run("fallback", func(t *testing.T) {
-		// A renamed actor requires the ordinary writer to update the directory.
-		// Make the reader stale again and require reauthorization before editing.
-		if _, err := writer.UpdateProfile(t.Context(), actor.ID, "new editor", "new username", ""); err != nil {
-			t.Fatal(err)
+		database := &scaleDatabase{config: config}
+		t.Cleanup(func() { _ = database.sqlDB(t).Close() })
+		rename := func(name string) (stored bool) {
+			t.Helper()
+			if _, err := writer.UpdateProfile(t.Context(), actor.ID, name, "new username", ""); err != nil {
+				t.Fatal(err)
+			}
+			rows := database.query(t, "SELECT data FROM workspace_metadata_records WHERE field='users' AND workspace_key=?", ws)
+			defer rows.Close()
+			found := false
+			for rows.Next() {
+				var raw []byte
+				var user domain.User
+				if err := rows.Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &user); err != nil {
+					t.Fatal(err)
+				}
+				if user.ID == actor.ID {
+					found, stored = true, user.DisplayName == name
+				}
+			}
+			if err := rows.Err(); err != nil || !found {
+				t.Fatalf("directory entry found=%t err=%v", found, err)
+			}
+			return stored
 		}
-		authRequest[domain.Project](t, f.admin, http.MethodPatch, f.host.URL+"/api/projects/"+project, map[string]string{"name": "Later peer title"}, ws, http.StatusOK)
+		// A renamed actor requires the ordinary writer to update the directory,
+		// so this server must refresh and reauthorize before editing.
+		if rename("new editor") {
+			t.Fatal("a profile change alone updated the directory")
+		}
+		patch(t, project, `{"summary":"should not run"}`, http.StatusServiceUnavailable, "", false)
+		// Any edit on the current server stores the new name. The direct
+		// edit then needs no refresh, however far this server is behind.
+		title = "Later peer title"
+		authRequest[domain.Project](t, f.admin, http.MethodPatch, f.host.URL+"/api/projects/"+project, map[string]string{"name": title}, ws, http.StatusOK)
 		if _, err := coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(ws)); err != nil {
 			t.Fatal(err)
 		}
-		patch(t, project, `{"summary":"should not run"}`, http.StatusServiceUnavailable, "", false)
+		if !rename("new editor") {
+			t.Fatal("the peer edit left the directory entry behind")
+		}
+		patch(t, project, `{"summary":"after rename"}`, http.StatusOK, "after rename", true)
 	})
 	if err := writer.SuspendMember(t.Context(), id, actor.ID); err != nil {
 		t.Fatal(err)
