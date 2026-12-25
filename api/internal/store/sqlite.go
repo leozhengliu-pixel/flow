@@ -2584,6 +2584,12 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		slices.Sort(kinds)
+		// Edits which only keep or remove existing issues can still merge
+		// with unrelated creates. New rows depend on the loaded numbering.
+		base.checkNumber = base.issues != nil && slices.ContainsFunc(issues, func(issue domain.Issue) bool {
+			_, loaded := base.issues[issue.ID]
+			return !loaded
+		})
 		if err := s.lockReplacedRecords(ctx, tx, workspaceKey, base, issues != nil, kinds); err != nil {
 			return err
 		}
@@ -2621,7 +2627,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	if issues != nil {
-		if err := s.replaceIssueRecords(ctx, tx, workspaceKey, issues, data, base.issueRecords()); err != nil {
+		if err := s.replaceIssueRecords(ctx, tx, workspaceKey, issues, data, base); err != nil {
 			return err
 		}
 	}

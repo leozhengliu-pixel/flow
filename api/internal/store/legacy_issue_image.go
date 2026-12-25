@@ -7,6 +7,26 @@ import (
 	"flow/api/internal/domain"
 )
 
+// Read the number alongside the stamp of the issue snapshot. On SQLite
+// the write transaction checks it here too, in place of a row lock.
+func issueImageStamp(ctx context.Context, tx *sqlTx, workspace string, base *legacyRecordBase) (copyStamp, error) {
+	if base == nil {
+		return readMetadataStamp(ctx, tx, workspace)
+	}
+	var stamp copyStamp
+	var last int
+	err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,
+		(SELECT COALESCE(MAX(last_number),0) FROM issue_number_sequences WHERE workspace_key=?)
+		FROM workspace_states WHERE workspace_key=?`, workspace, cacheKindMetadata, workspace, workspace).Scan(&stamp.workspaceID, &stamp.revision, &last)
+	if err == nil {
+		if base.checkNumber && base.lastNumber != last {
+			return stamp, ErrConcurrentWrite
+		}
+		base.lastNumber = last
+	}
+	return stamp, err
+}
+
 // prepareLegacyIssueImage owns a complete literal SQL issue image. Every
 // other field retains its supplied source generation without normalization.
 // The transaction is borrowed only until this synchronous transform returns.
@@ -20,7 +40,7 @@ func (s *SQLiteStore) prepareLegacyIssueImage(ctx context.Context, tx *sqlTx, wo
 	if err := work.reserve(ctx, 64<<10); err != nil {
 		return nil, err
 	}
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	stamp, err := issueImageStamp(ctx, tx, workspace, legacyRecordBaseCapture(ctx))
 	if err != nil {
 		return nil, err
 	}

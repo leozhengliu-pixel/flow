@@ -1613,7 +1613,8 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		base.checkNumber = base.loaded["issue"] && len(attempt.data.Issues) > len(attempt.before.Issues)
+		baseStamp, err := issueImageStamp(ctx, tx, workspace, base)
 		if err != nil {
 			return err
 		}
