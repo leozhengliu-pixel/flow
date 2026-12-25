@@ -375,7 +375,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Live version checks select the critical pool. Sync still calls the snapshot-bound helper directly.
 		// A single issue may take its team and absence of grants from its own SQL row. No borrowed data or transaction escapes.
 		"event_access.go":          "6cfb11ebd92a8ded329a00dc515641197480785abeb493c73711833672348d0c",
-		"record_journal.go":        "9bfefe963b5c95deddf701fa47a3fbefb9934e8a814b90a903a6dcbc0a2f2901",
+		"record_journal.go":        "c214329bcfd07dedc46b5e6cad0e519bf9f21ebd13fa8e4a7c772772fc3a0cf0",
 		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.
