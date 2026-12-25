@@ -83,7 +83,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	// held above; released once they are published (or abandoned).
 	releaseEvent := func() {}
 	defer func() { releaseEvent() }()
-	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID)
+	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID, input.LabelIDs...)
 	metadataWritten := false
 	pointProjects := newLegacyMetadataPointRequest([]string{"projects"})
 	traceStart(ctx, "issue_create")
