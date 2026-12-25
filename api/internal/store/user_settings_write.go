@@ -31,7 +31,7 @@ func (s *SQLiteStore) MutateMemberUsername(ctx context.Context, workspace, userI
 // MutateUserSettings is the personal settings writer (event
 // user_settings.updated, aggregate the member's user ID). Flag off it is the
 // literal MutateWorkspace. Bounded, a write that does not name a username
-// runs the literal point writer's transaction (mutateUserSettingsRecord) on
+// uses the admitted session or installed point writer to operate on
 // the member's settings record alone; one that names a username runs on the
 // scoped writer with the complete users, members and userSettings fields,
 // as the literal metadata-only full writer gives them to the callback.
@@ -43,7 +43,11 @@ func (s *SQLiteStore) MutateUserSettings(ctx context.Context, workspace, aggrega
 	if !userSettingsRecordMutation(eventType, payload) {
 		return s.MutateWorkspaceScoped(ctx, workspace, eventType, aggregate, payload, userSettingsUsernameScope, mutate)
 	}
-	return s.mutateBoundedUserSettingsRecord(withMutationAggregateID(ctx, aggregate), workspace, eventType, aggregate, payload, mutate)
+	ctx = withMutationAggregateID(ctx, aggregate)
+	if writeAuthorityFrom(ctx) != nil {
+		return s.writeAdmittedSettings(ctx, workspace, aggregate, payload, mutate)
+	}
+	return s.mutateBoundedUserSettingsRecord(ctx, workspace, eventType, aggregate, payload, mutate)
 }
 
 // mutateBoundedUserSettingsRecord is mutateUserSettingsRecord for a bounded
@@ -137,7 +141,11 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		}
 		// A map stored inline (an over-long key) has no rows: the literal
 		// writer writes the whole installed map, so it is read whole.
-		inline, err := s.inlineMetadataFields(ctx, tx, workspace, "userSettings")
+		storedInline, err := metadataFieldStoredInlineLocked(ctx, tx, s.dialect, workspace, "userSettings", lock)
+		var inline []string
+		if storedInline {
+			inline = []string{"userSettings"}
+		}
 		if err != nil {
 			return err
 		}
@@ -148,6 +156,13 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		current, err := source.Select(ctx, scope, 8<<20)
 		if err != nil {
 			return err
+		}
+		if hasActor && actor.ID == aggregate {
+			for _, user := range current.Users {
+				if user.ID == aggregate && user.Deleted {
+					return ErrAuthForbidden
+				}
+			}
 		}
 		next := domain.Bootstrap{Workspace: current.Workspace, Viewer: current.Viewer, ViewerRole: current.ViewerRole, UserSettings: map[string]domain.UserSettings{}}
 		for key, value := range current.UserSettings {
@@ -326,12 +341,14 @@ func (s *SQLiteStore) mutateBoundedUserSettingsRecord(ctx context.Context, works
 		}
 		finalStamp, ready := capture.result()
 		if !ready {
-			return ErrBoundedMetadataCoverage
+			s.noteMissedInstall(ctx, workspace, ErrBoundedMetadataCoverage)
+			return nil
 		}
 		behind := capture.behind || source.lacksCommit(baseStamp) || exactSource && !capture.confirmed && !s.committedStampCurrent(ctx, workspace, finalStamp)
 		candidate.stampCommitted(finalStamp, exactSource, behind, capture.confirmed)
 		if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, true, candidate); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
+			return nil
 		}
 		candidate = nil
 		return nil

@@ -97,3 +97,22 @@ func TestSummaryFallbackSessionExpiresDuringFlush(t *testing.T) {
 		t.Fatalf("summary after session expiry: %v", err)
 	}
 }
+
+func TestSummaryFallbackSessionDuration(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	actor, token := rotationMember(t, f, true)
+	if _, err := f.db.ExecContext(t.Context(), "UPDATE auth_sessions SET created_at=? WHERE token_hash=?", formatStoredTime(time.Now().Add(-31*24*time.Hour)), tokenHash(token)); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	ctx := WithProjectResourceSession(summaryEditContext(t.Context(), actor), token, allowProjectFixtureMethod)
+	ctx = context.WithValue(ctx, summaryFallbackKey{}, summaryFallback{project: summaryProjectID})
+	summary := "Expired"
+	err := view.MutateWorkspaceScopedWithAggregate(ctx, ws, "project.updated", domain.ProjectMutationInput{Summary: &summary}, MetadataRecordScope{Write: []RecordKey{{"projects", summaryProjectID}}}, func(data *domain.Bootstrap) (string, error) {
+		data.Projects[0].Summary = summary
+		return summaryProjectID, nil
+	})
+	if !errors.Is(err, ErrAuthForbidden) || documentPointStoredProject(t, f, summaryProjectID).Summary != "" {
+		t.Fatalf("summary after session duration: %v", err)
+	}
+}

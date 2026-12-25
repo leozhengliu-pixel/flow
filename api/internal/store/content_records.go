@@ -530,13 +530,76 @@ func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecord
 
 // A scheduled batch has no comment, activity or issue actor side effects.
 // Keep only one SQL batch of encoded rows live while this transaction writes.
-func writePulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) error {
+// The cursor lock serializes schedulers. Check identities only, leaving
+// previously stored notifications and their entire delivery sets untouched.
+func writePulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) (bool, error) {
 	if len(notifications) == 0 && len(deliveries) == 0 {
-		return nil
+		return false, nil
 	}
+	ids := make([]string, 0, len(notifications))
+	for _, n := range notifications {
+		ids = append(ids, n.ID)
+	}
+	nClause, args := bindList("id", ids)
+	deliveryParent := make(map[string]string, len(deliveries))
+	ids = ids[:0]
+	for _, d := range deliveries {
+		deliveryParent[d.ID] = d.NotificationID
+		ids = append(ids, d.ID)
+	}
+	dClause, values := bindList("id", ids)
+	rows, err := tx.QueryContext(ctx, "SELECT kind,id FROM workspace_content_records WHERE workspace_key=? AND resource_id='' AND ((kind='notification' AND "+nClause+") OR (kind='delivery' AND "+dClause+"))", append(append([]any{workspace}, args...), values...)...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	stored := map[string]bool{}
+	for rows.Next() {
+		var kind, id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			return false, err
+		}
+		if kind == "delivery" {
+			id = deliveryParent[id]
+		}
+		stored[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(stored) > 0 {
+		notifications = slices.DeleteFunc(slices.Clone(notifications), func(n domain.Notification) bool { return stored[n.ID] })
+		deliveries = slices.DeleteFunc(slices.Clone(deliveries), func(d domain.NotificationDelivery) bool { return stored[d.NotificationID] })
+	}
+	if len(notifications) == 0 && len(deliveries) == 0 {
+		return false, nil
+	}
+	return true, insertPulseSummaryRows(ctx, tx, workspace, notifications, deliveries)
+}
+
+func insertPulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) error {
+	// Insert each deterministic id once, in primary key order. Keep the
+	// original notification order for post-commit signals.
+	start := len(tx.signals)
+	positions := make(map[string]int, len(notifications))
+	order := make([]int, len(notifications))
+	for i := range notifications {
+		positions[notifications[i].ID] = i
+		order[i] = i
+	}
+	slices.SortFunc(order, func(i, j int) int { return strings.Compare(notifications[i].ID, notifications[j].ID) })
 	rows := make([]contentRecordRow, 0, contentRecordWriteBatchSize)
 	flush := func() error {
-		if err := writeContentRecordRows(ctx, tx, rows); err != nil {
+		if len(rows) == 0 {
+			return nil
+		}
+		args := make([]any, 0, 10*len(rows))
+		tuples := make([]string, len(rows))
+		for i, row := range rows {
+			tuples[i] = contentRecordTuple
+			args = append(args, row.args()...)
+		}
+		if _, err := tx.ExecContext(ctx, contentRecordUpsertPrefix+strings.Join(tuples, ","), args...); err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -556,17 +619,27 @@ func writePulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, not
 		}
 		return nil
 	}
-	for _, notification := range notifications {
-		if err := add(contentRecordRowFor(workspace, "notification", notification.IssueID, notification)); err != nil {
+	deliveryOrder := make([]int, len(deliveries))
+	for i := range deliveries {
+		deliveryOrder[i] = i
+	}
+	slices.SortFunc(deliveryOrder, func(i, j int) int { return strings.Compare(deliveries[i].ID, deliveries[j].ID) })
+	for _, i := range deliveryOrder {
+		if err := add(contentRecordRowFor(workspace, "delivery", "", deliveries[i])); err != nil {
 			return err
 		}
 	}
-	for _, delivery := range deliveries {
-		if err := add(contentRecordRowFor(workspace, "delivery", "", delivery)); err != nil {
+	for _, i := range order {
+		n := notifications[i]
+		if err := add(contentRecordRowFor(workspace, "notification", n.IssueID, n)); err != nil {
 			return err
 		}
 	}
-	return flush()
+	if err := flush(); err != nil {
+		return err
+	}
+	slices.SortFunc(tx.signals[start:], func(a, b notificationSignal) int { return positions[a.id] - positions[b.id] })
+	return nil
 }
 
 func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind string, items map[string][]T, metadata domain.Bootstrap, scopes ...[]string) error {

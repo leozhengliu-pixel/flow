@@ -39,6 +39,10 @@ func inlineMetadataShape(field metadataField) string {
 // metadataFieldRecordBacked). A missing or null field is not inline: record
 // writers may give it its first row.
 func metadataFieldStoredInline(ctx context.Context, q metadataRowQuerier, dialect, workspace, field string) (bool, error) {
+	return metadataFieldStoredInlineLocked(ctx, q, dialect, workspace, field, "")
+}
+
+func metadataFieldStoredInlineLocked(ctx context.Context, q metadataRowQuerier, dialect, workspace, field, lock string) (bool, error) {
 	meta, ok := metadataFieldByName(field)
 	if !ok {
 		return false, nil
@@ -47,7 +51,7 @@ func metadataFieldStoredInline(ctx context.Context, q metadataRowQuerier, dialec
 	text := (&SQLiteStore{dialect: dialect}).jsonText
 	var shape sql.NullString
 	var present int
-	err := q.QueryRowContext(ctx, `SELECT `+text("data", metadataCollectionsKey+"."+field)+`,CASE WHEN `+text("data", field)+` IS NULL THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&shape, &present)
+	err := q.QueryRowContext(ctx, `SELECT `+text("data", metadataCollectionsKey+"."+field)+`,CASE WHEN `+text("data", field)+` IS NULL THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&shape, &present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

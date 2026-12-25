@@ -14,7 +14,7 @@
     "MutateUserSettings": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Flag off the literal MutateWorkspace. Bounded, the dispatch the literal one makes for user_settings.updated: userSettingsRecordMutation patches (no username) run mutateBoundedUserSettingsRecord (mutateUserSettingsRecord's transaction under the bounded writers' lock and stamp protocol on the member's one installed record, the whole field only when stored inline; the literal row write, event without previous values and realtime entity; the installed source patched with exactly the entries the literal writer installs, as written), others the scoped writer over the complete users, members and userSettings fields (the metadata-only full writer's callback input for usernameTaken). TestAccountSettings (legacy vs warm vs SQL-reloaded).",
+      "reason": "Admitted session edits of an existing split row use the locked userSettings and users entries. The stored row supplies the merge base and theme condition. The directory supplies the realtime entity. TestSettingsFenceHTTP and TestSettingsFenceSeenTime cover the response. First rows, inline maps and installed authorization use mutateBoundedUserSettingsRecord. Username edits retain the scoped selection for uniqueness checks. Unbounded calls use MutateWorkspace. TestSettingsFenceFirstRow and TestAccountSettings exercise the fallbacks.",
       "accessors": [
         "MutateWorkspace",
         "MutateWorkspaceScoped"

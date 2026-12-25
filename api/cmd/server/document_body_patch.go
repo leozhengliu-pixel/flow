@@ -203,21 +203,27 @@ func (s *server) documentBodyHead(ctx context.Context, workspace, id, userID str
 		if err != nil {
 			return documentBodyHead{}, err
 		}
-		defer read.Close()
 		if fields.NeedsInstalledWrite() {
-			return documentBodyHead{}, store.ErrResourceAccessChanged
+			read.Close()
+			if err := s.ensureCurrentWorkspace(ctx, workspace); err != nil {
+				return documentBodyHead{}, err
+			}
+			snapshot = false
+		} else {
+			defer read.Close()
+			data, err = read.DocumentSaveAccess(workspace, userID, id, nil)
+			if err != nil {
+				return documentBodyHead{}, err
+			}
+			if _, err := read.End(); err != nil {
+				return documentBodyHead{}, err
+			}
+			if err := read.Validate(); err != nil {
+				return documentBodyHead{}, err
+			}
 		}
-		data, err = read.DocumentSaveAccess(workspace, userID, id, nil)
-		if err != nil {
-			return documentBodyHead{}, err
-		}
-		if _, err := read.End(); err != nil {
-			return documentBodyHead{}, err
-		}
-		if err := read.Validate(); err != nil {
-			return documentBodyHead{}, err
-		}
-	} else {
+	}
+	if !snapshot {
 		read, err := s.store.BeginDocumentDetailRead(ctx, workspace, userID, key, store.DocumentReadRequest{
 			Ref: id, SkipProjects: true, AuthorizationOnly: true,
 		})

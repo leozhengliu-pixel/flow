@@ -599,8 +599,11 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 	if admitted := writeAdmissionFrom(r.Context()); admitted != nil && admitted.issueUpdate != nil {
 		plan := admitted.issueUpdate
 		admitted.issueUpdate = nil
-		ctx, ok := s.localStoreIssueWriteContext(w, r, plan.query.Workspace)
-		if !ok || s.commitIssueUpdate(w, r, ctx, plan) {
+		ctx := r.Context()
+		if plan.mutationKey != "" {
+			ctx = store.WithChatMutationKey(ctx, plan.mutationKey)
+		}
+		if s.commitIssueUpdate(w, r, ctx, plan) {
 			return
 		}
 		// Collections stored in the workspace root need the installed copy,
@@ -650,14 +653,15 @@ func checkIssueUpdateInput(w http.ResponseWriter, input domain.IssueUpdateInput)
 // issueUpdatePlan is what an update reads before it writes. An admitted write
 // reads it in the snapshot that authorized it.
 type issueUpdatePlan struct {
-	id         string
-	input      domain.IssueUpdateInput
-	metadata   domain.Bootstrap
-	query      store.IssueRecordQuery
-	before     domain.Issue
-	related    []string
-	references *issueReferenceProjection
-	release    func()
+	mutationKey string
+	id          string
+	input       domain.IssueUpdateInput
+	metadata    domain.Bootstrap
+	query       store.IssueRecordQuery
+	before      domain.Issue
+	related     []string
+	references  *issueReferenceProjection
+	release     func()
 }
 
 func issueUpdateTarget(s *server, r *http.Request) string {
@@ -691,10 +695,19 @@ func prepareAdmittedIssueUpdate(s *server, w http.ResponseWriter, r *http.Reques
 	if !checkIssueUpdateInput(w, input) {
 		return false
 	}
+	bound := r.WithContext(context.WithValue(r.Context(), writeAdmissionKey{}, admitted))
+	ctx, ok := s.localStoreIssueWriteContext(w, bound, admitted.workspace)
+	if !ok {
+		return false
+	}
 	_, id, _, _ := issuePathReference(r.URL.Path)
-	// The writer decides a no-op, on the locked row.
-	admitted.issueUpdate = s.prepareIssueUpdate(w, r, input, id, false)
-	return admitted.issueUpdate != nil
+	key := store.ChatMutationKey(ctx)
+	admitted.issueUpdate = s.prepareIssueUpdate(w, r, input, id, key == "")
+	if admitted.issueUpdate == nil {
+		return false
+	}
+	admitted.issueUpdate.mutationKey = key
+	return true
 }
 
 // prepareIssueUpdate returns nil when it has written the response. The caller
@@ -739,7 +752,9 @@ func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, inpu
 		return nil
 	}
 	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoop(page.Items[0], input) {
-		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); read.HasPointPolicy() {
+		// grantWrite validates a pinned result after releasing the snapshot.
+		_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); !pinned && read.HasPointPolicy() {
 			if err := s.validateReadCredential(r); err != nil {
 				issueRecordsErrorFor(w, r, err)
 				return nil

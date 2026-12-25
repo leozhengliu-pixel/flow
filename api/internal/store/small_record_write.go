@@ -175,6 +175,7 @@ type smallRecordAttempt struct {
 	lock               string
 	shareLock          string
 	recordFenced       bool
+	selectWorkspace    bool
 	viewerPolicy       *fencedViewerPolicy
 	fenceRecipients    bool
 	webhookHealth      bool
@@ -402,7 +403,7 @@ func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metad
 		publication.capture.recordFenced = true
 		publication.expected = a.source
 		publication.policy = a.viewerPolicy
-		publication.last = a.viewerPolicy != nil && !a.viewerPolicy.keepSelection && !a.summaryInstall
+		publication.last = a.selectWorkspace || a.viewerPolicy != nil && !a.viewerPolicy.keepSelection && !a.summaryInstall
 		publication.summaryInstall = a.summaryInstall
 		// Preparation verified sole ownership. A rejected candidate never
 		// exposes this receipt through the installed logical source.
@@ -415,12 +416,14 @@ func (a *smallRecordAttempt) commitChecked(ctx context.Context, candidate *metad
 			prior.workspaceID != a.base.workspaceID || prior.revision >= 0 && prior != a.base)
 		publication.reload = false
 	}
-	install := publication.Install
-	if afterInstall != nil {
-		install = func() error {
+	install := func() error {
+		if afterInstall != nil {
 			defer afterInstall()
-			return publication.Install()
 		}
+		if err := publication.Install(); err != nil {
+			a.store.noteMissedInstall(ctx, a.workspace, err)
+		}
+		return nil
 	}
 	if err := a.tx.commitChecked(install, check); err != nil {
 		return err

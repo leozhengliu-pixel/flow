@@ -1970,6 +1970,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 	var event domain.DomainEvent
 	var realtimePayload json.RawMessage
 	webhookEnabled := s.webhookConfigured() && s.webhookNeeded(ctx, workspaceKey)
+	var refreshBase bool
 	apply := func(ctx context.Context) error {
 		// Every callback works on a copy of the snapshot (cloneBootstrap or
 		// a field snapshot), so only writers are serialized while the
@@ -1987,7 +1988,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
-		if s.coordinator != nil && s.coldWrite != nil {
+		if refreshBase || s.coordinator != nil && s.coldWrite != nil {
 			if err := s.refreshWorkspaceCopy(ctx, workspaceKey); err != nil {
 				return fmt.Errorf("reload workspace before mutation: %w", err)
 			}
@@ -2195,7 +2196,12 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			return s.withWorkspaceWriteLock(ctx, workspaceKey, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
-	}, s.refreshConflictedMetadata(ctx, workspaceKey))
+	}, func(conflict error) error {
+		// A conversion depends on every entry, including rows without
+		// an individual edit. Refresh its base under the next write lock.
+		refreshBase = refreshBase || errors.Is(conflict, errMutationCopyStale)
+		return s.refreshConflictedMetadata(ctx, workspaceKey)(conflict)
+	})
 	if err != nil {
 		if errors.Is(err, ErrNoMutation) {
 			return nil
@@ -2613,11 +2619,13 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		return err
 	}
 	if event != nil && event.Type == "pulse.summary_scheduled" {
-		if len(notifications) == 0 && len(deliveries) == 0 {
+		written, err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries)
+		if err != nil {
+			return err
+		}
+		if !written {
 			*event = domain.DomainEvent{}
 			event = nil
-		} else if err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries); err != nil {
-			return err
 		}
 		notifications, deliveries = nil, nil
 	}

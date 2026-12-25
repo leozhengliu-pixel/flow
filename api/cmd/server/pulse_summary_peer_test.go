@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,21 +98,28 @@ func TestPulseSummaryPeerCommit(t *testing.T) {
 				}
 				return
 			}
-			writes := 0
+			locks, writes := 0, 0
 			peer.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
-				// The writer refreshes outside the workspace lock here, so the
-				// edit costs one more attempt instead of a reload under the lock.
-				if change == "unrelated writes" && writes == 0 {
-					writes++
-					save(func(data *domain.Bootstrap) { data.Settings["display"] = strconv.Itoa(writes) })
-				}
+				locks++
 				return apply()
 			}))
-			if err := scheduler.preparePulseSummaries(ctx, ws, end.Add(time.Hour)); err != nil {
+			runCtx := ctx
+			if change == "unrelated writes" {
+				runCtx = store.WithSQLStatementObserver(ctx, func(q string) {
+					if writes == 0 && strings.Contains(q, "SELECT m.team_id,m.user_id,m.role,m.joined_at") {
+						writes++
+						save(func(data *domain.Bootstrap) { data.Settings["display"] = strconv.Itoa(writes) })
+					}
+				})
+			}
+			if err := scheduler.preparePulseSummaries(runCtx, ws, end.Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
+			if locks != 0 {
+				t.Fatalf("expected row-locked Pulse write without workspace locks, got %d", locks)
+			}
 			if change == "unrelated writes" && writes != 1 {
-				t.Fatalf("expected one summary write, got %d", writes)
+				t.Fatalf("expected one unrelated write during preparation, got %d", writes)
 			}
 			got := cursor()
 			if !got.Equal(end) {

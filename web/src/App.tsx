@@ -2287,6 +2287,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
   }, []);
+  const settingsAnswer = useRef(0);
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
@@ -2312,7 +2313,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const viewerId=data.viewer.id;
       const cacheGeneration = navigationCacheGeneration();
       if (inboxUnread.receive(workspace, viewerId, event)) return;
-      if (event.type === 'workspace_preferences.updated' || event.type === 'user_settings.updated' && event.aggregateId === viewerId || /^(workspace_member|team_member|membership)\./.test(event.type)) {
+      // An earlier settings refresh can finish after the local PATCH.
+      const personalEdit = event.type === 'user_settings.updated' && event.aggregateId === viewerId;
+      const answerAtStart = settingsAnswer.current;
+      // A save can be timestamped before it takes the row lock. If its
+      // answer crossed our read, start a new read after that answer.
+      const settledSettings = async () => {
+        for (;;) {
+          const answer = settingsAnswer.current;
+          const settings = await fetchUserSettings(workspace);
+          if (answer === settingsAnswer.current) return settings;
+        }
+      };
+      if (event.type === 'workspace_preferences.updated' || personalEdit || /^(workspace_member|team_member|membership)\./.test(event.type)) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED));
       }
       if (event.type === 'issue.permissions_updated') window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
@@ -2383,9 +2396,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             catch (error) { if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error; }
             return;
           }
-          if (event.type === 'user_settings.updated' && event.aggregateId === viewerId) {
-            const settings = await fetchUserSettings(workspace);
+          if (personalEdit) {
+            const settings = await settledSettings();
             setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, activeSync)
+              && settings.userId === viewerId
               ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
               : current);
             return;
@@ -2553,12 +2567,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const payload=event.payload as Record<string,unknown> | undefined;
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
+      const crossed = personalEdit && answerAtStart !== settingsAnswer.current;
+      const saved = crossed ? await settledSettings() : undefined;
       const applies = (current: BootstrapData | null): current is BootstrapData =>
         current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument() && !retiredProjectRead(next);
       setData(current=>{
         if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
-        const merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
+        let merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
+        if (crossed) {
+          merged = { ...merged, userSettings: { ...merged.userSettings, [viewerId]: saved?.userId === viewerId ? saved : current.userSettings[viewerId] } };
+        }
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
         if(deletedWorkflowState){
           const replacement=next.states.find(state=>state.id===deletedWorkflowState.replacementStateId);
@@ -5053,6 +5072,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     const sync = (event: Event) => {
       const {workspaceKey,settings} = (event as CustomEvent<{workspaceKey:string;settings:UserSettings}>).detail;
+      const shown = dataRef.current;
+      if (shown?.workspace.urlKey === workspaceKey && shown.viewer.id === settings.userId) settingsAnswer.current++;
       setData(current => current && current.workspace.urlKey === workspaceKey && current.viewer.id === settings.userId ? {...current,userSettings:{...current.userSettings,[settings.userId]:settings}} : current);
     };
     window.addEventListener('flow:user-settings-updated',sync);

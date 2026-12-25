@@ -361,7 +361,11 @@ func TestNotificationReadKeepsReplacementUnread(t *testing.T) {
 				if action == "markRead" {
 					input.IDs = []string{n.ID}
 				}
-				_, err = f.BatchNotificationRecords(observed, workspace, user, input, nil)
+				var updated int
+				updated, err = f.BatchNotificationRecords(observed, workspace, user, input, nil)
+				if action == "markRead" && updated != 0 {
+					t.Errorf("counted %d replaced notifications", updated)
+				}
 			}
 			if err != nil || !changed {
 				t.Fatalf("replacement committed=%t, read error=%v", changed, err)

@@ -174,10 +174,14 @@ func (p *legacyResidentPublication) Install() (err error) {
 		sourceStamp = final
 	}
 	if err := base.candidate.setPublicationStamp(sourceStamp, final, base.capture.behind, base.capture.confirmed); err != nil {
-		return err
+		base.store.noteMissedInstall(base.ctx, base.workspace, err)
+		p.Close()
+		return nil
 	}
 	if err := base.store.installResidentPolicySource(base.workspace, p.policy, final, 0, p.cost, base.last, base.candidate); err != nil {
-		return err
+		base.store.noteMissedInstall(base.ctx, base.workspace, err)
+		p.Close()
+		return nil
 	}
 	base.candidate = nil
 	p.policy = domain.Bootstrap{}

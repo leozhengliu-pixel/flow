@@ -834,6 +834,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			if credential.sessionToken != "" && credential.apiKey == nil {
 				var err error
 				uploadEpoch, err = s.store.DocumentBodySocketEpoch(r.Context(), key)
+				if errors.Is(err, store.ErrAuthForbidden) {
+					// The workspace stamp had no row.
+					writeError(w, http.StatusNotFound, "workspace not found")
+					return false
+				}
 				if err == nil {
 					uploadSessionStart, err = s.store.SessionCreatedAt(r.Context(), credential.sessionToken)
 					if errors.Is(err, sql.ErrNoRows) {
@@ -1665,9 +1670,11 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	var err error
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if s.store.BoundedMetadataEnabled() {
-		// The literal record selector validates the body before checking the
-		// target. Keep that order even when point authorization can deny early.
+		// A summary probe defers its decode error until the project is visible.
 		if body := projectRecordAuthorizationBody(r, parts); body != nil && !peekRequestJSON(r, body) {
+			if deferredBodyError(r) && len(parts) == 3 && parts[1] == "projects" && s.boundedPointResourceDecision(r, workspace, userID, "projects", parts[2]) {
+				prepareAuthorizationBody(r).afterAccess = false
+			}
 			return false
 		}
 	}

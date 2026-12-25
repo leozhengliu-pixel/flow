@@ -23,7 +23,7 @@ const busyDeadlineRetryAfter = 2 * time.Second
 // own deadline. A cancelled context (the client left) is not busy.
 func retryableBusy(err error) (time.Duration, bool) {
 	switch {
-	case err == nil, errors.Is(err, context.Canceled):
+	case err == nil, errors.Is(err, context.Canceled), store.MayHaveCommitted(err):
 		return 0, false
 	case errors.Is(err, store.ErrColdMetadataBusy):
 		return store.ColdMetadataBusyRetryAfter, true
@@ -185,6 +185,9 @@ func writeStoreRefusal(w http.ResponseWriter, err error) bool {
 }
 
 func writeStoreConflict(w http.ResponseWriter, err error) bool {
+	if store.MayHaveCommitted(err) {
+		return false
+	}
 	if errors.Is(err, store.ErrResourceAccessChanged) {
 		writeProjectionBusy(w, busyDeadlineRetryAfter)
 		return true
@@ -198,7 +201,7 @@ func writeStoreConflict(w http.ResponseWriter, err error) bool {
 
 // Delivery clients can retry a temporary failure but treat a 409 as final.
 func writeReceiverConflict(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, store.ErrConcurrentWrite) {
+	if store.MayHaveCommitted(err) || !errors.Is(err, store.ErrConcurrentWrite) {
 		return false
 	}
 	status, detail := protocolStoreFailure(w, err)
@@ -258,6 +261,9 @@ func storeBusyRetryAfter(err error) time.Duration {
 // storeReadRetryAfter also covers deadlines returned by credential and
 // realtime reads. A bare deadline on a general write is ambiguous.
 func storeReadRetryAfter(err error) time.Duration {
+	if store.MayHaveCommitted(err) {
+		return 0
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return busyDeadlineRetryAfter
 	}

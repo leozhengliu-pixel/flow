@@ -20,7 +20,11 @@ func projectSummaryTarget(s *server, r *http.Request) string {
 		return ""
 	}
 	var input domain.ProjectMutationInput
-	if !peekRequestJSON(r, &input) || input.Summary == nil || len(*input.Summary) > store.MetadataRecordPageMaxBytes || strings.ContainsRune(*input.Summary, 0) ||
+	if !peekRequestJSON(r, &input) {
+		prepareAuthorizationBody(r).afterAccess = true
+		return ""
+	}
+	if input.Summary == nil || len(*input.Summary) > store.MetadataRecordPageMaxBytes || strings.ContainsRune(*input.Summary, 0) ||
 		!reflect.DeepEqual(input, domain.ProjectMutationInput{Summary: input.Summary}) {
 		return ""
 	}

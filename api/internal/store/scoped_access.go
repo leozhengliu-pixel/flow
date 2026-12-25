@@ -395,6 +395,7 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			return err
 		}
 		defer tx.Rollback()
+		var sessionStart, sessionEnd string
 		if isSummary {
 			session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession)
 			if !ok {
@@ -404,10 +405,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if err := a.checkSummaryAccount(ctx, actor, a.shareLock); err != nil {
 				return err
 			}
-			// Use the same final deadline check as issue edits, after the
-			// journal, audit and revision flush and commit stamp reads.
-			tx.familyDeadline, err = lockEditorSessionExpiry(ctx, tx, session.token, actor.ID)
-			if errors.Is(err, ErrAuthExpired) {
+			err = tx.QueryRowContext(ctx, "SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?"+a.shareLock, tokenHash(session.token), actor.ID).Scan(&sessionStart, &sessionEnd)
+			if errors.Is(err, sql.ErrNoRows) {
 				return ErrAuthForbidden
 			}
 			if err != nil {
@@ -467,6 +466,22 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			if viewWrite != nil {
 				recordTransactionConflict(ctx, tx.dialect, ErrConcurrentWrite, false)
 				return ErrConcurrentWrite
+			}
+		}
+		if isSummary {
+			// The locked root and matching stamp cover the duration setting.
+			// The commit flush checks the earlier deadline again.
+			policy, err := logicalSource.Select(ctx, MetadataRecordScope{Read: []RecordKey{{"workspaceSettings", "sessionDurationDays"}}}, metadataPolicyBytes)
+			if err != nil {
+				return err
+			}
+			days := policy.WorkspaceSettings.SessionDurationDays
+			if days < 1 {
+				days = 30
+			}
+			tx.familyDeadline, err = sessionDeadline(sessionStart, sessionEnd, time.Duration(days)*24*time.Hour)
+			if err != nil || !time.Now().Before(tx.familyDeadline) {
+				return ErrAuthForbidden
 			}
 		}
 		var viewInputs *ResourceRead
@@ -967,9 +982,11 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			}
 			written = true
 			traceMark(ctx, "ordinal-commit")
-			err = publication.Install()
+			if installErr := publication.Install(); installErr != nil {
+				s.noteMissedInstall(ctx, workspace, installErr)
+			}
 			traceMark(ctx, "ordinal-install")
-			return err
+			return nil
 		}
 		traceMark(ctx, "persist-refresh")
 		capture := tx.captureMetadataCommitStampFrom(workspace, baseStamp)
@@ -1015,7 +1032,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 		traceMark(ctx, "commit")
 		finalStamp, ready := capture.result()
 		if !ready {
-			return ErrBoundedMetadataCoverage
+			s.noteMissedInstall(ctx, workspace, ErrBoundedMetadataCoverage)
+			return nil
 		}
 		behind := capture.behind || logicalSource.lacksCommit(baseStamp) || exactSource && !capture.confirmed && !s.committedStampCurrent(ctx, workspace, finalStamp)
 		candidate.stampCommitted(finalStamp, exactSource, behind, capture.confirmed)
@@ -1023,7 +1041,8 @@ func (s *SQLiteStore) mutateWorkspaceScopedWithAggregate(ctx context.Context, wo
 			// The writeMu serializes policy cost changes in this store. The
 			// precommit check guarantees installation fits after commit too.
 			if err := s.installResidentPolicySource(workspace, policy, finalStamp, 0, cost, !keepSelection, candidate); err != nil {
-				return err
+				s.noteMissedInstall(ctx, workspace, err)
+				return nil
 			}
 			candidate = nil
 			return nil

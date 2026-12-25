@@ -1407,7 +1407,7 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 			return errResidentReloadRace
 		}
 	}
-	if err := s.swapResidentPolicy(workspace, data, stamp, head, cost, false, true, source); err != nil {
+	if err := s.swapResidentPolicy(workspace, data, stamp, head, cost, false, true, nil, source); err != nil {
 		return err
 	}
 	if older {
@@ -1461,12 +1461,18 @@ func (s *SQLiteStore) installResidentPolicy(workspace string, data domain.Bootst
 }
 
 func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last bool, sources ...*metadataLogicalSource) error {
-	return s.swapResidentPolicy(workspace, data, stamp, head, cost, last, false, sources...)
+	return s.swapResidentPolicy(workspace, data, stamp, head, cost, last, false, nil, sources...)
+}
+
+// installConflictRefresh installs a conflict-refresh copy only while expected
+// is still the installed generation for workspace.
+func (s *SQLiteStore) installConflictRefresh(workspace string, data domain.Bootstrap, stamp copyStamp, cost int, expected, candidate *metadataLogicalSource) error {
+	return s.swapResidentPolicy(workspace, data, stamp, 0, cost, false, false, expected, candidate)
 }
 
 // Only a verified SQL snapshot can clear a prior install's uncertainty.
 // A writer supplies its private candidate and a commit for ordering.
-func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last, snapshot bool, sources ...*metadataLogicalSource) error {
+func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap, stamp copyStamp, head int64, cost int, last, snapshot bool, expected *metadataLogicalSource, sources ...*metadataLogicalSource) error {
 	if len(sources) > 1 {
 		return ErrMetadataRecordQuery
 	}
@@ -1474,6 +1480,14 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	residency := s.metadataResidency
 	residency.mu.Lock()
 	current := residency.logical[workspace]
+	if expected != nil && current != expected {
+		residency.mu.Unlock()
+		s.mu.Unlock()
+		if len(sources) == 1 {
+			sources[0].Release()
+		}
+		return nil
+	}
 	// A record write can commit later and install first without a policy.
 	// Keep its copy, but apply this commit's policy: policy writers hold
 	// writeMu from commit to install, so no newer policy can be in place

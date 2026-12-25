@@ -453,3 +453,17 @@ func TestDocumentSaveInstalledCommitBudget(t *testing.T) {
 		t.Fatalf("events=%d err=%v", n, err)
 	}
 }
+
+func TestDocumentSaveExhaustedContention(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	const ref = "ci-doc-2"
+	ctx := WithMetadataOutputOwner(withMutationAggregateID(ContextWithActor(t.Context(), f.data.Viewer), ref), func(close func()) bool { t.Cleanup(close); return true })
+	attempts := 0
+	request := DocumentUpdateWriteRequest{Ref: ref, EditorSave: true}
+	request.PrepareEditorSave = func(context.Context, domain.Bootstrap, string) error { attempts++; return ErrConcurrentWrite }
+	out := &residentWriteOutcome{}
+	handled, err := f.view.writeResidentDocument(ctx, f.ws, "document.updated", nil, &documentUpdateImageProfile{request: request}, func(*domain.Bootstrap) (string, error) { t.Fatal("unexpected edit"); return "", nil }, false, out)
+	if !handled || attempts < 2 || out.written || !errors.Is(err, ErrDatabaseWriteBusy) {
+		t.Fatalf("after %d attempts, handled=%t written=%t error=%v", attempts, handled, out.written, err)
+	}
+}

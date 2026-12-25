@@ -480,7 +480,7 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			write.fail()
 		}
 		if tx.commitStarted && tx.database != nil && tx.database.store != nil {
-			tx.markUnpublishedWorkspaces(tx.database.store, revisions)
+			tx.markUnpublishedWorkspaces(tx.database.store, revisions, true)
 		}
 		if tx.commitStarted && !tx.readOnly {
 			return &commitFailure{error: err, unknown: true}
@@ -526,7 +526,12 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 		for _, capture := range tx.metadataCommitStamps {
 			capture.ready = true
 		}
-		err = afterCommitError(install())
+		if installErr := install(); installErr != nil {
+			slog.ErrorContext(tx.context(), "committed metadata installation failed", "error", installErr)
+			if tx.database != nil && tx.database.store != nil {
+				tx.markUnpublishedWorkspaces(tx.database.store, revisions, false)
+			}
+		}
 	}
 	if len(tx.sequencing) != 0 {
 		sequencing := telemetry.Begin(tx.ctx, telemetry.CommitEvents)

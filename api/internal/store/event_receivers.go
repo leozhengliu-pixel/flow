@@ -116,7 +116,7 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 		var stamp copyStamp
 		var exact bool
 		if stamp, exact, err = s.installedCopyCurrent(ctx, source, installed.workspace); err == nil && !exact {
-			current, _, err = s.readEventReceivers(ctx, stamp, installed.workspace, names, EventReach{})
+			current, _, err = s.readEventReceivers(ctx, stamp, installed.workspace, names, EventReach{}, nil)
 		}
 	}
 	if err != nil {
@@ -148,13 +148,13 @@ func (r *sharedEventReceivers) read(ctx context.Context, source *metadataLogical
 	}
 	if r.source == nil {
 		var err error
-		if r.source, r.names, err = r.store.readEventReceivers(ctx, r.stamp, workspace, r.reach.fields(), r.reach); err != nil {
+		if r.source, r.names, err = r.store.readEventReceivers(ctx, r.stamp, workspace, r.reach.fields(), r.reach, source); err != nil {
 			return nil, err
 		}
 	}
 	for _, name := range names {
 		if !r.names[name] {
-			current, _, err := r.store.readEventReceivers(ctx, r.stamp, workspace, names, EventReach{})
+			current, _, err := r.store.readEventReceivers(ctx, r.stamp, workspace, names, EventReach{}, nil)
 			return current, err
 		}
 	}
@@ -185,7 +185,7 @@ func (r *sharedEventReceivers) check(ctx context.Context, source *metadataLogica
 // readEventReceivers reads the named collections, and the settings the found
 // receivers of reach depend on, from one snapshot. The number of statements
 // does not depend on the number of records.
-func (s *SQLiteStore) readEventReceivers(ctx context.Context, stamp copyStamp, workspace string, names []string, reach EventReach) (_ *metadataLogicalSource, read map[string]bool, err error) {
+func (s *SQLiteStore) readEventReceivers(ctx context.Context, stamp copyStamp, workspace string, names []string, reach EventReach, installed *metadataLogicalSource) (_ *metadataLogicalSource, read map[string]bool, err error) {
 	ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 2<<20)
 	if err != nil {
 		return nil, nil, err
@@ -210,6 +210,14 @@ func (s *SQLiteStore) readEventReceivers(ctx context.Context, stamp copyStamp, w
 	if err := rows.load(ctx, names); err != nil {
 		return nil, nil, err
 	}
+	// Only the webhook list is certified. User lookups still need live rows.
+	if reach == (EventReach{Webhooks: true}) && len(rows.fields["webhooks"]) == 0 &&
+		installed != nil && installed.Stamp().workspaceID == root.stamp.workspaceID && root.emptyWebhookList() {
+		index, _, _ := metadataLogicalField("webhooks")
+		if n, _, err := metadataLogicalCollectionSize(ctx, installed.fields[index]); err == nil && n == 0 && installed.Retain() == nil {
+			return installed, map[string]bool{"webhooks": true}, nil
+		}
+	}
 	dependents, err := rows.dependents(ctx, root, reach)
 	if err != nil {
 		return nil, nil, err
@@ -231,6 +239,33 @@ func (s *SQLiteStore) readEventReceivers(ctx context.Context, stamp copyStamp, w
 		return nil, nil, err
 	}
 	return source, read, nil
+}
+
+// Check the identity and every spelling of the inline array in the same
+// snapshot as the rows. Leave repeated fields to normal typed recovery.
+func (root *MetadataCollectionRead) emptyWebhookList() bool {
+	scan := &MetadataCollectionRead{ctx: root.ctx, root: root.root, rootBytes: root.rootBytes, rootSize: root.rootSize,
+		collections: map[string]*metadataDetachedCollection{"webhooks": {array: true}, "workspace": {}}}
+	var workspace struct{ ID string }
+	var identity, hooks bool
+	err := scan.scanRoot(func(name string, part metadataCollectionRange, null bool) error {
+		if name == "workspace" {
+			if identity || null || part.size > metadataRecordChunkBytes {
+				return ErrMetadataRecordQuery
+			}
+			identity = true
+			return json.NewDecoder(io.NewSectionReader(root.rootSource(), part.offset, part.size)).Decode(&workspace)
+		}
+		if hooks {
+			return ErrMetadataRecordQuery
+		}
+		hooks = true
+		if null {
+			return nil
+		}
+		return scan.scanner(part).array(func(metadataCollectionRange) error { return ErrMetadataRecordQuery }, 0)
+	})
+	return err == nil && workspace.ID != "" && workspace.ID == root.stamp.workspaceID
 }
 
 // receiverRows collects whole collections, one statement for any number of
