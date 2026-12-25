@@ -92,7 +92,9 @@ func TestProjectProgressStartupRepairsJournalGap(t *testing.T) {
 	f := openJournalScaleDatabase(t, config)
 	ws := f.data.Workspace.URLKey
 	at := time.Now().UTC().Truncate(time.Second)
-	project := domain.Project{ID: "startup-gap", Name: "Startup gap", SlugID: "startup-gap-001122334455", CreatedAt: at, UpdatedAt: at}
+	// Without issues only a start date gives a project a history.
+	start := at.AddDate(0, 0, -21).Format("2006-01-02")
+	project := domain.Project{ID: "startup-gap", Name: "Startup gap", SlugID: "startup-gap-001122334455", StartDate: &start, CreatedAt: at, UpdatedAt: at}
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.progress_startup", "", nil, func(data *domain.Bootstrap) error {
 		data.Projects = append(data.Projects, project)
 		return nil
