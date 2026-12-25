@@ -83,6 +83,8 @@ func personalSettingsTarget(s *server, r *http.Request) string {
 	}
 	var patch map[string]json.RawMessage
 	if !peekRequestJSON(r, &patch) {
+		// The handler answers it, after the rate limit.
+		prepareAuthorizationBody(r).afterAccess = true
 		return ""
 	}
 	for key := range patch {

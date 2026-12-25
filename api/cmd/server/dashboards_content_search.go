@@ -502,6 +502,14 @@ func (s *server) shareDashboard(w http.ResponseWriter, r *http.Request) {
 // data: the dashboards, the teams and the teams of each project. Projects the
 // access read does not have are gone.
 func applySharedDashboardAccess(data *domain.Bootstrap, access domain.Bootstrap) {
+	// Access holds what decides visibility. Capacities also need how each team
+	// estimates.
+	for id, settings := range access.TeamSettings {
+		full := data.TeamSettings[id]
+		settings.EstimateType, settings.EstimateAllowZero = full.EstimateType, full.EstimateAllowZero
+		settings.EstimateCountUnestimated, settings.InheritIssueEstimation = full.EstimateCountUnestimated, full.InheritIssueEstimation
+		access.TeamSettings[id] = settings
+	}
 	data.Settings, data.Teams, data.TeamSettings = access.Settings, access.Teams, access.TeamSettings
 	teamIDs := make(map[string][]string, len(access.Projects))
 	for _, project := range access.Projects {

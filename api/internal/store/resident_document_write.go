@@ -1136,6 +1136,10 @@ func (e *residentDocumentEdit) lockEditorSaveEpoch(ctx context.Context, tx *sqlT
 	if errors.Is(err, ErrResourceAccessChanged) && writeAuthorityFrom(ctx) == nil {
 		return residentFallback("authorization changed")
 	}
+	if errors.Is(err, ErrAuthForbidden) && authority.CheckDeadline() != nil {
+		// The session ran out while the save waited for its locks.
+		return ErrAuthExpired
+	}
 	return err
 }
 
