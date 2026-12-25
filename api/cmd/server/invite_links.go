@@ -160,14 +160,38 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(r.Context(), "load workspaces created on other servers", "cause", requestErrorCode(err))
 	}
 	for _, key := range s.store.WorkspaceKeys() {
-		// An account whose personal data was erased from the workspace cannot
-		// join it again (its old content would be attributed to it again).
 		if !s.authDisabled {
-			if link, ok := s.store.WorkspaceMetadataFields(key, "workspace", "workspaceInviteLink"); ok && link.WorkspaceInviteLink != nil && link.WorkspaceInviteLink.Token == input.Token {
-				if erased, err := s.store.ErasedFromWorkspace(r.Context(), link.Workspace.ID, user.ID); err == nil && erased {
-					writeError(w, http.StatusConflict, store.ErrErasedFromWorkspace.Error())
-					return
-				}
+			scope := store.MetadataRecordScope{Fields: []string{"workspaceInviteLink"}, Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "inviteLinksEnabled"}}}
+			link, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), key, scope, "workspace", "workspaceInviteLink", "workspaceSettings")
+			if err != nil {
+				issueRecordsError(w, err)
+				return
+			}
+			if !ok || link.WorkspaceInviteLink == nil || !link.WorkspaceInviteLink.Enabled || link.WorkspaceInviteLink.Token != input.Token {
+				continue
+			}
+			if !link.WorkspaceSettings.InviteLinksEnabled {
+				respondMutation(w, errInvalid, http.StatusOK, nil)
+				return
+			}
+			erased, err := s.store.ErasedFromWorkspace(r.Context(), link.Workspace.ID, user.ID)
+			if err != nil {
+				writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+				return
+			}
+			if erased {
+				writeError(w, http.StatusConflict, store.ErrErasedFromWorkspace.Error())
+				return
+			}
+			// A new member has no row yet. Check existing members before taking the workspace lock.
+			_, status, err := s.store.WorkspaceRole(r.Context(), link.Workspace.ID, user.ID)
+			if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+				writeStoreReadUnavailable(w, errors.Join(store.ErrDatabaseUnavailable, err))
+				return
+			}
+			if err == nil && status != "active" {
+				respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
+				return
 			}
 		}
 		var membership domain.WorkspaceMembership
@@ -181,16 +205,6 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			}
 			if !workspace.WorkspaceSettings.InviteLinksEnabled {
 				return errInvalid
-			}
-			if !s.authDisabled {
-				// A new member has no row yet. For existing members SQL owns suspension.
-				_, status, err := s.store.WorkspaceRole(r.Context(), workspace.Workspace.ID, user.ID)
-				if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
-					return store.PreWriteDatabaseError(err)
-				}
-				if err == nil && status != "active" {
-					return store.ErrAuthForbidden
-				}
 			}
 			now := time.Now().UTC()
 			memberUser := user
