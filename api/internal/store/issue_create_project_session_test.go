@@ -585,3 +585,21 @@ func TestIssueCreateJournalLockOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueCreateWorkflowSeedLock(t *testing.T) {
+	f, p := projectIssueFixture(t)
+	ctx := p.bind(t)
+	b := ctx.Value(issueCreateSessionKey{}).(issueCreateSession)
+	checked := false
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.HasPrefix(q, "SELECT s.expires_at FROM workspace_states w") {
+			checked = true
+			if f.dialect != "sqlite" && !strings.HasSuffix(q, " FOR SHARE NOWAIT") {
+				t.Error("workflow seed must check the joined rows without waiting")
+			}
+		}
+	})
+	if err := b.seedWorkflowVersions(ctx, nil); err != nil || !checked {
+		t.Fatalf("seed check=%t err=%v", checked, err)
+	}
+}
