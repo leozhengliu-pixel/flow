@@ -132,6 +132,56 @@ func TestSourceLeftBehindIsUnpublished(t *testing.T) {
 	assertUnpublishedThenRefreshed(t, f, view, workspace)
 }
 
+// An attachment from the same base can install after the failed one. Its copy
+// is exact at its own commit, but the missed commit still needs a refresh.
+func TestMissedIssueInstallSurvivesRecordWrite(t *testing.T) {
+	for _, writer := range []string{"create", "delete"} {
+		t.Run(writer, func(t *testing.T) {
+			f, view, workspace, ctx := attachmentFenceFixture(t)
+			base := view.metadataResidency.logical[workspace]
+			created := issueCreateSession{store: view, workspace: workspace, workspaceID: base.Stamp().workspaceID}
+			fail := created.commitFailure
+			if writer == "delete" {
+				fail = issueDeleteSession{issueCreateSession: created}.commitFailure
+			}
+			// An overlapping commit makes the attachment confirm its revision
+			// on every dialect before the next commit moves it.
+			slots := &f.db.metadataCommits
+			slot := &slots[uint32(sequencingLockKey(workspace))%uint32(len(slots))]
+			interval := metadataCommitInterval{workspace, slot, slot.Add(1)}
+			defer interval.finish()
+			missed := false
+			prior := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+				if missed || tx.metadataCommitStamps[workspace] == nil {
+					return
+				}
+				missed = true
+				writerPeerChange(t, f, workspace, 1)
+				if err := fail(ctx, true, errors.New("installation failed")); err != nil {
+					t.Fatal(err)
+				}
+			}})
+			defer f.db.commitHooks.Store(prior)
+			err := view.AppendDocumentAttachment(ctx, workspace, fencedAttachmentID, "later", func(data *domain.Bootstrap) error {
+				return appendFencedFile(t, data, "later")
+			})
+			f.db.commitHooks.Store(prior)
+			if err != nil || !missed {
+				t.Fatal("attachment", missed, err)
+			}
+			source := view.metadataResidency.logical[workspace]
+			stored, err := readMetadataStamp(ctx, f.db, workspace)
+			if err != nil || source == base || !metadataStampPrecedes(source.Stamp(), stored) {
+				t.Fatal("expected an exact copy without the later commit", source.Stamp(), stored, err)
+			}
+			if !view.WorkspaceNeedsRefresh(workspace) {
+				t.Errorf("no request refreshes the copy at %v, SQL is at %v", source.Stamp(), stored)
+			}
+			assertUnpublishedThenRefreshed(t, f, view, workspace)
+		})
+	}
+}
+
 // A commit that loses the installation to another write is in neither copy.
 func TestDroppedCommitIsUnpublished(t *testing.T) {
 	f, view, workspace := coldIncrementalFixture(t)

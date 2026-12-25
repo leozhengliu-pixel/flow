@@ -2423,6 +2423,7 @@ dialect	./internal/store	TestMetadataWorkReadsCannotExhaustWriteReserve
 dialect	./internal/store	TestMetadataWorkWaitingWriteGoesAheadOfReads
 dialect	./internal/store	TestMetadataWorkWriteWaitEndsAtAdmissionDeadline
 dialect	./internal/store	TestMigrationStageQuotaAndCleanup
+dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
 dialect	./internal/store	TestMutateWorkspaceForwarding
 dialect	./internal/store	TestMySQLNativeJSONBoundary
 dialect	./internal/store	TestNativeByteWork

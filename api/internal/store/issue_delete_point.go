@@ -138,7 +138,9 @@ func (b issueDeleteSession) commitFailure(ctx context.Context, committed bool, c
 	r := b.store.metadataResidency
 	r.mu.Lock()
 	if current := r.logical[b.workspace]; current != nil && current.Stamp().workspaceID == b.workspaceID {
+		// A record write from this copy can replace it and its flag.
 		current.behind.Store(true)
+		r.markUnpublishedLocked(b.workspace, unpublishedWrite{})
 	}
 	r.mu.Unlock()
 	if !committed {
