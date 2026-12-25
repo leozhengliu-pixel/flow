@@ -156,6 +156,54 @@ func TestDiscussionRows(t *testing.T) {
 			BodyData:  map[string]any{"nested": map[string]any{"keep": []any{"complete", float64(7)}}},
 			Reactions: map[string][]string{"like": {"first", "second"}}, CreatedAt: at, EditedAt: &at}
 	}
+	t.Run("empty and single header", func(t *testing.T) {
+		resource, id := idgen.New("resource-"), idgen.New("comment-")
+		tx := begin(t)
+		put(t, tx, workspace, "comment", resource, id, "", "", at, comment(id, nil))
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		read, err := f.db.BeginTx(t.Context(), metadataReadOptions(view.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Rollback()
+		rows := view.newIssueMutationRows(read, workspace)
+		defer rows.Close()
+		rows.mu.Lock()
+		defer rows.mu.Unlock()
+		if err := rows.beginDiscussion(t.Context(), workspace, resource); err != nil {
+			t.Fatal(err)
+		}
+		for n, key := range []string{resource + "-empty", resource} {
+			counts, scans := 0, 0
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "discussion_selection") {
+					counts++
+				} else if strings.Contains(q, "THEN resource_id ELSE NULL END") {
+					scans++
+				}
+			})
+			var visited []domain.Comment
+			err := discussionSelectedRows(ctx, rows, "comment", "workspace_key=? AND kind=? AND resource_id=?", []any{workspace, "comment", key}, "", 1, func(c domain.Comment) error {
+				visited = append(visited, c)
+				return nil
+			})
+			if err != nil || len(visited) != n || n == 1 && visited[0].ID != id {
+				t.Fatalf("visitor: count=%d err=%v", len(visited), err)
+			}
+			for _, scope := range []bool{false, true} {
+				got, err := issueChildSelectedContentScope[domain.Comment](ctx, rows, "comment", []string{key}, scope)
+				if err != nil || len(got) != n || !reflect.DeepEqual(got[key], visited) {
+					t.Fatalf("scope=%t count=%d err=%v", scope, len(got), err)
+				}
+			}
+			if counts != 3 || scans != 3*n {
+				t.Fatalf("rows=%d counts=%d scans=%d", n, counts, scans)
+			}
+		}
+		usable(t, read)
+	})
 	seedComments := func(t *testing.T, tx *sqlTx, variant string) string {
 		t.Helper()
 		if variant == "ancestor-cap" {

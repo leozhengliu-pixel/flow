@@ -23,12 +23,13 @@ func TestDocumentSaveStatements(t *testing.T) {
 	second := documentSaves{f.admin, f.host, ws, "/api/documents/" + other.ID}
 	session, _ := target.session(f.admin)
 	secret := scaleKey(t, f, []string{"read", "write"}, []string{team})
-	sessionTitle, sessionText, keyTitle, keyText := 39, 44, 34, 39
+	// Three empty discussion selections need only their counts (expected, not run).
+	sessionTitle, sessionText, keyTitle, keyText := 36, 41, 31, 36
 	switch config.Driver {
 	case "mysql":
-		sessionTitle, sessionText, keyTitle, keyText = 66, 71, 61, 66
+		sessionTitle, sessionText, keyTitle, keyText = 63, 68, 58, 63
 	case "postgres", "postgresql":
-		sessionTitle, sessionText, keyTitle, keyText = 56, 61, 51, 56
+		sessionTitle, sessionText, keyTitle, keyText = 53, 58, 48, 53
 	}
 	memberDirectories.Delete(directoryCacheKey(f.repository, f.data.Workspace.ID))
 	for _, save := range []struct {
