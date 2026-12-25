@@ -1151,7 +1151,7 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.logical, sources = sources, r.logical
 	for key, old := range sources {
 		if current := r.logical[key]; current == nil || current.Stamp().workspaceID != old.Stamp().workspaceID {
-			r.forgetWorkspaceMemos(key)
+			r.forgetWorkspaceMemos(key, true)
 		}
 	}
 	s.lastWorkspaceKey, s.viewer = lastWorkspace, viewer
@@ -1423,6 +1423,13 @@ func (s *SQLiteStore) recoverResidentWorkspace(ctx context.Context, workspace st
 	if state != nil {
 		rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, installed, state)
 	}
+	if base == nil {
+		// The first snapshot settles only the mark its reader started with.
+		mark, _ := s.metadataResidency.unpublished.Load(workspace)
+		if m, _ := mark.(*unpublishedWrite); m != nil && m.absent && !m.passive && m != ctx.Value(settlingWriteKey{}) {
+			s.metadataResidency.wakeRepair(workspace)
+		}
+	}
 	// Only the optimistic path built outside writeMu. An incremental
 	// refresh returned earlier, unless it fell back to this full build.
 	if optimistic {
@@ -1545,7 +1552,7 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		residency.logical[workspace] = sources[0]
 		if !snapshot && (sources[0].behind.Load() || sources[0].Stamp().revision < 0 && residency.requireCoverage && residency.saveCatchUp.Load() != nil) {
 			residency.markUnpublishedLocked(workspace, unpublishedWrite{})
-		} else if previous == nil && s.SaveCatchUpPending(workspace) {
+		} else if previous == nil && !snapshot && s.SaveCatchUpPending(workspace) {
 			residency.wakeRepair(workspace)
 		}
 	}

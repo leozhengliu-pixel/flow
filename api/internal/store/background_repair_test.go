@@ -249,3 +249,60 @@ func TestBackgroundRepairCatalogRemoval(t *testing.T) {
 		t.Fatalf("removed workspace retained state, failed %t, display %t", failed, display)
 	}
 }
+
+func TestBackgroundRepairFirstLoad(t *testing.T) {
+	for _, path := range []string{"settled", "missed", "removed"} {
+		t.Run(path, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			view.writeMu.Lock()
+			view.dropResidentWorkspace(ws)
+			view.writeMu.Unlock()
+			if path == "removed" {
+				removeRepairWorkspace(t, f, ws)
+			}
+			wakes := 0
+			view.SetSaveCatchUpSink(func(key string) {
+				if key != ws {
+					t.Errorf("unexpected wake for %q", key)
+				}
+				wakes++
+			}, nil)
+			view.markUnpublished(ws)
+			// Commit after the first snapshot has closed, before installation.
+			// The retry can install a copy but only settle the original mark.
+			hook := func() {
+				residentReloadBeforeInstall.Store(nil)
+				if path == "missed" {
+					writerPeerChange(t, f, ws, 1)
+					view.markUnpublished(ws)
+				}
+				if wakes != 0 {
+					t.Error("worker requested before the first installation")
+				}
+			}
+			residentReloadBeforeInstall.Store(&hook)
+			defer residentReloadBeforeInstall.Store(nil)
+			err := view.RefreshUnpublishedWorkspace(t.Context(), ws)
+			if path == "removed" {
+				if !errors.Is(err, sql.ErrNoRows) || wakes != 0 || view.WorkspaceUnpublished(ws) {
+					t.Fatalf("removed workspace: wakes %d, err %v", wakes, err)
+				}
+				return
+			}
+			if err != nil || !view.InstalledWorkspaceForTesting(ws) {
+				t.Fatalf("first installation: %v", err)
+			}
+			if path == "missed" {
+				if wakes != 1 || !view.SaveCatchUpPending(ws) || !view.TrySaveCatchUp(t.Context(), ws) {
+					t.Fatalf("later commit: wakes %d, expected one successful repair", wakes)
+				}
+			} else if wakes != 0 {
+				t.Fatalf("refresh requested %d extra repairs", wakes)
+			}
+			if view.WorkspaceUnpublished(ws) {
+				t.Fatal("mark still pending")
+			}
+			coldIncrementalAssertExact(t, f, view, ws, path)
+		})
+	}
+}

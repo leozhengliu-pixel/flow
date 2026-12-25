@@ -15,7 +15,10 @@ import (
 type unpublishedWrite struct {
 	keyOnly bool
 	passive bool // Only unknown outcomes, with no install to retry.
+	absent  bool // No copy was installed when the mark was recorded.
 }
+
+type settlingWriteKey struct{}
 
 type saveCatchUpSink struct {
 	wake         func(string)
@@ -26,15 +29,15 @@ type saveCatchUpSink struct {
 // A first load can still be preparing its copy when a write commits.
 // Each missed write gets its own identity for CompareAndDelete.
 func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) {
-	// All marks require SQL proof. Only a set of entirely unknown
-	// outcomes may wait for the reader to start that check.
+	// Only entirely unknown outcomes may wait for a reader to check SQL.
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
 		mark.keyOnly = mark.keyOnly && prior.keyOnly
 		mark.passive = mark.passive && prior.passive
 	}
+	mark.absent = r.logical[workspace] == nil
 	r.unpublished.Store(workspace, &mark)
-	if !mark.passive && r.logical[workspace] != nil {
+	if !mark.passive && !mark.absent {
 		r.wakeRepair(workspace)
 	}
 }
@@ -103,10 +106,10 @@ func (s *SQLiteStore) SaveCatchUpPending(workspace string) bool {
 	return ok && !mark.(*unpublishedWrite).passive
 }
 
-func (r *metadataResidency) forgetWorkspaceMemos(workspace string) {
+func (r *metadataResidency) forgetWorkspaceMemos(workspace string, hadCopy bool) {
 	delete(r.documentDisplay, workspace)
 	r.journalRepairFailed.Delete(workspace)
-	if _, ok := r.unpublished.LoadAndDelete(workspace); ok {
+	if _, ok := r.unpublished.LoadAndDelete(workspace); ok && hadCopy {
 		r.wakeRepair(workspace)
 	}
 }
@@ -255,7 +258,7 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// restart. The reload repairs that gap; nothing else would, because
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) {
-			err = s.ReloadWorkspace(ctx, workspace)
+			err = s.ReloadWorkspace(context.WithValue(ctx, settlingWriteKey{}, mark), workspace)
 			if err != nil && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				r.journalRepairFailed.Store(workspace, time.Now())
 			} else {

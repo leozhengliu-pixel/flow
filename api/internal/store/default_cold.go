@@ -959,7 +959,7 @@ func (s *SQLiteStore) dropResidentWorkspace(workspace string) {
 	r.mu.Lock()
 	source := r.logical[workspace]
 	delete(r.logical, workspace)
-	r.forgetWorkspaceMemos(workspace)
+	r.forgetWorkspaceMemos(workspace, source != nil)
 	delete(r.stamps, workspace)
 	delete(r.applied, workspace)
 	costs := make(map[string]int, len(r.policy))

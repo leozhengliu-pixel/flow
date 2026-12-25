@@ -1597,6 +1597,7 @@ dialect	./internal/store	TestAuthzEpochLockPolicyWritersDoNotDeadlock
 dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
 dialect	./internal/store	TestBackgroundRepairCatalogRemoval
 dialect	./internal/store	TestBackgroundRepairCoverage
+dialect	./internal/store	TestBackgroundRepairFirstLoad
 dialect	./internal/store	TestBackgroundRepairFollowedSave
 dialect	./internal/store	TestBackgroundRepairMissingWorkspace
 dialect	./internal/store	TestBackgroundRepairMovedRevision
