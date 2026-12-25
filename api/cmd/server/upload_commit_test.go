@@ -499,3 +499,21 @@ func TestUploadStartRetryAfter(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentAttachmentCopyRollback(t *testing.T) {
+	s, objects := uploadCommitServer(t)
+	doc := uploadCommitDocument(t, s)
+	const original = "agent_attachment_original.txt"
+	if _, err := objects.Store.Put(t.Context(), original, strings.NewReader("file"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	s.store.SetWriteCommitForTesting(t, true, func() error { return store.ErrRecordJournalCoverage }, nil, false)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	r.Header.Set("X-Workspace-Key", "test-workspace")
+	_, err := s.copyAgentDocumentAttachment(r, doc.ID, original, domain.AgentMessageAttachment{Name: "file.txt"})
+	if !errors.Is(err, store.ErrRecordJournalCoverage) || store.MayHaveCommitted(err) {
+		t.Fatalf("copy outcome: %v", err)
+	}
+	objects.check(t, original, true)
+	objects.check(t, objects.key, false)
+}
