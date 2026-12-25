@@ -155,6 +155,68 @@ func TestProjectRecipientFence(t *testing.T) {
 			}
 		})
 
+		// A receiver row that stays locked costs one retry, never the edit.
+		t.Run("receiver_row_held", func(t *testing.T) {
+			f, _, ws := coldIncrementalFixture(t)
+			ctx := t.Context()
+			hook := domain.Webhook{ID: "held-recipient", URL: "https://example.test/hook", Enabled: true}
+			if err := f.MutateWorkspace(WithColdWork(ctx, "recipient fixture"), ws, "webhook.updated", hook.ID, nil, func(data *domain.Bootstrap) error {
+				data.Webhooks, data.Loops, data.IntegrationConnections = []domain.Webhook{hook}, nil, nil
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := coldIncrementalReloadedView(t, f, ws)
+			var events []domain.DomainEvent
+			view.SetWebhookSink(func(_ string, e domain.DomainEvent) { events = append(events, e) })
+			want := 1
+			if view.dialect != "sqlite" {
+				want = 2
+				held := beginFenceTx(t, f.SQLiteStore)
+				defer held.Rollback()
+				var id string
+				if err := held.QueryRowContext(ctx, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND record_key=? FOR UPDATE", ws, hook.ID).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			callbacks := 0
+			err := pointProjectAdd(ContextWithActor(ctx, f.data.Viewer), view, ws, "ci-project-05", "held-local", func() error {
+				callbacks++
+				tx := beginFenceTx(t, f.SQLiteStore)
+				defer tx.Rollback()
+				tx.queueCacheRevision(ws, cacheKindMetadata)
+				return tx.Commit()
+			})
+			if err != nil || callbacks != want || len(events) != 1 || len(events[0].PreviousValues) == 0 {
+				t.Fatalf("held receiver: err=%v callbacks=%d want=%d events=%d", err, callbacks, want, len(events))
+			}
+		})
+
+		t.Run("row_budget_released", func(t *testing.T) {
+			f, _, ws := coldIncrementalFixture(t)
+			ctx := t.Context()
+			hooks := []domain.Webhook{{ID: "budget-a", URL: "https://example.test/a", Enabled: true}, {ID: "budget-b", URL: "https://example.test/b"}}
+			if err := f.MutateWorkspace(WithColdWork(ctx, "recipient fixture"), ws, "webhook.updated", hooks[0].ID, nil, func(data *domain.Bootstrap) error {
+				data.Webhooks = hooks
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := coldIncrementalReloadedView(t, f, ws)
+			tx := beginFenceTx(t, view)
+			defer tx.Rollback()
+			stamp, err := readMetadataStamp(ctx, tx, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := &ResourceRead{store: view}
+			defer owner.Close()
+			needed, proved, err := newSmallRecordAttempt(view, tx, owner, ws, stamp, nil).lightRecipientsCheck(ctx)
+			if err != nil || !proved || !needed || len(owner.release) != 0 {
+				t.Fatalf("needed=%t proved=%t held reservations=%d err=%v", needed, proved, len(owner.release), err)
+			}
+		})
+
 		// (c) Separate chat check stays active when metadata recipients are empty.
 		t.Run("chat_connected_mid_edit", func(t *testing.T) {
 			f, _, ws := coldIncrementalFixture(t)

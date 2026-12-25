@@ -37,9 +37,13 @@ func (a *smallRecordAttempt) checkRecipients(ctx context.Context, prepared bool)
 	capture := a.tx.captureMetadataCommitStamp(a.workspace)
 	var current bool
 	if stamp.revision != a.base.revision+capture.ownAdvance {
-		needed, proved, readErr := a.lightRecipientsCheck(ctx)
-		if readErr != nil {
-			return readErr
+		var needed, proved bool
+		// A row held by another writer costs one attempt, not all of them:
+		// the next attempt decides from an unlocked read, checked below.
+		if a.receiversHeld == nil || !*a.receiversHeld {
+			if needed, proved, err = a.lightRecipientsCheck(ctx); err != nil {
+				return err
+			}
 		}
 		if !proved {
 			current, err = a.receiverDecision(ctx, true)
@@ -129,7 +133,7 @@ func (a *smallRecordAttempt) lightRecipientsCheck(ctx context.Context) (needed, 
 	var inlineClean int
 	var connShape, loopShape, hookShape, rootWorkspaceID, rootURLKey sql.NullString
 	err = a.tx.QueryRowContext(ctx, wsQuery, wsArgs...).Scan(&actualKey, &workspaceID, &inlineClean, &connShape, &loopShape, &hookShape, &rootWorkspaceID, &rootURLKey)
-	if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
+	if a.receiverRowHeld(err) {
 		return false, false, ErrConcurrentWrite
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -163,7 +167,7 @@ func (a *smallRecordAttempt) lightRecipientsCheck(ctx context.Context) (needed, 
 		" FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('integrationConnections','loops','webhooks')" +
 		" ORDER BY " + rowLockOrder(a.tx.dialect, "field,record_key") + " LIMIT ?" + lock
 	rows, err := a.tx.QueryContext(ctx, recQuery, receiverRowBytes, a.workspace, lightRecipientsMaxRows+1)
-	if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
+	if a.receiverRowHeld(err) {
 		return false, false, ErrConcurrentWrite
 	}
 	if err != nil {
@@ -191,10 +195,13 @@ func (a *smallRecordAttempt) lightRecipientsCheck(ctx context.Context) (needed, 
 		if a.owner == nil || len(raw) > receiverRowBytes {
 			return false, false, nil
 		}
-		if err := a.owner.reserve(ctx, uint64(len(raw))*8+4096); err != nil {
+		// The decoded row does not outlive this step, nor does its budget.
+		release, err := a.owner.retain(ctx, uint64(len(raw))*8+4096)
+		if err != nil {
 			return false, false, err
 		}
 		active, ok := lightRecipientActive(field, raw)
+		release()
 		if !ok {
 			return false, false, nil
 		}
@@ -203,12 +210,21 @@ func (a *smallRecordAttempt) lightRecipientsCheck(ctx context.Context) (needed, 
 		}
 	}
 	if err := rows.Err(); err != nil {
-		if code := DatabaseErrorCode(err); code == "mysql_3572" || code == "postgres_55P03" {
+		if a.receiverRowHeld(err) {
 			return false, false, ErrConcurrentWrite
 		}
 		return false, false, err
 	}
 	return needed, true, nil
+}
+
+func (a *smallRecordAttempt) receiverRowHeld(err error) bool {
+	code := DatabaseErrorCode(err)
+	held := code == "mysql_3572" || code == "postgres_55P03"
+	if held && a.receiversHeld != nil {
+		*a.receiversHeld = true
+	}
+	return held
 }
 
 func lightRecipientActive(field string, raw []byte) (active, ok bool) {

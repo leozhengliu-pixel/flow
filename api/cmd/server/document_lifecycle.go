@@ -260,11 +260,12 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 	finalOnly := attempt != nil && attempt.browserPolicyChecked && read.Origin() == store.DocumentReadCaller && read.AuthzEpoch() != ""
 	if finalOnly {
 		live, err := attempt.End()
+		// Loading and sending the versions must not hold the policy's budget.
+		attempt.Close()
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return
 		}
-		defer attempt.Close()
 		if deadline, ok := r.Context().Deadline(); ok {
 			var cancel context.CancelFunc
 			live, cancel = context.WithDeadline(live, deadline)
@@ -285,7 +286,6 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 				if s.retryIssueRead(w, r.Context(), attempt) {
 					return
 				}
-				attempt.Close()
 			}
 		}
 		if !s.writePolicyMoved(w, r, &err) {

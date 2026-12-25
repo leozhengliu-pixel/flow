@@ -35,6 +35,7 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 		workspace = s.lastWorkspaceKey
 		s.mu.RUnlock()
 	}
+	receiversHeld := false
 	attempt := func(ctx context.Context) (err error) {
 		// End any authorization snapshot before borrowing the write connection.
 		if prepare != nil {
@@ -67,6 +68,7 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 			return err
 		}
 		a = newSmallRecordAttempt(s, tx, owner, workspace, copyStamp{}, source)
+		a.receiversHeld = &receiversHeld
 		defer func() { _ = a.tx.Rollback() }()
 		stamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
 		if err != nil {
@@ -182,6 +184,7 @@ type smallRecordAttempt struct {
 	fenceRecipients    bool
 	webhookHealth      bool
 	metadataRecipients bool
+	receiversHeld      *bool // An earlier attempt met a locked receiver row.
 	afterInstall       func()
 	summaryInstall     bool
 	projectEventID     string
