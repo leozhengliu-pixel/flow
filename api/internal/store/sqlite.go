@@ -435,20 +435,12 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 				}
 			}
 			for attempt := range 3 {
-				var err error
 				if attempt == 2 && peer {
 					ctx = withLastPeerBuild(ctx)
 				}
-				switch {
-				case attempt == 0 && inSlot && peer && canRetryFullReload(ctx):
-					full := context.WithValue(ctx, optimisticResidentReloadKey{}, true)
-					err = s.reloadResidentWorkspaceLogical(full, workspaceKey, false)
-				default:
-					var handled bool
-					handled, err = s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
-					if !handled {
-						return ErrBoundedMetadataCoverage
-					}
+				handled, err := s.reloadResidentWorkspaceOptimistic(ctx, workspaceKey)
+				if !handled {
+					return ErrBoundedMetadataCoverage
 				}
 				if !errors.Is(err, errResidentReloadRace) {
 					return err

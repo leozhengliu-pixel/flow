@@ -69,14 +69,8 @@ func (s *SQLiteStore) recoverCoordinatedSource(ctx context.Context, workspace st
 			}
 			refused, initial = known, err
 		}
-		reason := refreshFallbackReason(refused != nil, initial)
-		if discussion && canRetryFullReload(ctx) && !coldIncrementalDisabled.Load() && ctx.Value(coldReloadFullKey{}) == nil {
-			noteColdPublishFallback(reason)
-			err = s.recoverDiscussionSource(ctx, workspace)
-		} else {
-			noteColdPublishFallback(reason)
-			_, err = s.reloadResidentWorkspaceOptimistic(ctx, workspace)
-		}
+		noteColdPublishFallback(refreshFallbackReason(refused != nil, initial))
+		_, err = s.reloadResidentWorkspaceOptimistic(ctx, workspace)
 	} else {
 		// A selected test view has no coverage claim. Only recover a
 		// logical source the view already owns, never a policy-only probe.
@@ -107,14 +101,4 @@ func refreshFallbackReason(directory bool, err error) string {
 		return "refresh " + reason
 	}
 	return "refresh unusable directory"
-}
-
-func (s *SQLiteStore) recoverDiscussionSource(ctx context.Context, workspace string) error {
-	full := context.WithValue(ctx, optimisticResidentReloadKey{}, true)
-	return s.reloadResidentWorkspaceLogical(full, workspace, false)
-}
-
-func canRetryFullReload(ctx context.Context) bool {
-	return ctx.Value(documentSaveCatchUpKey{}) == nil && ctx.Value(authorizationSnapshotKey{}) == nil &&
-		ctx.Value(metadataRecordScopeKey{}) == nil && !workspaceReadPinned(ctx)
 }

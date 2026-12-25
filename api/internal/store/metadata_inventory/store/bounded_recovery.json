@@ -9,7 +9,7 @@
       "accessors": ["readLogicalWorkspaceWithFinish"],
       "temperature": "hot",
       "temperatureReason": "Installed source freshness supports HOT requests and tickers.",
-      "callers": ["store/bounded_recovery.go:reloadResidentWorkspace", "store/bounded_recovery.go:reloadResidentWorkspaceOptimistic", "store/bounded_workspace_create.go:publishCreatedWorkspaceLocked", "store/coordinated_refresh.go:recoverCoordinatedSource", "store/coordinated_refresh.go:recoverDiscussionSource", "store/default_cold.go:publishColdLegacyWriteLocked", "store/sqlite.go:ReloadWorkspace"]
+      "callers": ["store/bounded_recovery.go:reloadResidentWorkspace", "store/bounded_recovery.go:reloadResidentWorkspaceOptimistic", "store/bounded_workspace_create.go:publishCreatedWorkspaceLocked", "store/coordinated_refresh.go:recoverCoordinatedSource", "store/default_cold.go:publishColdLegacyWriteLocked"]
     },
     "swapResidentPolicy": {
       "owner": "P21",
