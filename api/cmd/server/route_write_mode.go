@@ -177,9 +177,14 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 		// Preparation can answer the request. Share the decision with the
 		// handler and any admission retries through writeRestart.
 		prepared := false
-		s.limitAuthenticatedAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prepare := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			prepared = admitted.rule.prepare(s, w, r, admitted)
-		})).ServeHTTP(held, r)
+		}))
+		// A tool's own request has spent the caller's budget already.
+		if _, tool := w.(*toolRecorder); !tool {
+			prepare = s.limitAuthenticatedAPI(prepare)
+		}
+		prepare.ServeHTTP(held, r)
 		if !prepared {
 			answer = held
 		}

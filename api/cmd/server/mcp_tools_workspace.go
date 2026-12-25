@@ -33,8 +33,12 @@ func (s *server) invokeMCPRoute(ctx context.Context, actor mcpActor, method, pat
 		// as for an HTTP request (document_request_body.go).
 		request = withDocumentRequestBody(s, nil, request)
 	}
-	if err := s.authorizeMCPRequest(request, actor); err != nil {
+	answer, err := s.answerMCPRequest(request, actor)
+	if err != nil {
 		return nil, err
+	}
+	if answer != nil {
+		return answer.result()
 	}
 	response := newToolRecorder(request)
 	handler(response, request)
@@ -70,24 +74,37 @@ func mcpRouteContext(ctx context.Context, actor mcpActor) context.Context {
 // authorizeMCPRequest makes the checks that stand before a REST handler, for
 // the actor and for the person it acts for.
 func (s *server) authorizeMCPRequest(request *http.Request, actor mcpActor) error {
+	answer, err := s.answerMCPRequest(request, actor)
+	if err == nil && answer != nil {
+		return store.ErrAuthForbidden
+	}
+	return err
+}
+
+// answerMCPRequest also returns the answer of an edit that authorization found
+// to change nothing. Its handler must not run.
+func (s *server) answerMCPRequest(request *http.Request, actor mcpActor) (*toolRecorder, error) {
 	if err := s.internalAuthorizeRequester(request, actor); err != nil {
-		return err
+		return nil, err
 	}
 	response := newToolRecorder(request)
 	// Keys minted by users carry an ID; the in-app agent's session actor uses
 	// a synthetic read/write key whose scopes were already checked upstream.
 	if actor.APIKey.ID != "" && !apiKeyAllowsRequest(request, actor.APIKey) {
 		if !writeAuthorizationBodyError(response, request) {
-			return fmt.Errorf("this API key's scopes do not allow this action")
+			return nil, fmt.Errorf("this API key's scopes do not allow this action")
 		}
 	} else if s.authorizeWorkspaceRequest(response, request, actor.User) {
-		return nil
+		return nil, nil
 	}
 	_, err := response.result()
 	if err == nil {
-		return store.ErrAuthForbidden
+		if response.Body.Len() != 0 {
+			return response, nil
+		}
+		return nil, store.ErrAuthForbidden
 	}
-	return err
+	return nil, err
 }
 
 // Keep the store error beside the in-process response. Only the handler's

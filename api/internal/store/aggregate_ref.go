@@ -171,6 +171,10 @@ func eventAggregateRef(event, id string) RecordKey {
 			return RecordKey{ID: id}
 		}
 	}
+	// A milestone keeps its comments under its own ID, inside its project.
+	if strings.HasPrefix(event, "comment.") && strings.HasPrefix(id, "project_milestone_") {
+		return RecordKey{ID: id}
+	}
 	// Imported connection IDs can also name an earlier embedded entity.
 	// Keep that existing publication order for unrecognised IDs.
 	if event == "integration.updated" && !strings.HasPrefix(id, "integration_") && !strings.HasPrefix(id, "chat_") {

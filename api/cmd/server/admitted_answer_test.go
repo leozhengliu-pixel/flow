@@ -34,6 +34,31 @@ func TestIssueUpdateAdmittedNoopSignsFiles(t *testing.T) {
 	}
 }
 
+// A tool that edits an issue without changing it returns the issue, and the
+// call counts once against the key's budget.
+func TestToolIssueUpdateThatChangesNothing(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	id := f.issueOf(t, f.public)
+	key := authRequest[struct {
+		Secret string `json:"secret"`
+	}](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys", map[string]any{"name": "Tools", "scopes": []string{"read", "write"}}, f.key, http.StatusCreated)
+	config := defaultAPIRateLimitConfig()
+	config.Budgets[apiRateAPIKey] = apiRateBudget{Requests: 2}
+	f.service.apiRateLimiter = newAPIRateLimiter(config, nil)
+	for i := range 2 {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save_subscription","arguments":{"issueId":"` + id + `","subscribed":true}}}`
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, f.host.URL+"/mcp", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		r.Header.Set("Authorization", "Bearer "+key.Secret)
+		w := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"isError":true`) || !strings.Contains(w.Body.String(), "subscribed") {
+			t.Errorf("call %d status=%d body=%.600s", i, w.Code, w.Body)
+		}
+	}
+}
+
 func TestMalformedSettingsCountAgainstTheRateLimit(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	config := defaultAPIRateLimitConfig()

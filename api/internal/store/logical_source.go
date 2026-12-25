@@ -543,6 +543,8 @@ func (s *metadataLogicalStorage) release(asLender bool) {
 			documentPointIndexBytes.Add(-index.bytes)
 			s.documentPoints = nil
 		}
+		s.userIndexes = nil
+		s.userRanges.reset()
 		s.memoMu.Unlock()
 		// lent resolves every loan to the storage owning the bytes.
 		// No borrower needs this storage's loans from older generations.

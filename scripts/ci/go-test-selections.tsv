@@ -1507,6 +1507,7 @@ dialect	./cmd/server	TestToolAnswersAndRepeatedCalls
 dialect	./cmd/server	TestToolCommentParentRoles
 dialect	./cmd/server	TestToolInheritedIssueAccess
 dialect	./cmd/server	TestToolIssueEditKeepsInheritedAccess
+dialect	./cmd/server	TestToolIssueUpdateThatChangesNothing
 dialect	./cmd/server	TestToolPublicIssueComments
 dialect	./cmd/server	TestToolRequestCreateAfterCommit
 dialect	./cmd/server	TestToolRequestCreateRetry
