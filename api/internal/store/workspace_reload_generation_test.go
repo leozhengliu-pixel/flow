@@ -36,4 +36,32 @@ func TestWorkspaceReloadGenerationTrace(t *testing.T) {
 		}
 		coldIncrementalAssertExact(t, peer, view, ws, "journal generation changed")
 	})
+	t.Run("inexact", func(t *testing.T) {
+		peer, view, ws, source := fenceFixture(t)
+		// Model a previous publication without a collection manifest.
+		// Keep the installed source and its journal generation intact.
+		prior := *source.fenceState.Load()
+		if !prior.manifestRows {
+			t.Fatal("expected a stored collection manifest")
+		}
+		prior.manifestRows, prior.manifest = false, nil
+		key := coldLabelCacheKey{view.metadataResidency, ws}
+		rememberInstalledPublication(key, source, &prior)
+		writerPeerChange(t, peer, ws, 1)
+
+		var trace WorkspaceReloadTrace
+		err := view.ReloadWorkspace(WithWorkspaceReloadTrace(WithPeerInstall(t.Context()), &trace), ws)
+		if err != nil || trace.Fallback != "inexact" || trace.DeltaAttempts != 1 || trace.FullAttempts != 1 {
+			t.Fatalf("trace=%+v err=%v", trace, err)
+		}
+		known, ok := knownColdPublication(key)
+		if !ok {
+			t.Fatal("missing recovered directory")
+		}
+		defer known.source.Release()
+		if !known.state.manifestRows || known.state.generation != prior.generation {
+			t.Fatal("expected manifest recovery within the same journal generation")
+		}
+		coldIncrementalAssertExact(t, peer, view, ws, "manifest presence changed")
+	})
 }

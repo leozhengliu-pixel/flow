@@ -2641,6 +2641,7 @@ dialect	./internal/store	TestProjectDisplayReceiptRebase
 dialect	./internal/store	TestProjectEventDependencyBatch
 dialect	./internal/store	TestProjectEventDependencyBounds
 dialect	./internal/store	TestProjectEventJSONComparison
+dialect	./internal/store	TestProjectEventPeerBounds
 dialect	./internal/store	TestProjectEventProofPools
 dialect	./internal/store	TestProjectEventSmallRow
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
