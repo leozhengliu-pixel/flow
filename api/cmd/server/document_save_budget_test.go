@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -20,6 +21,33 @@ import (
 
 	"github.com/Deln0r/ygo"
 )
+
+func checkDocumentSaveBudgetIdle(t *testing.T, service *server, key string) {
+	t.Helper()
+	if personalStreamRefresh(service, key) != nil {
+		t.Fatal("save catch-up still running at the budget check")
+	}
+}
+
+func TestDocumentSaveBudgetAfterRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Without an installed workspace the worker runs its bounded retries.
+		service := &server{store: &store.SQLiteStore{}}
+		defer service.backgroundWork().stop()
+		service.startSaveCatchUp("workspace")
+		synctest.Wait()
+		load := personalStreamRefresh(service, "workspace")
+		if load == nil {
+			t.Fatal("expected a pending save catch-up")
+		}
+		checkDocumentSaveBudgetIdle(t, service, "workspace")
+		select {
+		case <-load.done:
+		default:
+			t.Fatal("budget sampled before save catch-up finished")
+		}
+	})
+}
 
 func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 
@@ -92,7 +120,8 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 		locks.Add(1)
 		return apply()
 	}))
-	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handler(t, true)
+	service := &server{store: repo, uploadPath: t.TempDir()}
+	handler := (&scaleDatabase{repo: repo, key: key, users: []domain.User{user}}).handlerFor(t, service, true)
 	made, reasonsBefore := scaleResidentStats()
 	decodes, images := repo.WorkspaceMetadataDecodes(), store.ResidentImageStatsForTesting()["builds"]
 	type sample struct {
@@ -166,6 +195,7 @@ func TestScaleLegacyCollaborativeDocumentSaveBudget(t *testing.T) {
 	}
 	p50, p95 := timings[(len(timings)-1)/2], timings[(95*len(timings)+99)/100-1]
 	t.Logf("%s %d saves: p50=%s p95=%s point writes=%d workspace locks=%d fallback attempts=%v", config.Driver, len(timings), p50, p95, after-made, locks.Load(), reasons)
+	checkDocumentSaveBudgetIdle(t, service, key)
 	if after-made != writers*saves || locks.Load() != 0 || p95 >= time.Second ||
 		repo.WorkspaceMetadataDecodes() != decodes || store.ResidentImageStatsForTesting()["builds"] != images || repo.MetadataWorkUsedForTesting() != 0 {
 		t.Fatalf("point save budget exceeded: workspace decodes=%d image builds=%d retained work=%d", repo.WorkspaceMetadataDecodes()-decodes,
