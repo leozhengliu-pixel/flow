@@ -921,7 +921,8 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 		if deferAuthorizationRetry(r, err) {
 			return
 		}
-		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 2 {
+		projectPolicyMoved := kind == "projects" && errors.Is(err, store.ErrAccessPolicyMoved)
+		if attempt == 2 || !projectPolicyMoved && !errors.Is(err, store.ErrResourceAccessChanged) {
 			if kind == "labels" {
 				publicDirectoryError(w, r, err)
 				return
@@ -931,6 +932,11 @@ func (s *server) listBoundedResourceConnection(w http.ResponseWriter, r *http.Re
 			}
 			publicResourceDirectoryError(w, err)
 			return
+		}
+		if projectPolicyMoved {
+			// Resolve access again for the next directory snapshot. The
+			// middleware's cached policy predates this read.
+			r = r.WithContext(context.WithValue(r.Context(), projectDirectoryAccessKey{}, nil))
 		}
 		// A usage timestamp can advance the workspace revision during
 		// authentication or encoding. Retry from a fresh projection, but
