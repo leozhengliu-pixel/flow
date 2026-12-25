@@ -205,13 +205,20 @@ func TestIssuePriorityCurrentCycleSettings(t *testing.T) {
 }
 
 func TestIssuePriorityUnrelatedProject(t *testing.T) {
-	for _, change := range []string{"none", "project", "cycle"} {
+	for _, change := range []string{"none", "project", "cycle", "absent"} {
 		t.Run(change, func(t *testing.T) {
 			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: summaryProjectID, Name: "Other project"}}, nil)
 			ws, team := f.data.Workspace.URLKey, issue.Team.ID
 			cycle := domain.Cycle{ID: "priority-current", TeamID: team, Status: "current"}
 			seed := WithColdWork(t.Context(), "workspace fixture")
-			if err := f.MutateWorkspace(seed, ws, "cycle.created", cycle.ID, nil, func(data *domain.Bootstrap) error {
+			if change == "absent" {
+				for _, field := range []string{"cycleSettings", "teamSettings", "cycles"} {
+					if _, err := f.db.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=?", ws, field); err != nil {
+						t.Fatal(err)
+					}
+					rootCollection(t, f.SQLiteStore, ws, field, nil)
+				}
+			} else if err := f.MutateWorkspace(seed, ws, "cycle.created", cycle.ID, nil, func(data *domain.Bootstrap) error {
 				data.CycleSettings[team] = domain.CycleSettings{Enabled: true, AutoAddStarted: true}
 				data.Cycles = append(data.Cycles, cycle)
 				return nil
@@ -239,7 +246,7 @@ func TestIssuePriorityUnrelatedProject(t *testing.T) {
 					return
 				}
 				var err error
-				if change == "project" {
+				if change == "project" || change == "absent" {
 					err = editSummary(summaryEditContext(t.Context(), f.data.Viewer), s, ws, "Changed", nil)
 				} else {
 					err = f.MutateWorkspace(seed, ws, "cycle.updated", cycle.ID, nil, func(data *domain.Bootstrap) error {
@@ -274,6 +281,8 @@ func TestIssuePriorityUnrelatedProject(t *testing.T) {
 			wantAttempts, wantProbes, wantCycle := 1, 1, cycle.ID
 			if change == "none" {
 				wantProbes = 0
+			} else if change == "absent" {
+				wantCycle = ""
 			} else if change == "cycle" {
 				wantAttempts, wantCycle = 2, ""
 			}

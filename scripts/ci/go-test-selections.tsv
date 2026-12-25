@@ -605,6 +605,7 @@ dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
 dialect	./cmd/server	TestIssuePermissionListHeadAndGetDifferential
 dialect	./cmd/server	TestIssuePointPatchSnapshotBoundary
 dialect	./cmd/server	TestIssuePolicyProjectionLeavesItsSource
+dialect	./cmd/server	TestIssuePriorityDeadlineInputs
 dialect	./cmd/server	TestIssuePriorityPointHTTP
 dialect	./cmd/server	TestIssueReactionRoutesGolden
 dialect	./cmd/server	TestIssueRecipientsAreReadOncePerWrite

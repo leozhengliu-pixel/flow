@@ -32,7 +32,11 @@ func rootCollection(t *testing.T, repo *SQLiteStore, workspace, field string, va
 	}
 	delete(shapes, field)
 	root[metadataCollectionsKey], _ = json.Marshal(shapes)
-	root[field] = value
+	if value == nil {
+		delete(root, field)
+	} else {
+		root[field] = value
+	}
 	raw, err := json.Marshal(root)
 	if err != nil {
 		t.Fatal(err)
