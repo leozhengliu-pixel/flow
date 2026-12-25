@@ -342,3 +342,65 @@ func TestWriterPairWebhookRoot(t *testing.T) {
 		})
 	}
 }
+
+// A project writer must remain queued while overlapping readers finish.
+// The summary has the same requirement during a policy change.
+func TestProjectWaitsForPolicyHolders(t *testing.T) {
+	for _, action := range []string{"create", "summary"} {
+		t.Run(action, func(t *testing.T) {
+			f, view, ws := lockOrderFixture(t)
+			ctx, cancel := context.WithTimeout(ContextWithActor(t.Context(), f.data.Viewer), 30*time.Second)
+			defer cancel()
+			const id = "waiting-project"
+			write := func() error {
+				if action == "create" {
+					return pointProjectCreate(ctx, view, ws, id, nil)
+				}
+				return editSummary(summaryEditContext(ctx, f.data.Viewer), view, ws, "waited", nil)
+			}
+			if f.dialect == "sqlite" {
+				if err := write(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mode, count := authzEpochShared, 2
+				if action == "summary" {
+					mode, count = authzEpochExclusive, 1
+				}
+				var holders []*sqlTx
+				for range count {
+					tx := beginFenceTx(t, f.SQLiteStore)
+					if _, err := lockAuthzEpochRow(ctx, tx, f.data.Workspace.ID, mode); err != nil {
+						t.Fatal(err)
+					}
+					holders = append(holders, tx)
+				}
+				done := make(chan struct{})
+				var result error
+				go func() {
+					defer close(done)
+					result = write()
+				}()
+				for _, holder := range holders {
+					if !awaitRowLockWait(t, f.SQLiteStore, done) {
+						t.Fatalf("project finished with policy still held: %v", result)
+					}
+					if err := holder.Commit(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				<-done
+				if result != nil {
+					t.Fatal(result)
+				}
+			}
+			if action == "create" {
+				if got := documentPointStoredProject(t, f, id); got.ID != id {
+					t.Fatal("missing created project")
+				}
+			} else if got := documentPointStoredProject(t, f, summaryProjectID); got.Summary != "waited" {
+				t.Fatal("missing summary")
+			}
+		})
+	}
+}

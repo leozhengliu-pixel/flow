@@ -2867,6 +2867,7 @@ dialect	./internal/store	TestProjectVisibilityHandoff
 dialect	./internal/store	TestProjectVisibilityLargeHeader
 dialect	./internal/store	TestProjectVisibilityLiteral
 dialect	./internal/store	TestProjectVisibilityWarmReloadBound
+dialect	./internal/store	TestProjectWaitsForPolicyHolders
 dialect	./internal/store	TestProjectWriterMetadataIdentity
 dialect	./internal/store	TestProjectWriterRefusals
 dialect	./internal/store	TestProjectWriterWorkspaceIdentity
