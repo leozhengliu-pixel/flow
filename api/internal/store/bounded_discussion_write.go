@@ -298,6 +298,36 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		}
+		if !snapshot && tx.dialect != "sqlite" && (eventType == "comment.thread_subscription" || eventType == "comment.deleted") {
+			// Follow the session writer's thread selection before taking the issue.
+			// Inline and first subscriptions instead need the root itself.
+			backed := func() (bool, error) {
+				return metadataFieldRecordBacked(ctx, tx, workspace, "threadSubscriptions", reflect.TypeFor[[]domain.ThreadSubscription]())
+			}
+			split, err := backed()
+			if err != nil {
+				return err
+			}
+			if !split {
+				if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+					return err
+				}
+				if split, err = backed(); err != nil {
+					return err
+				}
+			}
+			if split {
+				thread := discussionWriteInputs{
+					boundedDiscussionAttempt: attempt,
+					small:                    newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source),
+					write:                    &DiscussionWrite{IssueID: ids[0], CommentID: discussion.CommentID},
+					event:                    eventType, split: map[string]bool{"threadSubscriptions": true},
+				}
+				if _, err := thread.lockSubscriptions(ctx); err != nil {
+					return err
+				}
+			}
+		}
 		attempt.rows = s.newIssueMutationRows(tx, workspace)
 		records, err := attempt.rows.load(ctx, ids, !snapshot)
 		if err != nil {
