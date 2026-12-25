@@ -350,6 +350,7 @@ dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
+dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
 dialect	./cmd/server	TestDiscussionHTTPOnReplicaBehind
 dialect	./cmd/server	TestDiscussionHTTPPolicyRace
 dialect	./cmd/server	TestDiscussionOutsideAClosedTeam

@@ -90,3 +90,47 @@ func TestIssuePolicyProjectionLeavesItsSource(t *testing.T) {
 		t.Errorf("the source changed: %+v", data)
 	}
 }
+
+// Changing a team between public and private through its settings leaves the
+// stored team copy inside older issue rows behind. Comment and reaction
+// admission must still follow the team's live access.
+func TestDiscussionFollowsTeamAccessSettingsChange(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	viewer, person := f.join(t, "Viewer", "member", f.public)
+	t.Run("made private through settings", func(t *testing.T) {
+		team := f.newTeam(t, map[string]any{})
+		issue := f.issueOf(t, team)
+		comment := f.commentOn(t, issue)
+		f.patch(t, "/api/teams/"+team+"/settings", map[string]any{"access": "private"})
+		authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/issues/"+issue+"/permissions", map[string]any{
+			"permissions": []map[string]string{{"subjectType": "user", "subjectId": person.ID, "role": "viewer"}},
+		}, f.key, http.StatusOK)
+		for _, request := range []struct{ path, body string }{
+			{"/api/issue-records/" + issue + "/comments", `{"body":"Blocked"}`},
+			{"/api/issues/" + issue + "/comments", `{"body":"Blocked"}`},
+			{"/api/issue-records/" + issue + "/comments/" + comment + "/reactions", `{"emoji":"+1"}`},
+			{"/api/issues/" + issue + "/comments/" + comment + "/reactions", `{"emoji":"+1"}`},
+		} {
+			if w := f.serve(t.Context(), viewer, "", http.MethodPost, request.path, request.body); w.Code != http.StatusForbidden {
+				t.Errorf("POST %s: status=%d want=403 body=%s", request.path, w.Code, w.Body)
+			}
+		}
+	})
+	t.Run("made public through settings", func(t *testing.T) {
+		team := f.newTeam(t, map[string]any{"private": true})
+		issue := f.issueOf(t, team)
+		comment := f.commentOn(t, issue)
+		f.patch(t, "/api/teams/"+team+"/settings", map[string]any{"access": "public"})
+		for _, request := range []struct {
+			path, body string
+			want       int
+		}{
+			{"/api/issue-records/" + issue + "/comments", `{"body":"Allowed"}`, http.StatusCreated},
+			{"/api/issue-records/" + issue + "/comments/" + comment + "/reactions", `{"emoji":"+1"}`, http.StatusOK},
+		} {
+			if w := f.serve(t.Context(), viewer, "", http.MethodPost, request.path, request.body); w.Code != request.want {
+				t.Errorf("POST %s: status=%d want=%d body=%s", request.path, w.Code, request.want, w.Body)
+			}
+		}
+	})
+}
