@@ -30,7 +30,11 @@ func newSlowRequestLog(t *testing.T, slow time.Duration, routes ...string) *slow
 	}))
 	t.Cleanup(collector.Close)
 	var err error
-	l.rec, err = telemetry.New(telemetry.Options{Enabled: true, SlowRequest: slow, Routes: routes, Targets: [3]telemetry.Target{2: {URL: collector.URL + "/v1/logs"}}})
+	var tools []string
+	for _, tool := range flowToolContract() {
+		tools = append(tools, tool.Name)
+	}
+	l.rec, err = telemetry.New(telemetry.Options{Enabled: true, SlowRequest: slow, Routes: routes, Tools: tools, Targets: [3]telemetry.Target{2: {URL: collector.URL + "/v1/logs"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

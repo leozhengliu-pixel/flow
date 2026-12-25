@@ -399,6 +399,15 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 	}
 	if err != nil {
 		tx.commitStarted = !commitRolledBack(err)
+	}
+	// commitChecked itself increments metadataWrites once. Plain read
+	// transactions do not count as a step of a multi-part write.
+	if tx.commitStarted && tx.metadataWrites > 1 {
+		if admission := WriteAdmissionFrom(tx.ctx); admission != nil {
+			admission.mayHaveCommitted.Store(true)
+		}
+	}
+	if err != nil {
 		if write != nil {
 			write.fail()
 		}

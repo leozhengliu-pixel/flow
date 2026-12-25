@@ -521,10 +521,13 @@ func (e *toolInternalError) Error() string {
 }
 
 type toolBusyError struct {
-	cause error
+	message string
+	cause   error
 }
 
-func (e *toolBusyError) Error() string { return "The workspace is busy, retry in a moment" }
+func (e *toolBusyError) Error() string {
+	return firstNonEmpty(e.message, "The workspace is busy, retry in a moment")
+}
 func (e *toolBusyError) Unwrap() error { return e.cause }
 
 // publicToolError is the error a tool call reports to an MCP client or an
@@ -534,7 +537,17 @@ func (e *toolBusyError) Unwrap() error { return e.cause }
 // errors are logged with a safe cause code and a server-generated ID.
 func publicToolError(ctx context.Context, tool string, err error) error {
 	var busy *toolBusyError
-	if err == nil || errors.As(err, &busy) {
+	if err == nil {
+		return nil
+	}
+	if agentChangeToolAccess()[agentToolBaseName(tool)] == "write" && refusedWrite(err) && !store.WriteAdmissionFrom(ctx).MayHaveCommitted() {
+		message := writeLockBusyMessage
+		if errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) {
+			message = metadataWorkRefusedMessage
+		}
+		return &toolBusyError{cause: err, message: message}
+	}
+	if errors.As(err, &busy) {
 		return err
 	}
 	var projection workspaceProjectionError
@@ -559,7 +572,7 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
 		logger.ErrorContext(ctx, "loop tool internal error")
 	} else {
-		logger.ErrorContext(ctx, "flow tool internal error", "cause", requestErrorCode(err))
+		logger.ErrorContext(ctx, "flow tool internal error", "tool", logToolName(tool), "cause", requestErrorCode(err))
 	}
 	tool = strings.TrimPrefix(tool, "mcp__flow.")
 	return &toolInternalError{requestID: requestID, read: agentChangeToolAccess()[tool] == "read"}

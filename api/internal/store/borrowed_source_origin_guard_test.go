@@ -163,7 +163,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "30cb771d0d34a400944df72229c5a552925e3d8a298afe3cc5b7dde411db0366",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "76994d06d582327e8a95fe5ba4d92a2bf37386c9db53e8b11f41ea89e487de2d",
+		"../../cmd/server/main.go":               "307f45e7da0fbccd558659332fbd4b1e98dc457055cbe24a55bb4e3386909926",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "5fb59ab52bf021aaf426483681da53e265ce8d254564c495ac889f1d30a0048e",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -188,7 +188,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "f03aff3735b1daa9570efec4a60f623778c99c8cbb0d1233bd6081842dd5a9f9",
 		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
 		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "46ce37b0043b80b48bcfc14ffc77b770e7654c3c503143753ed150e30f3b604f",
+		"database.go":                                         "48b9b74ff854180f9a6bf0702f81401691747388eeb7238d278a3ecdb4aaedda",
 		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "5f7e915b4017eb1ef6f8e5ad7c17f5208b8bb80567f65fff4c8c3c9608fffb78",
@@ -263,7 +263,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_reads.go": "0849b049c0aa356db6ab94b4294a00b1a96ac7491316653ed0cfb4076185b805",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		"directory_reads.go": "52b8034c947e394339cd6309d488b363ba1976490d5da93441875c533faafc02",
-		"../../cmd/server/internal_record_requirements.go": "67841d4184be9746ab20e02120ffdd41437bb21476c12f13a3ce20372793e073",
+		"../../cmd/server/internal_record_requirements.go": "eb3f9939ba4341c4d64e553d8c52627c7367258f88a68eb9f7e07c32bcb55b59",
 		"read_leaf_rows.go":              "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		"resource_authorization_read.go": "497c488e0a52c65662f60aef9c7972481af69368fd30f62eff54f36ed5466339",
 		// A resource directory can replace its installed source with owned

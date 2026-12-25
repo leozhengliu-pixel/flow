@@ -125,9 +125,9 @@ func (s *server) internalAuthorizeRequester(r *http.Request, actor mcpActor) err
 	// Both principals and the handler use the same bounded decode.
 	prepareAuthorizationBody(r)
 	request := r.Clone(context.WithValue(r.Context(), authUserContextKey{}, user))
-	response := httptest.NewRecorder()
+	response := newToolRecorder(request)
 	if !s.authorizeWorkspaceRequest(response, request, user) {
-		if _, err := mcpHandlerResult(response); err != nil {
+		if _, err := response.result(); err != nil {
 			return err
 		}
 		return fmt.Errorf("requester cannot perform this action")

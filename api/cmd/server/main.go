@@ -7825,6 +7825,9 @@ func respondMutationWithFallback(w http.ResponseWriter, err error, success int, 
 		return
 	}
 	if err != nil {
+		if recorder, ok := w.(*toolRecorder); ok {
+			recorder.failure = err
+		}
 		if fallback == "" {
 			fallback = err.Error()
 		}

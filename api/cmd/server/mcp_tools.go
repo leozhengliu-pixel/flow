@@ -17,6 +17,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // callFlowTool runs a Flow tool for MCP clients and the built-in agent, and
@@ -34,12 +35,13 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 	if _, batch := args["ids"]; batch && mcpBatchDeleteTools()[name] {
 		return s.callFlowBatchDelete(ctx, actor, name, args)
 	}
+	started := time.Now()
 	ctx, release, err := s.toolCalls().acquire(ctx)
 	if err != nil {
-		return nil, err
+		logToolFailure(ctx, name, started, err)
+		return nil, publicToolError(ctx, name, err)
 	}
 	defer release()
-	started := time.Now()
 	result, err := s.runFlowTool(ctx, actor, name, args)
 	if actor.APIKey.SecretHash != "" && mcpProjectReadTool(name) && errors.Is(err, store.ErrResourceAccessChanged) {
 		// Read again under the same admitted bearer. The first attempt has
@@ -47,14 +49,32 @@ func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, 
 		result, err = s.runFlowTool(ctx, actor, name, args)
 	}
 	if err != nil {
-		logger := requestLoggerFrom(ctx)
-		if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
-			logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds())
-		} else {
-			logger.WarnContext(ctx, "flow tool failed", "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
-		}
+		logToolFailure(ctx, name, started, err)
 	}
 	return result, publicToolError(ctx, name, err)
+}
+
+func logToolName(name string) string {
+	name = agentToolBaseName(name)
+	if _, known := agentChangeToolAccess()[name]; known {
+		return name
+	}
+	return "other"
+}
+
+func logToolFailure(ctx context.Context, name string, started time.Time, err error) {
+	logger := requestLoggerFrom(ctx)
+	if loop, _ := ctx.Value(loopRunRequestKey{}).(bool); loop {
+		logger.WarnContext(ctx, "loop tool failed", "duration_ms", time.Since(started).Milliseconds())
+		return
+	}
+	tool := logToolName(name)
+	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
+	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.WriteAdmissionFrom(ctx).MayHaveCommitted() {
+		stage, cause := writeRefusalStage(err)
+		telemetry.RecordWriteRefusal(ctx, stage, cause)
+		logger.WarnContext(ctx, "write refused", "tool", tool, "stage", stage.String(), "cause", requestErrorCode(err))
+	}
 }
 
 // requesterView is the workspace as the person sees it for whom an application

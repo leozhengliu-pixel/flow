@@ -36,9 +36,9 @@ func (s *server) invokeMCPRoute(ctx context.Context, actor mcpActor, method, pat
 	if err := s.authorizeMCPRequest(request, actor); err != nil {
 		return nil, err
 	}
-	response := httptest.NewRecorder()
+	response := newToolRecorder(request)
 	handler(response, request)
-	return mcpHandlerResult(response)
+	return response.result()
 }
 
 // invokeMCPRouteFor is invokeMCPRoute for a tool that an application may call
@@ -73,7 +73,7 @@ func (s *server) authorizeMCPRequest(request *http.Request, actor mcpActor) erro
 	if err := s.internalAuthorizeRequester(request, actor); err != nil {
 		return err
 	}
-	response := httptest.NewRecorder()
+	response := newToolRecorder(request)
 	// Keys minted by users carry an ID; the in-app agent's session actor uses
 	// a synthetic read/write key whose scopes were already checked upstream.
 	if actor.APIKey.ID != "" && !apiKeyAllowsRequest(request, actor.APIKey) {
@@ -83,16 +83,42 @@ func (s *server) authorizeMCPRequest(request *http.Request, actor mcpActor) erro
 	} else if s.authorizeWorkspaceRequest(response, request, actor.User) {
 		return nil
 	}
-	_, err := mcpHandlerResult(response)
+	_, err := response.result()
 	if err == nil {
 		return store.ErrAuthForbidden
 	}
 	return err
 }
 
+// Keep the store error beside the in-process response. Only the handler's
+// public message and a classified cause may leave this boundary.
+type toolRecorder struct {
+	*httptest.ResponseRecorder
+	request *http.Request
+	failure error
+}
+
+func newToolRecorder(r *http.Request) *toolRecorder {
+	return &toolRecorder{ResponseRecorder: httptest.NewRecorder(), request: r}
+}
+
+func (w *toolRecorder) result() (any, error) {
+	result, err := mcpHandlerResult(w.ResponseRecorder)
+	if err == nil || w.failure == nil {
+		return result, err
+	}
+	switch w.Code {
+	case http.StatusInternalServerError:
+		return nil, &internalHandlerError{cause: requestErrorCode(w.failure)}
+	case http.StatusServiceUnavailable:
+		return nil, &toolBusyError{cause: w.failure, message: err.Error()}
+	}
+	return result, err
+}
+
 // internalHandlerError marks a 500 from a REST handler run in process.
-// Its body can contain backend details, so the tool keeps only the type.
-type internalHandlerError struct{}
+// Its body can contain backend details, so the tool keeps only a safe cause code.
+type internalHandlerError struct{ cause string }
 
 func (*internalHandlerError) Error() string { return internalErrorMessage }
 

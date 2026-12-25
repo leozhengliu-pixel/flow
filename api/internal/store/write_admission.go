@@ -75,7 +75,8 @@ const (
 // it waited for room in the work budget and for the write lock, and, when it
 // was refused, the stage and the cause. It is safe for concurrent use.
 type WriteAdmission struct {
-	deadline time.Time
+	mayHaveCommitted atomic.Bool
+	deadline         time.Time
 	// locked: the write holds the store's write lock (coldWriteMutex sets
 	// and clears it); its metadata work may then use the write reserve.
 	locked                atomic.Bool
@@ -129,6 +130,12 @@ func writeLockHeld(ctx context.Context) bool {
 		return true
 	}
 	return false
+}
+
+// MayHaveCommitted reports whether a write in this request reached COMMIT
+// without a confirmed rollback. A later refusal can concern only one step.
+func (a *WriteAdmission) MayHaveCommitted() bool {
+	return a != nil && a.mayHaveCommitted.Load()
 }
 
 // Deadline is when the write stops waiting for admission.

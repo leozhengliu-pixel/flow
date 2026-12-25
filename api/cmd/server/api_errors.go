@@ -113,6 +113,11 @@ func writeInternalError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func writeUnexpectedError(w http.ResponseWriter, r *http.Request, err error) {
+	if recorder, ok := w.(*toolRecorder); ok {
+		recorder.failure = err
+		writeError(w, http.StatusInternalServerError, internalErrorMessage)
+		return
+	}
 	requestID := requestIDFrom(r.Context())
 	slog.ErrorContext(r.Context(), "internal error response", "request_id", requestID, "method", r.Method, "path", r.URL.Path, "error", err.Error())
 	writeJSON(w, http.StatusInternalServerError, apiErrorBody{Error: internalErrorMessage, Code: apiErrorInternal, Type: apiErrorInternal, RequestID: requestID})

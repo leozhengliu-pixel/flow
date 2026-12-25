@@ -53,9 +53,46 @@ func setRetryAfter(w http.ResponseWriter, delay time.Duration) bool {
 // writeStoreBusy writes the shared 503 for a known transient store failure.
 // Connection loss can also happen after a write was sent.
 func writeStoreBusy(w http.ResponseWriter, err error) bool {
+	return answerStoreBusy(w, err, true)
+}
+
+// A transport error alone cannot tell us whether a write committed.
+func refusedWrite(err error) bool {
+	return errors.Is(err, store.ErrWriteLockBusy) || errors.Is(err, coordination.ErrWorkspaceLockBusy) ||
+		errors.Is(err, store.ErrDatabaseWriteBusy) || errors.Is(err, store.ErrRecordSpoolContended) ||
+		errors.Is(err, store.ErrColdMetadataBusy) || errors.Is(err, store.ErrMetadataWorkBudget) ||
+		errors.Is(err, store.ErrDatabaseUnavailable) || errors.Is(err, errToolSlotBusy)
+}
+
+func writeMayHaveCommitted(w http.ResponseWriter) bool {
+	for {
+		switch writer := w.(type) {
+		case *toolRecorder:
+			return store.WriteAdmissionFrom(writer.request.Context()).MayHaveCommitted()
+		case *writeAdmissionWriter:
+			return writer.admission.MayHaveCommitted()
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = writer.Unwrap()
+		default:
+			return false
+		}
+	}
+}
+
+func answerStoreBusy(w http.ResponseWriter, err error, write bool) bool {
 	retryAfter := storeBusyRetryAfter(err)
 	if retryAfter == 0 {
 		return false
+	}
+	if recorder, ok := w.(*toolRecorder); ok {
+		recorder.failure = err
+	}
+	if write && refusedWrite(err) && !writeMayHaveCommitted(w) {
+		noteWriteRefusal(w, err)
+		noteCreateReceiptRefusal(w, err)
+		setRetryAfter(w, retryAfter)
+		writeError(w, http.StatusServiceUnavailable, writeLockBusyMessage)
+		return true
 	}
 	if errors.Is(err, store.ErrDatabaseUnavailable) || store.IsDatabaseConnectionError(err) {
 		if r := apiErrorRequest(w); r != nil {
@@ -64,14 +101,6 @@ func writeStoreBusy(w http.ResponseWriter, err error) bool {
 		}
 		setRetryAfter(w, retryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
-		return true
-	}
-	noteWriteRefusal(w, err)
-	noteCreateReceiptRefusal(w, err)
-	if errors.Is(err, store.ErrWriteLockBusy) {
-		// A write that waited its admission deadline for the write lock.
-		setRetryAfter(w, retryAfter)
-		writeError(w, http.StatusServiceUnavailable, writeLockBusyMessage)
 		return true
 	}
 	(&metadataReadGate{}).busy(w, retryAfter)
@@ -90,7 +119,15 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, store.ErrMetadataWorkBudget) {
 		return false
 	}
+	if writeMayHaveCommitted(w) {
+		(&metadataReadGate{}).busy(w, busyDeadlineRetryAfter)
+		return true
+	}
+	if recorder, ok := w.(*toolRecorder); ok {
+		recorder.failure = err
+	}
 	noteWriteRefusal(w, err)
+	noteCreateReceiptRefusal(w, err)
 	setRetryAfter(w, busyDeadlineRetryAfter)
 	if r := apiErrorRequest(w); r != nil {
 		slog.WarnContext(r.Context(), "metadata work refused",
@@ -103,6 +140,13 @@ func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 // writeStoreRefusal preserves the retry delay when a store operation
 // reports both a busy database and a concurrent write.
 func writeStoreRefusal(w http.ResponseWriter, err error) bool {
+	if r := apiErrorRequest(w); r != nil && !interactiveWriteRequest(r) {
+		if errors.Is(err, store.ErrMetadataWorkBudget) {
+			writeProjectionBusy(w, busyDeadlineRetryAfter)
+			return true
+		}
+		return answerStoreBusy(w, err, false) || writeStoreConflict(w, err)
+	}
 	return writeStoreBusy(w, err) || writeMetadataWorkRefused(w, err) || writeStoreConflict(w, err)
 }
 
@@ -216,7 +260,7 @@ func writeStoreReadUnavailable(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 		return true
 	}
-	return writeStoreBusy(w, err)
+	return answerStoreBusy(w, err, false)
 }
 
 func isRetryableBusy(err error) bool {
@@ -225,6 +269,12 @@ func isRetryableBusy(err error) bool {
 }
 
 func requestErrorCode(err error) string {
+	if errors.Is(err, errToolSlotBusy) {
+		return "tool_slot_busy"
+	}
+	if errors.Is(err, coordination.ErrWorkspaceLockBusy) {
+		return "workspace_lock_busy"
+	}
 	if code := store.DatabaseErrorCode(err); code != "" {
 		return code
 	}
@@ -236,8 +286,10 @@ func requestErrorCode(err error) string {
 		return "canceled"
 	case errors.Is(err, store.ErrColdMetadataBusy):
 		return "cold_slot_busy"
-	case errors.Is(err, coordination.ErrWorkspaceLockBusy):
-		return "workspace_lock_busy"
+	case errors.Is(err, store.ErrDatabaseWriteBusy):
+		return "database_busy"
+	case errors.Is(err, store.ErrDatabaseUnavailable):
+		return "database_unavailable"
 	case errors.Is(err, store.ErrWriteLockBusy):
 		return "write_lock_busy"
 	case errors.Is(err, store.ErrBoundedMetadataCoverage):
@@ -257,6 +309,9 @@ func requestErrorCode(err error) string {
 	case errors.Is(err, store.ErrAccessChanged):
 		return "access_changed"
 	case errors.As(err, &handlerErr):
+		if handlerErr.cause != "" && handlerErr.cause != "unknown" {
+			return handlerErr.cause
+		}
 		return "internal_handler"
 	default:
 		return "unknown"

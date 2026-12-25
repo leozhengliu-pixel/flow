@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 func toolWaitFixture(t *testing.T) (*server, mcpActor) {
@@ -126,10 +131,80 @@ func TestToolRequestCredentialCheck(t *testing.T) {
 	actor.APIKey.SecretHash = "missing"
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if _, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{}); err == nil || !strings.Contains(err.Error(), "retry") {
+	_, readErr := s.runFlowTool(ctx, actor, "list_issues", map[string]any{})
+	if err := publicToolError(ctx, "list_issues", readErr); err == nil || !strings.Contains(err.Error(), "retry") {
 		t.Fatalf("credential read: %v", err)
 	}
 	if _, err := s.callFlowTool(t.Context(), actor, "list_issues", map[string]any{}); err == nil || err.Error() != "credential access was revoked" {
 		t.Fatalf("missing credential: %v", err)
+	}
+}
+
+func TestToolRequestWriteRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		err          error
+		delay, cause string
+	}{
+		{coordination.ErrWorkspaceLockBusy, "1", "workspace_lock_busy"},
+		{store.ErrRecordSpoolContended, "2", "scratch_busy"},
+		{store.ErrDatabaseWriteBusy, "2", "database_busy"},
+		{store.ErrColdMetadataBusy, "5", "cold_slot_busy"},
+		{store.ErrWriteLockBusy, "2", "write_lock_busy"},
+		{store.ErrMetadataWorkBudget, "2", "work_budget"},
+	} {
+		handler := func(w http.ResponseWriter, _ *http.Request) { respondMutation(w, tc.err, http.StatusCreated, nil) }
+		w := httptest.NewRecorder()
+		handler(w, nil)
+		if w.Code != 503 || w.Header().Get("Retry-After") != tc.delay || !strings.Contains(w.Body.String(), "not saved") {
+			t.Errorf("REST %s: %d %s", tc.cause, w.Code, w.Body.String())
+		}
+		_, err := invokeJSONHandler(t.Context(), http.MethodPost, nil, nil, handler)
+		if err == nil || !strings.Contains(err.Error(), "not saved") || requestErrorCode(err) != tc.cause {
+			t.Errorf("tool %s: %v (%s)", tc.cause, err, requestErrorCode(err))
+		}
+	}
+}
+
+func toolDocumentCall(t *testing.T, s *server, actor mcpActor, key string) map[string]any {
+	t.Helper()
+	ctx := mcpRouteContext(t.Context(), actor)
+	ctx, _ = store.WithInteractiveWrite(ctx, time.Time{})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+	w := httptest.NewRecorder()
+	tool, _ := flowToolByName("save_document")
+	s.callMCPPublicTool(w, r, 1, ctx, actor, tool, map[string]any{"title": "private-document-title", "idempotencyKey": key})
+	var response map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+		t.Fatalf("tool response status %d", w.Code)
+	}
+	return response
+}
+
+func refuseToolWrite(s *server) {
+	s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(context.Context, string, func() error) error { return coordination.ErrWorkspaceLockBusy }))
+}
+
+func TestToolRequestWriteLog(t *testing.T) {
+	s, actor := toolWaitFixture(t)
+	refuseToolWrite(s)
+	defer s.store.SetWorkspaceCoordinator(nil)
+	logs := captureServerLogs(t)
+	message := mcpToolErrorText(t, toolDocumentCall(t, s, actor, ""))
+	if !strings.Contains(message, "not saved") {
+		t.Errorf("write refusal: %s", message)
+	}
+	if !strings.Contains(logs.String(), "write refused") || !strings.Contains(logs.String(), "tool=save_document") || !strings.Contains(logs.String(), "cause=workspace_lock_busy") || strings.Contains(logs.String(), "private-document-title") {
+		t.Error("tool log must contain only the tool and safe refusal cause")
+	}
+}
+
+func TestToolRequestSlowLog(t *testing.T) {
+	log := newSlowRequestLog(t, time.Nanosecond, "/mcp")
+	log.request(t.Context(), "/mcp", http.MethodPost, func(ctx context.Context) {
+		defer telemetry.BeginOperation(ctx, telemetry.MCP, "list_issues").End()
+		time.Sleep(time.Millisecond)
+	})
+	if !log.has(t, "flow.request.slow") || !log.has(t, "flow.kind") || !log.has(t, "list_issues") {
+		t.Fatal("slow request did not name the tool")
 	}
 }
