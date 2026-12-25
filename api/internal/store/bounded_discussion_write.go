@@ -345,7 +345,12 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		var version int64
 		if snapshot {
 			record, ok := records[ids[0]]
-			if !ok || record.issue.ID != ids[0] {
+			if !ok {
+				// Confirm absence under the regular writer's issue lock and
+				// let the callback report the missing target.
+				return errCommentAudienceChanged
+			}
+			if record.issue.ID != ids[0] {
 				countCommentRefusal("target")
 				return issuePointPolicyChanged(false)
 			}
