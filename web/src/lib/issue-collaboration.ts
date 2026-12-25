@@ -129,9 +129,9 @@ export class IssueCollaborationProvider {
     this.started = true
     if (!this.awareness.getLocalState()) this.awareness.setLocalStateField('user', this.localUser)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
+    window.addEventListener('online', this.onOnline)
     if (this.outboxScope) {
       window.addEventListener('pagehide', this.flushDocumentUpdates)
-      window.addEventListener('online', this.retryDocumentUpdates)
       void this.prepareOutbox(this.outboxScope)
     }
     if (document.visibilityState === 'hidden') {
@@ -148,7 +148,7 @@ export class IssueCollaborationProvider {
     this.suspended = false
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     window.removeEventListener('pagehide', this.flushDocumentUpdates)
-    window.removeEventListener('online', this.retryDocumentUpdates)
+    window.removeEventListener('online', this.onOnline)
     window.clearTimeout(this.flushTimer)
     this.flushTimer = undefined
     window.clearTimeout(this.ackTimer)
@@ -253,10 +253,15 @@ export class IssueCollaborationProvider {
     this.flushPendingUpdates()
   }
 
+  private onOnline = () => {
+    if (this.outboxScope || this.joinErrors > maxJoinErrorRetries) this.retryDocumentUpdates()
+  }
+
   retryDocumentUpdates = () => {
     if (!this.started || this.destroyed || this.revoked || this.conflicted) return
     this.outboxFailed = false
     this.joinErrors = 0
+    this.retry = 0
     if (!this.socket && !this.suspended) {
       window.clearTimeout(this.reconnectTimer)
       this.connect()
@@ -404,8 +409,9 @@ export class IssueCollaborationProvider {
       this.hiddenTimer = window.setTimeout(this.suspendWhenHidden, hiddenSuspendMs)
       return
     }
-    if (!this.suspended) return
+    if (!this.suspended && this.joinErrors <= maxJoinErrorRetries) return
     this.suspended = false
+    this.joinErrors = 0
     this.retry = 0
     this.connect()
   }
