@@ -1860,6 +1860,7 @@ dialect	./internal/store	TestDiscussionWriteKeepsUnchangedNotices
 dialect	./internal/store	TestDiscussionWriteMatchesOrdinaryWriter
 dialect	./internal/store	TestDiscussionWriteOnReplicaBehind
 dialect	./internal/store	TestDiscussionWriteRevokedBeforeCommit
+dialect	./internal/store	TestDiscussionWriteStopsWorkRetryAfterCallback
 dialect	./internal/store	TestDiscussionWriteWaitsForRemoval
 dialect	./internal/store	TestDiscussionWriteWithLostCommitAnswer
 dialect	./internal/store	TestDiscussionWriterGolden

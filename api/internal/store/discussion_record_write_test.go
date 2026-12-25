@@ -928,3 +928,64 @@ func TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize(t *testing.T) 
 		t.Fatalf("sub-team comment write failed across root resize: %v", err)
 	}
 }
+
+// Once the callback runs, its attempt lease is owned by the caller's output
+// closer. A post-callback work refusal must not retry and accumulate leases.
+func TestDiscussionWriteStopsWorkRetryAfterCallback(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	issue := f.issues[0]
+	before := f.view.MetadataWorkUsedForTesting()
+	var closers []func()
+	defer func() {
+		for _, close := range closers {
+			close()
+		}
+	}()
+	ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool {
+		closers = append(closers, close)
+		return true
+	})
+	done := make(chan struct{})
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	calls := 0
+	op := f.operations(issue)[0]
+	edit := op.edit
+	op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
+		calls++
+		if calls == 1 {
+			held, err := f.view.HoldMetadataWorkForTesting(f.view.MetadataWorkLimitForTesting() - f.view.MetadataWorkUsedForTesting())
+			if err != nil {
+				return err
+			}
+			release = sync.OnceFunc(held)
+			go func() {
+				select {
+				case <-done:
+				case <-time.After(15 * time.Millisecond):
+					release()
+				}
+			}()
+		}
+		return edit(data, target)
+	}
+	err := f.run(t, ctx, issue, op, true)
+	close(done)
+	if release != nil {
+		release()
+	}
+	if !errors.Is(err, ErrMetadataWorkBudget) || calls != 1 || len(closers) != 1 {
+		t.Fatalf("err=%v calls=%d closers=%d", err, calls, len(closers))
+	}
+	for _, close := range closers {
+		close()
+	}
+	closers = nil
+	if after := f.view.MetadataWorkUsedForTesting(); after != before {
+		t.Fatalf("work leaked: %d -> %d", before, after)
+	}
+}
