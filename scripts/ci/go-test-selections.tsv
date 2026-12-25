@@ -1338,6 +1338,7 @@ dialect	./cmd/server	TestSearchSnapshotCheckpoint
 dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
+dialect	./cmd/server	TestSessionCommentAfterAPIKeyWriteOnSQLite
 dialect	./cmd/server	TestSessionLifecycleConcurrentCAS
 dialect	./cmd/server	TestSessionLifecycleRevokedMembership
 dialect	./cmd/server	TestSettingsFenceHTTP
