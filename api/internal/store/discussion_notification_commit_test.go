@@ -136,7 +136,7 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 						lockOrder = append(lockOrder, "notification")
 					}
 				}
-				if strings.Contains(q, "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?") {
+				if strings.Contains(q, "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") {
 					comparisons.Add(1)
 					lockOrder = append(lockOrder, args[1].(string))
 				}

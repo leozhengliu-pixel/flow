@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -370,7 +371,7 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 	if len(raw) == 0 {
 		return nil
 	}
-	query := "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?"
+	query := "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?"
 	if tx.dialect != "sqlite" {
 		query += " FOR UPDATE"
 	}
@@ -410,10 +411,11 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 		if err != nil {
 			return err
 		}
-		var present int
-		err = tx.QueryRowContext(ctx, query, workspace, kind, resource, id, body).Scan(&present)
+		var stored []byte
+		err = tx.QueryRowContext(ctx, query, workspace, kind, resource, id).Scan(&stored)
+		matched := err == nil && bytes.Equal(stored, body)
 		release()
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !matched {
 			conflict = ErrConcurrentWrite
 			continue
 		}
