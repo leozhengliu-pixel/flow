@@ -1,0 +1,130 @@
+package store
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestBackgroundRepairUnknownCommit(t *testing.T) {
+	for _, order := range []string{"unknown first", "unknown last"} {
+		t.Run(order, func(t *testing.T) {
+			f := newKeptIndexFixture(t)
+			run := queuedSaveCatchUp(t, f.view, f.ws)
+			unknown := func() {
+				t.Helper()
+				lost := errors.New("missing commit reply")
+				defer f.db.commitHooks.Store(f.db.commitHooks.Swap(&commitHooks{commitAnswer: func(tx *sqlTx) error {
+					if tx.metadataCommitStamps[f.ws] != nil {
+						return lost
+					}
+					return nil
+				}}))
+				if err := f.trySave(t, t.Context(), f.view, "ci-doc-2", 1, false, nil, nil); !errors.Is(err, ErrCommitOutcomeUnknown) {
+					t.Fatalf("commit result %v", err)
+				}
+			}
+			miss := func() {
+				var unlock func()
+				defer SetResidentWriteBeforeCommitForTesting(func() {
+					if unlock == nil {
+						unlock = f.view.HoldWriteLockForTesting()
+						t.Cleanup(unlock)
+					}
+				})()
+				f.save(t, t.Context(), f.view, "ci-doc-1", false)
+				if unlock == nil {
+					t.Fatal("missed commit hook")
+				}
+				unlock()
+			}
+			if order == "unknown first" {
+				unknown()
+				if !f.view.WorkspaceUnpublished(f.ws) || run(t.Context()) {
+					t.Fatal("unknown result must wait for a check")
+				}
+				miss()
+			} else {
+				miss()
+				unknown()
+			}
+			unlock := f.view.HoldWriteLockForTesting()
+			done := run(t.Context())
+			unlock()
+			if done || !f.view.WorkspaceUnpublished(f.ws) {
+				t.Fatal("the pending install must still need SQL proof")
+			}
+			if !run(t.Context()) || f.view.WorkspaceUnpublished(f.ws) {
+				t.Fatal("worker did not settle both writes")
+			}
+			coldIncrementalAssertExact(t, f.scaleFixture, f.view, f.ws, order)
+		})
+	}
+}
+
+func TestBackgroundRepairMovedRevision(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	writerPeerChange(t, f, ws, 1)
+	run := queuedSaveCatchUp(t, view, ws)
+	view.markSaveUnpublished(ws, "", false)
+	hook := func() { residentReloadBeforeInstall.Store(nil); writerPeerChange(t, f, ws, 2) }
+	residentReloadBeforeInstall.Store(&hook)
+	defer residentReloadBeforeInstall.Store(nil)
+	done := run(t.Context())
+	residentReloadBeforeInstall.Store(nil)
+	if done || !view.WorkspaceUnpublished(ws) {
+		t.Fatal("the moved revision needs another check")
+	}
+	base, ok := knownColdPublication(coldLabelCacheKey{view.metadataResidency, ws})
+	if !ok {
+		t.Fatal("no derivation base")
+	}
+	defer base.source.Release()
+	if !base.buildOnly || view.InstalledWorkspaceCurrent(t.Context(), ws) {
+		t.Fatal("expected the completed revision as a private base only")
+	}
+	if !run(t.Context()) || view.WorkspaceUnpublished(ws) {
+		t.Fatal("retry did not settle the newer revision")
+	}
+	coldIncrementalAssertExact(t, f, view, ws, "newer revision")
+}
+
+func TestBackgroundRepairPartialInstall(t *testing.T) {
+	for _, path := range []string{"logical", "policy", "missed"} {
+		t.Run(path, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			run := queuedSaveCatchUp(t, view, ws)
+			writerPeerChange(t, f, ws, 1)
+			stamp, err := readMetadataStamp(t.Context(), f.db, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path == "missed" {
+				view.markUnpublished(ws)
+			} else {
+				base, err := view.retainMetadataLogicalSource(t.Context(), ws)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer base.Release()
+				candidate, err := base.Transform(t.Context(), func(_ string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+					return metadataAggregateStoredNode{node}, false, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				candidate.stampCommitted(stamp, false, false, true)
+				if path == "policy" {
+					if err := view.swapResidentPolicy(ws, view.workspaces[ws], stamp, 0, view.metadataResidency.policy[ws], false, false, candidate); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					view.installMetadataLogicalSource(ws, candidate)
+				}
+			}
+			if !view.WorkspaceUnpublished(ws) || !run(t.Context()) || view.WorkspaceUnpublished(ws) {
+				t.Fatal("worker did not repair the partial installation")
+			}
+			coldIncrementalAssertExact(t, f, view, ws, path)
+		})
+	}
+}

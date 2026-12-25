@@ -167,6 +167,10 @@ dialect	./cmd/server	TestAutomationsPassOverPeopleWithoutAccess
 dialect	./cmd/server	TestBackgroundColdContext
 dialect	./cmd/server	TestBackgroundColdWork
 dialect	./cmd/server	TestBackgroundOutputScope
+dialect	./cmd/server	TestBackgroundRepairBackoff
+dialect	./cmd/server	TestBackgroundRepairLifetime
+dialect	./cmd/server	TestBackgroundRepairOverlap
+dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBearerAuthorizationAfterMetadataWrite
 dialect	./cmd/server	TestBodyAuthorizationOutcomes
 dialect	./cmd/server	TestBodyAuthorizationOutcomesPart2
@@ -1589,6 +1593,9 @@ dialect	./internal/store	TestAuthzEpochLockMissingIssueRowRace
 dialect	./internal/store	TestAuthzEpochLockPolicyWriterExcludesSharedWriters
 dialect	./internal/store	TestAuthzEpochLockPolicyWritersDoNotDeadlock
 dialect	./internal/store	TestAuthzEpochLockSharedWritersCheckTogether
+dialect	./internal/store	TestBackgroundRepairMovedRevision
+dialect	./internal/store	TestBackgroundRepairPartialInstall
+dialect	./internal/store	TestBackgroundRepairUnknownCommit
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
 dialect	./internal/store	TestBatchRowLockOrder
 dialect	./internal/store	TestBehindCopyWithMatchingRevision
