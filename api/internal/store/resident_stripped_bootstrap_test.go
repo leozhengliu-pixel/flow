@@ -45,6 +45,7 @@ func residentStrippedRows(t *testing.T, data domain.Bootstrap) string {
 // what the complete image and the bounded projection send. Readers that need
 // the bodies never take that image.
 func TestResidentStrippedBootstrapImage(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	f, view, workspace := residentVerdictFixture(t, true)
 	user := f.data.Viewer.ID
 	residentVerdictWrite(t, view, workspace, func(data *domain.Bootstrap) {

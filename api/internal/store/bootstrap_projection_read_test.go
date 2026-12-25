@@ -156,6 +156,7 @@ func TestBootstrapProjectedHeaderJSONWarmReloadGrowth(t *testing.T) {
 }
 
 func TestBootstrapReadRecoversCurrentMetadataSnapshot(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	bootstrapProjectionReadSetup(t)
 	f := journalScaleDatabase(t)
 	ctx := t.Context()

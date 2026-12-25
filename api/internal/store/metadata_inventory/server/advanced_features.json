@@ -54,21 +54,6 @@
         "commitImport (api/cmd/server/advanced_features.go:3471)"
       ]
     },
-    "completeExport": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: The completion callback writes only exportJobs/id using root workspace identity for its filename; no exported entity/content collections are loaded. Original worker context, ignored error, completion timestamp and staged audit remain unchanged. TestScaleAdvancedPointSurvivesReload compares the point writer's canonical record, missing ID, audit and event effects across principal/credential fixtures; actual export assembly stays blocked separately.",
-      "accessors": [
-        "Bootstrap",
-        "MutateWorkspace"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
-      "callers": [
-        "createExport (api/cmd/server/advanced_features.go:3826)",
-        "retryExport (api/cmd/server/analytics_imports.go:245)"
-      ]
-    },
     "createAsk": {
       "owner": "P21",
       "status": "unmigrated",
@@ -502,6 +487,22 @@
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
       "callers": [
         "POST /api/trash/{id}/restore (server/main.go:773)"
+      ]
+    },
+    "runExport": {
+      "owner": "P21",
+      "status": "unmigrated",
+      "reason": "Pending legacy aggregate-reference closure: the scoped image omits legal earlier aggregate matches, changing realtime entity, webhook Snapshot or PreviousValues despite canonical mutation parity. The existing target ID can match an unrelated Document.ContentData object earlier in Bootstrap traversal. Previous review: The completion callback writes only exportJobs/id using root workspace identity for its filename; no exported entity/content collections are loaded. Completion and recovery check the queued job and recovery timestamp in the write transaction. TestExportRecoveryConcurrentCompletion checks the staged audit. TestScaleAdvancedPointSurvivesReload compares the point writer's canonical record, missing ID, audit and event effects across principal/credential fixtures; actual export assembly stays blocked separately.",
+      "accessors": [
+        "Bootstrap",
+        "MutateWorkspace"
+      ],
+      "temperature": "cold",
+      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
+      "callers": [
+        "createExport (api/cmd/server/advanced_features.go:3826)",
+        "retryExport (api/cmd/server/analytics_imports.go:245)",
+        "processDueDeliveries (api/cmd/server/delivery_scheduler.go)"
       ]
     },
     "toggleDocumentCommentReaction": {

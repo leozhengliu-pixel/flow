@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -120,6 +121,8 @@ func TestScaleProjectReads329(t *testing.T) {
 		}
 	}
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "268435456")
+	// Count one image build without also counting a concurrent source read.
+	store.SetResidentImageWaitCapForTesting(t, time.Minute)
 	view.ForgetResidentImageForTesting(workspace)
 	for pass := range 2 {
 		queries := 0
@@ -134,7 +137,8 @@ func TestScaleProjectReads329(t *testing.T) {
 		t.Logf("reads=%d bytes=%d decoded=%d", after.SpoolReads-before.SpoolReads, after.SpoolBytes-before.SpoolBytes, after.DecodedBytes-before.DecodedBytes)
 		closeRead()
 		sample := trace.Sample()
-		t.Logf("bootstrap pass=%d SQL=%d lookup=%s scope=%s bytes=%d peak=%d", pass, queries, sample.Lookup, sample.BuildScope, sample.ImageBytes, view.MetadataWorkPeakForTesting())
+		t.Logf("bootstrap pass=%d SQL=%d lookup=%s scope=%s bytes=%d peak=%d refusal=%s wait=%s build=%s",
+			pass, queries, sample.Lookup, sample.BuildScope, sample.ImageBytes, view.MetadataWorkPeakForTesting(), sample.Refusal, sample.Wait, sample.Build)
 		var got domain.Bootstrap
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Projects) != projects || !got.Projects[0].DescriptionOmitted || got.Projects[0].Description != "" {
 			t.Fatalf("bootstrap status=%d projects=%d", w.Code, len(got.Projects))
