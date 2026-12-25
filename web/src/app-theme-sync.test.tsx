@@ -1,7 +1,8 @@
 import { act, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import App from './App'
+import * as sync from '@/lib/sync-client'
 import { I18nProvider } from '@/i18n/i18n'
 import { initializeTheme } from '@/lib/theme'
 import { resetUserSettingsOverrides } from '@/lib/user-settings-overrides'
@@ -96,7 +97,7 @@ it('keeps the answered theme when an earlier settings refresh finishes last', as
   expect(document.documentElement.dataset.theme).toBe('dark')
 })
 
-it('applies a newer peer edit when the older PATCH answers during the refresh', async () => {
+it.each(['bootstrap', 'account'])('applies a newer peer edit when the older PATCH answers during the %s refresh', async source => {
   const settings = {
     userId: viewer.id, interfaceTheme: 'Light', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     updatedAt: '2026-12-20T00:00:00.001Z',
@@ -107,8 +108,11 @@ it('applies a newer peer edit when the older PATCH answers during the refresh', 
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (source === 'account' && refresh && url === '/api/account/settings') {
+      return new Promise<Response>(resolve => { answer = resolve })
+    }
     if (url.startsWith('/api/issue-records/bootstrap')) {
-      if (refresh) return new Promise<Response>(resolve => { answer = resolve })
+      if (refresh && source === 'bootstrap') return new Promise<Response>(resolve => { answer = resolve })
       return Response.json(data)
     }
     return Response.json([])
@@ -117,6 +121,12 @@ it('applies a newer peer edit when the older PATCH answers during the refresh', 
   await act(async () => {
     render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
   })
+  if (source === 'account') {
+    const client = { manifest: { capabilities: ['resource-windows'] } } as sync.SyncClient
+    const lookup = vi.spyOn(sync, 'syncClientFor').mockReturnValueOnce(client)
+    const scope = vi.spyOn(sync, 'syncScopeMatches').mockImplementation((_, active) => active === client)
+    onTestFinished(() => { lookup.mockRestore(); scope.mockRestore() })
+  }
   refresh = true
   const pending = receive({ type: 'user_settings.updated', aggregateId: viewer.id })
   await waitFor(() => expect(answer).toBeDefined())
@@ -129,7 +139,7 @@ it('applies a newer peer edit when the older PATCH answers during the refresh', 
   expect(document.documentElement.dataset.theme).toBe('light')
   await act(async () => {
     const newer = { ...patch, interfaceTheme: 'Dark', updatedAt: '2026-12-20T00:00:00.002001Z' }
-    answer!(Response.json({ ...data, userSettings: { [viewer.id]: newer } }))
+    answer!(Response.json(source === 'account' ? newer : { ...data, userSettings: { [viewer.id]: newer } }))
     await pending
   })
   expect(document.documentElement.dataset.theme).toBe('dark')
