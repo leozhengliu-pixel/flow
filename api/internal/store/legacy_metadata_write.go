@@ -1005,7 +1005,7 @@ func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataW
 	}
 	order := make([]int, 0, len(f.rows))
 	for i, row := range f.rows {
-		if (row.changed || row.forced) && row.before.typ != nil && row.next.typ != nil {
+		if (row.changed || row.forced) && row.before.typ != nil && (row.next.typ != nil || p.tx.expectedEpoch != nil) {
 			order = append(order, i)
 		}
 	}
@@ -1018,6 +1018,12 @@ func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataW
 	sort.SliceStable(order, func(i, j int) bool { return keyOf(f.rows[order[i]]) < keyOf(f.rows[order[j]]) })
 	var conflicts []metadataRecordKey
 	for _, i := range order {
+		if f.rows[i].next.typ == nil {
+			if _, err := lockRecordRows(ctx, p.tx, p.workspace, []RecordKey{{f.field.name, keyOf(f.rows[i])}}, true); err != nil {
+				return err
+			}
+			continue
+		}
 		err := p.rebaseRow(ctx, f, i)
 		if keys, ok := conflictedMetadataKeys(err); ok {
 			conflicts = append(conflicts, keys...)
