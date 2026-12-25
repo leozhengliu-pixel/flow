@@ -510,3 +510,38 @@ func TestBackgroundRepairRemovalRace(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundRepairLateSave(t *testing.T) {
+	f := newKeptIndexFixture(t)
+	view, ws := f.view, f.ws
+	ctx := t.Context()
+	var removed bool
+	var sequence uint64
+	old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if removed || tx.metadataCommitStamps[ws] == nil || tx.context().Value(pausedCommitKey{}) == nil {
+			return
+		}
+		removed = true
+		// Complete catalog removal after SQL commit and before the editor
+		// tries to publish its candidate on the same server.
+		target := WorkspacePurgeTarget{Key: ws, ID: f.data.Workspace.ID}
+		if err := view.removeWorkspaceFromCatalog(ctx, target, map[string]int64{}); err != nil {
+			t.Fatal(err)
+		}
+		if view.InstalledWorkspaceForTesting(ws) || view.WorkspaceUnpublished(ws) {
+			t.Fatal("catalog removal did not retire the copy")
+		}
+		sequence = view.metadataResidency.markSequence
+	}})
+	defer f.db.commitHooks.Store(old)
+	f.save(t, context.WithValue(ctx, pausedCommitKey{}, true), view, "ci-doc-2", false)
+	f.db.commitHooks.Store(old)
+	if !removed || view.metadataResidency.markSequence <= sequence {
+		t.Fatal("expected a missed editor publication after removal")
+	}
+	// This fixture has no credential workers or peer refresh.
+	view.workerOwner().workers.Wait()
+	if view.WorkspaceUnpublished(ws) || view.HasWorkspace(ws) {
+		t.Fatal("late save retained a removed workspace")
+	}
+}
