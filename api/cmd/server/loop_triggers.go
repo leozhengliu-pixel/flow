@@ -628,6 +628,11 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		return fmt.Errorf("context: %w", err)
 	}
 	data := read.Data
+	// The write that caused the event did not wait for this server's copy,
+	// which a run start reads: take the switch from the routing snapshot.
+	if enabled, ok := data.WorkspaceSettings.FeatureFlags["loops"]; ok && !enabled {
+		return nil
+	}
 	sourceKey, fromLoop := loopEventSource(data, resolved.Issue, resolved.Kind)
 	if fromLoop {
 		return nil

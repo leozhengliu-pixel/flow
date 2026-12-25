@@ -94,6 +94,8 @@ var errCommentPolicySourceStale = errors.New("comment authorization source behin
 type commentCreationPolicy struct {
 	store                                        *SQLiteStore
 	workspace, workspaceID, viewer, issue, epoch string
+	// credential: an API key authorized the comment, not a cookie session.
+	credential bool
 }
 
 type issuePointWritePolicyKey struct{}
@@ -232,7 +234,7 @@ func (s *SQLiteStore) BeginIssueWriteAuthorizationRead(ctx context.Context, user
 		if userID == "" || request.PointPolicy || !slices.Contains(request.IDs, request.CommentCreationIssueID) {
 			return nil, ErrAuthForbidden
 		}
-		read.commentPolicy = &commentCreationPolicy{store: s, workspace: read.query.Workspace, viewer: userID, issue: request.CommentCreationIssueID}
+		read.commentPolicy = &commentCreationPolicy{store: s, workspace: read.query.Workspace, viewer: userID, issue: request.CommentCreationIssueID, credential: key != nil}
 	}
 	if request.PointPolicy {
 		if err = read.loadPointIssuePolicy(ctx, userID, key, request); err != nil {

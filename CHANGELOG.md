@@ -24,6 +24,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Interrupted account settings reads release their snapshot and memory budget.
 - Finishing an upload reports an unconfirmed commit with HTTP 503 and keeps the uploaded file.
 - A failed agent attachment copy removes its temporary file after a confirmed rollback.
+- With sign-in switched off, deleting a label or label group works again in a workspace the default person is no member of.
+- On SQLite, a comment from a signed-in session is no longer refused when only an API key or app authorization changed after its access check.
+- An event handled on another server starts no loop once Loops are switched off for the workspace.
+- Creating an issue answers a workflow state of another team like an unknown state, and reports an empty title or an archived team first, as before.
 - Background project progress updates keep the Projects page on its 30-second issue refresh cooldown while real project edits still refresh immediately.
 - Fallback comment notification preimage checks batch-lock deliveries and notifications in primary-key order on MySQL and PostgreSQL.
 - Comment notification fallback checks compare notification payloads in Go so upgraded SQLite TEXT rows do not fail with 409 Conflict.
