@@ -1,9 +1,11 @@
 package store
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -91,6 +93,64 @@ func TestMetadataDeltaEpochLockOrder(t *testing.T) {
 				_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
 				return err
 			})
+		})
+	}
+}
+
+// A project created from a template with issues, and with an initiative link,
+// expects the policy epoch that allowed the link. Writing the new issues claims
+// that epoch, so the label they carry, which a deletion can hold, and the
+// initiative come before it.
+func TestTemplatedCreationLockOrder(t *testing.T) {
+	for _, held := range []struct{ field, id string }{{"initiatives", "ci-initiative-1"}, {"labels", "ci-label-0"}} {
+		t.Run(held.field, func(t *testing.T) {
+			f, _, ws := lockOrderFixture(t)
+			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+			if err != nil || epoch == "" {
+				t.Fatalf("policy: %v", err)
+			}
+			ctx := WithExpectedAuthzEpoch(WithColdWork(t.Context(), "lock order fixture"), epoch)
+			ctx = WithMutationScope(ctx, MutationScope{CreateIssues: true})
+			row := rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?", []any{ws, held.field, held.id}}
+			create := func() error {
+				return f.MutateWorkspace(ctx, ws, "project.created", "lock-order-project", nil, func(data *domain.Bootstrap) error {
+					at := time.Now().UTC()
+					project := domain.Project{ID: "lock-order-project", Name: "Templated", TeamIDs: []string{data.Teams[0].ID}, Status: data.Projects[0].Status, Position: -1, CreatedAt: at, UpdatedAt: at}
+					data.Projects = append([]domain.Project{project}, data.Projects...)
+					linked, labeled := false, false
+					for i := range data.Initiatives {
+						if data.Initiatives[i].ID == "ci-initiative-1" {
+							data.Initiatives[i].ProjectIDs = append(slices.Clone(data.Initiatives[i].ProjectIDs), project.ID)
+							linked = true
+						}
+					}
+					issue := domain.Issue{ID: "lock-order-issue", Identifier: "LOCK-1", Number: data.NextIssueNumber, Version: 1, Title: "From the template", Team: data.Teams[0], Creator: data.Viewer,
+						Project: &domain.ProjectSummary{ID: project.ID, Name: project.Name}, CreatedAt: at, UpdatedAt: at}
+					for _, state := range data.States {
+						if state.TeamID == issue.Team.ID {
+							issue.State = state
+							break
+						}
+					}
+					for _, label := range data.Labels {
+						if label.ID == "ci-label-0" {
+							issue.Labels, labeled = []domain.IssueLabel{label}, true
+						}
+					}
+					if !linked || !labeled || issue.State.ID == "" {
+						return errors.New("incomplete creation fixture")
+					}
+					data.Issues = append(data.Issues, issue)
+					return nil
+				})
+			}
+			if f.dialect == "sqlite" {
+				if err := create(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			requireLockOrder(t, f, row, epochRow(f), create)
 		})
 	}
 }

@@ -296,6 +296,58 @@ func lockReplacementMetadata(ctx context.Context, tx *sqlTx, workspace string, b
 	return nil
 }
 
+// A scoped write that expects a policy epoch claims it with the issues it
+// creates, and changes the metadata after them. Hold the changed rows and the
+// labels the new issues name first, as their deletion does.
+func lockCreationMetadata(ctx context.Context, tx *sqlTx, workspace string, before, after domain.Bootstrap, loaded map[string]domain.Issue) error {
+	if tx.expectedEpoch == nil || tx.dialect == "sqlite" {
+		return nil
+	}
+	created := false
+	var labels []RecordKey
+	for _, issue := range after.Issues {
+		if _, ok := loaded[issue.ID]; ok {
+			continue
+		}
+		created = true
+		for _, label := range issue.Labels {
+			if key := (RecordKey{"labels", label.ID}); validMetadataKey(key) {
+				labels = append(labels, key)
+			}
+		}
+	}
+	if !created {
+		return nil
+	}
+	before, after = collectionMetadata(before), collectionMetadata(after)
+	left, right := reflect.ValueOf(&before).Elem(), reflect.ValueOf(&after).Elem()
+	var first, last []RecordKey // Around the shared labels, in field order.
+	for _, field := range changedMetadataFields(before, after) {
+		if field.name == "workspace" || field.name == "viewer" {
+			continue
+		}
+		// A field without exact keys is rewritten under the workspace row.
+		keys, exact := replacementRecordKeys(field, left.Field(field.index), right.Field(field.index))
+		if !exact {
+			continue
+		}
+		if field.name <= "labels" {
+			first = append(first, keys...)
+		} else {
+			last = append(last, keys...)
+		}
+	}
+	labels = slices.DeleteFunc(labels, func(key RecordKey) bool { return slices.Contains(first, key) })
+	if _, err := lockRecordRows(ctx, tx, workspace, first, true); err != nil {
+		return err
+	}
+	if _, err := lockRecordRows(ctx, tx, workspace, labels, false); err != nil {
+		return err
+	}
+	_, err := lockRecordRows(ctx, tx, workspace, last, true)
+	return err
+}
+
 // Ordinary array removals and edits keep surviving rows in their stored
 // order. A reorder, a layout conversion or a nested update list can require
 // a full field sync, so take that field's rows together.
