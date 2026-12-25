@@ -2319,6 +2319,7 @@ dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
 dialect	./internal/store	TestLabelDeletionCountCacheScopeAndRevision
 dialect	./internal/store	TestLabelDeletionLockOrder
+dialect	./internal/store	TestLabelDeletionNewProject
 dialect	./internal/store	TestLabelDeletionRechecksMovedEpoch
 dialect	./internal/store	TestLabelHotDeletionPreservesDefaults
 dialect	./internal/store	TestLabelHotDeletionRejectsDanglingReference
