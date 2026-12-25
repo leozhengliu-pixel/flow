@@ -219,13 +219,19 @@ strings:
 | `CONFLICT` | 409, 412 | Concurrent change or uniqueness conflict |
 | `RATELIMITED` | 429 | A rate-limit budget is exhausted |
 | `INTERNAL_ERROR` | 500 | Server error; retry with backoff |
-| `UNAVAILABLE` | 502, 503, 504 | Dependency unavailable; retry with backoff |
+| `UNAVAILABLE` | 502, 503, 504 | Check the write outcome before retrying |
 
 Switch on `type`. `code` equals `type` unless the endpoint reports something
 more specific (for example `VERSION_CONFLICT` with the current resource in
-`current`, or `mfa_required`). `requestId` matches the `X-Request-ID` header;
+`current`, `mfa_required`, or `write_unconfirmed`). `requestId` matches the `X-Request-ID` header;
 include it when reporting a problem. OAuth endpoints (`/oauth/*`) keep RFC 6749
 errors (`error`, `error_description`) and MCP keeps JSON-RPC errors.
+
+A write refused before commit returns HTTP 503 with `Retry-After`. Wait that
+many seconds before retrying. HTTP 503 with `code: "write_unconfirmed"` and
+no `Retry-After` means the change may have committed. Read the resource before
+repeating the change. For creates that support replay, reuse the original
+`Idempotency-Key`.
 
 ## Updates that change nothing
 

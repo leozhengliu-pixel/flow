@@ -89,7 +89,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | `flow.events.routing.incomplete` | Committed events that a webhook, Slack channel or loop may have missed, by outcome (`dropped`, `installed_copy`). The log line `event routing incomplete` names each event. |
 | `flow.realtime.frame.size`, `flow.document.save.size`, `flow.document.request.limit_bytes` | Frame count and size by transport and safe message kind, save size by route, and document body limit. |
 | `flow.document.point_write.fallbacks` | Point-write attempts by fixed reason (`flow.kind`) and disposition (`flow.status`), such as `retry`, `scoped`, or `refused`. The last reason also appears as `point_fallback_reason` in slow mutation logs. |
-| `flow.document.save.workspace_lock_held` | Workspace write lock hold time for document mutations, by write path (`flow.kind`). Point saves report zero. |
+| `flow.document.save.workspace_lock_held` | Workspace write lock hold time for document mutations, by write path (`flow.kind`). Point saves and record-fenced saves report zero. |
 | `flow.process.heap.{live,inuse,released}_bytes`, `flow.process.go.{total,managed,limit,headroom}_bytes`, `flow.process.{stack_bytes,rss_bytes,goroutines}` | Process memory and goroutines. Heap live is live after the last GC, heap in-use includes unused space in allocated spans, and managed Go bytes subtract released memory. |
 | `flow.process.gc.{cycles,pause}` | Cumulative GC count and pause histogram. |
 | `flow.metadata.work.{used_bytes,limit_bytes,peak_bytes,waiting}`, `.kind.{used_bytes,peak_bytes,waiting}`, `.refusals` | Process work budget, operation-kind totals, and contended vs over-limit refusals. |
@@ -265,8 +265,8 @@ Compare `service_version` for the same `http_route`, `flow_method`, and
 `flow_status` across revisions. Alongside latency, check `flow_http_server_busy_total`,
 SQL statement counts and durations, transaction failures and retries, and DB pool
 wait time. Short-lived 503s with `Retry-After` usually indicate a transient
-pressure condition. A 503 without that header can be a request that exceeds a
-hard budget. Stream lifetimes appear in HTTP metrics and are excluded from
+pressure condition. A 503 without that header can indicate a hard budget limit,
+an unconfigured feature or an unconfirmed commit (`write_unconfirmed`). Stream lifetimes appear in HTTP metrics and are excluded from
 slow-request events.
 
 ### Write admission
@@ -294,8 +294,9 @@ before it writes anything, up to three times, and runs again. It does not give
 the lock back once its metadata stage has run, because running that stage again
 costs more lock time than the commit it would save. A saved-view write whose authorization changed while it waited
 for the lock is decided again under the lock instead of failing back to queue
-again. A write still refused is answered 503 with `Retry-After` and nothing is
-written.
+again. A pre-commit refusal returns 503 with `Retry-After` and writes nothing.
+If the server cannot confirm the commit, it returns 503 with
+`write_unconfirmed` and omits `Retry-After`. The change may already be saved.
 
 A write reports its admission in these stages:
 
@@ -304,7 +305,7 @@ A write reports its admission in these stages:
 | `write.work_wait` | `admitted`, `refused` or `cancelled` | Waiting for room in the metadata work budget, before its write lock or after an attempt the budget refused |
 | `write.lock_wait` | `interactive`, `background` or `normal` (the writer's class) | Waiting for the store's write lock |
 | `cold.slot_wait` | | Waiting for the replica's COLD slot (any COLD request) |
-| `write.refused` | the cause: `work_budget`, `write_lock_busy`, `projection_gate_busy`, `cold_slot_busy`, `workspace_lock_busy`, `scratch_busy`, `database_busy`, `access_changed` (the access policy moved during every attempt), `deadline` or `other` | Recorded once when the write was answered 503 |
+| `write.refused` | the cause: `work_budget`, `write_lock_busy`, `projection_gate_busy`, `cold_slot_busy`, `workspace_lock_busy`, `scratch_busy`, `database_busy`, `access_changed` (the access policy moved during every attempt), `deadline` or `other` | Recorded once for a pre-commit refusal with 503 and `Retry-After` |
 
 The slow event of a refused write carries `flow.write.refused_stage` (the stage
 it was refused in, for example `write.lock_wait`, `write.work_wait`,
