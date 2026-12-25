@@ -945,6 +945,7 @@ dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSaveOfAMissingDocument
+dialect	./cmd/server	TestSaveRetryRetirement
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
 dialect	./cmd/server	TestScaleAIConversationGolden
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy
