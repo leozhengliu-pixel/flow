@@ -724,6 +724,12 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 				return ErrAuthForbidden
 			}
 			if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
+				if errors.Is(err, errResidentReloadRace) && attempt < fullMutationAttempts {
+					if err := concurrentWriteBackoff(ctx, attempt); err != nil {
+						return err
+					}
+					continue
+				}
 				return PreWriteDatabaseError(err)
 			}
 			err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
