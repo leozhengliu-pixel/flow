@@ -30,11 +30,20 @@ type oidcProviderVerificationDiscovery struct {
 
 func oidcProviderVerificationOutbound(t *testing.T) *oidcProviderVerificationDiscovery {
 	t.Helper()
+	return oidcProviderVerificationServer(t, nil)
+}
+
+func oidcProviderVerificationServer(t *testing.T, endpoints http.Handler) *oidcProviderVerificationDiscovery {
+	t.Helper()
 	fixture := &oidcProviderVerificationDiscovery{}
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "example.com" {
 			t.Error("unexpected outbound host in SW9 fixture")
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if endpoints != nil && (r.URL.Path == "/issuer/token" || r.URL.Path == "/issuer/keys") {
+			endpoints.ServeHTTP(w, r)
 			return
 		}
 		if r.Method != http.MethodGet || r.URL.Path != "/issuer/.well-known/openid-configuration" && r.URL.Path != "/issuer///" {

@@ -78,6 +78,17 @@ func newLinkTestEnv(t *testing.T) *linkTestEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
+	victim, _, err := repo.LoginExternal(t.Context(), "victim@example.com", "Victim", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := linkTestEnvOn(t, repo)
+	e.victim = victim
+	return e
+}
+
+func linkTestEnvOn(t *testing.T, repo *store.SQLiteStore) *linkTestEnv {
+	t.Helper()
 	idp := newLinkTestIDP(t)
 	client := &oidcClient{name: "Test IdP", issuer: linkTestIssuer, oauth: oauth2.Config{ClientID: "cid", Endpoint: oauth2.Endpoint{AuthURL: idp.server.URL + "/authorize", TokenURL: idp.server.URL + "/token"}, Scopes: []string{oidc.ScopeOpenID}},
 		verifier: oidc.NewVerifier(linkTestIssuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&idp.key.PublicKey}}, &oidc.Config{ClientID: "cid"})}
@@ -94,19 +105,19 @@ func newLinkTestEnv(t *testing.T) *linkTestEnv {
 		}
 		s.startOIDCLink(w, r)
 	})
-	victim, _, err := repo.LoginExternal(t.Context(), "victim@example.com", "Victim", "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &linkTestEnv{s: s, repo: repo, idp: idp, mux: mux, victim: victim}
+	return &linkTestEnv{s: s, repo: repo, idp: idp, mux: mux}
 }
 
 func (e *linkTestEnv) callback(t *testing.T, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
 	t.Helper()
+	return e.callbackContext(t.Context(), claims, state, session)
+}
+
+func (e *linkTestEnv) callbackContext(ctx context.Context, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
 	claims["iss"], claims["aud"], claims["exp"], claims["iat"] = linkTestIssuer, "cid", 4102444800, 1700000000
 	claims["nonce"] = state.Nonce
 	e.idp.claims = claims
-	req := httptest.NewRequest(http.MethodGet, "/api/auth/oidc/callback?code=c&state="+url.QueryEscape(state.State), nil)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/auth/oidc/callback?code=c&state="+url.QueryEscape(state.State), nil)
 	req.AddCookie(&http.Cookie{Name: externalAuthCookie, Value: encodeExternalState(state)})
 	if session != "" {
 		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: session})

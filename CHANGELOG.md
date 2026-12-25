@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
+- Signing in through a workspace’s identity provider only enrols you in that workspace.
 - Directory sync now processes large group additions and removals in batches.
 - Project lists count the active issues you can open in each project.
 - You can load your account and create a workspace while the server catches up on changes to your current workspace.

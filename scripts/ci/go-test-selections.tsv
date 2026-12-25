@@ -120,6 +120,7 @@ dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestApplicationAddsToTeamForPerson
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
+dialect	./cmd/server	TestApplicationCredentialRetry
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationDeliveriesDoNotNeedEveryWorkspace
 dialect	./cmd/server	TestApplicationDeliveriesDoNotWaitForTheReconcile
@@ -371,6 +372,7 @@ dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
 dialect	./cmd/server	TestEndingMembershipLocksItsRowsFirst
 dialect	./cmd/server	TestEnterpriseOIDCClientDifferential
+dialect	./cmd/server	TestEnterpriseOIDCMembershipCallback
 dialect	./cmd/server	TestErasureIdentityBaseline
 dialect	./cmd/server	TestErasureIdentityDifferential
 dialect	./cmd/server	TestErasureServingRouteOutcomes
@@ -391,6 +393,7 @@ dialect	./cmd/server	TestExportRecoveryRemoval
 dialect	./cmd/server	TestExportRecoveryRetryAge
 dialect	./cmd/server	TestExportRecoveryStalePeer
 dialect	./cmd/server	TestExportRecoveryWriteFailures
+dialect	./cmd/server	TestExternalProviderEnrolment
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
@@ -410,6 +413,7 @@ dialect	./cmd/server	TestGitLabAggregateSourceHold
 dialect	./cmd/server	TestGitLabInstalledSourceOutcomes
 dialect	./cmd/server	TestGitLabRotationOutcomes
 dialect	./cmd/server	TestGitLabRotationSnapshotCancellation
+dialect	./cmd/server	TestGlobalOIDCRoleAfterSuspension
 dialect	./cmd/server	TestGroupToolRequestDifferential
 dialect	./cmd/server	TestGuardDetectsFlagOnReach
 dialect	./cmd/server	TestGuardRejectsFlagOnReachCompatWrapperBoundary
@@ -460,6 +464,7 @@ dialect	./cmd/server	TestInvitationAdministrativeRoles
 dialect	./cmd/server	TestInvitationPersonalKeyScope
 dialect	./cmd/server	TestInvitationResendChecks
 dialect	./cmd/server	TestInvitationToTeamNotShown
+dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
@@ -1161,6 +1166,8 @@ dialect	./cmd/server	TestStreamSendsNothingWithoutACredentialAnswer
 dialect	./cmd/server	TestStreamWaiterTakesNoAnswerOlderThanASignOut
 dialect	./cmd/server	TestStreamsOpenTogether
 dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
+dialect	./cmd/server	TestSuspendedApplicationClientCredentials
+dialect	./cmd/server	TestSuspendedMemberInviteLink
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
@@ -1983,6 +1990,7 @@ dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
+dialect	./internal/store	TestOAuthMetadataRetryBudget
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
 dialect	./internal/store	TestOrdinalKernelDisplayBeforeActorAndCompleteFactory
@@ -2081,6 +2089,9 @@ dialect	./internal/store	TestProjectVisibilityLargeHeader
 dialect	./internal/store	TestProjectVisibilityLiteral
 dialect	./internal/store	TestProjectVisibilityWarmReloadBound
 dialect	./internal/store	TestProjectionScalarAdmission
+dialect	./internal/store	TestProviderMembershipDuringErasure
+dialect	./internal/store	TestProviderMembershipKeepsSuspension
+dialect	./internal/store	TestProviderMembershipRequiresLiveAccount
 dialect	./internal/store	TestPublicationActualAdmission
 dialect	./internal/store	TestPublicationAdmissionFailureOwnership
 dialect	./internal/store	TestPublicationInvalidUTF8DirectoryAdmission

@@ -406,6 +406,7 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid authentication state")
 		return
 	}
+	clearExternalState(w, r)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	client, provider, err := s.enterpriseOIDCClient(ctx, workspaceKey, providerID)
@@ -477,7 +478,6 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordAccountAudit(r, user, workspaceKey, "external_identity_linked", store.AuditResultSuccess, map[string]any{"provider": "enterprise:" + provider.ID, "issuer": provider.Issuer})
-		clearExternalState(w, r)
 		http.Redirect(w, r, linkSettingsRedirect(appURL, state.LinkWorkspace), http.StatusFound)
 		return
 	}
@@ -493,28 +493,34 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetSessionAuthentication(ctx, sessionToken, "enterprise:"+provider.ID, provider.Issuer, verifiedMFAClaim(claims)); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save authentication context")
+		s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not save authentication context")
 		return
 	}
 	if autoProvision {
-		if err = s.store.EnsureWorkspaceMembership(ctx, workspaceID, session.User.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not grant workspace access")
+		err = s.store.EnsureWorkspaceMembership(ctx, workspaceID, session.User.ID)
+		if errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, store.ErrErasedFromWorkspace) || errors.Is(err, store.ErrAuthInvalid) {
+			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace access denied")
+			return
+		} else if err != nil {
+			s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not grant workspace access")
 			return
 		}
 	} else {
 		if _, status, membershipErr := s.store.WorkspaceRole(ctx, workspaceID, session.User.ID); membershipErr != nil || status != "active" {
-			writeError(w, http.StatusForbidden, "workspace invitation required")
+			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace invitation required")
 			return
 		}
 	}
 	// SCIM provisioning owns the role of the members it manages.
 	if role := identityRole(provider, claims); role != "" && !s.scimManagesMember(ctx, workspaceID, session.User.ID) {
-		if err := s.setMemberRole(ctx, workspaceID, workspaceKey, session.User.ID, role); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not apply identity role")
+		if err := s.setProviderRole(ctx, workspaceID, workspaceKey, session.User.ID, role); errors.Is(err, store.ErrAuthForbidden) {
+			s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "workspace access denied")
+			return
+		} else if err != nil {
+			s.refuseExternalSession(w, r, sessionToken, http.StatusInternalServerError, "could not apply identity role")
 			return
 		}
 	}
-	clearExternalState(w, r)
 	setSessionCookie(w, r, sessionToken, session.ExpiresAt)
 	s.afterSignIn(w, r, session)
 	http.Redirect(w, r, strings.TrimRight(s.allowedOrigin, "/")+"/"+workspaceKey, http.StatusFound)

@@ -155,10 +155,7 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		s.setWorkspaceLocked(workspace, next)
 		return nil
 	}
-	if s.coordinator != nil {
-		return s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
-	}
-	return apply()
+	return s.oauthMetadataAttempts(ctx, workspace, apply)
 }
 
 func ensureOAuthMetadataShape(ctx context.Context, tx *sqlTx, workspace, field, shape, lock string) error {

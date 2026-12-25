@@ -234,25 +234,9 @@ func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL 
 		return domain.AuthSession{}, "", err
 	}
 	if autoProvision {
-		s.mu.RLock()
-		workspaceKey := s.lastWorkspaceKey
-		if workspaceKey == "" {
-			workspaceKey = firstWorkspaceKey(s.workspaces)
+		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+			return domain.AuthSession{}, "", err
 		}
-		workspace := s.workspaces[workspaceKey]
-		s.mu.RUnlock()
-		if workspace.Workspace.ID != "" && !errors.Is(s.refuseErasedMember(ctx, s.db, workspace.Workspace.ID, user.ID), ErrErasedFromWorkspace) {
-			_, err = s.db.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, user.ID, "member", "active", formatStoredTime(now), formatStoredTime(now))
-			if err == nil && len(workspace.Teams) > 0 {
-				_, err = s.db.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, workspace.Teams[0].ID, user.ID, "member", formatStoredTime(now))
-			}
-			if err == nil {
-				s.syncMemberDirectoryLogged(ctx, workspaceKey, user.ID)
-			}
-		}
-	}
-	if err != nil {
-		return domain.AuthSession{}, "", err
 	}
 	return s.createSession(ctx, user)
 }
@@ -380,11 +364,6 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 				}
 				user.EmailVerified = true
 			}
-			if autoProvision {
-				if err = s.provisionExternalMemberships(ctx, user.ID, time.Now().UTC()); err != nil {
-					return domain.AuthSession{}, "", err
-				}
-			}
 		} else {
 			if !autoProvision {
 				return domain.AuthSession{}, "", ErrAuthInvalid
@@ -398,9 +377,6 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 			if err != nil {
 				return domain.AuthSession{}, "", err
 			}
-			if err = s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
-				return domain.AuthSession{}, "", err
-			}
 		}
 	} else {
 		if !autoProvision || name == "" {
@@ -412,11 +388,14 @@ func (s *SQLiteStore) LoginExternalIdentityWithPolicy(ctx context.Context, provi
 		if err != nil {
 			return domain.AuthSession{}, "", err
 		}
-		if err = s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
+	}
+	now := time.Now().UTC()
+	// A workspace provider grants membership only in its own callback.
+	if autoProvision && policy.MembershipWorkspaceID == "" {
+		if err := s.provisionExternalMemberships(ctx, user.ID, now); err != nil {
 			return domain.AuthSession{}, "", err
 		}
 	}
-	now := time.Now().UTC()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), user.ID, provider, issuer, subject, externalIdentityKey(provider, issuer, subject), username, claimsJSON, formatStoredTime(now), formatStoredTime(now))
 	if err != nil {
 		return domain.AuthSession{}, "", err
@@ -504,13 +483,30 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 	if workspace.Workspace.ID == "" {
 		return nil
 	}
-	// An account erased from the workspace is not provisioned into it again.
-	if errors.Is(s.refuseErasedMember(ctx, s.db, workspace.Workspace.ID, userID), ErrErasedFromWorkspace) {
+	ws := workspace.Workspace.ID
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := lockLiveProviderAccount(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := s.refuseErasedMember(ctx, tx, ws, userID); err != nil {
+			return err
+		}
+		stamp := formatStoredTime(now)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, ws, userID, "member", "active", stamp, stamp); err != nil {
+			return err
+		}
+		if len(workspace.Teams) == 0 {
+			return nil
+		}
+		if err := oauthActiveMembership(ctx, tx, ws, userID, s.documentBodyReadLock()); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, ws, workspace.Teams[0].ID, userID, "member", stamp)
+		return err
+	})
+	// A global sign-in can still open the person's other workspaces.
+	if errors.Is(err, ErrErasedFromWorkspace) || errors.Is(err, ErrAuthForbidden) {
 		return nil
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, userID, "member", "active", formatStoredTime(now), formatStoredTime(now))
-	if err == nil && len(workspace.Teams) > 0 {
-		_, err = s.db.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, workspace.Workspace.ID, workspace.Teams[0].ID, userID, "member", formatStoredTime(now))
 	}
 	if err == nil {
 		s.syncMemberDirectoryLogged(ctx, workspaceKey, userID)
@@ -912,12 +908,40 @@ func (s *SQLiteStore) UnlinkAuthIdentity(ctx context.Context, userID, identityID
 	return nil
 }
 
-func (s *SQLiteStore) EnsureWorkspaceMembership(ctx context.Context, workspaceID, userID string) error {
-	if err := s.refuseErasedMember(ctx, s.db, workspaceID, userID); err != nil {
+// Workspace erasure locks the account even when there is no membership yet.
+func lockLiveProviderAccount(ctx context.Context, tx *sqlTx, userID string) error {
+	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
 		return err
 	}
-	now := formatStoredTime(time.Now())
-	_, err := s.db.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET status='active',last_seen_at=excluded.last_seen_at`, workspaceID, userID, "member", "active", now, now)
+	lock := ""
+	if tx.dialect != "sqlite" {
+		lock = " FOR SHARE"
+	}
+	var live int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`+lock, userID).Scan(&live)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAuthInvalid
+	}
+	return err
+}
+
+// EnsureWorkspaceMembership adds a person who signs in through the workspace's
+// identity provider. A suspended member stays suspended: only an administrator
+// or an invitation brings them back.
+func (s *SQLiteStore) EnsureWorkspaceMembership(ctx context.Context, workspaceID, userID string) error {
+	err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		if err := lockLiveProviderAccount(ctx, tx, userID); err != nil {
+			return err
+		}
+		if err := s.refuseErasedMember(ctx, tx, workspaceID, userID); err != nil {
+			return err
+		}
+		now := formatStoredTime(time.Now())
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at,last_seen_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, workspaceID, userID, "member", "active", now, now); err != nil {
+			return err
+		}
+		return oauthActiveMembership(ctx, tx, workspaceID, userID, "")
+	})
 	if err == nil {
 		s.syncMemberDirectoryByID(ctx, workspaceID, userID)
 	}
@@ -2021,12 +2045,25 @@ func (s *SQLiteStore) UpdateMemberRole(ctx context.Context, workspaceID, userID,
 			return err
 		}
 	}
-	return s.writeMemberRole(ctx, workspaceID, userID, role)
+	return s.writeMemberRole(ctx, workspaceID, userID, role, false)
+}
+
+// UpdateProviderRole applies a sign-in role only to an active member.
+func (s *SQLiteStore) UpdateProviderRole(ctx context.Context, workspaceID, userID, role string) (bool, error) {
+	if !validWorkspaceRole(role) {
+		return false, ErrAuthForbidden
+	}
+	current, err := s.mutationWorkspaceRole(ctx, workspaceID, userID)
+	if err != nil || strings.EqualFold(current, role) {
+		return false, err
+	}
+	err = s.writeMemberRole(ctx, workspaceID, userID, role, true)
+	return err == nil, err
 }
 
 // Directory groups can also change a role. Serialize demotions with the
 // successor decision and publish the new viewer only after both writes commit.
-func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string) error {
+func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, role string, activeOnly bool) error {
 	planned := map[string]bool{}
 	var replaced string
 	if err := s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -2035,7 +2072,11 @@ func (s *SQLiteStore) writeMemberRole(ctx context.Context, workspaceID, userID, 
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`, role, workspaceID, userID)
+		query := `UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?`
+		if activeOnly {
+			query += " AND status='active'"
+		}
+		result, err := tx.ExecContext(ctx, query, role, workspaceID, userID)
 		if err != nil {
 			return err
 		}
