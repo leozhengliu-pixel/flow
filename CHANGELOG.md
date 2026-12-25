@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Offline document and project progress unpacking works on SQLite files from before the event field migration.
 - Label removal retries when a new project or initiative appears during the reference scan.
 - Repeating issue creation with the same key returns the original issue after its workflow state is replaced.
 - Recurring issues use the latest team time zone after a missed workspace refresh.
