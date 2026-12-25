@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -302,9 +303,43 @@ func TestIssueCreateSessionMissingWorkspace(t *testing.T) {
 func TestIssueCreateSessionBeforeEpoch(t *testing.T) {
 	p := newIssueCreateFixture(t)
 	ctx := p.bind(t)
-	f := scaleFixture{SQLiteStore: p.store, data: p.data}
-	session := rowLock{"SELECT token_hash FROM auth_sessions WHERE token_hash=?", []any{tokenHash(p.token)}}
-	requireLockOrder(t, f, session, epochRow(f), func() error { _, err := p.create(ctx, nil); return err })
+	// Creation already holds the issue number, so the session check must
+	// refuse contention without waiting or proceeding to the epoch.
+	const session = "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?"
+	const epoch = "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?"
+	var checks, epochs int
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		switch {
+		case strings.HasPrefix(q, session):
+			if p.store.dialect != "sqlite" && q != session+" FOR SHARE NOWAIT" {
+				t.Errorf("unexpected session check: %s", q)
+			}
+			checks++
+		case strings.HasPrefix(q, epoch):
+			if checks != 1 || p.store.dialect != "sqlite" && q != epoch+" FOR SHARE" {
+				t.Errorf("session checks before %q = %d", q, checks)
+			}
+			epochs++
+		}
+	})
+	if p.store.dialect != "sqlite" {
+		peer := beginFenceTx(t, p.store)
+		if err := lockRows(t.Context(), peer, "SELECT token_hash FROM auth_sessions WHERE token_hash=? FOR UPDATE", tokenHash(p.token)); err != nil {
+			t.Fatal(err)
+		}
+		blocked, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := p.create(blocked, nil); !errors.Is(err, ErrConcurrentWrite) || checks == 0 || epochs != 0 || p.events.Load() != 0 {
+			t.Fatalf("held session: checks=%d epochs=%d events=%d err=%v", checks, epochs, p.events.Load(), err)
+		}
+		if err := peer.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		checks = 0
+	}
+	if _, err := p.create(ctx, nil); err != nil || checks != 2 || epochs == 0 {
+		t.Fatalf("released session: checks=%d epochs=%d err=%v", checks, epochs, err)
+	}
 	if p.events.Load() != 1 {
 		t.Fatalf("events = %d", p.events.Load())
 	}
