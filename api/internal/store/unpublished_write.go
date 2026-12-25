@@ -32,7 +32,7 @@ type saveCatchUpSink struct {
 // Record the mark under the same lock that removes the installed source.
 // A first load can still be preparing its copy when a write commits.
 // Each missed write gets its own identity for CompareAndDelete.
-func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) {
+func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpublishedWrite) *unpublishedWrite {
 	// A later missed install cannot resolve an unknown outcome.
 	if old, ok := r.unpublished.Load(workspace); ok {
 		prior := old.(*unpublishedWrite)
@@ -47,6 +47,7 @@ func (r *metadataResidency) markUnpublishedLocked(workspace string, mark unpubli
 	if !mark.passive && !mark.absent {
 		r.wakeRepair(workspace)
 	}
+	return &mark
 }
 
 func (r *metadataResidency) localRepair() *saveCatchUpSink {
@@ -86,8 +87,11 @@ func (s *SQLiteStore) markUnpublishedState(workspace string, behind bool) {
 				current.behind.Store(true)
 			}
 		}
-		r.markUnpublishedLocked(workspace, unpublishedWrite{})
+		mark := r.markUnpublishedLocked(workspace, unpublishedWrite{})
 		r.mu.Unlock()
+		if mark.absent {
+			s.checkAbsentMark(workspace, mark)
+		}
 	}
 }
 
@@ -122,8 +126,27 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 		r.mu.Unlock()
 		return
 	}
-	r.markUnpublishedLocked(workspace, unpublishedWrite{keyOnly: keyOnly && !source.lacksOwnCommit(), passive: passive})
+	mark := r.markUnpublishedLocked(workspace, unpublishedWrite{keyOnly: keyOnly && !source.lacksOwnCommit(), passive: passive})
 	r.mu.Unlock()
+	if mark.absent {
+		s.checkAbsentMark(workspace, mark)
+	}
+}
+
+// A post-commit callback can finish after catalog removal. Check once outside
+// the writer, leaving a first load or a later mark to its own publication.
+func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) {
+	owner := s.workerOwner()
+	owner.workerMu.Lock()
+	defer owner.workerMu.Unlock()
+	if owner.workersClosed || s.db == nil {
+		return
+	}
+	owner.workers.Go(func() {
+		ctx, cancel := context.WithTimeout(s.WorkerContext(), 2*time.Second)
+		defer cancel()
+		_ = s.dropMissingWorkspace(ctx, workspace, mark)
+	})
 }
 
 // SaveCatchUpPending is safe under the server's refresh lock.
@@ -342,7 +365,7 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 }
 
 // Recheck absence off lock. Only a change to this key invalidates the probe.
-func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string) error {
+func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string, absent ...*unpublishedWrite) error {
 	if workspaceReadPinned(ctx) {
 		return ErrPeerSnapshotRequired
 	}
@@ -351,6 +374,9 @@ func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string
 	source := r.logical[workspace]
 	mark, _ := r.unpublished.Load(workspace)
 	r.mu.Unlock()
+	if len(absent) != 0 && (mark != absent[0] || source != nil) {
+		return errMutationCopyStale
+	}
 	_, err := readMetadataStamp(ctx, s.db, workspace)
 	if ctx.Err() != nil {
 		return ctx.Err()
