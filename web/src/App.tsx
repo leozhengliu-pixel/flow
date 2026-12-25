@@ -702,7 +702,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const before = projectUpdatesSnapshot(dataRef.current);
     let next = await load(workspaceKey);
     if (next.viewer.id === sessionViewerRef.current && retiredProjectRead(next)) next = await load(workspaceKey);
-    if (next.viewer.id !== sessionViewerRef.current || retiredProjectRead(next)) return next;
+    if (next.viewer.id !== sessionViewerRef.current) return next;
+    if (retiredProjectRead(next)) {
+      if (load === realtimeMetadataBootstrap) throw new Error('Workspace read was superseded');
+      return next;
+    }
     const loaded = dataRef.current;
     const releasedIssueIds = loaded?.workspace.urlKey === workspaceKey && !loaded.issueCollectionPaged ? newlyReleasedIssueIds(loaded, next) : [];
     setData(current => {
@@ -2311,7 +2315,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const workspace = data?.workspace.urlKey;
       if (!workspace) return;
       const viewerId=data.viewer.id;
-      const cacheGeneration = navigationCacheGeneration();
       if (inboxUnread.receive(workspace, viewerId, event)) return;
       // An earlier settings refresh can finish after the local PATCH.
       const personalEdit = event.type === 'user_settings.updated' && event.aggregateId === viewerId;
@@ -2538,18 +2541,23 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
-      let changeCursor: string | undefined;
-      const load = () => Promise.all([
-        checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined),
-        slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
-          routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
-        }), undefined, undefined, cursor => { changeCursor = cursor; }),
-      ]);
+      let changeCursor: string | undefined, cacheGeneration: number;
+      const load = async () => {
+        const generation = navigationCacheGeneration();
+        let cursor: string | undefined;
+        const [visible, snapshot] = await Promise.all([
+          checkVisibility ? fetchVisibleIssueIds(workspace, checkedIds) : undefined,
+          slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
+            routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
+          }), undefined, undefined, value => { cursor = value; }),
+        ]);
+        return [visible, snapshot, cursor, generation] as const;
+      };
       try {
-        [visibility,next]=await load();
+        [visibility, next, changeCursor, cacheGeneration] = await load();
         // A permission change cleared the caches meanwhile. Read again. The
         // event queue repeats the event if another change overtakes that read.
-        if (sessionViewerRef.current===viewerId && retiredProjectRead(next)) [visibility,next]=await load();
+        if (sessionViewerRef.current === viewerId && retiredProjectRead(next)) [visibility, next, changeCursor, cacheGeneration] = await load();
         if (openedDocument()) return;
         if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentFor(workspace));
         if (sessionViewerRef.current===viewerId && retiredProjectRead(next)) throw new Error('Workspace read was superseded');

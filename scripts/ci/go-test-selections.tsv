@@ -305,6 +305,7 @@ dialect	./cmd/server	TestConsentWireTimestampErrors
 dialect	./cmd/server	TestContentFeedFollowsItsSource
 dialect	./cmd/server	TestContentStatePermissions
 dialect	./cmd/server	TestContentStateRouteDifferential
+dialect	./cmd/server	TestCoordinatedBootstrapSessionPolicy
 dialect	./cmd/server	TestCreateKeyAfterCommittedStep
 dialect	./cmd/server	TestCreateReceiptAfterARestart
 dialect	./cmd/server	TestCreateReceiptAfterBusyPreflight
@@ -866,6 +867,7 @@ dialect	./cmd/server	TestRealtimeReplayRestoredStream
 dialect	./cmd/server	TestRealtimeSessionNotificationRace
 dialect	./cmd/server	TestRealtimeSessionPeerLag
 dialect	./cmd/server	TestRealtimeSessionRosterRetry
+dialect	./cmd/server	TestRealtimeSessionSignInResponse
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed

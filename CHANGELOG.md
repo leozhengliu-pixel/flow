@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Realtime clients connecting with the workspace header now get the required sign-in step when the session check returns a policy refusal.
+- When permissions change during a refresh, the workspace retries interrupted updates and saves navigation from the latest valid response.
 - Project summary edits check project access before reporting malformed JSON.
 - Issue creation checks the selected workflow state and labels, including those supplied by a template.
 - When you move issues between teams, the move rechecks which documents are attached.
