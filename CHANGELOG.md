@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue and comment creation reserve the SQLite writer on contention retries and return a retry delay when it remains busy.
 - Interrupted account settings reads release their snapshot and memory budget.
 - Finishing an upload reports an unconfirmed commit with HTTP 503 and keeps the uploaded file.
 - A failed agent attachment copy removes its temporary file after a confirmed rollback.

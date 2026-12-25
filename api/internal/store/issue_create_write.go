@@ -183,6 +183,9 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
 		var refs map[RecordKey]bool
 		if tx.dialect != "sqlite" {
 			if binding.target.project != "" {
@@ -578,6 +581,9 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		return nil
 	}
 	if err != nil {
+		if sqliteBusy(err) && !MayHaveCommitted(err) {
+			return errors.Join(ErrDatabaseWriteBusy, err)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("workspace not found")
 		}
