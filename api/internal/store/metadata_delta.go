@@ -218,6 +218,26 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	owner := legacyMetadataDeltaOwner(ctx)
 	before, after := compactImportInputs(collectionMetadata(before)), compactImportInputs(collectionMetadata(*target))
 	changed := changedMetadataFields(before, after)
+	// A missing delivery policy has no row to lock. Take the existing
+	// root read before rebase whenever this edit can change a collection
+	// that the scheduler checks under its shared root lock.
+	const readRoot = "SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?"
+	var previousID string
+	var previousRoot []byte
+	var err error
+	lockRoot := false
+	for _, field := range changed {
+		switch field.name {
+		case "pushSubscriptions", "notificationPreferences", "settings", "teamSettings", "userSettings", "users", "workspaceSettings":
+			lockRoot = true
+		}
+	}
+	if lockRoot {
+		err = tx.QueryRowContext(ctx, readRoot+fenceLock(tx, true), workspace).Scan(&previousID, &previousRoot)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
 	if len(changed) > 0 {
 		// The repair of initiative links adds to an initiative what a project
 		// says. That project's row is locked and read again here too.
@@ -249,9 +269,9 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			changed = changedMetadataFields(before, after)
 		}
 	}
-	var previousID string
-	var previousRoot []byte
-	err := tx.QueryRowContext(ctx, `SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&previousID, &previousRoot)
+	if !lockRoot {
+		err = tx.QueryRowContext(ctx, readRoot, workspace).Scan(&previousID, &previousRoot)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		// No stored document to patch: write the whole snapshot.
 		raw, err := s.encodeWorkspaceMetadata(after)

@@ -2592,11 +2592,13 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		return err
 	}
 	if event != nil && event.Type == "pulse.summary_scheduled" {
-		if len(notifications) == 0 && len(deliveries) == 0 {
+		written, err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries)
+		if err != nil {
+			return err
+		}
+		if !written {
 			*event = domain.DomainEvent{}
 			event = nil
-		} else if err := writePulseSummaryRows(ctx, tx, workspaceKey, notifications, deliveries); err != nil {
-			return err
 		}
 		notifications, deliveries = nil, nil
 	}

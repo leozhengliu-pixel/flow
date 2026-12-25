@@ -3044,6 +3044,7 @@ dialect	./internal/store	TestPulsePruneRegistryDifferential
 dialect	./internal/store	TestPulseScheduleReadSource
 dialect	./internal/store	TestPulseSummaryRefresh
 dialect	./internal/store	TestPulseSummaryRefreshRefusal
+dialect	./internal/store	TestPulseSummaryStoredIDs
 dialect	./internal/store	TestPurgeLifecycleDifferential
 dialect	./internal/store	TestPurgeMeasurement
 dialect	./internal/store	TestPurgeMissingAndCancellation
