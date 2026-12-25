@@ -69,7 +69,7 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 }
 
 func TestIssueDeleteLockOrderPeers(t *testing.T) {
-	for _, action := range []string{"delete", "issue", "document"} {
+	for _, action := range []string{"delete", "root", "issue", "document"} {
 		t.Run(action, func(t *testing.T) {
 			d := newIssueDeleteFixture(t, nil)
 			if action != "delete" && d.store.dialect == "sqlite" {
@@ -116,6 +116,14 @@ func TestIssueDeleteLockOrderPeers(t *testing.T) {
 				// The delete holds its family and content locks throughout the callback.
 				other, cancel := context.WithTimeout(ContextWithActor(scaleResourceOutputContext(t), d.data.Viewer), 3*time.Second)
 				defer cancel()
+				if action == "root" {
+					probe := beginFenceTx(t, peer)
+					defer probe.Rollback()
+					if err := lockRows(other, probe, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", ws); err != nil {
+						return fmt.Errorf("family deletion held root: %w", err)
+					}
+					return stop
+				}
 				title := "unrelated edit"
 				if action == "issue" {
 					got, err := peer.UpdateIssueRecord(other, ws, "peer-1", nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}}, func(_ *domain.Bootstrap, current *domain.Issue) error { current.Title = title; return nil })
