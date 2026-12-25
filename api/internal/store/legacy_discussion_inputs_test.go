@@ -1001,7 +1001,7 @@ func TestChatWebhookDisableRetryTime(t *testing.T) {
 	defer source.Release()
 	w := &webhookFailureWriteWork{ctx: t.Context(), store: view}
 	defer w.close()
-	data, err := webhookDisablePersistInputs(w, source, domain.Bootstrap{NotificationDeliveries: []domain.NotificationDelivery{pending}})
+	data, err := webhookDisablePersistInputs(w, source, domain.Bootstrap{NotificationDeliveries: []domain.NotificationDelivery{pending}}, newRecordBase())
 	if err != nil || len(data.NotificationDeliveries) != 1 || data.NotificationDeliveries[0].NextAttemptAt != nil {
 		t.Fatal("pending chat schedule", err)
 	}

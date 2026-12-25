@@ -59,7 +59,7 @@ func webhookDisableMap(ctx context.Context, source *metadataLogicalSource, field
 
 // headers preserves the literal resource query and physical row locator.
 // Delivery selection uses the JSON notification IDs, including empty IDs.
-func webhookDisableHeaders(e *metadataLogicalExternal, kind, resource string, parents []string) error {
+func webhookDisableHeaders(e *metadataLogicalExternal, kind, resource string, parents []string, work *webhookFailureWriteWork) error {
 	body, id, owner := "LENGTH(data)", "LENGTH(id)", "LENGTH(resource_id)"
 	physical := "0"
 	if e.store.dialect == "sqlite" {
@@ -83,6 +83,7 @@ func webhookDisableHeaders(e *metadataLogicalExternal, kind, resource string, pa
 		return err
 	}
 	defer rows.Close()
+	var inboxBytes uint64
 	for rows.Next() {
 		var resource, id string
 		var physical int
@@ -93,12 +94,22 @@ func webhookDisableHeaders(e *metadataLogicalExternal, kind, resource string, pa
 		if size < 0 || size > metadataLogicalExternalRecord {
 			return ErrMetadataWorkBudget
 		}
+		if kind == "notification" || kind == "delivery" {
+			// The retained key uses the ID in the body, which can differ from the locator.
+			inboxBytes += uint64(size) + uint64(len(resource)) + 256
+		}
 		if _, err := e.stage.exec(e.ctx, int64(len(resource)+len(id)+128),
 			`INSERT INTO external_headers(kind,resource,id,physical,size) VALUES(?,?,?,?,?)`, kind, []byte(resource), []byte(id), physical, size); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if inboxBytes != 0 {
+		return work.reserve(inboxBytes)
+	}
+	return nil
 }
 
 func webhookDisableDeliveryCollection(e *metadataLogicalExternal) error {
@@ -114,6 +125,7 @@ func webhookDisableDeliveryCollection(e *metadataLogicalExternal) error {
 		if err := metadataLogicalExternalDecode(raw, &value); err != nil {
 			return err
 		}
+		e.tx.recordInboxRow("delivery", "", value.ID, raw)
 		v := reflect.ValueOf(value)
 		if err := e.builder.auditJSONLocations(v); err != nil {
 			return err
@@ -165,7 +177,7 @@ func (s *SQLiteStore) webhookDisableScopedSource(ctx context.Context, tx *sqlTx,
 	}
 	for _, field := range [][2]string{{"comments", "comment"}, {"activities", "activity"}, {"notifications", "notification"}} {
 		if resource != "" {
-			if err := webhookDisableHeaders(external, field[1], resource, nil); err != nil {
+			if err := webhookDisableHeaders(external, field[1], resource, nil, work); err != nil {
 				return nil, err
 			}
 		}
@@ -181,7 +193,7 @@ func (s *SQLiteStore) webhookDisableScopedSource(ctx context.Context, tx *sqlTx,
 		if len(parents) == 0 {
 			return nil
 		}
-		err := webhookDisableHeaders(external, "delivery", "", parents)
+		err := webhookDisableHeaders(external, "delivery", "", parents, work)
 		parents = parents[:0]
 		return err
 	}
@@ -358,7 +370,7 @@ func webhookDisableInputs(w *webhookFailureWriteWork, source *metadataLogicalSou
 	return data, err
 }
 
-func webhookDisablePersistInputs(w *webhookFailureWriteWork, source *metadataLogicalSource, output domain.Bootstrap) (domain.Bootstrap, error) {
+func webhookDisablePersistInputs(w *webhookFailureWriteWork, source *metadataLogicalSource, output domain.Bootstrap, inbox *recordBase) (domain.Bootstrap, error) {
 	data := domain.Bootstrap{Users: slices.Clone(output.Users)}
 	for _, name := range []string{"comments", "activities", "notifications", "notificationDeliveries"} {
 		node := webhookFailureWriteField(source, name)
@@ -368,6 +380,10 @@ func webhookDisablePersistInputs(w *webhookFailureWriteWork, source *metadataLog
 		}
 		index, _, _ := metadataLogicalField(name)
 		reflect.ValueOf(&data).Elem().Field(index).Set(value)
+	}
+	// Compare against the refreshed values before merging the callback's changes.
+	if err := inbox.fingerprintLoaded(data); err != nil {
+		return data, err
 	}
 	data.Notifications = append(data.Notifications, output.Notifications...)
 	for _, delivery := range output.NotificationDeliveries {
@@ -527,6 +543,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		if err != nil {
 			return err
 		}
+		tx.beginIssueInbox()
 		scoped, err := s.webhookDisableScopedSource(parserCtx, tx, source, workspace, webhookID, owned)
 		releaseParser()
 		if err != nil {
@@ -569,7 +586,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 				return err
 			}
 		}
-		persist, err := webhookDisablePersistInputs(owned, refreshed, input)
+		persist, err := webhookDisablePersistInputs(owned, refreshed, input, tx.issueInbox)
 		if err != nil {
 			return err
 		}
@@ -606,11 +623,7 @@ func (s *SQLiteStore) MutateFailingWebhookDisable(ctx context.Context, workspace
 		if webhookID != "" {
 			keys = append(keys, webhookID)
 		}
-		deliveries := map[string]bool{}
-		for _, delivery := range persist.NotificationDeliveries {
-			deliveries[delivery.ID] = true
-		}
-		if _, err := s.persistScopedRecords(ctx, tx, workspace, persist, nil, nil, false, keys, deliveries); err != nil {
+		if _, err := s.persistScopedRecords(ctx, tx, workspace, persist, nil, nil, false, keys, nil); err != nil {
 			return err
 		}
 		scope := MetadataRecordScope{Write: []RecordKey{{Kind: "webhooks", ID: webhookID}}}
