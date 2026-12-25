@@ -43,8 +43,8 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		"SQLiteStore.recordTeamMemberAuditAttempt": {"authzEpochLockClause(tx.dialect, authzEpochShared)"},
 		// Checkpoints write only their own tables.
 		"SQLiteStore.StageDocumentCheckpoint": {"authzEpochLockClause(s.dialect, authzEpochShared)"},
-		// Body deltas write only receipts (documentBodyReadLock).
-		"SQLiteStore.lockBodyPolicy": {"` + lock"},
+		// Body deltas are shared. Issue family deletion can require exclusive access.
+		"SQLiteStore.lockBodyPolicy": {"` + lock", `exclusive := lock != "" && lock == a.lock`, "a.reserveAuthorizationEpoch(ctx, exclusive)"},
 	}
 	authorizationEpochCallers := map[string]string{
 		// Preimages are unlocked. Each writer rechecks at its final lock mode.

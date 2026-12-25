@@ -305,7 +305,9 @@ func (s *SQLiteStore) lockBodyPolicy(ctx context.Context, tx *sqlTx, workspace, 
 	query := `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?` + lock
 	err := tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err != nil {
+		a := newSmallRecordAttempt(s, tx, nil, workspace, copyStamp{workspaceID: workspaceID}, nil)
+		exclusive := lock != "" && lock == a.lock
+		if err := a.reserveAuthorizationEpoch(ctx, exclusive); err != nil {
 			return err
 		}
 		err = tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
