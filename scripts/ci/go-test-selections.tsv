@@ -1928,6 +1928,7 @@ dialect	./internal/store	TestDocumentSaveInstalledFallback
 dialect	./internal/store	TestDocumentSaveKeepsIndexes
 dialect	./internal/store	TestDocumentSaveKeepsIndexesAcrossLinkChanges
 dialect	./internal/store	TestDocumentSaveKeepsIndexesWhenSavesRace
+dialect	./internal/store	TestDocumentSaveLocalFormerMembers
 dialect	./internal/store	TestDocumentSaveMissingInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestDocumentSaveMovedDependencies
 dialect	./internal/store	TestDocumentSaveMySQLCommitAllowsJournalLatency
