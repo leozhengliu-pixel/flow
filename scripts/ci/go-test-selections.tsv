@@ -1308,6 +1308,7 @@ dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestStoredViewerAcrossSummarySwitch
 dialect	./cmd/server	TestStoredViewerAfterPolicyChange
 dialect	./cmd/server	TestStoredViewerEditStatements
 dialect	./cmd/server	TestStoredViewerErasureOrder
