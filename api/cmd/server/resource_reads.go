@@ -231,6 +231,32 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 		remaining -= len(encoded) + 1
 		index++
 	}
+	if kind == "projects" && !s.authDisabled {
+		// Projects are contiguous. Count only the rows that fit both page
+		// limits and account for any extra digits before sealing the cursor.
+		projects := data.Projects[start:index]
+		if err := s.store.CountProjectPage(r.Context(), access, projects); err != nil {
+			writeSyncError(w, err)
+			return
+		}
+		for i, project := range projects {
+			raw, err := json.Marshal(project)
+			if err != nil {
+				writeSyncError(w, err)
+				return
+			}
+			remaining += len(page.Items[i].Data) - len(raw)
+			if remaining < 0 {
+				if i == 0 {
+					writeSyncWindowUnavailable(w, "page_budget")
+					return
+				}
+				page.Items, index = page.Items[:i], start+i
+				break
+			}
+			page.Items[i].Data = raw
+		}
+	}
 	page.HasMore = index < len(nodes)
 	if page.HasMore {
 		page.Next, err = store.SealResourceWindowCursor(access, q, revision, index)

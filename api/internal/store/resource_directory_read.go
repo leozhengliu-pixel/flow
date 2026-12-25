@@ -652,6 +652,36 @@ func (r *ResourceDirectoryRead) Validate(ctx context.Context) error {
 	return (&DocumentDirectoryRead{owner: r.owner, workspace: r.workspace, stamp: r.stamp, epoch: r.epoch, borrowed: r.borrowed, principal: r.principal}).Validate(ctx)
 }
 
+// CountProjectIssues overlays only the winning occurrences. The directory
+// may have removed private teams, so use the original collection policy.
+func (r *ResourceDirectoryRead) CountProjectIssues(ctx context.Context, access AccessContext, tokens []ResourceDirectoryToken) error {
+	if r.kind != "projects" || access.checkBinding(r.owner.store) != nil ||
+		access.WorkspaceID != r.stamp.workspaceID || access.PrincipalID != r.Data.Viewer.ID || !access.MatchesCredential(r.key) {
+		return ErrAuthForbidden
+	}
+	if r.epoch != "" && access.AuthzEpoch != r.epoch || r.epoch == "" && access.policy.stamp != r.stamp {
+		return ErrAccessPolicyMoved
+	}
+	if err := r.Reserve(ctx, uint64(len(tokens))*uint64(reflect.TypeFor[domain.Project]().Size())); err != nil {
+		return err
+	}
+	projects := make([]domain.Project, len(tokens))
+	for i, token := range tokens {
+		at, ok := r.indices["projects"][token.Ordinal]
+		if !ok {
+			return ErrMetadataRecordQuery
+		}
+		projects[i].ID = r.Data.Projects[at].ID
+	}
+	if err := r.owner.store.CountProjectPage(ctx, access, projects); err != nil {
+		return err
+	}
+	for i, token := range tokens {
+		r.Data.Projects[r.indices["projects"][token.Ordinal]].IssueCount = projects[i].IssueCount
+	}
+	return nil
+}
+
 // ResourceDirectoryValue owns a filter header or a complete connection node.
 // Milestone visits also include one parent-only value (Child == -1), including
 // parents with no milestones, for the legacy last-wins project-name relation.
