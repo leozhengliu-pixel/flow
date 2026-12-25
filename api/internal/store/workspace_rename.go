@@ -1125,18 +1125,16 @@ func (s *SQLiteStore) adoptWorkspaceRows(ctx context.Context, workspaceID, oldKe
 	committed = true
 	if s.HasWorkspace(oldKey) {
 		if s.metadataResidency != nil {
-			s.dropResidentWorkspace(oldKey)
+			s.dropResidentWorkspaceSelecting(oldKey, current)
 		} else {
 			s.mu.Lock()
 			delete(s.workspaces, oldKey)
 			s.forgetCopyRevisionLocked(oldKey)
+			if s.lastWorkspaceKey == oldKey {
+				s.lastWorkspaceKey = current
+			}
 			s.mu.Unlock()
 		}
-		s.mu.Lock()
-		if s.lastWorkspaceKey == oldKey {
-			s.lastWorkspaceKey = current
-		}
-		s.mu.Unlock()
 	}
 	return moved, nil
 }

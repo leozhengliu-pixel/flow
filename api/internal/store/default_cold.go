@@ -968,6 +968,10 @@ type workspaceRemovalProbe struct {
 // the resident copy, its installed logical source, stamps and policy charge.
 // A reader supplies the mark and source observed before checking SQL.
 func (s *SQLiteStore) dropResidentWorkspace(workspace string, expected ...workspaceRemovalProbe) bool {
+	return s.dropResidentWorkspaceSelecting(workspace, "", expected...)
+}
+
+func (s *SQLiteStore) dropResidentWorkspaceSelecting(workspace, replacement string, expected ...workspaceRemovalProbe) bool {
 	r := s.metadataResidency
 	s.mu.Lock()
 	r.mu.Lock()
@@ -978,7 +982,10 @@ func (s *SQLiteStore) dropResidentWorkspace(workspace string, expected ...worksp
 	}
 	delete(s.workspaces, workspace)
 	if s.lastWorkspaceKey == workspace {
-		s.lastWorkspaceKey = firstWorkspaceKey(s.workspaces)
+		if _, ok := s.workspaces[replacement]; !ok {
+			replacement = firstWorkspaceKey(s.workspaces)
+		}
+		s.lastWorkspaceKey = replacement
 	}
 	s.forgetCopyRevisionLocked(workspace)
 	source := r.logical[workspace]
