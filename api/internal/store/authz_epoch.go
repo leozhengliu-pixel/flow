@@ -242,6 +242,12 @@ func (s *SQLiteStore) SessionAccessEpoch(ctx context.Context, access AccessConte
 	return s.sessionPolicyEpoch(ctx, access.WorkspaceID, access.AuthzEpoch)
 }
 
+// SessionPolicyEpoch returns the current SQLite epoch if only credentials
+// have changed since authzEpoch. It is for cookie sessions only.
+func (s *SQLiteStore) SessionPolicyEpoch(ctx context.Context, workspaceID, authzEpoch string) string {
+	return s.sessionPolicyEpoch(ctx, workspaceID, authzEpoch)
+}
+
 func (s *SQLiteStore) sessionPolicyEpoch(ctx context.Context, workspaceID, authzEpoch string) string {
 	if s.dialect != "sqlite" || !s.db.journalReady.Load() {
 		return ""
