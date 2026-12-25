@@ -105,7 +105,7 @@ func (s *SQLiteStore) mutateBoundedLoopContract(ctx context.Context, workspace s
 		}
 		// Even without a coordinator, a legacy writer can commit outside
 		// the journal wrapper while contract extraction is in flight.
-		if err := s.RefreshInstalledMetadataSource(ctx, workspace); err != nil {
+		if err := s.refreshCoordinatedSource(ctx, workspace); err != nil {
 			return PreWriteDatabaseError(err)
 		}
 		refresh := s.refreshSmallRecordSource(ctx, workspace)
