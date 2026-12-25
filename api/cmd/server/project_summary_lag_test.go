@@ -267,21 +267,51 @@ func TestProjectSummaryHTTPDuringPeerLag(t *testing.T) {
 			}
 			return stored
 		}
-		// A renamed actor requires the ordinary writer to update the directory,
-		// so this server must refresh and reauthorize before editing.
+		// A renamed editor leaves the direct edit to the general writer,
+		// which reads its records from SQL. It stores the new name and keeps
+		// the peer's title although this server is still behind.
 		if rename("new editor") {
 			t.Fatal("a profile change alone updated the directory")
 		}
-		patch(t, project, `{"summary":"should not run"}`, http.StatusServiceUnavailable, "", false)
-		// Any edit on the current server stores the new name. The direct
-		// edit then needs no refresh, however far this server is behind.
+		if state, err := reader.WorkspacePeerState(t.Context(), ws); err != nil || state.Current {
+			t.Fatalf("server is not behind: current=%t err=%v", state.Current, err)
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, f.host.URL+"/api/projects/"+project, strings.NewReader(`{"summary":"renamed editor"}`))
+		req.Header.Set("X-Workspace-Key", ws)
+		req.Header.Set("Content-Type", "application/json")
+		for _, cookie := range member.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		check := func(source string, raw []byte) {
+			t.Helper()
+			var got domain.Project
+			if err := json.Unmarshal(raw, &got); err != nil || got.ID != project || got.Name != title || got.Summary != "renamed editor" {
+				t.Fatalf("%s: name=%q summary=%q err=%v", source, got.Name, got.Summary, err)
+			}
+		}
+		if w.Code != http.StatusOK {
+			t.Fatalf("PATCH status=%d body=%s", w.Code, w.Body)
+		}
+		check("answer", w.Body.Bytes())
+		rows := database.query(t, "SELECT data FROM workspace_metadata_records WHERE field='projects' AND record_key='"+project+"' AND workspace_key=?", ws)
+		defer rows.Close()
+		var raw []byte
+		if !rows.Next() || rows.Scan(&raw) != nil {
+			t.Fatalf("stored project missing: %v", rows.Err())
+		}
+		check("database", raw)
+		_ = rows.Close()
+		if !rename("new editor") {
+			t.Fatal("the edit left the directory entry behind")
+		}
+		// With the name stored, the direct edit works again, however far
+		// this server is behind.
 		title = "Later peer title"
 		authRequest[domain.Project](t, f.admin, http.MethodPatch, f.host.URL+"/api/projects/"+project, map[string]string{"name": title}, ws, http.StatusOK)
 		if _, err := coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(ws)); err != nil {
 			t.Fatal(err)
-		}
-		if !rename("new editor") {
-			t.Fatal("the peer edit left the directory entry behind")
 		}
 		patch(t, project, `{"summary":"after rename"}`, http.StatusOK, "after rename", true)
 	})
