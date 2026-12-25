@@ -70,9 +70,9 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 			return err
 		}
 		defer stored.Release()
-		if s.coordinator != nil {
-			// Check the exact image used for both first-match keys. A peer
-			// may have created the Ask while we waited for either lock.
+		if stored.behind.Load() || s.needsWriterRefresh(workspace) {
+			// Check both first-match keys against a current copy even if a
+			// local publication was missed while waiting for the lock.
 			readStamp := readMetadataStamp
 			if s.metadataResidency.requireCoverage {
 				readStamp = readMetadataStampWithCoverage
@@ -303,7 +303,7 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 			eventOwner = nil
 		}
 		callbackStarted = false
-		if s.coordinator != nil {
+		if s.needsWriterRefresh(workspace) {
 			if err := s.refreshCoordinatedSource(refreshCtx, workspace); err != nil {
 				return PreWriteDatabaseError(err)
 			}
@@ -324,7 +324,7 @@ func (s *SQLiteStore) CreateChatRequestAsk(ctx context.Context, workspace string
 	}, func(conflict error) error {
 		// Only pre-callback races can be recovered by the next preflight.
 		// Keep the existing business and row conflict retry contract.
-		if s.coordinator != nil && errors.Is(conflict, errMutationCopyStale) {
+		if errors.Is(conflict, errMutationCopyStale) && s.needsWriterRefresh(workspace) {
 			if callbackStarted {
 				return conflict
 			}
