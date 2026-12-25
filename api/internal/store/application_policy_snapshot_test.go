@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,4 +185,113 @@ func TestScaleAppCredentialLivePolicyRegistry(t *testing.T) {
 	check("read")
 	write(true, nil)
 	check()
+}
+
+// Under READ COMMITTED, an unrelated workspace collected by snapshotRegistry
+// can be deleted before registryAt reads it. App-keyed project resource writes
+// must retry instead of propagating sql.ErrNoRows as an internal error.
+func TestScaleAppCredentialDeletedRegistryWorkspaceRetries(t *testing.T) {
+	f, _, workspace := coldIncrementalFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite transactions use a fixed snapshot")
+	}
+	const projectID = "ci-project-05"
+	teamID := f.data.Teams[0].ID
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "assign project team"), "projects"), workspace, "test.project_team", projectID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.Projects {
+			if data.Projects[i].ID == projectID {
+				data.Projects[i].TeamIDs = []string{teamID}
+				return nil
+			}
+		}
+		t.Fatal("missing fixture project")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app, err := f.InstallApplication(ContextWithActor(t.Context(), f.data.Viewer), workspace, domain.ApplicationInstallation{
+		Name: "Project resource app", ClientID: idgen.New("app-res-"), Active: true, InstalledBy: f.data.Viewer.ID,
+		AllPublicTeams: true, TeamIDs: []string{teamID}, Scopes: []string{"read", "write"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		output, err := f.BeginMetadataJSONRead(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer output.Close()
+		ctx = output.Context(ctx)
+		if err := f.ErasePersonFromWorkspace(ctx, workspace, app.UserID); err != nil {
+			t.Error(err)
+		}
+		if err := f.EraseAccount(ctx, app.UserID); err != nil {
+			t.Error(err)
+		}
+	})
+	storedKey := domain.APIKey{
+		ID: idgen.New("key-"), CreatorID: app.UserID, Actor: "app",
+		OAuthClientID: app.ClientID, SecretHash: "fixture-hash",
+		Scopes: []string{"read", "write"}, TeamRestriction: "application",
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	journalScalePut(t, tx, workspace, "apiKeys", storedKey.ID, storedKey)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.CreateWorkspace(ContextWithActor(t.Context(), f.data.Viewer), "Deleted registry workspace", idgen.New("deleted-reg-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey := other.Workspace.URLKey
+	deleted := false
+	t.Cleanup(func() {
+		if !deleted {
+			if err := f.DeleteWorkspace(context.Background(), otherKey); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(t.Context(), "seed unrelated oauth app"), "oauthApplications"), otherKey, "test.unrelated_oauth", "", nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = []domain.OAuthApplication{{ID: "unrelated", Name: "Unrelated", ClientID: idgen.New("other-client-"), Scopes: []string{"read"}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(view.releaseMetadataLogicalSources)
+	view.metadataResidency.requireCoverage = true
+	if err := view.ReloadWorkspace(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+	approved := func(*domain.Bootstrap, string, []string) bool { return true }
+	live, err := view.APIKeyAuthenticationByID(scaleResourceOutputContext(t), workspace, storedKey.ID, approved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ContextWithActor(scaleResourceOutputContext(t), live.User)
+	ctx = WithProjectResourceCredential(ctx, live.Key, approved)
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if deleted || !strings.Contains(q, "SELECT LENGTH(data) FROM workspace_states") || len(args) == 0 || args[0] != otherKey {
+			return
+		}
+		deleted = true
+		if err := f.DeleteWorkspace(t.Context(), otherKey); err != nil {
+			t.Errorf("delete unrelated workspace: %v", err)
+		}
+	})
+	if err := pointProjectAdd(ctx, view, workspace, projectID, "after-delete", nil); err != nil {
+		t.Fatalf("app-keyed project resource write failed after unrelated workspace deletion: %v", err)
+	}
+	if !deleted {
+		t.Fatal("unrelated workspace deletion hook did not fire")
+	}
+	requirePointResources(t, documentPointStoredProject(t, f, projectID), "after-delete")
 }

@@ -3063,6 +3063,7 @@ dialect	./internal/store	TestScaleActorDirectorySharedPrerequisite
 dialect	./internal/store	TestScaleAgentSessionNativeOwnership
 dialect	./internal/store	TestScaleAgentSessionWarmReloadAndPin
 dialect	./internal/store	TestScaleAggregateUserIndexLookup
+dialect	./internal/store	TestScaleAppCredentialDeletedRegistryWorkspaceRetries
 dialect	./internal/store	TestScaleAppCredentialLivePolicyDuringPeerLag
 dialect	./internal/store	TestScaleAppCredentialLivePolicyRegistry
 dialect	./internal/store	TestScaleApplicationAccessCapturedSourcesAndConcurrentReads
