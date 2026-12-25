@@ -270,6 +270,8 @@ func IntegrationDeliveryTooOld(createdAt, claimedAt time.Time) bool {
 	return createdAt.Before(claimedAt.Add(-48 * time.Hour))
 }
 
+const InterruptedDeliveryMessage = "Delivery was interrupted. Check whether the message arrived before retrying."
+
 // IntegrationDeliveryExpiry returns the terminal result for a scheduler
 // visit that must close the row without making another network request.
 func IntegrationDeliveryExpiry(item domain.IntegrationDelivery, now time.Time) string {
@@ -277,7 +279,7 @@ func IntegrationDeliveryExpiry(item domain.IntegrationDelivery, now time.Time) s
 		return ""
 	}
 	if item.Status == "delivering" {
-		return "Delivery was interrupted. Check whether the message arrived before retrying."
+		return InterruptedDeliveryMessage
 	}
 	if IntegrationDeliveryTooOld(item.CreatedAt, now) {
 		return "Delivery expired after two days."

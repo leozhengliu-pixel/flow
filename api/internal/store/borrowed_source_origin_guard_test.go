@@ -163,7 +163,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
 		"../../cmd/server/advanced_features.go":  "30cb771d0d34a400944df72229c5a552925e3d8a298afe3cc5b7dde411db0366",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "76994d06d582327e8a95fe5ba4d92a2bf37386c9db53e8b11f41ea89e487de2d",
+		"../../cmd/server/main.go":               "9e7c6d3ee306aa0109a1986fd0f30327e6ed938f8941de07e4dda18773e85fc5",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "5fb59ab52bf021aaf426483681da53e265ce8d254564c495ac889f1d30a0048e",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -230,7 +230,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. No new origin, scope filter or carrier.
-		"delivery_context.go":              "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
+		"delivery_context.go":              "d2eeaf43dd1352691fcc9510a53322d56a73fdb4f409ee0efd0f0bc13cd80114",
 		"desktop_ack_write.go":             "2ea1f4358c19b573cfff8991d70cdb7108248445fb471d0320b2da419e50648f",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",

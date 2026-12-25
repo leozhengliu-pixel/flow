@@ -1,0 +1,301 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func (p *noticePeers) checkInterruptedMail(t *testing.T, claim domain.NotificationDelivery) {
+	t.Helper()
+	s := p.peers.servers[0]
+	for _, delay := range []time.Duration{time.Minute, 24 * time.Hour} {
+		now := claim.UpdatedAt.Add(delay)
+		if err := s.recoverNotificationMail(t.Context(), p.workspace, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.prepareDueNotificationDeliveries(t.Context(), p.workspace, now); err != nil {
+			t.Fatal(err)
+		}
+		s.dispatchNotificationEmails(t.Context(), p.workspace)
+		s.dispatchNotificationDigests(t.Context(), p.workspace, now)
+		got := p.delivery(t, claim.NotificationID)
+		if got.Status != "failed" || got.NextAttemptAt != nil || got.Attempts != claim.Attempts+1 ||
+			got.Error != "Delivery was interrupted. Check whether the message arrived before retrying." || len(p.sent(0)) != 0 {
+			t.Errorf("after %v, expected manual retry only, got %+v", delay, got)
+		}
+	}
+}
+
+func TestNotificationMailRecoveryAfterClaim(t *testing.T) {
+	p := newNoticePeers(t)
+	p.queueMailVersion(t, "notice", "First", "immediate", time.Now().UTC())
+	// Persist just the claim, including the empty due time of earlier senders.
+	id := p.delivery(t, "notice").ID
+	if err := p.repository.MutateNotificationDelivery(t.Context(), p.workspace, id, func(d *domain.NotificationDelivery) error {
+		d.Status, d.UpdatedAt = "delivering", time.Now().UTC()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claim := p.delivery(t, "notice")
+	if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.peers.servers[1].recoverNotificationMail(t.Context(), p.workspace, claim.UpdatedAt.Add(time.Minute-time.Nanosecond)); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.delivery(t, "notice"); got.Status != "delivering" || !got.UpdatedAt.Equal(claim.UpdatedAt) || got.Attempts != 0 {
+		t.Fatalf("young claim changed: %+v", got)
+	}
+
+	var writes atomic.Int32
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "INSERT INTO workspace_content_records") {
+			writes.Add(1)
+		}
+	})
+	start, results := make(chan struct{}), make(chan error, 2)
+	for _, s := range p.peers.servers {
+		go func() {
+			<-start
+			results <- s.recoverNotificationMail(ctx, p.workspace, claim.UpdatedAt.Add(time.Minute))
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if writes.Load() != 1 {
+		t.Errorf("two servers wrote %d results, want one", writes.Load())
+	}
+	p.checkInterruptedMail(t, claim)
+	status := authRequestStatus(t, p.admin, http.MethodPost, p.host.URL+"/api/notification-deliveries/"+id+"/retry", nil, p.workspace)
+	if status != http.StatusOK {
+		t.Fatalf("manual retry returned HTTP %d", status)
+	}
+	waitForCondition(t, func() bool { return !p.service.notificationEmailPending.Load() })
+	if got := p.delivery(t, "notice"); got.Status != "delivered" || got.NextAttemptAt != nil || len(p.sent(0)) != 1 {
+		t.Fatalf("manual retry = %+v", got)
+	}
+}
+
+// A peer commits another row after recovery reads its claim but before
+// it writes the result. The claim should still close in this pass.
+func TestNotificationMailRecoveryDuringWrite(t *testing.T) {
+	p := newNoticePeers(t)
+	at := time.Now().UTC().Add(-2 * time.Minute)
+	p.seed(t, func(data *domain.Bootstrap) {
+		for _, id := range []string{"claim", "other"} {
+			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{
+				ID: id, NotificationID: id, RecipientID: p.data.Viewer.ID, Channel: "email", Status: "delivering", CreatedAt: at, UpdatedAt: at,
+			})
+		}
+	})
+	wrote := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if wrote || !strings.HasPrefix(q, "SELECT data,record_version FROM workspace_content_records") {
+			return
+		}
+		if err := p.peers.stores[1].MutateNotificationDelivery(t.Context(), p.workspace, "other", func(d *domain.NotificationDelivery) error {
+			d.Status, d.UpdatedAt = "delivered", time.Now().UTC()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		wrote = true
+	})
+	if err := p.service.recoverNotificationMail(ctx, p.workspace, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	claim, other := p.delivery(t, "claim"), p.delivery(t, "other")
+	if !wrote || claim.Status != "failed" || claim.Attempts != 1 || claim.NextAttemptAt != nil || other.Status != "delivered" {
+		t.Fatalf("peer wrote %t, claim %+v, other %+v", wrote, claim, other)
+	}
+}
+
+func TestNotificationMailDigestFinishTime(t *testing.T) {
+	for _, outcome := range []string{"accepted", "retry"} {
+		t.Run(outcome, func(t *testing.T) {
+			p := newNoticePeers(t)
+			tick := time.Now().UTC().Add(-3 * time.Minute)
+			p.queueMailVersion(t, "notice", "Digest", "digest", tick.Add(-2*time.Hour))
+			var handoff time.Time
+			p.service.mailer.transport = func(string, []string, []byte) error {
+				handoff = time.Now().UTC()
+				if outcome == "retry" {
+					return errors.New("try later")
+				}
+				return nil
+			}
+			p.service.dispatchNotificationDigests(t.Context(), p.workspace, tick)
+			got := p.delivery(t, "notice")
+			if handoff.IsZero() || got.UpdatedAt.Before(handoff) || got.UpdatedAt.After(time.Now()) {
+				t.Errorf("handoff %v, updated %v", handoff, got.UpdatedAt)
+			}
+			if outcome == "accepted" {
+				if got.Status != "delivered" || got.DeliveredAt == nil || !got.DeliveredAt.Equal(got.UpdatedAt) || got.DeliveredAt.Before(handoff) {
+					t.Errorf("digest acceptance = %+v", got)
+				}
+			} else if got.Status != "digest" || got.NextAttemptAt == nil || got.NextAttemptAt.Sub(got.UpdatedAt) != 2*time.Minute || got.NextAttemptAt.Before(handoff.Add(2*time.Minute)) {
+				t.Errorf("digest retry = %+v", got)
+			}
+		})
+	}
+}
+
+func TestNotificationMailRecoveryAfterFailedSave(t *testing.T) {
+	p := newNoticePeers(t)
+	now := time.Now().UTC()
+	p.queueMailVersion(t, "notice", "Digest", "digest", now.Add(-2*time.Hour))
+	if err := p.peers.stores[1].ReloadWorkspace(t.Context(), p.workspace); err != nil {
+		t.Fatal(err)
+	}
+	s := p.peers.servers[1]
+	send := s.mailer.transport
+	s.mailer.transport = func(from string, to []string, raw []byte) error {
+		err := send(from, to, raw)
+		if closeErr := s.store.CloseDatabasePoolForTesting(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		return err
+	}
+	// The scheduler started this tick before reaching the recipient.
+	s.dispatchNotificationDigests(t.Context(), p.workspace, now.Add(-2*time.Minute))
+	claim := p.delivery(t, "notice")
+	if len(p.sent(1)) != 1 || claim.Status != "delivering" {
+		t.Fatalf("digest after failed save = %+v", claim)
+	}
+	if claim.UpdatedAt.Before(now) {
+		t.Error("digest claim predates the send round")
+	}
+	p.checkInterruptedMail(t, claim)
+}
+
+func TestNotificationMailRecoveryAfterRename(t *testing.T) {
+	p := newNoticePeers(t)
+	p.queueMailVersion(t, "notice", "First", "immediate", time.Now().UTC())
+	before := p.workspace
+	p.service.mailer.transport = func(string, []string, []byte) error {
+		header := p.data.Workspace
+		header.URLKey = idgen.New("mail-")
+		if _, err := p.repository.UpdateWorkspace(workspaceFixtureContext(t.Context()), before, header); err != nil {
+			t.Fatal(err)
+		}
+		p.workspace, p.resources.workspaces[0] = header.URLKey, header.URLKey
+		return errors.New("send failed")
+	}
+	p.send(t, 0, "single")
+	claim := p.delivery(t, "notice")
+	if before == p.workspace || claim.Status != "delivering" {
+		t.Fatalf("renamed claim = %+v", claim)
+	}
+	p.checkInterruptedMail(t, claim)
+}
+
+func TestNotificationMailRecoveryPage(t *testing.T) {
+	p := newNoticePeers(t)
+	now := time.Now().UTC()
+	p.seed(t, func(data *domain.Bootstrap) {
+		for range 65 {
+			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{
+				ID: idgen.New("mail-"), RecipientID: p.data.Viewer.ID, Channel: "email", Status: "delivering", CreatedAt: now, UpdatedAt: now,
+			})
+		}
+	})
+	view, err := p.repository.BoundedMetadataViewForWorkspacesForTesting(t.Context(), p.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view}
+	for _, want := range []int{1, 0} {
+		if err := s.recoverNotificationMail(t.Context(), p.workspace, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		read, err := p.repository.BeginDueNotificationDeliveryRead(t.Context(), p.workspace, store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"delivering"}}, now.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := len(read.Deliveries)
+		read.Close()
+		if got != want {
+			t.Fatalf("remaining claims = %d, want %d", got, want)
+		}
+	}
+}
+
+func TestNotificationMailUnconfirmedHandoff(t *testing.T) {
+	for _, mode := range []string{"immediate", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			p.queueMailVersion(t, "notice", "First", mode, time.Now().UTC().Add(-2*time.Hour))
+			p.service.mailer.transport = func(string, []string, []byte) error { return errMailUnconfirmed }
+			p.send(t, 0, mode)
+			got := p.delivery(t, "notice")
+			if got.Status != "failed" || got.Error != store.InterruptedDeliveryMessage || got.NextAttemptAt != nil || got.Attempts != 1 {
+				t.Fatalf("missing SMTP confirmation = %+v", got)
+			}
+		})
+	}
+}
+
+func TestNotificationMailSilentServer(t *testing.T) {
+	for _, mode := range []string{"deadline", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			p.queueMailVersion(t, "notice", "First", "immediate", time.Now().UTC())
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			m := p.service.mailer
+			m.host, m.port, err = net.SplitHostPort(listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.transport = nil
+			limit := time.Second
+			if mode == "cancel" {
+				limit = time.Minute
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				p.service.dispatchNotificationEmails(ctx, p.workspace)
+			}()
+			_ = listener.SetDeadline(time.Now().Add(3 * time.Second))
+			conn, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "cancel" {
+				cancel()
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			_, err = conn.Read(make([]byte, 1))
+			conn.Close()
+			<-done
+			if !errors.Is(err, io.EOF) || ctx.Err() == nil {
+				t.Fatalf("silent SMTP peer expected client close, got %v, context %v", err, ctx.Err())
+			}
+			if got := p.delivery(t, "notice"); got.Status != "failed" {
+				t.Fatalf("mail after silent peer = %+v", got)
+			}
+		})
+	}
+}

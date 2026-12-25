@@ -309,18 +309,19 @@ func TestNotificationAccessFailureEndsAfterItsAttempts(t *testing.T) {
 		delivery := domain.NotificationDelivery{ID: "delivery_" + notice.ID}
 		if err := p.peers.stores[0].MutateNotificationDelivery(t.Context(), p.workspace, delivery.ID, func(item *domain.NotificationDelivery) error {
 			item.Status, item.Attempts = "delivering", tc.attempts
+			delivery = *item
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if tc.mode == "digest" {
-			p.peers.servers[0].finishNotificationDigest(t.Context(), p.workspace, []domain.NotificationDelivery{delivery}, time.Now().UTC(), tc.err)
+			p.peers.servers[0].finishNotificationDigest(t.Context(), p.workspace, []domain.NotificationDelivery{delivery}, tc.err)
 		} else {
 			var accessErr error
 			if tc.err == error(failure) {
 				accessErr = failure
 			}
-			p.peers.servers[0].finishNotificationEmail(p.workspace, delivery.ID, "failed", tc.err.Error(), accessErr)
+			p.peers.servers[0].finishNotificationEmail(p.workspace, delivery, "failed", tc.err.Error(), accessErr)
 		}
 		if err := p.peers.stores[0].MutateNotificationDelivery(t.Context(), p.workspace, delivery.ID, func(item *domain.NotificationDelivery) error {
 			if item.Status != tc.status || item.Attempts != tc.attempts+1 || item.Error != tc.err.Error() || (item.NextAttemptAt == nil) != tc.last {
