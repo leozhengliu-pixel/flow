@@ -201,9 +201,12 @@ func TestPreparedUploadCommit(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			s.receiveFileUpload(w, httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader("file")), name, "asset")
-			want := http.StatusConflict
-			if name == "cancelled" {
-				want = http.StatusNoContent
+			want := http.StatusNoContent
+			if name == "lost" {
+				want = http.StatusServiceUnavailable
+				if w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "write_unconfirmed") {
+					t.Errorf("unconfirmed upload: %d %s", w.Code, w.Body)
+				}
 			}
 			if w.Code != want {
 				t.Errorf("status=%d", w.Code)
