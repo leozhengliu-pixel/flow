@@ -117,6 +117,15 @@ func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id s
 		s.publishMutation(ctx, workspace, event, realtime)
 		return nil
 	})
+	// Journal coverage is checked before the session row. After rollback,
+	// distinguish a session that ended during the save from a temporary refusal.
+	if !MayHaveCommitted(err) && errors.Is(err, ErrRecordJournalCoverage) {
+		valid, checkErr := s.SessionValid(ctx, session.token, id)
+		if auth.CheckDeadline() != nil || checkErr == nil && !valid {
+			return errors.Join(ErrAuthForbidden, ErrAuthExpired)
+		}
+		return errors.Join(ErrDatabaseWriteBusy, err, checkErr)
+	}
 	if called && !MayHaveCommitted(err) && errors.Is(err, ErrSettingsSelection) {
 		return ErrResourceAccessChanged
 	}
