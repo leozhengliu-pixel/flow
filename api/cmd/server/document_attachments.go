@@ -82,19 +82,6 @@ func (s *server) recordDocumentAttachment(ctx context.Context, workspace, docume
 	return s.recordAttachmentWithRetry(ctx, workspace, documentID, attachment, nil)
 }
 
-// A missing commit reply or a failed local installation can leave a stored
-// attachment. Discard its file only on a definite refusal.
-func attachmentWriteRefused(err error) bool {
-	if err == nil || store.MayHaveCommitted(err) {
-		return false
-	}
-	return errors.Is(err, store.ErrAuthForbidden) || errors.Is(err, errNotFound) ||
-		errors.Is(err, store.ErrDatabaseWriteBusy) || errors.Is(err, store.ErrDatabaseUnavailable) ||
-		errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrResourceAccessChanged) ||
-		errors.Is(err, store.ErrWriteLockBusy) || errors.Is(err, store.ErrColdMetadataBusy) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
 // A transfer may outlast admission. Only retries spend the remaining write
 // budget. Keys are checked on each attempt, sessions need the original request.
 func (s *server) recordAttachmentWithRetry(ctx context.Context, workspace, documentID string, attachment domain.Attachment, r *http.Request) (domain.Attachment, error) {
