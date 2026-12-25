@@ -3650,6 +3650,7 @@ dialect	./internal/store	TestUnpublishedFirstLoad
 dialect	./internal/store	TestUnpublishedMarksShareOneReload
 dialect	./internal/store	TestUnpublishedPolicyWriteStream
 dialect	./internal/store	TestUnpublishedRename
+dialect	./internal/store	TestUnpublishedRepairRetirement
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestUploadRecordCommit
