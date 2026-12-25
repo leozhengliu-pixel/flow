@@ -1186,3 +1186,68 @@ func TestIssueRowWriteSplitMilestones(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueRowWriteRetainedGroups(t *testing.T) {
+	for _, path := range []string{"copy", "fallback", "receipt"} {
+		t.Run(path, func(t *testing.T) {
+			f := newIssueRowFixture(t)
+			charge := f.view.InstalledSourceChargeForTesting()
+			if charge.Groups != 1 || charge.Sources != 1 {
+				t.Fatalf("installed charge %+v", charge)
+			}
+			// Withdraw the view's reference after the edit retains its own.
+			// Only the edit now accounts for groups above this baseline.
+			base := charge.Process - charge.Charged
+			check := func(stage string, want int64) {
+				t.Helper()
+				bytes := metadataLogicalDescriptorsUsed.Load() - base
+				if groups := bytes / metadataLogicalDescriptorBytes; groups != want || want == 0 && bytes != 0 {
+					t.Errorf("%s retained %d groups (%d bytes), want %d", stage, groups, bytes, want)
+				}
+			}
+			if path == "fallback" {
+				src, err := f.view.retainMetadataLogicalSource(f.ctx, f.workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				src.behind.Store(true)
+				src.Release()
+			}
+			withdrawn, loaded, called, committed := false, false, false, false
+			ctx := WithSQLStatementObserver(f.ctx, func(query string) {
+				if !withdrawn && strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?") {
+					if err := f.view.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
+						t.Fatal(err)
+					}
+					withdrawn = true
+					check("seed", 1)
+				}
+				if strings.Contains(query, "THEN data ELSE NULL END FROM workspace_states") {
+					loaded = true
+					check("before SQL inputs", 0)
+				}
+			})
+			if path == "receipt" {
+				ctx = WithChatMutationKey(ctx, "issue-row-receipt")
+			}
+			prior := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+				committed = true
+				check("commit", 0)
+			}})
+			defer f.db.commitHooks.Store(prior)
+			title := "Edited"
+			_, err := f.update(ctx, domain.IssueUpdateInput{Title: &title}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+				called = true
+				check("callback", 1)
+				if path == "receipt" {
+					return ErrNoMutation
+				}
+				issue.Title = title
+				return nil
+			})
+			if err != nil || !withdrawn || loaded != (path == "fallback") || !called || !committed {
+				t.Fatalf("withdrawn=%t loaded=%t called=%t committed=%t err=%v", withdrawn, loaded, called, committed, err)
+			}
+		})
+	}
+}
