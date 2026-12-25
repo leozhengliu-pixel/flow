@@ -415,33 +415,40 @@ func (f *documentDeleteFence) selectTrash(ctx context.Context, requested *metada
 	return err
 }
 
-// The document version and the root are locked and the actor was checked
-// again under the exclusive epoch. A fresh trash key is the only addition.
-// Reserve it before using the ordinary row writer (which can upsert) and
-// also check physical absence, including historical SQLite blob keys.
-func (f *documentDeleteFence) persist(ctx context.Context, a *smallRecordAttempt, requested *metadataLogicalSource) (*metadataLogicalSource, error) {
+// Reserve the new key after the document version and check physical
+// absence, including historical SQLite blob keys, before the upsert.
+func (f *documentDeleteFence) reserveTrash(ctx context.Context, a *smallRecordAttempt) error {
 	keys := []RecordKey{f.trash}
 	versions, err := a.tx.reserveAndLockVersions(a.workspace, keys, keys, true)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if row, ok := versions[f.trash]; ok && !row.deleted {
-		return nil, ErrConcurrentWrite
+		return ErrConcurrentWrite
 	} else if !ok && a.tx.dialect != "sqlite" {
-		return nil, ErrRecordJournalCoverage
+		return ErrRecordJournalCoverage
 	}
 	where, args := recordFencePredicate(a.workspace, keys, a.tx.dialect == "sqlite")
 	var exists int
 	err = a.tx.QueryRowContext(ctx, "SELECT 1 FROM workspace_metadata_records WHERE "+where+" LIMIT 1", args...).Scan(&exists)
 	if err == nil {
-		return nil, ErrRecordJournalCoverage
+		return ErrRecordJournalCoverage
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return err
+	}
+	return nil
+}
+
+func (f *documentDeleteFence) persist(ctx context.Context, a *smallRecordAttempt, requested *metadataLogicalSource) (*metadataLogicalSource, error) {
+	if a.tx.dialect == "sqlite" {
+		if err := f.reserveTrash(ctx, a); err != nil {
+			return nil, err
+		}
 	}
 	// workspace_metadata_order_idx covers the one boundary the prepend reads.
 	var first int64
-	err = a.tx.QueryRowContext(ctx, "SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field='trash' ORDER BY collection_order LIMIT 1", a.workspace).Scan(&first)
+	err := a.tx.QueryRowContext(ctx, "SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field='trash' ORDER BY collection_order LIMIT 1", a.workspace).Scan(&first)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrConcurrentWrite
 	}
@@ -512,7 +519,13 @@ func (f *documentDeleteFence) lock(ctx context.Context, a *smallRecordAttempt) e
 	if v, ok := versions[f.key]; !ok || v.deleted || v.version != f.version {
 		return ErrConcurrentWrite
 	}
-	return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
+	if err := checkRecordJournalCoverage(ctx, a.tx, a.workspace); err != nil {
+		return err
+	}
+	if f.trash.ID != "" && a.tx.dialect != "sqlite" {
+		return f.reserveTrash(ctx, a)
+	}
+	return nil
 }
 
 // The first read and the callback do not reserve a transaction sequence.
