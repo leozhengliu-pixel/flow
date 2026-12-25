@@ -102,12 +102,12 @@ func (s *server) createAttachmentFromURL(w http.ResponseWriter, r *http.Request)
 	}
 	size, copyErr := storage.Put(r.Context(), safeName, upload, contentType)
 	if copyErr != nil {
-		_ = storage.Delete(r.Context(), safeName)
+		_ = deleteStoredFile(r.Context(), storage, safeName)
 		writeError(w, http.StatusInternalServerError, "upload failed")
 		return
 	}
 	if size > limit {
-		_ = storage.Delete(r.Context(), safeName)
+		_ = deleteStoredFile(r.Context(), storage, safeName)
 		writeError(w, http.StatusRequestEntityTooLarge, "attachment exceeds "+uploadLimitText(limit))
 		return
 	}
@@ -127,7 +127,7 @@ func (s *server) createAttachmentFromURL(w http.ResponseWriter, r *http.Request)
 		return nil
 	})
 	if err != nil {
-		_ = storage.Delete(r.Context(), safeName)
+		discardFailedUpload(r.Context(), storage, workspaceKey(r), safeName, err)
 	}
 	respondMutation(w, err, http.StatusCreated, attachment)
 }

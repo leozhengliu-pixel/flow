@@ -56,7 +56,6 @@
         "server/server.getLoopVersion",
         "server/server.workspaceData",
         "server/server.attachmentVisible",
-        "server/server.visibleMCPCustomerRequests",
         "server/server.listAuthorizedApplications",
         "server/server.revokeMCPAuthorizations",
         "server/server.previousOAuthConsent",

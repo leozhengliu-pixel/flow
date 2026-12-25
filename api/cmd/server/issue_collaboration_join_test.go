@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -39,8 +40,10 @@ func issueCollabRun(t *testing.T, selected *store.SQLiteStore, f policyDifferent
 		t.Fatal("socket admission failed")
 	}
 	client.userID = user.ID
-	client.checkIssue = func(id string) (domain.Issue, bool, bool, error) { return service.socketIssue(request, id) }
-	client.checkCredential = func() (bool, error) { return true, nil }
+	client.checkIssue = func(_ context.Context, id string) (domain.Issue, bool, bool, error) {
+		return service.socketIssue(request, id)
+	}
+	client.checkCredential = func(context.Context) (bool, error) { return true, nil }
 	drain := func() []string {
 		out := []string{}
 		for {
@@ -91,7 +94,7 @@ func issueCollabRun(t *testing.T, selected *store.SQLiteStore, f policyDifferent
 	}
 	service.realtime.mu.Unlock()
 	if result.Joined {
-		result.Recheck, _ = service.recheckIssueDocument(client, documentID, issueID)
+		result.Recheck, _ = service.recheckIssueDocument(t.Context(), client, documentID, issueID)
 		frame := encodeCollaborationFrame(collaborationAwarenessFrame, documentID, "", []byte{1, 2, 3})
 		if err := service.handleCollaborationFrame(request, client, frame); err != nil {
 			result.FrameErr = err.Error()

@@ -200,6 +200,21 @@ type WorkspaceCoordinator interface {
 	WithWorkspaceLock(context.Context, string, func() error) error
 }
 
+// A coordinator can report an unlock error after the write succeeded.
+// Preserve that distinction for callers that own files used by the write.
+func (s *SQLiteStore) withWorkspaceWriteLock(ctx context.Context, key string, write func() error) error {
+	completed := false
+	err := s.coordinator.WithWorkspaceLock(ctx, key, func() error {
+		err := write()
+		completed = err == nil
+		return err
+	})
+	if completed {
+		return afterCommitError(err)
+	}
+	return err
+}
+
 func OpenSQLite(path string) (*SQLiteStore, error) {
 	return OpenDatabase(DatabaseConfig{Driver: "sqlite", Path: path, MaxOpenConns: 1})
 }
@@ -2014,7 +2029,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 	// load: run the callback again on fresh records.
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		if s.coordinator != nil {
-			return s.coordinator.WithWorkspaceLock(ctx, workspaceKey, func() error { return apply(ctx) })
+			return s.withWorkspaceWriteLock(ctx, workspaceKey, func() error { return apply(ctx) })
 		}
 		return apply(ctx)
 	}, s.refreshConflictedMetadata(ctx, workspaceKey))
@@ -2610,7 +2625,7 @@ func (s *SQLiteStore) UpdateWorkspace(ctx context.Context, workspaceKey string, 
 		return updated, err
 	}
 	var updated domain.Bootstrap
-	err := s.coordinator.WithWorkspaceLock(ctx, "__workspace_catalog__", func() error {
+	err := s.withWorkspaceWriteLock(ctx, "__workspace_catalog__", func() error {
 		update := func() error {
 			// The facade only owns this workspace. The destination key is
 			// checked in SQL under the catalog lock by updateWorkspace.
@@ -2623,7 +2638,7 @@ func (s *SQLiteStore) UpdateWorkspace(ctx context.Context, workspaceKey string, 
 		}
 		// A rename also waits for writers of the workspace on other
 		// servers, so none writes under the old key while its rows move.
-		return s.coordinator.WithWorkspaceLock(ctx, workspaceKey, update)
+		return s.withWorkspaceWriteLock(ctx, workspaceKey, update)
 	})
 	if errors.Is(err, ErrNoMutation) {
 		return updated, nil

@@ -228,23 +228,28 @@ func (s *SQLiteStore) projectSelectedMetadataAt(ctx context.Context, workspace, 
 }
 
 func (s *SQLiteStore) projectDocumentRecordMetadata(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap) (domain.Bootstrap, error) {
+	projected, _, err := s.projectDocumentRecordMetadataWithAccess(ctx, workspace, userID, key, data)
+	return projected, err
+}
+
+func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap) (domain.Bootstrap, AccessContext, error) {
 	before, err := s.ResolveAccess(ctx, workspace, userID, key)
 	if err != nil {
-		return domain.Bootstrap{}, err
+		return domain.Bootstrap{}, AccessContext{}, err
 	}
 	projected, ok, err := s.projectBootstrapForUser(ctx, data, userID)
 	if err != nil {
-		return domain.Bootstrap{}, err
+		return domain.Bootstrap{}, AccessContext{}, err
 	}
 	if !ok {
-		return domain.Bootstrap{}, ErrAuthForbidden
+		return domain.Bootstrap{}, AccessContext{}, ErrAuthForbidden
 	}
 	after, err := s.ResolveAccess(ctx, workspace, userID, key)
 	if err != nil {
-		return domain.Bootstrap{}, err
+		return domain.Bootstrap{}, AccessContext{}, err
 	}
 	if before.AuthzEpoch != after.AuthzEpoch || before.CredentialScope != after.CredentialScope {
-		return domain.Bootstrap{}, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
+		return domain.Bootstrap{}, AccessContext{}, errors.Join(ErrAuthForbidden, ErrResourceAccessChanged)
 	}
-	return projected, nil
+	return projected, after, nil
 }

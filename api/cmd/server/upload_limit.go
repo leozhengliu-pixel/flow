@@ -153,7 +153,7 @@ func (f *uploadForm) Store(ctx context.Context, storage objectstore.Store, key s
 		return size, err
 	}
 	if err := f.Finish(); err != nil {
-		_ = storage.Delete(context.WithoutCancel(ctx), key)
+		_ = deleteStoredFile(ctx, storage, key)
 		return size, err
 	}
 	return size, nil
@@ -177,7 +177,7 @@ func storeUploadBody(ctx context.Context, storage objectstore.Store, key string,
 	if err == nil && size <= limit {
 		return size, nil
 	}
-	_ = storage.Delete(context.WithoutCancel(ctx), key)
+	_ = deleteStoredFile(ctx, storage, key)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil || errors.As(err, &tooLarge):

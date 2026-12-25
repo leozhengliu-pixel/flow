@@ -61,9 +61,11 @@ func metadataReadGateFromEnv(bounded bool) *metadataReadGate {
 	return newMetadataReadGate(envInt("FLOW_METADATA_READ_CONCURRENCY", concurrency), envInt("FLOW_METADATA_READ_QUEUE_LIMIT", 64), envDuration("FLOW_METADATA_READ_QUEUE_TIMEOUT", 20*time.Second), envDuration("FLOW_METADATA_READ_WRITE_TIMEOUT", 2*time.Minute))
 }
 
+const metadataReadBusyMessage = "The workspace is busy loading for other people; retry in a moment"
+
 func (g *metadataReadGate) busy(w http.ResponseWriter, retryAfter time.Duration) {
 	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter/time.Second))))
-	writeError(w, http.StatusServiceUnavailable, "The workspace is busy loading for other people; retry in a moment")
+	writeError(w, http.StatusServiceUnavailable, metadataReadBusyMessage)
 }
 
 // gateAdmission is the outcome of waiting for a slot.

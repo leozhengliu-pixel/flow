@@ -29,7 +29,7 @@
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "WorkspaceMetadataFields",
+        "WorkspaceMetadataFieldsContext",
         "mcpWorkspaceData"
       ],
       "temperature": "cold",

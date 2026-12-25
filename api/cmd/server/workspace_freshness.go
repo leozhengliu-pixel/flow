@@ -103,6 +103,8 @@ func (s *server) sharedWorkspaceVersion(ctx context.Context, workspace string) (
 	return strconv.ParseInt(string(raw), 10, 64)
 }
 
+const workspaceFreshnessTimeout = 3 * time.Second
+
 // ensureCurrentWorkspace makes this server's copy of the workspace include
 // every change committed by any server before the call (see above).
 func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) error {
@@ -112,7 +114,7 @@ func (s *server) ensureCurrentWorkspace(ctx context.Context, workspace string) e
 	if s.coordinator == nil || workspace == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, workspaceFreshnessTimeout)
 	defer cancel()
 	if s.recordPeerSyncMode() != "off" {
 		for {
@@ -240,11 +242,32 @@ func (s *server) reloadWorkspaceDeadlineResult(workspace string, target int64, e
 	return nil
 }
 
+// Keep the coordinated server's unknown-workspace response even when
+// the account request needs only the existence of the supplied key.
+func (s *server) requireKnownWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
+	if s.coordinator == nil || workspace == "" {
+		// This checks the request context without waiting for an install.
+		return s.requireCurrentWorkspace(w, r, workspace)
+	}
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(r.Context(), workspaceFreshnessTimeout)
+	defer cancel()
+	_, err := s.store.WorkspaceIDForKey(ctx, workspace)
+	if errors.Is(err, store.ErrAuthForbidden) {
+		err = sql.ErrNoRows
+	}
+	return s.workspaceCheckResult(w, r, workspace, started, err)
+}
+
 func (s *server) requireCurrentWorkspace(w http.ResponseWriter, r *http.Request, workspace string) bool {
 	started := time.Now()
 	timing := telemetry.Begin(r.Context(), telemetry.WorkspaceFreshness)
 	err := s.ensureCurrentWorkspace(r.Context(), workspace)
 	timing.End()
+	return s.workspaceCheckResult(w, r, workspace, started, err)
+}
+
+func (s *server) workspaceCheckResult(w http.ResponseWriter, r *http.Request, workspace string, started time.Time, err error) bool {
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "workspace not found")

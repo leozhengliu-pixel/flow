@@ -66,9 +66,6 @@ var reviewed = map[string]string{
 		"with the MCP tool call's context: the /mcp routes run COLD and their tools COLD per operation.",
 	"server/server.mcpResolveSkillDeletion -> server/server.invokeMCPRoute: unknown function literal value": "The deletion's run closure is invoked by deleteMCPResource " +
 		"with the MCP tool call's context: the /mcp routes run COLD and their tools COLD per operation.",
-	"server/server.realtimeSocket -> server/server.handleBudgetedCollaboration: background context.Background()": "The collaboration socket's own lifetime " +
-		"context. Its only store need is PagedWorkspaceMetadata inside store.InstalledMetadataRead's bounded projection (the snapshot scopes the read to the " +
-		"installed records); no COLD consumer is reachable from the socket's commands.",
 	"server/server.runTriageIntelligenceWith -> store/SQLiteStore.MutateWorkspace: unknown call write": "write is the caller's triageRunWrite: bounded " +
 		"(runTriageIntelligenceBounded) it derives the context from ctx with store.ContextWithIssueSuggestionWrite and WithIssueRecordMutations " +
 		"(mutateBoundedIssueSuggestions) and an output owner; flag off it only adds the renumbering marker.",
@@ -441,7 +438,7 @@ func (tr *backgroundCOLDContextTracer) traceCall(fn *storeWrapperBoundaryFunc, c
 			switch {
 			case pkg.Name == "context" && (name == "Background" || name == "TODO"):
 				return []string{"background context." + name + "() at " + tr.position(call)}
-			case pkg.Name == "store" && name == "WithColdWork":
+			case pkg.Name == "store" && (name == "WithColdWork" || name == "WithColdTool"):
 				return []string{"cold"}
 			case (pkg.Name == "context" || pkg.Name == "signal") && len(call.Args) > 0,
 				strings.HasPrefix(name, "With") && len(call.Args) > 0 && pkg.Name != "store":
@@ -462,7 +459,7 @@ func (tr *backgroundCOLDContextTracer) traceCall(fn *storeWrapperBoundaryFunc, c
 	var result []string
 	for _, target := range targets {
 		switch target {
-		case "store/SQLiteStore.WorkerContext", "server/server.workerContext", "server/server.coldWorkerContext", "store/WithColdWork":
+		case "store/SQLiteStore.WorkerContext", "server/server.workerContext", "server/server.coldWorkerContext", "store/WithColdWork", "store/WithColdTool":
 			// The worker helpers add WithColdWork whenever bounded metadata is on.
 			result = append(result, "cold")
 			continue

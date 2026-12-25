@@ -47,7 +47,10 @@ type codingToolError struct {
 
 func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor, args map[string]any) (any, error) {
 	workspace := actor.WorkspaceKey
-	metadata, ok := s.store.WorkspaceMetadataFields(workspace, "workspaceSettings", "asks", "emailIntakeMessages", "reviews")
+	metadata, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "workspaceSettings", "asks", "emailIntakeMessages", "reviews")
+	if err != nil {
+		return nil, workspaceProjectionError{cause: err}
+	}
 	if !ok {
 		return nil, errNotFound
 	}
@@ -75,7 +78,7 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 		// The requesting person's read of the issue, not the server's.
 		issue, err := s.codingIssueReadable(ctx, workspace, firstNonEmpty(actor.AuthorizationUserID, actor.User.ID), issueID)
 		if err != nil {
-			return nil, errNotFound
+			return nil, toolAccessError(err, errNotFound)
 		}
 		if key := actor.APIKey; key.TeamRestriction == "selected" && !slices.Contains(key.TeamIDs, issue.Team.ID) {
 			return nil, errNotFound
@@ -112,7 +115,7 @@ func (s *server) startCodingSessionFromTool(ctx context.Context, actor mcpActor,
 			var err error
 			view, _, err = s.store.IssueQueryAccess(ctx, workspace, trigger.CreatorID)
 			if err != nil {
-				return nil, errNotFound
+				return nil, toolAccessError(err, errNotFound)
 			}
 		}
 		guestRequest := view.ViewerRole == "guest" && actor.User.App && actor.AuthorizationUserID != "" && target != nil

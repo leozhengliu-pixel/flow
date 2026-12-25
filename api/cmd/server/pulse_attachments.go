@@ -81,7 +81,7 @@ func (s *server) createPulseUpdateAttachment(kind string) http.HandlerFunc {
 			return nil
 		})
 		if err != nil {
-			_ = storage.Delete(r.Context(), objectKey)
+			discardFailedUpload(r.Context(), storage, workspaceKey(r), objectKey, err)
 		}
 		respondMutation(w, err, http.StatusCreated, withoutPulseSnapshot(result))
 	}

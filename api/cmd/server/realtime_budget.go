@@ -589,7 +589,18 @@ func replayPageBytes(page store.ChangePage) int64 {
 	return int64(size)
 }
 
-func (s *server) handleBudgetedCollaboration(ctx context.Context, r *http.Request, client *realtimeSocketClient, kind websocket.MessageType, message []byte) error {
+func (s *server) handleBudgetedCollaboration(ctx context.Context, r *http.Request, client *realtimeSocketClient, kind websocket.MessageType, message []byte) (err error) {
+	// The socket carries the upgrade's request values. Charge admission,
+	// access checks and persistence to the same per-frame deadline.
+	ctx, cancel := context.WithTimeout(ctx, realtimeWriteTimeout)
+	defer cancel()
+	defer func() {
+		// Drivers can report a different error when cancellation wins.
+		if ctx.Err() == context.DeadlineExceeded {
+			err = ctx.Err()
+		}
+	}()
+	r = r.WithContext(ctx)
 	workBytes := int64(len(message)*8 + 64<<10)
 	if kind == websocket.MessageText {
 		workBytes = int64(len(message)*2 + 4096)
@@ -648,7 +659,7 @@ func (s *server) socketMessageAccessError(client *realtimeSocketClient, message 
 		return store.ErrAuthForbidden
 	}
 	if bodyDelta && client.checkBodyAccess != nil {
-		ctx, cancel := context.WithTimeout(s.backgroundWork().serving, 3*time.Second)
+		ctx, cancel := context.WithTimeout(client.lifetime, 3*time.Second)
 		defer cancel()
 		_, err := client.checkBodyAccess(ctx, message.documentID)
 		if errors.Is(err, store.ErrResourceAccessChanged) {
@@ -657,7 +668,7 @@ func (s *server) socketMessageAccessError(client *realtimeSocketClient, message 
 		return err
 	}
 	if client.checkCredential != nil {
-		valid, err := client.checkCredential()
+		valid, err := client.checkCredential(client.lifetime)
 		if databaseReadUnavailable(err) {
 			return err
 		}
@@ -666,7 +677,7 @@ func (s *server) socketMessageAccessError(client *realtimeSocketClient, message 
 		}
 	}
 	if issueID != "" && client.checkIssue != nil {
-		allowed, err := s.recheckIssueDocument(client, message.documentID, issueID)
+		allowed, err := s.recheckIssueDocument(client.lifetime, client, message.documentID, issueID)
 		if err != nil {
 			if !databaseReadUnavailable(err) {
 				client.cancel()
@@ -679,7 +690,7 @@ func (s *server) socketMessageAccessError(client *realtimeSocketClient, message 
 		return nil
 	}
 	if client.checkDocument != nil {
-		role, conflict, err := client.checkDocument(message.documentID)
+		role, conflict, err := client.checkDocument(client.lifetime, message.documentID)
 		if err != nil || conflict {
 			if !databaseReadUnavailable(err) {
 				client.cancel()

@@ -1632,7 +1632,7 @@ func (s *server) createCustomerRequestAttachment(w http.ResponseWriter, r *http.
 		return nil
 	})
 	if err != nil {
-		_ = storage.Delete(r.Context(), safeName)
+		discardFailedUpload(r.Context(), storage, workspaceKey(r), safeName, err)
 	}
 	respondMutation(w, err, http.StatusCreated, attachment)
 }

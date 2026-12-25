@@ -180,15 +180,16 @@ func (s *server) buildPersonalDataExport(id, userID string) {
 		failure = "The export could not be prepared"
 	}
 	if err := s.store.FinishPersonalDataExport(ctx, id, key, size, failure, time.Now().UTC(), now.Add(personalDataExportTTL)); err != nil {
-		if errors.Is(err, store.ErrPersonalDataExportGone) && key != "" {
-			// Withdrawn while it was built (a workspace purge or the account's
-			// erasure): the archive must not outlive its job.
+		// Personal archives belong to an account across workspaces.
+		if key != "" && uploadCleanupAllowed(ctx, "", key, err) {
 			if storage, storageErr := s.storage(); storageErr == nil {
-				if err := storage.Delete(ctx, key); err != nil && !errors.Is(err, os.ErrNotExist) {
-					log.Printf("personal data export %s: delete withdrawn archive: %v", id, err)
+				if deleteErr := deleteStoredFile(ctx, storage, key); deleteErr != nil && !errors.Is(deleteErr, os.ErrNotExist) {
+					log.Printf("personal data export %s: delete archive: %v", id, deleteErr)
 				}
 			}
-			return
+			if errors.Is(err, store.ErrPersonalDataExportGone) {
+				return
+			}
 		}
 		log.Printf("personal data export %s: %v", id, err)
 	}

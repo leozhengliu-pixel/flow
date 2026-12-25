@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -57,7 +58,7 @@ func socketRun(t *testing.T, selected *store.SQLiteStore, f policyDifferentialFi
 		t.Fatal("socket admission failed")
 	}
 	client.userID, client.credentialRevoked = test.user.ID, test.revoked
-	client.checkCredential = func() (bool, error) { return !test.invalid, nil }
+	client.checkCredential = func(context.Context) (bool, error) { return !test.invalid, nil }
 	type drained struct {
 		messages               []string
 		badJSON, releasedEarly bool
@@ -119,7 +120,7 @@ func socketRun(t *testing.T, selected *store.SQLiteStore, f policyDifferentialFi
 	service.realtime.mu.Unlock()
 	if test.afterJoin != nil {
 		test.afterJoin()
-		client.checkDocument = func(ref string) (string, bool, error) {
+		client.checkDocument = func(_ context.Context, ref string) (string, bool, error) {
 			return service.socketDocumentRole(request, test.workspace, ref)
 		}
 		service.realtime.recheckStandaloneDocument(client, test.ref)
@@ -144,7 +145,7 @@ func socketRun(t *testing.T, selected *store.SQLiteStore, f policyDifferentialFi
 		t.Fatal("recheck socket admission failed")
 	}
 	recheck.documentAccess[test.ref] = &documentSocketAccess{documentID: result.AccessDocument, canEdit: true}
-	recheck.checkDocument = func(ref string) (string, bool, error) {
+	recheck.checkDocument = func(_ context.Context, ref string) (string, bool, error) {
 		return service.socketDocumentRole(request, test.workspace, ref)
 	}
 	service.realtime.joinDocument(recheck, test.ref)

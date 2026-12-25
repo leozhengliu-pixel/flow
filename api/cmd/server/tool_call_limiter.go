@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
+
+	"flow/api/internal/store"
 )
 
 // Every Flow tool call (MCP clients, agent run tokens, the in-process agent) starts from a private copy of the
@@ -39,16 +43,38 @@ func toolCallConcurrencyFromEnv() int {
 	return limit
 }
 
-// acquire waits for a slot (or for ctx to end) and returns the context the call runs under and its release. A
-// call made while the context already holds a slot (a tool that calls another tool) does not wait again, so nested
-// calls cannot deadlock.
+var errToolSlotBusy = errors.New("The server is busy with other tool calls, retry in a moment")
+
+// acquire bounds only the wait for a slot. Nested calls reuse the slot
+// already held by their caller.
 func (l *toolCallLimiter) acquire(ctx context.Context) (context.Context, func(), error) {
 	if l == nil || l.slots == nil || ctx.Value(toolCallSlotKey{}) != nil {
 		return ctx, func() {}, nil
 	}
-	select {
-	case l.slots <- struct{}{}:
+	if err := ctx.Err(); err != nil {
+		return ctx, func() {}, err
+	}
+	take := func() (context.Context, func(), error) {
 		return context.WithValue(ctx, toolCallSlotKey{}, true), func() { <-l.slots }, nil
+	}
+	var expired <-chan time.Time
+	if store.InteractiveWrite(ctx) {
+		// A chat can start several calls over its lifetime. Each wait gets
+		// its own budget and leaves the running call's context unchanged.
+		select {
+		case l.slots <- struct{}{}:
+			return take()
+		default:
+		}
+		timer := time.NewTimer(store.InteractiveWriteAdmissionBudget())
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case <-expired:
+		return ctx, func() {}, errToolSlotBusy
+	case l.slots <- struct{}{}:
+		return take()
 	case <-ctx.Done():
 		return ctx, func() {}, ctx.Err()
 	}

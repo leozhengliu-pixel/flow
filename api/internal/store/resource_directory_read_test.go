@@ -614,3 +614,102 @@ func TestScaleResourceDirectoryMemoAuthorityBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	team := f.data.Teams[0].ID
+	project := domain.Project{ID: "stored", Name: "Before", TeamIDs: []string{team}}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "test.project_display_seed", project.ID, nil, func(d *domain.Bootstrap) error {
+		d.Projects = []domain.Project{project, {ID: "other", Name: "Other", TeamIDs: []string{team}}}
+		d.ProjectStatuses = []domain.ProjectStatus{{ID: "status", Name: "Current"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, workspace)
+	project.Name, project.Progress = "After", 0.5
+	project.Status = domain.ProjectStatus{ID: "status", Name: "Stored"}
+	project.Resources = []domain.ProjectResource{{ID: "link", Type: "link"}}
+	project.ProgressHistoryCompact = true
+	project.ProgressHistory = []domain.ProjectProgressHistoryPoint{{Value: 1}}
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	journalScalePut(t, tx, workspace, "projects", project.ID, project)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(ctx context.Context, wantDerived, wantFull int64, status string) {
+		t.Helper()
+		before := SnapshotRecoveryStatsForTesting()
+		read, err := view.BeginResourceDirectoryRead(ctx, workspace, f.data.Viewer.ID, nil, "projects", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		after := SnapshotRecoveryStatsForTesting()
+		if after["derived"]-before["derived"] != wantDerived || after["fullReads"]-before["fullReads"] != wantFull {
+			t.Errorf("want derived=%d full=%d, counters %v -> %v", wantDerived, wantFull, before, after)
+		}
+		found := false
+		err = read.Visit(ctx, func(header *ResourceDirectoryValue) error {
+			if header.Project.ID != project.ID {
+				return nil
+			}
+			found = true
+			value, err := read.Load(ctx, header.Token)
+			if err != nil {
+				return err
+			}
+			defer value.Close()
+			p := value.Project
+			if header.Project.Status.Name != status || p.Status != header.Project.Status || p.Name != project.Name || p.Progress != project.Progress ||
+				len(p.Resources) != 1 || (p.Resources[0].PinnedTeamIDs == nil) != (wantFull == 1) || p.ProgressHistoryCompact || p.ProgressHistory != nil {
+				t.Errorf("expected status %q, matching resource defaults and no progress history", status)
+			}
+			return nil
+		})
+		if err != nil || !found {
+			t.Fatalf("project found=%t: %v", found, err)
+		}
+	}
+	check(ctx, 1, 0, "Current")
+	check(context.WithValue(ctx, authorizationSnapshotKey{}, authorizationSnapshotScope{}), 0, 1, "Stored")
+	t.Run("pending journal repair", func(t *testing.T) {
+		tx, err := f.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES('',?,?)`,
+			idgen.New("directory-event-"), f.data.Workspace.ID); err != nil {
+			t.Fatal(err)
+		}
+		stamp, err := readMetadataStamp(ctx, tx, workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := &ResourceRead{store: view}
+		defer owner.Close()
+		before := SnapshotRecoveryStatsForTesting()
+		if err := owner.recoverDirectoryFields(ctx, tx, workspace, stamp, resourceDirectorySnapshotFields, directoryProjects); err != nil {
+			t.Fatal(err)
+		}
+		after := SnapshotRecoveryStatsForTesting()
+		if after["derived"] != before["derived"] || after["fullReads"]-before["fullReads"] != 1 {
+			t.Errorf("expected full recovery with pending repair, counters %v -> %v", before, after)
+		}
+		index, _, _ := metadataLogicalField("projects")
+		value, err := owner.node(ctx, owner.source.fields[index], false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := value.Interface().([]domain.Project)
+		if len(rows) != 2 || rows[0].ID != project.ID || rows[0].Status != project.Status || !rows[0].ProgressHistoryCompact {
+			t.Error("expected stored status and compact history before projection")
+		}
+	})
+}

@@ -267,8 +267,14 @@ func (s *server) authorizeRecentResource(r *http.Request, kind, id string) (stri
 		if !errors.Is(err, store.ErrResourceAccessChanged) || attempt == 3 || r.Context().Err() != nil {
 			return workspace, visible, err
 		}
-		if key := workspaceKey(r); key != "" {
-			if err := s.store.RefreshInstalledMetadataSource(r.Context(), key); err != nil {
+		// With an authorization epoch, BeginRecentAuthorization can recheck
+		// the entire reference chain in SQL. Only a store without that
+		// journal needs a matching installed source before retrying.
+		if key := workspaceKey(r); key != "" && !s.store.RecordJournalReady() {
+			ctx, cancel := context.WithTimeout(r.Context(), workspaceFreshnessTimeout)
+			err := s.store.RefreshInstalledMetadataSource(ctx, key)
+			cancel()
+			if err != nil {
 				return "", false, err
 			}
 		}

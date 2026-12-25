@@ -91,6 +91,11 @@ func newArtifactTestEnv(t *testing.T) *artifactTestEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repository.Close() })
+	return artifactTestEnvForStore(t, repository)
+}
+
+func artifactTestEnvForStore(t *testing.T, repository *store.SQLiteStore) *artifactTestEnv {
+	t.Helper()
 	metadata, ok := repository.WorkspaceMetadata("")
 	if !ok {
 		t.Fatal("no default workspace")
@@ -140,6 +145,11 @@ type uploadFields struct {
 
 func (env *artifactTestEnv) upload(t *testing.T, fields uploadFields) *httptest.ResponseRecorder {
 	t.Helper()
+	return env.uploadContext(t, t.Context(), fields)
+}
+
+func (env *artifactTestEnv) uploadContext(t *testing.T, ctx context.Context, fields uploadFields) *httptest.ResponseRecorder {
+	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	for name, value := range map[string]string{"kind": fields.kind, "label": fields.label, "group": fields.group, "turnId": fields.turnID, "clientId": fields.clientID} {
@@ -152,7 +162,7 @@ func (env *artifactTestEnv) upload(t *testing.T, fields uploadFields) *httptest.
 		_, _ = part.Write(fields.file)
 	}
 	_ = writer.Close()
-	request := httptest.NewRequest(http.MethodPost, "/internal/coding-runtime/artifacts", &body)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/internal/coding-runtime/artifacts", &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	if fields.token != "" {
 		request.Header.Set("Authorization", "Bearer "+fields.token)

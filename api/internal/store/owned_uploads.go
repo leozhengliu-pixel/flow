@@ -55,7 +55,7 @@ func (s *SQLiteStore) RecordStoredUpload(ctx context.Context, upload FileUpload,
 	if len(upload.ObjectKey) > 191 || utf8.RuneCountInString(upload.Filename) > 512 || utf8.RuneCountInString(upload.ContentType) > 255 || len(upload.Purpose) > 255 {
 		return fmt.Errorf("upload metadata exceeds limit")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO file_uploads(`+fileUploadColumns+`,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.execTransaction(ctx, `INSERT INTO file_uploads(`+fileUploadColumns+`,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		upload.ID, upload.WorkspaceKey, upload.UserID, upload.ObjectKey, upload.Filename, upload.ContentType, upload.ActualSize, upload.ActualSize, upload.Purpose, "", "", FileUploadCompleted, formatUploadTime(now), formatUploadTime(now), formatUploadTime(now))
 	return err
 }

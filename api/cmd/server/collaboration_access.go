@@ -344,8 +344,15 @@ func (s *server) runSocketAccessChecks(ctx context.Context, workspace string) {
 			if ctx.Err() != nil {
 				return
 			}
+			// An incomplete refresh cannot decide access. Stop delivery
+			// and ask editors to reconnect on temporary failures.
+			retry := storeReadRetryAfter(err) > 0
 			for _, item := range s.realtime.socketAccessWork(workspace, *scope) {
-				s.realtime.revokeSocketCredential(item.client)
+				if retry && item.client.closeForRetry != nil {
+					item.client.closeForRetry()
+				} else {
+					item.client.cancel()
+				}
 			}
 			continue
 		}
@@ -368,7 +375,7 @@ func (s *server) checkSocketAccess(workspace string, scope socketAccessScope) {
 	hub := s.realtime
 	for _, item := range hub.socketAccessWork(workspace, scope) {
 		if item.credential {
-			valid, err := item.client.checkCredential()
+			valid, err := item.client.checkCredential(item.client.lifetime)
 			if item.client.retryForDatabase(err) {
 				continue
 			}
@@ -379,7 +386,7 @@ func (s *server) checkSocketAccess(workspace string, scope socketAccessScope) {
 		}
 		for _, target := range item.targets {
 			if target.issueID != "" {
-				_, err := s.recheckIssueDocument(item.client, target.documentID, target.issueID)
+				_, err := s.recheckIssueDocument(item.client.lifetime, item.client, target.documentID, target.issueID)
 				if item.client.retryForDatabase(err) {
 					break
 				}
@@ -444,7 +451,7 @@ func (s *server) issueDocumentAccessFresh(client *realtimeSocketClient, document
 // recheckIssueDocument re-reads the socket user's access to a joined issue
 // description and removes it from the socket when the user lost it. It
 // reports whether the socket may still use the document.
-func (s *server) recheckIssueDocument(client *realtimeSocketClient, documentID, issueID string) (bool, error) {
+func (s *server) recheckIssueDocument(ctx context.Context, client *realtimeSocketClient, documentID, issueID string) (bool, error) {
 	if client.checkIssue == nil {
 		return true, nil
 	}
@@ -454,7 +461,7 @@ func (s *server) recheckIssueDocument(client *realtimeSocketClient, documentID, 
 		generation = access.generation
 	}
 	s.realtime.mu.Unlock()
-	issue, visible, canEdit, err := client.checkIssue(issueID)
+	issue, visible, canEdit, err := client.checkIssue(ctx, issueID)
 	if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
 		return false, err
 	}
@@ -521,13 +528,13 @@ func (h *realtimeHub) recheckStandaloneDocument(client *realtimeSocketClient, co
 	bodyDelta := client.hasDocumentBodyAccess(collaborationID)
 	h.mu.Unlock()
 	if bodyDelta && client.checkBodyAccess != nil {
-		ctx, cancel := context.WithTimeout(h.background.Load().serving, 3*time.Second)
+		ctx, cancel := context.WithTimeout(client.lifetime, 3*time.Second)
 		defer cancel()
 		_, err := client.checkBodyAccess(ctx, collaborationID)
 		client.retryForDatabase(err)
 		return
 	}
-	role, conflict, err := client.checkDocument(collaborationID)
+	role, conflict, err := client.checkDocument(client.lifetime, collaborationID)
 	if client.retryForDatabase(err) {
 		return
 	}
@@ -635,7 +642,7 @@ func (s *server) socketCredentialValid(r *http.Request) (bool, error) {
 		return true, nil
 	}
 	user := authUser(r)
-	ctx, cancel := context.WithTimeout(s.backgroundWork().serving, 3*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	if _, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		err := s.requestAPIKeyCredentialValid(ctx, r)
