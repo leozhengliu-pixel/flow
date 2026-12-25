@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -325,7 +326,11 @@ func (s *SQLiteStore) issueReferenceInstalled(ctx context.Context, workspace str
 	return found, err
 }
 
-func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string, labels ...string) func(context.Context, *sqlTx, []string, bool) error {
+func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string) func(context.Context, *sqlTx, []string, bool) error {
+	return s.planIssueReferences(workspace, cycle, project, state, nil, nil)
+}
+
+func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, state *string, create map[RecordKey]bool, documents *[]RecordKey) func(context.Context, *sqlTx, []string, bool) error {
 	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
 		if tx.dialect == "sqlite" {
 			return nil
@@ -338,15 +343,28 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 		var stale []metadataRecordKey
 		for _, key := range []RecordKey{{"cycles", optionalString(cycle)}, {"projects", optionalString(project)}, {"states", optionalString(state)}} {
 			if key.Kind == "projects" {
-				if err := s.lockIssueDocuments(ctx, tx, workspace, moving); err != nil {
+				if err := s.lockIssueDocuments(ctx, tx, workspace, moving, documents); err != nil {
 					return err
 				}
-				for batch := range slices.Chunk(slices.Sorted(slices.Values(labels)), recordFenceBatch) {
-					table, order := metadataRowLockOrder(tx.dialect)
-					clause, args := bindList("record_key", batch)
-					if err := lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND field='labels' AND "+clause+" ORDER BY "+order+" FOR SHARE", append([]any{workspace}, args...)...); err != nil {
+			}
+			if len(create) > 0 && (key.Kind == "projects" || key.Kind == "states") {
+				// Without a project between them, take labels and states together.
+				var keys []RecordKey
+				for ref := range create {
+					beforeProject := ref.Kind == "labels" || optionalString(project) == ""
+					if beforeProject == (key.Kind == "projects") && issueKeyUsable(ref) {
+						keys = append(keys, ref)
+					}
+				}
+				if key.Kind == "projects" && key.ID != "" {
+					// Keep the existing label lock ahead of the project.
+					present, err := lockRecordRows(ctx, tx, workspace, keys, false)
+					if err != nil {
 						return err
 					}
+					maps.Copy(create, present)
+				} else if err := lockCreateReferences(ctx, tx, workspace, keys, create); err != nil {
+					return err
 				}
 			}
 			if !issueKeyUsable(key) {
@@ -383,7 +401,7 @@ func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, stat
 	}
 }
 
-func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string) error {
+func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string, planned *[]RecordKey) error {
 	if len(moving) == 0 {
 		return nil
 	}
@@ -392,6 +410,25 @@ func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspa
 	if err != nil {
 		return err
 	}
+	if planned != nil {
+		*planned = documents
+	}
 	_, err = lockRecordRows(ctx, tx, workspace, documents, true)
 	return err
+}
+
+// The issue lock now holds attachment membership steady. A changed set
+// needs a new lock pass, starting with the documents again.
+func (s *SQLiteStore) checkIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string, planned []RecordKey) error {
+	rows := issueRowInputs{issueHotInputs: issueHotInputs{store: s}, tx: tx, workspace: workspace}
+	current, err := rows.related(ctx, "documents", "issueId", moving)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(planned, compareRecordKeys)
+	slices.SortFunc(current, compareRecordKeys)
+	if !slices.Equal(slices.Compact(planned), slices.Compact(current)) {
+		return ErrConcurrentWrite
+	}
+	return nil
 }

@@ -115,16 +115,22 @@ func (b issueCreateSession) verify(ctx context.Context, a *smallRecordAttempt, d
 // Only the event and the transaction's own journal flush remain after this
 // check. In particular, no policy-changing statement follows the shared lock.
 func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, actor domain.User, expires time.Time) error {
-	if err := a.checkSummaryAccount(ctx, actor, a.shareLock); err != nil {
+	// Ordinary creates hold their workflow row already. Keep revocation
+	// possible during the callback, but never wait for an earlier lock.
+	lock := a.shareLock
+	if lock != "" && b.target.project == "" {
+		lock += " NOWAIT"
+	}
+	if err := a.checkSummaryAccount(ctx, actor, lock); err != nil {
 		if errors.Is(err, ErrResourceAccessChanged) {
 			// Only the same active account's profile drifted. The caller
 			// rolls back before returning. A new request reloads its actor.
 			return errors.Join(ErrDatabaseWriteBusy, err)
 		}
-		return err
+		return workflowLockError(a.tx, err)
 	}
 	// Session updates take the session row before advancing the epoch.
-	if err := b.checkLifetime(ctx, a.tx, expires); err != nil {
+	if err := b.checkLifetime(ctx, a.tx, expires, lock); err != nil {
 		return err
 	}
 	if err := a.store.lockDocumentBodyEpoch(ctx, a.tx, a.workspace, b.epoch, authzEpochLockClause(a.tx.dialect, authzEpochShared)); err != nil {
@@ -142,12 +148,12 @@ func (b issueCreateSession) lock(ctx context.Context, a *smallRecordAttempt, act
 
 // A session can expire without an epoch change while the journal is
 // flushed. Recheck both the policy deadline and the locked session row.
-func (b issueCreateSession) checkLifetime(ctx context.Context, tx *sqlTx, expires time.Time) error {
-	err := lockDocumentEditorSession(ctx, tx, b.session.token, b.actor)
+func (b issueCreateSession) checkLifetime(ctx context.Context, tx *sqlTx, expires time.Time, lock string) error {
+	_, err := readLockedSessionExpiry(ctx, tx, b.session.token, b.actor, lock)
 	if errors.Is(err, ErrAuthExpired) || err == nil && !time.Now().Before(expires) {
 		return ErrAuthForbidden
 	}
-	return err
+	return workflowLockError(tx, err)
 }
 
 var errIssueCreateUncertain = errors.New("issue creation outcome unknown, check the issue list before retrying")

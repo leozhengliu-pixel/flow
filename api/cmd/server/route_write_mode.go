@@ -174,7 +174,13 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	var answer *scimBulkRecorder
 	if allowed && err == nil && admitted.rule.prepare != nil {
 		held := &scimBulkRecorder{header: http.Header{}}
-		if !admitted.rule.prepare(s, held, r, admitted) {
+		// Preparation can answer the request. Share the decision with the
+		// handler and any admission retries through writeRestart.
+		prepared := false
+		s.limitAuthenticatedAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			prepared = admitted.rule.prepare(s, w, r, admitted)
+		})).ServeHTTP(held, r)
+		if !prepared {
 			answer = held
 		}
 	}
@@ -208,8 +214,7 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 			// The epoch still matches, so the duration setting does too.
 			err = authority.CheckDeadline()
 		}
-		if admitted.key == nil && !errors.Is(err, store.ErrDatabaseWriteBusy) && errors.Is(err, store.ErrAuthForbidden) && authority.CheckDeadline() != nil &&
-			(admitted.rule == routeWriteModes["PATCH /api/account/settings"] || admitted.rule == routeWriteModes["POST /api/documents"] || admitted.rule == routeWriteModes["PATCH /api/documents/{id}"]) {
+		if admitted.key == nil && !errors.Is(err, store.ErrDatabaseWriteBusy) && errors.Is(err, store.ErrAuthForbidden) && authority.CheckDeadline() != nil {
 			clearSessionCookie(w, r)
 			writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
 			return false

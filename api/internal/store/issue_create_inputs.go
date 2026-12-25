@@ -27,8 +27,10 @@ var issueProjectFields = func() []string {
 
 type issueCreateInputs struct {
 	*issueHotInputs
-	ordinals map[string][]int
-	events   int
+	ordinals  map[string][]int
+	events    int
+	effective domain.IssueCreateInput
+	children  []domain.TemplateSubIssue
 }
 
 var issueCreateInputFields = []string{
@@ -58,6 +60,16 @@ func cloneIssueCreateInputs(ctx context.Context, source *metadataLogicalSource) 
 }
 
 func (s *SQLiteStore) loadIssueCreateInputs(ctx context.Context, source *metadataLogicalSource, data *domain.Bootstrap, input domain.IssueCreateInput) (_ *issueCreateInputs, err error) {
+	read, err := s.beginIssueCreateInputs(ctx, source, data, input)
+	if err != nil {
+		return nil, err
+	}
+	return read.finishCreateInputs(ctx, data)
+}
+
+// The template and team settings determine the references to lock before
+// selecting the family and allocating the issue numbers.
+func (s *SQLiteStore) beginIssueCreateInputs(ctx context.Context, source *metadataLogicalSource, data *domain.Bootstrap, input domain.IssueCreateInput) (_ *issueCreateInputs, err error) {
 	if err := source.Retain(); err != nil {
 		return nil, err
 	}
@@ -91,6 +103,9 @@ func (s *SQLiteStore) loadIssueCreateInputs(ctx context.Context, source *metadat
 	if len(read.data.IssueTemplates) != 0 {
 		template := read.data.IssueTemplates[0]
 		children = template.SubIssues
+		if effective.StateID == nil && template.StateID != "" {
+			effective.StateID = &template.StateID
+		}
 		if effective.TeamID == "" {
 			effective.TeamID = template.TeamID
 		}
@@ -110,6 +125,17 @@ func (s *SQLiteStore) loadIssueCreateInputs(ctx context.Context, source *metadat
 	if effective.TeamID == "" && len(data.Teams) != 0 {
 		effective.TeamID = data.Teams[0].ID
 	}
+	read.effective, read.children = effective, children
+	return read, nil
+}
+
+func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *domain.Bootstrap) (_ *issueCreateInputs, err error) {
+	defer func() {
+		if err != nil {
+			read.close()
+		}
+	}()
+	effective, children, source := read.effective, read.children, read.source
 	teams, err := read.keys(ctx, effective.TeamID)
 	if err != nil {
 		return nil, err

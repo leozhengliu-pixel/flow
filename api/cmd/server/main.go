@@ -5695,7 +5695,7 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	}
 	// A canceled request does not tell us whether a commit succeeded.
 	// Preserve success and specific storage errors. Never replay a cancellation.
-	if deferredNotifications && state != nil && err == context.Canceled && r.Context().Err() == context.Canceled {
+	if err == context.Canceled && r.Context().Err() == context.Canceled && (deferredNotifications && state != nil || writeAdmissionFrom(r.Context()) != nil) {
 		writeRequestCanceled(w, err)
 		return
 	}
