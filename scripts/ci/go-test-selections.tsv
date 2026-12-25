@@ -1886,9 +1886,12 @@ dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
 dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMembershipWriteUnconfirmedCommit
+dialect	./internal/store	TestMetadataCommitOverlap
+dialect	./internal/store	TestMetadataCommitPolicyOrder
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
+dialect	./internal/store	TestMetadataCommitWorkspaceIdentity
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes

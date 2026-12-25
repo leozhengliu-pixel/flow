@@ -1128,7 +1128,7 @@ func (s *SQLiteStore) installResidentPolicySource(workspace string, data domain.
 	residency := s.metadataResidency
 	residency.mu.Lock()
 	current := residency.logical[workspace]
-	if metadataStampPrecedes(stamp, residency.stamps[workspace]) {
+	if metadataStampPrecedes(stamp, residency.stamps[workspace]) || len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) {
 		if len(sources) == 1 {
 			markDroppedCommit(current)
 		}

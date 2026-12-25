@@ -1153,7 +1153,7 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 	}
 	if tx == nil {
 		var err error
-		if tx, err = s.db.BeginTx(ctx, nil); err != nil {
+		if tx, err = s.db.BeginTx(ctx, s.recordTxOptions()); err != nil {
 			return 0, err
 		}
 		defer tx.Rollback()

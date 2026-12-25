@@ -2263,7 +2263,8 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		}
 	}
 	var options *sql.TxOptions
-	if moving || base != nil && len(base.progressProjects) > 0 {
+	if s.coldWrite != nil || ctx.Value(metadataWriteKey{}) != nil || moving || base != nil && len(base.progressProjects) > 0 {
+		// A publishing writer also needs a current final revision sum.
 		// Parent changes read the current subtree after locking its members.
 		// Progress rebuilt in the transaction counts issue rows other servers
 		// commit while it runs (see recordWriteTxOptions).
