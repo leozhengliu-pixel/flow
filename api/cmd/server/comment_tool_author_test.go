@@ -101,6 +101,14 @@ func (f *commentToolFixture) addApplication(t *testing.T, team string) {
 	if _, err := f.repository.InstallApplication(workspaceFixtureContext(t.Context()), f.key, domain.ApplicationInstallation{ClientID: f.appKey.OAuthClientID, Name: "Comment app", Active: true, InstalledBy: f.data.Viewer.ID, TeamIDs: f.appKey.TeamIDs, Scopes: f.appKey.Scopes}, ""); err != nil {
 		t.Fatal(err)
 	}
+	// A run reads its application's user and key together.
+	ctx, finish := beginMetadataOutputReads(t.Context())
+	defer finish()
+	app, err := f.repository.UserByID(ctx, f.app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
 }
 
 // share sets the people an issue is shared with, and their roles.
@@ -638,6 +646,7 @@ func TestCommentToolsKeepTheLimitsOfAnApplication(t *testing.T) {
 		if c.joins {
 			f.addApplication(t, second)
 		}
+		c.in.app = f.app
 		// The key of an agent of the server is not stored.
 		c.in.appKey.ID, c.in.appKey.SecretHash = "", ""
 		c.in.appKey.TeamIDs, c.in.appKey.Scopes = c.teams, c.scopes
