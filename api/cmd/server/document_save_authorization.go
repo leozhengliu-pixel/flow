@@ -184,6 +184,20 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 			return canEditDocument(s.requestDocumentRole(r.Context(), data, doc)) && !apiKeyDocumentOutsideScope(r, data, doc)
 		}
 	}
+	if admitted := writeAdmissionFrom(r.Context()); admitted != nil && directory != nil && !s.authDisabled {
+		request.LoadEditorDirectory = func(ctx context.Context, id, epoch string) error {
+			if id != admitted.workspaceID {
+				return store.ErrAuthForbidden
+			}
+			*directory = s.memberDirectoryForWorkspace(ctx, id, true)
+			if !directory.loaded || directory.epoch != epoch {
+				return store.ErrBoundedMetadataCoverage
+			}
+			directory.activeOnly = true
+			return nil
+		}
+	}
+	preloaded := request.LoadEditorDirectory != nil
 	request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap, copyEpoch string) error {
 		if admitted := writeAdmissionFrom(ctx); admitted != nil {
 			recordID := ""
@@ -206,7 +220,9 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 		}
 		if directory != nil && copyEpoch != "" && !s.authDisabled {
 			// Prepared from the installed copy, which does not vouch for members.
-			*directory = s.memberDirectoryForWorkspace(ctx, data.Workspace.ID, true)
+			if !preloaded {
+				*directory = s.memberDirectoryForWorkspace(ctx, data.Workspace.ID, true)
+			}
 			if !directory.loaded || directory.epoch != copyEpoch {
 				return store.ErrBoundedMetadataCoverage
 			}

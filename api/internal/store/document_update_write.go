@@ -28,6 +28,9 @@ type DocumentUpdateWriteRequest struct {
 	CopyFollowed bool
 	// LocalViewer allows the default development viewer to have no membership.
 	LocalViewer bool
+	// LoadEditorDirectory resolves recipients before taking the installed
+	// save reader. It must validate the supplied workspace and epoch.
+	LoadEditorDirectory func(context.Context, string, string) error
 	// PrepareEditorSave refreshes request-side authorization inputs at each
 	// attempt. A nonempty epoch requires a matching notification directory.
 	PrepareEditorSave func(context.Context, domain.Bootstrap, string) error

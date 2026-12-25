@@ -155,7 +155,7 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 		return ErrConcurrentWrite
 	}
 	traceMark(ctx, "point_read")
-	return e.runCallback(ctx, payload, mutate, webhook, data.ViewerRole, data.ViewerTeamIDs, e.actor.ID != "")
+	return e.runCallback(ctx, nil, payload, mutate, webhook, data.ViewerRole, data.ViewerTeamIDs, e.actor.ID != "")
 }
 
 func (e *residentDocumentEdit) checkSaveAuthority(ctx context.Context) error {
@@ -216,6 +216,16 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	if save.settings.Valid {
 		e.saveFence.settings = map[string]int64{"workspaceSettings": save.settings.Int64}
 	}
+	// The directory needs a live epoch read, which can require the only
+	// connection. Resolve it before opening the reader used by the callback.
+	load := e.profile.request.LoadEditorDirectory
+	if load != nil {
+		if err := load(ctx, stamp.workspaceID, epoch); errors.Is(err, ErrBoundedMetadataCoverage) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
 	if err != nil {
 		return false, PreWriteDatabaseError(err)
@@ -236,8 +246,13 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 			return false, err
 		}
 	}
-	if err := tx.Rollback(); err != nil {
-		return false, err
+	reader := tx
+	if load == nil && e.profile.request.PrepareEditorSave != nil {
+		// Standalone authorization can still need a separate connection.
+		if err := tx.Rollback(); err != nil {
+			return false, err
+		}
+		reader = nil
 	}
 	if err := e.checkSaveAuthority(ctx); err != nil {
 		return false, err
@@ -251,7 +266,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	}
 	countSaveLookup("installed-copy.used")
 	traceMark(ctx, "point_read")
-	return true, e.runCallback(ctx, payload, mutate, webhook, base.data.ViewerRole, base.data.ViewerTeamIDs, e.actor.ID != "")
+	return true, e.runCallback(ctx, reader, payload, mutate, webhook, base.data.ViewerRole, base.data.ViewerTeamIDs, e.actor.ID != "")
 }
 
 func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) error {
