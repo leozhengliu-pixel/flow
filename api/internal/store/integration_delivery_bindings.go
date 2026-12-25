@@ -156,6 +156,7 @@ func (s *SQLiteStore) refreshIntegrationDeliveryConflict(ctx context.Context, wo
 		if err := candidate.setStamp(stamp); err != nil {
 			return err
 		}
+		candidate.behind.Store(source.behind.Load())
 		policy, cost, err := s.metadataLogicalPolicy(ctx, candidate)
 		if err != nil {
 			return err
