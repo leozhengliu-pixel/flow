@@ -151,7 +151,8 @@ func TestIssueDeleteCountCommit(t *testing.T) {
 	}
 }
 
-func TestIssueDeleteInlineTrashLockOrder(t *testing.T) {
+func inlineTrashDeleteFixture(t *testing.T) *issueDeleteFixture {
+	t.Helper()
 	d := newIssueDeleteFixture(t, nil)
 	ws := d.data.Workspace.URLKey
 	// An entry without a usable record key keeps the collection inline.
@@ -164,6 +165,27 @@ func TestIssueDeleteInlineTrashLockOrder(t *testing.T) {
 	if rolloutCollectionShapes(t, d.store, ws)["trash"] != "" {
 		t.Fatal("expected inline trash")
 	}
+	return d
+}
+
+func TestIssueDeleteInlineTrashLockOrder(t *testing.T) {
+	d := inlineTrashDeleteFixture(t)
+	ws := d.data.Workspace.URLKey
 	root := rowLock{"SELECT workspace_id FROM workspace_states WHERE workspace_key=?", []any{ws}}
 	checkIssueDeletePair(t, d, root, pairIssueRow(ws, d.selection.ID))
+}
+
+// Use the original session, bound before the storage change.
+func TestIssueDeleteInlineTrashAfterBinding(t *testing.T) {
+	d := inlineTrashDeleteFixture(t)
+	if err := d.remove(d.ctx, func(*domain.Bootstrap) error {
+		if d.store.writeMu.TryLock() {
+			d.store.writeMu.Unlock()
+			return errors.New("inline trash used the standalone writer")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.check(t, 1, 1)
 }
