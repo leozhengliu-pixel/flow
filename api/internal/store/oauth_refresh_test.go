@@ -7,10 +7,12 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestOAuthRefreshOutsideLocks(t *testing.T) {
-	for _, mode := range []string{"current", "delta", "no-base", "coordinator-race", "cancel", "callback"} {
+	for _, mode := range []string{"current", "delta", "no-base", "coordinator-race", "rollback-race", "cancel", "callback"} {
 		t.Run(mode, func(t *testing.T) {
 			f, writer, ws := projectHistoryFixture(t)
 			view := coldIncrementalReloadedView(t, f, ws)
@@ -72,6 +74,13 @@ func TestOAuthRefreshOutsideLocks(t *testing.T) {
 				if err != nil || state.(*oauthMetadataBoundedTx).inputs.source.Stamp() != stamp {
 					t.Fatal("stale callback", err)
 				}
+				if mode == "rollback-race" && callbacks == 1 {
+					if err := tx.Rollback(); err != nil {
+						t.Fatal(err)
+					}
+					write("peer after rollback")
+					return current, &pgconn.PgError{Code: "40P01"}
+				}
 				if mode == "callback" {
 					return current, errOAuthMetadataStale
 				}
@@ -92,6 +101,12 @@ func TestOAuthRefreshOutsideLocks(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+			if mode == "rollback-race" {
+				if callbacks != 2 || attempts != 2 {
+					t.Fatalf("callbacks=%d coordinator attempts=%d", callbacks, attempts)
+				}
+				return
 			}
 			if callbacks != 1 {
 				t.Fatalf("callback ran %d times", callbacks)
