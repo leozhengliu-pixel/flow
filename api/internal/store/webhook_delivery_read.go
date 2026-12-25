@@ -106,7 +106,7 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 		kind = "CHAR"
 	}
 	var appUserID sql.NullString
-	var owner string
+	var owner sql.NullString
 	err = s.db.QueryRowContext(ctx, `SELECT (SELECT workspace_id FROM workspace_states WHERE workspace_key=?),`+s.residentRecordBodyColumn()+`,(SELECT MIN(i.user_id) FROM application_installations i
 			WHERE i.workspace_key=workspace_metadata_records.workspace_key AND i.client_id=`+s.jsonText("workspace_metadata_records.data", "applicationClientId")+`
 			AND CAST(`+s.jsonText("i.data", "active")+` AS `+kind+`) IN ('true','1'))
@@ -114,7 +114,7 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 	if err != nil {
 		return hook, err
 	}
-	if deliveryWorkspaceChanged(ctx, owner) {
+	if deliveryWorkspaceChanged(ctx, owner.String) {
 		return hook, sql.ErrNoRows
 	}
 	if err := s.validateResidentRecordBody(raw); err != nil {
