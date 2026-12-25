@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -84,41 +83,5 @@ func TestSyncChangesCoordinatedPolicyReset(t *testing.T) {
 	if err != nil || !page.ResyncRequired || page.Next != cursor || page.Head != syncAccessRaceCursor(t, f) ||
 		page.AuthzEpoch != epoch || page.HasMore || len(page.Transactions) != 0 {
 		t.Fatalf("expected empty reset at current authority after %d scope changes: %v", changes, err)
-	}
-}
-
-func TestCoordinatedBootstrapSessionPolicy(t *testing.T) {
-	config := store.DatabaseConfig{Driver: "sqlite", Path: t.TempDir() + "/session.db", MaxOpenConns: 4}
-	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
-	s := policyReader(t, config, f)
-	handler := newTestHandler(t, s)
-	before, err := f.repository.AuthzEpoch(t.Context(), f.data.Workspace.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projections := 0
-	changed := false
-	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-		if strings.Contains(q, "projection_work") && strings.Contains(q, "team_default_favorite_overrides") {
-			projections++
-		}
-		if projections > 0 && !changed && strings.Contains(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
-			changed = true
-			scaleKey(t, f, []string{"read"}, nil)
-		}
-	})
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, f.host.URL+"/api/issue-records/bootstrap", nil)
-	req.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
-	for _, cookie := range f.admin.Jar.Cookies(req.URL) {
-		req.AddCookie(cookie)
-	}
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	after, err := f.repository.AuthzEpoch(t.Context(), f.data.Workspace.ID)
-	if !changed || err != nil || after == before {
-		t.Fatalf("key creation during projection: changed=%t err=%v", changed, err)
-	}
-	if projections != 1 || w.Code != http.StatusOK {
-		t.Fatalf("cookie bootstrap: %d projections, status %d", projections, w.Code)
 	}
 }

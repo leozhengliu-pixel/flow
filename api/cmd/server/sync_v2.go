@@ -274,6 +274,14 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 			issueRecordsErrorFor(w, r, err)
 			return
 		}
+		r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt).moved = func(live context.Context) bool {
+			r := r.WithContext(live)
+			result, ok := s.syncChangesResyncAfterPolicyRace(r, access, journal, after, store.ErrResourceAccessChanged)
+			if ok {
+				s.writeSyncChangesPage(w, r, result, &encoding)
+			}
+			return ok
+		}
 		// Repeating a projection inside the same transaction cannot repair
 		// it. A policy change at delivery reauthorizes the entire request.
 		result, err := s.collectSyncChanges(r.WithContext(ctx), access, journal, after, limit, &encoding)
