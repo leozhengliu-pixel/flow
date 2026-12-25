@@ -177,6 +177,66 @@ func TestDocumentBodyFoldPreservesDevelopmentMember(t *testing.T) {
 	}
 }
 
+func TestCollaborationSocketRetriesBusyJoin(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		workspace := f.data.Workspace.URLKey
+		doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": "First editor"}, workspace, http.StatusCreated)
+		other := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]string{"title": "Second editor"}, workspace, http.StatusCreated)
+		dial := func() *websocket.Conn {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			socket, _, err := websocket.Dial(ctx, strings.Replace(f.host.URL, "http://", "ws://", 1)+"/api/realtime/socket?workspace="+workspace+"&clientId=busy-join", &websocket.DialOptions{HTTPClient: f.admin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { socket.CloseNow() })
+			return socket
+		}
+		socket := dial()
+		joinBodyDeltas(t, socket, doc.ID, "")
+		state, update := encodeBodyTestState(t, "First editor's text")
+		const id = "collab_before_busy_join"
+		writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, id, update))
+		assertUpdateFrame(t, socket, doc.ID, id, update)
+
+		// A permanent refusal leaves the existing editor connected.
+		join := []byte(`{"type":"document.join","documentId":"missing"}`)
+		writeSocket(t, socket, websocket.MessageText, join)
+		if _, raw := readSocketMessage(t, socket); !strings.Contains(string(raw), `"type":"error"`) {
+			t.Fatalf("missing document: %s", raw)
+		}
+
+		// Leave less than the initial 2 MiB for either metadata read.
+		release, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting() - 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		// A refused update on the already joined document stays a frame error.
+		_, mention := encodeBodyTestTree(t, mentionDocument(f.data.Viewer, "Mention"))
+		writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, "collab_busy_frame", mention))
+		if _, raw := readSocketMessage(t, socket); !strings.Contains(string(raw), `"type":"error"`) {
+			t.Fatal("busy update did not return a frame error")
+		}
+
+		second, _ := json.Marshal(map[string]any{"type": "document.join", "documentId": other.ID, "bodyDeltas": true})
+		writeSocket(t, socket, websocket.MessageText, second)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		_, raw, err := socket.Read(ctx)
+		if websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
+			t.Fatalf("busy join: got %s, %v, want close 1013", raw, err)
+		}
+		release()
+		sync := joinBodyDeltas(t, dial(), doc.ID, "")
+		if len(sync.Updates) != 1 || sync.Updates[0].ID != id || sync.Updates[0].Data != state {
+			t.Fatal("rejoin did not recover the first editor's update once")
+		}
+	}
+}
+
 func TestDocumentBodySocketRevokesEditors(t *testing.T) {
 	httpServer, owner, _, alice, bob, document := documentNotificationFixture(t)
 	writer := dialAuthenticatedCollaborationSocket(t, alice.client, httpServer.URL, "body-writer")

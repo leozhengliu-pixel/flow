@@ -271,6 +271,7 @@ dialect	./cmd/server	TestCollaborationHeaderOwnershipAndReplacement
 dialect	./cmd/server	TestCollaborationHeaderRefusals
 dialect	./cmd/server	TestCollaborationHeaderRevocationAndTeardown
 dialect	./cmd/server	TestCollaborationSocketFollowsSessionDuration
+dialect	./cmd/server	TestCollaborationSocketRetriesBusyJoin
 dialect	./cmd/server	TestCommentActionReadAllocations
 dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
@@ -1556,6 +1557,7 @@ dialect	./internal/store	TestDocumentAuxiliaryInstalledLifetimeAndGrowth
 dialect	./internal/store	TestDocumentAuxiliaryLiteralAndOwnership
 dialect	./internal/store	TestDocumentAuxiliaryTrashJSONHeaders
 dialect	./internal/store	TestDocumentAuxiliaryTypedTrashAdmission
+dialect	./internal/store	TestDocumentBodyGenerationRejoin
 dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentPointWriteGolden
