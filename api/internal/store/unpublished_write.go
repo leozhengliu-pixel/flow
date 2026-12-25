@@ -86,6 +86,15 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 	}
 }
 
+// OnlyKeyUsePending checks the mark without waking the optional worker.
+func (s *SQLiteStore) OnlyKeyUsePending(workspace string) bool {
+	if s.metadataResidency == nil {
+		return false
+	}
+	mark, ok := s.metadataResidency.unpublished.Load(workspace)
+	return ok && mark.(*unpublishedWrite).keyOnly
+}
+
 // TrySaveCatchUp makes one incremental attempt. A journal gap requires
 // normal repair even if key activity triggered the attempt.
 func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool {

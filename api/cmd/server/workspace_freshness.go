@@ -44,7 +44,8 @@ type workspaceReload struct {
 	cancelSave  context.CancelFunc
 	exhausted   bool
 	reader      chan struct{}
-	savePending bool // another save asked for a refresh during this load
+	saveNow     chan struct{} // A save interrupts the initial key-use delay.
+	savePending bool          // another save asked for a refresh during this load
 }
 
 var diagnoseWorkspaceRefusal func(*server, *http.Request, string, error, time.Duration)
@@ -252,7 +253,11 @@ func (s *server) startSaveCatchUp(workspace string) {
 // Each attempt releases the build slot before the next delay. Readers
 // recheck the mark after joining and can start the normal recovery then.
 func (s *server) catchUpSave(ctx context.Context, workspace string, load *workspaceReload) error {
+	saveNow := load.saveNow
 	for _, delay := range [...]time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, 800 * time.Millisecond} {
+		if delay == 0 && saveNow != nil {
+			continue
+		}
 		if delay != 0 {
 			timer := time.NewTimer(delay)
 			select {
@@ -262,8 +267,11 @@ func (s *server) catchUpSave(ctx context.Context, workspace string, load *worksp
 			case <-load.reader:
 				timer.Stop()
 				return nil
+			case <-saveNow:
+				timer.Stop()
 			case <-timer.C:
 			}
+			saveNow = nil
 		}
 		s.workspaceVersions.mu.Lock()
 		// The timer and reader can become ready together. Give the reader
@@ -325,6 +333,10 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 	if load != nil {
 		if syncPeer == nil {
 			load.savePending = true
+			// Senders hold versions.mu, so a single buffered wake suffices.
+			if load.saveNow != nil && len(load.saveNow) == 0 && !s.store.OnlyKeyUsePending(workspace) {
+				load.saveNow <- struct{}{}
+			}
 		} else {
 			load.joinReader()
 		}
@@ -332,6 +344,9 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 		load = &workspaceReload{done: make(chan struct{}), started: time.Now()}
 		if syncPeer == nil {
 			load.reader = make(chan struct{}, 1)
+			if s.store.OnlyKeyUsePending(workspace) {
+				load.saveNow = make(chan struct{}, 1)
+			}
 			syncPeer = func(ctx context.Context, ws string) error { return s.catchUpSave(ctx, ws, load) }
 		}
 		versions.loading[workspace] = load
