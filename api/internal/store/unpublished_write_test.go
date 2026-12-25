@@ -676,3 +676,35 @@ func TestUnpublishedRepairRetirement(t *testing.T) {
 		t.Error("catalog kept retry state for the previous key")
 	}
 }
+
+func TestUnpublishedMetadataAfterJournalFlush(t *testing.T) {
+	for _, outcome := range []string{"install failure", "unknown commit"} {
+		t.Run(outcome, func(t *testing.T) {
+			f, _, ws := coldIncrementalFixture(t)
+			if err := f.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || f.WorkspaceUnpublished(ws) {
+				t.Fatal("expected a current workspace", err)
+			}
+			tx, err := f.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			journalScalePut(t, tx, ws, "savedViews", "ci-view-0", domain.SavedView{ID: "ci-view-0", Name: "Updated", Resource: "issues", Scope: "workspace"})
+			if !tx.cacheRevisions[cacheRevisionKey{ws, cacheKindMetadata}] || tx.metadataCommitStamps[ws] != nil {
+				t.Fatal("expected a queued metadata revision without a publication stamp")
+			}
+			if outcome == "unknown commit" {
+				tx.ctx = &lostCommitAnswer{tx.context(), tx}
+				if err := tx.Commit(); !errors.Is(err, sql.ErrTxDone) {
+					t.Fatal("commit answer", err)
+				}
+			} else if err := tx.commitChecked(func() error { return ErrMetadataWorkBudget }, nil); err != nil {
+				t.Fatal(err)
+			}
+			if f.dialect == "sqlite" && !tx.journalFinal {
+				t.Fatal("expected SQLite to flush revisions with the journal")
+			}
+			assertUnpublishedThenRefreshed(t, f, f.SQLiteStore, ws)
+		})
+	}
+}

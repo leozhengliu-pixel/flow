@@ -252,3 +252,30 @@ func TestLoopContractRejectsCommit(t *testing.T) {
 	}
 	coldIncrementalAssertExact(t, peer, view, workspace, "rejected loop contract")
 }
+
+func TestLoopContractRecoversMissingPublication(t *testing.T) {
+	peer, view, ws := coldIncrementalFixture(t)
+	writerPeerChange(t, peer, ws, 1)
+	forgetColdPublications(view.metadataResidency, ws)
+
+	const loopID = "ci-loop-0"
+	ctx := WithColdWork(t.Context(), "loop-output-contract")
+	err := view.MutateWorkspace(ctx, ws, "loop.output_contract", loopID, nil, func(data *domain.Bootstrap) error {
+		if len(data.Loops) != 1 || data.Loops[0].ID != loopID || len(data.LoopVersions) != 1 {
+			t.Fatal("expected the target loop and its version")
+		}
+		contract := &domain.LoopOutputContract{Source: "model", InstructionsHash: "ci-hash", Outputs: []domain.LoopContractOutput{}}
+		data.Loops[0].OutputContract = contract
+		data.LoopVersions[0].OutputContract = contract
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := coldIncrementalAssertExact(t, peer, view, ws, "loop contract after full recovery")
+	if !slices.ContainsFunc(got.Loops, func(loop domain.Loop) bool {
+		return loop.ID == loopID && loop.OutputContract != nil && loop.OutputContract.InstructionsHash == "ci-hash"
+	}) {
+		t.Fatal("missing stored loop contract")
+	}
+}

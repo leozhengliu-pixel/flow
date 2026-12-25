@@ -439,9 +439,9 @@ func (s *SQLiteStore) reloadPublicationInSlot(ctx context.Context, workspace str
 			ctx = withLastPeerBuild(ctx)
 		}
 		err := s.prepareAndInstallKnown(ctx, workspace, peer, writer)
-		if writer && errors.Is(err, errColdJournalChanged) {
-			// A new journal generation invalidates every old record version.
-			// Only a validated, optimistic snapshot can bridge that gap.
+		if writer && errors.Is(err, errColdPublishInexact) {
+			// A layout or journal change can invalidate the comparison.
+			// Rebuild from a validated snapshot in the same build slot.
 			if handled, fullErr := s.reloadResidentWorkspaceOptimistic(ctx, workspace); handled {
 				err = fullErr
 			}
@@ -557,7 +557,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := prepared.install(s, workspace); err != nil {
+	if err := prepared.install(s, workspace, base); err != nil {
 		return err
 	}
 	if older {
@@ -942,7 +942,7 @@ func (s *SQLiteStore) publishColdIncrementalLocked(ctx context.Context, base *co
 		return err == nil, err
 	}
 	defer prepared.close()
-	return false, prepared.install(s, base.workspace)
+	return false, prepared.install(s, base.workspace, nil)
 }
 
 type preparedColdPublication struct {
@@ -965,10 +965,10 @@ func (p *preparedColdPublication) close() {
 	}
 }
 
-// install is called under the workspace writer's lock after the caller has
-// established that this publication can replace the installed source.
-func (p *preparedColdPublication) install(s *SQLiteStore, workspace string) error {
-	if err := s.swapResidentPolicy(workspace, p.policy, p.state.stamp, p.head, p.cost, false, true, nil, p.source); err != nil {
+// An optimistic refresh must still own its base when the swap runs.
+// Record writers can publish while the refresh holds writeMu.
+func (p *preparedColdPublication) install(s *SQLiteStore, workspace string, expected *metadataLogicalSource) error {
+	if err := s.swapResidentPolicy(workspace, p.policy, p.state.stamp, p.head, p.cost, false, true, expected, p.source); err != nil {
 		return err
 	}
 	rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, p.source, p.state)

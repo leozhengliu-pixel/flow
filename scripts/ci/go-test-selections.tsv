@@ -1734,6 +1734,7 @@ dialect	./internal/store	TestCatalogSeedsVersionsBeforeCheckpoint
 dialect	./internal/store	TestCatalogWorkspaceSettingsLifecycle
 dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskRefreshOutsideLocks
+dialect	./internal/store	TestChatAskStandaloneAfterMissedInstall
 dialect	./internal/store	TestChatAskWarmReload
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
 dialect	./internal/store	TestChatTeamPolicyEncodedIDs
@@ -2497,6 +2498,7 @@ dialect	./internal/store	TestLoopContractMetadataRecipientSkipsChat
 dialect	./internal/store	TestLoopContractParentContention
 dialect	./internal/store	TestLoopContractPeerChatPreviousValues
 dialect	./internal/store	TestLoopContractRechecksAfterCoordination
+dialect	./internal/store	TestLoopContractRecoversMissingPublication
 dialect	./internal/store	TestLoopContractRejectsCommit
 dialect	./internal/store	TestLoopEventPeerEntities
 dialect	./internal/store	TestLoopEventPeerStampStatements
@@ -2676,6 +2678,7 @@ dialect	./internal/store	TestPointDocumentRestoreChatChanged
 dialect	./internal/store	TestPointDocumentRestoreCredentials
 dialect	./internal/store	TestPointDocumentRestoreDuringCallback
 dialect	./internal/store	TestPointDocumentRestoreJournalBaseline
+dialect	./internal/store	TestPointDocumentRestorePersistsProjectResources
 dialect	./internal/store	TestPointFencesLockEpochLast
 dialect	./internal/store	TestPointLabelDeleteAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointLabelDeleteCatalogPages
@@ -3671,6 +3674,7 @@ dialect	./internal/store	TestTypedSyncRequestVisitor
 dialect	./internal/store	TestTypedWindowDecodeAdmission
 dialect	./internal/store	TestUnpublishedFirstLoad
 dialect	./internal/store	TestUnpublishedMarksShareOneReload
+dialect	./internal/store	TestUnpublishedMetadataAfterJournalFlush
 dialect	./internal/store	TestUnpublishedPolicyWriteStream
 dialect	./internal/store	TestUnpublishedRename
 dialect	./internal/store	TestUnpublishedRepairRetirement
@@ -3780,9 +3784,11 @@ dialect	./internal/store	TestWriterCatchUpCoverageGap
 dialect	./internal/store	TestWriterCatchUpEntryRaces
 dialect	./internal/store	TestWriterCatchUpFIFO
 dialect	./internal/store	TestWriterCatchUpFullReleasesRetry
+dialect	./internal/store	TestWriterCatchUpManifestChange
 dialect	./internal/store	TestWriterCatchUpProbeWave
 dialect	./internal/store	TestWriterCatchUpRechecksCoverageAtInstall
 dialect	./internal/store	TestWriterCatchUpRequiresLogicalSource
+dialect	./internal/store	TestWriterCatchUpRetriesDisplacedDelta
 dialect	./internal/store	TestWriterCatchUpRevalidatesBeforeInstall
 dialect	./internal/store	TestWriterCatchUpSelectedViewBase
 dialect	./internal/store	TestWriterCatchUpSharedBuild

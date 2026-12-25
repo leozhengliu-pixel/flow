@@ -102,3 +102,38 @@ func TestPointDocumentRestoreAfterUnrelatedPeerCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestPointDocumentRestorePersistsProjectResources(t *testing.T) {
+	peer, _, ws := pointRestoreFixture(t)
+	const projectID = "ci-project-02"
+	err := peer.MutateWorkspace(WithColdWork(t.Context(), "project fixture"), ws, "project.updated", projectID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.Projects {
+			if data.Projects[i].ID == projectID {
+				data.Projects[i].Resources = []domain.ProjectResource{{ID: restorePeerDocumentID, ProjectID: projectID, Type: "document"}}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, peer, ws)
+	ctx := ContextWithActor(scaleResourceOutputContext(t), peer.data.Viewer)
+	err = view.RestorePortfolioDocument(ctx, ws, restorePeerEntryID, func(data *domain.Bootstrap, doc *domain.Document) error {
+		if doc == nil || len(doc.ProjectIDs) != 0 || len(data.Projects) != 1 || data.Projects[0].ID != projectID ||
+			len(data.Projects[0].Resources) != 1 || data.Projects[0].Resources[0].ID != doc.ID {
+			t.Fatal("expected the project to hold the only link")
+		}
+		data.Projects[0].Resources = data.Projects[0].Resources[:0]
+		doc.Version++
+		data.Documents = []domain.Document{*doc}
+		data.Trash = nil
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedProject(t, peer.SQLiteStore, ws, projectID).Resources) != 0 {
+		t.Fatal("restored document still linked in the stored project")
+	}
+}

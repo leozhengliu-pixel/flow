@@ -141,3 +141,57 @@ func TestChatAskRefreshOutsideLocks(t *testing.T) {
 		})
 	}
 }
+
+func TestChatAskStandaloneAfterMissedInstall(t *testing.T) {
+	f, view, ws, ctx := attachmentFenceFixture(t)
+	clock := time.Now().UTC()
+	create := func(input ChatRequestAskInput) {
+		t.Helper()
+		if err := view.CreateChatRequestAsk(ctx, ws, input, askCallback(input, f.data.Viewer, clock)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Start with a record-backed collection.
+	create(ChatRequestAskInput{ID: idgen.New("ask_"), IssueID: idgen.New("issue_"), Source: "chat"})
+	view = coldIncrementalReloadedView(t, f, ws)
+	input := ChatRequestAskInput{ID: idgen.New("ask_"), IssueID: idgen.New("issue_"), Source: "chat"}
+	overlap := false
+	prior := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) {
+		if overlap || tx.metadataCommitStamps[ws] == nil {
+			return
+		}
+		overlap = true
+		if err := view.AppendDocumentAttachment(ctx, ws, fencedAttachmentID, "local", func(data *domain.Bootstrap) error {
+			return appendFencedFile(t, data, "local")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	defer f.db.commitHooks.Store(prior)
+	create(input)
+	f.db.commitHooks.Store(prior)
+	if !overlap || view.coordinator != nil || !view.WorkspaceUnpublished(ws) || !view.installedBehind(ws) {
+		t.Fatal("expected a standalone copy awaiting refresh")
+	}
+	retry := input
+	retry.ID = idgen.New("ask_")
+	create(retry)
+	create(input)
+	for id, want := range map[string]int{input.ID: 1, retry.ID: 0} {
+		if events, err := f.Events(t.Context(), id); err != nil || len(events) != want {
+			t.Errorf("events=%d want=%d err=%v", len(events), want, err)
+		}
+		if audit, err := f.ListAuditEntries(t.Context(), f.data.Workspace.ID, AuditQuery{ResourceID: id}); err != nil || len(audit) != want {
+			t.Errorf("audit=%d want=%d err=%v", len(audit), want, err)
+		}
+	}
+	var matches int
+	for _, ask := range storedState(t, f.SQLiteStore, ws).Asks {
+		if ask.IssueID == input.IssueID {
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("stored %d Asks for one issue", matches)
+	}
+}

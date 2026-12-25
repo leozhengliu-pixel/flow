@@ -80,7 +80,7 @@ func readDocumentPointBase(ctx context.Context, owner *ResourceRead, source *met
 	base := &documentPointBase{best: -1}
 	target := reflect.ValueOf(&base.data).Elem()
 	for _, name := range documentUpdateCallbackFields {
-		if request.InstalledCopy && (name == "members" || name == "teamMembers" || name == "auditLog" || name == "favorites") {
+		if installedSave && (name == "members" || name == "teamMembers" || name == "auditLog" || name == "favorites") {
 			continue // A text save reads live memberships and appends its own audit entry.
 		}
 		index, _, ok := metadataLogicalField(name)

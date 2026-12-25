@@ -374,6 +374,9 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			capture.ownAdvance = 1
 		}
 	}
+	// Keep the keys through COMMIT even for workspaces without a
+	// publication stamp. SQLite can flush and detach this map below.
+	revisions := tx.cacheRevisions
 	if lateJournal {
 		// SQLite has one writer. After audit/count work and the copy's stamp
 		// read, bounded maintenance can also flush queued cache revisions.
@@ -396,9 +399,10 @@ func (tx *sqlTx) commitChecked(install, check func() error) (err error) {
 			return err
 		}
 	}
-	// Keep the keys through COMMIT. Some writers advance workspaces
-	// for which they have no publication stamp.
-	revisions := tx.cacheRevisions
+	if revisions == nil {
+		// The journal can queue the first revision itself.
+		revisions = tx.cacheRevisions
+	}
 	if err := tx.flushCacheRevisions(); err != nil {
 		_ = tx.Rollback()
 		if write != nil {

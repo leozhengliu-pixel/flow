@@ -1423,6 +1423,19 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 	residency := s.metadataResidency
 	residency.mu.Lock()
 	current := residency.logical[workspace]
+	// A later record write may have installed a newer copy without updating its policy.
+	newer := current != nil && metadataStampPrecedes(stamp, current.committedStamp())
+	drop := len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) ||
+		metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
+		len(sources) == 0 && current != nil && (newer ||
+			stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
+	// A refused optimistic snapshot remains owned by its caller for
+	// cleanup. Retrying must leave the winning policy and source intact.
+	if snapshot && expected != nil && (current != expected || drop || newer) {
+		residency.mu.Unlock()
+		s.mu.Unlock()
+		return errResidentReloadRace
+	}
 	if expected != nil && current != expected {
 		residency.mu.Unlock()
 		s.mu.Unlock()
@@ -1431,12 +1444,6 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		}
 		return nil
 	}
-	// A later record write may have installed a newer copy without updating its policy.
-	newer := current != nil && metadataStampPrecedes(stamp, current.committedStamp())
-	drop := len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) ||
-		metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
-		len(sources) == 0 && current != nil && (newer ||
-			stamp == current.committedStamp() && (current.behind.Load() || current.Stamp() != stamp))
 	// A migration sampled its stamp before commit. Even an intervening
 	// exact install can predate that commit when the staged policy loses.
 	if head == stagedPolicyHead && current != nil {
