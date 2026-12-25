@@ -1355,6 +1355,17 @@ type metadataRecordChange struct {
 // record another write deleted meanwhile is left out, and a value both
 // changed fails the write with a *metadataConflictError.
 func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, changes []metadataRecordChange) error {
+	// A settings cascade deletes retired cycles before writing the new
+	// settings. Include deletions in the canonical row pass as well.
+	if tx.dialect != "sqlite" && slices.ContainsFunc(changes, func(c metadataRecordChange) bool { return c.drop && c.field == "cycles" }) {
+		keys := make([]RecordKey, 0, len(changes))
+		for _, change := range changes {
+			keys = append(keys, RecordKey{change.field, change.key})
+		}
+		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+			return err
+		}
+	}
 	order := make([]int, 0, len(changes))
 	for index, change := range changes {
 		if !change.drop {
@@ -1381,6 +1392,18 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 		}
 		if !bytes.Equal(raw, change.raw) {
 			change.raw, change.merged = raw, true
+		}
+	}
+	// A project fence holds these counters while checking policy. Reserve
+	// them in field order before the first policy-changing statement.
+	if tx.dialect != "sqlite" && (tx.database.journalReady.Load() || tx.captureApplication()) && len(changes) > 1 {
+		for _, field := range orderedFenceableFields {
+			if !slices.ContainsFunc(order, func(i int) bool { return !skipped[i] && changes[i].field == field }) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,0) ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version", workspace, field); err != nil {
+				return err
+			}
 		}
 	}
 	upserts := make([]metadataRecordChange, 0, len(changes))
