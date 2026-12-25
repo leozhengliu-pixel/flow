@@ -201,7 +201,12 @@ func TestToolRequestWriteRefusal(t *testing.T) {
 
 func toolDocumentCall(t *testing.T, s *server, actor mcpActor, key string) map[string]any {
 	t.Helper()
-	ctx := mcpRouteContext(t.Context(), actor)
+	return toolDocumentCallIn(t, t.Context(), s, actor, key)
+}
+
+func toolDocumentCallIn(t *testing.T, parent context.Context, s *server, actor mcpActor, key string) map[string]any {
+	t.Helper()
+	ctx := mcpRouteContext(parent, actor)
 	ctx, _ = store.WithInteractiveWrite(ctx, time.Time{})
 	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
 	w := httptest.NewRecorder()
@@ -245,20 +250,83 @@ func TestToolRequestSlowLog(t *testing.T) {
 
 func TestToolRequestCreateRetry(t *testing.T) {
 	s, actor := toolWaitFixture(t)
+	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Time{})
+	mcpSuccessfulReceipt(t, toolDocumentCallIn(t, ctx, s, actor, "first"))
 	refuseToolWrite(s)
 	defer s.store.SetWorkspaceCoordinator(nil)
-	first := toolDocumentCall(t, s, actor, "retry")
-	if message := mcpToolErrorText(t, first); !strings.Contains(message, "busy") {
-		t.Fatalf("expected a busy refusal: %s", message)
+	first := toolDocumentCallIn(t, ctx, s, actor, "retry")
+	if message := mcpToolErrorText(t, first); !strings.Contains(message, "busy") || !strings.Contains(message, "not saved") {
+		t.Errorf("expected a busy refusal: %s", message)
 	}
 	s.store.SetWorkspaceCoordinator(nil)
-	second := toolDocumentCall(t, s, actor, "retry")
+	second := toolDocumentCallIn(t, ctx, s, actor, "retry")
 	if result := mcpSuccessfulReceipt(t, second); result["id"] == nil {
 		t.Fatal("retry did not create a document")
 	}
 }
 
 func TestToolRequestCreateAfterCommit(t *testing.T) {
+	t.Run("concurrent calls", func(t *testing.T) {
+		s, actor := toolWaitFixture(t)
+		s.toolCallLimiter = newToolCallLimiter(1)
+		ctx, _ := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{})
+		committed, finish := make(chan struct{}), make(chan struct{})
+		s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+			if err := apply(); err != nil {
+				return err
+			}
+			close(committed)
+			<-finish
+			return nil
+		}))
+		defer s.store.SetWorkspaceCoordinator(nil)
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.callFlowTool(ctx, actor, "save_document", map[string]any{"title": "first"})
+			done <- err
+		}()
+		select {
+		case <-committed:
+		case err := <-done:
+			t.Fatalf("first call returned before commit: %v", err)
+		}
+		defer store.SetInteractiveWriteAdmissionBudgetForTesting(30 * time.Millisecond)()
+		_, err := s.callFlowTool(ctx, actor, "save_document", map[string]any{"title": "second"})
+		close(finish)
+		if first := <-done; first != nil {
+			t.Fatal(first)
+		}
+		if !errors.Is(err, errToolSlotBusy) || !strings.Contains(err.Error(), "not saved") {
+			t.Fatalf("concurrent refusal: %v", err)
+		}
+	})
+	t.Run("nested read", func(t *testing.T) {
+		s, actor := toolWaitFixture(t)
+		ctx, _, end := store.WithLegacyViewBusyRecorder(t.Context())
+		defer end()
+		s.store.SetLegacyViewQueueForTesting(0, time.Minute)
+		s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(ctx context.Context, _ string, apply func() error) error {
+			if err := apply(); err != nil {
+				return err
+			}
+			release := sync.OnceFunc(s.store.HoldLegacyViewLaneForTesting())
+			defer release()
+			defer time.AfterFunc(2*time.Second, release).Stop()
+			_, err := s.callFlowTool(ctx, actor, "list_issues", map[string]any{})
+			if !errors.Is(err, store.ErrColdMetadataBusy) {
+				t.Fatalf("nested read: %v", err)
+			}
+			return err
+		}))
+		defer s.store.SetWorkspaceCoordinator(nil)
+		if message := mcpToolErrorText(t, toolDocumentCallIn(t, ctx, s, actor, "nested")); strings.Contains(message, "not saved") {
+			t.Fatal(message)
+		}
+		s.store.SetWorkspaceCoordinator(nil)
+		if message := mcpToolErrorText(t, toolDocumentCallIn(t, ctx, s, actor, "nested")); message != createPendingMessage {
+			t.Fatal(message)
+		}
+	})
 	s, actor := toolWaitFixture(t)
 	// A second step can be refused after the create has already committed.
 	committed := false

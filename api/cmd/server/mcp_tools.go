@@ -23,6 +23,7 @@ import (
 // callFlowTool runs a Flow tool for MCP clients and the built-in agent, and
 // logs failures (they don't go through an HTTP route of their own).
 func (s *server) callFlowTool(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
+	ctx = store.WithToolWriteOutcome(ctx)
 	// A model or client can send NUL in any text argument (see json_nul.go).
 	stripArgumentNUL(args)
 	if mcpPatchNotAList(args) {
@@ -70,7 +71,7 @@ func logToolFailure(ctx context.Context, name string, started time.Time, err err
 	}
 	tool := logToolName(name)
 	logger.WarnContext(ctx, "flow tool failed", "tool", tool, "duration_ms", time.Since(started).Milliseconds(), "cause", requestErrorCode(err))
-	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.WriteAdmissionFrom(ctx).MayHaveCommitted() {
+	if agentChangeToolAccess()[tool] == "write" && refusedWrite(err) && !store.WriteMayHaveCommitted(ctx) {
 		stage, cause := writeRefusalStage(err)
 		telemetry.RecordWriteRefusal(ctx, stage, cause)
 		logger.WarnContext(ctx, "write refused", "tool", tool, "stage", stage.String(), "cause", requestErrorCode(err))

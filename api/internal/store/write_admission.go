@@ -132,10 +132,35 @@ func writeLockHeld(ctx context.Context) bool {
 	return false
 }
 
-// MayHaveCommitted reports whether a write in this request reached COMMIT
-// without a confirmed rollback. A later refusal can concern only one step.
-func (a *WriteAdmission) MayHaveCommitted() bool {
-	return a != nil && a.mayHaveCommitted.Load()
+type toolWriteOutcomeKey struct{}
+
+// WithToolWriteOutcome tracks commits for one call. Sibling calls on the
+// same request get independent marks. Nested tools share the outer mark.
+func WithToolWriteOutcome(ctx context.Context) context.Context {
+	if ctx.Value(toolWriteOutcomeKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
+}
+
+func writeCommitMark(ctx context.Context) *atomic.Bool {
+	if ctx == nil {
+		return nil
+	}
+	if mark, ok := ctx.Value(toolWriteOutcomeKey{}).(*atomic.Bool); ok {
+		return mark
+	}
+	if admission := WriteAdmissionFrom(ctx); admission != nil {
+		return &admission.mayHaveCommitted
+	}
+	return nil
+}
+
+// WriteMayHaveCommitted reports whether a step of this tool call or REST
+// request reached COMMIT without a confirmed rollback.
+func WriteMayHaveCommitted(ctx context.Context) bool {
+	mark := writeCommitMark(ctx)
+	return mark != nil && mark.Load()
 }
 
 // Deadline is when the write stops waiting for admission.

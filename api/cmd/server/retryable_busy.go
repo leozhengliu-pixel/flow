@@ -68,9 +68,9 @@ func writeMayHaveCommitted(w http.ResponseWriter) bool {
 	for {
 		switch writer := w.(type) {
 		case *toolRecorder:
-			return store.WriteAdmissionFrom(writer.request.Context()).MayHaveCommitted()
+			return store.WriteMayHaveCommitted(writer.request.Context())
 		case *writeAdmissionWriter:
-			return writer.admission.MayHaveCommitted()
+			return store.WriteMayHaveCommitted(writer.ctx)
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = writer.Unwrap()
 		default:

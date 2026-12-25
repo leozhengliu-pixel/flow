@@ -1373,6 +1373,7 @@ func (s *server) agentToolRequiresApproval(name string) bool {
 // token or an application agent. Its error text reaches the model and the
 // chat, so a database or driver error is replaced (publicToolError).
 func (s *server) executeAgentTool(r *http.Request, data domain.Bootstrap, call domain.AgentToolCall) ([]byte, error) {
+	r = r.WithContext(store.WithToolWriteOutcome(r.Context()))
 	if err := normalizeAgentToolArguments(&call); err != nil {
 		return nil, err
 	}

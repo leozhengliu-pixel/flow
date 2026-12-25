@@ -521,8 +521,9 @@ func (e *toolInternalError) Error() string {
 }
 
 type toolBusyError struct {
-	message string
-	cause   error
+	afterCommit bool
+	message     string
+	cause       error
 }
 
 func (e *toolBusyError) Error() string {
@@ -540,14 +541,21 @@ func publicToolError(ctx context.Context, tool string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if agentChangeToolAccess()[agentToolBaseName(tool)] == "write" && refusedWrite(err) && !store.WriteAdmissionFrom(ctx).MayHaveCommitted() {
+	// A caller may sanitize the result again outside the tool's context.
+	if errors.As(err, &busy) && busy.afterCommit {
+		return err
+	}
+	if agentChangeToolAccess()[agentToolBaseName(tool)] == "write" && refusedWrite(err) {
+		if store.WriteMayHaveCommitted(ctx) {
+			return &toolBusyError{cause: err, afterCommit: true}
+		}
 		message := writeLockBusyMessage
 		if errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) {
 			message = metadataWorkRefusedMessage
 		}
 		return &toolBusyError{cause: err, message: message}
 	}
-	if errors.As(err, &busy) {
+	if busy != nil {
 		return err
 	}
 	var projection workspaceProjectionError
@@ -642,6 +650,7 @@ func mcpStructuredContent(raw json.RawMessage, extra map[string]any) any {
 // callMCPRunTool answers tools/call for an agent run token. An Idempotency-Key header (the worker sends
 // "<runId>:<toolUseId>") makes a retried write return the first result instead of writing twice.
 func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, grant *agentRunGrant, tool flowMCPTool, args map[string]any, readonly bool) {
+	r = r.WithContext(store.WithToolWriteOutcome(r.Context()))
 	if !grant.allows(s, tool, readonly) {
 		err := fmt.Errorf("%s is not available to this agent run", tool.Name)
 		s.recordAgentRunFlowWrite(r.Context(), grant.run, tool.Name, nil, nil, agentWriteNotRun, err.Error())
