@@ -10,7 +10,7 @@ func TestEditorSaveDeadlineAtCommit(t *testing.T) {
 	f, view, ws := coldIncrementalFixture(t)
 	for _, source := range []string{"session", "admission"} {
 		t.Run(source, func(t *testing.T) {
-			tx := projectSplitTx(t, f)
+			tx := beginFenceTx(t, f.SQLiteStore)
 			ctx := t.Context()
 			stamp, err := readMetadataStamp(ctx, tx, ws)
 			if err != nil {

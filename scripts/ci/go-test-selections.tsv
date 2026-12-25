@@ -801,8 +801,10 @@ dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPinnedCommitRaces
+dialect	./cmd/server	TestPinnedRequestParity
 dialect	./cmd/server	TestPinnedRequestStateChanges
 dialect	./cmd/server	TestPinnedRequestStatements
+dialect	./cmd/server	TestPinnedSaveAdmission
 dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointProjectCreateCredentialBoundary
 dialect	./cmd/server	TestPointProjectResourceCredentialBoundary

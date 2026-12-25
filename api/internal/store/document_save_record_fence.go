@@ -395,6 +395,10 @@ func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx)
 	} else if err != nil {
 		return err
 	}
+	// A browser actor needs both a current account and an active membership.
+	if e.profile.request.EditorSessionToken != "" && (!user.Active || user.Deleted || user.ID != actor.ID) {
+		return ErrAuthForbidden
+	}
 	user.Via = actor.Via
 	e.actor = mutationInputActor(user)
 	data.Viewer, data.ViewerRole, data.TeamMembers, data.ViewerTeamIDs = e.actor, role, teams, nil

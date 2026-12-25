@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -398,7 +397,7 @@ func TestPinnedCommitRaces(t *testing.T) {
 		w := d.save(t.Context(), shortSign, `{"title":"Must not commit"}`)
 		restoreShort()
 		if !shortened.Load() || w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("Set-Cookie"), sessionCookieName+"=;") {
-			t.Fatalf("shortened=%t status=%d cookie=%q body=%s", shortened.Load(), w.Code, w.Header().Get("Set-Cookie"), w.Body.String())
+			t.Fatalf("shortened=%t status=%d body=%s", shortened.Load(), w.Code, w.Body.String())
 		}
 		saved := authRequest[domain.Document](t, f.admin, http.MethodGet, f.host.URL+"/api/documents/"+f.doc.ID, nil, ws, http.StatusOK)
 		if saved.Title != "Initial doc" {

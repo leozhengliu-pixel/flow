@@ -48,7 +48,7 @@ func pinnedRequestWorkspace(t *testing.T, mode string, linked bool) *pinnedReque
 		redis := miniredis.RunT(t)
 		c, err := coordination.Open(t.Context(), coordination.Config{
 			Mode: "standalone", Addrs: []string{redis.Addr()},
-			Prefix:         fmt.Sprintf("pinned-steps-%d", time.Now().UnixNano()),
+			Prefix:         fmt.Sprintf("pinned-requests-%d", time.Now().UnixNano()),
 			ConnectTimeout: time.Second, LockTTL: 5 * time.Second, LockWait: 5 * time.Second,
 		})
 		if err != nil {
@@ -105,7 +105,6 @@ func pinnedRequestWorkspace(t *testing.T, mode string, linked bool) *pinnedReque
 	if linked {
 		issue = authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+"/api/issue-records/"+issue.ID,
 			map[string]any{"subscriberIds": []string{f.data.Viewer.ID, editor.ID}}, ws, http.StatusOK)
-
 	}
 	if err := repo.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
 		t.Fatal(err)
@@ -284,6 +283,181 @@ func TestPinnedRequestStatements(t *testing.T) {
 			t.Logf("%s %d statements, limit %d", f.config.Driver, got, limit)
 			if got > limit {
 				t.Errorf("%d statements, want at most %d: %s", got, limit, sites)
+			}
+		})
+	}
+}
+
+func TestPinnedRequestParity(t *testing.T) {
+	for _, mode := range []string{"redis", "solo"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newPinnedRequestFixture(t, mode)
+			ctx := t.Context()
+			ws, wsID := f.data.Workspace.URLKey, f.data.Workspace.ID
+			db := (&scaleDatabase{config: f.config}).sqlDB(t)
+			defer db.Close()
+			q := func(query string) string { return pinnedRequestRebind(f.config.Driver, query) }
+			each := func(query string, scan func(*sql.Rows) error, args ...any) {
+				t.Helper()
+				rows, err := db.QueryContext(ctx, q(query), args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				for rows.Next() {
+					if err := scan(rows); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliveries := func(kind string) int {
+				t.Helper()
+				var total int
+				if err := db.QueryRowContext(ctx, q(`SELECT COUNT(*) FROM webhook_deliveries WHERE workspace_key=? AND webhook_id=? AND event_type=? AND action='update'`), ws, f.webhook.ID, kind).Scan(&total); err != nil {
+					t.Fatal(err)
+				}
+				return total
+			}
+			path := "/api/documents/" + f.doc.ID
+			initial := decodeRecorder[domain.Document](t, f.get(ctx, path), http.StatusOK)
+			events, journal, notices := f.maxEventSeq(t), f.maxJournalSeq(t), f.noticeOccurrences(t)
+			webhooks := map[string]int{"Document": deliveries("Document") + 2, "Issue": deliveries("Issue") + 1, "Project": deliveries("Project") + 1}
+			first := decodeRecorder[domain.Document](t, f.patch(ctx, path, `{"title":"Saved once","content":"Updated body one"}`), http.StatusOK)
+			if first.ID != f.doc.ID || first.Title != "Saved once" || first.Content != "Updated body one" || first.Version != initial.Version+1 {
+				t.Fatalf("first save %+v", first)
+			}
+			checkDoc := func(doc domain.Document) {
+				t.Helper()
+				if doc.ID != f.doc.ID || doc.Title != "Saved twice" || doc.Content != "Updated body two" || doc.Version != initial.Version+2 {
+					t.Fatalf("second document %+v", doc)
+				}
+			}
+			checkDoc(decodeRecorder[domain.Document](t, f.patch(ctx, path, `{"title":"Saved twice","content":"Updated body two"}`), http.StatusOK))
+			checkDoc(decodeRecorder[domain.Document](t, f.get(ctx, path), http.StatusOK))
+			list := decodeRecorder[struct{ Items []domain.Project }](t, f.get(ctx, "/api/projects"), http.StatusOK)
+			found := false
+			for _, item := range list.Items {
+				if item.ID == f.project.ID && item.Name == "Linked project" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("linked project missing")
+			}
+			issue := decodeRecorder[domain.Issue](t, f.patch(ctx, "/api/issue-records/"+f.issue.ID, `{"title":"Edited issue title"}`), http.StatusOK)
+			if issue.ID != f.issue.ID || issue.Title != "Edited issue title" || issue.Version != f.issue.Version+1 {
+				t.Fatalf("issue %+v", issue)
+			}
+			project := decodeRecorder[domain.Project](t, f.patch(ctx, "/api/projects/"+f.project.ID, `{"summary":"Edited project summary"}`), http.StatusOK)
+			if project.ID != f.project.ID || project.Summary != "Edited project summary" {
+				t.Fatalf("project %+v", project)
+			}
+			f.drainEvents(t)
+			read := func(field, id string, out any) {
+				t.Helper()
+				var data []byte
+				if err := db.QueryRowContext(ctx, q(`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`), ws, field, id).Scan(&data); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stored domain.Document
+			read("documents", f.doc.ID, &stored)
+			if stored.ID != f.doc.ID || stored.Version != initial.Version+2 || stored.Title != "Saved twice" {
+				t.Fatalf("stored document %+v", stored)
+			}
+			var linked domain.Project
+			read("projects", f.project.ID, &linked)
+			title := ""
+			for _, r := range linked.Resources {
+				if r.ID == f.doc.ID {
+					title = r.Title
+				}
+			}
+			if linked.Summary != project.Summary || title != "Saved twice" {
+				t.Fatalf("stored project %+v", linked)
+			}
+			var version int64
+			if err := db.QueryRowContext(ctx, q(`SELECT title,version FROM issue_records WHERE workspace_key=? AND id=?`), ws, f.issue.ID).Scan(&title, &version); err != nil || title != issue.Title || version != issue.Version {
+				t.Fatalf("stored issue %q v%d err=%v", title, version, err)
+			}
+
+			want := map[string]int{"document.updated/" + f.doc.ID: 2, "issue.updated/" + f.issue.ID: 1, "project.updated/" + f.project.ID: 1}
+			each(`SELECT seq,event_type,aggregate_id,payload FROM domain_events WHERE workspace_id=? AND (seq IS NULL OR seq>?) ORDER BY seq`, func(rows *sql.Rows) error {
+				var seq int64
+				var kind, id string
+				var raw []byte
+				if err := rows.Scan(&seq, &kind, &id, &raw); err != nil {
+					return err
+				}
+				events++
+				if seq != events {
+					t.Errorf("event number %d want %d", seq, events)
+				}
+				k := kind + "/" + id
+				if _, ok := want[k]; ok {
+					if !json.Valid(raw) {
+						t.Errorf("invalid payload %s", k)
+					}
+					want[k]--
+				}
+				return nil
+			}, wsID, events)
+			for k, n := range want {
+				if n != 0 {
+					t.Errorf("event %s count off by %d", k, n)
+				}
+			}
+			records := map[string]int{}
+			each(`SELECT seq,payload FROM record_journal WHERE workspace_id=? AND (seq IS NULL OR seq>?) ORDER BY seq`, func(rows *sql.Rows) error {
+				var seq int64
+				var raw []byte
+				if err := rows.Scan(&seq, &raw); err != nil {
+					return err
+				}
+				var change store.CommittedChange
+				if err := json.Unmarshal(raw, &change); err != nil {
+					return err
+				}
+				for _, r := range change.Records {
+					if !r.Deleted {
+						records[r.Key.Kind+"/"+r.Key.ID]++
+					}
+				}
+				return nil
+			}, wsID, journal)
+			for key, n := range map[string]int{"documents/" + f.doc.ID: 2, "issues/" + issue.ID: 1, "projects/" + project.ID: 3} {
+				if records[key] != n {
+					t.Errorf("journal %s got %d want %d", key, records[key], n)
+				}
+			}
+			for kind, n := range webhooks {
+				if got := deliveries(kind); got != n {
+					t.Errorf("%s webhook deliveries %d want %d", kind, got, n)
+				}
+			}
+			notified := false
+			each(`SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification'`, func(rows *sql.Rows) error {
+				var raw []byte
+				if err := rows.Scan(&raw); err != nil {
+					return err
+				}
+				var n domain.Notification
+				if err := json.Unmarshal(raw, &n); err != nil {
+					return err
+				}
+				if n.RecipientID == f.editor.ID && n.Type == notificationDocumentChanges && n.Actor.ID == f.data.Viewer.ID {
+					notified = true
+				}
+				return nil
+			}, ws)
+			if !notified || f.noticeOccurrences(t) <= notices {
+				t.Error("watcher document change notice missing")
 			}
 		})
 	}
