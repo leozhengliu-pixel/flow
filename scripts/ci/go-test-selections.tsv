@@ -600,6 +600,7 @@ dialect	./cmd/server	TestProjectEditTeamAccessChange
 dialect	./cmd/server	TestProjectEditWithoutAccess
 dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
+dialect	./cmd/server	TestProjectPageIssueCounts
 dialect	./cmd/server	TestProjectProgressHistoryAuthorization
 dialect	./cmd/server	TestProjectTemplateLargeReadOutcomes
 dialect	./cmd/server	TestProjectTemplateListDifferential
