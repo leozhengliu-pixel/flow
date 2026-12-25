@@ -906,6 +906,11 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	buildLogical := r.requireCoverage || len(r.logical) != 0
 	viewerCost := r.policy[""]
 	beforeMarks := r.markSequence
+	beforeFailures := make(map[string]any)
+	r.journalRepairFailed.Range(func(key, failure any) bool {
+		beforeFailures[key.(string)] = failure
+		return true
+	})
 	r.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
@@ -1115,16 +1120,16 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 		return r.logical[key] == nil || old != nil && old.Stamp().workspaceID != r.logical[key].Stamp().workspaceID
 	}
 	maps.DeleteFunc(r.documentDisplay, func(key string, _ *documentDisplayMemo) bool { return retired(key) })
-	r.journalRepairFailed.Range(func(key, _ any) bool {
-		if retired(key.(string)) {
-			r.journalRepairFailed.Delete(key)
+	// A reader can record a newer failure with or without a new mark.
+	for key, failure := range beforeFailures {
+		if retired(key) {
+			r.journalRepairFailed.CompareAndDelete(key, failure)
 		}
-		return true
-	})
+	}
 	r.unpublished.Range(func(k, value any) bool {
 		key, mark := k.(string), value.(*unpublishedWrite)
 		if retired(key) && mark.sequence <= beforeMarks {
-			r.forgetWorkspaceMemos(key, sources[key] != nil)
+			r.forgetUnpublishedMark(key, sources[key] != nil)
 		} else if r.logical[key] != nil && (sources[key] == nil || retired(key)) && !mark.passive {
 			r.wakeRepair(key)
 		}
