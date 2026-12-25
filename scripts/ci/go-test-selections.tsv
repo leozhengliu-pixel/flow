@@ -2767,6 +2767,7 @@ dialect	./internal/store	TestPointProjectArchiveBatch
 dialect	./internal/store	TestPointProjectArchiveFallbackSettingsChange
 dialect	./internal/store	TestPointProjectArchiveImportedAggregate
 dialect	./internal/store	TestPointProjectArchiveInlineDuplicates
+dialect	./internal/store	TestPointProjectArchiveKeepsNewerInstall
 dialect	./internal/store	TestPointProjectArchiveLateAggregate
 dialect	./internal/store	TestPointProjectArchiveLateInstall
 dialect	./internal/store	TestPointProjectArchiveMissingVersion

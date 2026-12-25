@@ -114,3 +114,38 @@ func TestPointProjectArchiveDeltaIdentity(t *testing.T) {
 		t.Fatal("project can contain nested entities")
 	}
 }
+
+func TestPointProjectArchiveKeepsNewerInstall(t *testing.T) {
+	peer, view, workspace, snapshot, now := archiveProjectFixture(t, 1)
+	if err := peer.ArchiveStaleProjects(t.Context(), workspace, snapshot, now); err != nil {
+		t.Fatal(err)
+	}
+	current := coldIncrementalReloadedView(t, peer, workspace)
+	newer, err := current.retainMetadataLogicalSource(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newer.Release()
+	installed := false
+	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+		if installed || !strings.HasPrefix(query, "SELECT m.generation,v.version,e.epoch,") {
+			return
+		}
+		if err := newer.Retain(); err != nil {
+			t.Fatal(err)
+		}
+		view.installMetadataLogicalSource(workspace, newer)
+		installed = true
+	})
+	if err := view.ArchiveStaleProjects(ctx, workspace, snapshot, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := view.retainMetadataLogicalSource(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Release()
+	if !installed || got != newer || got.behind.Load() {
+		t.Fatal("empty archive must preserve the intervening install")
+	}
+}
