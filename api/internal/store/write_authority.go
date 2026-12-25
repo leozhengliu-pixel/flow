@@ -207,11 +207,22 @@ func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode 
 	}
 	err := scan()
 	if errors.Is(err, sql.ErrNoRows) {
+		const create = "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING"
 		if mode == authzEpochSharedNoWait && tx.dialect != "sqlite" {
+			// INSERT has no NOWAIT. Release every Pulse lock first and
+			// bound a concurrent first insert, then recheck the winner.
+			if err := tx.Rollback(); err != nil {
+				return "", err
+			}
+			short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+			if _, err := tx.database.ExecContext(short, create, workspaceID); err != nil && short.Err() == nil {
+				return "", err
+			}
 			return "", ErrConcurrentWrite
 		}
 		// A missing row cannot be locked. Create it, then lock the winner's.
-		if _, err = tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err == nil {
+		if _, err = tx.ExecContext(ctx, create, workspaceID); err == nil {
 			err = scan()
 		}
 	}
