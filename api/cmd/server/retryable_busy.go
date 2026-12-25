@@ -50,6 +50,13 @@ func setRetryAfter(w http.ResponseWriter, delay time.Duration) bool {
 	return true
 }
 
+// A checkpoint client uses Retry-After on a 503 to repeat its write.
+func setStoreRetryAfter(w http.ResponseWriter, err error, delay time.Duration) {
+	if !store.MayHaveCommitted(err) {
+		setRetryAfter(w, delay)
+	}
+}
+
 // writeStoreBusy writes the shared 503 for a known transient store failure.
 // Connection loss can also happen after a write was sent.
 func writeStoreBusy(w http.ResponseWriter, err error) bool {
@@ -62,7 +69,7 @@ func writeStoreBusy(w http.ResponseWriter, err error) bool {
 			slog.WarnContext(r.Context(), "database unavailable",
 				"request_id", serverRequestIDFrom(r.Context()), "cause", requestErrorCode(err))
 		}
-		setRetryAfter(w, retryAfter)
+		setStoreRetryAfter(w, err, retryAfter)
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 		return true
 	}
@@ -70,7 +77,7 @@ func writeStoreBusy(w http.ResponseWriter, err error) bool {
 		if errors.Is(err, store.ErrWriteLockBusy) {
 			writeError(w, http.StatusServiceUnavailable, "The workspace is busy saving other changes")
 		} else {
-			(&metadataReadGate{}).busy(w, retryAfter)
+			writeError(w, http.StatusServiceUnavailable, metadataReadBusyMessage)
 		}
 		return true
 	}
@@ -199,15 +206,16 @@ func storeReadRetryAfter(err error) time.Duration {
 // SCIM and OAuth keep their own error bodies. An exchange that exhausted
 // its database retries can carry both a busy error and a write conflict.
 func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
-	if setRetryAfter(w, storeReadRetryAfter(err)) {
+	if delay := storeReadRetryAfter(err); delay > 0 {
+		setStoreRetryAfter(w, err, delay)
 		return http.StatusServiceUnavailable, databaseUnavailableMessage
 	}
 	if errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrMetadataWorkBudget) {
-		setRetryAfter(w, busyDeadlineRetryAfter)
+		setStoreRetryAfter(w, err, busyDeadlineRetryAfter)
 		return http.StatusServiceUnavailable, "The workspace is temporarily unavailable"
 	}
 	if errors.Is(err, store.ErrConcurrentWrite) {
-		setRetryAfter(w, busyDeadlineRetryAfter)
+		setStoreRetryAfter(w, err, busyDeadlineRetryAfter)
 		return http.StatusServiceUnavailable, store.ErrConcurrentWrite.Error()
 	}
 	return 0, ""

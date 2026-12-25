@@ -449,3 +449,13 @@ func TestUploadCommitInterruptedReplacement(t *testing.T) {
 		t.Fatalf("original bytes=%q err=%v", b, err)
 	}
 }
+
+func TestUploadCommitCheckpointResponse(t *testing.T) {
+	for _, cause := range []error{store.ErrDatabaseWriteBusy, driver.ErrBadConn, context.DeadlineExceeded} {
+		w := httptest.NewRecorder()
+		writeDocumentCheckpointError(w, errors.Join(store.ErrCommitOutcomeUnknown, cause))
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), "not saved") {
+			t.Errorf("%v: status=%d header=%v body=%s", cause, w.Code, w.Header(), w.Body)
+		}
+	}
+}
