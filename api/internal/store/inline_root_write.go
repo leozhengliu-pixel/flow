@@ -565,19 +565,18 @@ func (s *SQLiteStore) writeStreamedMetadataSlowFieldsRoot(ctx context.Context, t
 			wanted[key] = value
 		}
 	}
-	selectedShapes := map[string]string{}
+	syncWanted, syncNames := largeRowSyncFields(ctx, wanted, names)
+	if err := syncMetadataDelta(withLegacyMetadataDeltaReadBudget(ctx, owner), tx, workspace, refs, shapes, partShapes, syncWanted, syncNames, knownRecords); err != nil {
+		return err
+	}
 	patch := map[string]json.RawMessage{}
 	for _, name := range names {
 		patch[name] = partRoot[name]
 		if shape, exists := partShapes[name]; exists {
-			selectedShapes[name], shapes[name] = shape, shape
+			shapes[name] = shape
 		} else {
 			delete(shapes, name)
 		}
-	}
-	syncWanted, syncNames := largeRowSyncFields(ctx, wanted, names)
-	if err := syncMetadataRecords(withLegacyMetadataDeltaReadBudget(ctx, owner), tx, workspace, refs, selectedShapes, syncWanted, syncNames, knownRecords); err != nil {
-		return err
 	}
 	manifest, err := encodeOwnedMetadataRecord(ctx, owner, reflect.ValueOf(shapes))
 	if err != nil {

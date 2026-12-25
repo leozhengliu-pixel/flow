@@ -358,7 +358,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			shapes[name] = shape
 		}
 	}
-	if err := syncMetadataRecords(ctx, tx, workspace, refs, shapes, wanted, names, knownRecords); err != nil {
+	if err := syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, wanted, names, knownRecords); err != nil {
 		return false, err
 	}
 	patchRoot := func(root map[string]json.RawMessage, storedShapes map[string]string) ([]byte, error) {
@@ -414,6 +414,53 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	tx.metadataWritten = true
 	_, err = tx.ExecContext(ctx, `UPDATE workspace_states SET workspace_id=?,data=?,updated_at=? WHERE workspace_key=?`, after.Workspace.ID, raw, formatStoredTime(time.Now()), workspace)
 	return true, err
+}
+
+// Moving a field into the root replaces even the entries unchanged by
+// this edit. Check their locked values before deleting any of the rows.
+func syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
+	var moving []string
+	for _, name := range names {
+		if prior[name] != "" && shapes[name] == "" {
+			moving = append(moving, name)
+		}
+	}
+	slices.Sort(moving)
+	for _, name := range moving {
+		stored := storedMetadataRecordMap(tx.dialect, known)
+		var keys []string
+		for key := range stored {
+			if key.field == name {
+				keys = append(keys, key.key)
+			}
+		}
+		slices.Sort(keys)
+		table, order := metadataRowLockOrder(tx.dialect)
+		locked, err := queryStrings(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND field=? ORDER BY "+order+" LIMIT ?"+fenceLock(tx, true), workspace, name, len(keys)+1)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(keys, locked) {
+			return ErrConcurrentWrite
+		}
+		rows, err := lockStoredMetadataRecords(ctx, tx, workspace, name, keys)
+		if err != nil {
+			return err
+		}
+		if len(rows) != len(keys) {
+			return ErrConcurrentWrite
+		}
+		for key, raw := range rows {
+			same, err := compareLegacyDeltaRecord(ctx, legacyMetadataDeltaOwner(ctx), tx, refs, name, raw, stored[metadataRecordKey{name, key}].data)
+			if err != nil {
+				return err
+			}
+			if !same {
+				return ErrConcurrentWrite
+			}
+		}
+	}
+	return syncMetadataRecords(ctx, tx, workspace, refs, shapes, wanted, names, known)
 }
 
 func splitMetadataImage(ctx context.Context, owner *ResourceRead, value reflect.Value, pageLimited bool) (map[string]json.RawMessage, map[string]string, map[metadataRecordKey]metadataRecord, error) {
