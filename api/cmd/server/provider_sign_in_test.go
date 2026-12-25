@@ -315,10 +315,10 @@ func TestGlobalOIDCRoleAfterSuspension(t *testing.T) {
 		if err := repo.SuspendMember(ctx, workspaces[0], user.ID); err != nil {
 			t.Fatal(err)
 		}
-		// The session already has its workspace list when the provider is recorded.
+		// Suspend one of the listed memberships just before its role check.
 		suspended := false
-		call := store.WithSQLStatementObserver(ctx, func(query string) {
-			if !suspended && strings.HasPrefix(query, "INSERT INTO auth_session_security") && strings.Contains(query, "ON CONFLICT") {
+		call := store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+			if !suspended && strings.HasPrefix(query, "SELECT role,status FROM workspace_memberships") && len(args) == 2 && args[0] == workspaces[1] && args[1] == user.ID {
 				suspended = true
 				if err := repo.SuspendMember(ctx, workspaces[1], user.ID); err != nil {
 					t.Fatal(err)
