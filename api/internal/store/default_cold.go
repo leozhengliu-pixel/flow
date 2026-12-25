@@ -952,6 +952,9 @@ func (s *SQLiteStore) dropResidentWorkspace(workspace string) {
 	r.forgetColdImage(workspace)
 	s.mu.Lock()
 	delete(s.workspaces, workspace)
+	if s.lastWorkspaceKey == workspace {
+		s.lastWorkspaceKey = firstWorkspaceKey(s.workspaces)
+	}
 	s.forgetCopyRevisionLocked(workspace)
 	r.mu.Lock()
 	source := r.logical[workspace]

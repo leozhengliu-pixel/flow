@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"testing"
 )
@@ -176,6 +178,55 @@ func TestBackgroundRepairCoverage(t *testing.T) {
 				coldIncrementalAssertExact(t, f, view, ws, "after partial snapshot")
 			} else if wakes != 0 {
 				t.Fatalf("unexpected wakes %d", wakes)
+			}
+		})
+	}
+}
+
+func removeRepairWorkspace(t *testing.T, f scaleFixture, ws string) {
+	t.Helper()
+	peer := coldIncrementalReloadedView(t, f, ws)
+	if err := peer.removeWorkspaceFromCatalog(t.Context(), WorkspacePurgeTarget{Key: ws, ID: f.data.Workspace.ID}, map[string]int64{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackgroundRepairMissingWorkspace(t *testing.T) {
+	for _, path := range []string{"reader", "worker"} {
+		t.Run(path, func(t *testing.T) {
+			f, view, ws := coldIncrementalFixture(t)
+			view.markUnpublished(ws)
+			removeRepairWorkspace(t, f, ws)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx = WithSQLStatementObserver(ctx, func(query string) {
+				if query == "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=?" {
+					if view.writeMu.TryLock() {
+						view.writeMu.Unlock()
+					} else {
+						cancel()
+					}
+				}
+			})
+			if path == "worker" {
+				if view.TrySaveCatchUp(ctx, ws) {
+					t.Fatal("worker accepted a failed confirmation")
+				}
+			} else if err := view.RefreshUnpublishedWorkspace(ctx, ws); !errors.Is(err, context.Canceled) {
+				t.Fatalf("confirmation returned %v", err)
+			}
+			if ctx.Err() == nil || !view.WorkspaceUnpublished(ws) || !view.InstalledWorkspaceForTesting(ws) {
+				t.Fatal("failed confirmation must retain the copy and its mark")
+			}
+			if path == "worker" {
+				if !view.TrySaveCatchUp(t.Context(), ws) {
+					t.Fatal("worker did not confirm removal")
+				}
+			} else if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("removed workspace returned %v", err)
+			}
+			if view.WorkspaceUnpublished(ws) || view.InstalledWorkspaceForTesting(ws) || view.HasWorkspace(ws) || view.DefaultWorkspaceKey() == ws {
+				t.Fatal("removed workspace still present")
 			}
 		})
 	}

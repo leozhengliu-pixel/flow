@@ -131,7 +131,10 @@ func (s *SQLiteStore) TrySaveCatchUp(ctx context.Context, workspace string) bool
 		r.unpublished.CompareAndSwap(workspace, mark, &unpublishedWrite{})
 		r.mu.Unlock()
 	}
-	if ctx.Err() != nil || err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.dropMissingWorkspace(ctx, workspace, true) == sql.ErrNoRows
+	}
+	if ctx.Err() != nil || err != nil {
 		return false
 	}
 	r.unpublished.CompareAndDelete(workspace, mark)
@@ -251,12 +254,6 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) {
 			err = s.ReloadWorkspace(ctx, workspace)
-			if marked && errors.Is(err, sql.ErrNoRows) {
-				// A reload reads other rows too. Confirm the workspace itself is gone.
-				if _, probe := readMetadataStamp(ctx, s.db, workspace); !errors.Is(probe, sql.ErrNoRows) {
-					return err
-				}
-			}
 			if err != nil && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				r.journalRepairFailed.Store(workspace, time.Now())
 			} else {
@@ -267,13 +264,43 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 				continue
 			}
 		}
-		if marked && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+		if errors.Is(err, sql.ErrNoRows) {
+			return s.dropMissingWorkspace(ctx, workspace, false)
+		}
+		if marked && err == nil {
 			// A write that failed to publish meanwhile left its own mark.
 			r.unpublished.CompareAndDelete(workspace, mark)
 		}
 		return err
 	}
 	return errors.Join(ErrDatabaseWriteBusy, errMutationCopyStale)
+}
+
+// A reload reads other rows too. Confirm absence on the live catalog
+// while local installations are excluded, before retiring the copy and mark.
+func (s *SQLiteStore) dropMissingWorkspace(ctx context.Context, workspace string, optional bool) error {
+	if workspaceReadPinned(ctx) {
+		return ErrPeerSnapshotRequired
+	}
+	if optional {
+		if !s.writeMu.TryLock() {
+			return errMutationCopyStale
+		}
+	} else if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer s.writeMu.Unlock()
+	_, err := readMetadataStamp(ctx, s.db, workspace)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		return errMutationCopyStale
+	}
+	if err == sql.ErrNoRows {
+		s.dropResidentWorkspace(workspace)
+	}
+	return err
 }
 
 // journalRepairPause follows a failed repair, so requests to a workspace that
