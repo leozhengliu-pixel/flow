@@ -7,13 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Realtime clients connecting with the workspace header now get the required sign-in step when the session check returns a policy refusal.
 - When permissions change during a refresh, the workspace retries interrupted updates and saves navigation from the latest valid response.
-- Project summary edits check project access before reporting malformed JSON.
-- Issue creation checks the selected workflow state and labels, including those supplied by a template.
-- When you move issues between teams, the move rechecks which documents are attached.
 - Issuing an OAuth access token lets workspace requests continue while the server refreshes its copy of the new key.
-- Issue edits release workspace data before loading replacement records and before committing.
 - Personal settings edits check session expiry and keep the furthest Pulse read position. Tabs read the saved settings again when a refresh overlaps an edit. Account settings include the same defaults while a server catches up. Pulse rechecks the saved cursor and notification preferences when retrying a delivery window. Previously stored digests keep their delivery state while new digests go out.
 - Project and cycle events use the current team assignments when matching loops across servers.
 - Event-triggered runs check the current loop definition before recording the version they run.
@@ -70,7 +65,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Re-adding someone to a sub-team or accepting an invitation now checks the team’s current parents, even when the person already belongs to the sub-team. When a guest becomes a member or a suspended member returns, they also join the current parents of their existing teams.
 - Removing a person from a workspace no longer locks other people's Inbox items on MySQL.
 
-- Document saves can retry from the database when the local copy needs more working memory than is available.
 - Saving a document at an invalid address now returns the same response as an unknown document.
 - Renaming a workspace retries briefly when an edit is saving at the same time.
 - Updating several Inbox notifications retries briefly when another change is saving the same notifications.
@@ -79,8 +73,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The Projects list keeps a saved summary during a refresh and checks again for later edits when the text differs.
 - Issue deletion retries when another session changes workspace access during the request.
 - Document saves now match the full spelling of imported slugs, including trailing spaces.
-- Document saves now check the database once before returning a refusal based on the local copy.
-- Document saves that load the full document from the database now read only its linked project IDs from the installed copy.
 - A sole workspace owner can switch to the administrator role.
 - Erasing a workspace member checks that another active administrator will remain.
 - Accepting an invitation keeps an active member’s workspace role and adds the invited teams. Guests can accept a higher role unless the directory manages their role.
@@ -144,9 +136,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retry sign-out after a database deadlock and report a failure if sign-out cannot finish.
 - Refresh affected workspaces when the database cannot confirm a write’s outcome.
 - Refresh workspace copies marked behind even when their revision matches.
-- Return 403 when the session expires during a project summary edit.
-- Retry a document edit when access changes while reading the open editor’s version.
-- Check the current session or key before returning the result of issue edit validation.
 - Save document titles and text without searching all projects first. The server uses its own list of linked projects when the database confirms that the list is current, keeps it up to date with every save, and searches as before when it cannot be sure.
 - Answer a save with 503 and `Retry-After` instead of an internal error when an access check before the commit reaches its own time limit on a slow database. Nothing was saved at that point, so clients can safely send the change again. If the commit itself times out, the server returns 503 with `write_unconfirmed` and no `Retry-After`. The change may have been saved.
 - Do less database work while other people edit issues. When open clients have to load a change again anyway, such as a field edit, the server no longer reads the issues first.
@@ -248,14 +237,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Do not show older workspace settings after a change that the server saved but could not load into memory because it was short of working memory. The next request now loads the change first, or answers 503 to be retried.
 - Keep document saves, moves, archiving and restoration available while another server’s workspace changes are still loading.
 
-- Accept a change right after a server that had not loaded the latest changes saved another one. It could be refused as busy before.
 - Record a failed webhook delivery while other servers keep changing the workspace. Such a record could be lost before.
 - List projects much faster in a workspace with many projects and long progress histories when a replica reads them from the database. Each project is checked in one pass, and the slow request log names the step that took the time.
 - Report a server error instead of "Join a team before creating a project" when the server cannot read your teams.
 - Answer a project edit, a new project or a new project link with a retryable 503 when the database stops responding before the change is saved. It was a server error (500).
 - Save issue comments, replies, edits, resolutions, reactions and thread subscriptions from the database rows they touch. They no longer wait for a replica to load another server's change, or for other writes in the workspace, and an unrelated permission change no longer answers 403. A policy that keeps changing during the request now answers 503 with Retry-After.
 - Send webhooks, chat notifications and loop events to the receivers stored in the database when a replica has not loaded the latest change. A receiver another server just added is reached, and one it disabled or removed is not.
-- Stop rebuilding the MySQL search tables, which blocked issue edits, when upgrading.
 - Keep a file uploaded to a document when a project, cycle or initiative is created during the upload. The upload is refused only if the person has really lost access.
 - Avoid failed or retried saves when project, document, member and application changes overlap. Deleting a project, cycle, milestone or label now waits for an issue change that is about to use it, so no issue keeps pointing at the deleted item.
 - Reuse an issue event source for live and replay requests at the same version without serving a newer record to an older replay.
@@ -268,7 +255,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Return HTTP 408 when a plain issue comment request is canceled and the write reports cancellation. A successful write still returns HTTP 201.
 - Recheck access once before refusing a plain issue comment when permissions change elsewhere in the workspace during the request.
 - Refresh project lists from committed changes across replicas. An editor can keep seeing the current page while the other replica catches up.
-- Preserve project comments, milestones, description revisions and progress when editing a linked document or archiving a project.
 - Keep attachment uploads and scheduled notifications working when MySQL captures a change through both the writer and a trigger.
 
 - Editing a project summary in the selected workspace no longer changes the default viewer for members with matching profiles, including their first edit before the directory has caught up. Activity still names the person who made the edit.
@@ -279,7 +265,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Record chat delivery results without holding the workspace write lock for the full update. Issue deletion reads fewer unrelated records, and creating an issue with an unknown state can now return a validation error without waiting behind another writer.
 - Count issues shared from private teams by looking up the shared issues directly on MySQL. This avoids scanning other teams’ issues when members group a large list by status or priority.
-- Look up the record changed by a write using its collection and ID when building previous values and realtime events. This reduces time under the write lock. Reactions and links on imported issues keep the existing lookup order when an embedded object shares their ID. Servers report remaining whole-workspace searches as `aggregateImageSearches` in cold-path metrics.
+- Look up the record changed by a write using its collection and ID when building previous values and realtime events. This reduces time under the write lock. Reactions and links on imported issues keep the existing lookup order when an embedded object shares their ID. Load-rig metrics report remaining whole-workspace searches as `aggregateImageSearches`.
 - Search PostgreSQL workspaces without lowercasing every candidate document on each search. PostgreSQL now keeps its issue and record search copies in lowercase (a trigger on both search tables stores `lower(content)` for every writer) and matches them with `LIKE lower(term)`, which finds exactly what the previous `ILIKE` found: PostgreSQL defines `ILIKE` as `LIKE` over `lower()` of both sides. With a term that most documents contain, the trigram index cannot narrow the candidates and `ILIKE` lowered each of them again on every search. On the small PostgreSQL workspace (1,000 issues, 2,465 records) the issue match statement went from about 19 ms to 2 ms and a broad record match from 121 ms to 7 ms; with 50 users searching on two replicas, search p50 went from 5.5 s to 1.5 s, p95 from 7.9 s to 3.4 s and throughput from 6.9 to 22 searches per second. MySQL and SQLite are unchanged. **One-time PostgreSQL search reindex:** the first start of this release on an existing PostgreSQL database rewrites every search copy once, 64 issues and 128 records per transaction, and resumes where it stopped after an interruption; that start takes longer in proportion to the number of issues and records (about 7.6 s for the small workspace above; other replicas wait for it and rewrite nothing). Replicas of the previous release keep finding the same results while it runs, and later starts rewrite nothing.
 - Keep a loaded issue list on screen while it refreshes after a related change. A change to a project, label, favorite, saved view, customer or setting (alone or together with a document) made every open Issues, team issues and board view swap its rows for skeleton rows, mark the list busy and close an open filter sub-menu until the issue workspace loaded again. The list now keeps its rows and open menus while the same requests run, and the new rows replace the old ones in one step. A change of access (a new authorization epoch, which creating a project or renaming a workflow state also advance), a write that may remove an issue the viewer can no longer see, a team rename (it also writes the workspace record), any other kind of change, or a change the journal page does not fully show still resets the list as before. If the refresh keeps failing, the rows stay loaded behind the usual error state and Retry replaces them; a refusal from the server still drops them.
 - Show the sidebar's Drafts row and count on a document or issue opened by direct link or reload. Those pages load from a sync surface that carries no drafts; the web app now reads the signed-in user's own drafts from the new internal `GET /api/drafts` (selected by owner in SQL, at most 1,000 drafts or 4 MiB) beside the page load. Draft create, update and delete events keep the count live.
