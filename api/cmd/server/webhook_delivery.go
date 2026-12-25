@@ -423,15 +423,20 @@ func (s *server) appBaseURL() string {
 	return strings.TrimRight(firstNonEmpty(origin, os.Getenv("FLOW_APP_URL")), "/")
 }
 
+// dispatchAssignmentEvent tells applications of issues they gain or lose.
+func (s *server) dispatchAssignmentEvent(ctx context.Context, e *routedEvent) error {
+	if !strings.HasPrefix(e.event.Type, "issue.") || len(e.event.PreviousValues) == 0 {
+		return nil
+	}
+	return s.dispatchAppAssignmentNotifications(ctx, e.workspace, e.event, snapshotEntity(e.event))
+}
+
 func (s *server) dispatchWebhookEvent(ctx context.Context, e *routedEvent) error {
 	workspace, event := e.workspace, e.event
 	if !e.prepared {
 		e.prepared = true
 		if changes, members := applicationWebhookLifecycleEvent(event.Type); changes {
 			s.queueApplicationWebhookReconcile(workspace, members)
-		}
-		if strings.HasPrefix(event.Type, "issue.") && len(event.PreviousValues) > 0 {
-			s.dispatchAppAssignmentNotifications(ctx, workspace, event, snapshotEntity(event))
 		}
 	}
 	resource, action := classifyWebhookEvent(event.Type)

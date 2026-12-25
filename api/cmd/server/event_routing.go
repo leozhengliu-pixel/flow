@@ -85,11 +85,11 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 	steps := []struct {
 		name string
 		run  func(context.Context, *routedEvent) error
-	}{{"webhooks", s.dispatchWebhookEvent}, {"team Slack", s.dispatchTeamSlackEvent}, {"loops", s.dispatchLoopTriggers}}
+	}{{"assignments", s.dispatchAssignmentEvent}, {"webhooks", s.dispatchWebhookEvent}, {"team Slack", s.dispatchTeamSlackEvent}, {"loops", s.dispatchLoopTriggers}}
 	resource, _ := classifyWebhookEvent(e.event.Type)
 	ctx, done := s.store.WithEventReceivers(ctx, store.EventReach{
-		Webhooks: e.step == 0 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
-		Slack:    e.step <= 1 && teamSlackEvent(e.event),
+		Webhooks: e.step <= 1 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
+		Slack:    e.step <= 2 && teamSlackEvent(e.event),
 		Loops:    loopEventCandidate(e.event),
 	}, last)
 	defer func() {
