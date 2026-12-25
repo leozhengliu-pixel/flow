@@ -377,24 +377,51 @@ func TestIssueRowWriteNewProjectMilestone(t *testing.T) {
 
 func TestIssueRowWriteFamilyLimitAuthority(t *testing.T) {
 	f := newIssueRowFixture(t)
-	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{StateID: &f.state.ID}, IncludeFamily: true}
+	parents := make([]domain.Issue, 66)
+	for i := range parents {
+		parent := f.issue
+		parent.ID = fmt.Sprintf("ancestor-%02d", i)
+		parent.Number += i + 1
+		parent.Identifier = fmt.Sprintf("%s-%d", parent.Team.Key, parent.Number)
+		if i > 0 {
+			parent.ParentID = &parents[i-1].ID
+		}
+		parents[i] = parent
+	}
+	tx := beginFenceTx(t, f.SQLiteStore)
+	if err := f.importIssueRecordBatch(t.Context(), tx, f.workspace, parents); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	ancestor := parents[len(parents)-1].ID
+	deep := IssueMutationScope{Payload: domain.IssueUpdateInput{ParentID: &ancestor}, NewParentID: ancestor, IncludeFamily: true}
+	wide := IssueMutationScope{Payload: domain.IssueUpdateInput{StateID: &f.state.ID}, IncludeFamily: true}
 	for i := range 1000 {
-		scope.RelatedIDs = append(scope.RelatedIDs, fmt.Sprintf("relative-%d", i))
+		wide.RelatedIDs = append(wide.RelatedIDs, fmt.Sprintf("relative-%d", i))
 	}
-	w, err := f.view.newIssueRowWrite(f.ctx, f.workspace, f.issue.ID, nil, scope, func(*domain.Bootstrap, *domain.Issue) error {
-		t.Fatal("unexpected mutation")
-		return nil
-	})
-	if err != nil {
+	var admitted []*issueRowWrite
+	for _, scope := range []IssueMutationScope{wide, deep} {
+		w, err := f.view.newIssueRowWrite(f.ctx, f.workspace, f.issue.ID, nil, scope, func(*domain.Bootstrap, *domain.Issue) error {
+			t.Fatal("unexpected mutation")
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.apply(f.ctx, func() {}); !errors.Is(err, ErrInvalidValue) {
+			t.Fatalf("active member, parent %q: %v", scope.NewParentID, err)
+		}
+		admitted = append(admitted, w)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?`, f.data.Workspace.ID, f.issue.Creator.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.apply(f.ctx, func() {}); !errors.Is(err, ErrInvalidValue) {
-		t.Fatalf("active member: %v", err)
-	}
-	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET status='suspended' WHERE user_id=?`, f.issue.Creator.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.apply(f.ctx, func() {}); !errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrAuthForbidden) {
-		t.Fatalf("suspended member: %v", err)
+	for _, w := range admitted {
+		if err := w.apply(f.ctx, func() {}); !errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrAuthForbidden) {
+			t.Fatalf("suspended member, parent %q: %v", w.scope.NewParentID, err)
+		}
 	}
 }
