@@ -800,6 +800,7 @@ dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
+dialect	./cmd/server	TestPinnedRequestStatements
 dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointProjectCreateCredentialBoundary
 dialect	./cmd/server	TestPointProjectResourceCredentialBoundary
@@ -2002,6 +2003,7 @@ dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDroppedCommitIsUnpublished
+dialect	./internal/store	TestEditorSaveDeadlineAtCommit
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
 dialect	./internal/store	TestEmptyIssueFrameEpoch
