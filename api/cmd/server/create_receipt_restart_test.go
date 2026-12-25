@@ -195,10 +195,6 @@ func TestCreateKeyAfterCommittedStep(t *testing.T) {
 				restore := repo.LoseSaveCommitAnswerForTesting(f.key, driver.ErrBadConn)
 				first = post()
 				restore()
-				if first.Header().Get("Retry-After") != "" || !strings.Contains(first.Body.String(), "write_unconfirmed") || !strings.Contains(first.Body.String(), writeUnconfirmedMessage) ||
-					strings.Contains(first.Body.String(), driver.ErrBadConn.Error()) || strings.Contains(first.Body.String(), store.ErrCommitOutcomeUnknown.Error()) {
-					t.Errorf("expected an unconfirmed write without a retry hint, got HTTP %d", first.Code)
-				}
 			} else {
 				repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, run func() error) error {
 					if count() > before {
@@ -208,6 +204,10 @@ func TestCreateKeyAfterCommittedStep(t *testing.T) {
 				}))
 				first = post()
 				repo.SetWorkspaceCoordinator(nil)
+			}
+			if first.Header().Get("Retry-After") != "" || !strings.Contains(first.Body.String(), "write_unconfirmed") || !strings.Contains(first.Body.String(), writeUnconfirmedMessage) ||
+				strings.Contains(first.Body.String(), driver.ErrBadConn.Error()) || strings.Contains(first.Body.String(), store.ErrCommitOutcomeUnknown.Error()) {
+				t.Errorf("expected an unconfirmed write without a retry hint, got HTTP %d", first.Code)
 			}
 			if first.Code != want || count() != before+1 {
 				t.Fatalf("first status %d, stored %d", first.Code, count()-before)

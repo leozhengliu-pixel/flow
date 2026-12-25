@@ -260,7 +260,7 @@ func (s *SQLiteStore) CreateSCIMToken(ctx context.Context, workspaceID, name str
 	}
 	now := time.Now().UTC()
 	item := SCIMToken{ID: idgen.New("scim_"), WorkspaceID: workspaceID, Name: name, Secret: secret, CreatedAt: now}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO scim_tokens(id,workspace_id,token_hash,name,created_at) VALUES(?,?,?,?,?)`, item.ID, workspaceID, tokenHash(secret), name, formatStoredTime(now))
+	_, err = s.db.execTransaction(ctx, `INSERT INTO scim_tokens(id,workspace_id,token_hash,name,created_at) VALUES(?,?,?,?,?)`, item.ID, workspaceID, tokenHash(secret), name, formatStoredTime(now))
 	return item, err
 }
 
