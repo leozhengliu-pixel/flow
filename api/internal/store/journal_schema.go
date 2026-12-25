@@ -23,6 +23,7 @@ const recordJournalSeedCursorVersion = 46
 const mysqlJournalInlinePolicyVersion = 47
 const recordJournalDocumentCreationVersion = 48
 const metadataFieldCaptureVersion = 53
+const mysqlAccountEpochOrderVersion = 58
 
 var ErrRecordJournalTriggerPermission = errors.New("record journal trigger permission denied; grant TRIGGER or configure server.database.recordJournalCapture as auto or application")
 
@@ -39,6 +40,7 @@ var recordJournalTriggerMigrations = []recordJournalTriggerMigration{
 	{mysqlJournalInlinePolicyVersion, "preserve full MySQL inline policy keys", true},
 	{recordJournalDocumentCreationVersion, "keep authorization current on first document insert", false},
 	{metadataFieldCaptureVersion, "capture metadata collection versions", false},
+	{mysqlAccountEpochOrderVersion, "order account epochs by workspace", true},
 }
 
 type journalStartupStageObserverKey struct{}
@@ -576,16 +578,17 @@ func recordJournalTriggerSpecs(dialect string) []recordJournalTrigger {
 				}
 				// Foreign-key cascades do not fire child triggers in MySQL.
 				// A BEFORE trigger captures the memberships before deletion.
-				q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT DISTINCT workspace_id,1 FROM workspace_memberships WHERE ` + match + ` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
-				if dialect == "postgres" {
-					// Match the byte order of the application writer across workspaces.
-					q = `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT workspace_id,1 FROM (SELECT DISTINCT workspace_id FROM workspace_memberships WHERE ` + match + `) AS affected ORDER BY workspace_id COLLATE "C" ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
-				}
-				spec.body = rewriteSQL(q, dialect) + ";"
 				if dialect == "sqlite" {
 					spec.body = sqliteRecordJournalEpochSQL("workspace_id", "1", ` FROM workspace_memberships WHERE `+match+` GROUP BY workspace_id`)
+				} else {
+					order := rowLockOrder(dialect, "workspace_id")
+					if dialect == "mysql" {
+						order = "CAST(workspace_id AS BINARY)"
+					}
+					q := `INSERT INTO workspace_authz_epochs(workspace_id,epoch) SELECT workspace_id,1 FROM (SELECT DISTINCT workspace_id FROM workspace_memberships WHERE ` + match + `) AS affected ORDER BY ` + order + ` ON CONFLICT(workspace_id) DO UPDATE SET epoch=workspace_authz_epochs.epoch+1`
+					spec.body = rewriteSQL(q, dialect) + ";"
 				}
-				q = `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) SELECT ` + token + `,w.workspace_key,'@authz',m.user_id,'` + table + `' FROM workspace_states w JOIN workspace_memberships m ON m.workspace_id=w.workspace_id WHERE m.` + match + ` ON CONFLICT(tx_id,workspace_key,field,record_key) DO UPDATE SET source=excluded.source`
+				q := `INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) SELECT ` + token + `,w.workspace_key,'@authz',m.user_id,'` + table + `' FROM workspace_states w JOIN workspace_memberships m ON m.workspace_id=w.workspace_id WHERE m.` + match + ` ON CONFLICT(tx_id,workspace_key,field,record_key) DO UPDATE SET source=excluded.source`
 				spec.body += rewriteSQL(q, dialect) + ";"
 			case "workspace_memberships", "team_memberships":
 				workspace = `COALESCE((SELECT workspace_key FROM workspace_states WHERE workspace_id=` + row + `.workspace_id),'')`

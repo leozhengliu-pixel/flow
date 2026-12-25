@@ -261,11 +261,14 @@ func TestMySQLAccountLockOrderUpgrade(t *testing.T) {
 	ctx := t.Context()
 	const name = "flow_rj_auth_users_update"
 	const order = " ORDER BY CAST(workspace_id AS BINARY)"
-	if _, err := previous.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version=58"); err != nil {
+	if _, err := previous.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version=?", mysqlAccountEpochOrderVersion); err != nil {
 		t.Fatal(err)
 	}
 	for _, spec := range recordJournalTriggerSpecs("mysql") {
 		if spec.name == name {
+			if !strings.Contains(spec.body, order) {
+				t.Fatal("missing workspace order")
+			}
 			spec.body = strings.Replace(spec.body, order, "", 1)
 			if err := previous.ensureMySQLRecordJournalTrigger(ctx, spec, true); err != nil {
 				t.Fatal(err)
@@ -281,7 +284,7 @@ func TestMySQLAccountLockOrderUpgrade(t *testing.T) {
 	if err := upgraded.db.QueryRowContext(ctx, "SELECT action_statement FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?", name).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := upgraded.migrationApplied(ctx, 58); err != nil || !applied || !strings.Contains(body, order) {
+	if applied, err := upgraded.migrationApplied(ctx, mysqlAccountEpochOrderVersion); err != nil || !applied || !strings.Contains(body, order) {
 		t.Fatalf("ordered account trigger after upgrade: applied=%t err=%v", applied, err)
 	}
 }
