@@ -167,6 +167,12 @@ func activeWorkspaceAdminTx(ctx context.Context, tx *sqlTx, lock, workspaceID, u
 	return nil
 }
 
+// applicationPrincipal names a new installation and its app account.
+func applicationPrincipal(workspace, clientID string) (installation, user string) {
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(workspace+":"+clientID)))[:32]
+	return "installation_" + hash, "app_" + hash
+}
+
 // writeApplicationInstallationTx persists an installation and its principal,
 // workspace membership, team memberships and user record. Callers authorize.
 func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sqlTx, lock string, current domain.Bootstrap, a domain.ApplicationInstallation, secret string) (domain.Bootstrap, domain.ApplicationInstallation, error) {
@@ -199,9 +205,7 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 			}
 		}
 	} else if errors.Is(err, sql.ErrNoRows) {
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(a.WorkspaceKey+":"+a.ClientID)))[:32]
-		a.ID = "installation_" + hash
-		a.UserID = "app_" + hash
+		a.ID, a.UserID = applicationPrincipal(a.WorkspaceKey, a.ClientID)
 		a.CreatedAt = now
 		// An application installed again after being uninstalled reuses its
 		// app user (kept so history still names it).

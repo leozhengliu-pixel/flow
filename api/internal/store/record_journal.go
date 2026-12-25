@@ -502,6 +502,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		shortPage := joinVersions && len(batch) < pageLimit
 		skippedDelete := false
 		tx.journalPageStable = shortPage
+		var authz []string
 		for i := 0; i < len(batch); i++ {
 			entry := batch[i]
 			dirty := entry.recordJournalDirty
@@ -513,6 +514,20 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			}
 			if dirty.field == "@authz" {
 				p.change.Invalidations = append(p.change.Invalidations, "authz")
+				authz = append(authz, dirty.id)
+				if i+1 < len(batch) && batch[i+1].workspace == dirty.workspace && batch[i+1].field == dirty.field {
+					continue
+				}
+				clause, args := bindList("record_key", authz)
+				query := "DELETE FROM record_journal_dirty"
+				if tx.dialect == "mysql" {
+					query = "DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY)"
+				}
+				if _, err := tx.ExecContext(ctx, query+" WHERE tx_id=? AND workspace_key=? AND field=? AND "+clause, append([]any{tx.journalToken, dirty.workspace, dirty.field}, args...)...); err != nil {
+					return err
+				}
+				authz = authz[:0]
+				continue
 			} else {
 				if dirty.field == "issueSuggestions" && dirty.source == "workspace_metadata_records" && hook == nil {
 					end := i + 1
@@ -693,8 +708,13 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at) VALUES(?,?,?,?,?,?)`, p.change.TxID, workspaceID, seq, p.change.AuthzEpoch, raw, formatStoredTime(time.Now())); err != nil {
 			return err
 		}
-		for _, event := range p.events {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal_events(event_id,journal_id,workspace_id) VALUES(?,?,?)`, event, p.change.TxID, workspaceID); err != nil {
+		for events := range slices.Chunk(p.events, 500) {
+			args := make([]any, 0, len(events)*3)
+			for _, event := range events {
+				args = append(args, event, p.change.TxID, workspaceID)
+			}
+			values := strings.TrimSuffix(strings.Repeat("(?,?,?),", len(events)), ",")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal_events(event_id,journal_id,workspace_id) VALUES`+values, args...); err != nil {
 				return err
 			}
 		}

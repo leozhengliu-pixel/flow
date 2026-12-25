@@ -183,7 +183,7 @@ func TestDirectoryRemovalGoesOnToTheEnd(t *testing.T) {
 						defer end()
 						ctx = store.WithSQLStatementObserver(ended, func(query string) {
 							// The first statement after a team's removal is committed.
-							if strings.HasPrefix(query, "SELECT id FROM issue_records WHERE workspace_key=") {
+							if strings.HasPrefix(query, "SELECT id,assignee_id FROM issue_records WHERE workspace_key=") {
 								reached = true
 								end()
 							}

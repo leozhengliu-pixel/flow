@@ -112,9 +112,13 @@ func newLinkTestEnv(t *testing.T) *linkTestEnv {
 
 func (e *linkTestEnv) callback(t *testing.T, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
 	t.Helper()
+	return e.callbackContext(t.Context(), claims, state, session)
+}
+
+func (e *linkTestEnv) callbackContext(ctx context.Context, claims map[string]any, state externalAuthState, session string) *httptest.ResponseRecorder {
 	req := e.callbackRequest(claims, state, session)
 	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, req)
+	e.mux.ServeHTTP(rec, req.WithContext(ctx))
 	return rec
 }
 

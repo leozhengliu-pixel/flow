@@ -123,6 +123,7 @@ dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestApplicationAddsToTeamForPerson
 dialect	./cmd/server	TestApplicationConsentSourceDifferential
+dialect	./cmd/server	TestApplicationCredentialRetry
 dialect	./cmd/server	TestApplicationDefaultTaskOutcomes
 dialect	./cmd/server	TestApplicationDeliveriesDoNotNeedEveryWorkspace
 dialect	./cmd/server	TestApplicationDeliveriesDoNotWaitForTheReconcile
@@ -476,6 +477,7 @@ dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
 dialect	./cmd/server	TestEndingMembershipLocksItsRowsFirst
 dialect	./cmd/server	TestEnterpriseOIDCClientDifferential
+dialect	./cmd/server	TestEnterpriseOIDCMembershipCallback
 dialect	./cmd/server	TestErasureIdentityBaseline
 dialect	./cmd/server	TestErasureIdentityDifferential
 dialect	./cmd/server	TestErasureServingRouteOutcomes
@@ -501,6 +503,7 @@ dialect	./cmd/server	TestExportRecoveryRetryAge
 dialect	./cmd/server	TestExportRecoveryStalePeer
 dialect	./cmd/server	TestExportRecoveryUnconfirmedCommit
 dialect	./cmd/server	TestExportRecoveryWriteFailures
+dialect	./cmd/server	TestExternalProviderEnrolment
 dialect	./cmd/server	TestExternalSignInBusyDoesNotAuditRefusal
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
@@ -522,6 +525,7 @@ dialect	./cmd/server	TestGitLabAggregateSourceHold
 dialect	./cmd/server	TestGitLabInstalledSourceOutcomes
 dialect	./cmd/server	TestGitLabRotationOutcomes
 dialect	./cmd/server	TestGitLabRotationSnapshotCancellation
+dialect	./cmd/server	TestGlobalOIDCRoleAfterSuspension
 dialect	./cmd/server	TestGroupToolRequestDifferential
 dialect	./cmd/server	TestGuardDetectsFlagOnReach
 dialect	./cmd/server	TestGuardRejectsFlagOnReachCompatWrapperBoundary
@@ -577,6 +581,7 @@ dialect	./cmd/server	TestInvitationPersonalKeyScope
 dialect	./cmd/server	TestInvitationResendChecks
 dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestInvitationWriteResponses
+dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
@@ -1446,6 +1451,8 @@ dialect	./cmd/server	TestStreamsOpenTogether
 dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
 dialect	./cmd/server	TestSummaryAnswerFollowsAccess
 dialect	./cmd/server	TestSummaryPeerProjectionGap
+dialect	./cmd/server	TestSuspendedApplicationClientCredentials
+dialect	./cmd/server	TestSuspendedMemberInviteLink
 dialect	./cmd/server	TestSyncChangesCoordinatedPolicyReset
 dialect	./cmd/server	TestSyncChangesDuringPeerLag
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
@@ -2688,6 +2695,7 @@ dialect	./internal/store	TestOAuthCredentialRefreshFailure
 dialect	./internal/store	TestOAuthExchangeMetadataOrder
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
 dialect	./internal/store	TestOAuthLockOrderRetry
+dialect	./internal/store	TestOAuthMetadataRetryBudget
 dialect	./internal/store	TestOAuthRecordOnlyLockOrder
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOAuthRefreshInstallRace
@@ -3020,6 +3028,9 @@ dialect	./internal/store	TestProjectWriterMetadataIdentity
 dialect	./internal/store	TestProjectWriterRefusals
 dialect	./internal/store	TestProjectWriterWorkspaceIdentity
 dialect	./internal/store	TestProjectionScalarAdmission
+dialect	./internal/store	TestProviderMembershipDuringErasure
+dialect	./internal/store	TestProviderMembershipKeepsSuspension
+dialect	./internal/store	TestProviderMembershipRequiresLiveAccount
 dialect	./internal/store	TestPublicationActualAdmission
 dialect	./internal/store	TestPublicationAdmissionFailureOwnership
 dialect	./internal/store	TestPublicationInvalidUTF8DirectoryAdmission
@@ -3157,6 +3168,13 @@ dialect	./internal/store	TestSCIMAdministratorAfterProvisioningEnds
 dialect	./internal/store	TestSCIMAdministratorAfterWorkspaceChange
 dialect	./internal/store	TestSCIMAdministratorHandover
 dialect	./internal/store	TestSCIMDeprovisionAccountBeforeSuspension
+dialect	./internal/store	TestSCIMDirectoryCleanupCancellation
+dialect	./internal/store	TestSCIMDirectoryCleanupEvents
+dialect	./internal/store	TestSCIMDirectoryCleanupInterrupted
+dialect	./internal/store	TestSCIMDirectoryEventRollback
+dialect	./internal/store	TestSCIMDirectoryEventUnconfirmedCommit
+dialect	./internal/store	TestSCIMDirectoryJournalKeys
+dialect	./internal/store	TestSCIMDirectoryWritePages
 dialect	./internal/store	TestSCIMEmailVerificationOnActivation
 dialect	./internal/store	TestSCIMGroupAccountIDCase
 dialect	./internal/store	TestSCIMGroupLockedLists

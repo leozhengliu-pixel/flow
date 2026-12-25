@@ -249,7 +249,8 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 	checkpointRecovery := s.store.DocumentCheckpointRecoveryEnabled()
 	const metadataUpsert = "INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)"
 	metadataUpserts, batchedUpserts := 0, 0
-	request = request.WithContext(store.WithSQLStatementObserver(request.Context(), func(query string) {
+	cursorUpdates, cursorReads, eventInserts := 0, 0, 0
+	request = request.WithContext(store.WithSQLStatementArgsObserverForTesting(request.Context(), func(query string, args []any) {
 		statements++
 		compact := strings.Join(strings.Fields(query), " ")
 		switch {
@@ -273,6 +274,15 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 			if strings.HasPrefix(compact, metadataUpsert+",(?,?,?,?,?) ON CONFLICT(") {
 				batchedUpserts++
 			}
+		case patch && dialect == "sqlite" && compact == "UPDATE workspace_event_seq SET head=head+? WHERE workspace_id=?":
+			cursorUpdates++
+			if len(args) != 2 || args[0] != 1 {
+				t.Error("team PATCH must reserve exactly one event cursor")
+			}
+		case patch && strings.HasPrefix(compact, "SELECT head FROM workspace_event_seq WHERE workspace_id=?"):
+			cursorReads++
+		case patch && strings.HasPrefix(compact, "INSERT INTO domain_events("):
+			eventInserts++
 		case patch && teamSettingsPatchStatement(compact, dialect):
 		case patch && capture == store.RecordJournalCaptureApplication && applicationTeamSettingsPatchStatement(compact):
 		default:
@@ -316,6 +326,9 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 		}
 		budget += 28 // Includes publication and validation of the installed generation.
 		wantColdSlots = 1
+		if dialect == "sqlite" && (cursorUpdates != 1 || cursorReads != 1 || eventInserts != 1) {
+			t.Errorf("team PATCH used %d cursor updates, %d head reads and %d event inserts, want one each", cursorUpdates, cursorReads, eventInserts)
+		}
 		if capture == store.RecordJournalCaptureApplication && (metadataUpserts != 1 || batchedUpserts != 1) {
 			t.Errorf("%s %s used %d metadata upserts (%d batched), want one batched upsert", method, path, metadataUpserts, batchedUpserts)
 		}
@@ -392,9 +405,6 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 		"SELECT record_key,data,collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key IN",
 		"SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?",
 		"INSERT INTO workspace_metadata_records(",
-		"UPDATE workspace_event_seq SET head=head+1 WHERE workspace_id=?",
-		"SELECT head FROM workspace_event_seq WHERE workspace_id=?",
-		"INSERT INTO domain_events(",
 		"INSERT INTO account_state(",
 		"INSERT INTO record_journal_commit_v3(",
 		"SELECT (SELECT COUNT(*) FROM record_journal_coverage WHERE workspace_key=?)+(SELECT COUNT(*) FROM record_journal_dirty WHERE workspace_key=?",

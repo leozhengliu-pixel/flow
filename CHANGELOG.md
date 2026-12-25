@@ -43,6 +43,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If the database is busy during external sign-in, Flow asks you to retry and leaves the attempt out of the failed sign-in log.
 - Flow checks access once more if permissions change during a search, an Inbox request or an issue discussion update. If other people’s permissions change again, the API returns 503 with `Retry-After`.
 - Live updates for issue comments include the comment ID if you can read the issue.
+- Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
+- Signing in through a workspace’s identity provider only enrols you in that workspace.
+- Directory sync now processes large group additions and removals in batches.
 - Project lists count the active issues you can open in each project.
 - You can load your account and create a workspace while the server catches up on changes to your current workspace.
 - Tool calls stop waiting when the server is busy. If a change was refused before it was saved, you can retry with the same key.

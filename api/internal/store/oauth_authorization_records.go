@@ -185,10 +185,17 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		return nil
 	}
 	apply := func() error { return mutationAttempts(ctx, fullMutationAttempts, write, returnOAuthConflict) }
-	if s.coordinator != nil {
-		return s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
+	for attempt := 1; ; attempt++ {
+		var err error
+		if s.coordinator != nil {
+			err = s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
+		} else {
+			err = apply()
+		}
+		if attempt >= fullMutationAttempts || !retryCredentialPlan(ctx, err, attempt) {
+			return err
+		}
 	}
-	return apply()
 }
 
 func ensureOAuthMetadataShape(ctx context.Context, tx *sqlTx, workspace, field, shape, lock string) error {

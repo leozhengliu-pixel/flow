@@ -193,3 +193,23 @@ func TestApplicationCredentialIssuanceWithConcurrentSessionTouch(t *testing.T) {
 		})
 	}
 }
+
+func TestOAuthMetadataRetryBudget(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	ordinary := &SQLiteStore{db: f.db, dialect: f.dialect, workspaces: map[string]domain.Bootstrap{ws: f.data}}
+	for name, repo := range map[string]*SQLiteStore{"ordinary": ordinary, "bounded": f.SQLiteStore} {
+		t.Run(name, func(t *testing.T) {
+			ctx, scope := WithColdScope(t.Context(), "POST /oauth/token")
+			defer scope.Close()
+			attempts := 0
+			err := repo.oauthMetadataTransaction(ctx, ws, func(_ *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
+				attempts++
+				return current, errOAuthCredentialPlan
+			})
+			if !errors.Is(err, ErrConcurrentWrite) || attempts != fullMutationAttempts {
+				t.Errorf("refused plan after %d attempts: %v", attempts, err)
+			}
+		})
+	}
+}
