@@ -8,11 +8,13 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
 
 func TestResidentDetailReaders(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	f, view, workspace := coldIncrementalFixture(t)
 	ctx := t.Context()
 	const documentID = "ci-doc-1"

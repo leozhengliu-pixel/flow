@@ -17,6 +17,7 @@ const staleGenerationProject = "stale-generation-project-0"
 // leaves it.
 func staleGenerationView(t *testing.T) (*SQLiteStore, string, string) {
 	t.Helper()
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	f := journalScaleDatabase(t)
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
 	team := f.data.Teams[0].ID

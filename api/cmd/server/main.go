@@ -106,6 +106,7 @@ type server struct {
 	notificationEmailPending       atomic.Bool
 	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
 	settingsLastSweep              atomic.Int64
+	exportCursor                   atomic.Pointer[store.ExportCursor]
 	agentOrigin                    atomic.Value // last browser origin on an agent request; loop-run links fall back to it
 	deliverySchedulerMu            sync.Mutex
 	deliverySchedulerCancel        context.CancelFunc

@@ -95,7 +95,20 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 	}
 	var sweepErr error
-	for _, key := range s.store.WorkspaceKeys() {
+	keys := s.store.WorkspaceKeys()
+	// The first tick after startup also runs the minute pass.
+	if sweepSettings {
+		jobs, next, err := s.store.DueExports(ctx, keys, now.Add(-2*time.Minute), s.exportCursor.Load())
+		if err != nil {
+			sweepErr = err
+		} else {
+			s.exportCursor.Store(next)
+			for _, job := range jobs {
+				s.runExport(ctx, job, true)
+			}
+		}
+	}
+	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

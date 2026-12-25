@@ -321,6 +321,7 @@ func TestColdDecodeCacheConcurrentReaders(t *testing.T) {
 }
 
 func TestColdProjectionSharedImage(t *testing.T) {
+	SetResidentImageWaitCapForTesting(t, time.Minute)
 	t.Setenv("FLOW_COLD_VIEW_LANES", "3")
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "268435456")
 	_, view, workspace := coldDecodeFixture(t)
