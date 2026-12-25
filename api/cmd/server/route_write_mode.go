@@ -173,7 +173,13 @@ func (s *server) grantWrite(w http.ResponseWriter, r *http.Request, admitted *wr
 	var answer *scimBulkRecorder
 	if allowed && err == nil && admitted.rule.prepare != nil {
 		held := &scimBulkRecorder{header: http.Header{}}
-		if !admitted.rule.prepare(s, held, r, admitted) {
+		// Preparation can answer the request. Share the decision with the
+		// handler and any admission retries through writeRestart.
+		prepared := false
+		s.limitAuthenticatedAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			prepared = admitted.rule.prepare(s, w, r, admitted)
+		})).ServeHTTP(held, r)
+		if !prepared {
 			answer = held
 		}
 	}
