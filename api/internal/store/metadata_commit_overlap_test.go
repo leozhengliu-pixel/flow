@@ -330,7 +330,7 @@ func checkMetadataCommitOrder(t *testing.T, mode string, ordinary map[string]int
 		defer func() { current = previous }()
 		c = WithSQLStatementObserver(c, func(query string) {
 			a.count++
-			if a.committing && query == "SELECT "+metadataStampColumns+" FROM workspace_states WHERE workspace_key=?" {
+			if a.committing && query == metadataStampSelectForTest(view.db) {
 				a.stampReads++
 			}
 		})
