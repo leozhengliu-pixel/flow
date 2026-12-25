@@ -1684,6 +1684,7 @@ dialect	./internal/store	TestColdIncrementalPublicationProjectRowReuse
 dialect	./internal/store	TestColdIncrementalPublicationReplacedBase
 dialect	./internal/store	TestColdPreferencesPreserveNextIssueNumber
 dialect	./internal/store	TestColdPublicationLease
+dialect	./internal/store	TestColdPublishProjectIndexReuse
 dialect	./internal/store	TestColdReadOwnerBorrowsUntilOuterOutput
 dialect	./internal/store	TestColdReadOwnerCaptureFailureReleasesSlot
 dialect	./internal/store	TestColdReadOwnerOffIdentity
