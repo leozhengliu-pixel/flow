@@ -517,20 +517,28 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				return err
 			}
 		}
-		baseStamp, err := readMetadataStamp(ctx, tx, workspace)
+		var baseStamp copyStamp
+		var inlineTrash int
+		if simpleDelete && deletion.session.rowTrashAt != stored.Stamp() {
+			// A full write can move trash inline. Recheck its marker in the
+			// same read that certifies the selected metadata revision.
+			shape := s.jsonText("data", metadataCollectionsKey+".trash")
+			err = tx.QueryRowContext(ctx, "SELECT "+metadataStampColumns+",CASE WHEN "+shape+"='array' THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?",
+				workspace, cacheKindMetadata, workspace).Scan(&baseStamp.workspaceID, &baseStamp.revision, &inlineTrash)
+		} else {
+			baseStamp, err = readMetadataStamp(ctx, tx, workspace)
+		}
 		if err != nil {
 			return err
 		}
 		if baseStamp.workspaceID != attempt.data.Workspace.ID {
 			return ErrResourceAccessChanged
 		}
-		if simpleDelete && deletion.session.rowTrashAt != baseStamp {
-			// Trash storage may have changed since session binding. Let
-			// the family writer check the root before it locks any issue.
-			return errIssueDeleteComplex
-		}
 		if !pointDocument && (stored.Stamp() != baseStamp || stored.behind.Load()) {
 			return errMutationCopyStale
+		}
+		if inlineTrash != 0 {
+			return errIssueDeleteComplex
 		}
 		var point *smallRecordAttempt
 		var authzEpoch sql.NullInt64
