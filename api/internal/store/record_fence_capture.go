@@ -12,6 +12,9 @@ import (
 // and the fence use this list. Hot collections always need individual keys.
 var fenceableFields = []string{"teams", "users", "states", "labels", "workspaceSettings", "teamSettings", "projectStatuses"}
 
+// Capture projections use the original column order. Writers take locks by key.
+var orderedFenceableFields = slices.Sorted(slices.Values(fenceableFields))
+
 func metadataFieldVersionSchema(key string) string {
 	return "CREATE TABLE IF NOT EXISTS metadata_field_versions(workspace_key " + key + " NOT NULL,field " + key + " NOT NULL,version BIGINT NOT NULL,PRIMARY KEY(workspace_key,field))"
 }
@@ -73,11 +76,7 @@ func metadataRootVersionTrigger(dialect, event string) string {
 	const insert = "INSERT INTO metadata_field_versions(workspace_key,field,version) "
 	const bump = " ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1"
 	if event == "INSERT" {
-		fields := fenceableFields
-		if dialect == "mysql" {
-			fields = slices.Sorted(slices.Values(fields))
-		}
-		return rewriteSQL(insert+"VALUES(NEW.workspace_key,'"+strings.Join(fields, "',1),(NEW.workspace_key,'")+"',1)"+bump, dialect) + ";"
+		return rewriteSQL(insert+"VALUES(NEW.workspace_key,'"+strings.Join(orderedFenceableFields, "',1),(NEW.workspace_key,'")+"',1)"+bump, dialect) + ";"
 	}
 	if dialect == "sqlite" {
 		// LIMIT keeps the roots out of the field loop. Strict validation
@@ -95,21 +94,21 @@ func metadataRootVersionTrigger(dialect, event string) string {
 		return insert + "SELECT NEW.workspace_key,f.value,1 FROM (SELECT " +
 			root("OLD") + " AS prior," + root("NEW") + " AS current_doc " +
 			"WHERE CAST(OLD.data AS TEXT) IS NOT CAST(NEW.data AS TEXT) LIMIT 1) AS r " +
-			`CROSS JOIN json_each('["` + strings.Join(fenceableFields, `","`) + `"]') AS f WHERE ` +
+			`CROSS JOIN json_each('["` + strings.Join(orderedFenceableFields, `","`) + `"]') AS f WHERE ` +
 			journalPolicyDistinct(dialect, value("r.prior", "OLD"), value("r.current_doc", "NEW")) +
 			" ORDER BY f.key" + bump + ";"
 	}
 	if dialect == "postgres" {
 		// Do the potentially large bytea conversions once per root.
 		var changes []string
-		for _, field := range fenceableFields {
+		for _, field := range orderedFenceableFields {
 			value := func(doc string) string {
 				return "jsonb_build_array(" + journalPostgresPolicyExtract(doc, field) + "," + journalPostgresPolicyExtract(doc, metadataCollectionsKey+"."+field) + ")"
 			}
 			changes = append(changes, "('"+field+"',"+journalPolicyDistinct(dialect, value("roots.prior"), value("roots.current_doc"))+")")
 		}
 		return "WITH roots AS MATERIALIZED (SELECT flow_utf8(OLD.data)::jsonb AS prior,flow_utf8(NEW.data)::jsonb AS current_doc) " +
-			insert + "SELECT NEW.workspace_key,f.name,1 FROM roots CROSS JOIN LATERAL (VALUES " + strings.Join(changes, ",") + ") AS f(name,changed) WHERE f.changed" + bump + ";"
+			insert + "SELECT NEW.workspace_key,f.name,1 FROM roots CROSS JOIN LATERAL (VALUES " + strings.Join(changes, ",") + ") AS f(name,changed) WHERE f.changed ORDER BY f.name COLLATE \"C\"" + bump + ";"
 	}
 	// Keep large roots in trigger locals. JSON_VALID checks syntax but
 	// returns no document, so parse valid text once into native JSON.
@@ -140,10 +139,11 @@ func metadataRootVersionTrigger(dialect, event string) string {
 
 // Repair can change the canonical key set without another trigger firing.
 func (tx *sqlTx) invalidateFieldVersions(ctx context.Context, filter string, args []any) error {
-	for _, field := range fenceableFields {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) SELECT workspace_key,?,1 FROM workspace_states WHERE "+filter+" ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1", append([]any{field}, args...)...); err != nil {
-			return err
-		}
+	fields := "(SELECT '" + strings.Join(orderedFenceableFields, "' AS name UNION ALL SELECT '") + "' AS name) AS f"
+	order := rowLockOrder(tx.dialect, "workspace_key,f.name")
+	if tx.dialect == "mysql" {
+		order = "workspace_key,CAST(f.name AS BINARY)"
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) SELECT workspace_key,f.name,1 FROM workspace_states CROSS JOIN "+fields+" WHERE "+filter+" ORDER BY "+order+" ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version+1", args...)
+	return err
 }
