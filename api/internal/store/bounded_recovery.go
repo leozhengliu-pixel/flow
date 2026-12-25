@@ -901,6 +901,20 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	r.mu.Lock()
 	buildLogical := r.requireCoverage || len(r.logical) != 0
 	viewerCost := r.policy[""]
+	// Only retire marks that predate the catalog snapshot. A write can
+	// publish a new mark for a reused key while this scan is in progress.
+	type retryState struct {
+		key           string
+		mark, failure any
+	}
+	var pending []retryState
+	for key := range r.stamps {
+		mark, _ := r.unpublished.Load(key)
+		failure, _ := r.journalRepairFailed.Load(key)
+		if mark != nil || failure != nil {
+			pending = append(pending, retryState{key, mark, failure})
+		}
+	}
 	r.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
@@ -1102,6 +1116,16 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	}
 	s.workspaces, s.copyRevisions = workspaces, nil
 	r.policy, r.policyBytes = costs, total
+	for _, old := range pending {
+		if stamp, ok := stamps[old.key]; !ok || stamp.workspaceID != r.stamps[old.key].workspaceID {
+			if old.mark != nil {
+				r.unpublished.CompareAndDelete(old.key, old.mark)
+			}
+			if old.failure != nil {
+				r.journalRepairFailed.CompareAndDelete(old.key, old.failure)
+			}
+		}
+	}
 	r.stamps, r.applied = stamps, heads
 	r.logical, sources = sources, r.logical
 	s.lastWorkspaceKey, s.viewer = lastWorkspace, viewer
