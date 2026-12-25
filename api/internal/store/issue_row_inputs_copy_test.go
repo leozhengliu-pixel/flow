@@ -488,7 +488,7 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 		}
 	})
 
-	t.Run("label-state-changed-between-retain-and-lock", func(t *testing.T) {
+	t.Run("label-state-team-changed-between-retain-and-lock", func(t *testing.T) {
 		f := newIssueRowCopyFixture(t, false)
 		if f.dialect == "sqlite" {
 			t.Skip("SQLite holds a single writer lock from transaction start")
@@ -514,6 +514,11 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 				t.Errorf("before reference locks: refs=%d want %d", refs, base+1)
 			}
 			if err := f.MutateWorkspace(WithColdWork(t.Context(), "concurrent peer meta"), f.workspace, "test.peer_race", "", nil, func(data *domain.Bootstrap) error {
+				for i := range data.Teams {
+					if data.Teams[i].ID == f.teamA.ID {
+						data.Teams[i].Name = "RaceTeam"
+					}
+				}
 				for i := range data.Labels {
 					if data.Labels[i].ID == f.labelA.ID {
 						data.Labels[i].Name = "RaceLabel"
@@ -533,6 +538,11 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 		got, err := f.view.UpdateIssueRecord(ctx, f.workspace, issue.ID, nil, IssueMutationScope{
 			Payload: domain.IssueUpdateInput{LabelIDs: &ids, StateID: &f.stateA2.ID}, IncludeFamily: true,
 		}, func(data *domain.Bootstrap, item *domain.Issue) error {
+			for _, team := range data.Teams {
+				if team.ID == f.teamA.ID {
+					item.Team = team
+				}
+			}
 			for _, l := range data.Labels {
 				if l.ID == f.labelA.ID {
 					item.Labels = []domain.IssueLabel{l}
@@ -547,8 +557,8 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 		})
 		counts := obs.snapshot()
 		if err != nil || !mutated || counts.metaBody == 0 || counts.stampCoverage == 0 || sourceRefs(src) != base ||
-			len(got.Labels) != 1 || got.Labels[0].Name != "RaceLabel" || got.State.Name != "RaceState" {
-			t.Fatalf("mutated=%t labels=%v state=%q counts=%+v refs=%d: %v", mutated, got.Labels, got.State.Name, counts, sourceRefs(src), err)
+			len(got.Labels) != 1 || got.Labels[0].Name != "RaceLabel" || got.State.Name != "RaceState" || got.Team.Name != "RaceTeam" {
+			t.Fatalf("mutated=%t labels=%v state=%q team=%q counts=%+v refs=%d: %v", mutated, got.Labels, got.State.Name, got.Team.Name, counts, sourceRefs(src), err)
 		}
 	})
 
@@ -1016,7 +1026,7 @@ func TestIssueRowWriteReleasesInstalledSource(t *testing.T) {
 			t.Fatalf("begin error=%v refs=%d, want %d", err, sourceRefs(src), base)
 		}
 	})
-	for _, stage := range []string{"seed", "lock", "stamp", "callback", "fallback", "event", "retry"} {
+	for _, stage := range []string{"seed", "lock", "stamp", "callback", "fallback", "event", "commit", "retry"} {
 		t.Run(stage, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(f.ctx)
 			defer cancel()
@@ -1025,8 +1035,13 @@ func TestIssueRowWriteReleasesInstalledSource(t *testing.T) {
 				src.behind.Store(true)
 				defer src.behind.Store(false)
 			}
+			if stage == "commit" {
+				prior := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) { tx.writeErr = refused }})
+				defer f.db.commitHooks.Store(prior)
+			}
 			ctx = WithSQLStatementObserver(ctx, func(query string) {
-				seed := strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?")
+				// writeIssueRecord rereads the issue after a successful callback.
+				seed := (calls == 0 || stage == "retry") && strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?")
 				if seed {
 					attempts++
 					if refs := sourceRefs(src); refs != base+1 {
@@ -1046,14 +1061,14 @@ func TestIssueRowWriteReleasesInstalledSource(t *testing.T) {
 					issue.State = f.state
 					return nil
 				}
-				if stage == "event" {
+				if stage == "event" || stage == "commit" {
 					issue.Title = title
 					return nil
 				}
 				return refused
 			})
 			want := context.Canceled
-			if stage == "callback" || stage == "fallback" || stage == "retry" {
+			if stage == "callback" || stage == "fallback" || stage == "retry" || stage == "commit" {
 				want = refused
 			}
 			if !errors.Is(err, want) || attempts == 0 || stage == "retry" && attempts != 2 {
