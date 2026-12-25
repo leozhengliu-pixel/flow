@@ -142,10 +142,14 @@ func (s *SQLiteStore) unlockWorkspaceWrites() {
 // while holding the store lock deadlocked with it until a request timed out.
 // The caller ends the transaction and calls unlockWorkspaceWrites.
 func (s *SQLiteStore) lockWorkspaceWritesTx(ctx context.Context) (*sqlTx, error) {
+	return s.lockWorkspaceWritesWithOptions(ctx, nil)
+}
+
+func (s *SQLiteStore) lockWorkspaceWritesWithOptions(ctx context.Context, options *sql.TxOptions) (*sqlTx, error) {
 	if err := s.writeMu.LockContext(ctx); err != nil {
 		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		s.writeMu.Unlock()
 		return nil, err

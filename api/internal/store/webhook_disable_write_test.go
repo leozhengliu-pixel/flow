@@ -124,6 +124,17 @@ func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Compare the original physical rows as well as the two writers.
+			originalInbox := func(rows [][]any) [][]any {
+				var result [][]any
+				for _, row := range rows {
+					if (row[0] == "notification" || row[0] == "delivery") && row[2] != target+"-new" && row[2] != "delivery_"+target+"-new_desktop" {
+						result = append(result, row)
+					}
+				}
+				return result
+			}
+			beforeInbox := originalInbox(scaleDisableContent(t, f.SQLiteStore, workspace))
 			source := f.SQLiteStore
 			if bounded {
 				source, err = f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
@@ -155,6 +166,9 @@ func TestScaleWebhookDisableWriteDifferential(t *testing.T) {
 			got.Hooks = scaleWebhookFailureRows(t, source, workspace, "webhooks")
 			got.Documents = scaleWebhookFailureRows(t, source, workspace, "documents")
 			got.Content = scaleDisableContent(t, source, workspace)
+			if !reflect.DeepEqual(originalInbox(got.Content), beforeInbox) {
+				t.Fatalf("existing Inbox rows changed on disable, reload=%v bounded=%v", reload, bounded)
+			}
 			got.Audits, err = source.ListAuditEntries(t.Context(), f.data.Workspace.ID, AuditQuery{ResourceID: target})
 			if err != nil {
 				t.Fatal(err)

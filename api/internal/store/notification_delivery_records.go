@@ -301,6 +301,7 @@ func issueNotificationDeliveries(ctx context.Context, tx *sqlTx, workspace strin
 				rows.Close()
 				return nil, err
 			}
+			tx.recordInboxRow("delivery", "", delivery.ID, raw)
 			result = append(result, delivery)
 		}
 		if err := rows.Err(); err != nil {

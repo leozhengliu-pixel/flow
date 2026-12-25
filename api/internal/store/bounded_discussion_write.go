@@ -274,6 +274,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			audience = recipients
 			traceLoadMark(ctx, "metadata_inputs")
 		}
+		tx.beginIssueInbox()
 		notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], audience)
 		if err != nil {
 			return err
@@ -291,10 +292,6 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(data.NotificationDeliveries))*512+4096); err != nil {
 			return err
-		}
-		oldDeliveries := make(map[string]bool, len(data.NotificationDeliveries))
-		for _, delivery := range data.NotificationDeliveries {
-			oldDeliveries[delivery.ID] = true
 		}
 		traceLoadMark(ctx, "notification_records")
 		if creation == nil {
@@ -361,7 +358,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		}
 		transferred = true
 		stopWorkRetry()
-		aggregate, callbackErr := mutate(&data)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err
@@ -407,16 +404,8 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		if err := persistDiscussion(ctx, tx, workspace, ids[0], commentID, data); err != nil {
 			return err
 		}
-		for _, delivery := range data.NotificationDeliveries {
-			delete(oldDeliveries, delivery.ID)
-			if err := writeContentRecord(ctx, tx, workspace, "delivery", "", delivery); err != nil {
-				return err
-			}
-		}
-		for id := range oldDeliveries {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, workspace, id); err != nil {
-				return err
-			}
+		if err := tx.writeIssueInbox(ctx, workspace, data); err != nil {
+			return err
 		}
 		data.Viewer, data.ViewerRole = nativeViewer, nativeRole
 		metadataNext := domain.Bootstrap{Workspace: data.Workspace, Viewer: nativeViewer, ViewerRole: nativeRole, ThreadSubscriptions: data.ThreadSubscriptions}

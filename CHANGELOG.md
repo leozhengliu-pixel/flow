@@ -17,6 +17,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - While sending mail, the server queues requests for immediate email from other workspaces and handles them in order.
 - When a notification changes during an email send, the latest update keeps its own delivery result and retry time.
 - A new update set for immediate email no longer waits for an earlier digest or retry.
+- Issue and comment edits preserve your Inbox changes and delivery progress on notifications they leave untouched. If you read, archive or delete a notification, a later edit in the same activity can appear as unread again.
 - Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.

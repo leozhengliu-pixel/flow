@@ -89,6 +89,7 @@ dialect	./cmd/server	TestAccountSettingsThemeSync
 dialect	./cmd/server	TestAddingLocksWhoeverAsksFirst
 dialect	./cmd/server	TestAddingToTeamNeedsItsParents
 dialect	./cmd/server	TestAdminFinishesDirectoryMemberErasure
+dialect	./cmd/server	TestAdvancedScheduleReplacesDeletedReminder
 dialect	./cmd/server	TestAdvancedScheduleTickerDueGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
@@ -456,6 +457,8 @@ dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
 dialect	./cmd/server	TestIssueFrameSharesActualRevision
+dialect	./cmd/server	TestIssueInboxMergedActivity
+dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssuePatchQueuesCommittedMail
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
@@ -1667,6 +1670,11 @@ dialect	./internal/store	TestIssueCanonicalLargeAndRelease
 dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth
 dialect	./internal/store	TestIssueChildContentRows
 dialect	./internal/store	TestIssueCurrentBodyEnvelope
+dialect	./internal/store	TestIssueEditAttemptsWhileAMessageIsSent
+dialect	./internal/store	TestIssueEditOnOneServerKeepsRows
+dialect	./internal/store	TestIssueEditRechecksErasedRecipient
+dialect	./internal/store	TestIssueEditRechecksRemovedNotification
+dialect	./internal/store	TestIssueEditRemovesOnlySelectedRows
 dialect	./internal/store	TestIssueEncodingOwnershipTransition
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
@@ -1683,9 +1691,17 @@ dialect	./internal/store	TestIssueFrameValuesFinalCancellationDropsColumns
 dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
+dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
+dialect	./internal/store	TestIssueInboxPayloadChangedAfterHeader
+dialect	./internal/store	TestIssueInboxReadDuringOccurrence
+dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
+dialect	./internal/store	TestIssueInboxRepeatedRead
+dialect	./internal/store	TestIssueInboxUsesLockedRows
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
 dialect	./internal/store	TestIssueMetadataLargeConflictRetryGolden
 dialect	./internal/store	TestIssueMutationRows
+dialect	./internal/store	TestIssueNoticesWaitForTheEdit
+dialect	./internal/store	TestIssueOccurrenceWaitsForTheEdit
 dialect	./internal/store	TestIssuePayloadCancellationAndRemainingQuota
 dialect	./internal/store	TestIssuePayloadOneSnapshotPer64Targets
 dialect	./internal/store	TestIssuePayloadTransferEnvelope
@@ -1703,6 +1719,8 @@ dialect	./internal/store	TestIssueSequenceMigrationDifferential
 dialect	./internal/store	TestIssueUpdateConflictRetry
 dialect	./internal/store	TestIssueUpdateContentRows
 dialect	./internal/store	TestIssueViewerStatementCount
+dialect	./internal/store	TestIssueWriteStatementsPerNotification
+dialect	./internal/store	TestIssueWritesKeepRowsStoredMeanwhile
 dialect	./internal/store	TestJSONRuns
 dialect	./internal/store	TestJSONStringAllocationBound
 dialect	./internal/store	TestJSONStringCancellationAndFailures
@@ -1921,6 +1939,8 @@ dialect	./internal/store	TestNotificationReadDefaultSwitch
 dialect	./internal/store	TestNotificationReadDueLimitAndOffConnections
 dialect	./internal/store	TestNotificationReadDueOutcomes
 dialect	./internal/store	TestNotificationReadDueOwnershipErrorsAndBounds
+dialect	./internal/store	TestNotificationReadKeepsReplacementUnread
+dialect	./internal/store	TestNotificationReadPhysicalOrder
 dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp

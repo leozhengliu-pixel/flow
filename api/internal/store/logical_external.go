@@ -366,6 +366,8 @@ func (e *metadataLogicalExternal) collection(name, kind string, typ reflect.Type
 		}
 		if kind == "issue" {
 			normalizeIssueRecord(value.Addr().Interface().(*domain.Issue))
+		} else if kind == "notification" && e.tx.issueInbox != nil {
+			e.tx.recordInboxRow(kind, header.resource, value.Addr().Interface().(*domain.Notification).ID, raw)
 		}
 		if typ.Kind() != reflect.Map {
 			return e.builder.Append(reflect.Value{}, value)
