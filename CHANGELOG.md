@@ -18,6 +18,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When a notification changes during an email send, the latest update keeps its own delivery result and retry time.
 - A new update set for immediate email no longer waits for an earlier digest or retry.
 - Issue and comment edits preserve your Inbox changes and delivery progress on notifications they leave untouched. If you read, archive or delete a notification, a later edit in the same activity can appear as unread again.
+- Workspace permissions on a document now check both the teams the reader can see and the access rules of its linked teams.
+- If a document links to an archived team through a project or issue, restore the team first, even if the document also links to it directly. Separate grants still apply.
+- Administrators outside an archived private team need a separate grant to read its documents, including in the trash. Membership in an archived team no longer grants editing rights.
+- For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
+- Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
 - Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.

@@ -307,7 +307,7 @@ func (s *server) boundedSelectedDocument(r *http.Request, workspace, userID, id 
 		return len(closed) > 0 && !slices.ContainsFunc(closed, inKey)
 	})
 	return slices.ContainsFunc(data.Documents, func(item domain.Document) bool {
-		return (item.ID == id || item.SlugID == id) && documentRole(s, data, item) != "none"
+		return (item.ID == id || item.SlugID == id) && s.projectedDocumentVisible(data, item)
 	}), nil
 }
 

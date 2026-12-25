@@ -945,7 +945,7 @@ func (s *server) documentPresenceAllowed(r *http.Request, documentID string) boo
 	if !ok {
 		return false
 	}
-	return realtimeDocumentRole(s, data, document) != "none" && !apiKeyDocumentOutsideScope(r, data, document)
+	return s.requestDocumentRole(r.Context(), data, document) != "none" && !apiKeyDocumentOutsideScope(r, data, document)
 }
 
 func (s *server) presenceDocumentPermission(r *http.Request, documentID string) (bool, error) {
@@ -967,7 +967,7 @@ func (s *server) presenceDocumentPermission(r *http.Request, documentID string) 
 		return false, err
 	}
 	defer read.Close()
-	return read.Found && realtimeDocumentRole(s, data, read.Document) != "none" && !apiKeyDocumentOutsideScope(r, data, read.Document), nil
+	return read.Found && s.requestDocumentRole(r.Context(), data, read.Document) != "none" && !apiKeyDocumentOutsideScope(r, data, read.Document), nil
 }
 
 func filterPresenceForViewer(data domain.Bootstrap, values []domain.Presence) []domain.Presence {

@@ -315,6 +315,10 @@ func authorizationErrorCode(err error) string {
 		return "scratch_budget"
 	case errors.Is(err, store.ErrResourceAccessChanged), errors.Is(err, store.ErrIssueAuthorizationPolicyChanged):
 		return "access_changed"
+	case errors.Is(err, store.ErrRecordJournalCoverage):
+		return "journal_coverage"
+	case errors.Is(err, store.ErrRecordJournalUnavailable):
+		return "journal_unavailable"
 	default:
 		return requestErrorCode(err)
 	}

@@ -1500,7 +1500,7 @@ func (s *server) saveMCPDocument(ctx context.Context, actor mcpActor, data domai
 		switch unchanged, empty := mcpDocumentInputUnchanged(current, input); {
 		case empty:
 			return nil, fmt.Errorf("nothing to save: pass content, patch, title or another field to change the document")
-		case unchanged && canEditDocument(documentRole(s, data, current)):
+		case unchanged && canEditDocument(s.requestDocumentRole(mcpRouteContext(ctx, actor), data, current)):
 			// The document already reads this way: no write, so its
 			// version and history stay as they are.
 			result := receipt(current)

@@ -91,7 +91,9 @@ func (s *server) notifyAgentReply(ctx context.Context, task domain.AgentTask, ac
 		write = store.ContextWithAgentReplyNotification(write, store.AgentReplyNotification{Kind: resourceType, Resource: resourceID, UserIDs: audience})
 	}
 	directory := memberDirectory{}
-	if resourceType != "issue" {
+	if resourceType == "document" {
+		directory = s.workspaceMemberDirectory(context.WithValue(write, memberDirectoryFreshEpochKey{}, true), task.WorkspaceKey)
+	} else if resourceType != "issue" {
 		directory = s.workspaceMemberDirectory(write, task.WorkspaceKey)
 	}
 	// The write asks who can open an issue. A project says nothing about its
@@ -250,7 +252,8 @@ func agentReplyThreadFor(s *server, data *domain.Bootstrap, directory memberDire
 		if rootID, ok := threadRootID(comments, commentID); ok && commentID != "" {
 			thread.watchers, thread.muted = documentThreadAudience(data, document.ID, comments, rootID)
 		}
-		thread.canOpen = func(id string) bool { return documentRoleFor(s, data, directory, *document, id) != "none" }
+		roleFor := documentRecipientRoles(s, data, directory, *document)
+		thread.canOpen = func(id string) bool { return roleFor(id) != "none" }
 	case "project":
 		project, err := fullProjectByID(data, resourceID)
 		if err != nil {

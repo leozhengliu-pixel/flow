@@ -587,7 +587,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 				return err
 			}
 		}
-		if err != nil || documentRole(s, data, document) == "none" {
+		if err != nil || s.requestDocumentRole(r.Context(), data, document) == "none" {
 			if command.BodyDeltas {
 				sendSocketJSON(client, map[string]any{"type": "document.revoked", "documentId": command.DocumentID})
 				return nil
@@ -599,7 +599,7 @@ func (s *server) handleCollaborationCommand(r *http.Request, client *realtimeSoc
 			return nil
 		}
 		contentState = document.ContentState
-		readOnly = !canEditDocument(documentRole(s, data, document)) || !socketCredentialMayWrite(r, "/api/documents/"+document.ID)
+		readOnly = !canEditDocument(s.requestDocumentRole(r.Context(), data, document)) || !socketCredentialMayWrite(r, "/api/documents/"+document.ID)
 		if command.BodyDeltas {
 			bodyAccess.recordID = document.ID
 			bodyAccess.actorID = firstNonEmpty(client.userID, data.Viewer.ID)
@@ -911,7 +911,7 @@ func (s *server) socketDocumentRole(r *http.Request, workspace, collaborationID 
 	if err != nil {
 		return "", false, err
 	}
-	role := documentRole(s, data, document)
+	role := s.requestDocumentRole(r.Context(), data, document)
 	if canEditDocument(role) && !socketCredentialMayWrite(r, "/api/documents/"+document.ID) {
 		role = "viewer"
 	}

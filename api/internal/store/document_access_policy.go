@@ -10,6 +10,12 @@ import (
 // enforce saved restrictions. Creating them still requires the rollout flag.
 const TeamDocumentRestrictionsAvailable = true
 
+func (scope bootstrapTeamScope) trashClosed(entry domain.TrashEntry) bool {
+	return slices.ContainsFunc(entry.TeamIDs, func(id string) bool {
+		return scope.AdminClosed[id] || entry.ResourceType == "document" && scope.archivedDocumentTeams[id]
+	}) && !slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
+}
+
 // bootstrapDocumentVisible applies the workspace projection to a document in
 // both bulk and point reads. Private links limit workspace access. User and
 // team grants can share a document outside those links.
@@ -19,8 +25,9 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 	}
 	allowed := scope.Content
 	linkOpen := links.Open(document, func(teamID string) bool { return allowed[teamID] })
-	if isWorkspaceAdminRole(data.ViewerRole) &&
-		!slices.ContainsFunc(document.TeamIDs, func(teamID string) bool { return scope.AdminClosed[teamID] }) {
+	if isWorkspaceAdminRole(data.ViewerRole) && !slices.ContainsFunc(document.TeamIDs, func(id string) bool {
+		return scope.AdminClosed[id] || scope.archivedDocumentTeams[id] || data.ArchivedDocumentTeams[id]
+	}) {
 		return linkOpen || documentGrantAllows(data, document, allowed, false)
 	}
 	if document.Restricted {
@@ -36,6 +43,44 @@ func bootstrapDocumentVisible(data *domain.Bootstrap, document domain.Document, 
 		return true
 	}
 	return documentGrantAllows(data, document, allowed, linkOpen)
+}
+
+// DocumentReading reports whether data's viewer may read a document, decided
+// on stored team rows as a point read of the document decides it, and names
+// those of its teams whose content they read.
+func DocumentReading(data domain.Bootstrap, document domain.Document) (bool, []string) {
+	data = DocumentRolePolicy(data, document)
+	data, scope, links := documentReadingScope(data)
+	teams := make([]string, 0, len(scope.Content))
+	for id := range scope.Content {
+		teams = append(teams, id)
+	}
+	return bootstrapDocumentVisible(&data, document, scope, links), teams
+}
+
+func documentReadingScope(data domain.Bootstrap) (domain.Bootstrap, bootstrapTeamScope, *DocumentLinkScope) {
+	userID, role := data.Viewer.ID, data.ViewerRole
+	members := make([]domain.TeamMember, 0, len(data.ViewerTeamIDs))
+	for _, member := range data.TeamMembers {
+		if data.ViewerTeamIDs == nil && member.UserID == userID {
+			members = append(members, member)
+		}
+	}
+	// A write supplies current memberships, including an empty list after the last removal.
+	// Repeated IDs have the same membership and role in both visibility indexes.
+	for _, id := range data.ViewerTeamIDs {
+		members = append(members, domain.TeamMember{TeamID: id, UserID: userID, Role: "member"})
+	}
+	data.TeamMembers = members
+	allowed := visibleTeamSet(&data, userID, role)
+	scope := viewerTeamScope(data, allowed, userID, role)
+	return data, scope, scope.documentLinks(&data)
+}
+
+func (scope bootstrapTeamScope) documentLinks(data *domain.Bootstrap) *DocumentLinkScope {
+	links := NewDocumentLinkScope(data.Teams, data.TeamSettings)
+	links.visible = scope.Teams
+	return links
 }
 
 // HideRestrictedDocumentLinks removes the denormalized resource entries of

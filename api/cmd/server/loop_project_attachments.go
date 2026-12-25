@@ -80,7 +80,7 @@ func (lc *loopRunContext) lookupAttachment(ctx context.Context, actor mcpActor, 
 		}
 		defer read.Close()
 		doc, err := documentByID(&read.Data, target.document)
-		if err != nil || !documentVisibleToViewer(lc.s, read.Data, *doc) {
+		if err != nil || documentRole(lc.s, read.Data, *doc) == "none" {
 			return domain.Attachment{}, false
 		}
 		// The document rule of get_document (mcpWorkspaceDataFrom): the key's
