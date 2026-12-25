@@ -36,6 +36,8 @@ type oauthMetadataBoundedTx struct {
 	before map[metadataRecordKey][]byte
 	// dropped lists the handed records the callback removed from its copy.
 	dropped map[metadataRecordKey]bool
+	// Only an exchange that leaves existing live access keys unchanged sets this.
+	issuanceOnly bool
 }
 
 // The callbacks reach oauthMetadataSelect through their transaction only.

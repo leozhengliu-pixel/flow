@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issuing an OAuth access token lets workspace requests continue while the server refreshes its copy of the new key.
 - Issue edits release workspace data before loading replacement records and before committing.
 - Issue edits can finish while a workspace is created or a workflow state is removed.
 - You can edit labels and milestones when a label or project ID is too long for a separate metadata row.
