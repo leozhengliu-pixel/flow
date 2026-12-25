@@ -293,16 +293,15 @@ func (tx *sqlTx) lockRecordVersions(workspace string, keys []RecordKey, update b
 }
 
 // lockedRecordAdvanced checks one mutation after locking the canonical
-// record and its exact prior version until commit. During the MySQL
-// switchover both capture paths may bump it. A replica can still have
-// captureTriggers set after the triggers are dropped. Never use this to
-// infer how many writes occurred between separate transactions.
+// record and its exact prior version until commit. During a MySQL
+// switchover application capture, the triggers and their replacements may
+// each bump it, whatever this replica found at its start. Never use this
+// to infer how many writes occurred between separate transactions.
 func (tx *sqlTx) lockedRecordAdvanced(before, after int64) bool {
 	if before <= 0 || after <= before {
 		return false
 	}
-	return after-before == 1 || after-before == 2 && tx.dialect == "mysql" &&
-		tx.database.appCapture.Load() && tx.database.captureTriggers.Load()
+	return after-before == 1 || after-before <= 3 && tx.dialect == "mysql" && tx.database.appCapture.Load()
 }
 
 // Drop only unused reservations. No caller can observe a synthetic tombstone

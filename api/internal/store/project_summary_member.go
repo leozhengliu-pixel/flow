@@ -6,16 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 
 	"flow/api/internal/domain"
 )
 
-// Only a workspace switch persists the viewer. A first directory
-// insertion still requires exclusive users and authorization fences.
+// A workspace switch persists the account selection, never the editor as
+// the workspace's stored viewer. A first directory insertion still requires
+// exclusive users and authorization fences.
 type summaryMemberWrite struct {
-	root          []byte
-	prior         domain.User
+	prior         domain.User // stored viewer
 	insert        bool
 	directoryOnly bool
 }
@@ -125,15 +124,11 @@ func (m *summaryMemberWrite) readDirectory(ctx context.Context, a *smallRecordAt
 }
 
 // The caller owns the project candidate. Installation rechecks total policy cost.
-// Fork only the viewer and, on first use, the joining member. Existing users
-// share the directory frame. The policy projection excludes user collections.
+// The stored viewer comes from the same SQL snapshot as the project, and its
+// root version must still match at commit. Fork only a joining member.
+// The policy projection excludes user collections.
 func (m *summaryMemberWrite) candidate(ctx context.Context, a *smallRecordAttempt, project *metadataLogicalSource, actor domain.User) (*metadataLogicalSource, error) {
-	next := domain.Bootstrap{Viewer: actor}
-	if m.directoryOnly {
-		// Use the default from the same SQL snapshot as the project.
-		// Its root version must still match at commit.
-		next.Viewer = m.prior
-	}
+	next := domain.Bootstrap{Viewer: m.prior}
 	var scope MetadataRecordScope
 	if m.insert {
 		scope.Write = []RecordKey{{"users", actor.ID}}
@@ -143,24 +138,8 @@ func (m *summaryMemberWrite) candidate(ctx context.Context, a *smallRecordAttemp
 	if err != nil {
 		return nil, err
 	}
-	// A legacy initiative inherits the viewer only when the stored
-	// creator ID was absent. An explicit creator can be the old viewer.
-	field, _, _ := metadataLogicalField("initiatives")
-	frame := result.fields[field]
-	defaults := frame.initiativeCreatorDefaults()
 	// A new user also changes display references and synthesized settings
 	// outside this write's selection. Do not certify that partial image.
-	if m.insert || defaults != nil && defaults.count > 0 && frame.size > MetadataRecordPageMaxBytes {
-		defaults = nil
-	}
-	if defaults != nil && defaults.count > 0 && a.source.Stamp() == a.base && !a.source.behind.Load() {
-		repaired, err := result.withInitiativeCreators(ctx, a.owner, actor, defaults)
-		result.Release()
-		if err != nil {
-			return nil, err
-		}
-		result = repaired
-	}
 	data, cost, err := a.store.projectLogicalPolicy(ctx, result, func(n uint64) error { return a.owner.reserve(ctx, n) })
 	if err != nil {
 		result.Release()
@@ -178,41 +157,11 @@ func (m *summaryMemberWrite) candidate(ctx context.Context, a *smallRecordAttemp
 		result.Release()
 		return nil, err
 	}
-	a.viewerPolicy = &fencedViewerPolicy{data: data, cost: cost, incompleteProjection: defaults == nil, keepSelection: m.directoryOnly}
+	a.viewerPolicy = &fencedViewerPolicy{data: data, cost: cost, incompleteProjection: m.insert, keepSelection: m.directoryOnly}
 	return result, nil
 }
 
-// Only the in-memory projection changes. SQL keeps the original default,
-// so it follows the next viewer in exactly the same way as a fresh load.
-func (source *metadataLogicalSource) withInitiativeCreators(ctx context.Context, owner *ResourceRead, actor domain.User, defaults *initiativeCreatorDefaults) (*metadataLogicalSource, error) {
-	cost, err := MetadataJSONEncodingWork(ctx, actor)
-	if err != nil {
-		return nil, err
-	}
-	if err := owner.reserve(ctx, uint64(defaults.count)*(uint64(cost)+1024)); err != nil {
-		return nil, err
-	}
-	changes := make(map[int]map[string]reflect.Value, defaults.count)
-	for _, pos := range defaults.ordinals[:defaults.count] {
-		changes[pos] = map[string]reflect.Value{"Creator": reflect.ValueOf(actor)}
-	}
-	next, err := source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
-		if name == "initiatives" {
-			return portfolioCollection{base: node, fields: changes}, true, nil
-		}
-		return metadataAggregateStoredNode{node}, false, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	field, _, _ := metadataLogicalField("initiatives")
-	next.fields[field].rememberInitiativeDefaults(*defaults)
-	return next, nil
-}
-
-// Only a switch takes exclusive locks on the root version and physical row.
-// Use the same root merger as the scoped document writer. A peer's other
-// root fields must survive, even if this server has never installed them.
+// persist adds a joining member and, for a switch, selects the workspace.
 func (m *summaryMemberWrite) persist(ctx context.Context, a *smallRecordAttempt, actor domain.User) error {
 	if m.insert {
 		if err := a.insertDirectoryMember(ctx, actor); err != nil {
@@ -221,13 +170,6 @@ func (m *summaryMemberWrite) persist(ctx context.Context, a *smallRecordAttempt,
 	}
 	if m.directoryOnly {
 		return nil
-	}
-	if !resourceWireEqual(m.prior, actor) {
-		before := domain.Bootstrap{Workspace: domain.Workspace{ID: a.base.workspaceID}, Viewer: m.prior}
-		next := domain.Bootstrap{Workspace: before.Workspace, Viewer: actor}
-		if _, err := a.store.writeLegacyMetadataSlowFields(ctx, a.tx, a.workspace, before, next, []string{"viewer"}, newIssueReferences(domain.Bootstrap{})); err != nil {
-			return err
-		}
 	}
 	if a.summaryInstall {
 		// No account change was requested. A concurrent workspace switch

@@ -20,6 +20,9 @@ type issueReadAttempt struct {
 	request     http.Request
 	collections store.WriteCollections
 	detail      issueDetailStart
+	// moved can answer when the policy moved again during the rerun and the
+	// caller still has access. It receives the live request context.
+	moved func(context.Context) bool
 }
 
 func pinnedProjectList(r *http.Request) bool {
@@ -119,6 +122,8 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 				read.Close()
 				if live.Err() == nil && s.accessRefusedNow(read.request.WithContext(live)) {
 					err = store.ErrAuthForbidden
+				} else if read.moved != nil && live.Err() == nil && read.moved(live) {
+					return false
 				}
 			}
 			issueRecordsErrorFor(w, r, err)

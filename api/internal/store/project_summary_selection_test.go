@@ -90,12 +90,8 @@ func TestProjectScopedSummarySelectionAcrossRetry(t *testing.T) {
 				t.Fatalf("expected one committed edit by the requester, published=%d", published)
 			}
 			if mode == "join" || mode == "initial-other-join" {
-				wantViewer := f.data.Viewer.ID
-				if initialOther {
-					wantViewer = actor.ID
-				}
 				var viewer string
-				if err := f.db.QueryRowContext(ctx, "SELECT "+f.jsonText("data", "viewer.id")+" FROM workspace_states WHERE workspace_key=?", ws).Scan(&viewer); err != nil || viewer != wantViewer {
+				if err := f.db.QueryRowContext(ctx, "SELECT "+f.jsonText("data", "viewer.id")+" FROM workspace_states WHERE workspace_key=?", ws).Scan(&viewer); err != nil || viewer != f.data.Viewer.ID {
 					t.Fatalf("unexpected default viewer after first edit, switch=%t err=%v", initialOther, err)
 				}
 			}

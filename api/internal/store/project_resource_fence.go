@@ -554,32 +554,18 @@ func (f *projectResourceFence) lockRecords(ctx context.Context, a *smallRecordAt
 	}
 	return a.tx.measureWriteLock(ctx, func() error {
 		key := RecordKey{Kind: "projects", ID: f.project.ID}
-		switching := f.member != nil && !f.member.directoryOnly
 		var actual string
-		if switching {
-			err := a.tx.QueryRowContext(ctx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+a.lock, a.workspace).Scan(&actual)
-			if err != nil {
-				return err
-			}
-			if actual != a.base.workspaceID {
-				return ErrResourceAccessChanged
-			}
-		}
 		err := a.tx.QueryRowContext(ctx, "SELECT "+a.store.jsonText("data", "id")+" FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+a.lock, a.workspace, f.physicalKey()).Scan(&actual)
 		// A missing row is judged by its version: its deletion may have won.
 		missing := errors.Is(err, sql.ErrNoRows)
 		if err != nil && !missing {
 			return err
 		}
-		rootLock := a.shareLock
-		if switching {
-			rootLock = a.lock
-		}
-		root, err := a.lockRootVersion(ctx, rootLock)
+		root, err := a.lockRootVersion(ctx, a.shareLock)
 		if err != nil {
 			return err
 		}
-		if root != f.root && (root < f.root || f.member == nil || len(f.member.root) == 0) {
+		if root != f.root {
 			return ErrConcurrentWrite
 		}
 		locked, err := a.tx.reserveAndLockVersions(a.workspace, []RecordKey{key}, nil, true)
@@ -597,12 +583,7 @@ func (f *projectResourceFence) lockRecords(ctx context.Context, a *smallRecordAt
 			return ErrRecordJournalCoverage
 		}
 		if f.member != nil && f.member.insert {
-			if err := a.reserveDirectoryMember(ctx, actor.Viewer); err != nil {
-				return err
-			}
-		}
-		if switching && root != f.root {
-			return f.checkSummaryRoot(ctx, a, actor.Viewer)
+			return a.reserveDirectoryMember(ctx, actor.Viewer)
 		}
 		return nil
 	})

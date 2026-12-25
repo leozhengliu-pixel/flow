@@ -184,9 +184,10 @@ func TestMySQLRootVersionMigration(t *testing.T) {
 	})
 }
 
-// Restore the version 52 triggers and let the normal startup install field capture.
-func checkRootVersionMigration(t *testing.T, open func() *SQLiteStore) {
-	s := open()
+// Restore the version 52 triggers and close the store before the next startup.
+// The metadata trigger bodies follow 00c76961e journal_schema.go:631-708.
+func restoreVersion52Triggers(t *testing.T, s *SQLiteStore) (map[string]string, func(*SQLiteStore, string) string) {
+	t.Helper()
 	query := "SELECT sql FROM sqlite_schema WHERE name=?"
 	if s.dialect == "mysql" {
 		query = "SELECT action_statement FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name=?"
@@ -241,6 +242,11 @@ func checkRootVersionMigration(t *testing.T, open func() *SQLiteStore) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return fresh, trigger
+}
+
+func checkRootVersionMigration(t *testing.T, open func() *SQLiteStore) {
+	fresh, trigger := restoreVersion52Triggers(t, open())
 	upgraded := open()
 	if done, err := upgraded.migrationApplied(t.Context(), 53); err != nil || !done {
 		t.Fatalf("root trigger upgrade: applied=%t, err=%v", done, err)

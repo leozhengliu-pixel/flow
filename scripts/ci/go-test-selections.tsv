@@ -129,6 +129,7 @@ dialect	./cmd/server	TestApplicationDeliveriesOfANewPublicTeam
 dialect	./cmd/server	TestApplicationDeliveriesUseCurrentTeams
 dialect	./cmd/server	TestApplicationDeliveriesWithoutRecordedTeams
 dialect	./cmd/server	TestApplicationDeliveryRetriesReadPresentAccess
+dialect	./cmd/server	TestApplicationDeliveryWithForeignResync
 dialect	./cmd/server	TestApplicationIdentityDifferential
 dialect	./cmd/server	TestApplicationMentionWithChildTeamKey
 dialect	./cmd/server	TestApplicationNotificationDeliveriesFollowTeams
@@ -1314,6 +1315,7 @@ dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestStoredViewerAcrossSummarySwitch
 dialect	./cmd/server	TestStoredViewerAfterPolicyChange
 dialect	./cmd/server	TestStoredViewerEditStatements
 dialect	./cmd/server	TestStoredViewerErasureOrder
@@ -1334,6 +1336,7 @@ dialect	./cmd/server	TestStreamOpeningIsRefusedLikeARequest
 dialect	./cmd/server	TestStreamOpeningLegacyHeadAndSocketShutdown
 dialect	./cmd/server	TestStreamOpeningRetryDuringReads
 dialect	./cmd/server	TestStreamOpeningRetryDuringShutdown
+dialect	./cmd/server	TestStreamOpeningUnavailableSessionRead
 dialect	./cmd/server	TestStreamOpensOnItsOwnShare
 dialect	./cmd/server	TestStreamReadsApplicationTokensEachTime
 dialect	./cmd/server	TestStreamRefusesAFirstFrameWithoutRoom
@@ -1346,6 +1349,7 @@ dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
 dialect	./cmd/server	TestSummaryAnswerFollowsAccess
 dialect	./cmd/server	TestSummaryPeerProjectionGap
 dialect	./cmd/server	TestSyncChangesCompactProjectPeople
+dialect	./cmd/server	TestSyncChangesCoordinatedPolicyReset
 dialect	./cmd/server	TestSyncChangesDuringPeerLag
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncChangesSnapshotCheckpoint
@@ -1806,6 +1810,7 @@ dialect	./internal/store	TestDiscussionWriterGolden
 dialect	./internal/store	TestDiscussionWriterRollbackAndOwnership
 dialect	./internal/store	TestDocumentAliasHeaderAdmissionAndRelease
 dialect	./internal/store	TestDocumentAliasHeaderDifferential
+dialect	./internal/store	TestDocumentAttachmentDuringTriggerSwitchback
 dialect	./internal/store	TestDocumentAttachmentRootBeforeEpoch
 dialect	./internal/store	TestDocumentAuxiliaryCallerAndOutputOwner
 dialect	./internal/store	TestDocumentAuxiliaryFailureAfterCapture
@@ -2675,6 +2680,7 @@ dialect	./internal/store	TestProjectMilestoneRowsDifferential
 dialect	./internal/store	TestProjectMilestoneRowsLongIdentity
 dialect	./internal/store	TestProjectMilestoneRowsPartialAndRollback
 dialect	./internal/store	TestProjectMilestoneRowsWork
+dialect	./internal/store	TestProjectProgressAfterEarlierRetention
 dialect	./internal/store	TestProjectProgressBodyWorkBound
 dialect	./internal/store	TestProjectProgressCompactDifferential
 dialect	./internal/store	TestProjectProgressCompactWriter
