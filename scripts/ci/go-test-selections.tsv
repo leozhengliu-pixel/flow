@@ -651,6 +651,7 @@ dialect	./cmd/server	TestIssueUpdateInlineReferences
 dialect	./cmd/server	TestIssueUpdateInstalledCycleAutomation
 dialect	./cmd/server	TestIssueUpdateOnLaggingReplica
 dialect	./cmd/server	TestIssueUpdateReadsByKey
+dialect	./cmd/server	TestIssueUpdateRecurringMoveCycle
 dialect	./cmd/server	TestIssueUpdateRestartsUsedUp
 dialect	./cmd/server	TestIssueUpdateStalePeerRouteDifferential
 dialect	./cmd/server	TestIssueUpdateStoredMoveAudienceDifferential
