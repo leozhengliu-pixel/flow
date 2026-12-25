@@ -286,7 +286,7 @@ func (s *SQLiteStore) runAPIKeyUses() {
 }
 
 func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
@@ -319,7 +319,7 @@ func (s *SQLiteStore) writeAPIKeyUse(ctx context.Context, use apiKeyUse) error {
 		if capture != nil {
 			final, _ = capture.result()
 		}
-		return s.publishBoundedAPIKeyUse(ctx, use, written, base, final)
+		return s.publishBoundedAPIKeyUse(ctx, use, written, base, final, capture != nil && capture.behind, capture != nil && capture.confirmed)
 	}
 	if err := s.lockWorkspaceWritesContext(ctx); err != nil {
 		return err
