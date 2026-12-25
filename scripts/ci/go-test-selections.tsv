@@ -2508,6 +2508,7 @@ dialect	./internal/store	TestLoadFixtureCallset
 dialect	./internal/store	TestLockRecordRowsKeyValidity
 dialect	./internal/store	TestLockReferencedRecords
 dialect	./internal/store	TestLockSessionLifetime
+dialect	./internal/store	TestLockedIssueBytesInterveningWriteFallback
 dialect	./internal/store	TestLockedWriteRefreshesStaleCopy
 dialect	./internal/store	TestLockedWritesShareFullRefresh
 dialect	./internal/store	TestLogicalCloneCancellationAndLargeBodies

@@ -491,6 +491,22 @@ func (w *issueRowWrite) commit(ctx context.Context, tx *sqlTx) error {
 	return err
 }
 
+// Only the target needs locking when no input or earlier attempt
+// requires references, a move or family locks. Recompute the family
+// and check all callback changes against the lock set in either case.
+func (w *issueRowWrite) plainDirectLock() bool {
+	if len(w.extraRefs) != 0 || len(w.extraIssues) != 0 || w.scope.IncludeFamily || w.scope.NewParentID != "" {
+		return false
+	}
+	return w.input.StateID == nil &&
+		w.input.ProjectID == nil &&
+		w.input.CycleID == nil &&
+		w.input.TeamID == nil &&
+		w.input.LabelIDs == nil &&
+		w.input.ProjectMilestoneID == nil &&
+		w.input.ParentID == nil
+}
+
 func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	s := w.store
 	w.written, w.affected = nil, nil
@@ -518,32 +534,40 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	rows.tx = tx
 	defer rows.close()
-	seed, err := w.readIssue(ctx, tx, w.id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return w.refuse(ctx, tx, err) // Deleted since the request was admitted.
-	}
-	if err != nil {
-		return err
-	}
-	refs, projects, unusable := w.references(seed)
-	var documents []RecordKey
-	if w.moves(seed) {
-		if documents, err = rows.related(ctx, "documents", "issueId", []string{w.id}); err != nil {
+	direct := w.plainDirectLock()
+	var seed domain.Issue
+	var documents, missing []RecordKey
+	var refs, projects map[RecordKey]bool
+	var unusable bool
+	planned := map[string]bool{w.id: true}
+	if !direct {
+		seed, err = w.readIssue(ctx, tx, w.id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return w.refuse(ctx, tx, err) // Deleted since the request was admitted.
+		}
+		if err != nil {
 			return err
 		}
-	}
-	planned, _, err := w.family(ctx, tx, seed)
-	if err != nil {
-		return err
-	}
-	missing, err := w.lockReferences(ctx, tx, refs, documents)
-	if err != nil {
-		return err
+		refs, projects, unusable = w.references(seed)
+		if w.moves(seed) {
+			if documents, err = rows.related(ctx, "documents", "issueId", []string{w.id}); err != nil {
+				return err
+			}
+		}
+		planned, _, err = w.family(ctx, tx, seed)
+		if err != nil {
+			return err
+		}
+		missing, err = w.lockReferences(ctx, tx, refs, documents)
+		if err != nil {
+			return err
+		}
 	}
 	locked, err := w.issueRows(ctx, tx, rows, slices.Collect(maps.Keys(planned)), true)
 	if err != nil {
 		return err
 	}
+	prior := lockedIssueRows{tx, w.workspace, tx.metadataWrites, locked}
 	raw, found := locked[w.id]
 	if !found {
 		return w.refuse(ctx, tx, sql.ErrNoRows)
@@ -566,7 +590,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	// A first assignment can add a project to an empty lock plan.
 	checkProject := len(projects) != 0 || w.input.ProjectMilestoneID != nil || w.moves(original)
-	if original.Team.ID != seed.Team.ID || checkProject && !reflect.DeepEqual(original.Project, seed.Project) {
+	if !direct && (original.Team.ID != seed.Team.ID || checkProject && !reflect.DeepEqual(original.Project, seed.Project)) {
 		return ErrConcurrentWrite
 	}
 	others, err := w.issueRows(ctx, tx, rows, slices.DeleteFunc(slices.Clone(load), func(id string) bool { return planned[id] }), false)
@@ -785,7 +809,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 
 	writeCtx := withIssueRecordWriteAdmission(ctx, s)
 	for _, issue := range changed {
-		if err := s.writeIssueRecord(writeCtx, tx, w.workspace, issue, metadata); err != nil {
+		if err := s.writeIssueRecordLocked(writeCtx, tx, w.workspace, issue, prior, metadata); err != nil {
 			return err
 		}
 		w.written = append(w.written, issue.ID)
