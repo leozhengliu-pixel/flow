@@ -87,16 +87,21 @@ func TestResourceReadsAreBoundedByTheProjectionGate(t *testing.T) {
 
 // authRequestStatus sends a JSON request and returns its status (no t.Fatal: it runs off the test goroutine).
 func authRequestStatus(t *testing.T, client *http.Client, method, url string, input any, workspaceKey string) int {
+	status, _ := authRequestStatusAndRetryAfter(t, client, method, url, input, workspaceKey)
+	return status
+}
+
+func authRequestStatusAndRetryAfter(t *testing.T, client *http.Client, method, url string, input any, workspaceKey string) (int, string) {
 	raw, _ := json.Marshal(input)
 	request, _ := http.NewRequest(method, url, bytes.NewReader(raw))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Workspace-Key", workspaceKey)
 	response, err := client.Do(request)
 	if err != nil {
-		return -1
+		return -1, ""
 	}
 	response.Body.Close()
-	return response.StatusCode
+	return response.StatusCode, response.Header.Get("Retry-After")
 }
 
 // A read that waits and whose client leaves gives the place up without a projection.

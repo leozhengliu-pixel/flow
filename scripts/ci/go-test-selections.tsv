@@ -724,6 +724,7 @@ dialect	./cmd/server	TestOAuthMetadataOutcomes
 dialect	./cmd/server	TestOAuthRequestUserLiteralDifferential
 dialect	./cmd/server	TestOAuthTokenWriteConflict
 dialect	./cmd/server	TestOpenDocumentSaveWhileThePolicyMoves
+dialect	./cmd/server	TestOrdinaryCommentPolicyRetry
 dialect	./cmd/server	TestOrdinaryWritesLeaveNoReload
 dialect	./cmd/server	TestOverlongIssueTitlesAreRefusedOnEveryPath
 dialect	./cmd/server	TestOwnedBranchRejectsFallthrough

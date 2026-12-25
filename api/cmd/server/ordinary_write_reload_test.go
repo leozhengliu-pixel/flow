@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -79,7 +80,10 @@ func TestOrdinaryWritesLeaveNoReload(t *testing.T) {
 	for _, write := range writes {
 		wg.Go(func() {
 			for i := range 10 {
-				status := authRequestStatus(t, f.admin, write.method, host.URL+write.path, write.body(100+i), workspace)
+				status, retry := authRequestStatusAndRetryAfter(t, f.admin, write.method, host.URL+write.path, write.body(100+i), workspace)
+				if status/100 != 2 && status != http.StatusConflict && !(status == http.StatusServiceUnavailable && retry != "") {
+					t.Errorf("%s: status=%d retry=%q", write.name, status, retry)
+				}
 				mu.Lock()
 				if status/100 != 2 {
 					refused[fmt.Sprintf("%s %d", write.name, status)]++
@@ -97,4 +101,42 @@ func TestOrdinaryWritesLeaveNoReload(t *testing.T) {
 		t.Error("a read left the copy without a committed write")
 	}
 	t.Logf("70 concurrent writes: %d reloads, copy seen behind after %v, refused %v", reloads()-before, left, refused)
+}
+
+// The browser's original request URI survives the rewrite to issue-records.
+func TestOrdinaryCommentPolicyRetry(t *testing.T) {
+	f := apiKeyScopeFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	workspace := f.data.Workspace.URLKey
+	_, other := resourceAccessScaleJoin(t, f, "Other", workspace+"-other@example.test", "member", "scope-public")
+	for _, moves := range []int{1, 2} {
+		changes, checks := 0, 0
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if calledFrom(".checkCommentEpoch") {
+				checks++
+			}
+			if changes < moves && changes == checks && strings.Contains(q, "FROM workspace_memberships") && calledFrom(".mutateBoundedIssueDiscussion") {
+				role := "admin"
+				if moves == 2 && changes == 0 {
+					role = "member"
+				}
+				if err := f.repository.UpdateMemberRole(t.Context(), f.data.Workspace.ID, other.ID, role); err != nil {
+					t.Fatal(err)
+				}
+				changes++
+			}
+		})
+		path := "/api/issues/scope-issue/comments"
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, f.host.URL+path, strings.NewReader(`{"body":"Ordinary"}`))
+		r.RequestURI = path
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Workspace-Key", workspace)
+		for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		if changes != moves || checks < moves || moves == 1 && w.Code != http.StatusCreated || moves == 2 && (w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "") {
+			t.Errorf("changes=%d want=%d epoch reads=%d status=%d retry=%q body=%s", changes, moves, checks, w.Code, w.Header().Get("Retry-After"), w.Body)
+		}
+	}
 }

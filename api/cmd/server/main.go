@@ -5682,6 +5682,10 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	if deferredNotifications && state.restart(r, err, read.Data.Workspace.ID, id) {
 		return
 	}
+	if read != nil && store.CommentEpochChanged(err) {
+		markCreateReceiptRefused(w)
+		err = store.ErrDatabaseWriteBusy
+	}
 	err, moved := s.settleDiscussion(r, err)
 	if moved {
 		return
