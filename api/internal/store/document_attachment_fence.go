@@ -21,9 +21,10 @@ type documentAttachmentProof struct {
 }
 
 type documentAttachmentFence struct {
-	proof documentAttachmentProof
-	root  int64
-	epoch sql.NullInt64
+	proof    documentAttachmentProof
+	root     int64
+	epoch    sql.NullInt64
+	settings map[string]int64
 }
 
 // A current slug on another document could shadow even an exact ID. Check
@@ -123,16 +124,24 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 
 func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
 	actor, _ := actorFromContext(ctx)
-	if err := a.readActorRole(ctx, data, actor, ""); err != nil {
-		return err
-	}
-	var active int
-	err := a.tx.QueryRowContext(ctx, `SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`, actor.ID).Scan(&active)
-	if errors.Is(err, sql.ErrNoRows) {
+	data.Viewer = mutationInputActor(actor)
+	// Sample the settings counter before reading policy. Feature switches
+	// can change independently of the authorization epoch.
+	var status string
+	var version sql.NullInt64
+	err := a.tx.QueryRowContext(ctx, `SELECT m.role,m.status,v.version
+		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
+		LEFT JOIN metadata_field_versions v ON v.workspace_key=? AND v.field='workspaceSettings'
+		WHERE m.workspace_id=? AND m.user_id=? AND u.active=1 AND u.deleted_at IS NULL`,
+		a.workspace, a.base.workspaceID, actor.ID).Scan(&data.ViewerRole, &status, &version)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "active" {
 		return ErrAuthForbidden
 	}
 	if err != nil {
 		return err
+	}
+	if version.Valid {
+		f.settings = map[string]int64{"workspaceSettings": version.Int64}
 	}
 	if err := a.readMemberTeams(ctx, actor.ID, func(id string) { data.ViewerTeamIDs = append(data.ViewerTeamIDs, id) }); err != nil {
 		return err
@@ -278,6 +287,9 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 	}
 	if row, ok := rows[key]; !ok || row.deleted || row.version != f.proof.version {
 		return ErrConcurrentWrite
+	}
+	if err := fenceFieldVersions(a.tx, a.workspace, []string{"workspaceSettings"}, f.settings); err != nil {
+		return err
 	}
 	if err := a.lockAttachmentEpoch(ctx, lock, &f.epoch); err != nil {
 		return err
