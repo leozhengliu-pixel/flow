@@ -134,7 +134,7 @@ func (s *SQLiteStore) validateMetadataLogicalRootRead(ctx context.Context, tx *s
 		// snapshot. The canonical/catalog audit belongs to resident backfill.
 		return nil
 	}
-	clause, values := recoveryRecordFields(tx.dialect, workspace, shapes)
+	clause, values := recoveryRecordFields(shapes)
 	table := "workspace_metadata_records"
 	if tx.dialect == "mysql" {
 		table += " FORCE INDEX (workspace_metadata_order_idx)"

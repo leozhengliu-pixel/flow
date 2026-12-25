@@ -584,7 +584,7 @@ func spliceRemovedLabelIDs(ctx context.Context, work *ResourceRead, before []byt
 		}
 		defer release()
 	}
-	parts, err := labelReferenceFields(ctx, legacySessionJSONPart{input: bytes.NewReader(before), size: int64(len(before))}, "labelIds")
+	parts, err := jsonObjectFields(ctx, legacySessionJSONPart{input: bytes.NewReader(before), size: int64(len(before))}, "labelIds")
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +625,7 @@ func spliceRemovedLabelIDs(ctx context.Context, work *ResourceRead, before []byt
 	return slices.Concat(before[:part.start], value, before[end:]), ctx.Err()
 }
 
-func labelReferenceFields(ctx context.Context, part legacySessionJSONPart, names ...string) (map[string]legacySessionJSONPart, error) {
+func jsonObjectFields(ctx context.Context, part legacySessionJSONPart, names ...string) (map[string]legacySessionJSONPart, error) {
 	scanner := legacySessionJSONScanner(ctx, part)
 	if err := scanner.spaces(); err != nil {
 		return nil, err
