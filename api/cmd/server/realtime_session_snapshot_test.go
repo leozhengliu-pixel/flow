@@ -489,6 +489,62 @@ func TestRealtimeSessionPeerLag(t *testing.T) {
 	})
 }
 
+func TestRealtimeSessionSignInResponse(t *testing.T) {
+	p := newSyncChangesPair(t)
+	key := p.data.Workspace.URLKey
+	token := sessionTokenOf(t, p.admin, p.host.URL)
+	if err := p.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.DisableAdminBypass = true
+		data.WorkspaceSettings.RequireTwoFactor = true
+		data.IdentityProviders = []domain.IdentityProvider{{ID: "idp", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := newHandler(p.peer)
+	for _, test := range []struct {
+		name, provider, code string
+		status               int
+	}{
+		{"method", "password", "authentication_method_required", http.StatusForbidden},
+		{"second factor", "enterprise:idp", "mfa_required", http.StatusForbidden},
+		{"logout", "", "", http.StatusUnauthorized},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := p.repository.SetSessionAuthentication(t.Context(), token, "enterprise:idp", "", true); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			changed := false
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if changed || !strings.Contains(q, "SELECT head FROM workspace_event_seq WHERE workspace_id") {
+					return
+				}
+				changed = true
+				var err error
+				if test.provider == "" {
+					err = p.repository.Logout(t.Context(), token)
+				} else {
+					err = p.repository.SetSessionAuthentication(t.Context(), token, test.provider, "", false)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/realtime/events", nil)
+			req.Header.Set("X-Workspace-Key", key)
+			req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			var body map[string]string
+			if !changed || rec.Code != test.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["code"] != test.code {
+				t.Fatalf("session changed=%t, status=%d, code=%q, want %d %q", changed, rec.Code, body["code"], test.status, test.code)
+			}
+		})
+	}
+}
+
 func TestRealtimeSessionRosterRetry(t *testing.T) {
 	p := newSyncChangesPair(t)
 	ws, team := p.data.Workspace, p.data.Teams[0].ID

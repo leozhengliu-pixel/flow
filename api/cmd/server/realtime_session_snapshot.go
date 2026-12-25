@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -100,8 +101,14 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 		refused := &scimBulkRecorder{header: http.Header{}}
 		if !s.authorizeAuthenticationPolicy(refused, r, session.metadata, session.metadata.ViewerRole) {
 			if err := s.freshStreamCredentialError(r.Context()); err != nil {
-				writeStreamCredentialError(w, err)
-				return nil, false
+				// A live session can fail the same sign-in rule twice. Keep
+				// the policy response when it names the required step.
+				var policy struct{ Code string }
+				if !errors.Is(err, errStreamAccessRefused) || refused.status != http.StatusForbidden ||
+					json.Unmarshal(refused.body.Bytes(), &policy) != nil || policy.Code == "" {
+					writeStreamCredentialError(w, err)
+					return nil, false
+				}
 			}
 			maps.Copy(w.Header(), refused.header)
 			w.WriteHeader(refused.status)
