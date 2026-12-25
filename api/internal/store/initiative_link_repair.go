@@ -122,8 +122,10 @@ func (b *initiativeLinkBasis) check(projects []domain.Project) error {
 	}
 	var conflicts []metadataRecordKey
 	for _, link := range b.links {
-		if !slices.Contains(stored[link.project], link.initiative) {
-			conflicts = append(conflicts, metadataRecordKey{"projects", link.project})
+		// A project can miss many links. It is one record to read again.
+		key := metadataRecordKey{"projects", link.project}
+		if !slices.Contains(stored[link.project], link.initiative) && !slices.Contains(conflicts, key) {
+			conflicts = append(conflicts, key)
 		}
 	}
 	if len(conflicts) == 0 {
