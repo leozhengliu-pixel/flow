@@ -282,8 +282,8 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			if r.owner.source.Stamp().workspaceID != r.stamp.workspaceID {
 				err = ErrAuthForbidden
 			} else if kind == "projects" {
-				// Keep the stored filter and output fields when reusing rows.
-				err = r.owner.recoverDirectoryFields(snapshot, tx, r.workspace, r.stamp, fields, directoryStoredProjects)
+				// Derive the installed view when possible, keeping the raw SQL fallback.
+				err = r.owner.recoverDirectoryFields(snapshot, tx, r.workspace, r.stamp, fields, directoryProjects)
 			} else {
 				err = r.owner.recoverDirectorySource(snapshot, tx, r.workspace, r.stamp, fields, false)
 			}

@@ -298,14 +298,26 @@ type directoryRecoveryMode uint8
 const (
 	directoryStored directoryRecoveryMode = iota
 	directoryNormalized
-	directoryStoredProjects
+	directoryProjects
 )
 
 func (r *ResourceRead) recoverDirectoryFields(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, mode directoryRecoveryMode) error {
 	if r.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
 		return nil
 	}
-	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, mode)
+	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, mode == directoryNormalized)
+	// Only unscoped project pages with complete coverage can share a
+	// derivation. Keep them separate from raw reads and other generations.
+	if mode == directoryProjects && !key.scoped && r.store.metadataResidency != nil && r.store.metadataResidency.requireCoverage && r.store.RecordJournalReady() {
+		coverage, args := recordJournalCoverageSQL(tx, workspace)
+		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN (`+coverage+`)=0 AND m.capturing=1
+			AND NOT (`+r.store.recordJournalWorkspaceMarkersSQL()+`) THEN m.generation ELSE '' END
+			FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1`,
+			append(args, workspace)...).Scan(&key.projectGeneration)
+		if err != nil {
+			return err
+		}
+	}
 	if !shared || r.store.metadataResidency == nil {
 		return r.recoverDirectorySourceAlone(ctx, tx, fields, key)
 	}
@@ -370,18 +382,8 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 	}
 	defer release()
 	workspace, stamp := key.workspace, key.stamp
-	if key.mode == directoryStoredProjects && !key.scoped {
-		derived, err := r.recoverStoredProjects(parser, tx, workspace, stamp, fields)
-		if err != nil {
-			return err
-		}
-		if derived {
-			snapshotRecoveryDerived.Add(1)
-			return nil
-		}
-	}
-	if key.mode == directoryNormalized && !key.scoped {
-		source, derived, err := r.store.snapshotSourceFromKnown(parser, tx, workspace, stamp, r)
+	if !key.scoped && (key.normalize || key.projectGeneration != "") {
+		source, derived, err := r.store.snapshotSourceFromKnown(parser, tx, key, r)
 		if err != nil {
 			return err
 		}
@@ -395,7 +397,7 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 		}
 	}
 	snapshotRecoveryFullReads.Add(1)
-	return r.readDirectorySource(parser, tx, workspace, fields, key.mode == directoryNormalized, nil)
+	return r.readDirectorySource(parser, tx, workspace, fields, key.normalize, nil)
 }
 
 func (r *ResourceRead) readDirectorySource(parser context.Context, tx *sqlTx, workspace string, fields []string, normalize bool, shared map[string]metadataLogicalNode) error {

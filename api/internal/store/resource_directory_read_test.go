@@ -628,25 +628,21 @@ func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := coldIncrementalReloadedView(t, f, workspace)
-	put := func(p domain.Project) {
-		t.Helper()
-		tx, err := f.db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		journalScalePut(t, tx, workspace, "projects", p.ID, p)
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
 	project.Name, project.Progress = "After", 0.5
 	project.Status = domain.ProjectStatus{ID: "status", Name: "Stored"}
 	project.Resources = []domain.ProjectResource{{ID: "link", Type: "link"}}
 	project.ProgressHistoryCompact = true
 	project.ProgressHistory = []domain.ProjectProgressHistoryPoint{{Value: 1}}
-	put(project)
-	check := func(ctx context.Context, wantDerived, wantFull int64) {
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	journalScalePut(t, tx, workspace, "projects", project.ID, project)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(ctx context.Context, wantDerived, wantFull int64, status string) {
 		t.Helper()
 		before := SnapshotRecoveryStatsForTesting()
 		read, err := view.BeginResourceDirectoryRead(ctx, workspace, f.data.Viewer.ID, nil, "projects", nil)
@@ -670,9 +666,9 @@ func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
 			}
 			defer value.Close()
 			p := value.Project
-			if header.Project.Status != project.Status || p.Status != project.Status || p.Name != project.Name || p.Progress != project.Progress ||
-				len(p.Resources) != 1 || p.Resources[0].PinnedTeamIDs != nil || p.ProgressHistoryCompact || p.ProgressHistory != nil {
-				t.Error("expected stored project display fields and no progress history")
+			if header.Project.Status.Name != status || p.Status != header.Project.Status || p.Name != project.Name || p.Progress != project.Progress ||
+				len(p.Resources) != 1 || (p.Resources[0].PinnedTeamIDs == nil) != (wantFull == 1) || p.ProgressHistoryCompact || p.ProgressHistory != nil {
+				t.Errorf("expected status %q, matching resource defaults and no progress history", status)
 			}
 			return nil
 		})
@@ -680,8 +676,8 @@ func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
 			t.Fatalf("project found=%t: %v", found, err)
 		}
 	}
-	check(ctx, 1, 0)
-	check(context.WithValue(ctx, authorizationSnapshotKey{}, authorizationSnapshotScope{}), 0, 1)
+	check(ctx, 1, 0, "Current")
+	check(context.WithValue(ctx, authorizationSnapshotKey{}, authorizationSnapshotScope{}), 0, 1, "Stored")
 	t.Run("pending journal repair", func(t *testing.T) {
 		tx, err := f.db.BeginTx(ctx, nil)
 		if err != nil {
@@ -699,19 +695,21 @@ func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
 		owner := &ResourceRead{store: view}
 		defer owner.Close()
 		before := SnapshotRecoveryStatsForTesting()
-		if err := owner.recoverDirectoryFields(ctx, tx, workspace, stamp, resourceDirectorySnapshotFields, directoryStoredProjects); err != nil {
+		if err := owner.recoverDirectoryFields(ctx, tx, workspace, stamp, resourceDirectorySnapshotFields, directoryProjects); err != nil {
 			t.Fatal(err)
 		}
 		after := SnapshotRecoveryStatsForTesting()
 		if after["derived"] != before["derived"] || after["fullReads"]-before["fullReads"] != 1 {
 			t.Errorf("expected full recovery with pending repair, counters %v -> %v", before, after)
 		}
+		index, _, _ := metadataLogicalField("projects")
+		value, err := owner.node(ctx, owner.source.fields[index], false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := value.Interface().([]domain.Project)
+		if len(rows) != 2 || rows[0].ID != project.ID || rows[0].Status != project.Status || !rows[0].ProgressHistoryCompact {
+			t.Error("expected stored status and compact history before projection")
+		}
 	})
-	// A fresh reload replaces the embedded status and defaults pinned teams.
-	// A subsequent raw recovery must still serve the stored values.
-	if err := view.ReloadWorkspaceFromSQLForTesting(ctx, workspace); err != nil {
-		t.Fatal(err)
-	}
-	put(domain.Project{ID: "other", Name: "Renamed", TeamIDs: []string{team}})
-	check(ctx, 0, 1)
 }

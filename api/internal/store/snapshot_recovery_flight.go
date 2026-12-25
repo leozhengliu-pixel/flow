@@ -37,11 +37,12 @@ var errSnapshotRecoveryAbandoned = errors.New("shared snapshot recovery was aban
 var snapshotRecoveryLeading atomic.Pointer[func(context.Context)]
 
 type snapshotRecoveryKey struct {
-	workspace string
-	stamp     copyStamp
-	fields    string
-	mode      directoryRecoveryMode
-	scoped    bool
+	workspace         string
+	stamp             copyStamp
+	fields            string
+	normalize         bool
+	scoped            bool
+	projectGeneration string
 }
 
 type snapshotRecoveryFlight struct {
@@ -55,8 +56,8 @@ type snapshotRecoveryFlight struct {
 }
 
 // snapshotRecoveryKeyFor reports whether ctx's recovery can be shared.
-func snapshotRecoveryKeyFor(ctx context.Context, workspace string, stamp copyStamp, fields []string, mode directoryRecoveryMode) (snapshotRecoveryKey, bool) {
-	key := snapshotRecoveryKey{workspace: workspace, stamp: stamp, fields: strings.Join(fields, ","), mode: mode}
+func snapshotRecoveryKeyFor(ctx context.Context, workspace string, stamp copyStamp, fields []string, normalize bool) (snapshotRecoveryKey, bool) {
+	key := snapshotRecoveryKey{workspace: workspace, stamp: stamp, fields: strings.Join(fields, ","), normalize: normalize}
 	if scope, ok := ctx.Value(authorizationSnapshotKey{}).(authorizationSnapshotScope); ok {
 		key.scoped = true
 		if scope.projectHeaders != nil || scope.projectUpdateParent != nil {

@@ -595,12 +595,6 @@ func (s *SQLiteStore) readColdPublishState(ctx context.Context, tx *sqlTx, works
 
 // readColdPublishStateWithStamp requires a stamp read for workspace in tx's snapshot.
 func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte) (*coldPublishState, error) {
-	return s.readColdPublishInputs(ctx, tx, workspace, stamp, reuseRoot, false)
-}
-
-// A stored project directory needs the same root and generation checks
-// but only the versions of live project records.
-func (s *SQLiteStore) readColdPublishInputs(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, projectsOnly bool) (*coldPublishState, error) {
 	state := &coldPublishState{stamp: stamp, records: map[string]map[string]coldPublishRecord{}, occurrences: map[string][]byte{}, manifest: map[string]string{}}
 	var enabled, capturing int
 	if err := tx.QueryRowContext(ctx, `SELECT enabled,capturing,generation FROM record_journal_mode WHERE id=1`).Scan(&enabled, &capturing, &state.generation); err != nil {
@@ -633,11 +627,7 @@ func (s *SQLiteStore) readColdPublishInputs(ctx context.Context, tx *sqlTx, work
 	if s.dialect == "sqlite" {
 		physical = "CASE WHEN typeof(r.record_key)='blob' THEN 1 ELSE 0 END"
 	}
-	join, filter := "", ""
-	if projectsOnly {
-		join, filter = " AND v.deleted=0", " AND r.field='projects'"
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1),`+physical+` FROM workspace_metadata_records r LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key`+join+` WHERE r.workspace_key=?`+filter, workspace)
+	rows, err := tx.QueryContext(ctx, `SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1),`+physical+` FROM workspace_metadata_records r LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key WHERE r.workspace_key=?`, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -961,7 +951,8 @@ func SnapshotRecoveryStatsForTesting() map[string]int64 {
 // is no known publication older than the snapshot or the derivation cannot be
 // shown exact; the caller then reads the snapshot's rows in full. The caller
 // owns the returned source.
-func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, owner *ResourceRead) (_ *metadataLogicalSource, ok bool, err error) {
+func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, key snapshotRecoveryKey, owner *ResourceRead) (_ *metadataLogicalSource, ok bool, err error) {
+	workspace, stamp := key.workspace, key.stamp
 	if coldIncrementalDisabled.Load() || s.metadataResidency == nil || stamp.workspaceID == "" || stamp.revision < 0 {
 		return nil, false, nil
 	}
@@ -972,6 +963,9 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, wo
 	base := &coldPublishBase{workspace: workspace, source: known.source, state: known.state}
 	defer base.release()
 	if known.source.behind.Load() || known.state.stamp.workspaceID != stamp.workspaceID || known.state.stamp.revision > stamp.revision {
+		return nil, false, nil
+	}
+	if key.projectGeneration != "" && (known.state.generation != key.projectGeneration || known.state.stamp.revision < 0 || known.source.Stamp() != known.state.stamp) {
 		return nil, false, nil
 	}
 	// The derivation reads the rows of tx's snapshot, so stamp must be its.
@@ -1019,8 +1013,6 @@ type coldPublishPlan struct {
 	// the rows holding a changed user), sorted.
 	keys         map[string][]string
 	projectLinks initiativeProjectLinks
-	// A stored directory reads one changed project at a time under its parser lease.
-	rawProject func(string) (reflect.Value, error)
 }
 
 // describeColdPublishChanges formats changed fields for the log:
@@ -1661,8 +1653,6 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 	if err != nil {
 		return nil, err
 	}
-	// A patch also carries forward the unchanged projects' display fields.
-	b.source.rawProjectDirectory = (plan.rebuild["projects"] || installed.rawProjectDirectory) && !n.projectDisplayChanged
 	return b.Finish(after.stamp)
 }
 
@@ -1784,13 +1774,7 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 					return err
 				}
 				value, ok := normalized[key]
-				if plan.rawProject != nil {
-					var err error
-					value, err = plan.rawProject(key)
-					if err != nil {
-						return err
-					}
-				} else if !ok {
+				if !ok {
 					return coldPublishInexact("missing normalized row")
 				}
 				if err := b.auditJSONLocations(value); err != nil {
