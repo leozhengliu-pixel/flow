@@ -28,6 +28,7 @@ const (
 	FileUploadUploading = "uploading"
 	FileUploadCompleted = "completed"
 	FileUploadAttaching = "attaching"
+	FileUploadDeleting  = "deleting"
 )
 
 type FileUpload struct {
@@ -213,13 +214,32 @@ func (s *SQLiteStore) DeleteFileUpload(ctx context.Context, id string) error {
 	return err
 }
 
+// ClaimExpiredFileUpload reserves an expired object for deletion only if
+// it still matches the listing. A failed object deletion stays retryable.
+func (s *SQLiteStore) ClaimExpiredFileUpload(ctx context.Context, upload FileUpload, now time.Time) (bool, error) {
+	if upload.Status == FileUploadDeleting {
+		return true, nil
+	}
+	result, err := s.db.execTransaction(ctx, `UPDATE file_uploads SET status='deleting',updated_at=?
+		WHERE id=? AND object_key=? AND status=? AND expires_at<=? AND `+expirableUpload,
+		formatUploadTime(now), upload.ID, upload.ObjectKey, upload.Status, formatUploadTime(now.Add(-time.Minute)),
+		FileUploadPurposeOAuthAppIcon, FileUploadPurposeWorkspaceLogo)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, afterCommitError(err)
+}
+
+const expirableUpload = `(status IN ('pending','uploading','deleting') OR status='completed' AND purpose NOT IN ('asset',?,?))`
+
 // ExpiredFileUploads lists uploads whose token expired: pending ones (no
 // object) and attachment uploads that were never attached (orphan objects).
 // REST asset uploads stay once completed because Markdown may reference them,
 // and owned images (application icons, workspace logos) stay because
 // application and workspace logos reference them.
 func (s *SQLiteStore) ExpiredFileUploads(ctx context.Context, now time.Time, limit int) ([]FileUpload, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileUploadColumns+` FROM file_uploads WHERE expires_at<=? AND (status IN ('pending','uploading') OR status='completed' AND purpose NOT IN ('asset',?,?)) ORDER BY expires_at LIMIT ?`, formatUploadTime(now.Add(-time.Minute)), FileUploadPurposeOAuthAppIcon, FileUploadPurposeWorkspaceLogo, min(max(limit, 1), 256))
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileUploadColumns+` FROM file_uploads WHERE expires_at<=? AND `+expirableUpload+` ORDER BY expires_at LIMIT ?`, formatUploadTime(now.Add(-time.Minute)), FileUploadPurposeOAuthAppIcon, FileUploadPurposeWorkspaceLogo, min(max(limit, 1), 256))
 	if err != nil {
 		return nil, err
 	}

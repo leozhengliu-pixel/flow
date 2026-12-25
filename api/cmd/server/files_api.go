@@ -259,7 +259,8 @@ func purposeKind(purpose string) string {
 func (s *server) cleanupFileUploads(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	expired, err := s.store.ExpiredFileUploads(ctx, fileUploadNow(), 16)
+	now := fileUploadNow()
+	expired, err := s.store.ExpiredFileUploads(ctx, now, 16)
 	if err != nil || len(expired) == 0 {
 		return
 	}
@@ -268,7 +269,11 @@ func (s *server) cleanupFileUploads(ctx context.Context) {
 		return
 	}
 	for _, upload := range expired {
-		if upload.Status == store.FileUploadCompleted || upload.Status == store.FileUploadUploading {
+		claimed, err := s.store.ClaimExpiredFileUpload(ctx, upload, now)
+		if err != nil || !claimed {
+			continue
+		}
+		if upload.Status != store.FileUploadPending {
 			if err := storage.Delete(ctx, upload.ObjectKey); err != nil && !errors.Is(err, os.ErrNotExist) {
 				continue
 			}
