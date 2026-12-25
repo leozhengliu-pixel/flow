@@ -218,10 +218,25 @@ func TestFirstDocumentOfAnOldWorkspaceRow(t *testing.T) {
 }
 
 func TestDocumentSavesWithInlineTeams(t *testing.T) {
+	// Keep the serving admission check on a disposable database even if
+	// fixture teardown itself fails.
+	if config := platformDatabaseFixtureScaleDatabaseConfig(t); config.Driver != "sqlite" {
+		t.Setenv("FLOW_TEST_DATABASE_URL", metadataPrepareDatabase(t).URL)
+	}
 	f := newInitiativeLinkFixture(t)
 	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 	defer db.Close()
 	id := f.document(t, map[string]any{"teamIds": []string{f.public}})
+	// After shutdown, purge the owned workspace by its installed identity.
+	// Coordinated deletion first reloads the entire catalog.
+	stop := f.resources.stopServer
+	f.resources.stopServer = func() error {
+		if err := stop(); err != nil {
+			return err
+		}
+		f.repository.SetWorkspaceCoordinator(nil)
+		return nil
+	}
 	inlineCollections(t, f, db, "team_repeated", "teams")
 	t.Run("create", func(t *testing.T) {
 		created := f.document(t, map[string]any{"teamIds": []string{f.public}})
