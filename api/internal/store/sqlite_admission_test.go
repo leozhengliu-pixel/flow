@@ -109,3 +109,23 @@ func TestSQLiteWriterPriority(t *testing.T) {
 		t.Fatalf("writer order: %s, %s", first, second)
 	}
 }
+
+func TestSQLiteProgressRenewalWaitsForWriter(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "progress.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	held, err := s.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	waits := s.db.Stats().WaitCount
+	ctx, cancel := context.WithTimeout(WithColdWork(t.Context(), "project progress"), 30*time.Millisecond)
+	defer cancel()
+	err = s.renewProgressClaim(ctx, PostCommitJob{Kind: PostCommitProjectProgress}, time.Now())
+	if !errors.Is(err, context.DeadlineExceeded) || s.db.Stats().WaitCount != waits {
+		t.Fatalf("renewal reached the pool ahead of admission: %v", err)
+	}
+}

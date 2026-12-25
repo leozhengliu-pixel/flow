@@ -3043,6 +3043,7 @@ dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
 dialect	./internal/store	TestSQLiteCreationBusy
+dialect	./internal/store	TestSQLiteProgressRenewalWaitsForWriter
 dialect	./internal/store	TestSQLiteRefusedCommitEndsTransaction
 dialect	./internal/store	TestSQLiteRootVersionDifferential
 dialect	./internal/store	TestSQLiteRootVersionMigration
