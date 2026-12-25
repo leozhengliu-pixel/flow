@@ -160,6 +160,19 @@ func TestSettingsReplicaMatchesInstalled(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			if mode == "missing" {
+				// Establish the generated default (including its creation time)
+				// before an unrelated change leaves the installed copy behind.
+				if err := f.reader.ReloadWorkspace(t.Context(), f.workspace); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "scale_p21.pulse_fixture", "", nil, func(data *domain.Bootstrap) error {
+					data.Settings["display"] = "settings fixture"
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			get := func() string {
 				req := httptest.NewRequest(http.MethodGet, f.host.URL+"/api/account/settings", nil)
 				for _, cookie := range f.member.Jar.Cookies(req.URL) {

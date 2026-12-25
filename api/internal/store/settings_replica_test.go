@@ -187,7 +187,7 @@ func TestSettingsRetrySelection(t *testing.T) {
 }
 
 func TestPulseScheduleEpoch(t *testing.T) {
-	for _, mode := range []string{"missing", "held"} {
+	for _, mode := range []string{"missing", "held", "queued"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, ws, actor, _ := settingsFenceFixture(t)
 			ctx := t.Context()
@@ -213,19 +213,30 @@ func TestPulseScheduleEpoch(t *testing.T) {
 				}
 			}
 			locks := 0
+			release := func() {
+				t.Helper()
+				if err := lockRows(ctx, holder, "SELECT 1 FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", ws); err != nil {
+					t.Fatal("workspace root still locked", err)
+				}
+				if err := holder.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				holder = nil
+			}
 			view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(ctx context.Context, workspace string, apply func() error) error {
 				locks++
-				if holder != nil {
-					if err := lockRows(ctx, holder, "SELECT 1 FROM workspace_states WHERE workspace_key=? FOR UPDATE NOWAIT", workspace); err != nil {
-						return err
-					}
-					if err := holder.Rollback(); err != nil {
-						return err
-					}
-					holder = nil
+				if mode == "held" && holder != nil {
+					release()
 				}
 				return apply()
 			}))
+			if mode == "queued" {
+				ctx = WithSQLStatementObserver(ctx, func(q string) {
+					if holder != nil && strings.HasPrefix(q, "SELECT 1 FROM workspace_authz_epochs WHERE workspace_id=? FOR SHARE") {
+						release()
+					}
+				})
+			}
 			c := scalePulseSummaryCandidates("schedule", 1, true)[0]
 			c.UserID, c.Notification.RecipientID = actor.ID, actor.ID
 			c.Notification.ID = fmt.Sprintf("pulse_%s_%d", actor.ID, c.End.Unix())
@@ -250,7 +261,7 @@ func TestPulseScheduleEpoch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode == "held" && (locks != 1 || attempts < 2) || mode == "missing" && locks != 0 {
+			if mode == "held" && (locks != 1 || attempts < 2) || mode == "missing" && locks != 0 || mode == "queued" && (locks != 2 || holder != nil) {
 				t.Fatalf("workspace locks %d, callbacks %d", locks, attempts)
 			}
 			var cursor map[string]time.Time
