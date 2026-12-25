@@ -59,7 +59,7 @@ it('finishes a paged resync across a document permission update', async () => {
     render(<MemoryRouter initialEntries={['/workspace/issue/TST-1/test-issue']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
   })
   expect(screen.getByText('Workspace editor')).toBeVisible()
-  const recovered = vi.fn()
+  const recovered = vi.fn<realtime.RealtimeAcknowledge>()
   await act(async () => {
     stream.onMessage({ lastEventId: '40', data: JSON.stringify({ id: '40', type: 'resync' }) }, recovered)
     await vi.advanceTimersByTimeAsync(80)
@@ -67,7 +67,7 @@ it('finishes a paged resync across a document permission update', async () => {
   expect(bootstrap).toHaveBeenCalledTimes(2)
   expect(pane.mock.lastCall?.[0].accessPending).toBe(true)
   await act(async () => {
-    stream.onMessage({ lastEventId: '41', data: JSON.stringify({ id: '41', type: 'document.permissions_updated', aggregateId: 'doc' }) }, vi.fn())
+    stream.onMessage({ lastEventId: '41', data: JSON.stringify({ id: '41', type: 'document.permissions_updated', aggregateId: 'doc' }) }, vi.fn<realtime.RealtimeAcknowledge>())
     release()
     await vi.advanceTimersByTimeAsync(1100)
   })

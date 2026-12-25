@@ -700,7 +700,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // release completion automation may have moved are refetched.
   const reloadWorkspaceMetadata = useCallback(async (workspaceKey: string, load: (workspaceKey: string) => Promise<BootstrapData> = fetchBootstrap): Promise<BootstrapData> => {
     const before = projectUpdatesSnapshot(dataRef.current);
-    const next = await load(workspaceKey);
+    let next = await load(workspaceKey);
+    if (next.viewer.id === sessionViewerRef.current && retiredProjectRead(next)) next = await load(workspaceKey);
     if (next.viewer.id !== sessionViewerRef.current || retiredProjectRead(next)) return next;
     const loaded = dataRef.current;
     const releasedIssueIds = loaded?.workspace.urlKey === workspaceKey && !loaded.issueCollectionPaged ? newlyReleasedIssueIds(loaded, next) : [];
@@ -2524,20 +2525,25 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
       let changeCursor: string | undefined;
+      const load = () => Promise.all([
+        checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined),
+        slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
+          routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
+        }), undefined, undefined, cursor => { changeCursor = cursor; }),
+      ]);
       try {
-        [visibility,next]=await Promise.all([
-          checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined),
-          slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
-            routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
-          }), undefined, undefined, cursor => { changeCursor = cursor; }),
-        ]);
+        [visibility,next]=await load();
+        // A permission change cleared the caches meanwhile. Read again. The
+        // event queue repeats the event if another change overtakes that read.
+        if (sessionViewerRef.current===viewerId && retiredProjectRead(next)) [visibility,next]=await load();
         if (openedDocument()) return;
         if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentFor(workspace));
+        if (sessionViewerRef.current===viewerId && retiredProjectRead(next)) throw new Error('Workspace read was superseded');
       } catch(error) {
         if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(workspace);
         throw error;
       }
-      if(sessionViewerRef.current!==viewerId || next.viewer.id!==viewerId || retiredProjectRead(next))return;
+      if(sessionViewerRef.current!==viewerId || next.viewer.id!==viewerId)return;
       const checked=new Set(checkedIds), visible=visibility ? new Set(visibility.ids):undefined;
       if(checkVisibility)setDetailAccessPending(workspace);
       if (visible && initialIssueRef.current?.key.startsWith(`${workspace}:`) && !visible.has(initialIssueRef.current.issue.id)) {
