@@ -320,6 +320,7 @@ func (s *server) issueRecordsBootstrapData(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
+	markCreateReceiptRefused(w)
 	prepare := telemetry.Begin(r.Context(), telemetry.IssueCreatePrepare)
 	defer func() { prepare.End() }()
 	var input domain.IssueCreateInput

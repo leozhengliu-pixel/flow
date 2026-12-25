@@ -247,9 +247,15 @@ func noteCreateReceiptRefusal(w http.ResponseWriter, err error) {
 }
 
 func markCreateReceiptRefused(w http.ResponseWriter) {
+	setCreateReceiptRefused(w, true)
+}
+
+// Issue and project creates can release the claim throughout preflight.
+// Clear that assurance before entering the writer, including on a retry.
+func setCreateReceiptRefused(w http.ResponseWriter, refused bool) {
 	for {
 		if capture, ok := w.(*createResponseWriter); ok {
-			capture.refused = true
+			capture.refused = refused
 			return
 		}
 		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })

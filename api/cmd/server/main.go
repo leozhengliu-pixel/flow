@@ -3666,6 +3666,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	prepare.End()
 	prepare = telemetry.Timing{}
 	ctx, postCommit := store.WithPostCommitPlan(r.Context(), "issue.created")
+	setCreateReceiptRefused(w, false)
 	err := s.store.MutateWorkspaceWithAggregate(ctx, workspaceKey(r), "issue.created", input, func(data *domain.Bootstrap) (string, error) {
 		created = domain.Issue{}
 		postCommit.Reset()
@@ -3688,6 +3689,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
+	markCreateReceiptRefused(w)
 	var input domain.ProjectMutationInput
 	if !decodeJSON(w, r, &input) {
 		return
@@ -3868,6 +3870,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		return s.newProjectLinks(r, request)
 	}, func(may func(string) bool, epoch string) error {
 		input, mayJoin = request, may
+		setCreateReceiptRefused(w, false)
 		return s.store.CreateProjectRecord(store.WithExpectedAuthzEpoch(ctx, epoch), workspaceKey(r), input, create)
 	})
 }
