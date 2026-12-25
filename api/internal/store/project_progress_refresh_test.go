@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"runtime/debug"
 	"strings"
@@ -91,13 +92,14 @@ func TestProjectProgressStartupRepairsJournalGap(t *testing.T) {
 	f := openJournalScaleDatabase(t, config)
 	ws := f.data.Workspace.URLKey
 	at := time.Now().UTC().Truncate(time.Second)
+	project := domain.Project{ID: "startup-gap", Name: "Startup gap", SlugID: "startup-gap-001122334455", CreatedAt: at, UpdatedAt: at}
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.progress_startup", "", nil, func(data *domain.Bootstrap) error {
-		data.Projects = append(data.Projects, domain.Project{ID: "startup-gap", Name: "Startup gap", SlugID: "startup-gap-001122334455", CreatedAt: at, UpdatedAt: at})
+		data.Projects = append(data.Projects, project)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if points := storedProgress(t, f.SQLiteStore, ws, "startup-gap"); len(points) != 0 {
+	if points := storedProgress(t, f.SQLiteStore, ws, project.ID); len(points) != 0 {
 		t.Fatalf("the fixture already has a history: %+v", points)
 	}
 	written := false
@@ -105,8 +107,13 @@ func TestProjectProgressStartupRepairsJournalGap(t *testing.T) {
 	oldServerWrites := func() error {
 		// One journaled change advances the revision, one row change does not
 		// reach the journal.
-		if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key='startup-gap'",
-			[]byte(`{"id":"startup-gap","name":"Renamed","slugId":"startup-gap-001122334455"}`), ws); err != nil {
+		project := project
+		project.Name = "Renamed"
+		raw, err := json.Marshal(project)
+		if err != nil {
+			return err
+		}
+		if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key=?", raw, ws, project.ID); err != nil {
 			return err
 		}
 		if _, err := f.db.DB.ExecContext(t.Context(), rewriteSQL(`UPDATE workspace_memberships SET role='member' WHERE workspace_id=? AND user_id=?`, f.dialect), f.data.Workspace.ID, f.data.Viewer.ID); err != nil {
@@ -135,7 +142,7 @@ func TestProjectProgressStartupRepairsJournalGap(t *testing.T) {
 		t.Fatalf("startup: %v; old server: %v", err, peerErr)
 	}
 	defer started.Close()
-	if !written || len(storedProgress(t, started, ws, "startup-gap")) == 0 {
+	if !written || len(storedProgress(t, started, ws, project.ID)) == 0 {
 		t.Fatalf("old server wrote: %t; the history is still missing", written)
 	}
 	if err := checkRecordJournalCoverage(t.Context(), started.db, ws); err != nil {
