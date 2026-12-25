@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open documents keep their confirmed sharing details during a reconnect and respect narrower permissions in the refreshed document.
 - Realtime clients connecting with the workspace header now get the required sign-in step when the session check returns a policy refusal.
 - When permissions change during a refresh, the workspace retries interrupted updates and saves navigation from the latest valid response.
 - Project summary edits check project access before reporting malformed JSON.
