@@ -2312,6 +2312,7 @@ dialect	./internal/store	TestIssueRowWriteCommitRefused
 dialect	./internal/store	TestIssueRowWriteConcurrentWorkspaceWriter
 dialect	./internal/store	TestIssueRowWriteCopyAndFallbackParity
 dialect	./internal/store	TestIssueRowWriteDetectsMetadataChangeBeforeLock
+dialect	./internal/store	TestIssueRowWriteFamilyLimitAuthority
 dialect	./internal/store	TestIssueRowWriteHoldsReferences
 dialect	./internal/store	TestIssueRowWriteInlineFallbackOnCopyPath
 dialect	./internal/store	TestIssueRowWriteKeepsMetadataRevision

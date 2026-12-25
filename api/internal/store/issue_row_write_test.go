@@ -374,3 +374,27 @@ func TestIssueRowWriteNewProjectMilestone(t *testing.T) {
 		t.Fatalf("locked reads=%d, milestone=%v, err=%v", reads, got.ProjectMilestoneID, err)
 	}
 }
+
+func TestIssueRowWriteFamilyLimitAuthority(t *testing.T) {
+	f := newIssueRowFixture(t)
+	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{StateID: &f.state.ID}, IncludeFamily: true}
+	for i := range 1000 {
+		scope.RelatedIDs = append(scope.RelatedIDs, fmt.Sprintf("relative-%d", i))
+	}
+	w, err := f.view.newIssueRowWrite(f.ctx, f.workspace, f.issue.ID, nil, scope, func(*domain.Bootstrap, *domain.Issue) error {
+		t.Fatal("unexpected mutation")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.apply(f.ctx, func() {}); !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("active member: %v", err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_memberships SET status='suspended' WHERE user_id=?`, f.issue.Creator.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.apply(f.ctx, func() {}); !errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("suspended member: %v", err)
+	}
+}
