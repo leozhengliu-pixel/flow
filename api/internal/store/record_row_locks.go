@@ -74,11 +74,9 @@ func lockMetadataRowsBeforeEpoch(ctx context.Context, tx *sqlTx, workspace, wher
 		return nil
 	}
 	for _, field := range tx.oauthArrays {
-		ready, err := metadataFieldRecordBacked(ctx, tx, workspace, field, reflect.TypeFor[[]string]())
-		if err != nil {
+		if ready, err := metadataFieldRecordBacked(ctx, tx, workspace, field, reflect.TypeFor[[]string]()); err != nil {
 			return err
-		}
-		if !ready {
+		} else if !ready {
 			tx.oauthArrays = nil
 			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
 				return err

@@ -226,13 +226,11 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 				reflect.ValueOf(&right).Elem().Field(f.index).Set(reflect.ValueOf(&after).Elem().Field(f.index))
 			}
 			rows, root, err := scaleRecordChanges(ctx, owner, left, right)
+			if err == nil && len(root) > 0 && tx.dialect != "sqlite" {
+				err = lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace)
+			}
 			if err != nil {
 				return false, err
-			}
-			if len(root) > 0 && tx.dialect != "sqlite" {
-				if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
-					return false, err
-				}
 			}
 			tx.deltaInserts = map[metadataRecordKey]bool{}
 			defer func() { tx.deltaInserts = nil }()

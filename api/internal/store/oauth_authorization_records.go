@@ -124,9 +124,6 @@ func oauthRecordMatch(tx *sqlTx) string {
 }
 
 func lockApplicationRows(ctx context.Context, tx *sqlTx, a domain.ApplicationInstallation) error {
-	if tx.dialect == "sqlite" {
-		return nil
-	}
 	match := oauthRecordMatch(tx)
 	where := "(field='users' AND record_key=?)"
 	args := []any{a.UserID, labelReferencePattern(a.ClientID), labelReferencePattern(a.UserID)}
@@ -136,7 +133,7 @@ func lockApplicationRows(ctx context.Context, tx *sqlTx, a domain.ApplicationIns
 		where += " OR (field='oauthAuthorizations' AND (" + match + " OR " + match + ")) OR (field='apiKeys' AND " + match + ")"
 		args = append(args, labelReferencePattern(a.UserID))
 	}
-	if err := lockMetadataRowsBeforeEpoch(ctx, tx, a.WorkspaceKey, where, args...); err != nil {
+	if err := lockMetadataRowsBeforeEpoch(ctx, tx, a.WorkspaceKey, where, args...); err != nil || tx.dialect == "sqlite" {
 		return err
 	}
 	if _, err := tx.lockRecordVersions(a.WorkspaceKey, []RecordKey{{"@core", "root"}, {"users", a.UserID}}, true); err != nil {
