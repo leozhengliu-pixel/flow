@@ -208,3 +208,40 @@ func TestToolRequestSlowLog(t *testing.T) {
 		t.Fatal("slow request did not name the tool")
 	}
 }
+
+func TestToolRequestCreateRetry(t *testing.T) {
+	s, actor := toolWaitFixture(t)
+	refuseToolWrite(s)
+	defer s.store.SetWorkspaceCoordinator(nil)
+	first := toolDocumentCall(t, s, actor, "retry")
+	if message := mcpToolErrorText(t, first); !strings.Contains(message, "busy") {
+		t.Fatalf("expected a busy refusal: %s", message)
+	}
+	s.store.SetWorkspaceCoordinator(nil)
+	second := toolDocumentCall(t, s, actor, "retry")
+	if result := mcpSuccessfulReceipt(t, second); result["id"] == nil {
+		t.Fatal("retry did not create a document")
+	}
+}
+
+func TestToolRequestCreateAfterCommit(t *testing.T) {
+	s, actor := toolWaitFixture(t)
+	// A second step can be refused after the create has already committed.
+	committed := false
+	s.store.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+		if err := apply(); err != nil {
+			return err
+		}
+		committed = true
+		return coordination.ErrWorkspaceLockBusy
+	}))
+	defer s.store.SetWorkspaceCoordinator(nil)
+	first := toolDocumentCall(t, s, actor, "partial")
+	if message := mcpToolErrorText(t, first); !committed || strings.Contains(message, "not saved") {
+		t.Fatalf("committed=%t, response %s", committed, message)
+	}
+	s.store.SetWorkspaceCoordinator(nil)
+	if message := mcpToolErrorText(t, toolDocumentCall(t, s, actor, "partial")); message != createPendingMessage {
+		t.Fatal(message)
+	}
+}

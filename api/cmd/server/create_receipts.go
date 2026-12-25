@@ -256,7 +256,7 @@ func noteCreateReceiptRefusal(w http.ResponseWriter, err error) {
 }
 
 func createStoreRefusal(err error) bool {
-	return errors.Is(err, store.ErrWriteLockBusy) || errors.Is(err, store.ErrColdMetadataBusy) || store.MetadataWorkContended(err)
+	return refusedWrite(err)
 }
 
 type httpCreateReceipt struct {
@@ -334,7 +334,7 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 			return
 		}
 		if !capture.success() {
-			if capture.refused || createClientRefusal(r, capture.status) {
+			if !store.WriteAdmissionFrom(r.Context()).MayHaveCommitted() && (capture.refused || createClientRefusal(r, capture.status)) {
 				s.finishCreateReceipt(r.Context(), key, claim, nil)
 			}
 			return
@@ -470,7 +470,7 @@ func (s *server) runAgentCreate(w http.ResponseWriter, r *http.Request, status i
 	}
 	id, err := create()
 	if err != nil {
-		if claim != 0 && (createStoreRefusal(err) || errors.Is(err, errInvalid) || errors.Is(err, errNotFound) || errors.Is(err, store.ErrAuthForbidden)) {
+		if claim != 0 && !store.WriteAdmissionFrom(r.Context()).MayHaveCommitted() && (createStoreRefusal(err) || errors.Is(err, errInvalid) || errors.Is(err, errNotFound) || errors.Is(err, store.ErrAuthForbidden)) {
 			s.finishCreateReceipt(r.Context(), key, claim, nil)
 		}
 		respondMutation(w, err, status, nil)
@@ -619,7 +619,7 @@ func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id an
 			}
 			s.finishCreateReceipt(ctx, key, claim, raw)
 		}
-	} else if createStoreRefusal(err) {
+	} else if createStoreRefusal(err) && !store.WriteAdmissionFrom(ctx).MayHaveCommitted() {
 		s.finishCreateReceipt(ctx, key, claim, nil)
 	}
 	writeJSON(w, http.StatusOK, mcpRPCResponse{JSONRPC: "2.0", ID: id, Result: body})
