@@ -446,7 +446,7 @@ func (r *PulseRead) sources(ctx context.Context, unread bool) error {
 			return err
 		}
 		var settings domain.TeamSettings
-		if err := r.project(ctx, node, reflect.ValueOf(&settings).Elem(), strings.Fields("ParentTeamID Access MembershipRestriction")); err != nil {
+		if err := r.project(ctx, node, reflect.ValueOf(&settings).Elem(), strings.Fields("ParentTeamID Access MembershipRestriction Timezone")); err != nil {
 			return err
 		}
 		if r.Snapshot.TeamSettings == nil {

@@ -877,6 +877,7 @@ dialect	./cmd/server	TestPulseInitiativeComparisonVisibility
 dialect	./cmd/server	TestPulseScheduleFencedPeers
 dialect	./cmd/server	TestPulseScheduleIdleReplica
 dialect	./cmd/server	TestPulseSchedulePeerDisabled
+dialect	./cmd/server	TestPulseScheduleTeamTimezone
 dialect	./cmd/server	TestPulseSummaryChecksCachedSources
 dialect	./cmd/server	TestPulseSummaryIsNotDeliveredToGuests
 dialect	./cmd/server	TestPulseSummaryPeerCommit
