@@ -334,6 +334,10 @@ func (s *SQLiteStore) ExchangeOAuthGrant(ctx context.Context, kind, token, clien
 // Publish an exact cache update only if the credential write was the only
 // revision between the base and the committed stamp.
 func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
+	return s.oauthCredentialWrite(ctx, workspace, false, mutate)
+}
+
+func (s *SQLiteStore) oauthCredentialWrite(ctx context.Context, workspace string, revokeGrant bool, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(trackMetadataWorkDemand(metadataLogicalUnpinnedContext(ctx)), metadataWorkLeaseKey{}, nil)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -352,12 +356,15 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 		if err != nil {
 			return err
 		}
-		ready, err := s.oauthAccessKeyShapeReady(ctx, tx, workspace)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return ErrMetadataFieldInline
+		// Revoking a grant only updates existing rows.
+		if !revokeGrant {
+			ready, err := s.oauthAccessKeyShapeReady(ctx, tx, workspace)
+			if err != nil {
+				return err
+			}
+			if !ready {
+				return ErrMetadataFieldInline
+			}
 		}
 		lock := ""
 		if s.dialect != "sqlite" {
@@ -401,6 +408,8 @@ func (s *SQLiteStore) oauthCredentialTransaction(ctx context.Context, workspace 
 				candidate.setPublicationStamp(final, final, false, capture.confirmed) == nil {
 				s.installMetadataLogicalSourceTimed(ctx, workspace, candidate)
 				candidate = nil
+			} else if revokeGrant {
+				s.markUnpublished(workspace)
 			} else if err := s.ReloadWorkspace(ctx, workspace); err != nil {
 				// Authentication reads the issued key and its grant from SQL.
 				// Revocations and app token replacement still require refresh.

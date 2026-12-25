@@ -452,9 +452,41 @@ func (s *SQLiteStore) RequestOAuthApplicationApproval(ctx context.Context, works
 	return err
 }
 
-func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, workspace, id, userID string) error {
+// OAuthRevocation binds a browser request to its workspace and returns the
+// authorization for audit only after the transaction commits.
+type OAuthRevocation struct {
+	WorkspaceID, SessionToken string
+	Authorization             domain.OAuthAuthorization
+}
+
+func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, workspace, id, userID string, browser ...*OAuthRevocation) error {
+	var request *OAuthRevocation
+	if len(browser) != 0 {
+		request = browser[0]
+	}
+	point := request != nil && s.SmallRecordWritesEnabled()
 	var event domain.DomainEvent
-	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+	var authorization domain.OAuthAuthorization
+	apply := func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		ctx := tx.context()
+		var role string
+		if request != nil {
+			if current.Workspace.ID != request.WorkspaceID {
+				return current, ErrAuthForbidden
+			}
+			if request.SessionToken != "" {
+				deadline, err := lockSessionLifetime(ctx, tx, workspace, request.SessionToken, userID)
+				if err != nil {
+					return current, PreWriteDatabaseError(err)
+				}
+				tx.checkEditorDeadline = func() error { return checkDocumentDeadline(deadline) }
+			}
+			var status string
+			err := tx.QueryRowContext(ctx, `SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?`+fenceLock(tx, false), current.Workspace.ID, userID).Scan(&role, &status)
+			if role, err = activeMutationRole(role, status, err); err != nil {
+				return current, err
+			}
+		}
 		where := "(field='apiKeys' AND " + oauthRecordMatch(tx) + ") OR (field='oauthAuthorizations' AND record_key=?)"
 		if err := lockMetadataRowsBeforeEpoch(ctx, tx, workspace, where, labelReferencePattern(id), id); err != nil {
 			return current, err
@@ -463,15 +495,19 @@ func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, works
 		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthAuthorizations' AND record_key=?`+lock, workspace, id).Scan(&raw); err != nil {
 			return current, err
 		}
-		var authorization domain.OAuthAuthorization
+		authorization = domain.OAuthAuthorization{}
 		if err := json.Unmarshal(raw, &authorization); err != nil {
 			return current, err
 		}
-		// Members revoke their own authorizations; workspace owners and
-		// admins can revoke any member's (the reference app: "Owners and admins can
-		// revoke this connection at any time in Settings") and app installs.
+		if authorization.ID != id {
+			return current, sql.ErrNoRows
+		}
 		if authorization.UserID != userID {
-			if err := activeWorkspaceAdminTx(ctx, tx, "", current.Workspace.ID, userID); err != nil {
+			if request != nil {
+				if !isWorkspaceAdminRole(role) {
+					return current, sql.ErrNoRows
+				}
+			} else if err := activeWorkspaceAdminTx(ctx, tx, "", current.Workspace.ID, userID); err != nil {
 				return current, err
 			}
 		}
@@ -524,6 +560,11 @@ func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, works
 		if err != nil {
 			return current, err
 		}
+		if point {
+			current.OAuthAuthorizations = []domain.OAuthAuthorization{authorization}
+			current.APIKeys = slices.Collect(maps.Values(keys))
+			return current, nil
+		}
 		if err := oauthMetadataSelect(ctx, tx, &current, "oauthAuthorizations", []string{"ID"}, id); err != nil {
 			return current, err
 		}
@@ -547,11 +588,20 @@ func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, works
 			}
 		}
 		return current, nil
-	})
+	}
+	var err error
+	if point {
+		err = s.oauthCredentialWrite(ctx, workspace, true, apply)
+	} else {
+		err = s.oauthMetadataTransaction(ctx, workspace, apply)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return sql.ErrNoRows
 	}
 	if err == nil {
+		if request != nil {
+			request.Authorization = authorization
+		}
 		s.publishOAuthRecordEvent(workspace, event)
 	}
 	return err

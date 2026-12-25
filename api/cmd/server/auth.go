@@ -771,7 +771,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if r.URL.Path == "/api/oauth/authorization-request" {
 			return true
 		}
-		if !s.requireCurrentWorkspace(w, r, workspaceKey(r)) {
+		// The record writer checks the browser, membership and grant in SQL.
+		if !s.store.SmallRecordWritesEnabled() && !s.requireCurrentWorkspace(w, r, workspaceKey(r)) {
 			return false
 		}
 		_, ok := s.oauthWorkspaceForRequest(w, r, workspaceKey(r), user)
