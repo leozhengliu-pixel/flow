@@ -367,6 +367,7 @@ dialect	./cmd/server	TestEmptyLegacyIssueAuthorizationGolden
 dialect	./cmd/server	TestEndingACredentialMovesTheAccessEpoch
 dialect	./cmd/server	TestEndingMembershipLocksItsRowsFirst
 dialect	./cmd/server	TestEnterpriseOIDCClientDifferential
+dialect	./cmd/server	TestEnterpriseOIDCMembershipCallback
 dialect	./cmd/server	TestErasureIdentityBaseline
 dialect	./cmd/server	TestErasureIdentityDifferential
 dialect	./cmd/server	TestErasureServingRouteOutcomes
@@ -385,6 +386,7 @@ dialect	./cmd/server	TestExportRecoveryRemoval
 dialect	./cmd/server	TestExportRecoveryRetryAge
 dialect	./cmd/server	TestExportRecoveryStalePeer
 dialect	./cmd/server	TestExportRecoveryWriteFailures
+dialect	./cmd/server	TestExternalProviderEnrolment
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
@@ -1143,6 +1145,8 @@ dialect	./cmd/server	TestStreamSendsNothingWithoutACredentialAnswer
 dialect	./cmd/server	TestStreamWaiterTakesNoAnswerOlderThanASignOut
 dialect	./cmd/server	TestStreamsOpenTogether
 dialect	./cmd/server	TestStreamsReturnTogetherAfterAnOutage
+dialect	./cmd/server	TestSuspendedApplicationClientCredentials
+dialect	./cmd/server	TestSuspendedMemberInviteLink
 dialect	./cmd/server	TestSyncChangesResetAfterDocumentScopeRace
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
@@ -2054,7 +2058,9 @@ dialect	./internal/store	TestProjectVisibilityLargeHeader
 dialect	./internal/store	TestProjectVisibilityLiteral
 dialect	./internal/store	TestProjectVisibilityWarmReloadBound
 dialect	./internal/store	TestProjectionScalarAdmission
+dialect	./internal/store	TestProviderMembershipDuringErasure
 dialect	./internal/store	TestProviderMembershipKeepsSuspension
+dialect	./internal/store	TestProviderMembershipRequiresLiveAccount
 dialect	./internal/store	TestPublicationActualAdmission
 dialect	./internal/store	TestPublicationAdmissionFailureOwnership
 dialect	./internal/store	TestPublicationInvalidUTF8DirectoryAdmission
