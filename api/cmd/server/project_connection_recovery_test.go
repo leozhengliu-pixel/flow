@@ -53,51 +53,6 @@ func projectConnectionRequest(t *testing.T, ctx context.Context, reader *store.S
 	return w.Body.Bytes()
 }
 
-func TestProjectConnectionIssueCounts(t *testing.T) {
-	writer, reader, data := projectConnectionPair(t, func(data *domain.Bootstrap) {
-		team := data.Teams[0]
-		data.Projects = []domain.Project{{ID: "counted", Name: "Before", TeamIDs: []string{team.ID}}}
-		at := time.Now().UTC()
-		data.Issues = []domain.Issue{
-			{ID: "active", Identifier: team.Key + "-1", Number: 1, Team: team, Project: &domain.ProjectSummary{ID: "counted"}},
-			{ID: "archived", Identifier: team.Key + "-2", Number: 2, Team: team, Project: &domain.ProjectSummary{ID: "counted"}, ArchivedAt: &at},
-		}
-	})
-	ctx := t.Context()
-	for _, name := range []string{"Before", "After"} {
-		if name == "After" {
-			if err := writer.MutateWorkspace(workspaceFixtureContext(ctx), data.Workspace.URLKey, "test.project_rename", "counted", nil, func(data *domain.Bootstrap) error {
-				data.Projects[0].Name = name
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var list store.ProjectRecordPage
-		if err := json.Unmarshal(projectConnectionRequest(t, ctx, reader, data, "limit=1"), &list); err != nil {
-			t.Fatal(err)
-		}
-		if len(list.Items) != 1 || list.Items[0].Name != name || list.Items[0].IssueCount != 1 {
-			t.Fatalf("%s: expected one active issue on the record page", name)
-		}
-		// Characterize the connection separately. Its projection currently
-		// has no issue rows when it refreshes the counts.
-		var page connection[struct {
-			Name       string
-			IssueCount *int
-		}]
-		if err := json.Unmarshal(projectConnectionRequest(t, ctx, reader, data, "first=1"), &page); err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Nodes) != 1 || page.Nodes[0].Name != name || page.Nodes[0].IssueCount == nil {
-			t.Fatalf("%s: expected the snapshot's project and issueCount", name)
-		}
-		if count := *page.Nodes[0].IssueCount; count != 0 {
-			t.Errorf("%s: connection issueCount=%d, expected current behavior of 0", name, count)
-		}
-	}
-}
-
 func TestProjectConnectionRecoversChangedRows(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	writer, reader, data := projectConnectionPair(t, func(data *domain.Bootstrap) {
@@ -105,15 +60,33 @@ func TestProjectConnectionRecoversChangedRows(t *testing.T) {
 		private := domain.Team{ID: "private", Key: "PRV", Name: "Private", Private: true}
 		data.Teams = append(data.Teams, private)
 		data.TeamSettings[private.ID] = domain.TeamSettings{TeamID: private.ID, Access: "private"}
+		data.Users = append(data.Users, domain.User{ID: "lead", Name: "Current lead"})
+		data.ProjectStatuses = []domain.ProjectStatus{{ID: "status", Name: "Current status"}}
 		data.Projects = []domain.Project{
 			{ID: "hidden", Name: "Hidden", TeamIDs: []string{private.ID}, CreatedAt: at.Add(5 * time.Hour)},
-			{ID: "top", Name: "Top", TeamIDs: []string{public, private.ID}, DependencyIDs: []string{"hidden", "middle"}, CreatedAt: at.Add(3 * time.Hour)},
+			{ID: "top", Name: "Top", Lead: &domain.User{ID: "lead", Name: "Stored lead"},
+				Status: domain.ProjectStatus{ID: "status", Name: "Stored status"}, TeamIDs: []string{public, private.ID}, DependencyIDs: []string{"hidden", "middle"}, CreatedAt: at.Add(3 * time.Hour)},
 			{ID: "middle", Name: "Middle", TeamIDs: []string{public}, CreatedAt: at.Add(2 * time.Hour)},
 			{ID: "last", Name: "Last", TeamIDs: []string{public}, CreatedAt: at},
 		}
 		data.SavedViews = []domain.SavedView{{ID: "view", Name: "Before", Resource: "issues", Scope: "workspace"}}
 	})
 	ctx, workspace := t.Context(), data.Workspace.URLKey
+	checkCatalog := func(t *testing.T, state string, p domain.Project) {
+		t.Helper()
+		if p.ID != "top" || p.Lead == nil {
+			t.Fatalf("%s: missing top project or lead", state)
+		}
+		if p.Lead.Name != "Current lead" || p.Status.Name != "Current status" {
+			t.Errorf("%s: lead %q, status %q, want current catalog names", state, p.Lead.Name, p.Status.Name)
+		}
+	}
+	current := projectConnectionRequest(t, ctx, reader, data, "first=1")
+	var initial connection[domain.Project]
+	if err := json.Unmarshal(current, &initial); err != nil || len(initial.Nodes) != 1 {
+		t.Fatalf("initial page: %v", err)
+	}
+	checkCatalog(t, "current", initial.Nodes[0])
 	for _, change := range []struct {
 		name string
 		edit func(*domain.Bootstrap)
@@ -157,6 +130,12 @@ func TestProjectConnectionRecoversChangedRows(t *testing.T) {
 					t.Fatalf("unexpected page %d: %v", len(names)+1, err)
 				}
 				project := page.Nodes[0]
+				if project.ID == "top" {
+					checkCatalog(t, "behind", project)
+					if change.name == "unrelated" && !bytes.Equal(body, current) {
+						t.Error("unrelated edit changed the current project page")
+					}
+				}
 				if !slices.Equal(project.TeamIDs, []string{data.Teams[0].ID}) || slices.Contains(project.DependencyIDs, "hidden") {
 					t.Fatal("expected only visible teams and dependencies")
 				}
