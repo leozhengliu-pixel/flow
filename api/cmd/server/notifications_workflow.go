@@ -2297,17 +2297,9 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
 	}
-	// Only transitions out of an ended cycle migrate issues: the current cycle's, or, after a
-	// long pause, an upcoming cycle whose days are already over too.
-	ctx = cycleIssueScope(ctx, false, func(data domain.Bootstrap) []string {
-		teams := []string{}
-		for _, team := range data.Teams {
-			if cycleScheduleMigrates(&data, team.ID, now) {
-				teams = append(teams, team.ID)
-			}
-		}
-		return teams
-	})
+	ctx = store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+		return cycleScheduleScope(data, now)
+	}})
 	return s.store.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(next *domain.Bootstrap) error {
 		changed := false
 		for _, team := range next.Teams {
