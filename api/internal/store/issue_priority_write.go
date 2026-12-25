@@ -189,7 +189,14 @@ func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *
 		if err := deadlines.retain(p.data, issue); err != nil {
 			return err
 		}
-		add("issueSlas", "array", recordJournalIdentitySQL(s.dialect, s.jsonText("r.data", "issueId"))+"=?", issue.ID)
+		// Only retained agreements can change this edit's notice. Read them by
+		// key instead of searching every agreement of the workspace.
+		if len(deadlines.agreements) == 0 {
+			header += " AND " + shape("issueSlas", "array")
+		} else {
+			keys, values := bindBootstrapRecordKeys("r.record_key", deadlines.agreementKeys(), s.dialect == "sqlite")
+			add("issueSlas", "array", keys, values...)
+		}
 		scope := s.jsonText("r.data", "teamIds") + " IS NULL OR " + s.jsonArrayLength("r.data", "teamIds") + "=0 OR " + s.searchJSONArrayMember("r.data", "teamIds")
 		values := []any{team}
 		if len(deadlines.existing) != 0 {

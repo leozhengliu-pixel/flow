@@ -50,7 +50,7 @@ func (c *prioritySLACheck) retain(data *domain.Bootstrap, issue domain.Issue) er
 		if row.IssueID != issue.ID {
 			continue
 		}
-		if len(c.existing) == recordFenceBatch || !issueKeyUsable(RecordKey{"slaRules", row.RuleID}) {
+		if len(c.existing) == recordFenceBatch || !issueKeyUsable(RecordKey{"slaRules", row.RuleID}) || !issueKeyUsable(RecordKey{"issueSlas", row.ID}) {
 			return errMutationCopyStale
 		}
 		c.existing = append(c.existing, row.RuleID)
@@ -66,6 +66,14 @@ func (c *prioritySLACheck) retain(data *domain.Bootstrap, issue domain.Issue) er
 		}
 	}
 	return nil
+}
+
+func (c *prioritySLACheck) agreementKeys() []string {
+	keys := make([]string, len(c.agreements))
+	for i, agreement := range c.agreements {
+		keys[i] = agreement.ID
+	}
+	return keys
 }
 
 func (c *prioritySLACheck) compare(field string, raw []byte, issue domain.Issue) error {
