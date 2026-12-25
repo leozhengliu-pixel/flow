@@ -12,6 +12,7 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/llmproxy"
 	"flow/api/internal/sandbox"
+	"flow/api/internal/telemetry"
 )
 
 // The runner-facing runtime (design §7.2, /internal/coding-runtime/*). Every
@@ -86,11 +87,14 @@ func (s *Service) Bootstrap(ctx context.Context, token string, wait time.Duratio
 		if !s.now().Before(deadline) {
 			return BootstrapResponse{}, ErrNotBound
 		}
+		resume := telemetry.Idle(ctx)
 		select {
 		case <-ctx.Done():
+			resume()
 			return BootstrapResponse{}, ErrNotBound
 		case <-time.After(time.Second):
 		}
+		resume()
 	}
 }
 
@@ -289,13 +293,16 @@ func (s *Service) Inbox(ctx context.Context, token string, after int64, wait tim
 			return InboxResponse{Items: items}, err
 		}
 		poll := time.NewTimer(time.Second) // other replicas enqueue without notifying this one
+		resume := telemetry.Idle(ctx)
 		select {
 		case <-ctx.Done():
+			resume()
 			poll.Stop()
 			return InboxResponse{Items: []InboxItem{}}, nil
 		case <-changed:
 		case <-poll.C:
 		}
+		resume()
 		poll.Stop()
 	}
 }

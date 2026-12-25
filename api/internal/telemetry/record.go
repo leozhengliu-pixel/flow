@@ -22,6 +22,7 @@ type request struct {
 	readBytes      atomic.Int64
 	workBytes      atomic.Int64
 	peakWorkBytes  atomic.Int64
+	idle           atomic.Int64
 	mu             sync.Mutex
 	finished       bool
 	stages         [stageCount]stageSample
@@ -124,11 +125,12 @@ func (rec *Recorder) EndRequest(ctx context.Context, code int, busy bool, writte
 	end := time.Now()
 	elapsed := end.Sub(r.start)
 	labels := labels{route: r.route, method: r.method, status: statusClass(code)}
-	rec.requests(labels, elapsed, read, written, code == 503, busy)
+	active := max(0, elapsed-time.Duration(r.idle.Load()))
+	rec.requests(labels, elapsed, active, read, written, code == 503, busy)
 	if rec.legacyHTTP != nil {
 		rec.legacyHTTP.record(ctx, labels, code, elapsed, read, written)
 	}
-	slow := elapsed >= rec.options.SlowRequest && !longLivedRoute(r.route)
+	slow := active >= rec.options.SlowRequest && !longLivedRoute(r.route)
 	failed := code >= 500
 	r.mu.Lock()
 	r.finished = true
@@ -332,6 +334,18 @@ func (rec *Recorder) topRequests(now time.Time) []requestHolder {
 		top = keepTop(top, h, h.WorkBytes, func(x requestHolder) int64 { return x.WorkBytes })
 	}
 	return top
+}
+
+// Idle starts a period in which a handler has nothing to do until something
+// happens or its time is up. The returned function ends the period. A long
+// poll is then as slow as the work it did, not as the time it was held open.
+func Idle(ctx context.Context) func() {
+	r := fromContext(ctx)
+	if r == nil {
+		return func() {}
+	}
+	start := time.Now()
+	return func() { r.idle.Add(int64(time.Since(start))) }
 }
 
 func longLivedRoute(route string) bool {

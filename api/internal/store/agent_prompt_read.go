@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -137,8 +138,38 @@ func readAgentRecord(ctx context.Context, query agentPointQuery, owner *Resource
 }
 
 func readOrderedAgentRecord(ctx context.Context, query agentPointQuery, owner *ResourceRead, workspace, field, id string, value any, order *int) (bool, error) {
+	raw, err := readStoredAgentRecord(ctx, query, owner, workspace, field, id, order)
+	if raw == nil || err != nil {
+		return false, err
+	}
+	return true, json.Unmarshal(raw, value)
+}
+
+// readAgentDocument also resolves a stored body that is packed, and versions
+// that refer to the document's body.
+func (s *SQLiteStore) readAgentDocument(ctx context.Context, tx *sqlTx, owner *ResourceRead, workspace, id string) (doc domain.Document, found bool, err error) {
+	var order int
+	raw, err := readStoredAgentRecord(ctx, tx, owner, workspace, "documents", id, &order)
+	if raw == nil || err != nil {
+		return doc, false, err
+	}
+	resolved, err := s.resolveStoredDocument(ctx, tx, workspace, "documents", raw, owner)
+	if err != nil {
+		return doc, false, fmt.Errorf("load document %s: %w", id, err)
+	}
+	// Unpacking has already reserved the memory to decode the body.
+	if grown := len(resolved) - len(raw); grown > 0 && !isPackedDocumentRecord("documents", raw) {
+		if err := reserveAgentRecord(ctx, owner, grown); err != nil {
+			return doc, false, err
+		}
+	}
+	return doc, true, json.Unmarshal(resolved, &doc)
+}
+
+// readStoredAgentRecord returns nil if there is no such record.
+func readStoredAgentRecord(ctx context.Context, query agentPointQuery, owner *ResourceRead, workspace, field, id string, order *int) ([]byte, error) {
 	if id == "" || strings.ContainsRune(id, 0) {
-		return false, nil
+		return nil, nil
 	}
 	s := owner.store
 	expression := "data"
@@ -149,18 +180,16 @@ func readOrderedAgentRecord(ctx context.Context, query agentPointQuery, owner *R
 	var size int
 	if err := query.QueryRowContext(ctx, "SELECT "+owner.byteLength(expression)+",collection_order"+where, workspace, field, id).Scan(&size, order); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+			return nil, nil
 		}
-		return false, err
+		return nil, err
 	}
 	if err := reserveAgentRecord(ctx, owner, size); err != nil {
-		return false, err
+		return nil, err
 	}
 	var raw []byte
-	if err := query.QueryRowContext(ctx, "SELECT "+expression+where, workspace, field, id).Scan(&raw); err != nil {
-		return false, err
-	}
-	return true, json.Unmarshal(raw, value)
+	err := query.QueryRowContext(ctx, "SELECT "+expression+where, workspace, field, id).Scan(&raw)
+	return raw, err
 }
 
 func (s *SQLiteStore) readAgentPromptResources(ctx context.Context, tx *sqlTx, owner *ResourceRead, data *domain.Bootstrap, selection AgentPromptSelection) error {
@@ -196,8 +225,7 @@ func (s *SQLiteStore) readAgentPromptResources(ctx context.Context, tx *sqlTx, o
 		if slices.ContainsFunc(data.Documents, func(item domain.Document) bool { return item.ID == id }) {
 			return nil
 		}
-		var item domain.Document
-		found, err := readAgentRecord(ctx, tx, owner, workspace, "documents", id, &item)
+		item, found, err := s.readAgentDocument(ctx, tx, owner, workspace, id)
 		if !found || err != nil {
 			return err
 		}

@@ -18,6 +18,7 @@ import (
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
 )
 
 // The internal runtime API is how agent workers (agent-worker, docs/agent-runtime-design.md §3, §8.1) execute runs
@@ -200,13 +201,16 @@ func (s *server) claimAgentRuns(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "leaseMs": agentRuntimeLease.Milliseconds(), "heartbeatMs": agentRuntimeHeartbeatInterval.Milliseconds()})
 			return
 		}
+		resume := telemetry.Idle(r.Context())
 		select {
 		case <-wake:
 		case <-deadline.C:
 			wait = 0
 		case <-r.Context().Done():
+			resume()
 			return
 		}
+		resume()
 	}
 }
 
@@ -252,14 +256,17 @@ func (s *server) watchAgentRunCancels(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"cancel": ids})
 			return
 		}
+		resume := telemetry.Idle(r.Context())
 		select {
 		case <-wake:
 		case <-recheck.C:
 		case <-deadline.C:
 			wait = 0
 		case <-r.Context().Done():
+			resume()
 			return
 		}
+		resume()
 	}
 }
 
