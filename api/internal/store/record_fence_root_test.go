@@ -175,6 +175,9 @@ func TestPostgresRootVersionDifferential(t *testing.T) {
 		for _, after := range values {
 			want, oldErr := old(before, after)
 			got, newErr := next(before, after)
+			// The old body used declaration order. Check the new trigger's
+			// actual insertion sequence against lockFieldVersions byte order.
+			slices.SortFunc(want, func(a, b row) int { return strings.Compare(a.field, b.field) })
 			if oldErr != newErr || !slices.Equal(want, got) {
 				t.Fatalf("%T %q -> %T %q: versions %v error %q, want %v error %q", before, before, after, after, got, newErr, want, oldErr)
 			}
@@ -305,10 +308,8 @@ func checkRootVersions(t *testing.T, dialect string) {
 		for _, after := range values {
 			want, oldErr := old(before, after)
 			got, newErr := next(before, after)
-			if isMySQL {
-				// lockFieldVersions takes keys in byte order. The old body used declaration order.
-				slices.SortFunc(want, func(a, b row) int { return strings.Compare(a.field, b.field) })
-			}
+			// Keep the observed rowid or sequence order of the new trigger.
+			slices.SortFunc(want, func(a, b row) int { return strings.Compare(a.field, b.field) })
 			if oldErr != newErr || !slices.Equal(want, got) {
 				t.Fatalf("%T %q -> %T %q: versions %v error %d, want %v error %d", before, before, after, after, got, newErr, want, oldErr)
 			}
