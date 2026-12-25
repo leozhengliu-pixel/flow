@@ -2782,6 +2782,7 @@ dialect	./internal/store	TestPointProjectCreatePeerRankChanges
 dialect	./internal/store	TestPointProjectCreateRejectsOccupiedKey
 dialect	./internal/store	TestPointProjectCreateSessionRevoked
 dialect	./internal/store	TestPointProjectCreateUnrelatedDuringCallback
+dialect	./internal/store	TestPointProjectCreateWithoutIndex
 dialect	./internal/store	TestPointProjectRegistrationEpoch
 dialect	./internal/store	TestPointProjectResourceActorSuspended
 dialect	./internal/store	TestPointProjectResourceAfterUnrelatedPeerCommit
