@@ -199,7 +199,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 					}
 				}
 				refs = inputs.createReferences(extra)
-				lockReferences := s.planIssueReferences(workspace, input.CycleID, input.ProjectID, nil, nil, refs, nil)
+				lockReferences := s.planIssueReferences(workspace, input.CycleID, inputs.effective.ProjectID, nil, nil, refs, nil)
 				if err := lockReferences(ctx, tx, nil, input.ParentID != nil || input.TemplateID != ""); err != nil {
 					return err
 				}
