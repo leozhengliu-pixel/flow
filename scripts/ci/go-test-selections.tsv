@@ -427,6 +427,7 @@ dialect	./cmd/server	TestDocumentRequestsStatementCount
 dialect	./cmd/server	TestDocumentRestoreAsksForPresentTeam
 dialect	./cmd/server	TestDocumentRetiredTeamAccess
 dialect	./cmd/server	TestDocumentRevisionDeliveryRechecksPolicy
+dialect	./cmd/server	TestDocumentSaveBudgetAfterRefresh
 dialect	./cmd/server	TestDocumentSaveCatchUpKeyInterval
 dialect	./cmd/server	TestDocumentSaveCatchUpPeerKey
 dialect	./cmd/server	TestDocumentSaveCatchUpReaders
