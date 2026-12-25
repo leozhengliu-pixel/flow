@@ -157,6 +157,11 @@ func TestOAuthViaApplicationAttribution(t *testing.T) {
 	if issue.Creator.ID != data.Viewer.ID || issue.BotActor == nil || issue.BotActor.Name != "Acme Sync" || issue.BotActor.Type != domain.ActorBotTypeOAuthApplication || issue.BotActor.AvatarURL != "https://client.example.test/icon.png" {
 		t.Fatalf("issue attribution = %+v %+v", issue.Creator, issue.BotActor)
 	}
+	var project domain.Project
+	_ = json.Unmarshal(applicationBearerRequest(t, host, pair.AccessToken, "POST", "/api/projects", `{"name":"Via app","teamIds":["`+data.Teams[0].ID+`"]}`, 201), &project)
+	if project.CreatorID != data.Viewer.ID || project.BotActor == nil || project.BotActor.ID != app.ClientID || project.BotActor.Name != "Acme Sync" {
+		t.Fatalf("project attribution = %+v %+v", project.Creator, project.BotActor)
+	}
 	var comment domain.Comment
 	_ = json.Unmarshal(applicationBearerRequest(t, host, pair.AccessToken, "POST", "/api/issues/"+issue.ID+"/comments", `{"body":"From the app"}`, 201), &comment)
 	if comment.User.ID != data.Viewer.ID || comment.BotActor == nil || comment.BotActor.ID != app.ClientID || comment.BotActor.UserDisplayName != "" {

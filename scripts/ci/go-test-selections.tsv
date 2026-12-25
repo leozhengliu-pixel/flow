@@ -2778,6 +2778,7 @@ dialect	./internal/store	TestPointProjectArchiveMixedPrefix
 dialect	./internal/store	TestPointProjectArchivePeerCompletedPrefix
 dialect	./internal/store	TestPointProjectArchiveRechecksInputs
 dialect	./internal/store	TestPointProjectCreateAfterUnrelatedPeerCommit
+dialect	./internal/store	TestPointProjectCreateApplicationAttribution
 dialect	./internal/store	TestPointProjectCreateApplicationHome
 dialect	./internal/store	TestPointProjectCreateDefaultTeam
 dialect	./internal/store	TestPointProjectCreateFirstStatus

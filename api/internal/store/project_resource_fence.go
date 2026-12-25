@@ -327,6 +327,8 @@ func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAtte
 			return ErrAuthForbidden
 		}
 		data.Viewer, data.ViewerRole = live.User, live.Role
+		// The stored credential does not know which application sent the request.
+		data.Viewer.Via = mutationInputActor(actor).Via
 		f.expires = live.Key.ExpiresAt
 		access.key = resourceAccessCredential(&live.Key)
 	} else {
