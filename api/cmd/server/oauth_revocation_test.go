@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -57,6 +59,19 @@ func TestOAuthAuthorizationRevocationOnReplicaBehind(t *testing.T) {
 				}
 				return epochs[f.workspaceID].Epoch
 			}
+			_, live, found, err := f.reader.LookupAPIKey(ctx, secretHash(access))
+			if err != nil || !found || live.ID != key.ID {
+				t.Fatalf("read granted key: found=%t err=%v", found, err)
+			}
+			admitted := authenticatedCredential{userID: userID, apiKey: &live}
+			streamCtx, end := context.WithCancel(context.WithValue(ctx, authenticatedCredentialKey{}, admitted))
+			defer end()
+			r := httptest.NewRequestWithContext(streamCtx, http.MethodGet, "/api/realtime/events", nil)
+			stream, release := f.peer.trackStreamCredential(r, f.data.Workspace, end)
+			defer release()
+			if err := f.peer.streamCredentialError(stream.Context()); err != nil {
+				t.Fatalf("stream before revocation: %v", err)
+			}
 			before := epoch()
 			if tc.name == "ended-session" || tc.name == "suspended" {
 				// Change access after middleware has checked the browser and workspace.
@@ -93,8 +108,11 @@ func TestOAuthAuthorizationRevocationOnReplicaBehind(t *testing.T) {
 				}
 				return
 			}
-			if found || epoch() == before || !f.reader.WorkspaceUnpublished(f.workspace) {
+			if found || epoch() == before || !f.reader.WorkspaceNeedsRefresh(f.workspace) {
 				t.Fatal("expected revoked key, changed stream epoch and pending workspace refresh")
+			}
+			if err := f.peer.streamCredentialError(stream.Context()); !errors.Is(err, errStreamCredentialEnded) {
+				t.Fatalf("stream after revocation: %v", err)
 			}
 			if len(entries) != 1 || entries[0].Action != "revoked" || entries[0].Metadata["clientId"] != client || entries[0].Metadata["userId"] != userID {
 				t.Fatal("missing revocation audit for the live authorization")
