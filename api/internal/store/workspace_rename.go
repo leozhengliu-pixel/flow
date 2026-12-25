@@ -317,7 +317,10 @@ func (s *SQLiteStore) probeWorkspaceKey(ctx context.Context, key string, rename 
 	if err := checkPurgeReservation(ctx, s.db, key); err != nil {
 		return "", err
 	}
-	tables := append(workspaceRenameTables(), "workspace_metadata_records")
+	// A previous release can free a key while leaving field counters.
+	// Creating a root advances them. A rename first merges both sets.
+	tables := slices.DeleteFunc(workspaceRenameTables(), func(table string) bool { return table == "metadata_field_versions" })
+	tables = append(tables, "workspace_metadata_records")
 	if rename && s.dialect != "sqlite" {
 		// Check the five leading bookkeeping tables together, keeping the
 		// four source checks in the move within the same statement count.
@@ -354,6 +357,22 @@ func (s *SQLiteStore) probeWorkspaceKey(ctx context.Context, key string, rename 
 func (s *SQLiteStore) moveWorkspaceKeyRows(ctx context.Context, tx *sqlTx, plans []workspaceKeyTablePlan, oldKey, newKey string, adopt bool) (int64, error) {
 	var moved int64
 	for _, plan := range plans {
+		if plan.table == "metadata_field_versions" {
+			// Keep the higher counter for each field before moving the
+			// canonical rows, whose triggers advance the destination.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO metadata_field_versions(workspace_key,field,version)
+				SELECT ?,src.field,src.version FROM metadata_field_versions src WHERE src.workspace_key=? ORDER BY src.field
+				ON CONFLICT(workspace_key,field) DO UPDATE SET version=CASE
+				WHEN metadata_field_versions.version < excluded.version THEN excluded.version ELSE metadata_field_versions.version END`, newKey, oldKey); err != nil {
+				return moved, err
+			}
+			result, err := tx.ExecContext(ctx, "DELETE FROM metadata_field_versions WHERE workspace_key=?", oldKey)
+			if err != nil {
+				return moved, err
+			}
+			moved += rowsAffected(result)
+			continue
+		}
 		if adopt {
 			for _, others := range plan.unique {
 				if _, err := tx.ExecContext(ctx, s.conflictingKeyRowsStatement(plan.table, others), s.conflictingKeyRowsArgs(oldKey, newKey)...); err != nil {
