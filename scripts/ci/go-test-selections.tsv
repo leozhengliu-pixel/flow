@@ -2949,6 +2949,7 @@ dialect	./internal/store	TestProjectScopedSummaryStoredViewer
 dialect	./internal/store	TestProjectScopedSummaryUnlockAfterInstall
 dialect	./internal/store	TestProjectScopedSummaryViewerTeams
 dialect	./internal/store	TestProjectSearchProjection
+dialect	./internal/store	TestProjectSessionLock
 dialect	./internal/store	TestProjectStoredBodyEquality
 dialect	./internal/store	TestProjectStoredNULBoundaries
 dialect	./internal/store	TestProjectStoredNULCancellation

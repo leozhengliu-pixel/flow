@@ -35,8 +35,13 @@ func lockEditorSessionExpiry(ctx context.Context, tx *sqlTx, token, userID strin
 
 func readLockedSessionExpiry(ctx context.Context, tx *sqlTx, token, userID, lock string) (time.Time, error) {
 	var expiresRaw string
-	err := tx.QueryRowContext(ctx, `SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`+lock,
-		tokenHash(token), userID).Scan(&expiresRaw)
+	query := `SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`
+	args := []any{tokenHash(token), userID}
+	if tx.dialect == "mysql" {
+		query += ` AND CAST(user_id AS BINARY)=CAST(? AS BINARY)`
+		args = append(args, userID)
+	}
+	err := tx.QueryRowContext(ctx, query+lock, args...).Scan(&expiresRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, ErrAuthExpired
 	}
