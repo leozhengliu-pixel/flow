@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeBootstrap, project, teammate } from '@/test/fixtures'
-import type { Project } from '@/types/flow'
+import type { FlowDocument, Project } from '@/types/flow'
 import { fetchBootstrap, updateProject } from './api'
 import { mergeWorkspaceDirectory } from './issue-detail-cache'
 import { beginProjectEdit, beginProjectRead, confirmProjectReads, mergeProjectSummaries, retiredProjectRead } from './project-journal'
+import { removeDocument } from './realtime-entity-sync'
 import { clearSessionCaches } from './session-cache-registry'
 
 const header = 'X-Flow-Journal-Head'
@@ -36,6 +37,19 @@ afterEach(() => {
 })
 
 describe('project write and bootstrap ordering', () => {
+  it('keeps the read generation and summary order when removing a linked document', () => {
+    const document = { id: 'doc', projectIds: [project.id] } as FlowDocument
+    const resource = { id: document.id, projectId: project.id, type: 'document' as const, title: '', url: '', pinnedTeamIds: [], createdAt: '' }
+    const parsed = read().record({ ...body([{ ...row('old'), resources: [resource] }]), documents: [document] })
+    save('saved', tag + '.7')
+    const next = removeDocument(parsed, document.id)
+    expect(next.projects[0].resources).toEqual([])
+    expect(mergeProjectSummaries(scope, [row('saved')], next.projects)[0].summary).toBe('saved')
+    clearSessionCaches()
+    expect(retiredProjectRead(next)).toBe(true)
+    expect(retiredProjectRead(removeDocument(parsed, document.id))).toBe(true)
+  })
+
   it('compares committed positions per project, even above the JS safe integer limit', () => {
     const older = edit('older')
     const newer = edit('newer')
