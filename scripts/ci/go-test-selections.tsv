@@ -1728,6 +1728,7 @@ dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
 dialect	./internal/store	TestConfirmedCommitInstallFailureKeepsSuccess
 dialect	./internal/store	TestConflictRefreshDifferential
+dialect	./internal/store	TestConflictRefreshDoesNotReplaceNewerGeneration
 dialect	./internal/store	TestContentRowOwnership
 dialect	./internal/store	TestCoordinatedViewRefresh
 dialect	./internal/store	TestCoreManifestGuardCanonicalRows
@@ -1995,6 +1996,7 @@ dialect	./internal/store	TestIntegrationCanonicalIORelease
 dialect	./internal/store	TestIntegrationCanonicalReceiptConstructor
 dialect	./internal/store	TestIntegrationCatalogPages
 dialect	./internal/store	TestIntegrationClosedStreamGuards
+dialect	./internal/store	TestIntegrationDeliveryConflictRefreshMarksBehindOnPeerChange
 dialect	./internal/store	TestIntegrationEveryLargeString
 dialect	./internal/store	TestIntegrationInvalidBeforeTime
 dialect	./internal/store	TestIntegrationLoadedDefaultsAndIgnoredFields

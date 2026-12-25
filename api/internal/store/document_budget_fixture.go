@@ -84,7 +84,7 @@ func (s *SQLiteStore) SeedDocumentBudgetProjectsForTesting(ctx context.Context, 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if err := s.swapResidentPolicy(workspace, policy, stamp, head, cost, false, true, candidate); err != nil {
+	if err := s.swapResidentPolicy(workspace, policy, stamp, head, cost, false, true, nil, candidate); err != nil {
 		return err
 	}
 	rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, candidate, state)
