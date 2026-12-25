@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 // A pass is a maintenance operation, never a phase transition. Use one
@@ -56,7 +59,6 @@ type projectCompactAttempt struct {
 	owner                                       *ResourceRead
 	data                                        []byte
 	verified                                    bool
-	repair                                      string
 }
 
 // The codec can stream large originals. Keep the resulting compact record
@@ -71,12 +73,6 @@ func (o projectCompactOutput) Write(p []byte) (int, error) {
 }
 
 func (s *SQLiteStore) prepareProjectCompact(ctx context.Context, workspace, workspaceID string) (_ *projectCompactAttempt, err error) {
-	return s.prepareCompactTarget(ctx, workspace, workspaceID, "")
-}
-
-// A named repair is limited to an already visited row. The phase and
-// cursor are checked again under the original exclusive lock on apply.
-func (s *SQLiteStore) prepareCompactTarget(ctx context.Context, workspace, workspaceID, repair string) (_ *projectCompactAttempt, err error) {
 	if !s.RecordJournalReady() {
 		return nil, ErrRecordJournalUnavailable
 	}
@@ -94,7 +90,7 @@ func (s *SQLiteStore) prepareCompactTarget(ctx context.Context, workspace, works
 		return nil, err
 	}
 	defer tx.Rollback()
-	b := &projectCompactAttempt{workspace: workspace, workspaceID: workspaceID, owner: owner, repair: repair}
+	b := &projectCompactAttempt{workspace: workspace, workspaceID: workspaceID, owner: owner}
 	if err := b.root(ctx, tx, ""); err != nil {
 		return nil, err
 	}
@@ -124,16 +120,6 @@ func (s *SQLiteStore) prepareCompactTarget(ctx context.Context, workspace, works
 	}
 	if err != nil {
 		return nil, err
-	}
-	if repair != "" {
-		// Never leave an embedded display behind a completed checkpoint.
-		parsed, err := projectSplitCompactHeader(ctx, legacySessionSpoolPart(spool), b.project, projectSplitComplete)
-		if err != nil {
-			return nil, err
-		}
-		if !parsed.marker.v2 && parsed.hasDisplayFields() {
-			return nil, errProjectSplitMismatch
-		}
 	}
 	if spool.bytes < 1 || spool.bytes > projectSplitBatchBytes {
 		return nil, ErrMetadataWorkBudget
@@ -228,14 +214,9 @@ func (b *projectCompactAttempt) observe(ctx context.Context, tx *sqlTx, exclusiv
 	} else if inline {
 		return ErrMetadataFieldInline
 	}
-	project := b.repair
-	if project == "" {
-		project, err = b.next(ctx, tx, state.checkpoint)
-		if err != nil {
-			return err
-		}
-	} else if !validProjectChildID(project) || project > state.checkpoint {
-		return ErrConcurrentWrite
+	project, err := b.next(ctx, tx, state.checkpoint)
+	if err != nil {
+		return err
 	}
 	id := b.workspaceID
 	coverage, args := recordJournalCoverageSQL(tx, b.workspace)
@@ -324,11 +305,9 @@ func (s *SQLiteStore) applyProjectCompact(ctx context.Context, b *projectCompact
 		}
 		tx.metadataWritten = true
 	}
-	if b.repair == "" {
-		next := projectSplitState{phase: projectSplitCompact, checkpoint: b.project}
-		if err := tx.advanceProjectSplitState(ctx, b.workspaceID, b.state, next); err != nil {
-			return err
-		}
+	next := projectSplitState{phase: projectSplitCompact, checkpoint: b.project}
+	if err := tx.advanceProjectSplitState(ctx, b.workspaceID, b.state, next); err != nil {
+		return err
 	}
 	return tx.commitChecked(nil, func() error {
 		if b.verified {
@@ -376,4 +355,36 @@ func (b *projectCompactAttempt) checkDelta(ctx context.Context, tx *sqlTx) error
 		return ErrRecordJournalCoverage
 	}
 	return nil
+}
+
+type projectSplitPass struct {
+	batches, completed, written int
+	exhausted                   bool
+}
+
+// Fixtures establish phase 4 directly. A pass never performs the transition.
+func projectCompactFixture(t *testing.T, projects ...domain.Project) scaleFixture {
+	t.Helper()
+	f := verifiedProjectFixture(t, projects...)
+	if _, err := f.db.ExecContext(t.Context(), "UPDATE project_split_state SET phase=?,checkpoint='' WHERE workspace_id=?", projectSplitCompact, f.data.Workspace.ID); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func checkProjectCompactState(t *testing.T, f scaleFixture, checkpoint string) {
+	t.Helper()
+	state, err := readProjectSplitState(t.Context(), f.db, f.data.Workspace.ID)
+	if err != nil || state != (projectSplitState{phase: projectSplitCompact, checkpoint: checkpoint}) {
+		t.Fatalf("state %+v want checkpoint %q: %v", state, checkpoint, err)
+	}
+}
+
+func projectCompactData(t *testing.T, f scaleFixture, id string) []byte {
+	t.Helper()
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?", f.data.Workspace.URLKey, id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

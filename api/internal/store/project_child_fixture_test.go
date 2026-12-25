@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strconv"
+	"testing"
 
 	"flow/api/internal/domain"
 )
@@ -18,7 +18,6 @@ import (
 // between batches and must independently verify readiness before a read flip.
 const (
 	projectSplitBatchParents = 16
-	projectSplitBatchBytes   = 8 << 20
 	projectSplitBatchRows    = 256
 )
 
@@ -32,12 +31,8 @@ type projectSplitBatch struct {
 // must mirror all inserts, changes and deletions under the same parent lock.
 // Thus the committed child keys are also a durable, sparse resume marker.
 func (s *SQLiteStore) backfillProjectSplit(ctx context.Context, workspace, workspaceID string, limit int) (projectSplitBatch, error) {
-	return s.applyProjectSplitBatch(ctx, workspace, workspaceID, limit, nil)
-}
-
-func (s *SQLiteStore) applyProjectSplitBatch(ctx context.Context, workspace, workspaceID string, limit int, large *largeProjectBackfill) (projectSplitBatch, error) {
 	var empty projectSplitBatch
-	if !validProjectChildID(workspace) || !validProjectSplitWorkspace(workspaceID) || limit < 1 || limit > projectSplitBatchParents || large != nil && limit != 1 {
+	if !validProjectChildID(workspace) || !validProjectSplitWorkspace(workspaceID) || limit < 1 || limit > projectSplitBatchParents {
 		return empty, ErrMetadataRecordQuery
 	}
 	if !s.RecordJournalReady() {
@@ -48,7 +43,7 @@ func (s *SQLiteStore) applyProjectSplitBatch(ctx context.Context, workspace, wor
 		return empty, err
 	}
 	defer tx.Rollback()
-	batch, err := s.runProjectSplitBatch(ctx, tx, workspace, workspaceID, limit, large)
+	batch, err := s.runProjectSplitBatch(ctx, tx, workspace, workspaceID, limit)
 	if err == nil {
 		err = tx.commitChecked(nil, func() error {
 			// Reject deferred journal repair, including our own dirty keys.
@@ -138,26 +133,7 @@ func projectSplitCandidates(ctx context.Context, tx *sqlTx, workspace, workspace
 	return old, keys, nil
 }
 
-func (s *SQLiteStore) projectSplitParentHead(ctx context.Context, tx *sqlTx, workspace, project, exclusive, share string) (int64, int64, error) {
-	length := "LENGTH(data)"
-	if tx.dialect == "sqlite" {
-		length = "LENGTH(CAST(data AS BLOB))"
-	}
-	var size int64
-	if err := tx.QueryRowContext(ctx, "SELECT "+length+" FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+exclusive, workspace, project).Scan(&size); err != nil {
-		return 0, 0, err
-	}
-	var version int64
-	if err := tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=? AND deleted=0"+share, workspace, project).Scan(&version); err != nil {
-		return 0, 0, err
-	}
-	if version <= 0 {
-		return 0, 0, ErrRecordJournalCoverage
-	}
-	return size, version, nil
-}
-
-func (s *SQLiteStore) runProjectSplitBatch(ctx context.Context, tx *sqlTx, workspace, workspaceID string, limit int, large *largeProjectBackfill) (projectSplitBatch, error) {
+func (s *SQLiteStore) runProjectSplitBatch(ctx context.Context, tx *sqlTx, workspace, workspaceID string, limit int) (projectSplitBatch, error) {
 	var batch projectSplitBatch
 	share, exclusive := "", ""
 	if tx.dialect != "sqlite" {
@@ -167,30 +143,20 @@ func (s *SQLiteStore) runProjectSplitBatch(ctx context.Context, tx *sqlTx, works
 	if err != nil {
 		return batch, err
 	}
-	if large != nil && (large.workspace != workspace || large.workspaceID != workspaceID || old != large.state || len(keys) != 1 || keys[0] != large.child.ID) {
-		return batch, ErrConcurrentWrite
-	}
 	batch.checkpoint = old.checkpoint
 	for _, project := range keys {
-		size, version, err := s.projectSplitParentHead(ctx, tx, workspace, project, exclusive, share)
+		size, _, err := s.projectSplitParentHead(ctx, tx, workspace, project, exclusive, share)
 		if err != nil {
 			return batch, err
 		}
-		if large != nil {
-			if err := large.revalidate(ctx, tx, size, version, share); err != nil {
-				return batch, err
-			}
-		} else if size <= 0 || size > int64(projectSplitBatchBytes-batch.parentBytes) {
+		if size <= 0 || size > int64(projectSplitBatchBytes-batch.parentBytes) {
 			if batch.completed != 0 {
 				break
-			}
-			if size > projectSplitBatchBytes {
-				return batch, fmt.Errorf("project backfill parent bytes %d: %w", size, errProjectSplitLargeParent)
 			}
 			return batch, fmt.Errorf("project backfill parent bytes %d outside [1,%d]: %w", size, projectSplitBatchBytes, ErrMetadataWorkBudget)
 		}
 		batch.parentBytes += int(size)
-		complete, err := s.fillProjectSplitParent(ctx, tx, workspace, project, int(size), &batch, large)
+		complete, err := s.fillProjectSplitParent(ctx, tx, workspace, project, int(size), &batch)
 		if err != nil {
 			return batch, fmt.Errorf("project backfill parent %d (%d bytes): %w", batch.completed+1, size, err)
 		}
@@ -239,67 +205,7 @@ func (b *projectSplitBatch) take(key RecordKey) bool {
 	return true
 }
 
-// Never infer a missing mirror from an empty history. The five history
-// fields are optional in the parent. An omitted or null field decodes to
-// nil, and a present [] must survive as an empty non-nil slice.
-func projectSplitBackfillFields(ctx context.Context, part legacySessionJSONPart) (map[string]legacySessionJSONPart, error) {
-	return projectBackfillFields(ctx, part, "id", "teamIds", "descriptionOmitted", "comments", "descriptionRevisions", "milestones",
-		"issueCountHistory", "scopeHistory", "completedScopeHistory", "inProgressScopeHistory", "progressHistory", "_flowProgressCompact")
-}
-
-func decodeProjectBackfillPart(ctx context.Context, owner *ResourceRead, part legacySessionJSONPart, dst any) error {
-	if part.input == nil {
-		return errProjectChildRows
-	}
-	raw, err := largeRowPartBytes(ctx, owner, part, 2)
-	if err != nil {
-		return err
-	}
-	cost, err := largeRowTypedJSONWork(ctx, owner, raw, reflect.TypeOf(dst).Elem())
-	if err != nil {
-		return err
-	}
-	if err := projectSplitChildKeys(ctx, owner, raw, reflect.TypeOf(dst).Elem()); err != nil {
-		return err
-	}
-	if err := owner.reserve(ctx, cost+4096); err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, dst)
-}
-
-func decodeProjectBackfillProgress(ctx context.Context, owner *ResourceRead, fields map[string]legacySessionJSONPart, p *domain.Project) (int64, error) {
-	var size int64
-	for _, item := range []struct {
-		name string
-		dst  any
-	}{
-		{"issueCountHistory", &p.IssueCountHistory},
-		{"scopeHistory", &p.ScopeHistory},
-		{"completedScopeHistory", &p.CompletedScopeHistory},
-		{"inProgressScopeHistory", &p.InProgressScopeHistory},
-		{"progressHistory", &p.ProgressHistory},
-		{"_flowProgressCompact", &p.ProgressHistoryCompact},
-	} {
-		part, ok := fields[item.name]
-		if !ok {
-			continue
-		}
-		size += part.size
-		if size > projectSplitBatchBytes {
-			return 0, fmt.Errorf("project backfill progress bytes %d exceed %d: %w", size, projectSplitBatchBytes, ErrMetadataWorkBudget)
-		}
-		if err := decodeProjectBackfillPart(ctx, owner, part, item.dst); err != nil {
-			return 0, fmt.Errorf("project backfill %s: %w", item.name, err)
-		}
-	}
-	return size, nil
-}
-
-func (s *SQLiteStore) fillProjectSplitParent(ctx context.Context, tx *sqlTx, workspace, project string, size int, batch *projectSplitBatch, large *largeProjectBackfill) (bool, error) {
-	if large != nil {
-		return s.fillProjectSplitRows(ctx, tx, workspace, &large.child, batch, large)
-	}
+func (s *SQLiteStore) fillProjectSplitParent(ctx context.Context, tx *sqlTx, workspace, project string, size int, batch *projectSplitBatch) (bool, error) {
 	owner := &ResourceRead{store: s}
 	defer owner.Close()
 	if err := owner.reserve(ctx, uint64(size)*4+512<<10); err != nil {
@@ -349,13 +255,13 @@ func (s *SQLiteStore) fillProjectSplitParent(ctx context.Context, tx *sqlTx, wor
 	if err := owner.reserve(ctx, uint64(n)*768+65536); err != nil {
 		return false, err
 	}
-	return s.fillProjectSplitRows(ctx, tx, workspace, &child, batch, nil)
+	return s.fillProjectSplitRows(ctx, tx, workspace, &child, batch)
 }
 
-func (s *SQLiteStore) fillProjectSplitRows(ctx context.Context, tx *sqlTx, workspace string, child *domain.Project, batch *projectSplitBatch, large *largeProjectBackfill) (bool, error) {
+func (s *SQLiteStore) fillProjectSplitRows(ctx context.Context, tx *sqlTx, workspace string, child *domain.Project, batch *projectSplitBatch) (bool, error) {
 	project := child.ID
 	for _, kind := range []string{projectCommentKind, projectRevisionKind} {
-		complete, err := s.fillProjectSplitContent(ctx, tx, workspace, child, kind, batch, large)
+		complete, err := s.fillProjectSplitContent(ctx, tx, workspace, child, kind, batch)
 		if err != nil || !complete {
 			return false, err
 		}
@@ -369,19 +275,19 @@ func (s *SQLiteStore) fillProjectSplitRows(ctx context.Context, tx *sqlTx, works
 	}
 	for offset := 0; offset < len(child.Milestones); offset += MetadataRecordBatchMaxKeys {
 		group := child.Milestones[offset:min(len(child.Milestones), offset+MetadataRecordBatchMaxKeys)]
-		complete, err := s.fillProjectSplitMilestones(ctx, tx, workspace, project, group, offset, batch, large)
+		complete, err := s.fillProjectSplitMilestones(ctx, tx, workspace, project, group, offset, batch)
 		if err != nil || !complete {
 			return false, err
 		}
 	}
-	return s.fillProjectProgressSingleton(ctx, tx, workspace, child, batch, large)
+	return s.fillProjectProgressSingleton(ctx, tx, workspace, child, batch)
 }
 
 // Try the reservation on a copy. A correct existing mirror consumes no
 // row or journal capacity, even on a page exactly at either limit.
-func (s *SQLiteStore) fillProjectProgressSingleton(ctx context.Context, tx *sqlTx, workspace string, child *domain.Project, batch *projectSplitBatch, large *largeProjectBackfill) (bool, error) {
+func (s *SQLiteStore) fillProjectProgressSingleton(ctx context.Context, tx *sqlTx, workspace string, child *domain.Project, batch *projectSplitBatch) (bool, error) {
 	reserved := *batch
-	if !reserved.take(projectSplitProgressKey(child.ID)) || large != nil && large.progressBytes > projectSplitBatchBytes-large.loaded {
+	if !reserved.take(projectSplitProgressKey(child.ID)) {
 		err := s.matchProjectSplitProgress(ctx, tx, workspace, child, true)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
@@ -404,7 +310,7 @@ func (s *SQLiteStore) fillProjectProgressSingleton(ctx context.Context, tx *sqlT
 // The parent is locked. The only other project that could match one of
 // these keys is a long-key collision. Compare both stored IDs in that case,
 // and let writeProjectMilestoneRow protect a concurrent initial insert.
-func (s *SQLiteStore) fillProjectSplitMilestones(ctx context.Context, tx *sqlTx, workspace, project string, group []domain.ProjectMilestone, start int, batch *projectSplitBatch, large *largeProjectBackfill) (bool, error) {
+func (s *SQLiteStore) fillProjectSplitMilestones(ctx context.Context, tx *sqlTx, workspace, project string, group []domain.ProjectMilestone, start int, batch *projectSplitBatch) (bool, error) {
 	owner := &ResourceRead{store: s}
 	defer owner.Close()
 	if err := owner.reserve(ctx, uint64(len(group))*12288+8192); err != nil {
@@ -468,9 +374,8 @@ func (s *SQLiteStore) fillProjectSplitMilestones(ctx context.Context, tx *sqlTx,
 		if _, ok := missing[key]; !ok {
 			continue
 		}
-		ok, err := large.take(ctx, batch, RecordKey{Kind: projectMilestoneField, ID: key}, start+i)
-		if err != nil || !ok {
-			return false, err
+		if !batch.take(RecordKey{Kind: projectMilestoneField, ID: key}) {
+			return false, nil
 		}
 		if err := s.writeProjectMilestoneRow(ctx, tx, workspace, project, &group[i], start+i); err != nil {
 			return false, err
@@ -479,7 +384,7 @@ func (s *SQLiteStore) fillProjectSplitMilestones(ctx context.Context, tx *sqlTx,
 	return true, nil
 }
 
-func (s *SQLiteStore) fillProjectSplitContent(ctx context.Context, tx *sqlTx, workspace string, p *domain.Project, kind string, batch *projectSplitBatch, large *largeProjectBackfill) (bool, error) {
+func (s *SQLiteStore) fillProjectSplitContent(ctx context.Context, tx *sqlTx, workspace string, p *domain.Project, kind string, batch *projectSplitBatch) (bool, error) {
 	n := len(p.Comments)
 	if kind == projectRevisionKind {
 		n = len(p.DescriptionRevisions)
@@ -537,15 +442,7 @@ func (s *SQLiteStore) fillProjectSplitContent(ctx context.Context, tx *sqlTx, wo
 		if err != nil {
 			return false, err
 		}
-		pos := i
-		if kind == projectRevisionKind {
-			pos = n - i - 1
-		}
-		ok, err := large.take(ctx, batch, RecordKey{Kind: kind, ID: string(pair)}, pos)
-		if err != nil {
-			return false, err
-		}
-		if !ok {
+		if !batch.take(RecordKey{Kind: kind, ID: string(pair)}) {
 			break
 		}
 		missing = append(missing, i)
@@ -562,4 +459,73 @@ func (s *SQLiteStore) fillProjectSplitContent(ctx context.Context, tx *sqlTx, wo
 		}
 	}
 	return len(missing) == len(seen), nil
+}
+
+// Advance in the same transaction as the batch. Before changing phases the
+// caller must verify replica compatibility and completion of any current scan.
+// Neither installing the schema nor observing a checkpoint proves readiness.
+func (tx *sqlTx) advanceProjectSplitState(ctx context.Context, workspaceID string, old, next projectSplitState) (err error) {
+	// A rejected checkpoint must also abort any batch writes already staged.
+	defer func() {
+		if err != nil && tx.writeErr == nil {
+			tx.writeErr = err
+		}
+	}()
+	advance := next.phase == old.phase+1 && next.checkpoint == ""
+	resume := next.phase == old.phase && next.checkpoint > old.checkpoint
+	if !validProjectSplitWorkspace(workspaceID) || !old.valid() || !next.valid() || (!advance && !resume) {
+		return errors.New("invalid project split transition")
+	}
+	if old.phase == projectSplitEmbedded {
+		// Only materialize a missing initial row for an existing workspace.
+		if err := tx.ensureProjectSplitState(ctx, workspaceID); err != nil {
+			return err
+		}
+	}
+	if next.phase >= projectSplitBackfill {
+		// A rollback can only cause an extra check, never authorize a read.
+		tx.database.projectSplitReads.Store(true)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE project_split_state SET phase=?,checkpoint=?
+        WHERE workspace_id=? AND phase=? AND checkpoint=?`, next.phase, next.checkpoint, workspaceID, old.phase, old.checkpoint)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
+// Called under the same parent lock as ordinary dual writes. Existing rows
+// must agree with the parent; an obsolete mirror cannot certify a read flip.
+func (s *SQLiteStore) backfillProjectSplitProgress(ctx context.Context, tx *sqlTx, workspace string, expected *domain.Project) (bool, error) {
+	return s.persistProjectSplitProgress(ctx, tx, workspace, expected, expected, true)
+}
+
+// Populate old parent rows directly. A dual-writing fixture would hide a
+// missing backfill by already having all the keys when the batch starts.
+func projectBackfillFixture(t *testing.T, projects ...domain.Project) scaleFixture {
+	t.Helper()
+	f := journalScaleDatabase(t)
+	tx := projectSplitTx(t, f)
+	ctx, w := t.Context(), f.data.Workspace
+	for _, p := range projects {
+		journalScalePut(t, tx, w.URLKey, "projects", p.ID, p)
+	}
+	dual := projectSplitState{phase: projectSplitDualWrite}
+	if err := tx.advanceProjectSplitState(ctx, w.ID, projectSplitState{}, dual); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.advanceProjectSplitState(ctx, w.ID, dual, projectSplitState{phase: projectSplitBackfill}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return f
 }

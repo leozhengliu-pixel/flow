@@ -311,3 +311,24 @@ func (w *projectSplitCompactWriter) value(owner *ResourceRead, v any) error {
 	_, err = w.Write(raw)
 	return err
 }
+
+const projectSplitBatchBytes = 8 << 20
+
+func (s *SQLiteStore) projectSplitParentHead(ctx context.Context, tx *sqlTx, workspace, project, exclusive, share string) (int64, int64, error) {
+	length := "LENGTH(data)"
+	if tx.dialect == "sqlite" {
+		length = "LENGTH(CAST(data AS BLOB))"
+	}
+	var size int64
+	if err := tx.QueryRowContext(ctx, "SELECT "+length+" FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key=?"+exclusive, workspace, project).Scan(&size); err != nil {
+		return 0, 0, err
+	}
+	var version int64
+	if err := tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='projects' AND record_key=? AND deleted=0"+share, workspace, project).Scan(&version); err != nil {
+		return 0, 0, err
+	}
+	if version <= 0 {
+		return 0, 0, ErrRecordJournalCoverage
+	}
+	return size, version, nil
+}

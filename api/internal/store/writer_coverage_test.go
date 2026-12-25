@@ -17,8 +17,6 @@ import (
 // This is an inventory of canonical metadata, ACL, key, membership and account
 // writers, not a list of event names. Trigger capture also covers statements
 // built dynamically by these writers. A new writer must be reviewed and added.
-// applyProjectCompact replaces one checked phase-4 parent under a
-// version fence and requires its exact journal delta before commit.
 const scaleReviewedWriters = `
 agent_budget_fixture.go:SeedAgentBudgetMembersForTesting
 api_key_authentication.go:writeAPIKeyUseRows
@@ -67,7 +65,6 @@ oauth_refresh_replay.go:revokeOAuthAccessFamily
 oauth_token_exchange.go:ExchangeOAuthGrant
 personal_data.go:EraseAccount
 personal_data.go:ErasePersonFromWorkspace
-project_split_compact_pass.go:applyProjectCompact
 project_split_progress_patch.go:patch
 small_record_write.go:patchOffloadedRecordJSON
 project_split_patch_resource.go:splitResourcePatch

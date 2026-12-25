@@ -206,12 +206,6 @@ func (s *SQLiteStore) writeProjectSplitProgress(ctx context.Context, tx *sqlTx, 
 	return err
 }
 
-// Called under the same parent lock as ordinary dual writes. Existing rows
-// must agree with the parent; an obsolete mirror cannot certify a read flip.
-func (s *SQLiteStore) backfillProjectSplitProgress(ctx context.Context, tx *sqlTx, workspace string, expected *domain.Project) (bool, error) {
-	return s.persistProjectSplitProgress(ctx, tx, workspace, expected, expected, true)
-}
-
 // Value is always serialized. Equal floating-point zeros with opposite
 // signs have distinct JSON encodings. The other floats omit zero.
 func sameSplitHistory(a, b []domain.ProjectProgressHistoryPoint) bool {

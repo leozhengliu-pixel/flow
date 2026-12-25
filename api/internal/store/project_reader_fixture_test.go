@@ -98,33 +98,26 @@ func (s *SQLiteStore) finishProjectSplitRead(ctx context.Context, scan projectSp
 	if head != c.start {
 		return ErrConcurrentWrite
 	}
-	// Pre-counter workspaces may have a complete user directory but no
-	// positive version to fence compact references. Initialize it only
-	// after the scan and under the same exclusive lock as the phase CAS.
-	if scan.from == projectSplitReadRows {
-		if err := tx.initializeProjectDirectory(ctx, key); err != nil {
-			return err
-		}
-	}
 	if err := tx.advanceProjectSplitState(ctx, id, state, projectSplitState{phase: scan.from + 1}); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (tx *sqlTx) initializeProjectDirectory(ctx context.Context, workspace string) error {
-	if _, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,1) ON CONFLICT(workspace_key,field) DO NOTHING", workspace, "users"); err != nil {
-		return err
+type testProjectDeployment struct {
+	id       string
+	held     bool
+	released int
+	reject   error
+}
+
+func (d *testProjectDeployment) holdProjectSplitReaders(ctx context.Context, id string) (func(), error) {
+	if d.reject != nil {
+		return nil, d.reject
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE metadata_field_versions SET version=1 WHERE workspace_key=? AND field=? AND version=0", workspace, "users"); err != nil {
-		return err
+	if id != d.id || d.held {
+		return nil, ErrConcurrentWrite
 	}
-	v, err := displayDirectoryVersion(ctx, tx, workspace, "")
-	if err != nil {
-		return err
-	}
-	if v < 1 {
-		return ErrRecordJournalCoverage
-	}
-	return nil
+	d.held = true
+	return func() { d.held = false; d.released++ }, nil
 }

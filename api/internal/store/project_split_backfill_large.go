@@ -10,120 +10,17 @@ import (
 	"flow/api/internal/domain"
 )
 
-// One preparation belongs to one attempt. Keep the complete ordering but
-// leave bodies on disk until the fenced write discovers a missing child.
 type largeProjectBackfill struct {
-	workspace, workspaceID               string
-	state                                projectSplitState
-	generation                           string
-	version, size, loaded, progressBytes int64
-	owner                                *ResourceRead
-	spool                                *RecordSpool
-	child                                domain.Project
-	parts                                map[string][]legacySessionJSONPart
-}
-
-// Only an offline caller can route a large first candidate here. No hot
-// request limits are changed. Never skip a blocker to handle a later row.
-func (s *SQLiteStore) backfillLargeProjectSplit(ctx context.Context, workspace, workspaceID string) (projectSplitBatch, error) {
-	large, err := s.prepareLargeProjectBackfill(ctx, workspace, workspaceID)
-	if err != nil {
-		return projectSplitBatch{}, err
-	}
-	defer large.close()
-	return s.applyProjectSplitBatch(ctx, workspace, workspaceID, 1, large)
+	workspace string
+	owner     *ResourceRead
+	spool     *RecordSpool
+	child     domain.Project
+	parts     map[string][]legacySessionJSONPart
 }
 
 func (l *largeProjectBackfill) close() {
 	_ = l.spool.Close()
 	l.owner.Close()
-}
-
-const projectBackfillGenerationSQL = "SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1 AND capturing=1"
-
-func (s *SQLiteStore) prepareLargeProjectBackfill(ctx context.Context, workspace, workspaceID string) (*largeProjectBackfill, error) {
-	if !validProjectChildID(workspace) || !validProjectSplitWorkspace(workspaceID) {
-		return nil, ErrMetadataRecordQuery
-	}
-	if !s.RecordJournalReady() {
-		return nil, ErrRecordJournalUnavailable
-	}
-	l := &largeProjectBackfill{workspace: workspace, workspaceID: workspaceID, owner: &ResourceRead{store: s}}
-	if err := l.snapshot(ctx); err != nil {
-		l.close()
-		return nil, err
-	}
-	if err := l.index(ctx); err != nil {
-		l.close()
-		return nil, fmt.Errorf("index project backfill (%d bytes): %w", l.size, err)
-	}
-	return l, nil
-}
-
-// The snapshot ends before indexing, so no SQL connection or write fence
-// is held while the scanner walks the original JSON and child collections.
-func (l *largeProjectBackfill) snapshot(ctx context.Context) error {
-	s := l.owner.store
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	state, keys, err := projectSplitCandidates(ctx, tx, l.workspace, l.workspaceID, 1, "")
-	if err != nil {
-		return err
-	}
-	if len(keys) != 1 {
-		return ErrConcurrentWrite
-	}
-	l.state, l.child.ID = state, keys[0]
-	if err := tx.QueryRowContext(ctx, projectBackfillGenerationSQL).Scan(&l.generation); err != nil {
-		return err
-	}
-	if l.generation == "" {
-		return ErrRecordJournalCoverage
-	}
-	l.size, l.version, err = s.projectSplitParentHead(ctx, tx, l.workspace, l.child.ID, "", "")
-	if err != nil {
-		return err
-	}
-	if l.size <= projectSplitBatchBytes {
-		return ErrConcurrentWrite
-	}
-	if l.size > metadataLogicalFrameBytes {
-		return fmt.Errorf("project backfill parent bytes %d exceed %d: %w", l.size, metadataLogicalFrameBytes, ErrMetadataWorkBudget)
-	}
-	// Driver, read-ahead, copy and scratch windows are fixed size.
-	release, err := l.owner.retain(ctx, 6<<20)
-	if err != nil {
-		return err
-	}
-	defer release()
-	plan := legacyMetadataWritePlan{store: s, tx: tx, workspace: l.workspace}
-	l.spool, err = plan.agentSessionCanonicalSpool(ctx, l.owner, l.child.ID, "projects")
-	if err != nil {
-		return err
-	}
-	if l.spool.bytes != l.size {
-		return ErrConcurrentWrite
-	}
-	return nil
-}
-
-// The caller already holds the workspace, parent and live version locks.
-// A same-length delete/recreate must fail even if the cursor did not move.
-func (l *largeProjectBackfill) revalidate(ctx context.Context, tx *sqlTx, size, version int64, share string) error {
-	if size != l.size || version != l.version || l.loaded != 0 {
-		return ErrConcurrentWrite
-	}
-	var generation string
-	if err := tx.QueryRowContext(ctx, projectBackfillGenerationSQL+share).Scan(&generation); err != nil {
-		return err
-	}
-	if generation != l.generation {
-		return ErrConcurrentWrite
-	}
-	return checkRecordJournalCoverage(ctx, tx, l.workspace)
 }
 
 func (l *largeProjectBackfill) index(ctx context.Context) error {
@@ -153,7 +50,7 @@ func (l *largeProjectBackfill) index(ctx context.Context) error {
 			return errProjectChildRows
 		}
 	}
-	l.progressBytes, err = decodeProjectBackfillProgress(ctx, l.owner, fields, &l.child)
+	_, err = decodeProjectBackfillProgress(ctx, l.owner, fields, &l.child)
 	if err != nil {
 		return err
 	}
@@ -219,7 +116,7 @@ func (l *largeProjectBackfill) indexParts(ctx context.Context, array legacySessi
 		}
 		return nil, scanner.end()
 	}
-	// ID storage and lookup maps as in fillProjectSplitParent, plus offsets
+	// ID storage and lookup maps, plus offsets
 	// including slice growth. The actual domain element size varies by kind.
 	cost := slot + 768 + 128
 	var parts []legacySessionJSONPart
@@ -326,44 +223,59 @@ func (l *largeProjectBackfill) itemID(ctx context.Context, part legacySessionJSO
 	return id, nil
 }
 
-// A nil receiver means the small parent is already decoded. Account only
-// for rows we will actually write. A partial page is never empty.
-func (l *largeProjectBackfill) take(ctx context.Context, batch *projectSplitBatch, key RecordKey, index int) (bool, error) {
-	if l == nil {
-		return batch.take(key), nil
+// Never infer a missing mirror from an empty history. The five history
+// fields are optional in the parent. An omitted or null field decodes to
+// nil, and a present [] must survive as an empty non-nil slice.
+func projectSplitBackfillFields(ctx context.Context, part legacySessionJSONPart) (map[string]legacySessionJSONPart, error) {
+	return projectBackfillFields(ctx, part, "id", "teamIds", "descriptionOmitted", "comments", "descriptionRevisions", "milestones",
+		"issueCountHistory", "scopeHistory", "completedScopeHistory", "inProgressScopeHistory", "progressHistory", "_flowProgressCompact")
+}
+
+func decodeProjectBackfillPart(ctx context.Context, owner *ResourceRead, part legacySessionJSONPart, dst any) error {
+	if part.input == nil {
+		return errProjectChildRows
 	}
-	part := l.parts[key.Kind][index]
-	if part.size > projectSplitBatchBytes-l.loaded {
-		if batch.written != 0 {
-			return false, nil
+	raw, err := largeRowPartBytes(ctx, owner, part, 2)
+	if err != nil {
+		return err
+	}
+	cost, err := largeRowTypedJSONWork(ctx, owner, raw, reflect.TypeOf(dst).Elem())
+	if err != nil {
+		return err
+	}
+	if err := projectSplitChildKeys(ctx, owner, raw, reflect.TypeOf(dst).Elem()); err != nil {
+		return err
+	}
+	if err := owner.reserve(ctx, cost+4096); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func decodeProjectBackfillProgress(ctx context.Context, owner *ResourceRead, fields map[string]legacySessionJSONPart, p *domain.Project) (int64, error) {
+	var size int64
+	for _, item := range []struct {
+		name string
+		dst  any
+	}{
+		{"issueCountHistory", &p.IssueCountHistory},
+		{"scopeHistory", &p.ScopeHistory},
+		{"completedScopeHistory", &p.CompletedScopeHistory},
+		{"inProgressScopeHistory", &p.InProgressScopeHistory},
+		{"progressHistory", &p.ProgressHistory},
+		{"_flowProgressCompact", &p.ProgressHistoryCompact},
+	} {
+		part, ok := fields[item.name]
+		if !ok {
+			continue
 		}
-		return false, fmt.Errorf("project backfill %s row %d bytes %d exceed %d: %w", key.Kind, index, part.size, projectSplitBatchBytes, ErrMetadataWorkBudget)
-	}
-	if !batch.take(key) {
-		return false, nil
-	}
-	var dst any
-	var id *string
-	switch key.Kind {
-	case projectCommentKind:
-		dst, id = &l.child.Comments[index], &l.child.Comments[index].ID
-	case projectRevisionKind:
-		dst, id = &l.child.DescriptionRevisions[index], &l.child.DescriptionRevisions[index].ID
-	case projectMilestoneField:
-		dst, id = &l.child.Milestones[index], &l.child.Milestones[index].ID
-	}
-	expected := *id
-	if err := decodeProjectBackfillPart(ctx, l.owner, part, dst); err != nil {
-		return false, err
-	}
-	if *id != expected {
-		return false, errProjectChildRows
-	}
-	if key.Kind == projectMilestoneField {
-		if parent := l.child.Milestones[index].ProjectID; parent != "" && parent != l.child.ID {
-			return false, errProjectMilestoneRow
+		size += part.size
+		if size > projectSplitBatchBytes {
+			return 0, fmt.Errorf("project backfill progress bytes %d exceed %d: %w", size, projectSplitBatchBytes, ErrMetadataWorkBudget)
+		}
+		if err := decodeProjectBackfillPart(ctx, owner, part, item.dst); err != nil {
+			return 0, fmt.Errorf("project backfill %s: %w", item.name, err)
 		}
 	}
-	l.loaded += part.size
-	return true, nil
+	return size, nil
 }

@@ -285,9 +285,6 @@ func (b *coldPublishBase) projectHistoryBoundary() *recordFenceJournal {
 	return boundary.journal
 }
 
-// Set only at initialization by the load-test build.
-var observeProjectBaseline func(*coldPublishBase, *coldPublishState, bool)
-
 // The two settled heads delimit a complete set of committed transactions.
 // Require a live parent update in the very same transaction as each child
 // update. A later edit of that project cannot cover a child-only commit.
@@ -297,13 +294,7 @@ func (b *coldPublishBase) verifyProjectChanges(ctx context.Context, tx *sqlTx, a
 	if (!exact && !b.historicalProjectBase(after)) || before.projectPhase != after.projectPhase || before.journal == nil || after.journal == nil ||
 		before.generation != after.generation || before.stamp.workspaceID != after.stamp.workspaceID ||
 		before.stamp.revision >= after.stamp.revision || before.journal.epoch > after.journal.epoch {
-		if observeProjectBaseline != nil {
-			observeProjectBaseline(b, after, false)
-		}
 		return coldPublishInexact("project baseline changed")
-	}
-	if !exact && observeProjectBaseline != nil {
-		observeProjectBaseline(b, after, true)
 	}
 	return b.verifyProjectInterval(ctx, tx, after, after.journal.head, owner)
 }

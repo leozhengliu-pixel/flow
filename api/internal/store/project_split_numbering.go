@@ -6,17 +6,6 @@ import (
 	"errors"
 )
 
-// Only the load-test build records these fixed decisions. No workspace,
-// event identifier or database error enters the metric name.
-var observeProjectNumbering func(string)
-
-func projectNumberingDecision(reason string, pending bool) (bool, error) {
-	if observeProjectNumbering != nil {
-		observeProjectNumbering(reason)
-	}
-	return pending, nil
-}
-
 // projectNumberingPending distinguishes a committed batch awaiting its
 // sequencer from a missing journal prefix. Only an optimistic writer or peer
 // catch-up can defer recovery. This never certifies an image or advances a head.
@@ -34,20 +23,20 @@ func (b *coldPublishBase) projectNumberingPending(ctx context.Context, tx *sqlTx
 			history = prior.projectHistoryBoundary()
 		}
 		if history == nil {
-			return projectNumberingDecision("source", false)
+			return false, nil
 		}
 	}
 	if before.workspace != after.workspace || before.projectPhase != after.projectPhase ||
 		before.generation == "" || before.generation != after.generation || before.stamp.workspaceID != after.stamp.workspaceID {
-		return projectNumberingDecision("identity", false)
+		return false, nil
 	}
 	if before.stamp.revision < 0 || before.stamp.revision >= after.stamp.revision {
-		return projectNumberingDecision("revision", false)
+		return false, nil
 	}
 	j := before.journal
 	if j.state != before || j.workspace != before.workspace || j.stamp != before.stamp ||
 		j.generation != before.generation || j.epoch < 0 || j.head < 0 {
-		return projectNumberingDecision("fence", false)
+		return false, nil
 	}
 
 	return j.projectQueuePending(ctx, tx, history)
@@ -67,32 +56,32 @@ func (j *recordFenceJournal) projectQueuePending(ctx context.Context, tx *sqlTx,
 		(`+coverage+`) FROM workspace_record_journal_heads WHERE workspace_id=?`,
 		append(append([]any{id, id}, args...), id)...).Scan(&head, &floor, &epoch, &pendingEvent, &gaps)
 	if errors.Is(err, sql.ErrNoRows) {
-		return projectNumberingDecision("head", false)
+		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	if gaps != 0 || pendingEvent {
-		return projectNumberingDecision("coverage", false)
+		return false, nil
 	}
 	if epoch < j.epoch || floor < 0 || floor > j.head || head < j.head {
-		return projectNumberingDecision("boundary", false)
+		return false, nil
 	}
 	if head-j.head >= projectJournalCapacity() {
-		return projectNumberingDecision("window", false)
+		return false, nil
 	}
 
 	// An unnumbered commit need not have moved the SQL head yet. This
 	// permits a retry only, never publication from an unsettled snapshot.
 	if history != nil && (history.head > head || history.epoch > epoch) {
-		return projectNumberingDecision("history", false)
+		return false, nil
 	}
 
 	// Seek the two ranges separately. The journal index is not unique
 	// on sequence, so counting rows alone could hide a hole and a duplicate.
 	if err := walkProjectJournal(ctx, tx, id, j.head, head, nil); err != nil {
 		if errors.Is(err, errColdPublishInexact) {
-			return projectNumberingDecision("gap", false)
+			return false, nil
 		}
 		return false, err
 	}
@@ -120,17 +109,17 @@ func (j *recordFenceJournal) projectQueuePending(ctx context.Context, tx *sqlTx,
 		}
 		count++
 		if count > remaining {
-			return projectNumberingDecision("window", false)
+			return false, nil
 		}
 		if !queued || marker == "" {
-			return projectNumberingDecision("queue", false)
+			return false, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return false, err
 	}
 	if count == 0 {
-		return projectNumberingDecision("empty", false)
+		return false, nil
 	}
-	return projectNumberingDecision("waiting", true)
+	return true, nil
 }

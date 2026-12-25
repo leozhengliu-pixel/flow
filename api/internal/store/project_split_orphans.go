@@ -30,104 +30,6 @@ type projectOrphanCursor struct {
 	parent, key                        string
 }
 
-func (c projectOrphanCursor) valid(workspace, id string) bool {
-	if c == (projectOrphanCursor{}) {
-		return true
-	}
-	if c.workspace != workspace || c.workspaceID != id || c.generation == "" || c.start < 0 || c.head < c.start || c.source < 0 || c.source >= projectOrphanEnd {
-		return false
-	}
-	if c.key == "" {
-		return c.parent == "" && c.source != projectOrphanComments
-	}
-	return validProjectChildID(c.key) && (c.source == projectOrphanMilestones && c.parent == "" || c.source != projectOrphanMilestones && validProjectChildID(c.parent))
-}
-
-// One short, read-only snapshot per page. A failed page returns no progress.
-// The caller must not interpret a zero cursor on error as an empty workspace.
-func (s *SQLiteStore) checkProjectSplitOrphans(ctx context.Context, workspace, workspaceID string, after projectOrphanCursor, limit int) (projectOrphanCursor, error) {
-	var zero projectOrphanCursor
-	if !validProjectChildID(workspace) || !validProjectSplitWorkspace(workspaceID) || !after.valid(workspace, workspaceID) || limit < 1 || limit > MetadataRecordBatchMaxKeys {
-		return zero, ErrMetadataRecordQuery
-	}
-	if !s.RecordJournalReady() {
-		return zero, ErrRecordJournalUnavailable
-	}
-	owner := &ResourceRead{store: s}
-	defer owner.Close()
-	if err := owner.reserve(ctx, 256<<10+uint64(limit)*32768); err != nil {
-		return zero, err
-	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return zero, err
-	}
-	defer tx.Rollback()
-	next := after
-	if err := next.bindSnapshot(ctx, tx, workspace, workspaceID, projectSplitBackfill, nil); err != nil {
-		return zero, err
-	}
-	if err := next.scanChildren(ctx, tx, limit); err != nil {
-		return zero, fmt.Errorf("project split reverse scan source %d: %w", after.source, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	return next, nil
-}
-
-func (c *projectOrphanCursor) bindSnapshot(ctx context.Context, tx *sqlTx, workspace, id string, phase int, observed *projectSplitState) error {
-	var key, stable string
-	if err := tx.QueryRowContext(ctx, "SELECT workspace_key,workspace_id FROM workspace_states WHERE workspace_key=?", workspace).Scan(&key, &stable); err != nil {
-		return err
-	}
-	if key != workspace || stable != id {
-		return ErrConcurrentWrite
-	}
-	state, err := readProjectSplitState(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if state.phase != phase {
-		return ErrConcurrentWrite
-	}
-	if inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, "projects"); err != nil {
-		return err
-	} else if inline {
-		return ErrMetadataFieldInline
-	}
-	if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
-		return err
-	}
-	var generation string
-	if err := tx.QueryRowContext(ctx, projectBackfillGenerationSQL).Scan(&generation); err != nil {
-		return err
-	}
-	var pending int
-	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal WHERE workspace_id=? AND seq IS NULL)
-        OR EXISTS(SELECT 1 FROM record_journal_event_pending WHERE workspace_id=?) THEN 1 ELSE 0 END`, id, id).Scan(&pending); err != nil {
-		return err
-	}
-	if pending != 0 || generation == "" {
-		return ErrRecordJournalCoverage
-	}
-	var head, pruned int64
-	if err := tx.QueryRowContext(ctx, "SELECT head,pruned FROM workspace_record_journal_heads WHERE workspace_id=?", id).Scan(&head, &pruned); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if c.generation == "" {
-		c.workspace, c.workspaceID, c.generation, c.start = workspace, id, generation, head
-	}
-	if generation != c.generation || head < c.head || pruned < 0 || pruned > c.start {
-		return ErrRecordJournalCoverage
-	}
-	c.head = head
-	if observed != nil {
-		*observed = state
-	}
-	return nil
-}
-
 func projectOrphanOrder(dialect, column string) string {
 	if dialect == "postgres" {
 		return column + ` COLLATE "C"`
@@ -158,10 +60,6 @@ func rejectProjectBlobPrefix(ctx context.Context, tx *sqlTx, table, column, work
 // The prefix includes at most three JSON strings of 191 bytes, escaped to
 // at most six bytes per input byte, plus the fixed S2 property names.
 const projectOrphanPrefixBytes = 3600
-
-func (c *projectOrphanCursor) scanChildren(ctx context.Context, tx *sqlTx, limit int) error {
-	return c.scanChildPage(ctx, tx, limit, false)
-}
 
 func (c *projectOrphanCursor) scanChildPage(ctx context.Context, tx *sqlTx, limit int, primaryOrder bool) error {
 	table, field, kind := "workspace_content_records", "kind", projectCommentKind

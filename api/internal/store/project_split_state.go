@@ -102,7 +102,6 @@ func (tx *sqlTx) ensureProjectSplitState(ctx context.Context, workspaceID string
 
 // Only a writer with a pinned phase may choose which representation to
 // persist. The first writer of an older workspace must pin a real row too.
-// Batch workers use advanceProjectSplitState instead of upgrading this lock.
 func (tx *sqlTx) lockProjectSplitState(ctx context.Context, workspaceID string) (projectSplitState, error) {
 	lock := ""
 	if tx.dialect == "mysql" || tx.dialect == "postgres" {
@@ -121,44 +120,4 @@ func (tx *sqlTx) lockProjectSplitState(ctx context.Context, workspaceID string) 
 		tx.writeErr = err
 	}
 	return state, err
-}
-
-// Advance in the same transaction as the batch. Before changing phases the
-// caller must verify replica compatibility and completion of any current scan.
-// Neither installing the schema nor observing a checkpoint proves readiness.
-func (tx *sqlTx) advanceProjectSplitState(ctx context.Context, workspaceID string, old, next projectSplitState) (err error) {
-	// A rejected checkpoint must also abort any batch writes already staged.
-	defer func() {
-		if err != nil && tx.writeErr == nil {
-			tx.writeErr = err
-		}
-	}()
-	advance := next.phase == old.phase+1 && next.checkpoint == ""
-	resume := next.phase == old.phase && next.checkpoint > old.checkpoint
-	if !validProjectSplitWorkspace(workspaceID) || !old.valid() || !next.valid() || (!advance && !resume) {
-		return errors.New("invalid project split transition")
-	}
-	if old.phase == projectSplitEmbedded {
-		// Only materialize a missing initial row for an existing workspace.
-		if err := tx.ensureProjectSplitState(ctx, workspaceID); err != nil {
-			return err
-		}
-	}
-	if next.phase >= projectSplitBackfill {
-		// A rollback can only cause an extra check, never authorize a read.
-		tx.database.projectSplitReads.Store(true)
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE project_split_state SET phase=?,checkpoint=?
-        WHERE workspace_id=? AND phase=? AND checkpoint=?`, next.phase, next.checkpoint, workspaceID, old.phase, old.checkpoint)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return ErrConcurrentWrite
-	}
-	return nil
 }

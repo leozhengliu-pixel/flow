@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,58 +54,6 @@ func TestProjectSplitDisplayCodec(t *testing.T) {
 			t.Fatalf("invalid projection: %v", err)
 		}
 	}
-}
-
-// One connection and one repeatable snapshot. Keep the previous embedded
-// display readable even if the next storage format cannot represent it.
-func TestProjectSplitDisplayScan(t *testing.T) {
-	lead := domain.User{ID: "display-one", DisplayName: "Alice", Active: true, AppTeamIDs: []string{"selected", "other"}}
-	erased := domain.DeletedUserIdentity("display-two")
-	p := domain.Project{ID: "parent", Lead: &lead, Creator: &erased, CreatorID: erased.ID}
-	f := verifiedProjectFixture(t, p)
-	ctx, w := t.Context(), f.data.Workspace
-	defer f.db.SetMaxOpenConns(f.db.Stats().MaxOpenConnections)
-	f.db.SetMaxOpenConns(1)
-	splitDetailCompactPhase(t, f, projectSplitReadRows)
-	set := func(u domain.User) {
-		t.Helper()
-		tx := projectSplitTx(t, f)
-		journalScalePut(t, tx, w.URLKey, "users", u.ID, u)
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	check := func(valid bool) {
-		t.Helper()
-		before := projectCompactData(t, f, p.ID)
-		head := scaleHead(t, f)
-		c := ProjectSplitChange{w.URLKey, w.ID, projectSplitReadRows, projectSplitCompact}
-		err := f.verifyProjectSplitFinal(ctx, c)
-		if valid && err != nil || !valid && !errors.Is(err, errProjectSplitMismatch) {
-			t.Fatalf("valid=%v scan=%v", valid, err)
-		}
-		if !bytes.Equal(before, projectCompactData(t, f, p.ID)) || head != scaleHead(t, f) {
-			t.Fatal("verification changed the source")
-		}
-		if state, err := readProjectSplitState(ctx, f.db, w.ID); err != nil || state.phase != projectSplitReadRows {
-			t.Fatalf("phase changed: %+v %v", state, err)
-		}
-	}
-	set(lead)
-	check(false)
-	set(erased)
-	check(true)
-	renamed := lead
-	renamed.DisplayName = "Carol"
-	set(renamed)
-	check(false)
-	set(lead)
-	privileged := erased
-	privileged.Email = "old@example.test"
-	set(privileged)
-	check(false)
-	set(erased)
-	check(true)
 }
 
 func TestProjectSplitDisplayPreflight(t *testing.T) {

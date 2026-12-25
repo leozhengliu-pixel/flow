@@ -26,14 +26,11 @@ func (s *SQLiteStore) verifyProjectSplitWorkspace(ctx context.Context, workspace
 // Only a held deployment lease can request the extra serving checks and
 // the final conditional update. Do not persist or return this scan.
 func (s *SQLiteStore) scanProjectSplit(ctx context.Context, workspace, workspaceID string, lease projectSplitDeployment) error {
-	return s.scanProjectSplitPhase(ctx, workspace, workspaceID, projectSplitBackfill, lease)
-}
-
-func (s *SQLiteStore) scanProjectSplitPhase(ctx context.Context, workspace, workspaceID string, from int, lease projectSplitDeployment) error {
+	const from = projectSplitBackfill
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if from < projectSplitBackfill || from > projectSplitCompact || !validProjectChildID(workspace) || !validProjectSplitWorkspace(workspaceID) {
+	if !validProjectChildID(workspace) || !validProjectSplitWorkspace(workspaceID) {
 		return ErrMetadataRecordQuery
 	}
 	if lease != nil {
@@ -56,14 +53,11 @@ func (s *SQLiteStore) scanProjectSplitPhase(ctx context.Context, workspace, work
 		// connection pool. Each project owns its own bounded read snapshot.
 		for _, id := range ids {
 			var err error
-			if from == projectSplitBackfill && lease == nil {
+			if lease == nil {
 				err = s.verifyProjectSplit(ctx, workspace, workspaceID, id)
 			} else {
 				err = scan.observe(ctx, s, func(tx *sqlTx) error {
-					if from == projectSplitBackfill {
-						return s.checkProjectSplitParent(ctx, tx, workspace, id, true, true)
-					}
-					return s.checkFinalProject(ctx, tx, workspace, id, from)
+					return s.checkProjectSplitParent(ctx, tx, workspace, id, true, true)
 				})
 			}
 			if err != nil {
@@ -73,11 +67,6 @@ func (s *SQLiteStore) scanProjectSplitPhase(ctx context.Context, workspace, work
 		if len(ids) < projectSplitBatchParents {
 			break
 		}
-	}
-	// Even a project inserted beyond the cursor in compact form must
-	// be visited by the maintenance pass before reporting exhaustion.
-	if from == projectSplitCompact && scan.after > scan.state.checkpoint {
-		return ErrConcurrentWrite
 	}
 	for scan.cursor.source != projectOrphanEnd {
 		if err := scan.orphanPage(ctx, s); err != nil {

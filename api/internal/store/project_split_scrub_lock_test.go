@@ -101,7 +101,7 @@ func TestProjectSplitScrubLockPartialBackfill(t *testing.T) {
 	f, view, p, anonymous := projectScrubLockFixture(t, projectSplitBatchRows+1)
 	ctx, w := t.Context(), f.data.Workspace
 	partial := projectSplitTx(t, f)
-	page, err := f.runProjectSplitBatch(ctx, partial, w.URLKey, w.ID, 1, nil)
+	page, err := f.runProjectSplitBatch(ctx, partial, w.URLKey, w.ID, 1)
 	if err != nil || page.written == 0 || page.written >= len(p.Comments) || page.completed != 0 || page.checkpoint != "" {
 		t.Fatalf("expected partial backfill, got %+v, error %v", page, err)
 	}
