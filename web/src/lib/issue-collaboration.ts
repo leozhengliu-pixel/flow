@@ -13,6 +13,7 @@ export { base64ToBytes } from '@/components/issue/editor/editor-content'
 const hiddenSuspendMs = 20_000
 const updateFrame = 1
 const awarenessFrame = 2
+const maxJoinErrorRetries = 5
 const documentFlushDelayMs = 400
 const documentAckTimeoutMs = 5_000
 /** The server closes a socket that sends a larger frame (maxCollaborationFrameSize). */
@@ -77,6 +78,7 @@ export class IssueCollaborationProvider {
   private reconnectTimer?: number
   private heartbeatTimer?: number
   private retry = 0
+  private joinErrors = 0
   private destroyed = false
   private started = false
   private synced = false
@@ -254,6 +256,7 @@ export class IssueCollaborationProvider {
   retryDocumentUpdates = () => {
     if (!this.started || this.destroyed || this.revoked || this.conflicted) return
     this.outboxFailed = false
+    this.joinErrors = 0
     if (!this.socket && !this.suspended) {
       window.clearTimeout(this.reconnectTimer)
       this.connect()
@@ -378,7 +381,7 @@ export class IssueCollaborationProvider {
       this.emit('disconnected')
       this.outboxFailed = true
       this.notifyOutbox()
-      if (!this.destroyed && this.started && !this.suspended) {
+      if (!this.destroyed && this.started && !this.suspended && this.joinErrors <= maxJoinErrorRetries) {
         activeBrowserTelemetry()?.record({ kind: 'reconnect', status: 'collaboration' })
         const delay = Math.min(10_000, 400 * 2 ** this.retry++)
         this.reconnectTimer = window.setTimeout(this.connect, delay)
@@ -462,6 +465,15 @@ export class IssueCollaborationProvider {
       this.emit('revoked')
       return
     }
+    if (message.type === 'error' && !this.synced) {
+      // A failed join can leave the socket open. Bound retries because older
+      // servers also use this reply for permanent refusals.
+      if (this.socket?.readyState === WebSocket.OPEN) {
+        this.joinErrors++
+        this.socket.close()
+      }
+      return
+    }
     if (message.type === 'error' && this.outboxScope && this.pendingUpdates.size > 0) {
       this.outboxFailed = true
       this.notifyOutbox()
@@ -489,6 +501,7 @@ export class IssueCollaborationProvider {
     })
     if (sync.more) return
     this.synced = true
+    this.joinErrors = 0
     this.retry = 0
     this.outboxFailed = Boolean(this.outboxScope && !this.bodyDeltas)
     this.flushPendingUpdates()

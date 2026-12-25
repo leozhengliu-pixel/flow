@@ -91,6 +91,69 @@ describe('issue collaboration provider', () => {
     provider.destroy()
   })
 
+  it('rejoins after an error before sync and sends the pending body batch once', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const scope = 'join-retry'
+    const id = 'collab_join_retry'
+    recovery.append.mockResolvedValue(undefined)
+    recovery.seal.mockResolvedValueOnce([]).mockImplementationOnce(async () => [{ id, update: encodeStateAsUpdate(document) }])
+    recovery.clear.mockResolvedValue(undefined)
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false, outboxScope: scope })
+    const frames = () => MockWebSocket.instances.flatMap(socket => socket.sent.filter((value): value is Uint8Array => value instanceof Uint8Array && value[0] === 1))
+    onTestFinished(() => {
+      provider.destroy()
+      document.destroy()
+    })
+    provider.start()
+    const first = MockWebSocket.instances[0]
+    first.open()
+    await vi.advanceTimersByTimeAsync(0)
+    document.getText('body').insert(0, 'local text')
+    await vi.advanceTimersByTimeAsync(400)
+    first.message(JSON.stringify({ type: 'error' }))
+    expect(first.readyState).toBe(MockWebSocket.CLOSED)
+    await vi.advanceTimersByTimeAsync(800)
+    expect(MockWebSocket.instances).toHaveLength(2)
+    const second = MockWebSocket.instances[1]
+    second.open()
+    expect(JSON.parse(String(second.sent[0]))).toMatchObject({ type: 'document.join', documentId: 'document-1' })
+    const sync = { type: 'document.sync', documentId: 'document-1', updates: [], bodyDeltas: true }
+    second.message(JSON.stringify({ ...sync, more: true }))
+    expect(frames()).toHaveLength(0)
+    second.message(JSON.stringify(sync))
+    expect(frames()).toHaveLength(1)
+    second.message(JSON.stringify({ type: 'error' }))
+    expect(second.readyState).toBe(MockWebSocket.OPEN)
+    second.message(frames()[0].buffer)
+    expect(recovery.clear).toHaveBeenCalledWith(scope, [id, 'join_retry'])
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(frames()).toHaveLength(1)
+    expect(document.getText('body').toString()).toBe('local text')
+    expect(provider.isSynced()).toBe(true)
+  })
+
+  it('stops automatic retries after repeated unclassified join refusals', async ({ onTestFinished }) => {
+    const { IssueCollaborationProvider } = await import('./issue-collaboration')
+    const document = new Doc()
+    const provider = new IssueCollaborationProvider({ document, workspaceKey: 'workspace', documentId: 'document-1', viewer, seededWithoutServerState: false })
+    onTestFinished(() => {
+      provider.destroy()
+      document.destroy()
+    })
+    provider.start()
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const socket = MockWebSocket.instances[attempt]
+      socket.open()
+      socket.message(JSON.stringify({ type: 'error' }))
+      expect(socket.readyState).toBe(MockWebSocket.CLOSED)
+      vi.advanceTimersByTime(30_000)
+    }
+    expect(MockWebSocket.instances).toHaveLength(6)
+    provider.retryDocumentUpdates()
+    expect(MockWebSocket.instances).toHaveLength(7)
+  })
+
   it('applies edits instantly, seals one body batch after idle, and replays the same frame when an ack is lost', async () => {
     const { IssueCollaborationProvider } = await import('./issue-collaboration')
     const { mergeUpdates } = await import('yjs')

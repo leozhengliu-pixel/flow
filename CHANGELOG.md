@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Open editors retry at different times when the server is busy and keep unsent edits until they reconnect.
 - Agent chats can refer to documents with a long history or a large body.
 - Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
 - Requests that wait for new work no longer count as slow. The time they spend working still does.
