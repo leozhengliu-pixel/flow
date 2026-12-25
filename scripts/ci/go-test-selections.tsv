@@ -2916,6 +2916,7 @@ dialect	./internal/store	TestProjectScopedSummaryActorOnly
 dialect	./internal/store	TestProjectScopedSummaryAuthority
 dialect	./internal/store	TestProjectScopedSummaryBehindPeer
 dialect	./internal/store	TestProjectScopedSummaryCreatorEvidence
+dialect	./internal/store	TestProjectScopedSummaryDeletedProject
 dialect	./internal/store	TestProjectScopedSummaryDeliveryOverlap
 dialect	./internal/store	TestProjectScopedSummaryEligibility
 dialect	./internal/store	TestProjectScopedSummaryEpoch

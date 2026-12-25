@@ -99,6 +99,9 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 			return ErrResourceAccessChanged
 		}
 		f, err := a.readProjectResourceFence(ctx, id, true)
+		if err == nil && f == nil && called {
+			return a.refuseDeletedProject(ctx, mutate)
+		}
 		if errors.Is(err, ErrMetadataFieldInline) || err == nil && f == nil {
 			return errProjectSummaryScope
 		}
@@ -333,6 +336,31 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 		return false, nil
 	}
 	return true, err
+}
+
+// The project was deleted after the callback had seen it. Let the callback
+// answer as for an unknown project, but only while the caller's access holds.
+func (a *smallRecordAttempt) refuseDeletedProject(ctx context.Context, mutate func(*domain.Bootstrap) error) error {
+	if authority := writeAuthorityFrom(ctx); authority != nil {
+		epoch, err := readAuthzEpoch(ctx, a.tx, a.base.workspaceID)
+		if err != nil {
+			return err
+		}
+		if authority.workspaceID != a.base.workspaceID || authority.epoch != epoch {
+			return ErrResourceAccessChanged
+		}
+	}
+	var actor domain.Bootstrap
+	if err := (&projectResourceFence{summarySnapshot: true}).authorize(ctx, a, &actor); err != nil {
+		return err
+	}
+	if err := a.tx.Rollback(); err != nil {
+		return err
+	}
+	if err := mutate(&domain.Bootstrap{}); err != nil {
+		return err
+	}
+	return ErrDatabaseWriteBusy
 }
 
 // A queued writer may have lost its race before opening the write
