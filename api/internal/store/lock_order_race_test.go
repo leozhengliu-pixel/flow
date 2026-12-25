@@ -318,3 +318,82 @@ func TestSearchPruneRechecksOrphans(t *testing.T) {
 		t.Fatalf("restored=%t remaining=%v err=%v", restored, got, err)
 	}
 }
+
+func TestInstallApplicationLockOrder(t *testing.T) {
+	for _, action := range []string{"install", "uninstall", "grant", "race"} {
+		t.Run(action, func(t *testing.T) {
+			f, view, ws := lockOrderFixture(t)
+			if f.dialect == "sqlite" {
+				t.Skip("one writer")
+			}
+			ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "lock order fixture")
+			app := domain.ApplicationInstallation{ClientID: "lock-order", Name: "Lock order", InstalledBy: f.data.Viewer.ID, Scopes: []string{"read"}, Active: true, TeamIDs: []string{f.data.Teams[0].ID}}
+			install := func() error { _, err := view.InstallApplication(ctx, ws, app, ""); return err }
+			users := rowLock{"SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='users'", []any{ws}}
+			switch action {
+			case "install":
+				requireLockOrder(t, f, users, epochRow(f), install)
+			case "uninstall":
+				a, err := view.InstallApplication(ctx, ws, app, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireLockOrder(t, f, users, epochRow(f), func() error { _, err := view.UninstallApplication(ctx, ws, a.ID); return err })
+			case "grant":
+				requireLockOrder(t, f, rowLock{"SELECT workspace_id FROM workspace_states WHERE workspace_key=?", []any{ws}}, epochRow(f), func() error {
+					_, err := view.CreateOAuthAuthorizationGrant(ctx, "order-code", domain.OAuthAuthorizationCode{ClientID: app.ClientID, UserID: f.data.Viewer.ID, WorkspaceKey: ws, Scopes: app.Scopes, ExpiresAt: time.Now().Add(time.Hour)}, domain.OAuthAuthorization{ID: "order-grant"}, nil)
+					return err
+				})
+			case "race":
+				requireLockRace(t, f, users, epochRow(f), " FOR SHARE", install)
+			}
+		})
+	}
+}
+
+func TestOAuthRevokeLockOrder(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	ctx := WithColdWork(t.Context(), "lock order fixture")
+	const id = "lock-order-grant"
+	if err := f.MutateWorkspace(ctx, ws, "test.grant", id, nil, func(data *domain.Bootstrap) error {
+		data.OAuthAuthorizations = append(data.OAuthAuthorizations, domain.OAuthAuthorization{ID: id, ClientID: "client-0", UserID: f.data.Viewer.ID, Scopes: []string{"read"}, CreatedAt: time.Now().UTC()})
+		data.APIKeys[0].AuthorizationID = id
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	requireLockOrder(t, f, rowLock{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND record_key=?", []any{ws, f.workspaces[ws].APIKeys[0].ID}}, epochRow(f), func() error {
+		return view.RevokeOAuthAuthorizationRecords(ctx, ws, id, f.data.Viewer.ID)
+	})
+}
+
+// Complete both transactions with ordinary blocking locks. The peer holds
+// its first row until the writer reaches it, then takes the second row.
+func requireLockRace(t *testing.T, f scaleFixture, first, second rowLock, clause string, write func() error) {
+	t.Helper()
+	ctx := t.Context()
+	peer := beginFenceTx(t, f.SQLiteStore)
+	defer peer.Rollback()
+	if f.dialect == "mysql" {
+		// Give the peer a larger lock set so it can finish its check.
+		if err := lockRows(ctx, peer, "SELECT version FROM record_versions WHERE workspace_key=? FOR SHARE", f.data.Workspace.URLKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lockRows(ctx, peer, first.query+clause, first.args...); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var writeErr error
+	go func() { defer close(done); writeErr = write() }()
+	if !awaitRowLockWait(t, f.SQLiteStore, done) {
+		t.Fatalf("writer did not wait: %v", writeErr)
+	}
+	err := lockRows(ctx, peer, second.query+clause, second.args...)
+	peer.Rollback()
+	<-done
+	if err != nil || writeErr != nil {
+		t.Fatalf("peer %v, writer %v", err, writeErr)
+	}
+}

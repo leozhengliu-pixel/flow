@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 
 	"github.com/go-sql-driver/mysql"
@@ -215,5 +216,28 @@ func TestEraseAccountRetriesInCatalogOrder(t *testing.T) {
 	}
 	if got, err := f.UserByID(ctx, user.ID); err != nil || !got.Deleted {
 		t.Fatal("account still active", err)
+	}
+}
+
+func TestOAuthLockOrderRetry(t *testing.T) {
+	f, view, ws := lockOrderFixture(t)
+	for _, repo := range []*SQLiteStore{f.SQLiteStore, view} {
+		for _, unknown := range []bool{false, true} {
+			var calls int
+			err := repo.oauthMetadataTransaction(t.Context(), ws, func(tx *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
+				calls++
+				if calls == 1 {
+					var err error = &pgconn.PgError{Code: "40P01"}
+					if unknown {
+						err = errors.Join(ErrCommitOutcomeUnknown, err)
+					}
+					return current, err
+				}
+				return current, nil
+			})
+			if unknown && (calls != 1 || !errors.Is(err, ErrCommitOutcomeUnknown)) || !unknown && (calls != 2 || err != nil) {
+				t.Errorf("bounded=%t unknown=%t calls=%d: %v", repo.BoundedMetadataEnabled(), unknown, calls, err)
+			}
+		}
 	}
 }

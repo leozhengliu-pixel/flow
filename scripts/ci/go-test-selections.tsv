@@ -1961,6 +1961,7 @@ dialect	./internal/store	TestInlineRootScopedPages
 dialect	./internal/store	TestInlineRootWriterTwoCapturesDifferential
 dialect	./internal/store	TestInlineUpdateCancellationAndRelease
 dialect	./internal/store	TestInlineUpdateEligibilityAndTransitions
+dialect	./internal/store	TestInstallApplicationLockOrder
 dialect	./internal/store	TestInstalledAccessorsSurviveReload
 dialect	./internal/store	TestInstalledCopyHoldsCountedCommits
 dialect	./internal/store	TestInstalledCopyKeyCache
@@ -2456,8 +2457,10 @@ dialect	./internal/store	TestOAuthApplicationByClientIDDifferential
 dialect	./internal/store	TestOAuthClientSkipsUnloadedWorkspace
 dialect	./internal/store	TestOAuthCredentialCommitStamp
 dialect	./internal/store	TestOAuthExchangeSweepDifferential
+dialect	./internal/store	TestOAuthLockOrderRetry
 dialect	./internal/store	TestOAuthRecordWriterInlineSettings
 dialect	./internal/store	TestOAuthRefreshOutsideLocks
+dialect	./internal/store	TestOAuthRevokeLockOrder
 dialect	./internal/store	TestOrdinalKernelCapturesErrorsAndRestoresServices
 dialect	./internal/store	TestOrdinalKernelDisplayBeforeActorAndCompleteFactory
 dialect	./internal/store	TestOrdinalKernelRetriesWithCapturedLargeOutput
