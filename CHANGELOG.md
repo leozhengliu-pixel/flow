@@ -7,7 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Suspended members stay suspended when they sign in through the workspace’s identity provider while automatic provisioning is on.
+- Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.
+- Signing in through a workspace’s identity provider only enrols you in that workspace.
 - Agent chats can refer to documents with a long history or a large body.
 - Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
 - Requests that wait for new work no longer count as slow. The time they spend working still does.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -180,6 +181,16 @@ func (s *server) joinOrganization(w http.ResponseWriter, r *http.Request) {
 			}
 			if !workspace.WorkspaceSettings.InviteLinksEnabled {
 				return errInvalid
+			}
+			if !s.authDisabled {
+				// A new member has no row yet. For existing members SQL owns suspension.
+				_, status, err := s.store.WorkspaceRole(r.Context(), workspace.Workspace.ID, user.ID)
+				if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+					return store.PreWriteDatabaseError(err)
+				}
+				if err == nil && status != "active" {
+					return store.ErrAuthForbidden
+				}
 			}
 			now := time.Now().UTC()
 			memberUser := user
