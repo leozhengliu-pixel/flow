@@ -14,6 +14,7 @@ func TestProjectScopedSummaryNextPolicy(t *testing.T) {
 	ctx := t.Context()
 	write := WithProjectResourceSession(summaryEditContext(ctx, actor), token, allowProjectFixtureMethod)
 	initial := view.MetadataWorkUsedForTesting()
+	before, _, _ := view.residentStamp(ws)
 	for i, value := range []string{"one", "two"} {
 		if err := editSummary(write, view, ws, value, nil); err != nil {
 			t.Fatal(err)
@@ -23,10 +24,12 @@ func TestProjectScopedSummaryNextPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		exact := known && pinned.Stamp().revision >= 0 && pinned.Stamp() != stamp && !pinned.behind.Load()
+		// The edit changes no field of the policy, which stays current with it.
+		exact := known && pinned.Stamp().revision > before.revision && pinned.Stamp() == stamp && !pinned.behind.Load()
+		source, behind := pinned.Stamp(), pinned.behind.Load()
 		pinned.Release()
 		if !exact {
-			t.Fatal("need current logical source and an older resident policy")
+			t.Fatalf("edit %d: need a current source and policy: source=%+v behind=%t policy=%+v known=%t", i, source, behind, stamp, known)
 		}
 		fresh := coldIncrementalReloadedView(t, f, ws)
 		want, ok := fresh.IssueAccessMetadata(ctx, ws)
@@ -39,6 +42,10 @@ func TestProjectScopedSummaryNextPolicy(t *testing.T) {
 			other.Teams[0].Key = "OTHER"
 			other.TeamSettings = map[string]domain.TeamSettings{}
 			view.workspaces[ws] = other
+			// An older policy must not answer for the newer source.
+			view.metadataResidency.mu.Lock()
+			view.metadataResidency.stamps[ws] = before
+			view.metadataResidency.mu.Unlock()
 			view.mu.Unlock()
 		}
 		for _, behind := range []bool{false, true} {

@@ -47,8 +47,13 @@ func (r *IssueReadSnapshot) WriteAuthority(actor, token string, duration time.Du
 	binding, _ := r.ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
 	authority := &WriteAuthority{workspace: binding.workspace, workspaceID: r.workspaceID, actor: actor, epoch: r.epoch}
 	if key == nil {
-		var created, expires string
-		err := r.tx.QueryRowContext(r.ctx, `SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`, tokenHash(token), actor).Scan(&created, &expires)
+		hash := tokenHash(token)
+		state := r.store.pinnedSnapshotState(r.ctx, binding.workspace, r.workspaceID)
+		created, expires, ok := state.sessionFor(hash, actor)
+		var err error
+		if !ok || state.tx != r.tx {
+			err = r.tx.QueryRowContext(r.ctx, `SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?`, hash, actor).Scan(&created, &expires)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAuthForbidden
 		}
@@ -119,6 +124,10 @@ var errSessionWorkspaceMissing = fmt.Errorf("%w: workspace not found", ErrAuthEx
 // commit instead of locking the row a second time. A change of the duration
 // setting moves the workspace's epoch, which the caller checks.
 func lockSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userID string) (time.Time, error) {
+	return lockSessionLifetimeCached(ctx, tx, workspace, token, userID, 0, false)
+}
+
+func lockSessionLifetimeCached(ctx context.Context, tx *sqlTx, workspace, token, userID string, cachedDays int, useCached bool) (time.Time, error) {
 	lock := ""
 	if tx.dialect != "sqlite" {
 		lock = " FOR SHARE"
@@ -130,6 +139,16 @@ func lockSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userI
 	}
 	if err != nil {
 		return time.Time{}, err
+	}
+	// An installed editor also locks the settings version and epoch. Confirm
+	// an apparent expiry against SQL in case the duration was extended.
+	if useCached {
+		if cachedDays < 1 {
+			cachedDays = 30
+		}
+		if deadline, err := sessionDeadline(created, expires, time.Duration(cachedDays)*24*time.Hour); err == nil && time.Now().Before(deadline) {
+			return deadline, nil
+		}
 	}
 	// The root holds the setting only while its collection is not split.
 	var split, inline sql.NullString

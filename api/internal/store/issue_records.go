@@ -400,7 +400,21 @@ func issueRecordValues(workspace string, issue domain.Issue) ([]any, error) {
 	return []any{workspace, issue.ID, issue.Identifier, issue.Team.ID, issue.State.ID, issue.State.Type, project, assignee, issue.Creator.ID, cycle, parent, issue.Priority, issue.SortOrder, StripNUL(issue.Title), issue.CreatedAt.UTC().Format(issueRecordTimestamp), issue.UpdatedAt.UTC().Format(issueRecordTimestamp), archived, issue.Version, list, raw}, nil
 }
 
+// The bytes belong to this lock acquisition only. Any possible write
+// since then (even a failed one, a savepoint or an earlier family row)
+// forces the ordinary read. Rollback never rewinds metadataWrites.
+type lockedIssueRows struct {
+	tx        *sqlTx
+	workspace string
+	writes    uint64
+	rows      map[string][]byte
+}
+
 func (s *SQLiteStore) writeIssueRecord(ctx context.Context, tx *sqlTx, workspace string, issue domain.Issue, metadata ...domain.Bootstrap) error {
+	return s.writeIssueRecordLocked(ctx, tx, workspace, issue, lockedIssueRows{}, metadata...)
+}
+
+func (s *SQLiteStore) writeIssueRecordLocked(ctx context.Context, tx *sqlTx, workspace string, issue domain.Issue, prior lockedIssueRows, metadata ...domain.Bootstrap) error {
 	admission := issueRecordWriteAdmission(ctx)
 	releaseColumns, err := reserveIssueRecordColumns(ctx, admission, issue)
 	if err != nil {
@@ -411,10 +425,13 @@ func (s *SQLiteStore) writeIssueRecord(ctx context.Context, tx *sqlTx, workspace
 	if err != nil {
 		return err
 	}
-	var raw []byte
-	err = tx.QueryRowContext(ctx, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID).Scan(&raw)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	raw, ok := prior.rows[issue.ID]
+	if !ok || prior.tx != tx || prior.workspace != workspace || tx.metadataWrites != prior.writes || ctx.Err() != nil {
+		raw = nil
+		err = tx.QueryRowContext(ctx, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
 	return s.persistIssueRecord(ctx, tx, workspace, issue, values, raw, metadata, false)
 }

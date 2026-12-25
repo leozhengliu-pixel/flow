@@ -95,7 +95,7 @@ func (s *SQLiteStore) directorySnapshot(ctx context.Context, workspace, userID s
 	if userID == "" || strings.HasPrefix(userID, "app_") {
 		return issueReadBinding{}, "", ErrAuthForbidden
 	}
-	stamp, epoch, err := s.accessStampAndEpochFrom(ctx, binding.reader, workspace)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, binding.reader, workspace, nil)
 	if err != nil {
 		return issueReadBinding{}, "", err
 	}

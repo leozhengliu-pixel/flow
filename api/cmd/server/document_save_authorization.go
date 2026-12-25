@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -44,8 +45,27 @@ func documentSaveShape(input documentInput) bool {
 }
 
 func (s *server) documentSQLWrite(r *http.Request, input documentInput) bool {
-	return s.canUseDocumentPointSave(r) && documentSaveShape(input) &&
-		(s.authDisabled || writeAdmissionFrom(r.Context()) != nil || s.recheckedDocumentSave(r, input))
+	if !s.canUseDocumentPointSave(r) || !documentSaveShape(input) {
+		return false
+	}
+	return s.authDisabled || writeAdmissionFrom(r.Context()) != nil || requestDocumentBody(r).editorIdentity != nil || s.recheckedDocumentSave(r, input)
+}
+
+// writeAdmissionFor has matched the route, decoded the body, and bound
+// the cookie to this actor. Keep aliases, mixed edits and admission retries
+// on the ordinary grant path.
+func (s *server) browserTextSession(r *http.Request, a *writeAdmission) (domain.Bootstrap, bool) {
+	if a == nil || a.rule != routeWriteModes["PATCH /api/documents/{id}"] || a.session == "" ||
+		!utf8.ValidString(r.URL.Path) || permissionForRequest(r) != "" || s.store.RecordJournalCapture() != store.RecordJournalCaptureTriggers ||
+		!s.apiRateLimits().exempt(apiRateSubject{Category: apiRateSession}) {
+		return domain.Bootstrap{}, false
+	}
+	input := requestDocumentBody(r).input
+	restart := writeRestartFrom(r)
+	if !documentTextSave(input) || input.DocumentUpdateIDs != nil || restart != nil && restart.admitted != nil {
+		return domain.Bootstrap{}, false
+	}
+	return s.store.DocumentSaveSession(r.Context(), a.workspace, a.target, a.actor, a.session)
 }
 
 // Keys are not admitted on a snapshot, and a server without Redis admits no
@@ -184,6 +204,20 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 			return canEditDocument(s.requestDocumentRole(r.Context(), data, doc)) && !apiKeyDocumentOutsideScope(r, data, doc)
 		}
 	}
+	if admitted := writeAdmissionFrom(r.Context()); admitted != nil && directory != nil && !s.authDisabled {
+		request.LoadEditorDirectory = func(ctx context.Context, id, epoch string) error {
+			if id != admitted.workspaceID {
+				return store.ErrAuthForbidden
+			}
+			*directory = s.memberDirectoryForWorkspace(ctx, id, true)
+			if !directory.loaded || directory.epoch != epoch {
+				return store.ErrBoundedMetadataCoverage
+			}
+			directory.activeOnly = true
+			return nil
+		}
+	}
+	preloaded := request.LoadEditorDirectory != nil
 	request.PrepareEditorSave = func(ctx context.Context, data domain.Bootstrap, copyEpoch string) error {
 		if admitted := writeAdmissionFrom(ctx); admitted != nil {
 			recordID := ""
@@ -194,6 +228,12 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 				return store.ErrAuthForbidden
 			}
 		} else if !s.authDisabled {
+			if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil {
+				if data.Workspace.ID != body.editorIdentity.workspaceID || data.Workspace.URLKey != workspaceKey(r) || data.Viewer.ID != credential.userID ||
+					ref != r.PathValue("id") || len(data.Documents) != 0 && data.Documents[0].ID != ref {
+					return store.ErrAuthForbidden
+				}
+			}
 			if err := s.checkDocumentSaveCredential(ctx, r, data, credential.sessionToken); err != nil {
 				return err
 			}
@@ -206,7 +246,9 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 		}
 		if directory != nil && copyEpoch != "" && !s.authDisabled {
 			// Prepared from the installed copy, which does not vouch for members.
-			*directory = s.memberDirectoryForWorkspace(ctx, data.Workspace.ID, true)
+			if !preloaded {
+				*directory = s.memberDirectoryForWorkspace(ctx, data.Workspace.ID, true)
+			}
 			if !directory.loaded || directory.epoch != copyEpoch {
 				return store.ErrBoundedMetadataCoverage
 			}

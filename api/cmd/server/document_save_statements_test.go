@@ -23,12 +23,13 @@ func TestDocumentSaveStatements(t *testing.T) {
 	second := documentSaves{f.admin, f.host, ws, "/api/documents/" + other.ID}
 	session, _ := target.session(f.admin)
 	secret := scaleKey(t, f, []string{"read", "write"}, []string{team})
-	sessionTitle, sessionText, keyTitle, keyText := 40, 45, 34, 39
+	// Three empty discussion selections need only their counts (expected, not run).
+	sessionTitle, sessionText, keyTitle, keyText := 36, 41, 31, 36
 	switch config.Driver {
 	case "mysql":
-		sessionTitle, sessionText, keyTitle, keyText = 69, 74, 63, 68
+		sessionTitle, sessionText, keyTitle, keyText = 63, 68, 58, 63
 	case "postgres", "postgresql":
-		sessionTitle, sessionText, keyTitle, keyText = 59, 64, 53, 58
+		sessionTitle, sessionText, keyTitle, keyText = 53, 58, 48, 53
 	}
 	memberDirectories.Delete(directoryCacheKey(f.repository, f.data.Workspace.ID))
 	for _, save := range []struct {
@@ -96,12 +97,13 @@ func TestDocumentSaveStatements(t *testing.T) {
 			}
 			countOK := len(statements) == want
 			if local || remote {
-				// The SQL writer added a catalog probe and a sum, plus
-				// one resolution for a reference the catalog cannot prove.
-				extra, locks := 2, 0
+				// A moved revision adds a catalog probe, a sum and the second
+				// half of the link check, plus one resolution for a
+				// reference the catalog cannot prove.
+				extra, locks := 3, 0
 				for _, q := range statements {
 					if strings.Contains(q, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND (") {
-						extra = 3
+						extra = 4
 					}
 					if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") && strings.Contains(q, " AND field=? AND record_key IN (") {
 						locks++
@@ -111,7 +113,7 @@ func TestDocumentSaveStatements(t *testing.T) {
 				if _, ok := f.data.TeamSettings[team]; ok {
 					wantLocks++
 				}
-				countOK = locks == wantLocks && len(statements) <= want+min(4, extra)
+				countOK = locks == wantLocks && len(statements) <= want+extra
 			}
 			if used := after["installed-copy.used"] - before["installed-copy.used"]; !countOK || attempts != prepared || used != int64(prepared) || after["fellBack"] != before["fellBack"] {
 				t.Errorf("%s save %d, key %t: %d statements (baseline %d), %d preparations, %d from copy:\n%s", save.field, i, save.key, len(statements), want, attempts, used, strings.Join(statements, "\n"))

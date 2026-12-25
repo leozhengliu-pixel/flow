@@ -209,6 +209,11 @@ func TestProjectSummaryLatencyDelivery(t *testing.T) {
 	var committed, numbering, sequenced, delivered bool
 	var event domain.RealtimeEvent
 	f.db.commitHooks.Store(&commitHooks{
+		beforeCommit: func(tx *sqlTx) {
+			if tx.metadataCommitStamps[ws] != nil {
+				stop("committing")
+			}
+		},
 		afterCommit: func(tx *sqlTx) {
 			if tx.metadataCommitStamps[ws] != nil {
 				committed = true
@@ -239,7 +244,7 @@ func TestProjectSummaryLatencyDelivery(t *testing.T) {
 		}
 	})
 	group.Go(func() { done <- editSummary(write, view, ws, "latency stages", nil) })
-	want := []string{"committed"}
+	want := []string{"committing", "committed"}
 	if f.dialect != "sqlite" {
 		want = append(want, "numbering")
 	}

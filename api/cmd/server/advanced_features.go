@@ -613,6 +613,15 @@ func (s *server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		if !retryDocumentCheckpoint(r, input, err) {
 			return
 		}
+		// A checkpoint arrived after the live session check. The writer
+		// rolled back. Get a fresh grant and epoch before following it.
+		if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil && !body.installedSave {
+			restart := writeRestartFrom(r)
+			restart.admitted, body.editorIdentity = body.editorIdentity, nil
+			restart.count++
+			restart.rolledBack, restart.requested = true, true
+			return
+		}
 		// A checkpoint can arrive on a newer base after authorization.
 		// Only an unversioned metadata edit can follow that base again.
 		if round == 3 || round == 2 && (input.ExpectedVersion != nil || input.ExpectedContentVersion != nil || documentCarriesText(input)) {
@@ -654,6 +663,10 @@ func retryDocumentCheckpoint(r *http.Request, input documentInput, err error) bo
 	if input.ExpectedVersion == nil && input.ExpectedContentVersion == nil &&
 		documentSaveShape(input) && documentTextSave(input) && documentBodyFields(input) {
 		return false
+	}
+	if body := requestDocumentBody(r); body != nil && body.editorIdentity != nil && !body.installedSave {
+		restart := writeRestartFrom(r)
+		return restart != nil && restart.count < body.editorIdentity.rule.restarts
 	}
 	a := writeAdmissionFrom(r.Context())
 	return installedDocumentTextSave(r) || a != nil && !a.installed && !a.documentReadOnly && a.documentID != ""

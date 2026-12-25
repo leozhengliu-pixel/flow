@@ -49,7 +49,7 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 		return err
 	}
 	defer closeSnapshot()
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.query.Workspace)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, tx, r.query.Workspace, nil)
 	if err != nil {
 		return err
 	}
@@ -68,6 +68,9 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 	user, role, members, err := r.owner.authorizationPrincipal(ctx, stamp.workspaceID, userID)
 	if err != nil {
 		return err
+	}
+	if r.snapshot && key == nil {
+		s.pinnedSnapshotState(ctx, r.query.Workspace, stamp.workspaceID).rememberPrincipal(user, role, members)
 	}
 	r.Data = domain.Bootstrap{Workspace: policy.Workspace, Viewer: user, ViewerRole: role, TeamMembers: members}
 	if request.PathReference != "" {

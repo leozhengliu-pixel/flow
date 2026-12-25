@@ -444,10 +444,10 @@ func (e *residentDocumentEdit) prepare(ctx context.Context, payload any, mutate 
 			return err
 		}
 	}
-	return e.runCallback(ctx, payload, mutate, webhookEnabled, role, teams, applyRole)
+	return e.runCallback(ctx, nil, payload, mutate, webhookEnabled, role, teams, applyRole)
 }
 
-func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, role string, teams []string, applyRole bool) error {
+func (e *residentDocumentEdit) runCallback(ctx context.Context, reader *sqlTx, payload any, mutate func(*domain.Bootstrap) (string, error), webhookEnabled bool, role string, teams []string, applyRole bool) error {
 	base, s, owner := e.base, e.store, e.owner
 	actor, hasActor := e.actor, e.actor.ID != ""
 	selected, found := base.selectedDocument()
@@ -460,13 +460,16 @@ func (e *residentDocumentEdit) runCallback(ctx context.Context, payload any, mut
 	}
 	e.keys = scopedResourceKeys(append(slices.Clone(e.profile.scope.Resources), resource), nil)
 
-	// The content rows and lookups are read in their own read transaction;
-	// the commit reads the rows again under the lock.
-	reader, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
+	// Installed saves can share the document snapshot. The commit reads
+	// the content rows and lookups again under lock.
+	if reader == nil {
+		var err error
+		reader, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return err
+		}
+		defer reader.Rollback()
 	}
-	defer reader.Rollback()
 	rows := s.newIssueChildContentRows(reader, e.workspace)
 	defer rows.Close()
 	loaded, err := rows.loadMutationScope(ctx, e.keys)
@@ -1082,7 +1085,9 @@ func (e *residentDocumentEdit) lockEditorSave(ctx context.Context, tx *sqlTx) er
 		return err
 	}
 	if token := e.profile.request.EditorSessionToken; token != "" {
-		deadline, err := lockSessionLifetime(ctx, tx, e.workspace, token, e.actor.ID)
+		_, versioned := e.saveFence.settings["workspaceSettings"]
+		fencedCopy := e.saveFence.installed && e.saveFence.create == nil && versioned && e.store.RecordJournalCapture() == RecordJournalCaptureTriggers
+		deadline, err := lockSessionLifetimeCached(ctx, tx, e.workspace, token, e.actor.ID, e.base.data.WorkspaceSettings.SessionDurationDays, fencedCopy)
 		if err != nil {
 			return err
 		}

@@ -627,6 +627,11 @@ func (tx *sqlTx) finishDocumentCheckpoint() error {
 		}
 		return nil
 	}
+	// No dirty document can join a checkpoint for this transaction.
+	// Once uncertain, keep probing even after a savepoint rollback.
+	if !folding && !tx.mayDirtyDocuments && !tx.journalRepair && tx.database.journalCommitHook.Load() == nil {
+		return nil
+	}
 	// Avoid opening the dirty-key cursor on databases that have no pending
 	// work. Rollback nodes must still make this check with acceptance off.
 	if !folding {

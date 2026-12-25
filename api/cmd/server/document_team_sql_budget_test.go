@@ -444,6 +444,16 @@ func portableTeamSettingsPatchStatement(query, dialect string) bool {
 	if dialect == "mysql" && teamPatchNumberingRead(query) {
 		return true
 	}
+	// Ordered policy reservations and the bounded, joined journal page.
+	switch query {
+	case "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,0) ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version",
+		"SELECT d.workspace_key,d.field,d.record_key,d.source,v.version,v.deleted FROM record_journal_dirty d LEFT JOIN record_versions v ON v.workspace_key=d.workspace_key AND v.field=d.field AND v.record_key=d.record_key WHERE d.tx_id=? ORDER BY d.workspace_key,d.field,d.record_key LIMIT 128":
+		return true
+	case "DELETE FROM record_journal_dirty WHERE tx_id=?":
+		return dialect == "postgres" || dialect == "postgresql"
+	case "DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE d.tx_id=?":
+		return dialect == "mysql"
+	}
 	// Journal flushes, bounded publication and scoped collection markers.
 	for _, prefix := range []string{
 		"SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key IN (",

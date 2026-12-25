@@ -125,7 +125,10 @@ type documentRequestBody struct {
 	fields           []byte
 	invalidProjectID bool
 	installedSave    bool
-	err              error
+	// Identity only, never a grant. A checkpoint retry must bind the
+	// same credential, workspace and document before folding.
+	editorIdentity *writeAdmission
+	err            error
 }
 
 type documentRequestBodyKey struct{}

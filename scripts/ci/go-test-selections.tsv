@@ -808,6 +808,12 @@ dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
+dialect	./cmd/server	TestPinnedCommitRaces
+dialect	./cmd/server	TestPinnedRequestParity
+dialect	./cmd/server	TestPinnedRequestStateChanges
+dialect	./cmd/server	TestPinnedRequestStatements
+dialect	./cmd/server	TestPinnedSaveAdmission
+dialect	./cmd/server	TestPinnedSaveRoot
 dialect	./cmd/server	TestPointDeletesSurvivesReload
 dialect	./cmd/server	TestPointProjectCreateCredentialBoundary
 dialect	./cmd/server	TestPointProjectResourceCredentialBoundary
@@ -1770,6 +1776,7 @@ dialect	./internal/store	TestBoundedIssueLifecycleTransaction
 dialect	./internal/store	TestBoundedIssueMetadataRefusal
 dialect	./internal/store	TestBoundedMetadataSearchRepairKeepsDocumentsFindable
 dialect	./internal/store	TestBoundedSavedViewReauthorizesUnderTheWriteLock
+dialect	./internal/store	TestBrowserSessionPrincipalGuards
 dialect	./internal/store	TestCalendarOfCyclesWithoutRows
 dialect	./internal/store	TestCallbackRecipientAdmission
 dialect	./internal/store	TestCallbackRuleMultiplicityAdmission
@@ -1801,6 +1808,7 @@ dialect	./internal/store	TestChatTeamPolicyEncodedIDs
 dialect	./internal/store	TestChatTeamPolicyParentLease
 dialect	./internal/store	TestChatTeamPolicySnapshot
 dialect	./internal/store	TestChatTeamPolicyTimestampPresence
+dialect	./internal/store	TestCheckpointAndJournalWrites
 dialect	./internal/store	TestClassicGitHubPredicate
 dialect	./internal/store	TestCodingMigrationConcurrentMetadata
 dialect	./internal/store	TestCodingMigrationDifferential
@@ -2010,6 +2018,7 @@ dialect	./internal/store	TestDocumentSaveRechecksCollaborationLookupsBeforeCommi
 dialect	./internal/store	TestDocumentSaveRechecksMembershipBeforeCommit
 dialect	./internal/store	TestDocumentSaveRejectsRevokedSessionBeforeCommit
 dialect	./internal/store	TestDocumentSaveRetriesSlowRevisionRaces
+dialect	./internal/store	TestDocumentSaveRootStamp
 dialect	./internal/store	TestDocumentSaveSessionExpiresDuringFlush
 dialect	./internal/store	TestDocumentSaveSeveralProjectsAfterSave
 dialect	./internal/store	TestDocumentSaveSlugBytes
@@ -2019,6 +2028,8 @@ dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDroppedCommitIsUnpublished
+dialect	./internal/store	TestEditorSaveChecks
+dialect	./internal/store	TestEditorSaveDeadlineAtCommit
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
 dialect	./internal/store	TestEmptyIssueFrameEpoch
@@ -2386,6 +2397,7 @@ dialect	./internal/store	TestJournalBarrierRefusals
 dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
 dialect	./internal/store	TestJournalRepairIsNotTheRequestsWrite
+dialect	./internal/store	TestKeepPolicyStampGuards
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit
 dialect	./internal/store	TestLabelDeletionCatalogReferences
@@ -2523,6 +2535,7 @@ dialect	./internal/store	TestLoadFixtureCallset
 dialect	./internal/store	TestLockRecordRowsKeyValidity
 dialect	./internal/store	TestLockReferencedRecords
 dialect	./internal/store	TestLockSessionLifetime
+dialect	./internal/store	TestLockedIssueBytesInterveningWriteFallback
 dialect	./internal/store	TestLockedWriteRefreshesStaleCopy
 dialect	./internal/store	TestLockedWritesShareFullRefresh
 dialect	./internal/store	TestLogicalCloneCancellationAndLargeBodies
@@ -2721,6 +2734,7 @@ dialect	./internal/store	TestPersonalScrubNestedLease
 dialect	./internal/store	TestPersonalScrubPageIndexOrder
 dialect	./internal/store	TestPersonalScrubWorkspaceIdentity
 dialect	./internal/store	TestPinnedReadRejectsInstalledImage
+dialect	./internal/store	TestPinnedSnapshotStampLifetime
 dialect	./internal/store	TestPointAuthorizationRecoversSQLSnapshot
 dialect	./internal/store	TestPointDocumentAttachmentAfterUnrelatedCallbackCommit
 dialect	./internal/store	TestPointDocumentAttachmentAfterUnrelatedPeerCommit
@@ -2925,6 +2939,7 @@ dialect	./internal/store	TestProjectProgressStartupRepairsJournalGap
 dialect	./internal/store	TestProjectProgressStoreAuthorization
 dialect	./internal/store	TestProjectQueryCacheDifferential
 dialect	./internal/store	TestProjectQueryCacheReadGuards
+dialect	./internal/store	TestProjectRecipientFence
 dialect	./internal/store	TestProjectRouteSnapshotStamp
 dialect	./internal/store	TestProjectScopedSummaryActorFallback
 dialect	./internal/store	TestProjectScopedSummaryActorOnly
@@ -2966,6 +2981,7 @@ dialect	./internal/store	TestProjectScopedSummaryStoredViewer
 dialect	./internal/store	TestProjectScopedSummaryUnlockAfterInstall
 dialect	./internal/store	TestProjectScopedSummaryViewerTeams
 dialect	./internal/store	TestProjectSearchProjection
+dialect	./internal/store	TestProjectSessionLock
 dialect	./internal/store	TestProjectStoredBodyEquality
 dialect	./internal/store	TestProjectStoredNULBoundaries
 dialect	./internal/store	TestProjectStoredNULCancellation

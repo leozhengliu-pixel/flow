@@ -190,6 +190,13 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 		r.policy[workspace] = policy.cost
 		s.workspaces[workspace] = policy.data
 		r.stamps[workspace], r.applied[workspace] = candidate.Stamp(), 0
+	} else if expected != nil && previous == expected && !expected.behind.Load() && !candidate.behind.Load() &&
+		candidate.Stamp().revision >= 0 && candidate.Stamp().workspaceID != "" &&
+		candidate.Stamp().workspaceID == expected.Stamp().workspaceID &&
+		r.stamps[workspace] == expected.Stamp() && r.policy[workspace] > 0 &&
+		s.workspaces[workspace].Workspace.ID == candidate.Stamp().workspaceID &&
+		sameLogicalPolicyFields(expected, candidate) {
+		r.stamps[workspace], r.applied[workspace] = candidate.Stamp(), 0
 	}
 	r.logical[workspace] = candidate
 	if candidate.behind.Load() && committed.revision >= 0 || candidate.Stamp().revision < 0 && r.localRepair() != nil {
@@ -202,6 +209,19 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	}
 	r.mu.Unlock()
 	return previous
+}
+
+func sameLogicalPolicyFields(a, b *metadataLogicalSource) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	for _, name := range append(metadataLogicalPolicyFields(), "workspace", "viewer", "viewerRole") {
+		i, _, ok := metadataLogicalField(name)
+		if !ok || i >= len(a.fields) || i >= len(b.fields) || a.fields[i].unavailable || a.fields[i] != b.fields[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // A later exact copy covers a confirmed commit. A failed check leaves

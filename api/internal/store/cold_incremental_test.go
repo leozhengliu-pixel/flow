@@ -21,7 +21,11 @@ import (
 // workspace holding many metadata collections.
 func coldIncrementalFixture(t *testing.T) (scaleFixture, *SQLiteStore, string) {
 	t.Helper()
-	f := journalScaleDatabase(t)
+	return coldIncrementalSeed(t, journalScaleDatabase(t))
+}
+
+func coldIncrementalSeed(t *testing.T, f scaleFixture) (scaleFixture, *SQLiteStore, string) {
+	t.Helper()
 	workspace := f.data.Workspace.URLKey
 	at := time.Date(2026, 11, 19, 8, 0, 0, 0, time.UTC)
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "scale_p21.cold_incremental_seed", "", nil, func(data *domain.Bootstrap) error {
@@ -102,6 +106,9 @@ func coldIncrementalReloadedView(t *testing.T, f scaleFixture, workspace string)
 	if err != nil {
 		t.Fatal("SQL reload", err)
 	}
+	// Dropping this view's only workspace clears its selection. The
+	// fixture simulates a fresh SQL load of the same selected workspace.
+	view.setLastWorkspaceKey(workspace)
 	return view
 }
 

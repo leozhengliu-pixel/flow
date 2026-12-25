@@ -92,12 +92,17 @@ func TestProjectSummarySessionRunsOutDuringTheEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "ci-project-05"
-	edited, locks, summary := false, 0, "Late"
+	edited, crossed, locks, summary := false, false, 0, "Late"
 	ctx := WithSQLStatementObserver(t.Context(), func(query string) {
-		if !edited || !strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+		if !edited {
 			return
 		}
-		if locks++; locks == 2 { // The first one locks the session, this one is the last check.
+		if strings.HasPrefix(query, "SELECT expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+			locks++
+		}
+		// Cross expiry after the session lock and before the final clock check.
+		if !crossed && locks == 1 && strings.Contains(query, "INSERT INTO domain_events") {
+			crossed = true
 			time.Sleep(time.Until(expires) + 100*time.Millisecond)
 		}
 	})
@@ -107,7 +112,10 @@ func TestProjectSummarySessionRunsOutDuringTheEdit(t *testing.T) {
 		data.Projects[0].Summary = summary
 		return nil
 	})
-	if locks != 2 || !errors.Is(err, ErrAuthForbidden) {
-		t.Fatalf("session read %d times: %v", locks, err)
+	if !crossed || locks != 1 || !errors.Is(err, ErrAuthForbidden) {
+		t.Fatalf("session read %d times, crossed expiry=%t: %v", locks, crossed, err)
+	}
+	if got := documentPointStoredProject(t, f, id).Summary; got == summary {
+		t.Fatalf("expired session committed summary %q", got)
 	}
 }

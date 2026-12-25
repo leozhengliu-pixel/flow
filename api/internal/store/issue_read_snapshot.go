@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,7 @@ type IssueReadSnapshot struct {
 	policyScratch       *metadataWorkLease
 	workspaceID, epoch  string
 	currentDocumentOnly bool
+	state               *issueSnapshotState
 }
 
 type issueRecordSQLSnapshotKey struct{}
@@ -39,6 +41,97 @@ type issueReadBinding struct {
 // The entire binding is part of the key. Replacing the reader or even
 // just the revision in a nested context must miss the original observation.
 type issueSnapshotEpochKey struct{ binding issueReadBinding }
+
+type issueSnapshotStateKey struct{ binding issueReadBinding }
+
+// The original reader owns this state. A retained context must miss once
+// End or Close releases the transaction, even if the binding still matches.
+type issueSnapshotState struct {
+	tx                             *sqlTx
+	open                           atomic.Bool
+	mu                             sync.Mutex
+	browserActor, browserTokenHash string
+	user                           domain.User
+	role                           string
+	members                        []domain.TeamMember
+	sessionCreated, sessionExpires string
+}
+
+// BindBrowserSession marks this snapshot as belonging to one ordinary active
+// browser session (never a chat identity, application actor or API key).
+func (r *IssueReadSnapshot) BindBrowserSession(userID, token string) {
+	if r == nil || r.state == nil || !r.state.open.Load() || userID == "" || token == "" || isApplicationUserID(userID) {
+		return
+	}
+	r.state.mu.Lock()
+	defer r.state.mu.Unlock()
+	if r.state.browserActor != "" {
+		return
+	}
+	r.state.browserActor = userID
+	r.state.browserTokenHash = tokenHash(token)
+}
+
+func (st *issueSnapshotState) matchesBrowserActor(userID string) bool {
+	if userID == "" || isApplicationUserID(userID) {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.browserActor != "" && st.browserActor == userID && st.browserTokenHash != ""
+}
+
+func (st *issueSnapshotState) matchesBrowserToken(hash string) bool {
+	if hash == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.browserActor != "" && st.browserTokenHash != "" && st.browserTokenHash == hash
+}
+
+// Store the complete team list before any projection limits it to a route.
+// The snapshot binding already fixes the workspace and transaction.
+func (st *issueSnapshotState) rememberPrincipal(user domain.User, role string, members []domain.TeamMember) {
+	if st == nil || !user.Active || user.Deleted || user.App || !st.matchesBrowserActor(user.ID) {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.user, st.role, st.members = user, role, slices.Clone(members)
+}
+
+func (st *issueSnapshotState) principalFor(userID string) (domain.User, string, []domain.TeamMember, bool) {
+	if st == nil || userID == "" {
+		return domain.User{}, "", nil, false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.open.Load() || st.user.ID != userID || st.browserActor != userID {
+		return domain.User{}, "", nil, false
+	}
+	return st.user, st.role, slices.Clone(st.members), true
+}
+
+func (st *issueSnapshotState) rememberSession(hash, userID, created, expires string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.browserActor == userID && st.browserTokenHash == hash {
+		st.sessionCreated, st.sessionExpires = created, expires
+	}
+}
+
+func (st *issueSnapshotState) sessionFor(hash, userID string) (string, string, bool) {
+	if st == nil {
+		return "", "", false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.open.Load() || st.browserActor != userID || st.browserTokenHash != hash || st.sessionCreated == "" {
+		return "", "", false
+	}
+	return st.sessionCreated, st.sessionExpires, true
+}
 
 func (b issueReadBinding) matches(s *SQLiteStore, held workspaceRead) bool {
 	return b.reader != nil && b.reader.database == s.db && held.database == s.db &&
@@ -136,6 +229,9 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	}
 	pinned = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: read.tx, metadata: data})
 	binding := issueReadBinding{reader: read.tx, workspace: workspace, stamp: stamp}
+	read.state = &issueSnapshotState{tx: read.tx}
+	read.state.open.Store(true)
+	pinned = context.WithValue(pinned, issueSnapshotStateKey{binding}, read.state)
 	pinned = context.WithValue(pinned, issueSnapshotEpochKey{binding}, epoch)
 	read.ctx = context.WithValue(pinned, issueRecordSQLSnapshotKey{}, binding)
 	elapsed := time.Since(started)
@@ -205,6 +301,47 @@ func (s *SQLiteStore) pinnedIssueViewer(ctx context.Context, workspace, workspac
 		binding.stamp.revision >= 0 && binding.matches(s, held) && (binding.reader.dialect == "sqlite" || binding.reader.repeatableRead)
 }
 
+func (s *SQLiteStore) pinnedSnapshotStamp(ctx context.Context, tx *sqlTx, workspace string) (copyStamp, string, bool) {
+	binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	if !pinned || binding.workspace != workspace || !s.RecordJournalReady() {
+		return copyStamp{}, "", false
+	}
+	state := s.pinnedSnapshotState(ctx, workspace, binding.stamp.workspaceID)
+	if state == nil || tx != nil && state.tx != tx {
+		return copyStamp{}, "", false
+	}
+	epoch, ok := ctx.Value(issueSnapshotEpochKey{binding}).(string)
+	if !ok || epoch == "" {
+		return copyStamp{}, "", false
+	}
+	return binding.stamp, epoch, true
+}
+
+func (s *SQLiteStore) pinnedSnapshotState(ctx context.Context, workspace, workspaceID string) *issueSnapshotState {
+	if ctx.Err() != nil || !s.pinnedIssueViewer(ctx, workspace, workspaceID) {
+		return nil
+	}
+	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	state, _ := ctx.Value(issueSnapshotStateKey{binding}).(*issueSnapshotState)
+	if state == nil || state.tx != binding.reader || !state.open.Load() || state.tx.context().Err() != nil {
+		return nil
+	}
+	return state
+}
+
+// Coverage probes need their own SQL result even on a pinned transaction.
+func (s *SQLiteStore) snapshotAccessStamp(ctx context.Context, tx *sqlTx, workspace string, gaps *int) (copyStamp, string, error) {
+	if gaps == nil {
+		if stamp, epoch, ok := s.pinnedSnapshotStamp(ctx, tx, workspace); ok {
+			return stamp, epoch, nil
+		}
+	}
+	if tx != nil {
+		return s.readAccessStamp(ctx, tx, workspace, gaps)
+	}
+	return s.readAccessStamp(ctx, s.db, workspace, gaps)
+}
+
 // Authority binds a subsequent owned projection to this policy snapshot.
 func (r *IssueReadSnapshot) Authority() (workspaceID, epoch string) {
 	return r.workspaceID, r.epoch
@@ -262,6 +399,9 @@ func issueReadSnapshotCounters() map[string]int64 {
 }
 
 func (r *IssueReadSnapshot) Close() {
+	if r.state != nil {
+		r.state.open.Store(false)
+	}
 	if r.tx != nil {
 		_ = r.tx.Rollback()
 		r.hold.end()
@@ -273,6 +413,9 @@ func (r *IssueReadSnapshot) Close() {
 }
 
 func (r *IssueReadSnapshot) End() (context.Context, error) {
+	if r.state != nil {
+		r.state.open.Store(false)
+	}
 	// Release the read transaction first, including on single-connection
 	// SQLite stores. A query inside it would just return the old epoch.
 	if r.tx == nil {

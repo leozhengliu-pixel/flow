@@ -72,7 +72,7 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 		defer tx.Rollback()
 	}
 	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
-	stamp, epoch, err := s.accessStampAndEpoch(snapshot, workspace)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, tx, workspace, nil)
 	if err != nil {
 		return err
 	}
@@ -144,6 +144,9 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 	user, role, members, err := r.owner.authorizationPrincipal(snapshot, data.Workspace.ID, userID)
 	if err != nil {
 		return err
+	}
+	if borrowed && key == nil {
+		s.pinnedSnapshotState(ctx, workspace, data.Workspace.ID).rememberPrincipal(user, role, members)
 	}
 	data.Viewer, data.ViewerRole, data.TeamMembers = user, role, members
 	if err := r.loadCommentActionPolicy(snapshot, &data, caller, borrowed); err != nil {

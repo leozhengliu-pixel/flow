@@ -95,6 +95,17 @@ type metadataLogicalSource struct {
 	progressChecks atomic.Pointer[projectProgressChecks]
 	// The exact publication inputs of this generation, when available.
 	fenceState atomic.Pointer[coldPublishState]
+	// Only record-only saves and summary edits can transfer a SQL root
+	// proof. Fork and Transform leave this stamp empty.
+	splitSave copyStamp
+}
+
+func (s *metadataLogicalSource) certifiesSplitSave(stamp copyStamp) bool {
+	if s == nil || stamp.workspaceID == "" || stamp.revision < 0 || s.Stamp() != stamp || s.behind.Load() {
+		return false
+	}
+	state := s.fenceState.Load()
+	return s.splitSave == stamp || state != nil && state.stamp == stamp && state.splitSave
 }
 
 // Storage owners contain no parent-generation links, so sharing an unchanged

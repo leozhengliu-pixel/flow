@@ -85,8 +85,11 @@ func TestDocumentSaveConcurrentRecords(t *testing.T) {
 			}
 			if mode == "in-transaction" {
 				// The stamp read follows the editor's row lock.
+				var locked atomic.Bool
 				ctx = WithSQLStatementObserver(ctx, func(query string) {
-					if strings.HasPrefix(query, "SELECT workspace_id,rev,gaps,") {
+					if strings.Contains(query, " FROM auth_sessions ") && strings.HasSuffix(strings.TrimSpace(query), " FOR SHARE") {
+						locked.Store(true)
+					} else if locked.Load() && strings.HasPrefix(query, "SELECT workspace_id,") {
 						pause()
 					}
 				})

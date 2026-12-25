@@ -1050,23 +1050,29 @@ func TestIssueRowWriteReleasesInstalledSource(t *testing.T) {
 				prior := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) { tx.writeErr = refused }})
 				defer f.db.commitHooks.Store(prior)
 			}
+			input := domain.IssueUpdateInput{Title: &title}
+			if stage == "seed" {
+				// A state change still needs the family planning read.
+				input.StateID = &f.state.ID
+			}
 			ctx = WithSQLStatementObserver(ctx, func(query string) {
-				// writeIssueRecord rereads the issue after a successful callback.
-				seed := (calls == 0 || stage == "retry") && strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?")
-				if seed {
+				seed := stage == "seed" && strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?")
+				lock := strings.HasPrefix(query, "SELECT id,data FROM issue_records")
+				// Every attempt, including a retry with newly discovered
+				// references, takes the target lock once.
+				if seed || (stage != "seed" && lock) {
 					attempts++
 					if refs := sourceRefs(src); refs != base+1 {
 						t.Errorf("attempt %d retained refs=%d, want %d", attempts, refs, base+1)
 					}
 				}
-				if stage == "seed" && seed ||
-					stage == "lock" && strings.HasPrefix(query, "SELECT id,data FROM issue_records") ||
+				if seed || stage == "lock" && lock ||
 					stage == "stamp" && strings.Contains(query, "record_journal_coverage") && strings.Contains(query, "workspace_cache_revisions") ||
 					stage == "event" && strings.Contains(query, "INSERT INTO domain_events(") {
 					cancel()
 				}
 			})
-			_, err := f.update(ctx, domain.IssueUpdateInput{Title: &title}, func(_ *domain.Bootstrap, issue *domain.Issue) error {
+			_, err := f.update(ctx, input, func(_ *domain.Bootstrap, issue *domain.Issue) error {
 				calls++
 				if stage == "retry" && calls == 1 {
 					issue.State = f.state
@@ -1219,12 +1225,12 @@ func TestIssueRowWriteRetainedGroups(t *testing.T) {
 			}
 			withdrawn, loaded, called, committed := false, false, false, false
 			ctx := WithSQLStatementObserver(f.ctx, func(query string) {
-				if !withdrawn && strings.HasPrefix(query, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?") {
+				if !withdrawn && strings.HasPrefix(query, "SELECT id,data FROM issue_records") {
 					if err := f.view.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
 						t.Fatal(err)
 					}
 					withdrawn = true
-					check("seed", 1)
+					check("target lock", 1)
 				}
 				if strings.Contains(query, "THEN data ELSE NULL END FROM workspace_states") {
 					loaded = true

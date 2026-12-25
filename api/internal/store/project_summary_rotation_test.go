@@ -162,14 +162,15 @@ func TestProjectScopedSummaryRotation(t *testing.T) {
 			}
 			defer source.Release()
 			stamp, _, known := view.residentStamp(ws)
-			// A project-only edit does not publish a newer policy. A first
-			// insertion replaces the policy and the source together.
+			// An exact project-only edit keeps the policy current. After a
+			// raced one it stays at its revision. A first insertion replaces
+			// the policy and the source together.
 			wantStamp := source.Stamp()
-			if existing {
+			if existing && !exact {
 				wantStamp = policyBefore
 			}
 			if !knownBefore || !known || stamp != wantStamp || source.behind.Load() == exact || (source.Stamp().revision >= 0) != exact {
-				t.Fatalf("inconsistent policy and source, want exact=%t", exact)
+				t.Fatalf("inconsistent policy and source, want exact=%t: policy=%+v want=%+v known=%t/%t source=%+v behind=%t", exact, stamp, wantStamp, knownBefore, known, source.Stamp(), source.behind.Load())
 			}
 			image, err := source.Select(ctx, MetadataRecordScope{Read: []RecordKey{{"users", actor.ID}}}, 1<<20)
 			if err != nil || !resourceWireEqual(image.Viewer, wantViewer) || len(image.Users) != 1 || !resourceWireEqual(image.Users[0], actor) {

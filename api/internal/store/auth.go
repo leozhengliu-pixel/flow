@@ -663,6 +663,71 @@ func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, ac
 	return user, expires, nil
 }
 
+func sessionWithinDuration(createdRaw string, days int) bool {
+	created, err := time.Parse(time.RFC3339Nano, createdRaw)
+	return err == nil && !time.Now().UTC().After(created.Add(time.Duration(days)*24*time.Hour))
+}
+
+// DocumentSaveSession checks the browser's age and the installed policy in
+// one statement snapshot. A miss, including apparent expiry, goes through
+// ordinary admission before EnforceSessionDuration can end the session.
+// This supplies no grant or epoch to the writer.
+func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, actor, token string) (domain.Bootstrap, bool) {
+	if !s.DocumentPointSaveEnabled() || workspaceReadPinned(ctx) || issueRecordSQLSnapshot(ctx) || workspace == "" || actor == "" || token == "" || id == "" {
+		return domain.Bootstrap{}, false
+	}
+	coverage, args := recordJournalCoverageSQL(s.db, workspace)
+	// A current slug may compete with an ID. Leave that resolution and
+	// pending checkpoint folds to the full admission path.
+	direct, values := documentIDProbe(workspace, id)
+	// This first look only chooses the statement. The live stamp below
+	// must still match the proof on the installed policy's generation.
+	r := s.metadataResidency
+	r.mu.Lock()
+	slim := s.RecordJournalCapture() == RecordJournalCaptureTriggers && r.logical[workspace].certifiesSplitSave(r.stamps[workspace])
+	r.mu.Unlock()
+	query := `SELECT created_at,` + metadataStampColumns + ` FROM auth_sessions CROSS JOIN workspace_states
+		WHERE token_hash=? AND user_id=? AND ` + s.metadataRecordKeyEquals("workspace_key", "?") + `
+		AND (` + coverage + `)=0`
+	if !slim {
+		query += ` AND ` + s.jsonText("data", metadataCollectionsKey+".documents") + `='array'
+		AND ` + journalNoInlineDocumentsSQL(s.dialect, "data") + `
+		AND ` + journalNoInlineArraySQL(s.dialect, "data", "projects")
+	}
+	query += ` AND (` + direct + `)=1
+		AND NOT EXISTS (SELECT 1 FROM document_checkpoints WHERE workspace_key=? AND document_id=?)`
+	args = append([]any{workspace, cacheKindMetadata, tokenHash(token), actor, workspace}, args...)
+	args = append(args, values...)
+	var created string
+	var stamp copyStamp
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, append(args, workspace, id), &created, &stamp.workspaceID, &stamp.revision); err != nil {
+		return domain.Bootstrap{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	data, ok := s.workspaces[workspace]
+	r.mu.Lock()
+	installed, known := r.stamps[workspace]
+	source := r.logical[workspace]
+	current := known && installed == stamp && source != nil && source.Stamp() == stamp && !source.behind.Load()
+	if slim {
+		current = current && source.certifiesSplitSave(stamp)
+	}
+	r.mu.Unlock()
+	if !ok || !current ||
+		stamp.workspaceID == "" || data.Workspace.ID != stamp.workspaceID || data.Workspace.URLKey != workspace {
+		return domain.Bootstrap{}, false
+	}
+	days := data.WorkspaceSettings.SessionDurationDays
+	if days < 1 {
+		days = 30
+	}
+	if !sessionWithinDuration(created, days) {
+		return domain.Bootstrap{}, false
+	}
+	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), true
+}
+
 // EnforceSessionDuration ends a session that is older than days.
 func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, days int) error {
 	err := s.CheckSessionDuration(ctx, token, days)
@@ -678,16 +743,27 @@ func (s *SQLiteStore) CheckSessionDuration(ctx context.Context, token string, da
 	if token == "" || days < 1 {
 		return ErrAuthInvalid
 	}
-	var createdRaw string
-	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, `SELECT created_at FROM auth_sessions WHERE token_hash=?`, []any{tokenHash(token)}, &createdRaw); err != nil {
+	hash := tokenHash(token)
+	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+	state := s.pinnedSnapshotState(ctx, binding.workspace, binding.stamp.workspaceID)
+	query := "SELECT created_at FROM auth_sessions WHERE token_hash=?"
+	var createdRaw, expires, userID string
+	dest := []any{&createdRaw}
+	if state != nil && state.matchesBrowserToken(hash) {
+		query = "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?"
+		dest = append(dest, &expires, &userID)
+	}
+	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, []any{hash}, dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthInvalid
 		}
 		return err
 	}
-	created, err := time.Parse(time.RFC3339Nano, createdRaw)
-	if err != nil || time.Now().UTC().After(created.Add(time.Duration(days)*24*time.Hour)) {
+	if !sessionWithinDuration(createdRaw, days) {
 		return ErrAuthExpired
+	}
+	if userID != "" {
+		state.rememberSession(hash, userID, createdRaw, expires)
 	}
 	return nil
 }

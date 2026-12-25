@@ -44,6 +44,10 @@ func TestProjectSummaryHTTPDuringPeerLag(t *testing.T) {
 	}
 	peer.coordinationStarted.Store(true)
 	handler := newTestHandler(t, peer)
+	// Keep local publication repair from closing the peer lag between edits.
+	// Foreground refreshes still go through the failing loader above.
+	reader.SetSaveCatchUpSink(func(string) {}, peer.copyFollowsPeers)
+	defer reader.SetSaveCatchUpSink(peer.startSaveCatchUp, peer.copyFollowsPeers)
 	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
 	}

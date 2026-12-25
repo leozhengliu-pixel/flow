@@ -17,9 +17,10 @@ type issueReadRetryKey struct{}
 
 type issueReadAttempt struct {
 	*store.IssueReadSnapshot
-	request     http.Request
-	collections store.WriteCollections
-	detail      issueDetailStart
+	request                       http.Request
+	collections                   store.WriteCollections
+	detail                        issueDetailStart
+	browser, browserPolicyChecked bool
 	// moved can answer when the policy moved again during the rerun and the
 	// caller still has access. It receives the live request context.
 	moved func(context.Context) bool
@@ -62,6 +63,15 @@ func (s *server) pinIssueRead(w http.ResponseWriter, r *http.Request, workspace 
 		return false
 	}
 	attempt := &issueReadAttempt{IssueReadSnapshot: read, request: *r, collections: fields, detail: startIssueDetail()}
+	// Only the authenticated browser session can lend its unfiltered
+	// principal and session row to other reads of this snapshot.
+	if !s.authDisabled {
+		var browser writeAdmission
+		if credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential); credential.apiKey == nil && browser.bindCredential(r) {
+			read.BindBrowserSession(browser.actor, browser.session)
+			attempt.browser = true
+		}
+	}
 	ctx := read.Context()
 	if r.URL.Path == "/api/search" {
 		ctx = read.SearchContext()
@@ -95,9 +105,10 @@ func (s *server) validateIssueRead(w http.ResponseWriter, r *http.Request, befor
 				issueRecordsErrorFor(w, r, err)
 				return false
 			}
-			// Identity provider rules and session MFA can change independently
-			// of the workspace epoch.
-			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key {
+			// A browser project list uses the policy admitted in this
+			// snapshot. A moved epoch below repeats admission. Chat and
+			// issue reads also check time-dependent evidence at delivery.
+			if _, key := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !key && !(pinnedProjectList(r) && read.browserPolicyChecked) {
 				data, _, err := s.requestIssueQueryAccess(r)
 				if err != nil {
 					issueRecordsErrorFor(w, r, err)

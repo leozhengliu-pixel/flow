@@ -126,6 +126,9 @@ legacy_progress_image.go:build
 legacy_record_base.go:persistIssues
 secret_reseal.go:resealTextSecrets
 team_deletion.go:deleteRowsByIDs
+transaction_writes.go:ordinaryWriteTarget
+transaction_writes.go:statementMayAddJournalDirty
+transaction_writes.go:statementTouchesAuthSession
 workspace_purge.go:PurgeWorkspaceRows
 workspace_purge.go:deleteWorkspaceRows
 workspace_purge.go:removeWorkspaceFromCatalog

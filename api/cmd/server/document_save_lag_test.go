@@ -33,13 +33,22 @@ func TestDocumentSaveHTTPDuringPeerLag(t *testing.T) {
 		if id != "" {
 			method, path = http.MethodPatch, path+"/"+id
 		}
-		var sessionReads atomic.Int32
+		var admissionRead, bodyAge, writerAge, writerRead atomic.Bool
 		var refreshed atomic.Bool
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 			// Admission reads the session once. The writer must read it
 			// again even if logout removed it before it could read settings.
-			if strings.Contains(query, "SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
-				sessionReads.Add(1)
+			if strings.HasPrefix(query, "SELECT created_at,expires_at,user_id FROM auth_sessions WHERE token_hash=?") {
+				admissionRead.Store(true)
+			}
+			if (body == `{"content":"Body"}` || body == `{"title":"Published"}` || body == `{"title":"revoked"}`) && strings.Contains(query, "FROM auth_sessions CROSS JOIN workspace_states") {
+				bodyAge.Store(true)
+			}
+			if bodyAge.Load() && query == "SELECT created_at FROM auth_sessions WHERE token_hash=?" {
+				writerAge.Store(true)
+			}
+			if strings.HasPrefix(query, "SELECT created_at,expires_at FROM auth_sessions WHERE token_hash=? AND user_id=?") {
+				writerRead.Store(true)
 			}
 			if documentDetailPeerProbe(query) {
 				refreshed.Store(true)
@@ -56,8 +65,10 @@ func TestDocumentSaveHTTPDuringPeerLag(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
-		if w.Code != status || sessionReads.Load() < 2 || refreshed.Load() {
-			t.Fatalf("%s %s got %d want %d session reads=%d peer read=%t", method, path, w.Code, status, sessionReads.Load(), refreshed.Load())
+		// A current editor save checks the live age at admission and again
+		// in preparation. Both paths must then lock the session.
+		if w.Code != status || (!admissionRead.Load() && !writerAge.Load()) || !writerRead.Load() || refreshed.Load() {
+			t.Fatalf("%s %s got %d want %d admission read=%t writer read=%t peer read=%t", method, path, w.Code, status, admissionRead.Load(), writerRead.Load(), refreshed.Load())
 		}
 		var doc domain.Document
 		if status < 300 {

@@ -50,13 +50,24 @@ type documentSaveStamp struct {
 
 func (e *residentDocumentEdit) saveAccessStamp(ctx context.Context, save *documentSaveStamp) (copyStamp, string, error) {
 	s := e.store
+	ctx = s.db.withCriticalReads(ctx)
 	var fields *WriteCollections
 	var gaps *int
 	if save != nil {
+		gaps = &save.gaps
+		source := e.owner.source
+		if source != nil && source.certifiesSplitSave(source.Stamp()) && s.RecordJournalCapture() == RecordJournalCaptureTriggers {
+			stamp, epoch, err := s.readAccessStampForWrite(ctx, s.db, e.workspace, gaps, nil, save)
+			if err != nil || source.certifiesSplitSave(stamp) {
+				return stamp, epoch, PreWriteDatabaseError(err)
+			}
+			// A different revision needs a complete decision, including
+			// fresh versions, journal coverage and policy in the same read.
+		}
 		save.fields.Documents, save.fields.Projects = true, true
-		fields, gaps = &save.fields, &save.gaps
+		fields = &save.fields
 	}
-	stamp, epoch, err := s.readAccessStampForWrite(s.db.withCriticalReads(ctx), s.db, e.workspace, gaps, fields, save)
+	stamp, epoch, err := s.readAccessStampForWrite(ctx, s.db, e.workspace, gaps, fields, save)
 	return stamp, epoch, PreWriteDatabaseError(err)
 }
 
@@ -155,7 +166,7 @@ func (e *residentDocumentEdit) prepareSQL(ctx context.Context, payload any, muta
 		return ErrConcurrentWrite
 	}
 	traceMark(ctx, "point_read")
-	return e.runCallback(ctx, payload, mutate, webhook, data.ViewerRole, data.ViewerTeamIDs, e.actor.ID != "")
+	return e.runCallback(ctx, nil, payload, mutate, webhook, data.ViewerRole, data.ViewerTeamIDs, e.actor.ID != "")
 }
 
 func (e *residentDocumentEdit) checkSaveAuthority(ctx context.Context) error {
@@ -216,6 +227,16 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	if save.settings.Valid {
 		e.saveFence.settings = map[string]int64{"workspaceSettings": save.settings.Int64}
 	}
+	// The directory needs a live epoch read, which can require the only
+	// connection. Resolve it before opening the reader used by the callback.
+	load := e.profile.request.LoadEditorDirectory
+	if load != nil {
+		if err := load(ctx, stamp.workspaceID, epoch); errors.Is(err, ErrBoundedMetadataCoverage) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
 	if err != nil {
 		return false, PreWriteDatabaseError(err)
@@ -236,8 +257,13 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 			return false, err
 		}
 	}
-	if err := tx.Rollback(); err != nil {
-		return false, err
+	reader := tx
+	if load == nil && e.profile.request.PrepareEditorSave != nil {
+		// Standalone authorization can still need a separate connection.
+		if err := tx.Rollback(); err != nil {
+			return false, err
+		}
+		reader = nil
 	}
 	if err := e.checkSaveAuthority(ctx); err != nil {
 		return false, err
@@ -251,7 +277,7 @@ func (e *residentDocumentEdit) prepareInstalled(ctx context.Context, stamp copyS
 	}
 	countSaveLookup("installed-copy.used")
 	traceMark(ctx, "point_read")
-	return true, e.runCallback(ctx, payload, mutate, webhook, base.data.ViewerRole, base.data.ViewerTeamIDs, e.actor.ID != "")
+	return true, e.runCallback(ctx, reader, payload, mutate, webhook, base.data.ViewerRole, base.data.ViewerTeamIDs, e.actor.ID != "")
 }
 
 func (e *residentDocumentEdit) readSaveSnapshot(ctx context.Context, tx *sqlTx) error {
@@ -379,6 +405,10 @@ func (e *residentDocumentEdit) readSavePrincipal(ctx context.Context, tx *sqlTx)
 		user, role = actor, data.ViewerRole
 	} else if err != nil {
 		return err
+	}
+	// A browser actor needs both a current account and an active membership.
+	if e.profile.request.EditorSessionToken != "" && (!user.Active || user.Deleted || user.ID != actor.ID) {
+		return ErrAuthForbidden
 	}
 	user.Via = actor.Via
 	e.actor = mutationInputActor(user)
@@ -1056,22 +1086,14 @@ type documentSaveCheck struct {
 // locks in their usual order without another round trip for either probe.
 func (e *residentDocumentEdit) readSaveCheck(ctx context.Context, tx *sqlTx) (documentSaveCheck, error) {
 	var check documentSaveCheck
-	probe, args := documentIDProbe(e.workspace, e.profile.request.Ref)
-	coverage, values := recordJournalCoverageSQL(tx, e.workspace)
-	query := `SELECT workspace_id,rev,gaps,
-		CASE WHEN rev<>? THEN ` + probe + ` ELSE 0 END,
-		CASE WHEN rev<>? THEN (` + projectVersionSumSQL + `) ELSE 0 END
-		FROM (SELECT ` + metadataStampColumns + ` AS rev,(` + coverage + `) AS gaps
-		FROM workspace_states WHERE workspace_key=?) current_stamp`
-	revision := e.saveFence.stamp.revision
-	args = append([]any{revision}, args...)
-	args = append(args, revision, e.workspace, e.workspace, cacheKindMetadata)
-	args = append(args, values...)
-	var gaps int
-	err := tx.QueryRowContext(ctx, query, append(args, e.workspace)...).Scan(&check.stamp.workspaceID, &check.stamp.revision, &gaps, &check.direct, &check.projects)
-	if err == nil && gaps != 0 {
-		err = ErrRecordJournalCoverage
+	var err error
+	check.stamp, err = readMetadataStampWithCoverageLocked(ctx, tx, e.workspace, "")
+	if err != nil || check.stamp.workspaceID != e.saveFence.stamp.workspaceID || check.stamp.revision == e.saveFence.stamp.revision {
+		return check, err
 	}
+	// Only a moving stamp can change resolution or the reverse project set.
+	probe, args := documentIDProbe(e.workspace, e.profile.request.Ref)
+	err = tx.QueryRowContext(ctx, "SELECT "+probe+",("+projectVersionSumSQL+")", append(args, e.workspace)...).Scan(&check.direct, &check.projects)
 	return check, err
 }
 
@@ -1262,6 +1284,11 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	candidate, err := e.saveCandidate(ctx, source)
 	if err != nil || candidate == nil {
 		return "candidate"
+	}
+	// The exact successor changed existing records only. Leave creation
+	// and any viewer rewrite to a new root read.
+	if e.saveFence.create == nil && !e.viewerChanged && source.certifiesSplitSave(*capture.base) {
+		candidate.splitSave = final
 	}
 	e.keepSaveIndexes(ctx, source, candidate)
 	if candidate.setPublicationStamp(final, final, false, capture.confirmed) != nil || !s.writeMu.TryLock() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -253,20 +254,57 @@ func (s *server) getDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
-	if !s.finishDocumentSnapshot(w, r, read) {
+	// End the snapshot before loading versions. A browser admitted on
+	// this exact epoch still has to pass the live check just before output.
+	attempt, _ := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	finalOnly := attempt != nil && attempt.browserPolicyChecked && read.Origin() == store.DocumentReadCaller && read.AuthzEpoch() != ""
+	if finalOnly {
+		live, err := attempt.End()
+		// Loading and sending the versions must not hold the policy's budget.
+		attempt.Close()
+		if err != nil {
+			issueRecordsErrorFor(w, r, err)
+			return
+		}
+		if deadline, ok := r.Context().Deadline(); ok {
+			var cancel context.CancelFunc
+			live, cancel = context.WithDeadline(live, deadline)
+			defer cancel()
+		}
+		r = r.WithContext(live)
+	} else if !s.finishDocumentSnapshot(w, r, read) {
 		return
 	}
-	if lookupErr == nil && s.streamDocumentDetail(r) {
-		s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document, func() error {
-			return s.validateDocumentDetailDelivery(r, read)
-		})
-		return
-	}
-	result := s.withDocumentVersions(r, *document)
-	if err := s.validateDocumentDetailDelivery(r, read); err != nil {
+	validate := func() error { return s.validateDocumentDetailDelivery(r, read) }
+	refuse := func(err error) {
+		if finalOnly {
+			if errors.Is(err, sql.ErrNoRows) {
+				err = store.ErrAuthForbidden
+			}
+			if errors.Is(err, store.ErrResourceAccessChanged) {
+				read.Close()
+				if s.retryIssueRead(w, r.Context(), attempt) {
+					return
+				}
+			}
+		}
 		if !s.writePolicyMoved(w, r, &err) {
 			writeSyncError(w, err)
 		}
+	}
+	if lookupErr == nil && s.streamDocumentDetail(r) {
+		if !finalOnly {
+			s.writeDocumentDetail(w, r, data.Workspace.URLKey, *document, validate)
+			return
+		}
+		if err := s.streamDocumentResponse(w, r, data.Workspace.URLKey, *document, validate); err != nil {
+			refuse(err)
+		}
+		return
+	}
+	result := s.withDocumentVersions(r, *document)
+	if err := validate(); err != nil {
+		refuse(err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

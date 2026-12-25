@@ -52,14 +52,29 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 		}
 	}
 	if workspace != "" && workspaceID != "" && userID != "" && !strings.HasPrefix(userID, "app_") && s.pinnedIssueViewer(ctx, workspace, workspaceID) {
-		// Keep team rows separate so large memberships never repeat the profile.
-		user, role, _, err := s.readResourcePrincipal(ctx, workspaceID, userID, false)
-		if err == nil {
-			membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
-			return user, membership, err
+		state := s.pinnedSnapshotState(ctx, workspace, workspaceID)
+		if user, role, teams, ok := state.principalFor(userID); ok {
+			return user, issueQueryMembership{Role: role, Teams: teams}, nil
 		}
-		if !errors.Is(err, ErrAuthForbidden) {
-			return domain.User{}, issueQueryMembership{}, err
+		if state != nil && state.matchesBrowserActor(userID) {
+			user, role, teams, err := s.resourceAccessPrincipal(ctx, workspaceID, userID)
+			if err == nil {
+				state.rememberPrincipal(user, role, teams)
+				return user, issueQueryMembership{Role: role, Teams: teams}, nil
+			}
+			if !errors.Is(err, ErrAuthForbidden) {
+				return domain.User{}, issueQueryMembership{}, err
+			}
+		} else {
+			// Keep team rows separate so large memberships never repeat the profile.
+			user, role, _, err := s.readResourcePrincipal(ctx, workspaceID, userID, false)
+			if err == nil {
+				membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
+				return user, membership, err
+			}
+			if !errors.Is(err, ErrAuthForbidden) {
+				return domain.User{}, issueQueryMembership{}, err
+			}
 		}
 		// An inner join cannot distinguish a missing account from an
 		// inactive or missing membership. Preserve the original error.

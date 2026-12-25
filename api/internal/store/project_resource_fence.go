@@ -544,10 +544,24 @@ func (f *projectResourceFence) lockRegistration(ctx context.Context, a *smallRec
 	return nil
 }
 
+type lockedProjectSession struct {
+	hash, actor string
+	expiry      time.Time
+}
+
+func (tx *sqlTx) projectSessionExpiry(token, actor string) (time.Time, bool) {
+	held := tx.projectSession
+	if held == nil || tx.commitStarted || tx.context().Err() != nil || token == "" || actor == "" || held.actor != actor || held.hash != tokenHash(token) {
+		return time.Time{}, false
+	}
+	return held.expiry, true
+}
+
 // lockActor starts every lock sequence of the fence: the journal mode, then
 // the account, its session and its memberships. Each of their writers moves
 // the authorization epoch, so none of them may be locked after it.
 func (f *projectResourceFence) lockActor(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
+	a.tx.projectSession = nil
 	if a.tx.dialect == "sqlite" {
 		if _, err := a.startSQLiteProjectWrite(ctx); err != nil {
 			return err
@@ -561,7 +575,7 @@ func (f *projectResourceFence) lockActor(ctx context.Context, a *smallRecordAtte
 			return err
 		}
 		if session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok {
-			err := lockDocumentEditorSession(ctx, a.tx, session.token, actor.Viewer.ID)
+			expires, err := lockEditorSessionExpiry(ctx, a.tx, session.token, actor.Viewer.ID)
 			if errors.Is(err, ErrAuthExpired) {
 				// A logout during the callback refuses the edit, as it does
 				// before the callback.
@@ -569,6 +583,9 @@ func (f *projectResourceFence) lockActor(ctx context.Context, a *smallRecordAtte
 			}
 			if err != nil {
 				return err
+			}
+			if (a.tx.dialect == "sqlite" || a.shareLock != "") && !actor.Viewer.App && !isApplicationUserID(actor.Viewer.ID) {
+				a.tx.projectSession = &lockedProjectSession{tokenHash(session.token), actor.Viewer.ID, expires}
 			}
 		}
 	}
@@ -670,6 +687,12 @@ func (f *projectResourceFence) lockPolicy(ctx context.Context, a *smallRecordAtt
 			return ErrAuthForbidden
 		}
 		if admitted, session := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); session {
+			if expires, ok := a.tx.projectSessionExpiry(admitted.token, actor.Viewer.ID); ok {
+				if !expires.After(time.Now()) {
+					return ErrAuthForbidden
+				}
+				return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
+			}
 			snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
 			valid, err := a.store.SessionValid(snapshot, admitted.token, actor.Viewer.ID)
 			if err != nil {

@@ -185,7 +185,7 @@ func (tx *sqlTx) beginRecordJournal(ctx context.Context) error {
 		return nil
 	}
 	prefix := "rjt"
-	if tx.dialect == "sqlite" {
+	if tx.dialect == "sqlite" && tx.database.journalCommitHook.Load() == nil {
 		prefix = "rjv2"
 	}
 	tx.journalToken = idgen.New(prefix)
@@ -219,6 +219,7 @@ func (tx *sqlTx) beginRecordJournal(ctx context.Context) error {
 }
 
 func (tx *sqlTx) Rollback() error {
+	tx.projectSession = nil
 	tx.metadataWrites++
 	if tx.journalSession {
 		// MySQL session variables outlive rollback and pooled transactions.
@@ -452,15 +453,25 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		return pending[workspace]
 	}
 	hook := tx.database.journalCommitHook.Load()
-	// Label cascades drain many issue dirty keys. Ordinary writes keep the
-	// token scan and fetch versions only when the flush needs them.
-	batchVersions := tx.batchIssueJournal && hook == nil
-	query := `SELECT workspace_key,field,record_key,source FROM record_journal_dirty WHERE tx_id=? ORDER BY workspace_key,field,record_key LIMIT 128`
+	// A hook can change the next version while this page is being read.
+	// Repair can also rewrite keys. Keep both paths on per-key reads.
+	joinVersions := hook == nil && !tx.journalRepair
+	defer func() { tx.journalPageStable = false }()
+	batchVersions := tx.batchIssueJournal && joinVersions
+	pageLimit := 128
 	if batchVersions {
+		pageLimit = 256
+	}
+	query := `SELECT workspace_key,field,record_key,source FROM record_journal_dirty WHERE tx_id=? ORDER BY workspace_key,field,record_key LIMIT 128`
+	if joinVersions {
+		limitClause := "128"
+		if batchVersions {
+			limitClause = "256"
+		}
 		query = `SELECT d.workspace_key,d.field,d.record_key,d.source,v.version,v.deleted
 			FROM record_journal_dirty d LEFT JOIN record_versions v
 			ON v.workspace_key=d.workspace_key AND v.field=d.field AND v.record_key=d.record_key
-			WHERE d.tx_id=? ORDER BY d.workspace_key,d.field,d.record_key LIMIT 256`
+			WHERE d.tx_id=? ORDER BY d.workspace_key,d.field,d.record_key LIMIT ` + limitClause
 	}
 	for {
 		rows, err := tx.QueryContext(ctx, query, tx.journalToken)
@@ -471,7 +482,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		for rows.Next() {
 			var dirty recordJournalEntry
 			fields := []any{&dirty.workspace, &dirty.field, &dirty.id, &dirty.source}
-			if batchVersions {
+			if joinVersions {
 				fields = append(fields, &dirty.version, &dirty.deleted)
 			}
 			if err := rows.Scan(fields...); err != nil {
@@ -488,6 +499,9 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if len(batch) == 0 {
 			break
 		}
+		shortPage := joinVersions && len(batch) < pageLimit
+		skippedDelete := false
+		tx.journalPageStable = shortPage
 		for i := 0; i < len(batch); i++ {
 			entry := batch[i]
 			dirty := entry.recordJournalDirty
@@ -522,7 +536,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 						continue
 					}
 				}
-				if batchVersions && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
+				if batchVersions && !shortPage && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
 					end, err := tx.flushIssueJournalBatch(ctx, batch, i, p)
 					if err != nil {
 						return err
@@ -530,7 +544,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 					i = end - 1
 					continue
 				}
-				if !batchVersions {
+				if !joinVersions {
 					// Read here so an earlier commit hook's changes are visible.
 					if err := tx.QueryRowContext(ctx, `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, dirty.workspace, dirty.field, dirty.id).Scan(&entry.version, &entry.deleted); err != nil {
 						return fmt.Errorf("journal version %s/%s/%s from %s: %w", dirty.workspace, dirty.field, dirty.id, dirty.source, err)
@@ -566,8 +580,40 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 					}
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id); err != nil {
+			if shortPage {
+				skippedDelete = true
+				continue
+			}
+			if err := tx.deleteJournalDirty(ctx, dirty); err != nil {
 				return err
+			}
+		}
+		if shortPage {
+			if tx.journalPageStable {
+				if skippedDelete && tx.dialect == "mysql" && !tx.readCommitted {
+					// A delete by prefix would lock the gap behind the last
+					// row, and with it the marks of every later transaction.
+					for _, entry := range batch {
+						if err := tx.deleteJournalDirty(ctx, entry.recordJournalDirty); err != nil {
+							return err
+						}
+					}
+				} else if skippedDelete {
+					delQuery := `DELETE FROM record_journal_dirty WHERE tx_id=?`
+					if tx.dialect == "mysql" {
+						delQuery = `DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY) WHERE d.tx_id=?`
+					}
+					if _, err := tx.ExecContext(ctx, delQuery, tx.journalToken); err != nil {
+						return err
+					}
+				}
+				break
+			}
+			for _, entry := range batch {
+				dirty := entry.recordJournalDirty
+				if err := tx.deleteJournalDirty(ctx, dirty); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -663,6 +709,11 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 			_, err = tx.ExecContext(ctx, `SET @flow_record_tx=''`)
 		}
 	}
+	return err
+}
+
+func (tx *sqlTx) deleteJournalDirty(ctx context.Context, dirty recordJournalDirty) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id)
 	return err
 }
 

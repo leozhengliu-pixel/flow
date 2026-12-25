@@ -259,6 +259,13 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 		// The next local writer needs the installed source and policy.
 		// Event numbering has its own database lock and still precedes delivery.
 		a.summaryInstall = installOnly
+		// The patch changes one project record. Bind this proof to the
+		// single expected advance. Only a committed, exact installation
+		// can match it, never a partial projection or a missed peer.
+		if installOnly && (f.member == nil || !f.member.insert) && a.source.certifiesSplitSave(a.base) {
+			candidate.splitSave = a.base
+			candidate.splitSave.revision++
+		}
 		if !installOnly {
 			a.afterInstall = unlock
 		}
@@ -320,6 +327,12 @@ func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, worksp
 				return ErrAuthForbidden
 			}
 			if session, ok := ctx.Value(projectResourceSessionKey{}).(projectResourceSession); ok {
+				if expires, ok := a.tx.projectSessionExpiry(session.token, actor.Viewer.ID); ok {
+					if !expires.After(time.Now()) {
+						return ErrAuthForbidden
+					}
+					return nil
+				}
 				err := lockDocumentEditorSession(ctx, a.tx, session.token, actor.Viewer.ID)
 				if errors.Is(err, ErrAuthExpired) {
 					return ErrAuthForbidden // As before the edit.

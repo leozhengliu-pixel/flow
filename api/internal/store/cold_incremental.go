@@ -86,6 +86,7 @@ type coldPublishState struct {
 	occurrences   map[string][]byte
 	manifest      map[string]string
 	manifestRows  bool
+	splitSave     bool
 }
 
 // coldPublishBase is the state the installed generation (source) is exact at.
@@ -857,6 +858,9 @@ func (state *coldPublishState) readRoot(root []byte) error {
 		return errors.New("root is not an object")
 	}
 	names := coldPublishFieldNames()
+	// A repeated or differently spelled manifest can resolve differently
+	// in the database. Only certify one canonical documents marker.
+	manifestSeen := false
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -871,6 +875,8 @@ func (state *coldPublishState) readRoot(root []byte) error {
 			return err
 		}
 		if strings.EqualFold(key, metadataCollectionsKey) {
+			state.splitSave = !manifestSeen && key == metadataCollectionsKey
+			manifestSeen = true
 			if err := state.readManifest(raw); err != nil {
 				return err
 			}
@@ -884,6 +890,9 @@ func (state *coldPublishState) readRoot(root []byte) error {
 		}
 	}
 	_, err = decoder.Token()
+	state.splitSave = state.splitSave && state.manifest["documents"] == "array" &&
+		coldPublishRootEmpty(state.occurrences["documents"], "[]") && coldPublishRootEmpty(state.occurrences["projects"], "[]") &&
+		err == nil && len(bytes.TrimSpace(root[decoder.InputOffset():])) == 0 && utf8.Valid(root)
 	return err
 }
 
@@ -913,6 +922,9 @@ func (state *coldPublishState) readManifest(raw json.RawMessage) error {
 		var shape string
 		if err := decoder.Decode(&shape); err != nil {
 			return err
+		}
+		if _, seen := state.manifest[name]; name == "documents" && seen {
+			state.splitSave = false
 		}
 		state.manifestRows = true
 		if _, _, recognized := metadataLogicalField(name); recognized {
