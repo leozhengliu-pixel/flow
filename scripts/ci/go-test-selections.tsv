@@ -2927,6 +2927,7 @@ dialect	./internal/store	TestRealtimeSessionInstalledSources
 dialect	./internal/store	TestRealtimeSessionLiveMember
 dialect	./internal/store	TestRealtimeSubscriptionHeadPools
 dialect	./internal/store	TestRealtimeVersionPools
+dialect	./internal/store	TestReceiverRecoveryBetweenChunks
 dialect	./internal/store	TestRecordCaptureDeleteCounts
 dialect	./internal/store	TestRecordCaptureDeleteRetriesWithCurrentRow
 dialect	./internal/store	TestRecordCaptureMetadataMismatchPeer
