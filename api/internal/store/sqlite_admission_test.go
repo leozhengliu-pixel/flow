@@ -129,3 +129,21 @@ func TestSQLiteProgressRenewalWaitsForWriter(t *testing.T) {
 		t.Fatalf("renewal reached the pool ahead of admission: %v", err)
 	}
 }
+
+func TestSQLiteUncontendedLateWrite(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "late.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Transferring a file may take longer than the write admission window.
+	ctx, _ := WithInteractiveWrite(t.Context(), time.Now().Add(-time.Second))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
