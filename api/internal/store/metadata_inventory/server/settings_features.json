@@ -236,7 +236,7 @@
     "getUserSettings": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads the authenticated user's settings and holds the bounded result through response encoding.",
+      "reason": "Reads the authenticated user's settings from the current installed copy or selects that user's record from SQL when behind.",
       "accessors": ["requestAccountSettings"],
       "temperature": "hot",
       "temperatureReason": "Serves GET /api/account/settings."
