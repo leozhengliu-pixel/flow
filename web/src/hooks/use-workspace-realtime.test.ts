@@ -173,10 +173,12 @@ describe('useWorkspaceRealtime', () => {
     }
   })
 
-  it('refreshes open document access on resync and uses the new grant if that read fails', async () => {
+  it('keeps confirmed access through a resync until a new answer arrives', async () => {
+    const confirmed = { documentId: 'doc', viewerRole: 'viewer', canManage: false, level: 'restricted' }
+    let finish!: (response: Response) => void
     const fetch = vi.fn()
-      .mockResolvedValueOnce(Response.json({ documentId: 'doc', viewerRole: 'viewer' }))
-      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(confirmed))
+      .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
       .mockResolvedValueOnce(Response.json({ documentId: 'doc', viewerRole: 'commenter' }))
     vi.stubGlobal('fetch', fetch)
     const data = makeBootstrap({ viewerRole: 'member' })
@@ -191,9 +193,14 @@ describe('useWorkspaceRealtime', () => {
       await vi.advanceTimersByTimeAsync(100)
     })
     await resync('resync_1', 'workspace.resync_required')
+    expect(result.current.access).toEqual(confirmed)
+    await act(async () => { finish(Response.json({}, { status: 503 })) })
     expect(result.current.status).toBe('error')
+    expect(result.current.access).toEqual(confirmed)
     const grant = { id: 'grant', documentId: 'doc', subjectType: 'user', subjectId: viewer.id, role: 'editor', createdAt: '', updatedAt: '' } as const
-    expect(documentViewerRole(data, { creator: teammate, permissions: [grant], teamIds: [] }, result.current.access?.viewerRole)).toBe('editor')
+    const replacement = { creator: teammate, permissions: [grant], teamIds: [] }
+    expect(documentViewerRole(data, replacement)).toBe('editor')
+    expect(documentViewerRole(data, replacement, result.current.access?.viewerRole)).toBe('viewer')
     await resync('resync_2', 'resync')
     expect(result.current.access?.viewerRole).toBe('commenter')
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(3).fill('/api/documents/doc/access'))

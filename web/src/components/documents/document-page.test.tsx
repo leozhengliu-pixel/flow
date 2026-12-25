@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
 import { ApiError } from '@/lib/api-client'
+import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
 import { SyncClient } from '@/lib/sync-client'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentRevision, FlowDocument, TrashEntry } from '@/types/flow'
@@ -364,6 +365,39 @@ describe('DocumentPage header', () => {
     await user.click(await screen.findByRole('menuitem', { name: other.name }))
     expect(api.updateDocument).toHaveBeenCalledWith(document.id, { projectIds: [other.id], teamIds: [], issueId: '' })
     client.dispose()
+  })
+
+  it.each([503, 404])('keeps a viewer read-only during resync and after a %i', async status => {
+    let fail!: (error: Error) => void
+    shareApi.getDocumentAccess.mockResolvedValueOnce({ documentId: flowDocument.id, level: 'restricted', viewerRole: 'viewer', canManage: false })
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    renderPage({ document: { ...flowDocument, creator: teammate }, dataOverrides: { viewerRole: 'admin' } })
+    const title = screen.getByRole('textbox', { name: 'Document title' })
+    await waitFor(() => expect(title).toHaveAttribute('readonly'))
+    act(() => { window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: { resync: true } })) })
+    expect(title).toHaveAttribute('readonly')
+    await act(async () => { fail(new ApiError('Unavailable', status)) })
+    expect(title).toHaveAttribute('readonly')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Document options' }))
+    expect(menuRows()).not.toContain('Share…')
+    expect(menuRows()).not.toContain('Delete')
+  })
+
+  it.each([503, 404])('respects narrower replacement grants when access returns %i', async status => {
+    const grant = { id: 'p', documentId: flowDocument.id, subjectType: 'user', subjectId: viewer.id, role: 'viewer', createdAt: '', updatedAt: '' } as const
+    const document = { ...flowDocument, creator: teammate, permissions: [{ ...grant, role: 'owner' as const }] }
+    shareApi.getDocumentAccess.mockResolvedValueOnce({ documentId: document.id, level: 'restricted', viewerRole: 'owner', canManage: true })
+      .mockRejectedValueOnce(new ApiError('Unavailable', status))
+    const { props, rerender } = renderPage({ document, dataOverrides: { viewerRole: 'member' } })
+    await act(async () => {})
+    const title = screen.getByRole('textbox', { name: 'Document title' })
+    expect(title).not.toHaveAttribute('readonly')
+    await act(async () => { window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT, { detail: { resync: true } })) })
+    rerender(<I18nProvider><DocumentPage {...props} document={{ ...document, permissions: [grant] }}/></I18nProvider>)
+    expect(title).toHaveAttribute('readonly')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Document options' }))
+    expect(menuRows()).not.toContain('Share…')
+    expect(menuRows()).not.toContain('Delete')
   })
 
   it('hides Share… and Delete from viewers who cannot manage the document', async () => {
