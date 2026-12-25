@@ -680,12 +680,21 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	// A current slug may compete with an ID. Leave that resolution and
 	// pending checkpoint folds to the full admission path.
 	direct, values := documentIDProbe(workspace, id)
+	// This first look only chooses the statement. The live stamp below
+	// must still match the proof on the installed policy's generation.
+	r := s.metadataResidency
+	r.mu.Lock()
+	slim := s.RecordJournalCapture() == RecordJournalCaptureTriggers && r.logical[workspace].certifiesSplitSave(r.stamps[workspace])
+	r.mu.Unlock()
 	query := `SELECT created_at,` + metadataStampColumns + ` FROM auth_sessions CROSS JOIN workspace_states
 		WHERE token_hash=? AND user_id=? AND ` + s.metadataRecordKeyEquals("workspace_key", "?") + `
-		AND (` + coverage + `)=0 AND ` + s.jsonText("data", metadataCollectionsKey+".documents") + `='array'
+		AND (` + coverage + `)=0`
+	if !slim {
+		query += ` AND ` + s.jsonText("data", metadataCollectionsKey+".documents") + `='array'
 		AND ` + journalNoInlineDocumentsSQL(s.dialect, "data") + `
-		AND ` + journalNoInlineArraySQL(s.dialect, "data", "projects") + `
-		AND (` + direct + `)=1
+		AND ` + journalNoInlineArraySQL(s.dialect, "data", "projects")
+	}
+	query += ` AND (` + direct + `)=1
 		AND NOT EXISTS (SELECT 1 FROM document_checkpoints WHERE workspace_key=? AND document_id=?)`
 	args = append([]any{workspace, cacheKindMetadata, tokenHash(token), actor, workspace}, args...)
 	args = append(args, values...)
@@ -697,8 +706,15 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	data, ok := s.workspaces[workspace]
-	installed, _, known := s.residentStamp(workspace)
-	if !ok || !known || installed != stamp || !s.residentPeerSourceCurrent(workspace, stamp) ||
+	r.mu.Lock()
+	installed, known := r.stamps[workspace]
+	source := r.logical[workspace]
+	current := known && installed == stamp && source != nil && source.Stamp() == stamp && !source.behind.Load()
+	if slim {
+		current = current && source.certifiesSplitSave(stamp)
+	}
+	r.mu.Unlock()
+	if !ok || !current ||
 		stamp.workspaceID == "" || data.Workspace.ID != stamp.workspaceID || data.Workspace.URLKey != workspace {
 		return domain.Bootstrap{}, false
 	}
