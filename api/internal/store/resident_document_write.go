@@ -96,7 +96,6 @@ func noteResidentFallback(reason string) {
 // scoped writer's caller.
 type residentWriteOutcome struct {
 	commitUnknown bool
-	deadlock      bool
 	written       bool
 	event         domain.DomainEvent
 	realtime      json.RawMessage
@@ -174,13 +173,11 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 	finish := func(reason string) (bool, error) {
 		if optimistic {
 			traceDocumentFallback(ctx, reason, "refused")
-			if outcome.deadlock || reason == "authorization changed" {
-				return true, ErrDatabaseWriteBusy
-			}
 			if reason == residentSaveBeforeCommitDeadline {
 				return true, errDocumentSaveDeadline
 			}
-			return true, ErrConcurrentWrite
+			// Version and checkpoint conflicts return directly from the attempt.
+			return true, ErrDatabaseWriteBusy
 		}
 		traceDocumentFallback(ctx, reason, "scoped")
 		return false, nil
@@ -205,7 +202,6 @@ func (s *SQLiteStore) writeResidentDocument(ctx context.Context, workspace, even
 		}
 	}
 	for attempt := 1; ; attempt++ {
-		outcome.deadlock = false
 		handled, reason, err := s.writeResidentDocumentOnce(ctx, workspace, eventType, payload, request, mutate, webhookEnabled, outcome, optimistic, scalarNotices)
 		if handled {
 			return handled, err
@@ -1155,7 +1151,6 @@ func (e *residentDocumentEdit) lockEditorSaveEpoch(ctx context.Context, tx *sqlT
 // prepared again.
 func residentDeadlockFallback(err error, outcome *residentWriteOutcome) error {
 	if !outcome.written && !outcome.commitUnknown && databaseDeadlock(err) {
-		outcome.deadlock = true
 		return residentFallback("concurrent commit")
 	}
 	if !outcome.written && databaseLockWait(err) {
