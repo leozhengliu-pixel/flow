@@ -258,3 +258,103 @@ func TestNativeCommentNotificationBoundary(t *testing.T) {
 		})
 	}
 }
+
+// Upgraded SQLite databases can still hold notification rows stored as TEXT.
+// lockFallbackPreimages must match those preimages instead of failing with 409.
+func TestNativeCommentFallbackPreimageAcceptsSQLiteTextNotification(t *testing.T) {
+	f := journalScaleDatabase(t)
+	if f.dialect != "sqlite" {
+		t.Skip("SQLite TEXT/BLOB affinity check")
+	}
+	actor, ws := f.data.Viewer, f.data.Workspace.URLKey
+	_, token, err := f.createSession(t.Context(), actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Add(-time.Minute)
+	recipient := "other-subscriber"
+	issue := domain.Issue{
+		ID: idgen.New("discussion-"), Identifier: "DISC-1", Number: 1, Title: "History", Version: 1,
+		Team: f.data.Teams[0], Creator: actor, CreatedAt: stamp, UpdatedAt: stamp,
+		SubscriberIDs: []string{actor.ID, recipient},
+	}
+	if err := f.ImportIssues(t.Context(), ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range commentHistoryLimit + 1 {
+		n := domain.Notification{
+			ID: fmt.Sprintf("group_%03d", i), IssueID: issue.ID, RecipientID: recipient,
+			Category: "comments", GroupKey: recipient + ":" + issue.ID + ":comments", Type: "comment",
+			Actor: actor, OccurrenceCount: 1, CreatedAt: stamp, UpdatedAt: stamp,
+		}
+		if i > 0 {
+			n.ReadAt = &stamp
+		}
+		if err := writeContentRecord(t.Context(), tx, ws, "notification", issue.ID, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_content_records SET data=CAST(data AS TEXT) WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id='group_000'`, ws, issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	var storage string
+	if err := f.db.QueryRowContext(t.Context(), `SELECT typeof(data) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id='group_000'`, ws, issue.ID).Scan(&storage); err != nil || storage != "text" {
+		t.Fatalf("storage=%q err=%v", storage, err)
+	}
+	if report, err := f.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("prepare: %+v %v", report, err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	_, access, err := view.IssueQueryAccess(t.Context(), ws, actor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ContextWithActor(scaleResourceOutputContext(t), actor)
+	read, err := view.BeginIssueWriteAuthorizationRead(ctx, actor.ID, nil, IssueWriteAuthorizationRequest{
+		Query: IssueRecordQuery{Workspace: ws, Access: &access}, IDs: []string{issue.ID}, CommentCreationIssueID: issue.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	ctx, err = read.Context(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := domain.CommentCreateInput{Body: "Plain comment over TEXT notification"}
+	ctx, declared := read.WithNativeCommentNotifications(ctx, token, issue.ID, input, func(data *domain.Bootstrap) {
+		if len(data.Notifications) != 1 || data.Notifications[0].ID != "group_000" {
+			t.Fatalf("unexpected loaded notifications: %+v", data.Notifications)
+		}
+		data.Notifications[0].OccurrenceCount++
+		data.Notifications[0].CommentID = data.Comments[issue.ID][0].ID
+	})
+	if !declared {
+		t.Fatal("native declaration refused")
+	}
+	payload := map[string]string{"body": input.Body, "commentId": "comment_text"}
+	err = view.MutateIssueCommentCreation(ctx, ws, issue.ID, input, payload, func(data *domain.Bootstrap) error {
+		data.Comments[issue.ID] = []domain.Comment{{ID: "comment_text", User: actor, Body: input.Body, Version: 1, CreatedAt: stamp}}
+		RecordIssueActivity(data, issue.ID, domain.ActivityEvent{ID: "activity_comment_text", Type: "comment.created", Actor: actor, Metadata: map[string]string{"commentId": "comment_text"}, CreatedAt: stamp})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("fallback comment over TEXT notification failed: %v", err)
+	}
+	var raw []byte
+	var saved domain.Notification
+	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id='group_000'`, ws, issue.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil || saved.OccurrenceCount != 2 || saved.CommentID != "comment_text" {
+		t.Fatalf("updated notification=%+v err=%v", saved, err)
+	}
+}
