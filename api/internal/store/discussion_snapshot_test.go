@@ -378,7 +378,7 @@ func TestNativeCommentEpochRetry(t *testing.T) {
 // The final policy check follows issue and content locks. Only the
 // workspace epoch must stay locked through commit.
 func TestCommentPolicyLock(t *testing.T) {
-	f, _, ws := lockOrderFixture(t)
+	f, _, _ := lockOrderFixture(t)
 	ctx := t.Context()
 	wid := f.data.Workspace.ID
 	epoch, err := f.AuthzEpoch(ctx, wid)
@@ -386,7 +386,7 @@ func TestCommentPolicyLock(t *testing.T) {
 		t.Fatalf("policy: %v", err)
 	}
 	tx := beginFenceTx(t, f.SQLiteStore)
-	if err := f.checkCommentEpoch(ctx, tx, ws, wid, epoch, true); err != nil {
+	if err := f.checkCommentEpoch(ctx, tx, wid, epoch, true); err != nil {
 		t.Fatal(err)
 	}
 	if f.dialect == "sqlite" {

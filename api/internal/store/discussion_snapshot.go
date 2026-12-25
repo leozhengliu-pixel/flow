@@ -74,7 +74,7 @@ func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy co
 	if actual != version {
 		return ErrConcurrentWrite
 	}
-	if err := s.checkCommentEpoch(ctx, tx, policy.workspace, policy.workspaceID, policy.epoch, false); err != nil {
+	if err := s.checkCommentEpoch(ctx, tx, policy.workspaceID, policy.epoch, false); err != nil {
 		return err
 	}
 	live, err := readMetadataStampWithCoverage(ctx, tx, policy.workspace)
@@ -111,13 +111,16 @@ func (e *NativeCommentRetry) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, nativeCommentRetryKey{}, e)
 }
 
-func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspace, workspaceID, expected string, lock bool) error {
-	if suffix := s.documentBodyReadLock(); lock && suffix != "" {
-		if err := s.lockDocumentBodyEpoch(ctx, tx, workspace, expected, suffix); err != nil {
-			return err
-		}
+func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspaceID, expected string, lock bool) error {
+	var epoch string
+	var err error
+	if lock && tx.dialect != "sqlite" {
+		// Like the session writer, read the journal generation without
+		// taking a journal-mode lock after the issue and its content.
+		epoch, err = lockAuthzEpochRow(ctx, tx, workspaceID, authzEpochShared)
+	} else {
+		epoch, err = readAuthzEpoch(ctx, tx, workspaceID)
 	}
-	epoch, err := readAuthzEpoch(ctx, tx, workspaceID)
 	if err != nil {
 		return beforeCommitReadError(ctx, err)
 	}

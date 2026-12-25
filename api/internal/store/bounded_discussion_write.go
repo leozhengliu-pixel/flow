@@ -338,7 +338,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			expectedEpoch = policy.epoch
 		}
 		if expectedEpoch != "" {
-			if err := s.checkCommentEpoch(ctx, tx, workspace, creationWorkspaceID, expectedEpoch, false); err != nil {
+			if err := s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, false); err != nil {
 				return err
 			}
 		}
@@ -669,7 +669,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		// The epoch is the last row lock, after the issue, its content and
 		// the metadata: other writers hold those when they lock or move it.
 		if expectedEpoch != "" {
-			if err := s.checkCommentEpoch(ctx, tx, workspace, creationWorkspaceID, expectedEpoch, true); err != nil {
+			if err := s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, true); err != nil {
 				return err
 			}
 		}
