@@ -634,7 +634,7 @@ func (f *documentDeleteFence) checkJournal(ctx context.Context, a *smallRecordAt
 	// workspace prefix scan could walk every old entry before the LIMIT.
 	// Bound each arm including its payload projection; keep a single
 	// statement snapshot across numbering, head and pending markers.
-	const part = `SELECT workspace_id,seq,id,authz_epoch,CASE WHEN LENGTH(payload)<=? THEN payload END AS body
+	part := `SELECT workspace_id,seq,id,authz_epoch,CASE WHEN ` + metadataByteLength(a.tx.dialect, "payload") + `<=? THEN payload END AS body
  FROM record_journal WHERE workspace_id=? AND seq `
 	const limit = deleteJournalLimit + 2 // peers, our write and one overflow sentinel
 	// The sequencing queue has an index on (workspace_id,order_id),
