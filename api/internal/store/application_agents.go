@@ -214,6 +214,7 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 	if err := lockMemberRows(ctx, tx, current.Workspace.ID, true, a.UserID); err != nil {
 		return current, a, err
 	}
+	tx.oauthArrays = append(tx.oauthArrays, "users")
 	if err := lockApplicationRows(ctx, tx, a); err != nil {
 		return current, a, err
 	}

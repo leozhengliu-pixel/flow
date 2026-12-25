@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -68,17 +69,22 @@ func lockRecordRows(ctx context.Context, tx *sqlTx, workspace string, keys []Rec
 	return present, nil
 }
 
-// Reserve the root and all existing rows of the write in primary key
-// order before any trigger can advance the authorization epoch.
 func lockMetadataRowsBeforeEpoch(ctx context.Context, tx *sqlTx, workspace, where string, args ...any) error {
 	if tx.dialect == "sqlite" {
 		return nil
 	}
-	if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
-		return err
-	}
-	if where == "" {
-		return nil
+	for _, field := range tx.oauthArrays {
+		ready, err := metadataFieldRecordBacked(ctx, tx, workspace, field, reflect.TypeFor[[]string]())
+		if err != nil {
+			return err
+		}
+		if !ready {
+			tx.oauthArrays = nil
+			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+				return err
+			}
+			break
+		}
 	}
 	table, _ := metadataRowLockOrder(tx.dialect)
 	return lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND ("+where+") ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+" FOR UPDATE", append([]any{workspace}, args...)...)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -630,8 +631,8 @@ var errOAuthMetadataStale = fmt.Errorf("%w: installed OAuth metadata image is st
 func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	callbackStarted := false
-	var committed bool
-	write := func() error {
+	var installErr error
+	write := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -701,7 +702,6 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 				return err
 			}
 		}
-		defer func() { committed = tx.commitStarted }()
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -710,9 +710,12 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		if publication == nil {
 			return nil
 		}
-		return publication.Install()
+		installErr = publication.Install()
+		return nil
 	}
-	apply := func() error { return retryOAuthWrite(ctx, write, &committed) }
+	apply := func() error {
+		return cmp.Or(mutationAttempts(ctx, fullMutationAttempts, write, func(err error) error { return err }), installErr)
+	}
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {

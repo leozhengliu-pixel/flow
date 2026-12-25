@@ -120,13 +120,7 @@ func (tx *sqlTx) lockSQLiteOAuthWriter(ctx context.Context) error {
 const oauthPolicyRows = "field='oauthApplications' OR (field='settings' AND record_key='applicationPolicies') OR (field='workspaceSettings' AND record_key='reviewThirdPartyApplications')"
 
 func oauthRecordMatch(tx *sqlTx) string {
-	switch tx.dialect {
-	case "postgres":
-		return "flow_utf8(data) LIKE ? ESCAPE '!'"
-	case "mysql":
-		return "CAST(data AS CHAR) LIKE ? ESCAPE '!'"
-	}
-	return "CAST(data AS TEXT) LIKE ? ESCAPE '!'"
+	return labelReferenceText(tx.dialect) + " LIKE ? ESCAPE '!'"
 }
 
 func lockApplicationRows(ctx context.Context, tx *sqlTx, a domain.ApplicationInstallation) error {
@@ -152,31 +146,13 @@ func lockApplicationRows(ctx context.Context, tx *sqlTx, a domain.ApplicationIns
 	return err
 }
 
-// Retry only a database rollback. Each callback starts with its original
-// inputs and publishes its result only after a successful commit.
-func retryOAuthWrite(ctx context.Context, write func() error, committed *bool) error {
-	var result error
-	err := mutationAttempts(ctx, fullMutationAttempts, func(context.Context) error {
-		result = write()
-		if !*committed && databaseDeadlock(result) {
-			return result
-		}
-		return nil
-	}, nil)
-	if err != nil {
-		return err
-	}
-	return result
-}
-
 // The legacy metadata writer replaces absent rows, so these targeted writes must
 // share its lock until both SQL and the immutable cache replacement are visible.
 func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	if s.BoundedMetadataEnabled() {
 		return s.boundedOAuthMetadataTransaction(ctx, workspace, mutate)
 	}
-	var committed bool
-	write := func() error {
+	write := func(ctx context.Context) error {
 		tx, err := s.lockWorkspaceWritesTx(ctx)
 		if err != nil {
 			return err
@@ -198,7 +174,6 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		if err != nil {
 			return err
 		}
-		defer func() { committed = tx.commitStarted }()
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -212,7 +187,9 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		s.setWorkspaceLocked(workspace, next)
 		return nil
 	}
-	apply := func() error { return retryOAuthWrite(ctx, write, &committed) }
+	apply := func() error {
+		return mutationAttempts(ctx, fullMutationAttempts, write, func(err error) error { return err })
+	}
 	if s.coordinator != nil {
 		return s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
 	}
@@ -220,6 +197,9 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 }
 
 func ensureOAuthMetadataShape(ctx context.Context, tx *sqlTx, workspace, field, shape, lock string) error {
+	if tx.dialect != "sqlite" && slices.Contains(tx.oauthArrays, field) {
+		return nil
+	}
 	var raw []byte
 	if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&raw); err != nil {
 		return err
@@ -289,6 +269,7 @@ func (s *SQLiteStore) CreateOAuthAuthorizationGrant(ctx context.Context, code st
 	initial, proposed := grant, authorization
 	err := s.oauthMetadataTransaction(ctx, grant.WorkspaceKey, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
 		grant, authorization = initial, proposed
+		tx.oauthArrays = []string{"oauthAuthorizations"}
 		if grant.Actor == "app" {
 			client, err := s.oauthClientInTransaction(ctx, tx, grant.ClientID)
 			if err != nil {
