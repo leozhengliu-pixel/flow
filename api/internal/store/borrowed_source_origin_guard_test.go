@@ -250,7 +250,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "04ea707fbf318e1a4ed7f32ccb6b9fae1a78538fbe1474c0da381d51cb61255a",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "f6c49fc1eb6fb968380f42e22c4ed57b337436554059b7a0c968996d5f1c7c46",
+		"resource_access.go":                                  "3406e479d804083922b3c9589ac8e65c72a3f888b97f300f49165481cf58ae6e",
 		"record_peer_state.go":                                "7cede87d369d5f14cc044628421bcf5549b642808a11d2c80cee3bae3555db7b",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
@@ -301,12 +301,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"document_read.go":                 "e1e4dbfb75f5bd25658a9221bf6cb09535973cf0a2e3c7f307179d32e263d31c",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
-		"issue_authorization_policy.go":    "1580f98f592b2487116dc2114bff158b6e65fdf6ecfb51d5eaf7ec37cfd423e2",
+		"issue_authorization_policy.go":    "a32fd8f90baff68cef084c8ad1559bc93fb6ccc021c524154fb5e369faa36adf",
 		"issue_authorization_rows.go":      "357fb1859481396162323ba41163fb54a25081b129d95b3e04db746835896ea9",
 		// Point writes borrow only same-workspace team policy and recheck the
 		// live authority after the snapshot closes. An admitted update reads
 		// rows of the request's own snapshot and never the installed source.
-		"issue_point_authorization.go": "fd532c18749b97bc78576529255af927d59d2566bceb88b3adbbf3c6d6c366a9",
+		"issue_point_authorization.go": "09e13c389fee8d1fb5c849d87191ff79aa7ccd04b38a6060c7296c74ec50b60d",
 		// The heartbeat keeps its existing snapshot reader when pinned to this
 		// database. Otherwise an owned connection measures the pool acquisition.
 		"presence_read_timing.go":     "ac8e95ed3557883392921ee12388272a153c06ff57862e6b6997833c16c9846d",
@@ -326,7 +326,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_directory_query.go": "44c7952668aa4a3c6470a22a833ce156db9f8cf22ba04ae535caef5255540b7b",
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
-		"project_reads.go": "bbb4cbb7980218287c3b6a32147d82bbc6d101fb567eb66705b4cfdcb18357b7",
+		"project_reads.go": "1bcbe37fa4d3f327cb33504d04774da94e1c3b361c6cc429d388a89ae87ee3b9",
 		// The compatibility projection borrows only a same-workspace snapshot.
 		// Split deployments use the snapshot-aware reader even before a local install.
 		"directory_reads.go": "99d682306e3b5fff301985b675513628de2a950cc0bc4ac82a48cc4e96d4f362",
@@ -352,7 +352,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// snapshot's generation from the known publication (the incremental
 		// reload's builder, exact at the stamp read in the same tx). A scoped
 		// recovery still reads SQL. No new carrier or scope filter.
-		"public_directory_read.go": "d053f5bb767da11e127fbac5d67502c7e699690b6b2a6ec03466bc75fb91f2f3",
+		"public_directory_read.go": "da3863ab400229adf341e1ec33b35f452e5e9bef993378aa836f7b6f4b09012a",
 		// The states collection is read from the same pinned installed source
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "613d53e728e81c4e496755ad29ae3d8f68371c74d3ff9101ef79d2b9cecdde73",
@@ -403,7 +403,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
-		"issue_read_snapshot.go": "198b92fed4ff9af36e93be5bfc89e9dbbe1fb17e9f034ee3f59d9d91f884b629",
+		"issue_read_snapshot.go": "fab1c0443d1f699c651957cfd4f29f0e25ef74d0b2f0c4ba2b259360deb26bbe",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "49f53c4c464c1454cf55d46fc72fc55ae6190af6f9fdc001ecf1dc8ed6ab918a",
 		// The viewer join requires the same database, workspace and repeatable snapshot.

@@ -49,7 +49,7 @@ func (r *IssueWriteAuthorizationRead) loadPointIssuePolicy(ctx context.Context, 
 		return err
 	}
 	defer closeSnapshot()
-	stamp, epoch, err := s.accessStampAndEpoch(ctx, r.query.Workspace)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, tx, r.query.Workspace, nil)
 	if err != nil {
 		return err
 	}

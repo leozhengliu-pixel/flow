@@ -2703,6 +2703,7 @@ dialect	./internal/store	TestPersonalScrubNestedLease
 dialect	./internal/store	TestPersonalScrubPageIndexOrder
 dialect	./internal/store	TestPersonalScrubWorkspaceIdentity
 dialect	./internal/store	TestPinnedReadRejectsInstalledImage
+dialect	./internal/store	TestPinnedSnapshotStampLifetime
 dialect	./internal/store	TestPointAuthorizationRecoversSQLSnapshot
 dialect	./internal/store	TestPointDocumentAttachmentAfterUnrelatedCallbackCommit
 dialect	./internal/store	TestPointDocumentAttachmentAfterUnrelatedPeerCommit

@@ -91,7 +91,7 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 	if proof != nil {
 		gaps = &proof.gaps
 	}
-	stamp, epoch, err := s.readAccessStamp(ctx, s.db, workspace, gaps)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, nil, workspace, gaps)
 	if err != nil {
 		return AccessContext{}, err
 	}

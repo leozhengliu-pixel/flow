@@ -72,7 +72,7 @@ func (r *IssueWriteAuthorizationRead) loadPolicy(ctx context.Context, userID str
 		defer tx.Rollback()
 	}
 	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
-	stamp, epoch, err := s.accessStampAndEpoch(snapshot, workspace)
+	stamp, epoch, err := s.snapshotAccessStamp(ctx, tx, workspace, nil)
 	if err != nil {
 		return err
 	}
