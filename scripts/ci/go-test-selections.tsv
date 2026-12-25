@@ -1887,6 +1887,7 @@ dialect	./internal/store	TestDeliveryProfileRejectsUndeclaredEdits
 dialect	./internal/store	TestDeliveryRawFrameComparison
 dialect	./internal/store	TestDeliveryRawFrameReadCancellation
 dialect	./internal/store	TestDeliveryRowsWorkspaceIdentity
+dialect	./internal/store	TestDeliveryWorkspaceHandoffs
 dialect	./internal/store	TestDesktopAckRefreshOutsideLocks
 dialect	./internal/store	TestDesktopAcknowledgementOutcomes
 dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn

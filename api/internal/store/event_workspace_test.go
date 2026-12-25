@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -182,5 +183,39 @@ func TestDeliveryRowsWorkspaceIdentity(t *testing.T) {
 		if err != nil || queued != current {
 			t.Errorf("current=%v: queued=%v err=%v", current, queued, err)
 		}
+	}
+}
+
+func TestDeliveryWorkspaceHandoffs(t *testing.T) {
+	f := newEventReceiverFixture(t)
+	ctx := WithDeliveryWorkspace(t.Context(), f.data.Workspace.ID)
+	reuseEventWorkspace(t, f, true)
+	f.write(t, func(data *domain.Bootstrap) {
+		data.IntegrationDeliveries = []domain.IntegrationDelivery{{ID: "delivery", ConnectionID: "connection", Status: "pending"}}
+		data.NotificationDeliveries = []domain.NotificationDelivery{{ID: "chat", NotificationID: "notice", RecipientID: f.data.Viewer.ID, Channel: "chat", Status: "pending"}}
+	})
+	current := coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	hooks, _, err := current.BeginWebhookDeliveryRead(ctx, f.ws, true)
+	defer hooks.Close()
+	if !errors.Is(err, ErrResourceAccessChanged) {
+		t.Errorf("retried event: %v", err)
+	}
+	start, _, err := current.BeginLoopRunStartRead(ctx, f.ws, "new-loop")
+	defer start.Close()
+	if !errors.Is(err, ErrResourceAccessChanged) {
+		t.Errorf("retried loop: %v", err)
+	}
+	profile, err := current.prepareIntegrationDeliveryProfile(ctx, current.metadataResidency.logical[f.ws], "delivery", "integration_delivery.claimed")
+	if profile != nil {
+		profile.Close()
+	}
+	if !errors.Is(err, ErrResourceAccessChanged) {
+		t.Errorf("integration claim: %v", err)
+	}
+	if err := current.MutateNotificationDelivery(ctx, f.ws, "chat", func(*domain.NotificationDelivery) error {
+		t.Error("changed a replacement delivery")
+		return ErrNoMutation
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("notification claim: %v", err)
 	}
 }
