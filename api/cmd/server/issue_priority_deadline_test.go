@@ -36,9 +36,15 @@ func TestIssuePriorityDeadlineInputs(t *testing.T) {
 			other := domain.SLARule{ID: "other", Enabled: true, TeamIDs: []string{"another-team"}, TargetMinutes: 10}
 			write := func(seed bool) {
 				t.Helper()
-				seedCtx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "slaRules", "issueSlas", "settings", "workspaceSettings")
-				err := repo.MutateWorkspace(seedCtx, ws, "test.priority_inputs", issue.ID, nil, func(data *domain.Bootstrap) error {
+				seedCtx := store.WithMetadataFields(workspaceFixtureContext(t.Context()), "cycleSettings", "slaRules", "issueSlas", "settings", "workspaceSettings")
+				err := repo.MutateWorkspace(seedCtx, ws, "sla_settings.updated", "workspace", nil, func(data *domain.Bootstrap) error {
 					if seed {
+						// Keep the cycle shape explicit so only deadline or
+						// triage changes can account for another attempt.
+						if data.CycleSettings == nil {
+							data.CycleSettings = map[string]domain.CycleSettings{}
+						}
+						data.CycleSettings[team] = domain.CycleSettings{Enabled: false}
 						data.SLARules = []domain.SLARule{first, second, other}
 						if tc.change == "added" {
 							data.SLARules = data.SLARules[1:]
