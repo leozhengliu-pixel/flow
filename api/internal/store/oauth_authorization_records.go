@@ -472,10 +472,13 @@ func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, works
 		var role string
 		if request != nil {
 			if current.Workspace.ID != request.WorkspaceID {
-				return current, ErrAuthForbidden
+				return current, sql.ErrNoRows // The key names another workspace now.
 			}
 			if request.SessionToken != "" {
 				deadline, err := lockSessionLifetime(ctx, tx, workspace, request.SessionToken, userID)
+				if errors.Is(err, errSessionWorkspaceMissing) {
+					return current, sql.ErrNoRows
+				}
 				if err != nil {
 					return current, PreWriteDatabaseError(err)
 				}

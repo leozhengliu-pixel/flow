@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +126,81 @@ func TestOAuthAuthorizationRevocationOnReplicaBehind(t *testing.T) {
 				t.Fatalf("refresh after revocation: %v", err)
 			}
 		})
+	}
+}
+
+// A workspace that is gone is a missing one, whenever it went. It ends neither
+// the session nor the person's access elsewhere.
+func TestOAuthAuthorizationRevocationWorkspaceGone(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	f.reader.SetSaveCatchUpSink(nil, nil)
+	ctx := t.Context()
+	create := func() domain.Workspace {
+		return authRequest[domain.Bootstrap](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces",
+			map[string]string{"name": "Short lived", "urlKey": idgen.New("gone-")}, "", http.StatusCreated).Workspace
+	}
+	other := create()
+	revoke := func(ctx context.Context, name string, want int, message string) {
+		t.Helper()
+		w := f.send(ctx, http.MethodDelete, "/api/oauth/authorizations/absent", "")
+		if w.Code != want || !strings.Contains(w.Body.String(), message) {
+			t.Errorf("%s: status=%d want=%d body=%s", name, w.Code, want, w.Body)
+		}
+		for _, cookie := range w.Result().Cookies() {
+			if cookie.Name == sessionCookieName && cookie.MaxAge < 0 {
+				t.Errorf("%s: the session was ended", name)
+			}
+		}
+	}
+	f.workspace = other.URLKey
+	revoke(ctx, "a workspace of others", http.StatusForbidden, "access_denied")
+	f.workspace = idgen.New("absent-")
+	revoke(ctx, "before the request", http.StatusNotFound, "workspace not found")
+	if err := f.writer.DeleteWorkspace(ctx, other.URLKey); err != nil {
+		t.Fatal(err)
+	}
+
+	f.member = f.admin
+	mux := http.NewServeMux()
+	remove := func() {}
+	mux.HandleFunc("DELETE /api/oauth/authorizations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		remove()
+		f.peer.revokeOAuthAuthorization(w, r)
+	})
+	f.handler = f.peer.authenticate(mux)
+	created := create()
+	f.workspace = created.URLKey
+	removed := false
+	remove = func() {
+		if err := f.writer.DeleteWorkspace(ctx, created.URLKey); err != nil {
+			t.Fatal(err)
+		}
+		removed = true
+	}
+	revoke(ctx, "after the admission", http.StatusNotFound, "")
+	if !removed {
+		t.Fatal("the request did not reach the revocation")
+	}
+	if f.driver != "" && f.driver != "sqlite" { // SQLite has one writer at a time.
+		created = create()
+		f.workspace, removed = created.URLKey, false
+		inside := false
+		remove = func() { inside = true }
+		target := store.WorkspacePurgeTarget{Key: created.URLKey, ID: created.ID}
+		observed := store.WithSQLStatementObserver(ctx, func(query string) {
+			if inside && !removed && strings.Contains(query, "FROM auth_sessions WHERE token_hash=? AND user_id=? FOR SHARE") {
+				removed = true
+				if err := f.writer.RemoveWorkspaceFromCatalog(t.Context(), target, nil); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		revoke(observed, "inside the transaction", http.StatusNotFound, "")
+		if !removed {
+			t.Fatal("the transaction did not check the session")
+		}
+		if err := f.writer.PurgeWorkspaceRows(ctx, target, map[string]int64{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

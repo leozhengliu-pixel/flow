@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,6 +105,10 @@ func sessionDeadline(created, expires string, duration time.Duration) (time.Time
 	return until, err
 }
 
+// errSessionWorkspaceMissing is the ErrAuthExpired of a session that holds: only
+// the workspace it is asked for is gone.
+var errSessionWorkspaceMissing = fmt.Errorf("%w: workspace not found", ErrAuthExpired)
+
 // lockSessionLifetime holds a browser session's row until the transaction ends
 // and returns when the session runs out: at its own expiry, or when it reaches
 // the workspace's session duration, whichever is first. ErrAuthExpired reports
@@ -132,7 +137,7 @@ func lockSessionLifetime(ctx context.Context, tx *sqlTx, workspace, token, userI
 		FROM workspace_states w LEFT JOIN workspace_metadata_records r ON r.workspace_key=w.workspace_key
 		AND r.field='workspaceSettings' AND r.record_key='sessionDurationDays' WHERE w.workspace_key=?`, workspace).Scan(&split, &inline)
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, ErrAuthExpired
+		return time.Time{}, errSessionWorkspaceMissing
 	}
 	if err != nil {
 		return time.Time{}, err

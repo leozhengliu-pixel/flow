@@ -774,6 +774,7 @@ dialect	./cmd/server	TestNotificationReadCallerEffects
 dialect	./cmd/server	TestOAuthApplicationByClientIDRoutes
 dialect	./cmd/server	TestOAuthAuthorityAndWorkspaceIsolation
 dialect	./cmd/server	TestOAuthAuthorizationRevocationOnReplicaBehind
+dialect	./cmd/server	TestOAuthAuthorizationRevocationWorkspaceGone
 dialect	./cmd/server	TestOAuthColdRoutes
 dialect	./cmd/server	TestOAuthConsentLargeTeamSettings
 dialect	./cmd/server	TestOAuthMetadataBudget

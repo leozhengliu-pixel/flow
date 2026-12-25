@@ -350,7 +350,7 @@ func (s *SQLiteStore) oauthCredentialWrite(ctx context.Context, workspace string
 		}
 		defer tx.Rollback()
 		base, err := readMetadataStamp(ctx, tx, workspace)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) && !revokeGrant {
 			return ErrAuthForbidden
 		}
 		if err != nil {
