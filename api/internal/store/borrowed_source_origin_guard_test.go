@@ -259,22 +259,12 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
 		"resource_reads.go":           "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
-<<<<<<< HEAD
 		"issue_authorization_read.go": "5a98cb2eb54db5a1fe35e4cc6a0b361303e5f349916c3cf4010f4f6fd72427d0",
-		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
-		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
-		// Session target IDs are copied by value. Project checks use retained inputs and live team scope. The early session lock reads only the bound actor, token and expiry.
-		// The delete binding stores scalar IDs and a credential, never a source.
-		// Its session validation uses only the current transaction.
-		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
 		"issue_delete_point.go":                 "347e249cd82c9ea4aa46003687e9df8008423933e290ec41915321f2d3356aa8",
 		"issue_create_session.go":               "782f5a22720097ff987bb1b453bb6d86a40df33a248d96f90f2db6bad5356faa",
-=======
 		"query_window_metadata.go":              "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":                   "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
 		"resource_reads.go":                     "74ee300ba338bb6977e4165247126f29eef33812c40b1de4ec9743a7ee69d115",
-		"issue_authorization_read.go":           "5a98cb2eb54db5a1fe35e4cc6a0b361303e5f349916c3cf4010f4f6fd72427d0",
->>>>>>> origin/main
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",
