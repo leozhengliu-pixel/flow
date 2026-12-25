@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
 
@@ -566,5 +567,52 @@ func TestBackgroundRepairLateSave(t *testing.T) {
 	view.workerOwner().workers.Wait()
 	if view.WorkspaceUnpublished(ws) || view.HasWorkspace(ws) {
 		t.Fatal("late save retained a removed workspace")
+	}
+}
+
+func TestBackgroundRepairNumbering(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	ctx := t.Context()
+	before, first, ok := view.residentStamp(ws)
+	if !ok || !view.InstalledWorkspaceCurrent(ctx, ws) {
+		t.Fatal("expected an installed journal boundary")
+	}
+	tx := projectFixtureTx(t, f)
+	if err := writeContentRecord(ctx, tx, ws, "comment", "issue", domain.Comment{ID: "repair-comment", Body: "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	old := f.db.commitHooks.Swap(&commitHooks{afterCommit: func(tx *sqlTx) { tx.sequencing = nil }})
+	defer f.db.commitHooks.Store(old)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	f.db.commitHooks.Store(old)
+	if f.dialect != "sqlite" {
+		pending, err := view.WorkspacePeerState(ctx, ws)
+		if err != nil || !pending.Pending || pending.Head != first || pending.MetadataRevision != before.revision ||
+			view.InstalledWorkspaceCurrent(ctx, ws) {
+			t.Fatalf("pending comment: %+v, err=%v", pending, err)
+		}
+		if err := f.db.sequenceWorkspaceEvents(ctx, before.workspaceID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	numbered, err := view.WorkspacePeerState(ctx, ws)
+	if err != nil || numbered.Pending || numbered.Head <= first || numbered.WorkspaceID != before.workspaceID ||
+		numbered.MetadataRevision != before.revision || !numbered.Current {
+		t.Fatalf("expected only a journal advance: %+v, err=%v", numbered, err)
+	}
+	// A matching metadata revision can settle a save. Only a snapshot
+	// covering the numbered comment can certify the new journal head.
+	view.markUnpublished(ws)
+	var trace WorkspaceReloadTrace
+	if !view.TrySaveCatchUp(WithWorkspaceReloadTrace(ctx, &trace), ws) || view.WorkspaceUnpublished(ws) ||
+		trace.FullAttempts != 0 || view.InstalledWorkspaceCurrent(ctx, ws) {
+		t.Fatalf("unexpected coverage after a journal-only change: %+v", trace)
+	}
+	writerPeerChange(t, f, ws, 1)
+	view.markUnpublished(ws)
+	if !view.TrySaveCatchUp(ctx, ws) || view.WorkspaceUnpublished(ws) || !view.InstalledWorkspaceCurrent(ctx, ws) {
+		t.Fatal("the next installed snapshot did not cover the numbered comment")
 	}
 }

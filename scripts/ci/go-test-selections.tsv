@@ -1698,6 +1698,7 @@ dialect	./internal/store	TestBackgroundRepairLateSave
 dialect	./internal/store	TestBackgroundRepairMissingWorkspace
 dialect	./internal/store	TestBackgroundRepairMovedRevision
 dialect	./internal/store	TestBackgroundRepairNeedsReader
+dialect	./internal/store	TestBackgroundRepairNumbering
 dialect	./internal/store	TestBackgroundRepairPartialInstall
 dialect	./internal/store	TestBackgroundRepairRemovalRace
 dialect	./internal/store	TestBackgroundRepairUnknownCommit
