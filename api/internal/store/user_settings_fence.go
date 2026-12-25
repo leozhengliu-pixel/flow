@@ -14,7 +14,7 @@ import (
 )
 
 // ErrSettingsSelection asks the handler to restore installed authorization
-// before running the original callback. No callback has run on this path.
+// before running the callback again after a rolled-back attempt.
 var ErrSettingsSelection = errors.New("personal settings require the installed selection")
 
 func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id string, payload any, mutate func(*domain.Bootstrap) error) error {
@@ -29,6 +29,7 @@ func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id s
 	}
 	called := false
 	err := s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+		called = false
 		if a.base.workspaceID != auth.workspaceID || a.source.Stamp().workspaceID != auth.workspaceID {
 			return ErrResourceAccessChanged
 		}
@@ -46,7 +47,7 @@ func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id s
 		}
 		expiry, err := lockEditorSessionExpiry(ctx, a.tx, session.token, id)
 		if errors.Is(err, ErrAuthExpired) {
-			return ErrAuthForbidden
+			return errors.Join(ErrAuthForbidden, err)
 		}
 		if err != nil {
 			return err
@@ -84,6 +85,9 @@ func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id s
 			}
 		}
 		if err := s.lockWriteAuthority(ctx, a.tx, auth, authzEpochShared); err != nil {
+			if errors.Is(err, ErrAuthForbidden) && auth.CheckDeadline() != nil {
+				return errors.Join(err, ErrAuthExpired)
+			}
 			return err
 		}
 		if callbackErr != nil {
@@ -105,6 +109,9 @@ func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id s
 		a.recordFenced = true
 		a.selectWorkspace = true
 		if err := a.commit(ctx, candidate); err != nil {
+			if errors.Is(err, ErrAuthForbidden) && !time.Now().Before(a.tx.familyDeadline) {
+				return errors.Join(err, ErrAuthExpired)
+			}
 			return err
 		}
 		s.publishMutation(ctx, workspace, event, realtime)

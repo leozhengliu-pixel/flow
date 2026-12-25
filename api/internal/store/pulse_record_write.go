@@ -55,6 +55,7 @@ func (s *SQLiteStore) writePulseRecord(ctx context.Context, workspace string, ba
 	called := false
 	var event domain.DomainEvent
 	err = s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+		called = false
 		event = domain.DomainEvent{}
 		if a.base.workspaceID != a.source.Stamp().workspaceID || batch != nil && a.base.workspaceID != batch.stamp.workspaceID {
 			return ErrResourceAccessChanged

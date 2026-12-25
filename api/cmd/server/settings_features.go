@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -33,21 +34,24 @@ func requestActor(s *server, r *http.Request) domain.User {
 
 func (s *server) getUserSettings(w http.ResponseWriter, r *http.Request) {
 	key := workspaceKey(r)
-	if s.coordinator != nil && s.store.SmallRecordWritesEnabled() {
-		if key == "" {
-			key = s.store.DefaultWorkspaceKey()
-		}
-		// A conditional no-op can also return a peer's newer row. Verify
-		// the selected workspace even when there was no local publication.
-		if key != "" && s.store.HasWorkspace(key) {
-			if err := s.store.RefreshInstalledMetadataSource(r.Context(), key); err != nil {
-				w.Header().Set("Retry-After", "1")
-				writeError(w, http.StatusServiceUnavailable, "Workspace is temporarily unavailable")
-				return
-			}
-		}
+	id := requestActor(s, r).ID
+	var settings domain.UserSettings
+	var ok bool
+	var err error
+	coordinated := s.coordinator != nil && s.store.SmallRecordWritesEnabled()
+	if coordinated && key == "" {
+		key = s.store.DefaultWorkspaceKey()
 	}
-	settings, ok, err := s.requestAccountSettings(r.Context(), key, requestActor(s, r).ID)
+	if coordinated && key != "" && s.store.HasWorkspace(key) && !s.store.InstalledWorkspaceCurrent(r.Context(), key) {
+		var read store.MetadataHydration
+		read, err = s.store.HydrateWorkspaceMetadata(r.Context(), key, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "userSettings", ID: id}}})
+		settings, ok = read.Data.UserSettings[id], err == nil
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		}
+	} else {
+		settings, ok, err = s.requestAccountSettings(r.Context(), key, id)
+	}
 	if err != nil {
 		respondMutationWithFallback(w, err, http.StatusOK, nil, "Could not read account settings")
 		return
@@ -112,7 +116,11 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := requestActor(s, r)
 	var updated domain.UserSettings
+	seen := patch["feedLastSeenTime"]
 	mutate := func(data *domain.Bootstrap) error {
+		if seen != nil {
+			patch["feedLastSeenTime"] = seen
+		}
 		if _, named := patch["username"]; named && workspaceIdentityErased(data, actor.ID) {
 			return store.ErrAuthForbidden
 		}
@@ -187,6 +195,11 @@ func (s *server) updateUserSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			return mutate(data)
 		})
+	}
+	if admitted != nil && !errors.Is(err, store.ErrCommitOutcomeUnknown) && errors.Is(err, store.ErrAuthExpired) {
+		clearSessionCookie(w, r)
+		writeError(w, http.StatusUnauthorized, "Your workspace session has expired")
+		return
 	}
 	if admitted != nil && errors.Is(err, store.ErrResourceAccessChanged) {
 		if !s.restartWrite(r, err) {
