@@ -970,10 +970,20 @@ func TestIssueRowWriteConcurrentWorkspaceWriter(t *testing.T) {
 			})
 			// With a separate read pool the first writer connection is
 			// requested immediately after the seed callback.
-			_, err := f.view.CreateWorkspaceWith(ctx, "Concurrent", "concurrent-create", "us", func(*domain.Bootstrap) error {
+			created, err := f.view.CreateWorkspaceWith(ctx, "Concurrent", "concurrent-create", "us", func(*domain.Bootstrap) error {
 				ready()
 				return nil
 			})
+			if err == nil {
+				key := created.Workspace.URLKey
+				t.Cleanup(func() {
+					cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					if err := f.view.DeleteWorkspace(cleanup, key); err != nil {
+						t.Error(err)
+					}
+				})
+			}
 			return err
 		}
 	}
