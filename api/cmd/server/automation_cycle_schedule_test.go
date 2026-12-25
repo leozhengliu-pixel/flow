@@ -1009,6 +1009,15 @@ func automationCycleScheduleCheckRows(t *testing.T, f automationCycleScheduleFix
 	}
 }
 
+func TestCycleScheduleInlineConversion(t *testing.T) {
+	f := automationCycleScheduleSetup(t)
+	now := time.Now().UTC()
+	// Reload a split schedule with team defaults before introducing a duplicate.
+	automationCycleScheduleSeed(t, f, automationCycleScheduleCase{schedule: "immediate", minimal: true}, now, false)
+	test := automationCycleScheduleCase{schedule: "duplicates", minimal: true}
+	automationCycleScheduleTick(t, f, test, now, false, f.data.Workspace.URLKey, "")
+}
+
 func TestCycleScheduleTickerOutcomes(t *testing.T) {
 	f := automationCycleScheduleSetup(t)
 	for _, reload := range []bool{false, true} {
