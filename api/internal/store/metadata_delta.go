@@ -232,6 +232,20 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			lockRoot = true
 		}
 	}
+	var rows []metadataRecordChange
+	if len(changed) > 0 && tx.expectedEpoch != nil {
+		var left, right domain.Bootstrap
+		for _, f := range changed {
+			reflect.ValueOf(&left).Elem().Field(f.index).Set(reflect.ValueOf(&before).Elem().Field(f.index))
+			reflect.ValueOf(&right).Elem().Field(f.index).Set(reflect.ValueOf(&after).Elem().Field(f.index))
+		}
+		var root map[string]json.RawMessage
+		rows, root, err = scaleRecordChanges(ctx, owner, left, right)
+		if err != nil {
+			return false, err
+		}
+		lockRoot = lockRoot || len(root) > 0 && tx.dialect != "sqlite"
+	}
 	if lockRoot {
 		err = tx.QueryRowContext(ctx, readRoot+fenceLock(tx, true), workspace).Scan(&previousID, &previousRoot)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -240,18 +254,6 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	}
 	if len(changed) > 0 {
 		if tx.expectedEpoch != nil {
-			var left, right domain.Bootstrap
-			for _, f := range changed {
-				reflect.ValueOf(&left).Elem().Field(f.index).Set(reflect.ValueOf(&before).Elem().Field(f.index))
-				reflect.ValueOf(&right).Elem().Field(f.index).Set(reflect.ValueOf(&after).Elem().Field(f.index))
-			}
-			rows, root, err := scaleRecordChanges(ctx, owner, left, right)
-			if err == nil && len(root) > 0 && tx.dialect != "sqlite" {
-				err = lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace)
-			}
-			if err != nil {
-				return false, err
-			}
 			tx.deltaInserts = map[metadataRecordKey]bool{}
 			defer func() { tx.deltaInserts = nil }()
 			var keys []RecordKey
@@ -410,26 +412,23 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	if previousID == after.Workspace.ID && bytes.Equal(previousRoot, raw) {
 		return true, nil
 	}
-	// Another write may have changed other fields of the document since it
-	// was read. Patch only these fields onto the locked document.
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT workspace_id,data FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&previousID, &previousRoot); err != nil {
-		return false, err
-	}
-	root, storedShapes = map[string]json.RawMessage{}, map[string]string{}
-	if err := json.Unmarshal(previousRoot, &root); err != nil {
-		return false, err
-	}
-	if manifest, ok := root[metadataCollectionsKey]; ok {
-		if err := json.Unmarshal(manifest, &storedShapes); err != nil {
+	// Only an unlocked read can have missed a concurrent root edit.
+	if !lockRoot {
+		if err := tx.QueryRowContext(ctx, readRoot+fenceLock(tx, true), workspace).Scan(&previousID, &previousRoot); err != nil {
 			return false, err
 		}
-	}
-	if raw, err = patchRoot(root, storedShapes); err != nil {
-		return false, err
+		root, storedShapes = map[string]json.RawMessage{}, map[string]string{}
+		if err := json.Unmarshal(previousRoot, &root); err != nil {
+			return false, err
+		}
+		if manifest, ok := root[metadataCollectionsKey]; ok {
+			if err := json.Unmarshal(manifest, &storedShapes); err != nil {
+				return false, err
+			}
+		}
+		if raw, err = patchRoot(root, storedShapes); err != nil {
+			return false, err
+		}
 	}
 	if len(raw) > s.maxStateBytes {
 		return false, fmt.Errorf("workspace state exceeds %d bytes", s.maxStateBytes)

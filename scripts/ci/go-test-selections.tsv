@@ -2500,6 +2500,7 @@ dialect	./internal/store	TestMetadataCommitStampPublication
 dialect	./internal/store	TestMetadataCommitWorkspaceIdentity
 dialect	./internal/store	TestMetadataDeltaEpochLockOrder
 dialect	./internal/store	TestMetadataDeltaLockOrderScope
+dialect	./internal/store	TestMetadataDeltaRootLockOnce
 dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes

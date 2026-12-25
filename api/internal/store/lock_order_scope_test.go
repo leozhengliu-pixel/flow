@@ -38,6 +38,51 @@ func checkRootBeforeDelete(t *testing.T, f scaleFixture, ws string) {
 	}
 }
 
+func TestMetadataDeltaRootLockOnce(t *testing.T) {
+	f, _, ws := lockOrderFixture(t)
+	epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := scaleColdTeamNative(t, f.SQLiteStore, ws)
+	for _, name := range []string{"workspace", "workspace and settings"} {
+		t.Run(name, func(t *testing.T) {
+			after := before
+			after.Workspace.Name += " changed"
+			if name == "workspace and settings" {
+				after.WorkspaceSettings.WelcomeMessage += " changed"
+			}
+			reads, locks := 0, 0
+			ctx := WithSQLStatementObserver(WithExpectedAuthzEpoch(WithColdWork(t.Context(), "root lock"), epoch), func(q string) {
+				if strings.Contains(q, "FROM workspace_states WHERE workspace_key=?") {
+					reads++
+					if strings.Contains(q, "FOR UPDATE") {
+						locks++
+					}
+				}
+			})
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err := checkExpectedAuthzEpoch(ctx, tx, f.data.Workspace.ID); err != nil {
+				t.Fatal(err)
+			}
+			if written, err := f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after); err != nil || !written {
+				t.Fatalf("write delta: written=%t err=%v", written, err)
+			}
+			if f.dialect == "sqlite" {
+				if locks != 0 || name == "workspace and settings" && reads != 1 {
+					t.Fatalf("root reads=%d locks=%d", reads, locks)
+				}
+			} else if locks != 1 {
+				t.Fatalf("root locks=%d, want one", locks)
+			}
+		})
+	}
+}
+
 func TestMetadataDeltaLockOrderScope(t *testing.T) {
 	for _, action := range []string{"edit", "project", "insert conflict", "peer insert", "remove"} {
 		t.Run(action, func(t *testing.T) {
