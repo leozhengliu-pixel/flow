@@ -270,7 +270,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_create_session.go":               "3ec8a19c177bc25ad90d3cb64571b18eb05f6a4e056a7bd35a2250299bbf1cd2",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
-		"issue_update_targets.go":               "e4af948df68e5fe37b427de332641dc51511b1348ba53056e200e45e54b5d01b",
+		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",
 		"account_read.go":                       "a3778caaf862c41e4211c7e0685d0a2797219e96227dfc828b769ae110699512",
 		"application_access.go":                 "0230ddd7217a5f116728f81bc8d8f8985a56ce44b263a746465ae3e12b006c13",
 		// The record check moved to record_json_check.go. Origins and selections are unchanged.

@@ -432,9 +432,11 @@ func (s *server) createIssueRecord(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Preserve target access errors before reporting an invalid state. The
-	// writer rechecks the team's workflow against its own snapshot.
-	if installed != nil && input.StateID != nil && input.TeamID != "" {
-		unknown, err := installed.UnknownIssueCreateState(r.Context(), *input.StateID)
+	// writer rechecks the team's workflow against its own snapshot. Inputs it
+	// refuses before the state keep their own answer.
+	if installed != nil && input.StateID != nil && input.TeamID != "" && input.TemplateID == "" && strings.TrimSpace(input.Title) != "" &&
+		input.DescriptionData == nil && input.DescriptionState == nil && input.ContentState == nil {
+		unknown, err := installed.UnknownIssueCreateState(r.Context(), input.TeamID, *input.StateID)
 		if err != nil {
 			issueRecordsError(w, err)
 			return

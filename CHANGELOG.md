@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Creating an issue answers a workflow state of another team like an unknown state, and reports an empty title or an archived team first, as before.
 - Background project progress updates keep the Projects page on its 30-second issue refresh cooldown while real project edits still refresh immediately.
 - Fallback comment notification preimage checks batch-lock deliveries and notifications in primary-key order on MySQL and PostgreSQL.
 - Comment notification fallback checks compare notification payloads in Go so upgraded SQLite TEXT rows do not fail with 409 Conflict.
