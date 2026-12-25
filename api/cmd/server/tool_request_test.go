@@ -143,6 +143,17 @@ func TestToolRequestCredentialCheck(t *testing.T) {
 	if _, err := s.callFlowTool(t.Context(), actor, "list_issues", map[string]any{}); err == nil || err.Error() != "credential access was revoked" {
 		t.Fatalf("missing credential: %v", err)
 	}
+	grant := &agentRunGrant{run: store.AgentRun{WorkspaceKey: actor.WorkspaceKey}, principal: agentRunPrincipal{Mode: agentRunModeUser, UserID: actor.User.ID}}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+	_, _, err := s.callAgentRunToolOnce(r, grant, "list_issues", nil)
+	if err = publicToolError(ctx, "list_issues", err); err == nil || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("run credential read: %v", err)
+	}
+	grant.principal.UserID = "missing"
+	_, _, err = s.callAgentRunToolOnce(r.WithContext(t.Context()), grant, "list_issues", nil)
+	if err == nil || err.Error() != "the run's user or application no longer has access" {
+		t.Fatalf("missing run user: %v", err)
+	}
 }
 
 func TestToolRequestWriteRefusal(t *testing.T) {

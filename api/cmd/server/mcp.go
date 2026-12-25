@@ -682,7 +682,7 @@ func (s *server) callMCPRunTool(w http.ResponseWriter, r *http.Request, id any, 
 			_, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
 			current, authErr := s.authenticateAgentRunToken(r.Context(), strings.TrimSpace(token))
 			if authErr != nil || current.run.ID != grant.run.ID || !current.allows(s, tool, readonly) {
-				err = fmt.Errorf("the run's user or application no longer has access")
+				err = toolAccessError(authErr, errors.New("the run's user or application no longer has access"))
 			} else {
 				result, changes, err = s.callAgentRunTool(r, current, tool.Name, args)
 			}
