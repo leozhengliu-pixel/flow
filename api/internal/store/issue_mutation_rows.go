@@ -128,7 +128,7 @@ func (r *issueMutationRows) load(ctx context.Context, ids []string, lock bool) (
 				size += headers[end].size
 				end++
 			}
-			if err := r.payloads(ctx, headers[next:end], size, result); err != nil {
+			if err := r.payloads(ctx, headers[next:end], size, result, lock); err != nil {
 				return nil, err
 			}
 			next = end
@@ -138,6 +138,15 @@ func (r *issueMutationRows) load(ctx context.Context, ids []string, lock bool) (
 		return nil, err
 	}
 	return result, nil
+}
+
+// A changed count or size still means the admitted read was incomplete.
+// Retry only when the next statement could have seen a different commit.
+func (r *issueMutationRows) incomplete(locked bool) error {
+	if !locked && r.tx.readCommitted {
+		return errors.Join(ErrConcurrentWrite, io.ErrUnexpectedEOF)
+	}
+	return io.ErrUnexpectedEOF
 }
 
 func (r *issueMutationRows) headers(ctx context.Context, ids []string, lock bool) ([]issueMutationRowHeader, error) {
@@ -184,7 +193,11 @@ func (r *issueMutationRows) headers(ctx context.Context, ids []string, lock bool
 			rows.Close()
 			return nil, err
 		}
-		if !id.Valid || !size.Valid || int64(len(id.String)) > maximum.Int64 || int64(len(headers)) >= count.Int64 || size.Int64 < 0 {
+		if !id.Valid || int64(len(headers)) >= count.Int64 {
+			rows.Close()
+			return nil, r.incomplete(false)
+		}
+		if !size.Valid || int64(len(id.String)) > maximum.Int64 || size.Int64 < 0 {
 			rows.Close()
 			return nil, io.ErrUnexpectedEOF
 		}
@@ -206,12 +219,12 @@ func (r *issueMutationRows) headers(ctx context.Context, ids []string, lock bool
 		return nil, ErrConcurrentWrite
 	}
 	if int64(len(headers)) != count.Int64 {
-		return nil, io.ErrUnexpectedEOF
+		return nil, r.incomplete(false)
 	}
 	return headers, nil
 }
 
-func (r *issueMutationRows) payloads(ctx context.Context, headers []issueMutationRowHeader, size int64, result map[string]storedIssueRecord) error {
+func (r *issueMutationRows) payloads(ctx context.Context, headers []issueMutationRowHeader, size int64, result map[string]storedIssueRecord, locked bool) error {
 	if len(headers) == 0 || len(headers) > issueMutationRowsBatchSize || size < 0 || uint64(size) > (uint64(metadataWorkBytes())-(64<<10)-uint64(len(headers))*512)/3 {
 		return ErrMetadataWorkBudget
 	}
@@ -250,7 +263,15 @@ func (r *issueMutationRows) payloads(ctx context.Context, headers []issueMutatio
 			rows.Close()
 			return err
 		}
-		if ordinal != len(bodies) || ordinal >= len(headers) || !rowBytes.Valid || rowBytes.Int64 != headers[ordinal].size || int64(len(body)) != headers[ordinal].size {
+		if ordinal < len(bodies) || ordinal >= len(headers) || !rowBytes.Valid {
+			rows.Close()
+			return io.ErrUnexpectedEOF
+		}
+		if ordinal != len(bodies) || rowBytes.Int64 != headers[ordinal].size {
+			rows.Close()
+			return r.incomplete(locked)
+		}
+		if int64(len(body)) != headers[ordinal].size {
 			rows.Close()
 			return io.ErrUnexpectedEOF
 		}
@@ -260,7 +281,7 @@ func (r *issueMutationRows) payloads(ctx context.Context, headers []issueMutatio
 		return err
 	}
 	if len(bodies) != len(headers) {
-		return io.ErrUnexpectedEOF
+		return r.incomplete(locked)
 	}
 	rawCost := uint64(len(bodies))*uint64(reflect.TypeFor[[]byte]().Size())*2 + 4096
 	for _, body := range bodies {

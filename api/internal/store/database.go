@@ -160,6 +160,7 @@ type sqlTx struct {
 	// Only native read-only network transactions with explicitly requested
 	// snapshot isolation. Keep manually wrapped or moving readers conservative.
 	repeatableRead      bool
+	readCommitted       bool
 	dialect             string
 	maxTransactionBytes int
 	writtenBytes        int
@@ -1114,6 +1115,10 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	read.releaseConn = release
 	read.readOnly = options != nil && options.ReadOnly
 	read.repeatableRead = (d.dialect == "mysql" || d.dialect == "postgres") && read.readOnly && options.Isolation == sql.LevelRepeatableRead
+	// PostgreSQL record writes use the default isolation. MySQL requests
+	// read committed explicitly.
+	read.readCommitted = d.dialect == "postgres" && (options == nil || options.Isolation == sql.LevelDefault) ||
+		d.dialect != "sqlite" && options != nil && options.Isolation == sql.LevelReadCommitted
 	read.watchMySQLRead(options)
 	return read, nil
 }
