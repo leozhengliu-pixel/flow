@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Discussion writes stop work-budget retries once the callback starts instead of holding duplicate leases across retries.
 - Comment writes on sub-team and shared issues read split team policy rows directly instead of slicing the workspace root under READ COMMITTED.
 - Removing a comment thread subscription succeeds when another person updated subscriptions on the same thread concurrently.
 - Policy rows read under READ COMMITTED are no longer inserted into the shared snapshot policy cache.

@@ -76,9 +76,9 @@ func (s *SQLiteStore) writeDiscussion(ctx context.Context, workspace, eventType 
 	ctx = withIssueRecordWriteAdmission(ctx, s)
 	var committed *discussionCommit
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
-		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, _ func()) error {
+		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, stopWorkRetry func()) error {
 			var err error
-			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate)
+			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
 			if sqliteBusy(err) {
 				return errors.Join(ErrConcurrentWrite, err)
 			}
@@ -105,7 +105,7 @@ type discussionCommit struct {
 	metadata bool
 }
 
-func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventType string, payload any, write *DiscussionWrite, mutate func(*domain.Bootstrap) (string, error)) (_ *discussionCommit, err error) {
+func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventType string, payload any, write *DiscussionWrite, mutate func(*domain.Bootstrap) (string, error), stopWorkRetry func()) (_ *discussionCommit, err error) {
 	attempt := &boundedDiscussionAttempt{owner: &ResourceRead{store: s}, data: &domain.Bootstrap{}}
 	kept := false
 	defer func() {
@@ -190,6 +190,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		return nil, ErrDiscussionWriteUnsupported
 	}
 	kept = true
+	stopWorkRetry()
 	data.IssueReaders = readers.readers
 	aggregate, err := tx.mutateWithIssueInbox(data, mutate)
 	data.FormerMembers, data.IssueReaders = nil, nil
