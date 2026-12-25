@@ -169,7 +169,7 @@ func TestProjectScopedSummaryRotation(t *testing.T) {
 				wantStamp = policyBefore
 			}
 			if !knownBefore || !known || stamp != wantStamp || source.behind.Load() == exact || (source.Stamp().revision >= 0) != exact {
-				t.Fatalf("inconsistent policy and source, want exact=%t", exact)
+				t.Fatalf("inconsistent policy and source, want exact=%t: policy=%+v want=%+v known=%t/%t source=%+v behind=%t", exact, stamp, wantStamp, knownBefore, known, source.Stamp(), source.behind.Load())
 			}
 			image, err := source.Select(ctx, MetadataRecordScope{Read: []RecordKey{{"users", actor.ID}}}, 1<<20)
 			if err != nil || !resourceWireEqual(image.Viewer, wantViewer) || len(image.Users) != 1 || !resourceWireEqual(image.Users[0], actor) {

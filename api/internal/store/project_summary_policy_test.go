@@ -24,9 +24,10 @@ func TestProjectScopedSummaryNextPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		exact := known && pinned.Stamp().revision >= 0 && pinned.Stamp() != stamp && !pinned.behind.Load()
+		source, behind := pinned.Stamp(), pinned.behind.Load()
 		pinned.Release()
 		if !exact {
-			t.Fatal("need current logical source and an older resident policy")
+			t.Fatalf("edit %d: need a current source and an older policy: source=%+v behind=%t policy=%+v known=%t", i, source, behind, stamp, known)
 		}
 		fresh := coldIncrementalReloadedView(t, f, ws)
 		want, ok := fresh.IssueAccessMetadata(ctx, ws)
