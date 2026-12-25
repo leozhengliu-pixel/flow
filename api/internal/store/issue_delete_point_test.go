@@ -137,6 +137,43 @@ func TestIssueDeleteSessionCoordinated(t *testing.T) {
 	f.check(t, 2, 1)
 }
 
+func TestIssueDeleteSessionMetadataChange(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	ws := f.data.Workspace.URLKey
+	before, epoch, err := f.store.accessStampAndEpoch(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.MutateWorkspace(WithColdWork(t.Context(), "workspace name fixture"), ws, "test.workspace_name", "", nil, func(data *domain.Bootstrap) error {
+		data.Workspace.Name += " updated"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, current, err := f.store.accessStampAndEpoch(t.Context(), ws)
+	if err != nil || before.workspaceID != after.workspaceID || before.revision == after.revision || current != epoch {
+		t.Fatalf("expected only the metadata revision to change: %v", err)
+	}
+	if rolloutCollectionShapes(t, f.store, ws)["trash"] != "array" {
+		t.Fatal("expected record-backed trash")
+	}
+	// Keep the session that was bound before the unrelated write.
+	coordinated := f.coordinated
+	if err := f.remove(f.ctx, func(*domain.Bootstrap) error {
+		if !f.store.writeMu.TryLock() {
+			return errors.New("record-backed trash used the family writer")
+		}
+		f.store.writeMu.Unlock()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.coordinated - coordinated; got != 1 {
+		t.Fatalf("delete attempts=%d", got)
+	}
+	f.check(t, 1, 1)
+}
+
 func TestIssueDeleteSessionAuthority(t *testing.T) {
 	f := newIssueDeleteFixture(t, nil)
 	actor := f.data.Viewer

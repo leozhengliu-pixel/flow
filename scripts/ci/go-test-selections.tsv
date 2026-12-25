@@ -2163,6 +2163,7 @@ dialect	./internal/store	TestIssueDeleteSessionAssociationFallback
 dialect	./internal/store	TestIssueDeleteSessionAuthority
 dialect	./internal/store	TestIssueDeleteSessionCoordinated
 dialect	./internal/store	TestIssueDeleteSessionInstallFailure
+dialect	./internal/store	TestIssueDeleteSessionMetadataChange
 dialect	./internal/store	TestIssueDeleteSessionReleaseFailure
 dialect	./internal/store	TestIssueDeleteSessionRevokedDuringCallback
 dialect	./internal/store	TestIssueDeleteSessionRevokedOnFallback
