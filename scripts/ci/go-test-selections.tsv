@@ -2537,6 +2537,7 @@ dialect	./internal/store	TestMySQLNativeJSONBoundary
 dialect	./internal/store	TestNativeByteWork
 dialect	./internal/store	TestNativeCommentEpochRetry
 dialect	./internal/store	TestNativeCommentFallbackPreimageAcceptsSQLiteTextNotification
+dialect	./internal/store	TestNativeCommentFallbackPreimageLocksInMySQLPrimaryOrder
 dialect	./internal/store	TestNativeCommentMySQLNotificationLockBounds
 dialect	./internal/store	TestNativeCommentNotificationBoundary
 dialect	./internal/store	TestNativeCommentSnapshot
