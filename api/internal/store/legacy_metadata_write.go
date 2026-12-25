@@ -269,8 +269,10 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 	if len(conflicts) > 0 {
 		return nil, &metadataConflictError{keys: conflicts}
 	}
-	if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
-		return nil, err
+	if tx.dialect == "sqlite" {
+		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return nil, err
+		}
 	}
 	// With no affected progress, a point plan only persists callback edits.
 	if progress != nil && (progressProjects || projects != nil && projects.point == nil) {
@@ -464,6 +466,21 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			slowNames = append(slowNames, field.field.name)
 		}
 		transitions = nil
+	}
+	// A slow field or layout transition can replace the root. Rebase
+	// already holds metadata rows, so only try a late root without waiting.
+	if tx.expectedEpoch != nil && tx.dialect != "sqlite" {
+		if len(slowNames)+len(sessionComplete)+len(inlineComplete)+len(transitions) > 0 {
+			if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=?"+tx.metadataRootLock(), workspace); err != nil {
+				return nil, deleteLockError(err)
+			}
+			if _, err := tx.lockRecordVersions(workspace, []RecordKey{{"@core", "root"}}, true); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return nil, err
+		}
 	}
 	for _, field := range plan.fields {
 		if field.full || !field.persist {
@@ -1007,6 +1024,14 @@ func (p *legacyMetadataWritePlan) headers(ctx context.Context, f *legacyMetadata
 }
 
 func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataWriteField) error {
+	// Whole fields and changes to the relative order of existing rows
+	// can write records with unchanged payloads, including parent markers.
+	pending := p.tx.expectedEpoch != nil && p.tx.dialect != "sqlite"
+	if pending && (f.full || !slices.IsSorted(f.order)) {
+		if err := lockMetadataRowsBeforeEpoch(ctx, p.tx, p.workspace, "field=?", f.field.name); err != nil {
+			return err
+		}
+	}
 	if handled, err := p.rebaseProjectUpdateScheduleParentMap(ctx, f); handled || err != nil {
 		return err
 	}
@@ -1015,7 +1040,7 @@ func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataW
 	}
 	order := make([]int, 0, len(f.rows))
 	for i, row := range f.rows {
-		if (row.changed || row.forced) && row.before.typ != nil && (row.next.typ != nil || p.tx.expectedEpoch != nil) {
+		if (row.changed || row.forced) && (row.before.typ != nil || pending) && (row.next.typ != nil || p.tx.expectedEpoch != nil) {
 			order = append(order, i)
 		}
 	}
@@ -1028,7 +1053,7 @@ func (p *legacyMetadataWritePlan) rebase(ctx context.Context, f *legacyMetadataW
 	sort.SliceStable(order, func(i, j int) bool { return keyOf(f.rows[order[i]]) < keyOf(f.rows[order[j]]) })
 	var conflicts []metadataRecordKey
 	for _, i := range order {
-		if f.rows[i].next.typ == nil {
+		if f.rows[i].next.typ == nil || f.rows[i].before.typ == nil {
 			if _, err := lockRecordRows(ctx, p.tx, p.workspace, []RecordKey{{f.field.name, keyOf(f.rows[i])}}, true); err != nil {
 				return err
 			}
