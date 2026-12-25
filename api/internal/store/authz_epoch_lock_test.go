@@ -24,7 +24,8 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		t.Fatal("SQLite has no row locks")
 	}
 	for _, dialect := range []string{"postgres", "mysql"} {
-		if authzEpochLockClause(dialect, authzEpochShared) != " FOR SHARE" || authzEpochLockClause(dialect, authzEpochExclusive) != " FOR UPDATE" {
+		if authzEpochLockClause(dialect, authzEpochShared) != " FOR SHARE" || authzEpochLockClause(dialect, authzEpochExclusive) != " FOR UPDATE" ||
+			authzEpochLockClause(dialect, authzEpochSharedNoWait) != " FOR SHARE NOWAIT" || authzEpochLockClause(dialect, authzEpochExclusiveNoWait) != " FOR UPDATE NOWAIT" {
 			t.Fatalf("%s lock clauses changed", dialect)
 		}
 	}
@@ -56,10 +57,11 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 		// Attachments persist synthesized grants exclusively. Registering a
 		// member also changes policy. Neither path upgrades a shared holder.
 		"smallRecordAttempt.lockAttachmentEpoch": `exclusive := lock != "" && lock == a.lock`,
-		"projectResourceFence.lockPolicy":        "epochLock = a.lock",
+		"projectResourceFence.lockPolicy":        "mode = authzEpochExclusiveNoWait",
 		"projectResourceFence.lockRegistration":  "lock := a.shareLock",
-		"projectArchiveFence.lock":               "a.authorizationEpoch(ctx, a.shareLock)",
-		"projectCreateFence.lock":                "a.authorizationEpoch(ctx, a.lock)",
+		"projectArchiveFence.lock":               "a.lockProjectEpoch(ctx, f.epoch, authzEpochSharedNoWait)",
+		"projectCreateFence.lock":                "a.lockProjectEpoch(ctx, f.auth.epoch, authzEpochExclusiveNoWait)",
+		"smallRecordAttempt.lockProjectEpoch":    "a.authorizationEpoch(ctx, authzEpochLockClause(a.tx.dialect, mode))",
 		"workflowNotifyRecipient.stage":          "a.authorizationEpoch(ctx, a.shareLock)",
 		// Attachment writes.
 		"smallRecordAttempt.checkAuthorization": "authzEpochLockClause(a.tx.dialect, authzEpochShared)",
@@ -126,7 +128,7 @@ func TestAuthzEpochLockSiteInventory(t *testing.T) {
 					}
 				}
 			}
-			if strings.Contains(body, ".authorizationEpoch(") {
+			if strings.Contains(body, ".authorizationEpoch(") || strings.Contains(body, ".lockProjectEpoch(") {
 				foundCallers[key] = true
 				want, ok := authorizationEpochCallers[key]
 				if !ok {

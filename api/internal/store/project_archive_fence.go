@@ -362,18 +362,8 @@ func (f *projectArchiveFence) lock(ctx context.Context, a *smallRecordAttempt, k
 	if err := fenceFieldVersions(a.tx, a.workspace, []string{"teams", "teamSettings", "projectStatuses"}, f.fields); err != nil {
 		return err
 	}
-	if !f.epoch.Valid {
-		if err := a.reserveAuthorizationEpoch(ctx, false); err != nil {
-			return err
-		}
-		f.epoch.Valid = true
-	}
-	epoch, err := a.authorizationEpoch(ctx, a.shareLock)
-	if err != nil {
+	if err := a.lockProjectEpoch(ctx, f.epoch, authzEpochSharedNoWait); err != nil {
 		return err
-	}
-	if epoch != f.epoch {
-		return ErrConcurrentWrite
 	}
 	return checkRecordJournalCoverage(ctx, a.tx, a.workspace)
 }

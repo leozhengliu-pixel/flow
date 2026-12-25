@@ -587,41 +587,44 @@ func (f *projectResourceFence) lockRecords(ctx context.Context, a *smallRecordAt
 	})
 }
 
+// Project fences hold root and directory versions. A policy writer may
+// still need those counters, so release the fence and retry a busy epoch.
+func (a *smallRecordAttempt) lockProjectEpoch(ctx context.Context, expected sql.NullInt64, mode authzEpochLock) error {
+	if !expected.Valid {
+		if a.tx.dialect != "sqlite" {
+			return retryMissingEpoch(ctx, a.tx, a.base.workspaceID)
+		}
+		if err := a.reserveAuthorizationEpoch(ctx, mode == authzEpochExclusiveNoWait); err != nil {
+			return err
+		}
+		expected.Valid = true
+	}
+	epoch, err := a.authorizationEpoch(ctx, authzEpochLockClause(a.tx.dialect, mode))
+	if err != nil {
+		return workflowLockError(a.tx, err)
+	}
+	if !epoch.Valid {
+		return ErrRecordJournalCoverage
+	}
+	if epoch != expected {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
 // lockPolicy locks the authorization epochs last and checks what they cover.
 func (f *projectResourceFence) lockPolicy(ctx context.Context, a *smallRecordAttempt, actor domain.Bootstrap) error {
 	return a.tx.measureWriteLock(ctx, func() error {
-		inserting := f.member != nil && f.member.insert
+		mode := authzEpochSharedNoWait
+		if f.member != nil && f.member.insert {
+			mode = authzEpochExclusiveNoWait
+		}
 		if authority := writeAuthorityFrom(ctx); f.summarySnapshot && authority != nil {
-			mode := authzEpochShared
-			if inserting {
-				mode = authzEpochExclusive
-			}
 			if err := a.store.lockWriteAuthority(ctx, a.tx, authority, mode); err != nil {
-				return err
+				return workflowLockError(a.tx, err)
 			}
-		} else {
-			if !f.epoch.Valid {
-				// A locking SELECT cannot protect a missing epoch. Reserve the
-				// initial value and then check the winner of a simultaneous insert.
-				if err := a.reserveAuthorizationEpoch(ctx, inserting); err != nil {
-					return err
-				}
-				f.epoch.Valid = true
-			}
-			epochLock := a.shareLock
-			if inserting {
-				epochLock = a.lock
-			}
-			epoch, err := a.authorizationEpoch(ctx, epochLock)
-			if err != nil {
-				return err
-			}
-			if !epoch.Valid {
-				return ErrRecordJournalCoverage
-			}
-			if epoch != f.epoch {
-				return ErrConcurrentWrite
-			}
+		} else if err := a.lockProjectEpoch(ctx, f.epoch, mode); err != nil {
+			return err
 		}
 		if err := f.lockRegistration(ctx, a); err != nil {
 			return err

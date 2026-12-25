@@ -28,6 +28,7 @@ const (
 	// would deadlock on the upgrade, so they take it exclusively up front.
 	authzEpochExclusive
 	authzEpochSharedNoWait
+	authzEpochExclusiveNoWait
 )
 
 // authzEpochLockClause is the row-lock suffix of an epoch read. SQLite has
@@ -38,6 +39,8 @@ func authzEpochLockClause(dialect string, mode authzEpochLock) string {
 		return ""
 	case mode == authzEpochSharedNoWait:
 		return " FOR SHARE NOWAIT"
+	case mode == authzEpochExclusiveNoWait:
+		return " FOR UPDATE NOWAIT"
 	case mode == authzEpochExclusive:
 		return " FOR UPDATE"
 	default:
