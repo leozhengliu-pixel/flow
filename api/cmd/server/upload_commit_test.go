@@ -256,7 +256,7 @@ func TestExpiredUploadAttachmentCommit(t *testing.T) {
 	}
 	s.store.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
 	_, err := s.finalizeMCPAttachmentUpload(ctx, actor, data, map[string]any{"document": doc.ID, "assetUrl": "/uploads/" + u.ObjectKey})
-	if !errors.Is(err, driver.ErrBadConn) {
+	if !errors.Is(err, driver.ErrBadConn) || !errors.Is(err, store.ErrCommitOutcomeUnknown) {
 		t.Fatalf("finalize: %v", err)
 	}
 	clock := fileUploadNow

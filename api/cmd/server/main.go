@@ -2056,19 +2056,19 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	objectKey := fmt.Sprintf("workspace_logo_%s_%s%s", data.Workspace.ID, idgen.Stamp(), extension)
 	size, err := storage.Put(r.Context(), objectKey, bytes.NewReader(payload), contentType)
 	if err != nil {
-		_ = storage.Delete(r.Context(), objectKey)
+		_ = deleteStoredFile(r.Context(), storage, objectKey)
 		writeError(w, http.StatusInternalServerError, "logo upload failed")
 		return
 	}
 	if size != int64(len(payload)) {
-		_ = storage.Delete(r.Context(), objectKey)
+		_ = deleteStoredFile(r.Context(), storage, objectKey)
 		writeError(w, http.StatusInternalServerError, "logo upload incomplete")
 		return
 	}
 	// The owner row makes the object this workspace's logo (owned_images.go).
 	owner := store.FileUpload{WorkspaceKey: data.Workspace.URLKey, UserID: requestActor(s, r).ID, ObjectKey: objectKey, Filename: "logo" + extension, ContentType: contentType, ActualSize: size, Purpose: store.FileUploadPurposeWorkspaceLogo}
 	if err := s.store.RecordStoredUpload(r.Context(), owner, time.Now().UTC()); err != nil {
-		_ = storage.Delete(r.Context(), objectKey)
+		discardFailedUpload(r.Context(), storage, key, objectKey, err)
 		writeStoreFailure(w, err, "logo upload failed")
 		return
 	}
@@ -2076,8 +2076,12 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	data.Workspace.LogoURL = "/uploads/" + objectKey
 	updated, err := s.store.UpdateWorkspace(r.Context(), key, data.Workspace)
 	if err != nil {
-		_ = storage.Delete(r.Context(), objectKey)
-		_ = s.store.DeleteStoredUpload(r.Context(), objectKey)
+		if uploadCleanupAllowed(r.Context(), key, objectKey, err) {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			_ = storage.Delete(cleanup, objectKey)
+			_ = s.store.DeleteStoredUpload(cleanup, objectKey)
+		}
 	} else {
 		s.deleteWorkspaceLogoObject(r.Context(), data.Workspace, previous)
 	}
@@ -5937,7 +5941,7 @@ func (s *server) createAttachment(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		_ = storage.Delete(r.Context(), safeName)
+		discardFailedUpload(r.Context(), storage, workspaceKey(r), safeName, err)
 	}
 	respondMutation(w, err, http.StatusCreated, attachment)
 }

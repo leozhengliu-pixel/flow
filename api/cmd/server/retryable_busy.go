@@ -66,6 +66,14 @@ func writeStoreBusy(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 		return true
 	}
+	if store.MayHaveCommitted(err) {
+		if errors.Is(err, store.ErrWriteLockBusy) {
+			writeError(w, http.StatusServiceUnavailable, "The workspace is busy saving other changes")
+		} else {
+			(&metadataReadGate{}).busy(w, retryAfter)
+		}
+		return true
+	}
 	noteWriteRefusal(w, err)
 	noteCreateReceiptRefusal(w, err)
 	if errors.Is(err, store.ErrWriteLockBusy) {
@@ -89,6 +97,10 @@ const metadataWorkRefusedMessage = "The server cannot take on this change right 
 func writeMetadataWorkRefused(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, store.ErrMetadataWorkBudget) {
 		return false
+	}
+	if store.MayHaveCommitted(err) {
+		writeError(w, http.StatusServiceUnavailable, "The server could not confirm this change")
+		return true
 	}
 	noteWriteRefusal(w, err)
 	setRetryAfter(w, busyDeadlineRetryAfter)

@@ -98,13 +98,13 @@ func (s *server) uploadOAuthApplicationIcon(w http.ResponseWriter, r *http.Reque
 	objectKey := fmt.Sprintf("oauth_app_icon_%s%s", idgen.Stamp(), extension)
 	size, err := storage.Put(r.Context(), objectKey, bytes.NewReader(payload), contentType)
 	if err != nil || size != int64(len(payload)) {
-		_ = storage.Delete(r.Context(), objectKey)
+		_ = deleteStoredFile(r.Context(), storage, objectKey)
 		writeError(w, http.StatusInternalServerError, "icon upload failed")
 		return
 	}
 	owner := store.FileUpload{WorkspaceKey: workspace.Workspace.URLKey, UserID: requestActor(s, r).ID, ObjectKey: objectKey, Filename: "icon" + extension, ContentType: contentType, ActualSize: size, Purpose: store.FileUploadPurposeOAuthAppIcon}
 	if err := s.store.RecordStoredUpload(r.Context(), owner, time.Now().UTC()); err != nil {
-		_ = storage.Delete(r.Context(), objectKey)
+		discardFailedUpload(r.Context(), storage, owner.WorkspaceKey, objectKey, err)
 		writeStoreFailure(w, err, "icon upload failed")
 		return
 	}

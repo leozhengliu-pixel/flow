@@ -182,7 +182,7 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 	objectKey := codingArtifactObjectPrefix + grant.SessionID + "_" + artifactID + upload.extension
 	size, err := storage.Put(r.Context(), objectKey, bytes.NewReader(upload.content), upload.contentType)
 	if err != nil || size != int64(len(upload.content)) {
-		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
+		_ = deleteStoredFile(r.Context(), storage, objectKey)
 		writeAPIError(w, http.StatusServiceUnavailable, apiErrorUnavailable, "Could not store the artifact")
 		return
 	}
@@ -197,8 +197,8 @@ func (s *server) codingRuntimeUploadArtifact(w http.ResponseWriter, r *http.Requ
 		SizeBytes:   size,
 		CreatedAt:   time.Now().UTC(),
 	}
-	if err := s.store.AddCodingArtifact(context.WithoutCancel(r.Context()), workspace, artifact, objectKey); err != nil {
-		_ = storage.Delete(context.WithoutCancel(r.Context()), objectKey)
+	if err := s.store.AddCodingArtifact(r.Context(), workspace, artifact, objectKey); err != nil {
+		discardFailedUpload(r.Context(), storage, workspace, objectKey, err)
 		if !writeReceiverConflict(w, err) {
 			writeAPIStoreFailure(w, err, "Could not record the artifact")
 		}

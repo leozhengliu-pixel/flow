@@ -341,7 +341,7 @@ func (s *server) createMCPAttachment(ctx context.Context, actor mcpActor, data d
 	attachment := domain.Attachment{Title: title, Subtitle: stringArg(args, "subtitle"), URL: "/uploads/" + key, ContentType: contentType, Size: size}
 	result, err := s.attachMCPFile(ctx, actor, target, editable, attachment, insert, args)
 	if err != nil {
-		_ = storage.Delete(context.WithoutCancel(ctx), key)
+		discardFailedUpload(ctx, storage, actor.WorkspaceKey, key, err)
 	}
 	return result, err
 }
