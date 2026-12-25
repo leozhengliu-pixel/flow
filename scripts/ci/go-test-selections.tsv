@@ -2506,6 +2506,7 @@ dialect	./internal/store	TestLoopContractParentContention
 dialect	./internal/store	TestLoopContractPeerChatPreviousValues
 dialect	./internal/store	TestLoopContractRechecksAfterCoordination
 dialect	./internal/store	TestLoopContractRecoversMissingPublication
+dialect	./internal/store	TestLoopContractRecoveryRace
 dialect	./internal/store	TestLoopContractRejectsCommit
 dialect	./internal/store	TestLoopEventPeerEntities
 dialect	./internal/store	TestLoopEventPeerStampStatements
