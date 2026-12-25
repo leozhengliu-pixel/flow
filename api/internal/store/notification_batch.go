@@ -294,7 +294,11 @@ func (s *SQLiteStore) BatchReadableNotificationRecords(ctx context.Context, q No
 			targets := slices.DeleteFunc(page, func(n notificationTarget) bool { return leaveOut[n.id] })
 			updated += len(targets)
 			skip := func(n notificationTarget) bool {
-				return !n.needed || markRead && observed[n.contentRecordKey] != n.occurrence
+				if markRead && n.needed && observed[n.contentRecordKey] != n.occurrence {
+					updated--
+					return true
+				}
+				return !n.needed
 			}
 			targets = slices.DeleteFunc(targets, skip)
 			if len(targets) > 0 {

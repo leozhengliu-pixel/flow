@@ -38,7 +38,7 @@ func writeRealtimeRetry(w http.ResponseWriter, err error) bool {
 	// A policy source that kept moving while access was resolved is no
 	// denial either: the client reconnects from its cursor and resolves again.
 	// So does one whose change found no room for its metadata.
-	if !databaseReadUnavailable(err) && !errors.Is(err, store.ErrEventAccessStale) && !errors.Is(err, store.ErrMetadataWorkBudget) {
+	if !databaseReadUnavailable(err) && !errors.Is(err, store.ErrEventAccessStale) && !errors.Is(err, store.ErrResourceAccessChanged) && !errors.Is(err, store.ErrMetadataWorkBudget) {
 		return false
 	}
 	requestRealtimeRetry(w)
