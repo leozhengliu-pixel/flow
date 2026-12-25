@@ -2,9 +2,7 @@ package store
 
 import (
 	"bytes"
-	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"maps"
 	"slices"
@@ -371,57 +369,88 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 	if len(raw) == 0 {
 		return nil
 	}
-	query := "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?"
-	if tx.dialect != "sqlite" {
-		query += " FOR UPDATE"
+	table, order := "workspace_content_records", "id"
+	switch tx.dialect {
+	case "mysql":
+		table += " FORCE INDEX (PRIMARY)"
+		order += " FOR UPDATE"
+	case "postgres":
+		order += ` COLLATE "C" FOR UPDATE`
 	}
-	if err := r.owner.reserve(ctx, uint64(len(raw))*8); err != nil {
-		return err
-	}
-	order := make([]int, 0, len(raw))
-	for i := range channels {
-		order = append(order, groups+i)
-	}
-	slices.SortFunc(order, func(i, j int) int {
-		return cmp.Compare(r.data.NotificationDeliveries[i-groups].ID, r.data.NotificationDeliveries[j-groups].ID)
-	})
-	for i := range groups {
-		order = append(order, i)
-	}
-	slices.SortFunc(order[channels:], func(i, j int) int {
-		return cmp.Compare(r.data.Notifications[i].ID, r.data.Notifications[j].ID)
-	})
 	var conflict error
-	for _, i := range order {
-		body := raw[i]
-		var kind, resource, id string
-		if i < groups {
-			n := r.data.Notifications[i]
-			if n.IssueID != issue {
+	lockKind := func(kind, resource string, start, count int) error {
+		if count == 0 {
+			return nil
+		}
+		ids := make([]string, 0, count)
+		expected := make(map[string][]byte, count)
+		var retainCost uint64 = 64 << 10
+		for i := range count {
+			var id string
+			if kind == "notification" {
+				n := r.data.Notifications[i]
+				if n.IssueID != issue {
+					return ErrBoundedMetadataCoverage
+				}
+				id = n.ID
+			} else {
+				id = r.data.NotificationDeliveries[i].ID
+			}
+			if id == "" || StripNUL(id) != id {
 				return ErrBoundedMetadataCoverage
 			}
-			kind, resource, id = "notification", issue, n.ID
-		} else {
-			kind, id = "delivery", r.data.NotificationDeliveries[i-groups].ID
+			if _, duplicate := expected[id]; duplicate {
+				return ErrBoundedMetadataCoverage
+			}
+			body := raw[start+i]
+			ids = append(ids, id)
+			expected[id] = body
+			retainCost += uint64(len(id))*8 + 64
 		}
-		if id == "" || StripNUL(id) != id {
-			return ErrBoundedMetadataCoverage
-		}
-		release, err := r.owner.retain(ctx, uint64(len(body))*4+uint64(len(id))*8+64<<10)
+		slices.Sort(ids)
+		release, err := r.owner.retain(ctx, retainCost)
 		if err != nil {
 			return err
 		}
-		var stored []byte
-		err = tx.QueryRowContext(ctx, query, workspace, kind, resource, id).Scan(&stored)
-		matched := err == nil && bytes.Equal(stored, body)
-		release()
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !matched {
+		defer release()
+		where, args := bindList("id", ids)
+		rows, err := tx.QueryContext(ctx, "SELECT id,data FROM "+table+" WHERE workspace_key=? AND kind=? AND resource_id=? AND "+where+" ORDER BY "+order,
+			append([]any{workspace, kind, resource}, args...)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var stored []byte
+			if err := rows.Scan(&id, &stored); err != nil {
+				return err
+			}
+			rowRelease, err := r.owner.retain(ctx, uint64(len(stored))*4+64)
+			if err != nil {
+				return err
+			}
+			body, ok := expected[id]
+			if ok && bytes.Equal(stored, body) {
+				delete(expected, id)
+			} else {
+				conflict = ErrConcurrentWrite
+			}
+			rowRelease()
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(expected) != 0 {
 			conflict = ErrConcurrentWrite
-			continue
 		}
-		if err != nil {
-			return err
-		}
+		return nil
+	}
+	if err := lockKind("delivery", "", groups, channels); err != nil {
+		return err
+	}
+	if err := lockKind("notification", issue, 0, groups); err != nil {
+		return err
 	}
 	return conflict
 }
