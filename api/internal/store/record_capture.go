@@ -1012,6 +1012,10 @@ func (tx *sqlTx) applyCaptureEffects(ctx context.Context, effects *captureEffect
 		part := effects.dirty[start:min(start+200, len(effects.dirty))]
 		args := make([]any, 0, len(part)*5)
 		for _, dirty := range part {
+			tx.journalPageStable = false
+			if dirty[1] == "documents" {
+				tx.mayDirtyDocuments = true
+			}
 			args = append(args, token, dirty[0], dirty[1], dirty[2], dirty[3])
 		}
 		if err := tx.captureExec(ctx, "INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES "+strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(part)), ",")+

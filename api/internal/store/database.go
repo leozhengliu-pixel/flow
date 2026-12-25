@@ -241,8 +241,10 @@ type sqlTx struct {
 	// savepoint rollbacks, the transaction's end). Scoped metadata read
 	// windows (collection_snapshot.go) are valid only while it
 	// is unchanged.
-	metadataWrites uint64
-	projectSession *lockedProjectSession
+	metadataWrites    uint64
+	projectSession    *lockedProjectSession
+	mayDirtyDocuments bool
+	journalPageStable bool
 	// journalSession: the MySQL session token and active marker are set for
 	// triggers (record_journal.go), so the transaction's end clears them.
 	journalSession bool
@@ -1134,6 +1136,12 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 
 func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	tx.metadataWrites++
+	if !tx.mayDirtyDocuments && statementMayDirtyDocuments(query, args) {
+		tx.mayDirtyDocuments = true
+	}
+	if tx.journalPageStable && statementMayAddJournalDirty(query) {
+		tx.journalPageStable = false
+	}
 	if tx.projectSession != nil && statementTouchesAuthSession(query) {
 		tx.projectSession = nil
 	}
@@ -1244,6 +1252,8 @@ func (tx *sqlTx) countMetadataWrite(query string) {
 	if len(query) < 7 || !strings.EqualFold(query[:7], "SELECT ") {
 		tx.metadataWrites++
 		if !plainReadStatement(query) {
+			tx.mayDirtyDocuments = true
+			tx.journalPageStable = false
 			tx.projectSession = nil
 		}
 	}

@@ -1791,6 +1791,7 @@ dialect	./internal/store	TestChatTeamPolicyEncodedIDs
 dialect	./internal/store	TestChatTeamPolicyParentLease
 dialect	./internal/store	TestChatTeamPolicySnapshot
 dialect	./internal/store	TestChatTeamPolicyTimestampPresence
+dialect	./internal/store	TestCheckpointAndJournalWrites
 dialect	./internal/store	TestClassicGitHubPredicate
 dialect	./internal/store	TestCodingMigrationConcurrentMetadata
 dialect	./internal/store	TestCodingMigrationDifferential
