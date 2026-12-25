@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
@@ -8,7 +8,14 @@ import { resetUserSettingsOverrides } from '@/lib/user-settings-overrides'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import type { UserSettings } from '@/types/flow'
 
-vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
+type SettingsEvent = { type: string; aggregateId: string }
+let receive: (event: SettingsEvent) => Promise<unknown>
+vi.mock('@/hooks/use-workspace-realtime', () => ({
+  useWorkspaceRealtime: ({ onRemoteSync }: { onRemoteSync: typeof receive }) => {
+    receive = onRemoteSync
+    return { connected: false, presence: [] }
+  },
+}))
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return { SettingsPage: page, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page }
@@ -51,4 +58,40 @@ it('syncs cached Light once against the theme read and applies the returned Dark
   expect.soft(document.documentElement.dataset.theme).toBe('dark')
   expect.soft(JSON.parse(localStorage.getItem('flow.theme')!).interfaceTheme).toBe('Dark')
   expect(patches).toHaveLength(1)
+})
+
+it('keeps the answered theme when an earlier settings refresh finishes last', async () => {
+  const settings = { userId: viewer.id, interfaceTheme: 'Light', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } as UserSettings
+  const data = makeBootstrap({ userSettings: { [viewer.id]: settings } })
+  const workspaceKey = data.workspace.urlKey
+  let refresh = false
+  let answer: ((value: Response) => void) | undefined
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url.startsWith('/api/issue-records/bootstrap')) {
+      if (refresh) return new Promise<Response>(resolve => { answer = resolve })
+      return Response.json(data)
+    }
+    return Response.json([])
+  })
+  initializeTheme()
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+  })
+  expect(document.documentElement.dataset.theme).toBe('light')
+  refresh = true
+  const pending = receive({ type: 'user_settings.updated', aggregateId: viewer.id })
+  await waitFor(() => expect(answer).toBeDefined())
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('flow:user-settings-updated', {
+      detail: { workspaceKey, settings: { ...settings, interfaceTheme: 'Dark' } },
+    }))
+  })
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  await act(async () => {
+    answer!(Response.json(data))
+    await pending
+  })
+  expect(document.documentElement.dataset.theme).toBe('dark')
 })
