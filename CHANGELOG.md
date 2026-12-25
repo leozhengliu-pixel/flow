@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document saves with sign-in disabled check former member mentions against the stored directory when there are no membership rows.
 - Issue edits retry when an unlocked issue changes size or disappears between reads.
 - Offline document and project progress unpacking works on SQLite files from before the event field migration.
 - Label removal retries when a new project or initiative appears during the reference scan.

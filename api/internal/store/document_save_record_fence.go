@@ -993,7 +993,8 @@ func (e *residentDocumentEdit) editorLookups(ctx context.Context, tx *sqlTx, wor
 		return newIssueEditorLookups(ctx, &issueHotInputs{store: e.store, source: e.stored}, tx, e.workspace, workspaceID,
 			domain.Issue{DocumentContent: &domain.DocumentContent{ID: doc}})
 	}
-	r := &issueEditorLookups{ctx: ctx, store: e.store, tx: tx, workspace: e.workspace, workspaceID: workspaceID, documentID: doc, liveMembers: true}
+	r := &issueEditorLookups{ctx: ctx, store: e.store, tx: tx, workspace: e.workspace, workspaceID: workspaceID, documentID: doc,
+		liveMembers: true, localMembers: e.profile.request.LocalViewer || e.actor.ID == ""}
 	return r, r.reserve(4096)
 }
 

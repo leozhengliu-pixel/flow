@@ -37,6 +37,8 @@ type issueEditorLookups struct {
 	// live membership list (loadMemberAccess): without memberships that
 	// list is empty, so no snapshot member counts as former.
 	liveMembers bool
+	// Local document saves also consult stored members when there is no directory.
+	localMembers bool
 	// A partial publication has no proof for the legacy members array.
 	requireLiveFormer bool
 	err               error
@@ -200,28 +202,47 @@ func (r *issueEditorLookups) loadFormer() error {
 	if r.workspaceID == "" {
 		return nil
 	}
-	rows, err := r.tx.QueryContext(r.ctx, `SELECT 1 FROM workspace_memberships WHERE workspace_id=? LIMIT 1`, r.workspaceID)
-	if err != nil {
-		return err
-	}
-	hasMemberships := rows.Next()
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if !hasMemberships {
-		if r.liveMembers {
-			return nil
-		}
-		if r.requireLiveFormer {
-			return r.failure(errMutationCopyStale)
-		}
-		if err := r.loadNativeFormer(); err != nil {
+	if r.localMembers {
+		// Read the stamp together with the directory probe, both when preparing
+		// the callback and when checking its inputs in the write transaction.
+		var stamp copyStamp
+		var present int
+		err := r.tx.QueryRowContext(r.ctx, "SELECT "+metadataStampColumns+
+			",CASE WHEN EXISTS(SELECT 1 FROM workspace_memberships WHERE workspace_id=?) THEN 1 ELSE 0 END FROM workspace_states WHERE workspace_key="+recordJournalIdentity(r.tx, "?"),
+			r.workspace, cacheKindMetadata, r.workspaceID, r.workspace).Scan(&stamp.workspaceID, &stamp.revision, &present)
+		if err != nil {
 			return r.failure(err)
 		}
-		return nil
+		if stamp.workspaceID != r.workspaceID {
+			return r.failure(ErrResourceAccessChanged)
+		}
+		if present == 0 {
+			return r.failure(r.loadLocalFormer(stamp))
+		}
+	} else {
+		rows, err := r.tx.QueryContext(r.ctx, `SELECT 1 FROM workspace_memberships WHERE workspace_id=? LIMIT 1`, r.workspaceID)
+		if err != nil {
+			return err
+		}
+		hasMemberships := rows.Next()
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if !hasMemberships {
+			if r.liveMembers {
+				return nil
+			}
+			if r.requireLiveFormer {
+				return r.failure(errMutationCopyStale)
+			}
+			if err := r.loadNativeFormer(); err != nil {
+				return r.failure(err)
+			}
+			return nil
+		}
 	}
 	var count, size int64
-	err = r.tx.QueryRowContext(r.ctx, "SELECT COUNT(*),COALESCE(SUM("+r.bytes("user_id")+"),0) FROM ("+formerMembersQuery+") issue_former", r.workspaceID, r.workspaceID).Scan(&count, &size)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT COUNT(*),COALESCE(SUM("+r.bytes("user_id")+"),0) FROM ("+formerMembersQuery+") issue_former", r.workspaceID, r.workspaceID).Scan(&count, &size)
 	if err != nil {
 		return err
 	}
@@ -234,7 +255,7 @@ func (r *issueEditorLookups) loadFormer() error {
 	if err := r.reserve(uint64(count)*512 + uint64(size)*8 + 64<<10); err != nil {
 		return err
 	}
-	rows, err = r.tx.QueryContext(r.ctx, formerMembersQuery, r.workspaceID, r.workspaceID)
+	rows, err := r.tx.QueryContext(r.ctx, formerMembersQuery, r.workspaceID, r.workspaceID)
 	if err != nil {
 		return err
 	}
@@ -253,6 +274,35 @@ func (r *issueEditorLookups) loadFormer() error {
 		r.former[id] = true
 	}
 	return rows.Err()
+}
+
+func (r *issueEditorLookups) loadLocalFormer(stamp copyStamp) error {
+	source, err := r.store.retainInstalledSourceAt(r.ctx, r.workspace, stamp)
+	if err != nil {
+		return err
+	}
+	if source != nil {
+		r.source = source
+		return r.loadNativeFormer()
+	}
+	// A save can use SQL while the installed copy is catching up.
+	ctx, release, err := r.store.tryAdmitAdditionalMetadataWork(r.ctx, 2<<20)
+	if err != nil {
+		return err
+	}
+	defer release()
+	var read FormerMembersRead
+	defer read.Close()
+	_, err = r.store.fallbackFormerMembers(ctx, r.tx, r.workspace, &read, func(id string) error {
+		if !r.former[id] {
+			if err := r.reserve(uint64(len(id))*4 + 512); err != nil {
+				return err
+			}
+			r.former[id] = true
+		}
+		return nil
+	}, true)
+	return err
 }
 
 func (r *issueEditorLookups) loadNativeFormer() error {
