@@ -157,9 +157,7 @@ func (s *SQLiteStore) readSearchMetadataStamp(ctx context.Context, workspace, wo
 		dest = append(dest, &sums[i])
 	}
 	args = append(args, workspace, workspaceID)
-	// A dirty key in another field can suppress all stamped candidates
-	// without changing any field sum. Gate both lookup and fill in the
-	// stamp statement, using the fill's existing snapshot when present.
+	// Check journal coverage in the same snapshot as the field versions.
 	coverage, coverageArgs := recordJournalCoverageSQL(s.db, workspace)
 	args = append(args, coverageArgs...)
 	query := "SELECT " + strings.Join(columns, ",") + ` FROM workspace_states w CROSS JOIN record_journal_mode m

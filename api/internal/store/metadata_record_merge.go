@@ -815,10 +815,7 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 			continue
 		}
 		sort.Strings(keys)
-		stored, work, err := lockRebaseRecords(ctx, tx, workspace, name, keys, s)
-		if work != nil {
-			defer work.Close()
-		}
+		stored, err := lockMetadataRecords(ctx, tx, workspace, name, keys)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1377,12 +1374,6 @@ func metadataRecordType(name string) (metadataField, reflect.Type, bool) {
 // must not bring it back). A value both changed that does not merge, and a
 // record both created differently, is a conflict (*metadataConflictError).
 func rebaseMetadataRecordWrite(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, name, key string, base, ours []byte) (result []byte, write bool, err error) {
-	return rebaseMetadataRecordWriteObserved(ctx, tx, workspace, refs, name, key, base, ours, nil)
-}
-
-// A missing row cannot be locked. Project imports must distinguish that case
-// from a locked existing row even when another replica inserts it later.
-func rebaseMetadataRecordWriteObserved(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, name, key string, base, ours []byte, missing *bool) (result []byte, write bool, err error) {
 	field, kind, ok := metadataRecordType(name)
 	if !ok {
 		if updateMetadataField(name) {
@@ -1395,17 +1386,11 @@ func rebaseMetadataRecordWriteObserved(ctx context.Context, tx *sqlTx, workspace
 		}
 		return ours, true, nil
 	}
-	stored, work, err := lockRebaseRecords(ctx, tx, workspace, name, []string{key}, nil)
-	if work != nil {
-		defer work.Close()
-	}
+	stored, err := lockMetadataRecords(ctx, tx, workspace, name, []string{key})
 	if err != nil {
 		return nil, false, err
 	}
 	row, exists := stored[key]
-	if missing != nil {
-		*missing = !exists
-	}
 	if !exists {
 		// An inline field has no rows: neither a deletion nor a creation
 		// may be decided (or written) row by row.

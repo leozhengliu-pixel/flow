@@ -357,8 +357,7 @@ func (r *issueRowInputs) loadProjects(ctx context.Context, ids, complete map[str
 		return nil
 	}
 	sample := firstProjectProgressSampleSQL(r.tx.dialect)
-	history := sample + ` IS NOT NULL OR EXISTS(SELECT 1 FROM workspace_content_records h WHERE h.workspace_key=workspace_metadata_records.workspace_key AND h.kind='` + projectProgressKind + `' AND ` +
-		r.store.metadataRecordKeyEquals("h.resource_id", "workspace_metadata_records.record_key") + ` AND ` + strings.ReplaceAll(sample, "data", "h.data") + ` IS NOT NULL)`
+	history := sample + " IS NOT NULL"
 	columns := `record_key,collection_order,CASE WHEN ` + history + ` THEN 1 ELSE 0 END`
 	for _, name := range []string{"id", "name", "icon", "color", "teamIds"} {
 		columns += "," + r.store.jsonText("data", name)
@@ -399,19 +398,12 @@ func (r *issueRowInputs) loadProjects(ctx context.Context, ids, complete map[str
 	if err := r.reserve(ctx, uint64(len(r.projects)+1)*4096); err != nil {
 		return err
 	}
-	phase := -1
 	for _, id := range slices.Sorted(maps.Keys(complete)) {
 		row, found := r.projects[id]
 		if !found {
 			continue
 		}
-		if phase < 0 {
-			var err error
-			if phase, err = r.store.coldProjectPhase(ctx, r.tx, copyStamp{workspaceID: r.workspaceID}); err != nil {
-				return err
-			}
-		}
-		project, err := r.completeProject(ctx, row.value, phase)
+		project, err := r.completeProject(ctx, row.value)
 		if err != nil {
 			return err
 		}
@@ -422,34 +414,18 @@ func (r *issueRowInputs) loadProjects(ctx context.Context, ids, complete map[str
 	return nil
 }
 
-func (r *issueRowInputs) completeProject(ctx context.Context, header domain.Project, phase int) (domain.Project, error) {
+func (r *issueRowInputs) completeProject(ctx context.Context, header domain.Project) (domain.Project, error) {
 	var project domain.Project
-	if phase < projectSplitReadRows {
-		var raw []byte
-		err := r.tx.QueryRowContext(ctx, `SELECT `+projectRecordWithoutProgressSQL(r.tx.dialect)+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+
-			r.store.metadataRecordKeyEquals("record_key", "?"), r.workspace, header.ID).Scan(&raw)
-		if err != nil {
-			return project, err
-		}
-		if err := r.reserve(ctx, uint64(len(raw))*8+4096); err != nil {
-			return project, err
-		}
-		return project, json.Unmarshal(raw, &project)
-	}
-	owner := &ResourceRead{store: r.store}
-	r.release = append(r.release, owner.Close)
-	// The split readers take only the reader their context is bound to.
-	ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: r.store.db, workspace: r.workspace, reader: r.tx})
-	project, shape, err := owner.projectDetailParent(ctx, r.tx, r.workspace, header.ID, header, phase)
+	var raw []byte
+	err := r.tx.QueryRowContext(ctx, `SELECT `+projectRecordWithoutProgressSQL(r.tx.dialect)+` FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND `+
+		r.store.metadataRecordKeyEquals("record_key", "?"), r.workspace, header.ID).Scan(&raw)
 	if err != nil {
-		if errors.Is(err, ErrResourceAccessChanged) {
-			// The row is locked, so only a decoding difference is left.
-			return project, ErrIssueWriteShape
-		}
 		return project, err
 	}
-	project.Milestones, err = owner.readProjectSplitMilestones(ctx, r.tx, r.workspace, header.ID, shape.milestones, shape.milestonesNil)
-	return project, err
+	if err := r.reserve(ctx, uint64(len(raw))*8+4096); err != nil {
+		return project, err
+	}
+	return project, json.Unmarshal(raw, &project)
 }
 
 // assemble returns the resident policy and a source of every input. A

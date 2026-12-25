@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -115,8 +116,6 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 }
 
 func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (count int, err error) {
-	// Read a fresh view after acquiring the phase lock. A partial backfill
-	// may have inserted children without changing the parent or checkpoint.
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return 0, err
@@ -129,11 +128,9 @@ func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, work
 			err = scrubConflict(err)
 		}
 	}()
-	if err := lockProjectScrub(ctx, tx, workspaceKey, workspaceID); err != nil {
+	if err := lockScrubWorkspace(ctx, tx, workspaceKey, workspaceID); err != nil {
 		return 0, err
 	}
-	projects := scrubProjectSet{owner: &ResourceRead{store: s}}
-	defer projects.owner.Close()
 	directory := newScrubDirectory(anonymous)
 	changed := 0
 	for index, target := range personScrubTargets {
@@ -157,7 +154,7 @@ func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, work
 					if !valid {
 						continue
 					}
-					rowCtx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, cost)
+					_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, cost)
 					if err != nil {
 						return 0, err
 					}
@@ -171,13 +168,6 @@ func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, work
 						next, changed := scrubPersonJSON(raw, anonymous, target.table == "domain_events" && header.aggregate == anonymous.ID, apply)
 						if !changed {
 							return false, nil
-						}
-						if column == "data" && part.offset == 0 && part.size == header.size {
-							var err error
-							next, err = s.scrubProjectEncoding(rowCtx, target.table, header.keys, raw, next)
-							if err != nil {
-								return false, err
-							}
 						}
 						value := any(next)
 						if personTextColumns[column] {
@@ -195,11 +185,6 @@ func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, work
 							return false, err
 						} else if n != 1 {
 							return false, ErrConcurrentWrite
-						}
-						if column == "data" {
-							if err := projects.observe(rowCtx, tx, workspaceID, target.table, header.keys, raw, next); err != nil {
-								return false, err
-							}
 						}
 						return true, nil
 					}()
@@ -219,9 +204,6 @@ func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, work
 	}
 	if changed == 0 {
 		return 0, nil
-	}
-	if err := projects.finish(ctx, tx, workspaceKey); err != nil {
-		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -407,4 +389,77 @@ func scrubPreflight(ctx context.Context, input io.ReaderAt, size int64) (metadat
 		return part, 0, false, err
 	}
 	return part, int(cost), true, nil
+}
+
+var errScrubLockConflict = errors.New("personal scrub lock contention")
+
+func scrubConflict(err error) error {
+	if databaseLockWait(err) || DatabaseErrorCode(err) == "mysql_3572" || databaseDeadlock(err) || sqliteBusy(err) {
+		return errors.Join(ErrConcurrentWrite, errScrubLockConflict, err)
+	}
+	return err
+}
+
+func lockScrubWorkspace(ctx context.Context, tx *sqlTx, workspace, id string) error {
+	lock := ""
+	if tx.dialect != "sqlite" {
+		lock = " FOR UPDATE NOWAIT"
+	}
+	var key, stable string
+	err := tx.QueryRowContext(ctx, "SELECT workspace_key,workspace_id FROM workspace_states WHERE workspace_key=?"+lock, workspace).Scan(&key, &stable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConcurrentWrite
+	}
+	if err != nil {
+		return err
+	}
+	if key != workspace || stable != id || !validProjectWorkspace(id) {
+		return ErrConcurrentWrite
+	}
+	return nil
+}
+
+// ID-only project roles must resolve to exactly DeletedUserIdentity, even
+// on a second pass over a historical scrub that kept e.g. active or app
+// fields. Normalize only the matching directory entries. Embedded copies
+// elsewhere still follow the general personal-data scrub rules.
+type scrubDirectory map[string]any
+
+func newScrubDirectory(user domain.User) scrubDirectory {
+	return scrubDirectory{
+		"id": user.ID, "name": user.Name, "displayName": user.DisplayName,
+		"email": "", "active": false, "emailVerified": false, "deleted": true,
+	}
+}
+
+func (d scrubDirectory) forRow(table string, keys []string) func(any) bool {
+	switch {
+	case table == "workspace_metadata_records" && len(keys) == 2 && keys[0] == "users" && keys[1] == d["id"]:
+		return d.entry
+	case table == "workspace_states":
+		return d.inline
+	}
+	return nil
+}
+
+func (d scrubDirectory) inline(value any) bool {
+	root, _ := value.(map[string]any)
+	users, _ := root["users"].([]any)
+	changed := false
+	for _, u := range users {
+		if d.entry(u) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (d scrubDirectory) entry(value any) bool {
+	u, _ := value.(map[string]any)
+	if u["id"] != d["id"] || maps.Equal(u, d) {
+		return false
+	}
+	clear(u)
+	maps.Copy(u, d)
+	return true
 }

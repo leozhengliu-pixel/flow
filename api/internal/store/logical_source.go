@@ -95,9 +95,6 @@ type metadataLogicalSource struct {
 	progressChecks atomic.Pointer[projectProgressChecks]
 	// The exact publication inputs of this generation, when available.
 	fenceState atomic.Pointer[coldPublishState]
-	// Separate from the immutable directory. Only a verified snapshot or
-	// a verified interval without project changes can certify this head.
-	projectBoundary atomic.Pointer[coldPublishState]
 }
 
 // Storage owners contain no parent-generation links, so sharing an unchanged

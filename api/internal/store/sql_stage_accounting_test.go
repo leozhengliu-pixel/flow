@@ -32,7 +32,7 @@ func sqlStageAccountingWrite(t *testing.T, fixture scaleFixture, raw []byte, lim
 	search := capSearchText(metadataSearchText(stored), fixture.db.searchMaxChars)
 	if !staged {
 		err = writeMetadataRecordRow(t.Context(), tx, workspace, metadataRecordKey{"projects", id}, metadataRecord{data: raw, order: 7}, nil)
-	} else if _, err = tx.projectSplitDualWrite(t.Context(), workspace); err == nil {
+	} else if err = tx.checkProjectWriter(t.Context(), workspace); err == nil {
 		var stage *metadataSQLWriteStage
 		stage, err = beginMetadataSQLWriteStage(t.Context(), tx, metadataSQLStageTarget{
 			workspace: workspace, field: "projects", key: id, order: 7,
@@ -113,58 +113,8 @@ func sqlStageAccountingWrite(t *testing.T, fixture scaleFixture, raw []byte, lim
 
 // Compare only the row and search charges in a migrated workspace.
 // First writes on an older workspace also pay for the phase row below.
-func seedSQLStageProjectPhase(t *testing.T, fixture scaleFixture) {
-	t.Helper()
-	tx := projectSplitTx(t, fixture)
-	defer tx.Rollback()
-	if dual, err := tx.projectSplitDualWrite(t.Context(), fixture.data.Workspace.URLKey); err != nil || dual {
-		t.Fatal("initialize embedded phase", dual, err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSQLStageFirstProjectWriteBoundaries(t *testing.T) {
-	f := journalScaleDatabase(t)
-	ctx, w := t.Context(), f.data.Workspace
-	if _, err := f.db.ExecContext(ctx, "DELETE FROM project_split_state WHERE workspace_id=?", w.ID); err != nil {
-		t.Fatal(err)
-	}
-	tx := projectSplitTx(t, f)
-	defer tx.Rollback()
-	if dual, err := tx.projectSplitDualWrite(ctx, w.URLKey); err != nil || dual || tx.writtenBytes <= 1 {
-		t.Fatal("missing first phase charge", dual, tx.writtenBytes, err)
-	}
-	phase := tx.writtenBytes
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	id := "sw200-" + w.ID
-	raw, err := json.Marshal(domain.Project{ID: id, Name: "first write"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	row := len(metadataSQLStageLegacyRowSQL) + len(w.URLKey) + len("projects") + len(id) + 16 + len(raw)
-	search := len(metadataSQLStageLegacySearchSQL(f.dialect)) + len(w.URLKey) + len("projects") + len(id) + len(capSearchText(metadataSearchText(raw), f.db.searchMaxChars))
-	full := phase + row + search
-	for _, limit := range []int{phase - 1, phase, full - 1, full} {
-		want := sqlStageAccountingWrite(t, f, raw, limit, false)
-		got := sqlStageAccountingWrite(t, f, raw, limit, true)
-		billed := map[int]int{phase - 1: 0, phase: phase, full - 1: phase + row, full: full}[limit]
-		if !reflect.DeepEqual(got, want) || got.billed != billed || got.budget != (limit < full) {
-			t.Fatal("first phase and row charges", limit, got.billed, want.billed, billed, got.budget, want.budget)
-		}
-		var count int
-		if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM project_split_state WHERE workspace_id=?", w.ID).Scan(&count); err != nil || count != 0 {
-			t.Fatal("rolled back phase retained", count, err)
-		}
-	}
-}
-
 func TestSQLStageLegacyBudgetBoundaries(t *testing.T) {
 	fixture := journalScaleDatabase(t)
-	seedSQLStageProjectPhase(t, fixture)
 	for _, size := range []int{32, 3*metadataRecordChunkBytes + 11} {
 		project := domain.Project{
 			ID: "sw200-" + fixture.data.Workspace.ID, Name: "Budget <project>",
@@ -301,7 +251,6 @@ func TestSQLStageLargeDeclaredBytesUseTransactionBudget(t *testing.T) {
 
 func TestSQLStageCanonicalChargeMatchesLiteral(t *testing.T) {
 	fixture := journalScaleDatabase(t)
-	seedSQLStageProjectPhase(t, fixture)
 	project := domain.Project{ID: "sw200-" + fixture.data.Workspace.ID, Name: "SQL charge"}
 	raw, _ := json.Marshal(project)
 	want := sqlStageAccountingWrite(t, fixture, raw, 0, false)

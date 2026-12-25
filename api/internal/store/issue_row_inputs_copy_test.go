@@ -1146,44 +1146,35 @@ func TestIssueRowWriteUnusableReferences(t *testing.T) {
 	}
 }
 
-func TestIssueRowWriteSplitMilestones(t *testing.T) {
-	db, _, ws := summaryCompactFixture(t)
+func TestIssueRowWriteProjectMilestones(t *testing.T) {
+	db, _, ws := projectHistoryFixture(t)
 	owner := db.data.Viewer
 	_, token, err := db.createSession(t.Context(), owner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := issueRowCopyFixture{scaleFixture: db, workspace: ws, member: owner, token: token, teamA: db.data.Teams[0], stateA1: db.data.States[0]}
-	for i, phase := range []int{projectSplitCompact, projectSplitComplete} {
-		if phase == projectSplitComplete {
-			pass, err := db.runProjectCompactPass(t.Context(), ws, db.data.Workspace.ID, 64, time.Millisecond)
-			if err != nil || !pass.exhausted {
-				t.Fatalf("compact remaining projects: %+v %v", pass, err)
-			}
-			splitDetailCompactPhase(t, db, phase)
+	for j, fallback := range []bool{false, true} {
+		issue := f.seedIssue(t, fmt.Sprintf("milestone-%d", j), 9600+j, func(item *domain.Issue) {
+			item.Project = &domain.ProjectSummary{ID: summaryProjectID}
+		})
+		f.reloadView(t)
+		if fallback {
+			f.view.metadataResidency.logical[ws].behind.Store(true)
 		}
-		for j, fallback := range []bool{false, true} {
-			issue := f.seedIssue(t, fmt.Sprintf("split-%d-%d", i, j), 9600+i*2+j, func(item *domain.Issue) {
-				item.Project = &domain.ProjectSummary{ID: summaryProjectID}
-			})
-			f.reloadView(t)
-			if fallback {
-				f.view.metadataResidency.logical[ws].behind.Store(true)
-			}
-			var obs issueRowSQLObserver
-			input := domain.IssueUpdateInput{ProjectMilestoneID: new("summary-milestone")}
-			got, err := f.view.UpdateIssueRecord(obs.observe(f.authCtx(t)), ws, issue.ID, nil, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, item *domain.Issue) error {
-				for _, p := range data.Projects {
-					if p.ID == summaryProjectID && len(p.Milestones) == 1 && p.Milestones[0].Name == "original" {
-						item.ProjectMilestoneID = &p.Milestones[0].ID
-						return nil
-					}
+		var obs issueRowSQLObserver
+		input := domain.IssueUpdateInput{ProjectMilestoneID: new("summary-milestone")}
+		got, err := f.view.UpdateIssueRecord(obs.observe(f.authCtx(t)), ws, issue.ID, nil, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, item *domain.Issue) error {
+			for _, p := range data.Projects {
+				if p.ID == summaryProjectID && len(p.Milestones) == 1 && p.Milestones[0].Name == "original" {
+					item.ProjectMilestoneID = &p.Milestones[0].ID
+					return nil
 				}
-				return errors.New("missing split milestone")
-			})
-			if counts := obs.snapshot(); err != nil || optionalString(got.ProjectMilestoneID) != *input.ProjectMilestoneID || (counts.rootBody > 0) != fallback || counts.stampCoverage != 1 {
-				t.Fatalf("phase=%d fallback=%t counts=%+v: %v", phase, fallback, counts, err)
 			}
+			return errors.New("missing project milestone")
+		})
+		if counts := obs.snapshot(); err != nil || optionalString(got.ProjectMilestoneID) != *input.ProjectMilestoneID || (counts.rootBody > 0) != fallback || counts.stampCoverage != 1 {
+			t.Fatalf("fallback=%t counts=%+v: %v", fallback, counts, err)
 		}
 	}
 }

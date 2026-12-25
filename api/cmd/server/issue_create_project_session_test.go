@@ -59,7 +59,6 @@ func TestIssueCreateProjectSessionHTTP(t *testing.T) {
 				t.Fatal("missing private team")
 			}
 			hidden := project("Private issue target", private.ID)
-			compactFrameProjects(t, repo, ws, f.data.Workspace.ID)
 			if err := repo.ReloadWorkspace(t.Context(), ws); err != nil {
 				t.Fatal(err)
 			}

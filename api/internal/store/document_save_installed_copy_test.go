@@ -66,7 +66,7 @@ func TestDocumentSaveFromTheInstalledCopy(t *testing.T) {
 	}
 	projects = append(projects, linkedLater)
 	save(f.view, "three", projects, 1, 1, func() {
-		tx := projectSplitTx(t, f.scaleFixture)
+		tx := projectFixtureTx(t, f.scaleFixture)
 		defer tx.Rollback()
 		p := documentPointStoredProject(t, f.scaleFixture, linkedLater)
 		p.Resources = append(p.Resources, domain.ProjectResource{ID: "ci-doc-3", ProjectID: p.ID, Type: "document", Title: "Doc 3", PinnedTeamIDs: []string{}})
@@ -230,7 +230,7 @@ func TestDocumentSaveMovedDependencies(t *testing.T) {
 				ref = "previous"
 				doc := readFencedAttachment(t, f.scaleFixture, f.ws, id)
 				doc.PreviousSlugIDs = []string{ref}
-				tx := projectSplitTx(t, f.scaleFixture)
+				tx := projectFixtureTx(t, f.scaleFixture)
 				journalScalePut(t, tx, f.ws, "documents", id, doc)
 				if err := tx.Commit(); err != nil {
 					t.Fatal(err)
@@ -247,7 +247,7 @@ func TestDocumentSaveMovedDependencies(t *testing.T) {
 				changed = true
 				p := documentPointStoredProject(t, f.scaleFixture, project)
 				doc := readFencedAttachment(t, f.scaleFixture, f.ws, "ci-doc-2")
-				tx := projectSplitTx(t, f.scaleFixture)
+				tx := projectFixtureTx(t, f.scaleFixture)
 				defer tx.Rollback()
 				if mode == "slug" {
 					doc.SlugID = ref
@@ -364,7 +364,7 @@ func TestDocumentSaveSlugBytes(t *testing.T) {
 		{"ci-doc-2", "spec-a"},
 		{"ci-doc-3", "null"},
 	}
-	tx := projectSplitTx(t, f)
+	tx := projectFixtureTx(t, f)
 	for i, entry := range entries {
 		doc := readFencedAttachment(t, f, ws, entry.id)
 		doc.SlugID = entry.slug

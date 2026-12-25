@@ -383,12 +383,6 @@ func teamSettingsPatchStatement(query, dialect string) bool {
 	}
 	if fields, ok := strings.CutPrefix(query, "SELECT field FROM "+table+" WHERE workspace_key=? AND NOT (field IN ("); ok {
 		fields, ok = strings.CutSuffix(fields, ")) LIMIT 1")
-		// Split milestones are a mirror only in the five active phases.
-		mirror := "field=?"
-		if dialect == "mysql" {
-			mirror = "CAST(field AS BINARY)=? AND CAST(workspace_key AS BINARY)=?"
-		}
-		fields = strings.TrimSuffix(fields, ") OR ("+mirror+" AND EXISTS ( SELECT 1 FROM workspace_states w JOIN project_split_state p ON p.workspace_id=w.workspace_id WHERE w.workspace_key=? AND p.phase IN (?,?,?,?,?))")
 		return ok && fields == strings.Repeat("?,", len(fields)/2)+"?"
 	}
 	for _, prefix := range []string{

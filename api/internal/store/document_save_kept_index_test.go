@@ -39,7 +39,7 @@ func newKeptIndexFixture(t *testing.T) *keptIndexFixture {
 	p := projects[large]
 	p.Description = strings.Repeat("A long description. ", 10_000)
 	projects[large] = p
-	tx := projectSplitTx(t, f)
+	tx := projectFixtureTx(t, f)
 	defer tx.Rollback()
 	for _, ref := range []string{"ci-doc-1", "ci-doc-2", "ci-doc-3"} {
 		var raw []byte
@@ -248,7 +248,7 @@ func TestDocumentSaveIndexesAfterPeerWrite(t *testing.T) {
 	if err := peer.RefreshInstalledMetadataSource(ctx, f.ws); err != nil {
 		t.Fatal(err)
 	}
-	tx := projectSplitTx(t, f.scaleFixture)
+	tx := projectFixtureTx(t, f.scaleFixture)
 	defer tx.Rollback()
 	p := documentPointStoredProject(t, f.scaleFixture, "ci-project-10")
 	p.Resources = append(p.Resources, domain.ProjectResource{ID: "ci-doc-2", ProjectID: p.ID, Type: "document", Title: "Doc 2", PinnedTeamIDs: []string{}})

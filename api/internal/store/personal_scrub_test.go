@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -478,4 +479,175 @@ func TestPersonalScrubPageIndexOrder(t *testing.T) {
 		return
 	}
 	t.Fatal("missing metadata scrub target")
+}
+
+func staleDirectoryUser(anon domain.User) domain.User {
+	stale := anon
+	stale.Active, stale.EmailVerified = true, true
+	stale.AppTeamIDs = []string{"one", "two"}
+	return stale
+}
+
+func TestPersonalScrubDirectory(t *testing.T) {
+	anon := domain.DeletedUserIdentity("former")
+	stale := staleDirectoryUser(anon)
+	raw, err := json.Marshal(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed := ScrubPersonJSON(raw, anon, false); changed {
+		t.Fatal("the general scrub must already be complete")
+	}
+	d := newScrubDirectory(anon)
+	for _, keys := range [][]string{{"users", "other"}, {"projects", anon.ID}, {"settings", anon.ID}} {
+		if d.forRow("workspace_metadata_records", keys) != nil {
+			t.Fatalf("applied directory rules to %v", keys)
+		}
+	}
+	apply := d.forRow("workspace_metadata_records", []string{"users", anon.ID})
+	next, changed := scrubPersonJSON(raw, anon, false, apply)
+	var got domain.User
+	if !changed || json.Unmarshal(next, &got) != nil || !reflect.DeepEqual(got, anon) {
+		t.Fatal("directory row did not match the deleted identity")
+	}
+	if _, changed := scrubPersonJSON(next, anon, false, apply); changed {
+		t.Fatal("directory repair was not idempotent")
+	}
+
+	other := domain.User{ID: "other", Active: true}
+	root := map[string]any{"users": []domain.User{stale, other, stale}, "viewer": stale, "number": json.Number("9007199254740993")}
+	raw, err = json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, changed = scrubPersonJSON(raw, anon, false, d.forRow("workspace_states", nil))
+	var result struct {
+		Users  []domain.User
+		Viewer domain.User
+		Number json.Number
+	}
+	if !changed || json.Unmarshal(next, &result) != nil || !reflect.DeepEqual(result.Users, []domain.User{anon, other, anon}) ||
+		!reflect.DeepEqual(result.Viewer, stale) || result.Number != "9007199254740993" {
+		t.Fatal("inline repair changed a sibling or missed a duplicate")
+	}
+}
+
+func scrubDirectoryFixture(t *testing.T) (scaleFixture, *SQLiteStore, domain.User) {
+	t.Helper()
+	f := journalScaleDatabase(t)
+	anon := domain.DeletedUserIdentity(idgen.New("former-"))
+	tx := beginFenceTx(t, f.SQLiteStore)
+	journalScalePut(t, tx, f.data.Workspace.URLKey, "users", anon.ID, staleDirectoryUser(anon))
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
+	return f, view, anon
+}
+
+func checkScrubDirectoryRow(t *testing.T, f scaleFixture, workspace string, want domain.User) {
+	t.Helper()
+	var raw []byte
+	if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?", workspace, want.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var got domain.User
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected directory entry in %q, decode error %v", workspace, err)
+	}
+}
+
+func TestPersonalScrubWorkspaceIdentity(t *testing.T) {
+	f, view, anon := scrubDirectoryFixture(t)
+	ctx, w := t.Context(), f.data.Workspace
+	other, err := f.CreateWorkspace(ContextWithActor(ctx, f.data.Viewer), "Scrub other", idgen.New("scrub-other-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := other.Workspace
+	t.Cleanup(func() {
+		if err := f.DeleteWorkspace(context.Background(), foreign.URLKey); err != nil {
+			t.Error(err)
+		}
+	})
+	tx := beginFenceTx(t, f.SQLiteStore)
+	journalScalePut(t, tx, foreign.URLKey, "users", anon.ID, staleDirectoryUser(anon))
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	head := scaleHead(t, f)
+	for _, pair := range []struct{ key, id string }{
+		{w.URLKey + "-missing", w.ID},
+		{w.URLKey, foreign.ID},
+		{foreign.URLKey, w.ID},
+		{strings.ToUpper(w.URLKey), w.ID},
+	} {
+		count, err := view.scrubPersonCopiesBounded(ctx, pair.key, pair.id, anon)
+		if count != 0 || !errors.Is(err, ErrConcurrentWrite) || errors.Is(err, errScrubLockConflict) {
+			t.Fatalf("mismatched workspace %v changed %d values, error %v", pair, count, err)
+		}
+	}
+	if head != scaleHead(t, f) {
+		t.Fatal("identity mismatch published a write")
+	}
+	checkScrubDirectoryRow(t, f, w.URLKey, staleDirectoryUser(anon))
+	if count, err := view.scrubPersonCopiesBounded(ctx, w.URLKey, w.ID, anon); err != nil || count != 1 {
+		t.Fatalf("matching workspace changed %d values, error %v", count, err)
+	}
+	checkScrubDirectoryRow(t, f, w.URLKey, anon)
+	checkScrubDirectoryRow(t, f, foreign.URLKey, staleDirectoryUser(anon))
+}
+
+func TestPersonalScrubLockRetry(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires independent row locks")
+	}
+	for _, name := range []string{"workspace", "user"} {
+		t.Run(name, func(t *testing.T) {
+			f, view, anon := scrubDirectoryFixture(t)
+			w := f.data.Workspace
+			query := "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"
+			args := []any{w.URLKey}
+			if name == "user" {
+				query = "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?"
+				args = append(args, anon.ID)
+			}
+			holder := beginFenceTx(t, f.SQLiteStore)
+			var id string
+			if err := holder.QueryRowContext(t.Context(), query+" FOR SHARE NOWAIT", args...).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			guard, cancel := context.WithTimeout(t.Context(), raceWatchdog(30*time.Second))
+			defer cancel()
+			attempts := 0
+			release := false
+			ctx := WithSQLStatementObserver(guard, func(query string) {
+				if strings.Contains(query, " FROM workspace_states ") && strings.Contains(query, "FOR UPDATE NOWAIT") && !strings.Contains(query, " LIKE ") {
+					attempts++
+					if release && attempts == 2 {
+						if err := holder.Rollback(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			})
+			head := scaleHead(t, f)
+			count, err := view.scrubPersonCopiesBounded(ctx, w.URLKey, w.ID, anon)
+			if count != 0 || !errors.Is(err, ErrConcurrentWrite) || !errors.Is(err, errScrubLockConflict) || attempts != 3 || guard.Err() != nil {
+				t.Fatalf("held lock: changed %d values in %d attempts, error %v", count, attempts, err)
+			}
+			if head != scaleHead(t, f) {
+				t.Fatal("scrub committed despite held lock")
+			}
+			checkScrubDirectoryRow(t, f, w.URLKey, staleDirectoryUser(anon))
+			// Release just before the second workspace lock statement executes.
+			attempts, release = 0, true
+			count, err = view.scrubPersonCopiesBounded(ctx, w.URLKey, w.ID, anon)
+			if count != 1 || err != nil || attempts != 2 {
+				t.Fatalf("released lock: changed %d values in %d attempts, error %v", count, attempts, err)
+			}
+			checkScrubDirectoryRow(t, f, w.URLKey, anon)
+		})
+	}
 }

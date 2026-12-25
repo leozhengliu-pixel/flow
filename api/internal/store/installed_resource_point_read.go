@@ -279,7 +279,7 @@ func (s *SQLiteStore) BeginInstalledResourcePointRead(ctx context.Context, works
 	if rank != domain.SlugNoMatch {
 		var value reflect.Value
 		if kind == "projects" {
-			value, err = read.installedProjectDetail(ctx, installed.workspace, selected)
+			value, err = read.projectDetailNode(ctx, selected)
 		} else {
 			value, err = read.node(ctx, selected, true)
 		}

@@ -183,8 +183,6 @@ var workspacePurgeTables = []workspacePurgeTable{
 	{"record_journal", "workspace_id", true},
 	{"workspace_authz_epochs", "workspace_id", true},
 	{"project_progress_coverage", "workspace_id", true},
-	{"project_split_state", "workspace_id", true},
-	{"search_journal_checkpoints", "workspace_id", true},
 	{"workspace_record_journal_heads", "workspace_id", true},
 	{"recently_viewed", "workspace_id", true},
 	{"search_history", "workspace_id", true},

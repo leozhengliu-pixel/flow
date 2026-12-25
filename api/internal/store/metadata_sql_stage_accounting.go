@@ -255,7 +255,7 @@ func metadataSQLStageStatementInContext(ctx context.Context, tx *sqlTx, query st
 		}
 		expected = []any{s.target.workspace, s.target.field, s.target.key, s.target.order, s.id}
 	case metadataSQLStageWriteSearch:
-		if s.tx.searchModes[s.target.workspace] || s.target.workspaceState || !s.inserted || s.target.searchBytes < 0 || s.consumed[1] || !s.consumed[0] ||
+		if s.target.workspaceState || !s.inserted || s.target.searchBytes < 0 || s.consumed[1] || !s.consumed[0] ||
 			s.written[1] != s.target.searchBytes {
 			return nil, ErrBoundedMetadataCoverage
 		}

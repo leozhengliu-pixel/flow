@@ -29,8 +29,7 @@ func (tx *sqlTx) repairRecordJournalActivation(ctx context.Context, workspace, f
 			WHEN v.field='@core' THEN 'workspace_states'
 			WHEN v.field='issues' THEN 'issue_records'
 			WHEN v.field IN ('comments','activities','notifications','notificationDeliveries',
-				'` + issueFieldHistoryKind + `','import_input','migration_input',
-				'project_comment','project_revision','project_progress') THEN 'workspace_content_records'
+'` + issueFieldHistoryKind + `','import_input','migration_input') THEN 'workspace_content_records'
 			ELSE 'workspace_metadata_records' END,1
 		FROM record_versions v WHERE workspace_key=? AND NOT EXISTS(SELECT 1 FROM canonical c WHERE c.field=v.field AND c.record_key=v.record_key)
 	) SELECT c.field,c.record_key,c.source,c.deleted,COALESCE((SELECT LENGTH(m.data) FROM workspace_metadata_records m WHERE m.workspace_key=? AND m.field=c.field AND m.record_key=c.record_key),0) FROM candidates c WHERE c.field>? OR (c.field=? AND c.record_key>?) ORDER BY c.field,c.record_key LIMIT 128`

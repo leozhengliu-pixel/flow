@@ -65,8 +65,6 @@ type legacyMetadataWritePlan struct {
 	progressBackfill       bool
 	inlineRoot             *metadataInlineRoot
 	documentHistoryChanged bool
-	projectLock            largeProjectLock
-	progressPreimages      map[string]projectProgressPreimage
 }
 
 type legacyMetadataProgress interface {

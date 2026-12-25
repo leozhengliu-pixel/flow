@@ -13,14 +13,9 @@ import (
 // Replay the three issue creates in realtime probe setup. All three use
 // the same ordinary session. Only the first has a project and state.
 func TestIssueCreateProjectAfterTeamUnlocked(t *testing.T) {
-	f, _, ws := summaryCompactFixture(t)
+	f, _, ws := projectHistoryFixture(t)
 	w, actor := f.data.Workspace, f.data.Viewer
 	ctx := ContextWithActor(t.Context(), actor)
-	pass, err := f.runProjectCompactPass(ctx, ws, w.ID, 64, time.Millisecond)
-	if err != nil || !pass.exhausted {
-		t.Fatalf("compact remaining parents: %+v %v", pass, err)
-	}
-	splitDetailCompactPhase(t, f, projectSplitComplete)
 	_, token, err := f.createSession(ctx, actor)
 	if err != nil {
 		t.Fatal(err)

@@ -105,6 +105,20 @@ func TestLabelHotDeletionPreservesDefaults(t *testing.T) {
 	before := map[string][]byte{}
 	for field, key := range map[string]string{"initiatives": initiative, "projects": project} {
 		raw := read(field, key)
+		if field == "projects" {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["scopeHistory"] = json.RawMessage(`[]`)
+			fields["completedScopeHistory"] = json.RawMessage(`null`)
+			fields["comments"] = json.RawMessage(`[{"id":"first","body":"original"}]`)
+			var err error
+			raw, err = json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		withExtra := bytes.Replace(raw, []byte("{"), []byte(`{"opaque":{"labelIds":["ci-label-1"],"keep":-0},`), 1)
 		if _, err := f.db.ExecContext(ctx, "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?", withExtra, workspace, field, key); err != nil {
 			t.Fatal(err)
@@ -112,8 +126,28 @@ func TestLabelHotDeletionPreservesDefaults(t *testing.T) {
 		before[field] = withExtra
 	}
 	view := coldIncrementalReloadedView(t, f, workspace)
-	if err := view.MutateLabelDeletion(ctx, workspace, "label.deleted", id, false, removeColdFixtureLabel(id)); err != nil {
+	remove := removeColdFixtureLabel(id)
+	visited := false
+	err := view.MutateLabelDeletion(ctx, workspace, "label.deleted", id, false, func(data *domain.Bootstrap) error {
+		for i := range data.Projects {
+			p := &data.Projects[i]
+			if p.ID == project {
+				if p.ScopeHistory == nil || len(p.ScopeHistory) != 0 || p.CompletedScopeHistory != nil ||
+					len(p.Comments) != 1 || p.Comments[0].Body != "original" {
+					t.Fatal("project callback lost the original histories or comment")
+				}
+				visited = true
+				p.Name = "ignored"
+				p.Comments[0].Body = "ignored"
+			}
+		}
+		return remove(data)
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !visited {
+		t.Fatal("project callback did not run")
 	}
 	got := coldIncrementalAssertExact(t, f, view, workspace, "label defaults")
 	for field, key := range map[string]string{"initiatives": initiative, "projects": project} {

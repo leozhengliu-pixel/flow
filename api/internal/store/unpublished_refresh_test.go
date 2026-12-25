@@ -28,7 +28,7 @@ func TestBehindCopyWithMatchingRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.writeMu.Lock()
-	err = view.recoverResidentWorkspace(t.Context(), ws, true, nil)
+	err = view.reloadResidentWorkspaceLogical(t.Context(), ws, true)
 	view.writeMu.Unlock()
 	if err != nil || view.WorkspaceUnpublished(ws) {
 		t.Fatalf("locked refresh left the copy behind: %v", err)

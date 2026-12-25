@@ -81,10 +81,6 @@ type sqlDatabase struct {
 	dialect                       string
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
-	projectSplitReads             atomic.Bool
-	searchAsync                   atomic.Bool
-	searchStamps                  atomic.Bool // the search tables have their source stamp columns
-	searchRules                   string      // immutable fingerprint computed before serving
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -167,8 +163,7 @@ type sqlTx struct {
 	writtenBytes        int
 	writeErr            error
 	database            *sqlDatabase
-	projectSplit        *projectSplitPin
-	searchModes         map[string]bool
+	projectRoot         *projectWriteRoot
 	signals             []notificationSignal
 	issueInbox          *recordBase
 	inboxReads          map[contentRecordKey]inboxRead
@@ -229,8 +224,6 @@ type sqlTx struct {
 	journalOrder           recordJournalOrder
 	journalCatalogInputs   map[recordJournalDirty]recordJournalCatalogInput
 	patchedProject         *recordJournalDirty
-	projectCatalogAttempt  *projectCatalogAttempt
-	sharedProjectCatalog   bool
 	metadataCommitStamps   map[string]*metadataCommitStamp
 	writeLockAcquired      time.Time
 	// commitStarted means that a failed Commit may have committed. It stays
@@ -757,7 +750,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 	}{
 		{"checkRecordJournalCaptureAuthority", s.checkRecordJournalCaptureAuthority},
 		{"migrate", s.migrate},
-		{"detectProjectSplitReads", s.detectProjectSplitReads},
 		{"detectDocumentCheckpointRollout", s.RefreshDocumentCheckpointRollout},
 		{"detectRecordJournalCapture", s.detectRecordJournalCapture},
 		{"ensureIssueRecords", s.ensureIssueRecords},
@@ -779,15 +771,6 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureWebhookDeliveries", s.ensureWebhookDeliveries},
 		{"ensureOffloadedContent", s.ensureOffloadedContent},
 		{"detectPackedDocuments", s.detectPackedDocuments},
-		{"detectSearchJournal", func(ctx context.Context) error {
-			if err := s.detectSearchJournal(ctx); err != nil {
-				return err
-			}
-			if purpose == openDatabaseServing && s.db.searchAsync.Load() {
-				return s.verifyActiveSearchJournal(ctx)
-			}
-			return nil
-		}},
 		{"applySearchIndexCap", s.applySearchIndexCap},
 		{"ensureMetadataSearchIndex", s.ensureMetadataSearchIndex},
 		{"ensureAPIKeyLookup", s.ensureAPIKeyLookup},

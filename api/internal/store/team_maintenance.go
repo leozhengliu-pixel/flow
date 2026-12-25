@@ -327,51 +327,9 @@ func (a *smallRecordAttempt) archiveProjectImage(ctx context.Context, source *me
 	return image, keys, err
 }
 
-// Archive sweeps can move the journal by hundreds of entries without
-// changing the metadata revision. Keep the local proof within reach of
-// the next writer. This is a hint, never an acknowledgement of delivery.
-type archiveCheckpointKey struct{}
-
-// TryArchiveCheckpoint runs between independent, already committed issue
-// writes. Never queue for a workspace lock, retry, or start a full rebuild.
-// The normal incremental verifier checks all intervening transactions;
-// the number of candidates says nothing about their contents or order.
-func (s *SQLiteStore) TryArchiveCheckpoint(ctx context.Context, workspace string, completed int) bool {
-	const interval = 64
-	r := s.metadataResidency
-	if completed <= 0 || completed%interval != 0 || r == nil || !r.requireCoverage || !s.RecordJournalReady() ||
-		!s.db.projectSplitReads.Load() || coldIncrementalDisabled.Load() || ctx.Err() != nil ||
-		workspaceReadPinned(ctx) || ctx.Value(authorizationSnapshotKey{}) != nil || ctx.Value(metadataRecordScopeKey{}) != nil {
-		return false
-	}
-	key := coldLabelCacheKey{r, workspace}
-	known, ok := knownColdPublication(key)
-	if !ok {
-		return false
-	}
-	base := coldPublishBase{workspace: workspace, source: known.source, state: known.state}
-	exact := base.exactProjectBase()
-	base.release()
-	if !exact {
-		return false
-	}
-	ctx, release, ok := r.reloadBuilds.tryReload(ctx, workspace, "checkpoint")
-	if !ok {
-		return false
-	}
-	defer release()
-	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-	defer cancel()
-	ctx = context.WithValue(ctx, archiveCheckpointKey{}, true)
-	ctx = context.WithValue(ctx, refreshWithoutWaitKey{}, true)
-	return s.prepareAndInstallKnown(ctx, workspace, true, false) == nil
-}
-
-// A sweep retains its maintenance read. Both the parser and the subsequent
-// normalizer need independent allowances, without waiting for that read.
 // An optional save refresh also gives up the build slot if work is busy.
 func (s *SQLiteStore) admitPublicationWork(ctx context.Context, bytes int) (context.Context, func(), error) {
-	if ctx.Value(archiveCheckpointKey{}) != nil || ctx.Value(documentSaveCatchUpKey{}) != nil && ctx.Value(refreshWithoutWaitKey{}) != nil {
+	if ctx.Value(documentSaveCatchUpKey{}) != nil && ctx.Value(refreshWithoutWaitKey{}) != nil {
 		return s.tryMetadataWork(ctx, bytes, true)
 	}
 	return s.admitMetadataWork(ctx, bytes)

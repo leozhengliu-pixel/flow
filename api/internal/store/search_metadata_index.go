@@ -31,9 +31,6 @@ func syncMetadataSearchDocument(ctx context.Context, tx *sqlTx, workspace, field
 	if !metadataSearchFieldSet[field] {
 		return nil
 	}
-	if async, err := tx.asyncSearch(ctx, workspace); err != nil || async {
-		return err
-	}
 	if raw == nil {
 		_, err := tx.ExecContext(ctx, `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field=? AND record_key=?`, workspace, field, key)
 		return err
@@ -43,9 +40,6 @@ func syncMetadataSearchDocument(ctx context.Context, tx *sqlTx, workspace, field
 }
 
 func syncMetadataSearchContent(ctx context.Context, tx *sqlTx, workspace, field, key, content string) error {
-	if async, err := tx.asyncSearch(ctx, workspace); err != nil || async {
-		return err
-	}
 	_, err := tx.ExecContext(ctx, metadataSQLStageLegacySearchSQL(tx.dialect), workspace, field, key, content)
 	return err
 }
@@ -107,7 +101,7 @@ func (s *SQLiteStore) ensureMetadataSearchIndex(ctx context.Context) error {
 	if s.dialect == "mysql" {
 		textType = "LONGTEXT"
 	}
-	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS metadata_search_documents(workspace_key VARCHAR(191) NOT NULL,field VARCHAR(191) NOT NULL,record_key VARCHAR(191) NOT NULL,content `+textType+` NOT NULL,source_version BIGINT,source_generation VARCHAR(64),PRIMARY KEY(workspace_key,field,record_key))`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS metadata_search_documents(workspace_key VARCHAR(191) NOT NULL,field VARCHAR(191) NOT NULL,record_key VARCHAR(191) NOT NULL,content `+textType+` NOT NULL,PRIMARY KEY(workspace_key,field,record_key))`); err != nil {
 		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS metadata_search_migrations(workspace_key VARCHAR(191) NOT NULL,field VARCHAR(191) NOT NULL,PRIMARY KEY(workspace_key,field))`); err != nil {
@@ -124,59 +118,14 @@ func (s *SQLiteStore) ensureMetadataSearchIndex(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS metadata_search_index_rules(workspace_key VARCHAR(191) NOT NULL,field VARCHAR(191) NOT NULL,rules VARCHAR(64) NOT NULL,PRIMARY KEY(workspace_key,field))`); err != nil {
 		return err
 	}
-	if err := s.installSearchTriggers(ctx, false); err != nil {
-		return err
-	}
-	return s.ensureSearchCandidateVersions(ctx)
+	return s.installSearchTriggers(ctx)
 }
 
-// Only an offline switch may replace legacy triggers. Ordinary startup
-// still recreates missing triggers using the persisted mode. The FTS and
-// case-fold triggers on the derived tables always stay enabled.
-func (s *SQLiteStore) installSearchTriggers(ctx context.Context, switching bool) error {
-	if switching {
-		if s.dialect == "mysql" {
-			denied, err := s.mysqlTriggerAuthorityDenied(ctx)
-			if err != nil {
-				return err
-			}
-			if denied {
-				return ErrRecordJournalUnavailable
-			}
-		}
-		prefix := "CREATE INDEX IF NOT EXISTS "
-		if s.dialect == "mysql" {
-			prefix = "CREATE INDEX "
-		}
-		if err := s.applyMigrationStatements(ctx, []string{prefix + "search_journal_bound_key ON search_journal_checkpoints(bound_key)"}); err != nil {
-			return err
-		}
-		if s.dialect != "postgres" {
-			for _, event := range []string{"insert", "update", "delete"} {
-				if _, err := s.db.ExecContext(ctx, "DROP TRIGGER IF EXISTS metadata_records_search_"+event); err != nil {
-					return err
-				}
-			}
-		}
-	}
+func (s *SQLiteStore) installSearchTriggers(ctx context.Context) error {
 	fields := `('projects','documents','initiatives','users','customers','releases','savedViews')`
 	insert := `INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) SELECT NEW.workspace_key,NEW.field,NEW.record_key,` + s.metadataSearchContent("NEW.data") + ` WHERE NEW.field IN ` + fields
 	remove := `DELETE FROM metadata_search_documents WHERE workspace_key=OLD.workspace_key AND field=OLD.field AND record_key=OLD.record_key`
-	guard := func(row string) string {
-		return "NOT EXISTS(SELECT 1 FROM search_journal_checkpoints c WHERE c.bound_key=" + recordJournalIdentitySQL(s.dialect, row+".workspace_key") + " AND " + searchAsyncSQL + ")"
-	}
 	mysqlUpdate := " ON DUPLICATE KEY UPDATE content=IF(content<>VALUES(content),VALUES(content),content)"
-	if switching || s.db.searchAsync.Load() {
-		if s.dialect == "mysql" {
-			// Keep the checkpoint probe out of INSERT ... SELECT's locking read.
-			insert = "BEGIN IF " + guard("NEW") + " THEN " + insert + mysqlUpdate + "; END IF; END"
-			mysqlUpdate = ""
-			remove = "BEGIN IF " + guard("OLD") + " THEN " + remove + "; END IF; END"
-		} else {
-			insert += " AND " + guard("NEW")
-			remove += " AND " + guard("OLD")
-		}
-	}
 	statements := []string{}
 	switch s.dialect {
 	case "sqlite":
@@ -213,7 +162,7 @@ func (s *SQLiteStore) installSearchTriggers(ctx context.Context, switching bool)
 	}
 	for _, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
-			if !switching && s.dialect == "mysql" && (isDuplicateIndex(err) || strings.Contains(strings.ToLower(err.Error()), "trigger already exists") || isMySQLSearchPermissionError(err)) {
+			if s.dialect == "mysql" && (isDuplicateIndex(err) || strings.Contains(strings.ToLower(err.Error()), "trigger already exists") || isMySQLSearchPermissionError(err)) {
 				// Trigger/full-text creation is optional on restricted MySQL users;
 				// application-level transactional sync remains authoritative.
 				continue
@@ -494,11 +443,6 @@ func (s *SQLiteStore) migrateMetadataSearchIndex(ctx context.Context) error {
 		return nil
 	}
 	for workspace := range s.workspaces {
-		if skip, err := s.skipSearchRepair(ctx, workspace); err != nil {
-			return err
-		} else if skip {
-			continue
-		}
 		for _, kind := range searchMetadataKinds {
 			var last string
 			var complete int

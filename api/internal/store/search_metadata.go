@@ -220,9 +220,6 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		}
 	}
 	fields := append([]string{"id", "slugId", "createdAt", "updatedAt", "archivedAt"}, kind.fields...)
-	if !useCatalog && kind.kind == "project" && s.db != nil && s.db.projectSplitReads.Load() {
-		fields = append(fields, projectSplitCompactKey, "leadId")
-	}
 	if useCatalog {
 		fields = slices.DeleteFunc(fields, func(field string) bool { return field == textField })
 	}
@@ -573,7 +570,7 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 	args = append(args, fieldsArgs...)
 	source, match, value := s.metadataTermMatch(term)
 	args = append(args, value, maxHits+1)
-	rows, err := s.db.QueryContext(ctx, "SELECT "+fieldIndex+",s.record_key FROM "+source+" WHERE s.workspace_key=? AND "+clause+" AND "+match+" AND "+s.searchCandidateCurrent("s", "s.field", "record_key")+" LIMIT ?", args...)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+fieldIndex+",s.record_key FROM "+source+" WHERE s.workspace_key=? AND "+clause+" AND "+match+" LIMIT ?", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +594,7 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 // term; its placeholders are workspace, field and the returned value.
 func (s *SQLiteStore) metadataTermSelection(term string) (string, string) {
 	source, match, value := s.metadataTermMatch(term)
-	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match + " AND " + s.searchCandidateCurrent("s", "s.field", "record_key"), value
+	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match, value
 }
 
 func (s *SQLiteStore) metadataTermMatch(term string) (source, match, value string) {
@@ -650,9 +647,8 @@ func (s *SQLiteStore) SearchDocumentIDs(ctx context.Context, workspace string, t
 	}
 	args = append(args, limit)
 	// A dangling hit must not displace a live key at the candidate cap.
-	current := s.searchCandidateCurrent("d", "d.field", "record_key")
 	exists := "EXISTS (SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=d.workspace_key AND m.field=d.field AND " + s.metadataRecordKeyEquals("m.record_key", "d.record_key") + ")"
-	rows, err := s.db.QueryContext(ctx, "SELECT d.record_key FROM metadata_search_documents d WHERE d.workspace_key=? AND d.field=? AND ("+strings.Join(matches, join)+") AND "+current+" AND "+exists+" LIMIT ?", args...)
+	rows, err := s.db.QueryContext(ctx, "SELECT d.record_key FROM metadata_search_documents d WHERE d.workspace_key=? AND d.field=? AND ("+strings.Join(matches, join)+") AND "+exists+" LIMIT ?", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -781,10 +777,6 @@ func (s *SQLiteStore) searchMetadataFilter(kind string, node IssueFilter, depth 
 			field = "displayName"
 		}
 		column := s.jsonText("data", field)
-		if field == "lead.id" && kind == "project" && s.db != nil && s.db.projectSplitReads.Load() {
-			// Apply the same assignee predicate before paging either source.
-			column = "CASE WHEN SUBSTR(" + s.jsonText("data", projectSplitCompactKey) + ",1,3)='v2:' THEN " + s.jsonText("data", "leadId") + " ELSE " + column + " END"
-		}
 		dateField := field == "createdAt" || field == "updatedAt"
 		if dateField {
 			column = "NULLIF(NULLIF(" + s.timestampTextKey(column) + ",''),'" + formatStoredTime(time.Time{}) + "')"
@@ -859,26 +851,6 @@ func decodeSearchMetadataPage(rows []searchMetadataPageRow, fields []string, kin
 				raw, _ := json.Marshal(value.String)
 				object[field] = raw
 			}
-		}
-		if kind == "project" && object[projectSplitCompactKey] != nil {
-			var marker string
-			if err := json.Unmarshal(object[projectSplitCompactKey], &marker); err != nil {
-				return nil, err
-			}
-			if strings.HasPrefix(marker, "v2:") {
-				if object["lead"] != nil {
-					return nil, errProjectSplitMismatch
-				}
-				if id := object["leadId"]; id != nil {
-					var lead string
-					if json.Unmarshal(id, &lead) != nil || !validProjectChildID(lead) {
-						return nil, errProjectSplitMismatch
-					}
-					object["lead"] = json.RawMessage(`{"id":` + string(id) + "}")
-				}
-			}
-			delete(object, "leadId")
-			delete(object, projectSplitCompactKey)
 		}
 		raw, err := json.Marshal(object)
 		if err != nil {

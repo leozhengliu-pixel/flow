@@ -177,37 +177,6 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 		t.Logf("MySQL thread %d stopped %s after the interrupt", id, threadGone(id, 2*time.Second))
 	})
 
-	t.Run("queued-probe", func(t *testing.T) {
-		fixture := idgen.New("queued-probe-")
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-		defer cancel()
-		probe, finish := db.queuedProbeContext(ctx)
-		defer finish()
-		prefix, _ := probe.Value(authorizationStatementPrefixKey{}).(string)
-		if !strings.HasPrefix(prefix, "SELECT /*+ MAX_EXECUTION_TIME(") || !strings.Contains(prefix, "/* flow-read ") {
-			t.Fatalf("unbounded probe: %q", prefix)
-		}
-		done := make(chan error, 1)
-		go func() {
-			var value int
-			done <- db.QueryRowContext(probe, slow(fixture)).Scan(&value)
-		}()
-		id := awaitRunning(fixture)
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled probe: %v", err)
-		}
-		select {
-		case killed := <-interrupted:
-			if killed != 1 {
-				t.Fatalf("interrupt stopped %d statements, want 1", killed)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("cancellation did not interrupt the probe")
-		}
-		threadGone(id, 2*time.Second)
-	})
-
 	t.Run("deadline-without-control-pool", func(t *testing.T) {
 		// The engine deadline stops the statement when no control connection
 		// is available.

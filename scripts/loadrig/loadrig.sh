@@ -7,8 +7,6 @@
 #   scripts/loadrig/loadrig.sh snapshot <sqlite|pg2|mysql2> <name> save the current seed as a reusable size snapshot
 #   scripts/loadrig/loadrig.sh restore <sqlite|pg2|mysql2> <name> restore a host snapshot into the active database container
 #   scripts/loadrig/loadrig.sh start <sqlite|pg2|mysql2>  start the replicas on a fresh copy of the seed
-#   scripts/loadrig/loadrig.sh start <pg2|mysql2> --project-split-4   offline phase 4 on the disposable clone only
-#   scripts/loadrig/loadrig.sh start <pg2|mysql2> --project-split-5   compact and verify the disposable clone for final runs
 #   scripts/loadrig/loadrig.sh drive <label> [--backlog]   drive the replicas, optionally sampling post-commit jobs
 #   scripts/loadrig/loadrig.sh stop                        stop the replicas (by PID)
 #   scripts/loadrig/loadrig.sh archive <label>             copy and gzip replica logs for a finished run
@@ -461,94 +459,14 @@ cmd_restore() {
 }
 
 # ---- Replicas -------------------------------------------------------------------------------------------------------
-check_project_split_start() {
-  local topology="$1" seed="$2" file port sessions
-  [[ "$topology" == pg2 || "$topology" == mysql2 ]] || die "project split requires pg2 or mysql2"
-  [ "${LOADRIG_REPLICAS:-2}" = 2 ] || die "project split requires two replicas"
-  [[ "$seed" =~ ^[a-zA-Z_][a-zA-Z0-9_]{0,62}$ && "$seed" != [fF][lL][oO][wW]_[rR][uU][nN] ]] || die "invalid project split seed"
-  case " ${EXTRA_ENV:-} " in
-    *FLOW_DATABASE_URL=*|*FLOW_DATABASE_DRIVER=*|*FLOW_DATABASE_PATH=*|*FLOW_HTTP_ADDR=*)
-      die "project split requires rig-managed database and listener addresses" ;;
-  esac
-  for file in "$RUN"/replica-*.pid "$RUN/current.env"; do
-    [ ! -e "$file" ] || die "stop the rig before preparing project split"
-  done
-  for port in "${API_PORTS[@]}"; do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-      die "replica port $port is occupied"
-    fi
-  done
-  if [ "$topology" = pg2 ]; then
-    pg_up
-    sessions=$(docker exec "$PG_CONTAINER" psql -U flow -d postgres -Atc "SELECT COUNT(*) FROM pg_stat_activity WHERE datname='flow_run' AND backend_type='client backend'")
-  else
-    mysql_up
-    sessions=$(mysql_root mysql -uroot -Nse "SELECT COUNT(*) FROM information_schema.processlist WHERE db='flow_run'")
-  fi
-  [ "$sessions" = 0 ] || die "existing flow_run still has connections"
-}
-
-prepare_project_split() {
-  local topology="$1" phase="$2" marker sql log_file="$RUN/project-split-$2.log"
-  marker=$(openssl rand -hex 16)
-  sql="CREATE TABLE loadrig_project_clone (id INTEGER PRIMARY KEY, marker VARCHAR(32) NOT NULL); INSERT INTO loadrig_project_clone VALUES (1,'$marker')"
-  if [ "$topology" = pg2 ]; then
-    docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -q -U flow -d flow_run -c "$sql" >/dev/null
-  else
-    mysql_root mysql -uroot flow_run -e "$sql" >/dev/null
-  fi
-  # The harness checks the actual DB and clone marker before opening a serving pool.
-  # shellcheck disable=SC2046,SC2086
-  (cd "$HOME_DIR" && env ${EXTRA_ENV:-} $(db_env "$topology" run) FLOW_LOADRIG_FIXTURE="$DATA/$topology-out/fixture.json" \
-    FLOW_WORKSPACE_TUTORIAL=off GOMAXPROCS=2 GOMEMLIMIT="${GOMEMLIMIT_REPLICA-1536MiB}" \
-    "$BIN/loadrig.test" -test.run '^TestLoadRigPrepareProjectSplit$' -test.v -test.timeout 20m \
-    -loadrig.project-marker="$marker" -loadrig.project-phase="$phase" -loadrig.project-port="$API_PORT") 2>&1 | tail -c 1000000 > "$log_file" || die "project split failed, see $log_file"
-  grep -q '^--- PASS: TestLoadRigPrepareProjectSplit ' "$log_file" && grep -q "project split phase=$phase catalog=ready" "$log_file" || die "missing project split confirmation"
-  if [ "$topology" = pg2 ]; then
-    docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -q -U flow -d flow_run -c "DROP TABLE loadrig_project_clone" >/dev/null
-  else
-    mysql_root mysql -uroot flow_run -e "DROP TABLE loadrig_project_clone" >/dev/null
-  fi
-  log "verified project split phase $phase on $topology"
-}
-
-# One read outside the timed workload. A complete collection alone does not
-# prove the summary writer took its shared path. Count only that path's shards.
-project_split_revision() {
-  local topology="$1" phase="$2" sql sample
-  sql="SELECT CONCAT(p.phase,':',(SELECT COALESCE(SUM(r.revision),0) FROM workspace_cache_revisions r
-                WHERE r.workspace_key=w.workspace_key AND r.kind='projects_catalog'))
-         FROM workspace_states w JOIN project_split_state p ON p.workspace_id=w.workspace_id
-         JOIN metadata_catalog_collections c ON c.workspace_key=w.workspace_key
-        WHERE w.workspace_key='test-workspace' AND p.checkpoint='' AND c.field='projects'
-          AND c.phase=2 AND c.omissions=0 AND c.revision<>''"
-  case "$topology" in
-    pg2) sample=$(docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -Atq -U flow -d flow_run -c "$sql") || return 1 ;;
-    mysql2) sample=$(mysql_root mysql -uroot -Nse "$sql" flow_run) || return 1 ;;
-    *) return 1 ;;
-  esac
-  [[ "$sample" =~ ^[45]:(0|[1-9][0-9]{0,17})$ ]] || return 1
-  if [ "${sample%%:*}" != "$phase" ]; then
-    log "project split phase mismatch, observed ${sample%%:*}, expected $phase"
-    return 1
-  fi
-  printf '%s\n' "${sample#*:}"
-}
-
 cmd_start() {
-  local topology="$1" replicas=1 split=""
+  local topology="$1" replicas=1
+  [ "$#" -eq 1 ] || die "unknown start option"
   local seed_db="${LOADRIG_SEED_DB:-flow_seed}"
-  [ "$#" -le 2 ] || die "only one start option is allowed"
-  case "${2:-}" in
-    '') ;;
-    --project-split-4|--project-split-5) split="${2##*-}" ;;
-    *) die "unknown start option" ;;
-  esac
   ensure_built
   wait_for_capacity_load
   check_load
   [ -f "$DATA/$topology-out/fixture.json" ] || die "seed $topology first"
-  if [ -n "$split" ]; then check_project_split_start "$topology" "$seed_db"; fi
   cmd_stop
   model_up
   if [ "$topology" = pg2 ]; then
@@ -579,7 +497,6 @@ cmd_start() {
     grep -q '^--- PASS: TestLoadRigPrepareProbes ' "$RUN/probes.log" || die "probes were not installed"
     probes=true
   fi
-  if [ -n "$split" ]; then prepare_project_split "$topology" "$split"; fi
   local redis_env="FLOW_REDIS_MODE=disabled"
   [ "$replicas" = 2 ] && redis_env="FLOW_REDIS_MODE=standalone FLOW_REDIS_ADDRS=127.0.0.1:$REDIS_PORT FLOW_REDIS_PREFIX=loadrig"
   local bases="" metrics="" pids="" pid
@@ -605,14 +522,8 @@ cmd_start() {
     log "replica $index up in $((SECONDS - began))s (pid $pid, $topology, RSS $(ps -o rss= -p "$pid" | awk '{printf "%.0f MiB", $1/1024}'))"
     echo "$((SECONDS - began))" > "$RUN/replica-$index.startup"
   done
-  if [ -n "$split" ]; then
-    local startup_revision
-    startup_revision=$(project_split_revision "$topology" "$split") || die "phase $split catalog unavailable after replica startup"
-    log "replicas ready at phase $split, projects_catalog=$startup_revision"
-  fi
   printf 'TOPOLOGY=%s\nBASES=%s\nMETRICS=%s\nPIDS=%s\n' "$topology" "$bases" "$metrics" "$pids" > "$RUN/current.env"
   printf 'PROBES=%s\n' "$probes" >> "$RUN/current.env"
-  if [ -n "$split" ]; then printf 'PROJECT_SPLIT_PHASE=%s\n' "$split" >> "$RUN/current.env"; fi
 }
 
 cmd_stop() {
@@ -640,7 +551,7 @@ cmd_archive() {
 }
 
 cmd_drive() {
-  local label="$1" PROJECT_SPLIT_PHASE="" before after
+  local label="$1"
   [ -f "$RUN/current.env" ] || die "start a topology first"
   # shellcheck disable=SC1091
   . "$RUN/current.env"
@@ -648,12 +559,7 @@ cmd_drive() {
   check_load
   local agent_max="${AGENT_MAX:-0}"
   [ "${MODEL:-fake}" = proxy ] && agent_max="${AGENT_MAX:-6}"
-  local phase_report="$REPORTS/$label.project-split-$PROJECT_SPLIT_PHASE.log"
-  rm -f "$REPORTS/$label.md" "$REPORTS/$label.json" "$REPORTS/$label.project-split-4.log" "$REPORTS/$label.project-split-5.log"
-  if [ -n "$PROJECT_SPLIT_PHASE" ]; then
-    before=$(project_split_revision "$TOPOLOGY" "$PROJECT_SPLIT_PHASE") || die "phase $PROJECT_SPLIT_PHASE catalog unavailable before drive"
-    printf 'topology=%s phase=%s catalog=ready projects_catalog_before=%s\n' "$TOPOLOGY" "$PROJECT_SPLIT_PHASE" "$before" > "$phase_report"
-  fi
+  rm -f "$REPORTS/$label.md" "$REPORTS/$label.json"
   local probe_arg="" backlog_arg="" drive_status=0
   if [ "${2:-}" = --backlog ]; then backlog_arg="-loadrig.backlog"; fi
   if [ "${PROBES:-false}" = true ]; then
@@ -670,13 +576,6 @@ cmd_drive() {
     FLOW_LOADRIG_AGENT_MAX="$agent_max" GOMAXPROCS="${GOMAXPROCS_DRIVER:-2}" \
     "$BIN/loadrig.test" -test.run '^TestLoadRigDrive$' $probe_arg $backlog_arg -test.v -test.timeout 6h) 2>&1 | tee "$REPORTS/$label.log" | grep -E '^(--- |\s+loadrig_drive_test.go|PASS|FAIL|panic)' | cut -c1-300 >&2 || drive_status=$?
   archive_replica_logs "$label"
-  if [ -n "$PROJECT_SPLIT_PHASE" ]; then
-    after=$(project_split_revision "$TOPOLOGY" "$PROJECT_SPLIT_PHASE") || die "phase $PROJECT_SPLIT_PHASE catalog unavailable after drive"
-    [ "$after" -ge "$before" ] || die "projects_catalog revision regressed"
-    printf 'projects_catalog_after=%s projects_catalog_delta=%s drive_status=%s\n' "$after" "$((after - before))" "$drive_status" >> "$phase_report"
-    log "phase $PROJECT_SPLIT_PHASE projects_catalog delta=$((after - before)) (includes warmup)"
-    if [ "$after" = "$before" ]; then log "no shared project catalog update observed"; fi
-  fi
   [ "$drive_status" -eq 0 ] || die "drive $label failed (status $drive_status)"
   grep -q '^--- PASS: TestLoadRigDrive ' "$REPORTS/$label.log" || die "drive $label did not pass"
   [ -s "$REPORTS/$label.md" ] && [ -s "$REPORTS/$label.json" ] || die "drive $label produced an incomplete report"

@@ -160,10 +160,7 @@ func (s *SQLiteStore) rebuildScopedProjectStartDate(ctx context.Context, tx *sql
 		return nil
 	}
 	// Serialize with issue writes that update the same project's history.
-	stored, projectWork, err := lockRebaseRecords(ctx, tx, workspace, "projects", []string{project.ID}, s)
-	if projectWork != nil {
-		defer projectWork.Close()
-	}
+	stored, err := lockMetadataRecords(ctx, tx, workspace, "projects", []string{project.ID})
 	if err != nil {
 		return err
 	}

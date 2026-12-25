@@ -99,21 +99,11 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		}
 	}
 	var rootID string
-	var phase int
 	query := "SELECT " + s.jsonText("data", "workspace.id")
 	dest := []any{&rootID}
-	if !authorityOnly {
-		// Read the phase with the existing identity check. A missing state
-		// row denotes an older, embedded workspace.
-		query += ",COALESCE((SELECT phase FROM project_split_state WHERE workspace_id=workspace_states.workspace_id),0)"
-		dest = append(dest, &phase)
-	}
 	query += " FROM workspace_states WHERE workspace_key=?"
 	if err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationMetadataRoot, telemetry.SQL, query, []any{workspace}, dest...); err != nil {
 		return nil, nil, err
-	}
-	if phase < projectSplitEmbedded || phase > projectSplitComplete {
-		return nil, nil, ErrBoundedMetadataCoverage
 	}
 	if rootID == "" || rootID != stamp.workspaceID {
 		return nil, nil, ErrAuthForbidden
@@ -138,9 +128,6 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 	}
 	if err != nil {
 		return nil, nil, err
-	}
-	if phase >= projectSplitReadRows && slices.Contains(inline, "projects") {
-		return nil, nil, ErrBoundedMetadataCoverage
 	}
 	policy := &resourceAccessPolicy{
 		store: s, workspace: workspace, principal: principal, stamp: stamp, epoch: epoch,
@@ -191,7 +178,7 @@ func (s *SQLiteStore) readProjectSnapshot(ctx context.Context, workspace, princi
 		if policyErr == nil {
 			read.Data, read.Allowed, err = resourceReadMetadata(policy, source, "projects", ref)
 		}
-	} else if readErr := read.readProjectRecords(ctx, tx, policy, ref, phase); readErr != nil {
+	} else if readErr := read.readProjectRecords(ctx, tx, policy, ref); readErr != nil {
 		return nil, nil, readErr
 	}
 	if policyErr != nil {
@@ -253,7 +240,7 @@ func (s *SQLiteStore) validateProjectRead(ctx context.Context, policy *resourceA
 	return nil
 }
 
-func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy *resourceAccessPolicy, ref string, phase int) error {
+func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy *resourceAccessPolicy, ref string) error {
 	keys, candidates, err := r.projectCandidates(ctx, tx, policy.workspace, ref, policy.epoch != "")
 	if err != nil {
 		return err
@@ -263,30 +250,12 @@ func (r *ResourceRead) readProjectRecords(ctx context.Context, tx *sqlTx, policy
 	if index < 0 {
 		return nil
 	}
-	var project domain.Project
-	var shape projectSplitParentShape
-	if phase >= projectSplitReadRows {
-		project, shape, err = r.projectDetailParent(ctx, tx, policy.workspace, keys[index], candidates[index], phase)
-	} else {
-		project, err = r.projectDetailRecord(ctx, policy.workspace, keys[index])
-	}
+	project, err := r.projectDetailRecord(ctx, policy.workspace, keys[index])
 	if err != nil {
 		return err
 	}
 	if candidate := candidates[index]; project.ID != candidate.ID || !slices.Equal(project.TeamIDs, candidate.TeamIDs) {
 		return ErrMetadataRecordQuery
-	}
-	if phase >= projectSplitReadRows {
-		// Validate the authorized identity and teams before reading any
-		// child. The detail contract omits progress history in both modes.
-		project.Comments, project.DescriptionRevisions, err = r.readProjectSplitContent(ctx, tx, policy.workspace, project.ID, shape.projectSplitContentShape)
-		if err != nil {
-			return err
-		}
-		project.Milestones, err = r.readProjectSplitMilestones(ctx, tx, policy.workspace, project.ID, shape.milestones, shape.milestonesNil)
-		if err != nil {
-			return err
-		}
 	}
 	source := domain.Bootstrap{Projects: []domain.Project{project}}
 	// Freshly written projects can contain values that load-time normalization

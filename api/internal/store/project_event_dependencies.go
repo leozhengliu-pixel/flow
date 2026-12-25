@@ -79,20 +79,9 @@ func (s *SQLiteStore) readProjectEventDependencies(ctx context.Context, workspac
 		args = append(args, id)
 		marks[i] = recordJournalIdentity(s.db, "?")
 	}
-	split := s.db.projectSplitReads.Load()
-	owner := &ResourceRead{store: s}
-	defer owner.Close()
-	phaseColumn := ""
-	if split {
-		phaseColumn = ",COALESCE((SELECT ps.phase FROM project_split_state ps JOIN workspace_states ws ON ws.workspace_id=ps.workspace_id WHERE ws.workspace_key=v.workspace_key),0)"
-	}
-	q := "SELECT v.record_key,v.version,CASE WHEN " + metadataByteLength(s.dialect, "p.data") + "<=? THEN p.data END" + phaseColumn + " FROM record_versions v" +
+	q := "SELECT v.record_key,v.version,CASE WHEN " + metadataByteLength(s.dialect, "p.data") + "<=? THEN p.data END" + " FROM record_versions v" +
 		" JOIN workspace_metadata_records p ON " + s.metadataRecordKeyEquals("p.workspace_key", "v.workspace_key") + " AND " + s.metadataRecordKeyEquals("p.field", "v.field") + " AND " + s.metadataRecordKeyEquals("p.record_key", "v.record_key") +
 		" WHERE " + s.metadataRecordKeyEquals("v.workspace_key", "?") + " AND " + s.metadataRecordKeyEquals("v.field", "'projects'") + " AND v.deleted=0 AND v.record_key IN (" + strings.Join(marks, ",") + ")"
-	if split && s.dialect == "sqlite" {
-		// Reject a TEXT/BLOB alias for the same logical dependency.
-		q += " AND (SELECT COUNT(*) FROM workspace_metadata_records p2 WHERE p2.workspace_key IN (p.workspace_key,CAST(p.workspace_key AS BLOB)) AND p2.field IN (p.field,CAST(p.field AS BLOB)) AND p2.record_key IN (p.record_key,CAST(p.record_key AS BLOB)))=1"
-	}
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, nil, false, err
@@ -103,11 +92,7 @@ func (s *SQLiteStore) readProjectEventDependencies(ctx context.Context, workspac
 	for rows.Next() {
 		var dep ProjectEventDependency
 		var raw []byte
-		var phase int
 		fields := []any{&dep.ID, &dep.Version, &raw}
-		if split {
-			fields = append(fields, &phase)
-		}
 		if err := rows.Scan(fields...); err != nil {
 			return nil, nil, false, err
 		}
@@ -115,11 +100,12 @@ func (s *SQLiteStore) readProjectEventDependencies(ctx context.Context, workspac
 		if !exists || len(raw) == 0 || len(raw) > ProjectEventProofBytes {
 			return nil, nil, false, nil
 		}
-		item, ok, err := s.projectEventTeams(ctx, owner, raw, dep.ID, phase)
+		var item domain.Project
+		ok, err := s.decodeProjectEvent(ctx, raw, dep.ID, &item)
 		if !ok {
 			return nil, nil, false, err
 		}
-		projects[idx] = item
+		projects[idx] = domain.Project{ID: item.ID, TeamIDs: item.TeamIDs}
 		refs[idx] = dep
 		delete(pending, dep.ID)
 	}

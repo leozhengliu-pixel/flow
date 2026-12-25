@@ -93,7 +93,7 @@ func checkSaveProjectSnapshot(t *testing.T, view *SQLiteStore, ws string, doc do
 func TestDocumentSaveProjectIndex(t *testing.T) {
 	f, peer, ws := coldIncrementalFixture(t)
 	doc := domain.Document{ID: "ci-doc-0"}
-	tx := projectSplitTx(t, f)
+	tx := projectFixtureTx(t, f)
 	for i, links := range [][]string{{doc.ID, doc.ID}, {doc.ID}, {"CI-doc-0", doc.ID + " "}, {"42"}} {
 		id := fmt.Sprintf("ci-project-%02d", i)
 		p := domain.Project{ID: id, Name: id}
@@ -158,7 +158,7 @@ func TestDocumentSaveProjectIndex(t *testing.T) {
 	checkSaveProjectIndex(t, view, ws, doc, "no-source")
 	// A number cannot be decoded as a ProjectResource.ID. The fallback must
 	// keep the string link and ignore the numeric value.
-	tx = projectSplitTx(t, f)
+	tx = projectFixtureTx(t, f)
 	journalScalePut(t, tx, ws, "projects", "ci-project-04", json.RawMessage(`{"id":"ci-project-04","resources":[{"id":42}]}`))
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestDocumentSaveProjectIndexRecordKey(t *testing.T) {
 	f, _, ws := coldIncrementalFixture(t)
 	ctx := t.Context()
 	const doc = "ci-doc-0"
-	tx := projectSplitTx(t, f)
+	tx := projectFixtureTx(t, f)
 	journalScalePut(t, tx, ws, "projects", "ci-project-key", domain.Project{ID: "ci-project-own", Name: "Imported", Resources: []domain.ProjectResource{{ID: doc}}})
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestDocumentSaveProjectIndexForgotten(t *testing.T) {
 	ctx := t.Context()
 	doc := domain.Document{ID: "ci-doc-0"}
 	const linked, other, renamed = "ci-project-00", "ci-project-01", "ci-project-02"
-	tx := projectSplitTx(t, f)
+	tx := projectFixtureTx(t, f)
 	for id, resources := range map[string][]domain.ProjectResource{linked: {{ID: doc.ID}}, other: nil, renamed: nil} {
 		journalScalePut(t, tx, ws, "projects", id, domain.Project{ID: id, Name: id, Resources: resources})
 	}
@@ -336,7 +336,7 @@ func TestDocumentSaveProjectIndexSnapshotStart(t *testing.T) {
 	defer read.Rollback()
 	commit := func(name string) copyStamp {
 		t.Helper()
-		tx := projectSplitTx(t, f)
+		tx := projectFixtureTx(t, f)
 		journalScalePut(t, tx, ws, "projects", "ci-project-00", domain.Project{ID: "ci-project-00", Name: name})
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
@@ -366,7 +366,7 @@ func TestDocumentSaveProjectIndexOrderBudget(t *testing.T) {
 	ctx := t.Context()
 	const doc = "ci-doc-0"
 	keys := []string{"ci-project-00", "ci-project-01"}
-	write := projectSplitTx(t, f)
+	write := projectFixtureTx(t, f)
 	for _, id := range keys {
 		journalScalePut(t, write, ws, "projects", id, domain.Project{ID: id, Resources: []domain.ProjectResource{{ID: doc}}})
 	}
@@ -547,7 +547,7 @@ func TestDocumentSaveProjectIndexSQLiteKeys(t *testing.T) {
 	}
 	f, _, ws := coldIncrementalFixture(t)
 	doc := domain.Document{ID: "ci-doc-0"}
-	tx := projectSplitTx(t, f)
+	tx := projectFixtureTx(t, f)
 	for _, id := range []string{"ci-project-00", "ci-project-01"} {
 		journalScalePut(t, tx, ws, "projects", id, domain.Project{ID: id, Resources: []domain.ProjectResource{{ID: doc.ID}}})
 	}

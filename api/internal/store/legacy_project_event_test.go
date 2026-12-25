@@ -46,41 +46,45 @@ func TestLegacyProjectEventCoverage(t *testing.T) {
 	check(false)
 }
 
-func TestLegacyProjectEventAfterCompact(t *testing.T) {
-	f, writer, peer, ws := completeProjectInsertFixture(t)
+func TestProjectEventPeerBounds(t *testing.T) {
+	f, writer, peer, ws := projectPeerFixture(t)
 	ctx := t.Context()
-	if err := editSummary(summaryEditContext(ctx, f.data.Viewer), writer, ws, "arrived before notification", nil); err != nil {
+	if err := editSummary(summaryEditContext(ctx, f.data.Viewer), writer, ws, "peer edit", nil); err != nil {
 		t.Fatal(err)
 	}
 	state, err := writer.WorkspacePeerState(ctx, ws)
 	if err != nil || state.EventHead <= 0 || state.Pending {
 		t.Fatalf("writer state=%+v err=%v", state, err)
 	}
-	if peer.InstalledProjectEventsCover(ctx, ws, state.EventHead) {
-		t.Fatal("accepted a stale peer")
+	check := func(stage string, want bool) {
+		t.Helper()
+		if got := peer.InstalledWorkspaceCurrent(ctx, ws); got != want {
+			t.Fatalf("%s: workspace current=%t, want %t", stage, got, want)
+		}
+		if got := peer.InstalledProjectEventsCover(ctx, ws, state.EventHead); got != want {
+			t.Fatalf("%s: event covered=%t, want %t", stage, got, want)
+		}
 	}
+	check("before reload", false)
 	if err := peer.ReloadWorkspace(WithPeerInstall(ctx), ws); err != nil {
 		t.Fatal(err)
 	}
-	check := func(want bool) {
-		t.Helper()
-		if got := peer.InstalledWorkspaceCurrent(ctx, ws); got != want {
-			t.Fatalf("accepted successor=%t want=%t", got, want)
-		}
-		if got := peer.InstalledProjectEventsCover(ctx, ws, state.EventHead); got != want {
-			t.Fatalf("accepted=%t want=%t", got, want)
-		}
-	}
-	check(true)
+	check("after reload", true)
 	if peer.InstalledProjectEventsCover(ctx, ws, state.EventHead+1) {
-		t.Fatal("accepted future events")
+		t.Fatal("accepted a future event")
 	}
-	tx := projectSplitTx(t, f)
+
+	tx := projectFixtureTx(t, f)
 	if err := writeContentRecord(ctx, tx, ws, "comment", "issue", domain.Comment{ID: "intervening", Body: "new head"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	check(false)
+	next, err := peer.WorkspacePeerState(ctx, ws)
+	if err != nil || next.Head <= state.Head || next.MetadataRevision != state.MetadataRevision ||
+		next.EventHead != state.EventHead || !next.Current || next.Pending {
+		t.Fatalf("expected only a journal advance: before=%+v after=%+v err=%v", state, next, err)
+	}
+	check("after content write", false)
 }

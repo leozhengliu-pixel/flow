@@ -352,7 +352,7 @@ func scaleWriteChanges(ctx context.Context, tx *sqlTx, workspace string, refs is
 			}
 			continue
 		}
-		raw, write, err := rebaseMetadataRecordWriteObserved(ctx, tx, workspace, refs, change.field, change.key, change.base, change.raw, &change.missingAtRebase)
+		raw, write, err := rebaseMetadataRecordWrite(ctx, tx, workspace, refs, change.field, change.key, change.base, change.raw)
 		if err != nil {
 			return err
 		}
@@ -391,7 +391,7 @@ func scaleWriteChanges(ctx context.Context, tx *sqlTx, workspace string, refs is
 		}
 		// Use the canonical writer: project mentions, customer filters, offload,
 		// search, journal versions and authorization epochs share its hooks.
-		if err := writeMetadataRecordRowObserved(ctx, tx, workspace, key, metadataRecord{data: raw, order: change.order}, previous, change.missingAtRebase); err != nil {
+		if err := writeMetadataRecordRow(ctx, tx, workspace, key, metadataRecord{data: raw, order: change.order}, previous); err != nil {
 			return err
 		}
 	}

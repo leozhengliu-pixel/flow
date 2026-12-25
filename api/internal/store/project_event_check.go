@@ -38,8 +38,6 @@ func (s *SQLiteStore) checkProjectEvent(ctx context.Context, workspace, workspac
 }
 
 // ProveLiveProject compares an installed project with a versioned SQL image.
-// It returns a token for the final delivery check, including the directory
-// version if the displayed users came from a separate table.
 func (s *SQLiteStore) ProveLiveProject(ctx context.Context, workspace, workspaceID, epoch, id, version string, expected []byte) (string, error) {
 	if version == "" || len(expected) == 0 {
 		return "", nil
@@ -73,8 +71,6 @@ func (s *SQLiteStore) readProjectEventProof(ctx context.Context, workspace, work
 	var raw []byte
 	fields := []any{&liveKey, &liveID, &generation, &policy, &revision, &gaps}
 	var body, join string
-	var phase int
-	split := s.db.projectSplitReads.Load()
 	if expected != nil || target != nil {
 		if expected != nil && (len(expected) == 0 || len(expected) > ProjectEventProofBytes) {
 			return false, nil
@@ -88,10 +84,6 @@ func (s *SQLiteStore) readProjectEventProof(ctx context.Context, workspace, work
 		body = ",CASE WHEN " + metadataByteLength(s.dialect, "p.data") + "<=? THEN p.data END"
 		args = append(args, ProjectEventProofBytes)
 		fields = append(fields, &raw)
-		if split {
-			body += ",COALESCE((SELECT phase FROM project_split_state WHERE workspace_id=w.workspace_id),0)"
-			fields = append(fields, &phase)
-		}
 		join = " JOIN workspace_metadata_records p ON " + s.metadataRecordKeyEquals("p.workspace_key", "w.workspace_key") + " AND " + s.metadataRecordKeyEquals("p.field", "v.field") + " AND " + s.metadataRecordKeyEquals("p.record_key", "v.record_key")
 	}
 	q := "SELECT w.workspace_key,w.workspace_id,m.generation,COALESCE(a.epoch,0),v.version," + coverage + body +
@@ -99,35 +91,12 @@ func (s *SQLiteStore) readProjectEventProof(ctx context.Context, workspace, work
 		" JOIN record_versions v ON v.workspace_key=" + recordJournalIdentity(s.db, "w.workspace_key") + join +
 		" WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND " + s.metadataRecordKeyEquals("v.field", "'projects'") + " AND " + s.metadataRecordKeyEquals("v.record_key", "?") + " AND v.deleted=0"
 	extra, args := s.projectDependencyPredicates(refs, append(args, workspace, id))
-	var reader metadataRowReader = s.db
-	var tx *sqlTx
-	if body != "" && split {
-		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-		if err != nil {
-			return false, err
-		}
-		defer func() {
-			if tx != nil {
-				tx.Rollback()
-			}
-		}()
-		reader = tx
-	}
 	if body == "" {
-		root, users, valid := projectEventFence(version)
-		if !valid {
-			return false, nil
-		}
-		if users > 0 {
-			version = root
-			extra += " AND EXISTS(SELECT 1 FROM metadata_field_versions u WHERE u.workspace_key=w.workspace_key AND u.field='users' AND u.version=?)"
-			args = append(args, users)
-		}
 		// Only the final version check is a standalone short read. Keep
 		// the epoch, coverage and all referenced versions in one statement.
 		ctx = s.db.withCriticalReads(ctx)
 	}
-	err = reader.QueryRowContext(ctx, q+extra, args...).Scan(fields...)
+	err = s.db.QueryRowContext(ctx, q+extra, args...).Scan(fields...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -143,21 +112,6 @@ func (s *SQLiteStore) readProjectEventProof(ctx context.Context, workspace, work
 	current := strconv.FormatInt(revision, 10)
 	if !fresh && current != version {
 		return false, nil
-	}
-	if tx != nil && len(raw) > 0 {
-		var users int64
-		raw, users, err = s.expandEventProject(ctx, tx, workspace, id, raw, phase, capture != nil)
-		if err != nil {
-			return false, err
-		}
-		if users > 0 {
-			current += "@users=" + strconv.FormatInt(users, 10)
-		}
-		err = tx.Rollback()
-		tx = nil
-		if err != nil {
-			return false, err
-		}
 	}
 	if target == nil {
 		if expected == nil {

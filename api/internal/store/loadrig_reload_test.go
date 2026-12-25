@@ -3,7 +3,6 @@
 package store
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,29 +11,13 @@ import (
 )
 
 func TestLoadRigReloadRefusal(t *testing.T) {
-	_, view, ws := summaryCompactFixture(t)
-	ctx := t.Context()
-	before := LoadRigColdCounters()
-	if err := view.tryReloadKnownPublication(ctx, ws, true); !errors.Is(err, errColdPublishInexact) {
-		t.Fatal("expected compact phase transition to need a full reload", err)
-	}
-	after := LoadRigColdCounters()
-	var count int64
-	for k, n := range after {
-		if strings.HasPrefix(k, "delta.peer.") {
-			count += n - before[k]
-		}
-	}
-	if count != 1 {
-		t.Fatalf("peer refusals = %d", count)
-	}
 	for _, tc := range []struct {
 		err          error
 		lane, reason string
 	}{
-		{coldPublishInexact("project journal outside window"), "writer", "window"},
-		{coldPublishInexact("unsettled project journal"), "peer", "unsettled"},
-		{fmt.Errorf("private detail: %w", coldPublishInexact("project baseline changed")), "peer", "other"},
+		{coldPublishInexact("manifest presence changed"), "writer", "layout"},
+		{coldPublishInexact("journal generation changed"), "peer", "generation"},
+		{fmt.Errorf("private detail: %w", coldPublishInexact("journal generation changed")), "peer", "other"},
 		{coldPublishInexact("root: private detail"), "writer", "other"},
 	} {
 		key := "delta." + tc.lane + "." + tc.reason
@@ -50,96 +33,6 @@ func TestLoadRigReloadRefusal(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestLoadRigBaselineReason(t *testing.T) {
-	_, _, view, ws := completeProjectInsertFixture(t)
-	base, reason := view.captureColdPublishBase(t.Context(), ws)
-	if base == nil {
-		t.Fatal(reason)
-	}
-	defer base.release()
-	after := *base.state
-	check := func(want string, historical bool) {
-		t.Helper()
-		key := "projectBaseline." + want
-		count := LoadRigColdCounters()[key]
-		observeProjectBaseline(base, &after, historical)
-		if LoadRigColdCounters()[key] != count+1 {
-			t.Fatalf("want %s, got %s", want, loadRigBaselineReason(base, &after, historical))
-		}
-	}
-	check("revision", false)
-	after.stamp.revision++
-	base.source.behind.Store(true)
-	check("behind", false)
-	check("history", true)
-	base.source.fenceState.Store(nil)
-	check("fence", false)
-	after.journal = nil
-	check("journal", false)
-	after.projectPhase--
-	check("phase", false)
-}
-
-func TestLoadRigNumberingDecision(t *testing.T) {
-	f, writer, view, ws := completeProjectInsertFixture(t)
-	ctx := t.Context()
-	b, reason := view.captureColdPublishBase(ctx, ws)
-	if b == nil {
-		t.Fatal(reason)
-	}
-	defer b.release()
-	const prefix = "projectNumbering."
-	check := func(label string, tx *sqlTx, after *coldPublishState, want bool) {
-		t.Helper()
-		prior := LoadRigColdCounters()
-		got, err := b.projectNumberingPending(ctx, tx, after)
-		if err != nil || got != want {
-			t.Fatalf("%s pending=%t err=%v", label, got, err)
-		}
-		changed := 0
-		for key, n := range LoadRigColdCounters() {
-			if strings.HasPrefix(key, prefix) && n != prior[key] {
-				if key != prefix+label || n-prior[key] != 1 {
-					t.Fatalf("%s got %s", label, key)
-				}
-				changed++
-			}
-		}
-		if changed != 1 {
-			t.Fatalf("%s changed %d counters", label, changed)
-		}
-	}
-	if err := pointProjectAdd(ContextWithActor(ctx, f.data.Viewer), writer, ws, "ci-project-05", "link-ci-project-05", nil); err != nil {
-		t.Fatal(err)
-	}
-	tx := projectSplitTx(t, f)
-	defer tx.Rollback()
-	stamp, err := readMetadataStamp(ctx, tx, ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after := &coldPublishState{workspace: ws, stamp: stamp, generation: b.state.generation, projectPhase: b.state.projectPhase}
-	check("revision", tx, b.state, false)
-	check("empty", tx, after, false)
-	id := stamp.workspaceID
-	const marker = "journal-private-marker"
-	if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at)
-	 SELECT ?,workspace_id,NULL,authz_epoch,payload,created_at FROM record_journal WHERE workspace_id=? AND seq>? ORDER BY seq LIMIT 1`, marker, id, b.state.journal.head); err != nil {
-		t.Fatal(err)
-	}
-	check("queue", tx, after, false)
-	if _, err := tx.ExecContext(ctx, "INSERT INTO domain_event_sequencing(workspace_id,event_id,created_ms) VALUES(?,?,?)", id, marker, 1); err != nil {
-		t.Fatal(err)
-	}
-	check("waiting", tx, after, true)
-	if _, err := tx.ExecContext(ctx, "UPDATE workspace_record_journal_heads SET head=head+1 WHERE workspace_id=?", id); err != nil {
-		t.Fatal(err)
-	}
-	check("gap", tx, after, false)
-	b.source.behind.Store(true)
-	check("source", tx, after, false)
 }
 
 func TestLoadRigIssueOpen(t *testing.T) {

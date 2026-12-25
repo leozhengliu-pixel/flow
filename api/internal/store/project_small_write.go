@@ -87,25 +87,24 @@ func (s *SQLiteStore) writeProjectResources(ctx context.Context, workspace, id, 
 			a.owner.source.Release()
 			a.source, a.owner.source = current, current
 		}
-		association := projectResourceAssociation{exact: a.source.Stamp() == a.base && !a.source.behind.Load()}
-		patch, err := a.prepareResourceUpdate(ctx, f, updated, &association)
+		if !validProjectWorkspace(a.base.workspaceID) {
+			return ErrMetadataRecordQuery
+		}
+		exact := a.source.Stamp() == a.base && !a.source.behind.Load()
+		patch, err := a.prepareRecordJSONPatch(ctx, "projects", f.physicalKey(), []string{"resources", "updatedAt"}, []any{updated.Resources, updated.UpdatedAt})
 		if err != nil {
 			return err
 		}
 		prior = f.project
 		updated.Lead, updated.Creator, updated.CreatorID = prior.Lead, prior.Creator, prior.CreatorID
 		updated.Comments, updated.DescriptionRevisions, updated.Milestones = prior.Comments, prior.DescriptionRevisions, prior.Milestones
-		install := updated
-		if association.progress != nil {
-			copyProjectProgressHistories(&install, *association.progress)
-		}
 		// A certified local install since the header read can also take the
 		// two-field patch. The project version is checked again under lock.
 		// Never replace a lagging copy with a header lacking its histories.
-		overlay := association.exact || association.progress == nil && !a.source.behind.Load() && metadataStampPrecedes(a.base, a.source.Stamp())
+		overlay := exact || !a.source.behind.Load() && metadataStampPrecedes(a.base, a.source.Stamp())
 		var candidate *metadataLogicalSource
-		if overlay || association.progress != nil {
-			candidate, err = f.resourceCandidate(ctx, a, install, overlay)
+		if overlay {
+			candidate, err = f.resourceCandidate(ctx, a, updated, overlay)
 			if err != nil {
 				return err
 			}
@@ -123,6 +122,12 @@ func (s *SQLiteStore) writeProjectResources(ctx context.Context, workspace, id, 
 				return err
 			}
 			a.recordFenced = !keyed
+			if err := a.tx.checkProjectWriter(ctx, a.workspace); err != nil {
+				return err
+			}
+			if a.tx.projectRoot.id != a.base.workspaceID {
+				return ErrConcurrentWrite
+			}
 			return patch()
 		}, nil)
 	})

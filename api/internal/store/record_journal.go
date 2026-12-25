@@ -357,9 +357,6 @@ func (tx *sqlTx) retryLegacyRecordJournalBudget(err error) error {
 }
 
 func (tx *sqlTx) deferRecordJournalBudget() error {
-	if tx.sharedProjectCatalog {
-		return tx.retryExclusiveCatalog()
-	}
 	// New derived SQL must not turn a previously valid large business write
 	// into a rejected import/cascade. Retain trigger-captured keys/versions,
 	// atomically make the catalog unavailable, and require bounded repair.
@@ -859,9 +856,6 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 // such a writer re-created the record: it is revived (reviveCanonicalRecord)
 // and the returned live delta replaces the tombstone.
 func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool) (retired *RecordDelta, err error) {
-	if tx.sharedProjectCatalog {
-		return nil, tx.retryExclusiveCatalog()
-	}
 	input, written := tx.journalCatalogInputs[dirty]
 	// The scoped patch owns this canonical row. Its projection, including
 	// the hash of the complete stored bytes, cannot change while another
@@ -871,13 +865,6 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 		row, err := tx.projectPatchedSummary(ctx, dirty)
 		if err != nil {
 			return nil, err
-		}
-		shared, err := tx.shareProjectCatalog(ctx, dirty, row)
-		if err != nil {
-			return nil, err
-		}
-		if shared {
-			return nil, tx.storeCatalogSummary(ctx, dirty, *row, 0)
 		}
 		prepared = row
 	}

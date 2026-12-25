@@ -27,12 +27,8 @@ func lockedWrite(ctx context.Context, view *SQLiteStore, workspace, id string, a
 func TestLockedWriteRefreshesStaleCopy(t *testing.T) {
 	for _, mode := range []string{"lost-install", "no-base", "lost-install-single", "no-base-single"} {
 		t.Run(mode, func(t *testing.T) {
-			f, _, ws := summaryCompactFixture(t)
+			f, _, ws := projectHistoryFixture(t)
 			ctx := t.Context()
-			if pass, err := f.runProjectCompactPass(ctx, ws, f.data.Workspace.ID, 64, time.Millisecond); err != nil || !pass.exhausted {
-				t.Fatalf("compact projects: %+v %v", pass, err)
-			}
-			splitDetailCompactPhase(t, f, projectSplitComplete)
 			view := coldIncrementalReloadedView(t, f, ws)
 			single := strings.HasSuffix(mode, "-single")
 			if !single {
