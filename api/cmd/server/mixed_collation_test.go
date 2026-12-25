@@ -32,13 +32,13 @@ func projectCollationDatabase(t *testing.T, upgraded bool) store.DatabaseConfig 
 	if err := repo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Keep the journal and subsequent migrations at the new default.
+	// Keep the journal and subsequent migrations at the new default. The body
+	// and checkpoint tables stay with the documents they are joined to.
 	rows, err := db.QueryContext(ctx, `SELECT table_name FROM information_schema.tables
  WHERE table_schema=DATABASE() AND table_type='BASE TABLE'
  AND table_name NOT LIKE 'record_journal%'
  AND table_name NOT IN ('workspace_record_journal_heads','workspace_authz_epochs','record_versions','metadata_field_versions',
- 'bounded_metadata_write_stage','bounded_metadata_write_chunks','document_checkpoints','document_checkpoint_rollout',
- 'document_body_generations','document_body_delta_receipts','post_commit_jobs','issue_label_tombstones',
+ 'bounded_metadata_write_stage','bounded_metadata_write_chunks','document_checkpoint_rollout','post_commit_jobs','issue_label_tombstones',
  'project_progress_coverage','metadata_search_index_rules') ORDER BY table_name`)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,18 @@ func TestMySQLMixedCollationWrites(t *testing.T) {
 			if currentCycle(&cycles.Data, team) == nil {
 				t.Fatal("missing current cycle")
 			}
-			if !repo.InstalledWorkspaceCurrent(ctx, ws) {
+			// Events are numbered after their commit. A reload in between is
+			// complete, but its journal boundary ends before the last number.
+			current, reloads := repo.InstalledWorkspaceCurrent(ctx, ws), 0
+			for deadline := time.Now().Add(5 * time.Second); !current && time.Now().Before(deadline); reloads++ {
+				time.Sleep(50 * time.Millisecond)
+				if err := repo.ReloadWorkspace(ctx, ws); err != nil {
+					t.Fatal(err)
+				}
+				current = repo.InstalledWorkspaceCurrent(ctx, ws)
+			}
+			t.Logf("journal boundary current=%t after %d further reloads", current, reloads)
+			if !current {
 				state, err := repo.WorkspacePeerState(ctx, ws)
 				var dirty, unnumbered, events, sequencing int
 				if scan := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM record_journal_dirty),
