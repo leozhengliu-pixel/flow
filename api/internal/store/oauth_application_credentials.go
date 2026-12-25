@@ -54,8 +54,10 @@ func (s *SQLiteStore) workspaceOAuthApplication(ctx context.Context, workspace, 
 // A confidential client may only mint app-actor credentials in its home workspace.
 // Interactive developer issuance is separately authorized against the live role.
 func (s *SQLiteStore) IssueApplicationCredential(ctx context.Context, workspace, clientID, clientSecret, issuerID, actor string, requested []string, key domain.APIKey, approved func(*domain.Bootstrap, string, []string) bool) (domain.APIKey, error) {
+	input, issuer, subject, scopesIn := key, issuerID, actor, requested
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		key, issuerID, actor, requested = input, issuer, subject, scopesIn
 		app, err := s.readWorkspaceOAuthApplication(ctx, tx, workspace, clientID, lock)
 		if err != nil {
 			return current, err

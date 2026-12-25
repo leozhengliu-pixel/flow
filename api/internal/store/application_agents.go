@@ -214,6 +214,9 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 	if err := lockMemberRows(ctx, tx, current.Workspace.ID, true, a.UserID); err != nil {
 		return current, a, err
 	}
+	if err := lockApplicationRows(ctx, tx, a); err != nil {
+		return current, a, err
+	}
 	a.TeamIDs = slices.Compact(slices.Sorted(slices.Values(a.TeamIDs)))
 	a.Scopes = slices.Compact(slices.Sorted(slices.Values(a.Scopes)))
 	if _, err := domain.NormalizeApplicationScopes(a.Scopes); err != nil {
@@ -271,9 +274,10 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 }
 
 func (s *SQLiteStore) InstallApplication(ctx context.Context, workspace string, a domain.ApplicationInstallation, secret string) (domain.ApplicationInstallation, error) {
+	input := a
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
-		next, installed, err := s.installApplicationTx(ctx, tx, lock, current, a, secret)
+		next, installed, err := s.installApplicationTx(ctx, tx, lock, current, input, secret)
 		if err != nil {
 			return current, err
 		}
@@ -415,6 +419,7 @@ func (s *SQLiteStore) EnsureBuiltinApplication(ctx context.Context, workspace st
 	var event domain.DomainEvent
 	err := s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
 		var raw []byte
+		changed = false
 		var existing *domain.ApplicationInstallation
 		err := tx.QueryRowContext(ctx, `SELECT data FROM application_installations WHERE workspace_key=? AND client_id=?`+lock, current.Workspace.URLKey, BuiltinApplicationClientID).Scan(&raw)
 		if err == nil {

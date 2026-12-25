@@ -626,12 +626,12 @@ func (t *oauthMetadataBoundedTx) close() {
 var errOAuthMetadataStale = fmt.Errorf("%w: installed OAuth metadata image is stale", ErrConcurrentWrite)
 
 // boundedOAuthMetadataTransaction is oauthMetadataTransaction for the bounded
-// store. The callback runs once at most: only a stale image found before it
-// runs is retried.
+// store. Refresh a stale image only before the callback starts.
 func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	ctx = context.WithValue(metadataLogicalUnpinnedContext(ctx), metadataWorkLeaseKey{}, nil)
 	callbackStarted := false
-	apply := func() error {
+	var committed bool
+	write := func() error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -701,6 +701,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 				return err
 			}
 		}
+		defer func() { committed = tx.commitStarted }()
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -711,6 +712,7 @@ func (s *SQLiteStore) boundedOAuthMetadataTransaction(ctx context.Context, works
 		}
 		return publication.Install()
 	}
+	apply := func() error { return retryOAuthWrite(ctx, write, &committed) }
 	var err error
 	for attempt := 1; ; attempt++ {
 		if s.coordinator != nil {

@@ -223,21 +223,43 @@ func TestOAuthLockOrderRetry(t *testing.T) {
 	f, view, ws := lockOrderFixture(t)
 	legacy := &SQLiteStore{db: f.db, dialect: f.dialect, workspaces: map[string]domain.Bootstrap{ws: scaleColdTeamNative(t, f.SQLiteStore, ws)}}
 	for _, repo := range []*SQLiteStore{legacy, view} {
-		for _, unknown := range []bool{false, true} {
+		for _, mode := range []string{"retry", "callback", "exhausted", "unknown", "commit"} {
 			var calls int
+			prior := repo.db.commitHooks.Swap(&commitHooks{commitAnswer: func(*sqlTx) error {
+				if mode == "commit" {
+					return errors.New("no commit answer")
+				}
+				return nil
+			}})
 			err := repo.oauthMetadataTransaction(t.Context(), ws, func(tx *sqlTx, _ string, current domain.Bootstrap) (domain.Bootstrap, error) {
 				calls++
-				if calls == 1 {
-					var err error = &pgconn.PgError{Code: "40P01"}
-					if unknown {
-						err = errors.Join(ErrCommitOutcomeUnknown, err)
+				deadlock := &pgconn.PgError{Code: "40P01"}
+				switch mode {
+				case "retry":
+					if calls == 1 {
+						tx.writeErr = deadlock
 					}
-					return current, err
+				case "callback":
+					if calls == 1 {
+						return current, deadlock
+					}
+				case "exhausted":
+					return current, deadlock
+				case "unknown":
+					return current, errors.Join(ErrCommitOutcomeUnknown, deadlock)
 				}
 				return current, nil
 			})
-			if unknown && (calls != 1 || !errors.Is(err, ErrCommitOutcomeUnknown)) || !unknown && (calls != 2 || err != nil) {
-				t.Errorf("bounded=%t unknown=%t calls=%d: %v", repo.BoundedMetadataEnabled(), unknown, calls, err)
+			repo.db.commitHooks.Store(prior)
+			want, expected := 1, ErrCommitOutcomeUnknown
+			switch mode {
+			case "retry", "callback":
+				want, expected = 2, nil
+			case "exhausted":
+				want, expected = fullMutationAttempts, ErrDatabaseWriteBusy
+			}
+			if calls != want || !errors.Is(err, expected) {
+				t.Errorf("bounded=%t %s calls=%d: %v", repo.BoundedMetadataEnabled(), mode, calls, err)
 			}
 		}
 	}

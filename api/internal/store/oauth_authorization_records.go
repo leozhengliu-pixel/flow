@@ -117,13 +117,66 @@ func (tx *sqlTx) lockSQLiteOAuthWriter(ctx context.Context) error {
 	return PreWriteDatabaseError(err)
 }
 
+const oauthPolicyRows = "field='oauthApplications' OR (field='settings' AND record_key='applicationPolicies') OR (field='workspaceSettings' AND record_key='reviewThirdPartyApplications')"
+
+func oauthRecordMatch(tx *sqlTx) string {
+	switch tx.dialect {
+	case "postgres":
+		return "flow_utf8(data) LIKE ? ESCAPE '!'"
+	case "mysql":
+		return "CAST(data AS CHAR) LIKE ? ESCAPE '!'"
+	}
+	return "CAST(data AS TEXT) LIKE ? ESCAPE '!'"
+}
+
+func lockApplicationRows(ctx context.Context, tx *sqlTx, a domain.ApplicationInstallation) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	match := oauthRecordMatch(tx)
+	where := "(field='users' AND record_key=?)"
+	args := []any{a.UserID, labelReferencePattern(a.ClientID), labelReferencePattern(a.UserID)}
+	if a.Active {
+		where += " OR (field='oauthAuthorizations' AND " + match + " AND " + match + ") OR " + oauthPolicyRows
+	} else {
+		where += " OR (field='oauthAuthorizations' AND (" + match + " OR " + match + ")) OR (field='apiKeys' AND " + match + ")"
+		args = append(args, labelReferencePattern(a.UserID))
+	}
+	if err := lockMetadataRowsBeforeEpoch(ctx, tx, a.WorkspaceKey, where, args...); err != nil {
+		return err
+	}
+	if _, err := tx.lockRecordVersions(a.WorkspaceKey, []RecordKey{{"@core", "root"}, {"users", a.UserID}}, true); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,'users',0) ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version", a.WorkspaceKey)
+	return err
+}
+
+// Retry only a database rollback. Each callback starts with its original
+// inputs and publishes its result only after a successful commit.
+func retryOAuthWrite(ctx context.Context, write func() error, committed *bool) error {
+	var result error
+	err := mutationAttempts(ctx, fullMutationAttempts, func(context.Context) error {
+		result = write()
+		if !*committed && databaseDeadlock(result) {
+			return result
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		return err
+	}
+	return result
+}
+
 // The legacy metadata writer replaces absent rows, so these targeted writes must
 // share its lock until both SQL and the immutable cache replacement are visible.
 func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace string, mutate func(*sqlTx, string, domain.Bootstrap) (domain.Bootstrap, error)) error {
 	if s.BoundedMetadataEnabled() {
 		return s.boundedOAuthMetadataTransaction(ctx, workspace, mutate)
 	}
-	apply := func() error {
+	var committed bool
+	write := func() error {
 		tx, err := s.lockWorkspaceWritesTx(ctx)
 		if err != nil {
 			return err
@@ -145,6 +198,7 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		if err != nil {
 			return err
 		}
+		defer func() { committed = tx.commitStarted }()
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -158,6 +212,7 @@ func (s *SQLiteStore) oauthMetadataTransaction(ctx context.Context, workspace st
 		s.setWorkspaceLocked(workspace, next)
 		return nil
 	}
+	apply := func() error { return retryOAuthWrite(ctx, write, &committed) }
 	if s.coordinator != nil {
 		return s.coordinator.WithWorkspaceLock(ctx, workspace, apply)
 	}
@@ -231,7 +286,9 @@ func (s *SQLiteStore) publishOAuthRecordEvent(workspace string, event domain.Dom
 
 func (s *SQLiteStore) CreateOAuthAuthorizationGrant(ctx context.Context, code string, grant domain.OAuthAuthorizationCode, authorization domain.OAuthAuthorization, approved func(*domain.Bootstrap, string, []string) bool) (domain.OAuthAuthorizationCode, error) {
 	var event domain.DomainEvent
+	initial, proposed := grant, authorization
 	err := s.oauthMetadataTransaction(ctx, grant.WorkspaceKey, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		grant, authorization = initial, proposed
 		if grant.Actor == "app" {
 			client, err := s.oauthClientInTransaction(ctx, tx, grant.ClientID)
 			if err != nil {
@@ -284,6 +341,12 @@ func (s *SQLiteStore) CreateOAuthAuthorizationGrant(ctx context.Context, code st
 		if err := oauthActiveMembership(ctx, tx, current.Workspace.ID, grant.UserID, lock); err != nil {
 			return current, err
 		}
+		if grant.Actor != "app" {
+			where := oauthPolicyRows + " OR (field='oauthAuthorizations' AND " + oauthRecordMatch(tx) + " AND " + oauthRecordMatch(tx) + ")"
+			if err := lockMetadataRowsBeforeEpoch(ctx, tx, grant.WorkspaceKey, where, labelReferencePattern(grant.ClientID), labelReferencePattern(grant.UserID)); err != nil {
+				return current, err
+			}
+		}
 		policy, err := oauthPolicyMetadata(ctx, tx, grant.WorkspaceKey, lock)
 		if err != nil {
 			return current, err
@@ -291,14 +354,7 @@ func (s *SQLiteStore) CreateOAuthAuthorizationGrant(ctx context.Context, code st
 		if approved != nil && !approved(&policy, grant.ClientID, grant.Scopes) {
 			return current, ErrAuthForbidden
 		}
-		text := "CAST(data AS TEXT)"
-		if s.dialect == "mysql" {
-			text = "CAST(data AS CHAR)"
-		}
-		if s.dialect == "postgres" {
-			text = "flow_utf8(data)"
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthAuthorizations' AND `+text+` LIKE ? ESCAPE '!' AND `+text+` LIKE ? ESCAPE '!' ORDER BY collection_order,record_key`+lock, grant.WorkspaceKey, labelReferencePattern(grant.ClientID), labelReferencePattern(grant.UserID))
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='oauthAuthorizations' AND `+oauthRecordMatch(tx)+` AND `+oauthRecordMatch(tx)+` ORDER BY collection_order,record_key`+lock, grant.WorkspaceKey, labelReferencePattern(grant.ClientID), labelReferencePattern(grant.UserID))
 		if err != nil {
 			return current, err
 		}
@@ -448,14 +504,7 @@ func (s *SQLiteStore) RevokeOAuthAuthorizationRecords(ctx context.Context, works
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='oauthAuthorizations' AND record_key=?`, raw, workspace, id); err != nil {
 			return current, err
 		}
-		text := "CAST(data AS TEXT)"
-		if s.dialect == "mysql" {
-			text = "CAST(data AS CHAR)"
-		}
-		if s.dialect == "postgres" {
-			text = "flow_utf8(data)"
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND `+text+` LIKE ? ESCAPE '!' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace, labelReferencePattern(id))
+		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND `+oauthRecordMatch(tx)+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace, labelReferencePattern(id))
 		if err != nil {
 			return current, err
 		}
@@ -541,6 +590,7 @@ func (s *SQLiteStore) RevokeOAuthAccessToken(ctx context.Context, secretHash str
 	}
 	var event domain.DomainEvent
 	err = s.oauthMetadataTransaction(ctx, workspace, func(tx *sqlTx, lock string, current domain.Bootstrap) (domain.Bootstrap, error) {
+		event = domain.DomainEvent{}
 		var raw []byte
 		err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='apiKeys' AND record_key=?`+lock, workspace, id).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
