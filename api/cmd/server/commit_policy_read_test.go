@@ -197,7 +197,7 @@ func TestWritePolicyReadStalled(t *testing.T) {
 		{name: "create issue", reader: ".issueCreateSession.lock", path: issues, body: `{"title":"create issue","teamId":"scope-public"}`},
 		{name: "delete issue", reader: ".issueDeleteSession.verifySession", method: http.MethodDelete, path: issues, body: `{"title":"delete issue","teamId":"scope-public"}`},
 		{name: "delete sub-issue", reader: ".issueDeleteSession.lockDelete", method: http.MethodDelete, path: issues, body: `{"title":"delete sub-issue","teamId":"scope-public","parentId":"scope-child"}`},
-		{name: "edit issue", reader: ".validateIssuePointWrite", method: http.MethodPatch, path: issues + "/scope-child", body: `{"title":"edit issue"}`},
+		{name: "edit issue", reader: ".UpdateIssueRecord", method: http.MethodPatch, path: issues + "/scope-child", body: `{"title":"edit issue"}`},
 		{name: "create view", reader: ".(*savedViewWrite).validateAccess", path: "/api/views", body: `{"name":"create view","resource":"issues","scope":"workspace"}`},
 		{name: "create project", reader: ".CreateProjectRecord", path: projects, body: `{"name":"create project","teamIds":["scope-public"],"leadId":"` + f.data.Viewer.ID + `"}`, sqlite: true},
 		// The first server does not load what the second one writes.

@@ -165,9 +165,15 @@ func TestDiscussionHTTPOnReplicaBehind(t *testing.T) {
 		}
 	})
 	t.Run("fallback", func(t *testing.T) {
-		// A malformed body belongs to the ordinary path, which waits.
-		if w := f.send(t.Context(), http.MethodPost, "/api/issue-records/"+f.issue+"/comments", `{"body":`); w.Code != http.StatusServiceUnavailable || f.reloads.Load() == 0 {
-			t.Fatalf("status=%d reloads=%d", w.Code, f.reloads.Load())
+		path := "/api/issue-records/" + f.issue + "/comments"
+		// A malformed body is refused after the access check. It needs no
+		// newer copy.
+		if w := f.send(t.Context(), http.MethodPost, path, `{"body":`); w.Code != http.StatusBadRequest || f.reloads.Load() != 0 {
+			t.Fatalf("malformed: status=%d reloads=%d", w.Code, f.reloads.Load())
+		}
+		// A request with a query belongs to the ordinary path, which waits.
+		if w := f.send(t.Context(), http.MethodPost, path+"?source=link", `{"body":"Wait"}`); w.Code != http.StatusServiceUnavailable || f.reloads.Load() == 0 {
+			t.Fatalf("ordinary path: status=%d reloads=%d", w.Code, f.reloads.Load())
 		}
 	})
 }
