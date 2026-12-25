@@ -313,11 +313,12 @@ func TestBackgroundRepairFirstLoad(t *testing.T) {
 }
 
 func TestBackgroundRepairCatalogSnapshot(t *testing.T) {
-	for _, mode := range []string{"first", "replaced", "removed"} {
+	for _, mode := range []string{"first", "replaced", "replaced old mark", "removed"} {
 		t.Run(mode, func(t *testing.T) {
 			f, view, ws := coldIncrementalFixture(t)
 			r := view.metadataResidency
-			if mode == "replaced" {
+			replaced := mode == "replaced" || mode == "replaced old mark"
+			if replaced {
 				// Model an old identity under the same key at catalog admission.
 				old := r.logical[ws]
 				stamp := old.Stamp()
@@ -330,6 +331,12 @@ func TestBackgroundRepairCatalogSnapshot(t *testing.T) {
 				view.writeMu.Unlock()
 			}
 			view.markUnpublished(ws)
+			// Complete any initial absence check while the row still exists.
+			view.workerOwner().workers.Wait()
+			var failure time.Time
+			if replaced {
+				r.journalRepairFailed.Store(ws, time.Now().Add(-time.Minute))
+			}
 			if mode == "removed" {
 				r.documentDisplay = map[string]*documentDisplayMemo{ws: {}}
 				r.journalRepairFailed.Store(ws, time.Now())
@@ -342,7 +349,12 @@ func TestBackgroundRepairCatalogSnapshot(t *testing.T) {
 				}
 			}, nil)
 			err := view.loadResidentWorkspaces(t.Context(), func(ctx context.Context) error {
-				if mode != "removed" {
+				if replaced {
+					// A reader recorded a repair failure after the scan.
+					failure = time.Now()
+					r.journalRepairFailed.Store(ws, failure)
+				}
+				if mode != "removed" && mode != "replaced old mark" {
 					writerPeerChange(t, f, ws, 1)
 					view.markUnpublished(ws)
 					wakes = 0
@@ -351,6 +363,17 @@ func TestBackgroundRepairCatalogSnapshot(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if replaced {
+				if got, ok := r.journalRepairFailed.Load(ws); !ok || got != failure {
+					t.Error("catalog replacement lost the reader's repair pause")
+				}
+			}
+			if mode == "replaced old mark" {
+				if view.WorkspaceUnpublished(ws) {
+					t.Fatal("previous owner's mark still present")
+				}
+				return
 			}
 			if mode == "removed" {
 				if _, ok := r.journalRepairFailed.Load(ws); ok || r.documentDisplay[ws] != nil || view.WorkspaceUnpublished(ws) {
