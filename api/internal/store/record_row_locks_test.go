@@ -111,6 +111,13 @@ type rowLock struct {
 // of the first row may be about to take it.
 func requireLockOrder(t *testing.T, f scaleFixture, held, later rowLock, write func() error) {
 	t.Helper()
+	requireWhileRowLocked(t, f, held, func(peer *sqlTx) error {
+		return lockRows(t.Context(), peer, later.query+" FOR UPDATE NOWAIT", later.args...)
+	}, write)
+}
+
+func requireWhileRowLocked(t *testing.T, f scaleFixture, held rowLock, probe func(*sqlTx) error, write func() error) {
+	t.Helper()
 	if f.dialect == "sqlite" {
 		t.Skip("SQLite has one writer")
 	}
@@ -126,7 +133,7 @@ func requireLockOrder(t *testing.T, f scaleFixture, held, later rowLock, write f
 	if !awaitRowLockWait(t, f.SQLiteStore, done) {
 		t.Fatalf("the write did not wait for the held row: %v", <-result)
 	}
-	order := lockRows(t.Context(), peer, later.query+" FOR UPDATE NOWAIT", later.args...)
+	order := probe(peer)
 	if err := peer.Rollback(); err != nil {
 		t.Fatal(err)
 	}

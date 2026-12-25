@@ -6,11 +6,37 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 )
+
+// The MySQL journal's AFTER DELETE condition reads workspace_states.
+// Only that shared read may prevent an exclusive probe of the root.
+func probeRecordOnlyRoot(ctx context.Context, peer *sqlTx, ws string, deleting bool) error {
+	const root = "SELECT workspace_key FROM workspace_states WHERE workspace_key=?"
+	err := lockRows(ctx, peer, root+" FOR UPDATE NOWAIT", ws)
+	if deleting && peer.dialect == "mysql" && DatabaseErrorCode(err) == "mysql_3572" &&
+		(!peer.database.appCapture.Load() || peer.database.captureTriggers.Load()) {
+		return lockRows(ctx, peer, root+" FOR SHARE NOWAIT", ws)
+	}
+	return err
+}
+
+// Check that the writer has left the root free up to the DELETE itself.
+func checkRootBeforeDelete(t *testing.T, f scaleFixture, ws string) {
+	t.Helper()
+	peer, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err == nil {
+		defer peer.Rollback()
+		err = probeRecordOnlyRoot(t.Context(), peer, ws, false)
+	}
+	if err != nil {
+		t.Errorf("root before delete: %v", err)
+	}
+}
 
 func TestMetadataDeltaLockOrderScope(t *testing.T) {
 	for _, action := range []string{"edit", "project", "insert conflict", "peer insert", "remove"} {
@@ -45,9 +71,13 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 				after.Labels[i].Name += " competing"
 			}
 			statements := 0
-			inserted := false
+			inserted, deleting := false, false
 			ctx := WithSQLStatementObserver(WithExpectedAuthzEpoch(WithColdWork(t.Context(), "lock scope"), epoch), func(q string) {
 				statements++
+				if f.dialect == "mysql" && action == "remove" && strings.HasPrefix(q, "DELETE FROM workspace_metadata_records ") {
+					checkRootBeforeDelete(t, f, ws)
+					deleting = true
+				}
 				// Publish a new key after the ordered read but before the epoch check.
 				if action == "peer insert" && !inserted && strings.Contains(q, "FROM workspace_authz_epochs") && strings.Contains(q, "FOR UPDATE") {
 					peerCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -89,7 +119,13 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			if f.dialect != "sqlite" {
-				for _, q := range []string{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-1'", "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='ci-project-01'"} {
+				root := beginFenceTx(t, f.SQLiteStore)
+				err := probeRecordOnlyRoot(t.Context(), root, ws, deleting)
+				root.Rollback()
+				if err != nil {
+					t.Errorf("workspace root: %v", err)
+				}
+				for _, q := range []string{"SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='labels' AND record_key='ci-label-1'", "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='projects' AND record_key='ci-project-01'"} {
 					peer := beginFenceTx(t, f.SQLiteStore)
 					err := lockRows(t.Context(), peer, q+" FOR UPDATE NOWAIT", ws)
 					peer.Rollback()
@@ -298,7 +334,7 @@ func TestWorkflowIssueCountLockOrderTail(t *testing.T) {
 }
 
 // Once the collections have their shapes, these writes only need the
-// canonical records. Leave the root available while waiting for the epoch.
+// canonical records. Check the root lock mode while waiting for the epoch.
 func TestOAuthRecordOnlyLockOrder(t *testing.T) {
 	for _, action := range []string{"install", "uninstall", "grant", "revoke"} {
 		t.Run(action, func(t *testing.T) {
@@ -323,7 +359,18 @@ func TestOAuthRecordOnlyLockOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			requireLockOrder(t, f, epochRow(f), rowLock{"SELECT workspace_key FROM workspace_states WHERE workspace_key=?", []any{ws}}, func() error {
+			var deleting atomic.Bool
+			if f.dialect == "mysql" && action == "uninstall" {
+				ctx = WithSQLStatementObserver(ctx, func(q string) {
+					if strings.HasPrefix(q, "DELETE FROM team_memberships ") {
+						checkRootBeforeDelete(t, f, ws)
+						deleting.Store(true)
+					}
+				})
+			}
+			requireWhileRowLocked(t, f, epochRow(f), func(peer *sqlTx) error {
+				return probeRecordOnlyRoot(t.Context(), peer, ws, deleting.Load())
+			}, func() error {
 				switch action {
 				case "install":
 					_, err = view.InstallApplication(ctx, ws, app, "")
