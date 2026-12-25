@@ -45,6 +45,9 @@ func TestUnpublishedWriteIsNotServedAsCurrent(t *testing.T) {
 			t.Cleanup(func() { _ = repo.Close() })
 			f := resourceAccessScaleFixture(t, repo)
 			workspace := f.data.Workspace.URLKey
+			// Keep the wake queued while the readers race for the single reload.
+			var wakes []string
+			repo.SetSaveCatchUpSink(func(key string) { wakes = append(wakes, key) }, nil)
 			service := &server{store: repo, authDisabled: tc.open}
 			cleanupTestServer(t, service)
 			if tc.withoutKey && repo.DefaultWorkspaceKey() != workspace {
@@ -98,6 +101,9 @@ func TestUnpublishedWriteIsNotServedAsCurrent(t *testing.T) {
 				})
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if len(wakes) != 1 || wakes[0] != workspace {
+				t.Fatalf("expected one wake, got %v", wakes)
 			}
 			service.bumpWorkspaceVersion(workspace, domain.RealtimeEvent{ID: "unpublished", Type: event})
 			state, err := repo.WorkspacePeerState(t.Context(), workspace)
@@ -253,6 +259,9 @@ func TestUnpublishedRefreshUnderWrites(t *testing.T) {
 	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 	f := resourceAccessScaleFixture(t, repo)
 	ws := f.data.Workspace.URLKey
+	// Keep each wake queued until the reader has checked its own load count.
+	var wakes []string
+	repo.SetSaveCatchUpSink(func(key string) { wakes = append(wakes, key) }, nil)
 	miss := func(n int) error {
 		id := fmt.Sprintf("missed-status-%d", n)
 		const event = "project_status.created"
@@ -285,7 +294,7 @@ func TestUnpublishedRefreshUnderWrites(t *testing.T) {
 	if err := f.service.refreshUnpublishedWorkspace(t.Context(), ws); err != nil {
 		t.Fatal(err)
 	}
-	if loads != 2 || !repo.WorkspaceNeedsRefresh(ws) || !installedStatus(t, repo, ws, "missed-status-0") {
+	if !slices.Equal(wakes, []string{ws, ws, ws}) || loads != 2 || !repo.WorkspaceNeedsRefresh(ws) || !installedStatus(t, repo, ws, "missed-status-0") {
 		t.Fatalf("loads=%d marked=%t, want two loads and a newer mark", loads, repo.WorkspaceNeedsRefresh(ws))
 	}
 	if err := f.service.refreshUnpublishedWorkspace(t.Context(), ws); err != nil || repo.WorkspaceNeedsRefresh(ws) || !installedStatus(t, repo, ws, "missed-status-2") {
