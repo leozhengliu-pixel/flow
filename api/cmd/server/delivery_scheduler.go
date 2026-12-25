@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"slices"
@@ -113,6 +114,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
 			if err := s.maintainCycleSchedule(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Cycle maintenance", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}
@@ -127,10 +131,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 				continue
 			}
 			if err := s.preparePulseSummaries(ctx, key, now); err != nil {
-				if !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
-					sweepErr = errors.Join(sweepErr, err)
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
-				continue
+				if s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+					continue
+				}
+				sweepErr = errors.Join(sweepErr, err)
 			}
 			s.runDueLoops(key, now)
 			s.rotateDueGitLabTokens(ctx, key, now)
@@ -219,6 +226,38 @@ func (s *server) sweepChatIntegrations(ctx context.Context, keys []string, tick 
 		}()
 	}
 	running.Wait()
+}
+
+const mailClaimLifetime = time.Minute
+
+func claimNotificationMail(d *domain.NotificationDelivery) {
+	d.Status, d.UpdatedAt = "delivering", time.Now().UTC()
+	check := d.UpdatedAt.Add(mailClaimLifetime)
+	d.NextAttemptAt, d.DeliveredAt, d.Error = &check, nil, ""
+}
+
+// Mail may have arrived even when its result wasn't saved. Keep these
+// claims on a separate page so they never crowd out scheduled retries.
+func (s *server) recoverNotificationMail(ctx context.Context, key string, now time.Time) error {
+	selection := store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"delivering"}, Limit: 64}
+	read, err := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
+	if err != nil {
+		return err
+	}
+	defer read.Close()
+	for _, claim := range read.Deliveries {
+		err := s.store.MutateNotificationDeliveryWithRetry(ctx, key, claim.ID, func(current *domain.NotificationDelivery) error {
+			if current.Channel != "email" || current.Status != "delivering" || !current.UpdatedAt.Equal(claim.UpdatedAt) ||
+				now.Before(current.UpdatedAt.Add(mailClaimLifetime)) {
+				return store.ErrNoMutation
+			}
+			return endPersonalNotice(current, "failed", store.InterruptedDeliveryMessage)
+		})
+		if err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key string, now time.Time) error {

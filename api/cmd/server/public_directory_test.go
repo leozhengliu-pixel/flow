@@ -22,6 +22,36 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestAuthorizationJournalRefusalCause(t *testing.T) {
+	for _, test := range []struct {
+		err   error
+		cause string
+	}{
+		{store.ErrRecordJournalCoverage, "journal_coverage"},
+		{store.ErrRecordJournalUnavailable, "journal_unavailable"},
+	} {
+		t.Run(test.cause, func(t *testing.T) {
+			logs := captureServerLogs(t)
+			err := fmt.Errorf("authorization: %w", test.err)
+			if got := directoryRefusalCause(err); got != test.cause {
+				t.Errorf("directory cause = %q, want %q", got, test.cause)
+			}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+			apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeAuthorizationReadFailure(w, r, err)
+			})).ServeHTTP(w, r)
+			if !strings.Contains(logs.String(), "cause="+test.cause) {
+				t.Errorf("missing authorization cause %q", test.cause)
+			}
+			body := decodeErrorBody(t, w)
+			if w.Code != http.StatusInternalServerError || w.Header().Get("Retry-After") != "" || body["code"] != apiErrorInternal || body["error"] != internalErrorMessage {
+				t.Fatalf("response = %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 func TestDirectoryRefusalCause(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()

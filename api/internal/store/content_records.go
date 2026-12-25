@@ -197,7 +197,13 @@ func encodedContentRecordIdentity(raw []byte) (string, string, error) {
 	return identity.ID, identity.CreatedAt, err
 }
 
-func writeContentRecord[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, item T) error {
+type lockedContentRow struct {
+	raw     []byte
+	version int
+	exists  bool
+}
+
+func writeContentRecord[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, item T, locked ...lockedContentRow) error {
 	var owner *ResourceRead
 	if store := issueRecordWriteAdmission(ctx); store != nil {
 		owner = &ResourceRead{store: store}
@@ -221,15 +227,32 @@ func writeContentRecord[T any](ctx context.Context, tx *sqlTx, workspace, kind, 
 	if err != nil {
 		return err
 	}
-	return writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw)
+	return writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw, locked...)
 }
 
-func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, raw []byte) error {
+func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, raw []byte, locked ...lockedContentRow) error {
 	raw = StripJSONNUL(raw) // as stored (buildContentRecordRow), for the comparison below
 	var previous []byte
 	var version int
 	var err error
-	if budgetStore, ok := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore); ok {
+	budgetStore, bounded := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
+	if len(locked) != 0 {
+		before := locked[0]
+		previous, version = before.raw, before.version
+		if !before.exists {
+			err = sql.ErrNoRows
+		} else if bounded {
+			owner := &ResourceRead{store: budgetStore}
+			defer owner.Close()
+			cost, err := metadataAggregatePayloadJSONWork(ctx, previous)
+			if err != nil {
+				return err
+			}
+			if err := owner.reserve(ctx, cost); err != nil {
+				return err
+			}
+		}
+	} else if bounded {
 		var release func()
 		previous, version, release, err = readLegacyContentBefore(ctx, tx, workspace, kind, resource, id, budgetStore)
 		defer release()

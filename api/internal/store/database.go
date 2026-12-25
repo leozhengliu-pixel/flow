@@ -157,6 +157,8 @@ type sqlTx struct {
 	writeErr            error
 	database            *sqlDatabase
 	signals             []notificationSignal
+	issueInbox          *recordBase
+	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
 	issueCounts *pendingIssueCounts

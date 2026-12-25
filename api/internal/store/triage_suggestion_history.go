@@ -19,7 +19,7 @@ const issueSuggestionHistoryChunk = 32
 // latest activity and comment through data.ActivityHistoryLoader: here the
 // display values the full writer's callback would see, selected by the same
 // latest-entry rule, so its merge decisions are unchanged. After the callback
-// every scoped issue's comments, activities and notifications are synced one
+// each issue's comments and activities are synced one
 // chunk at a time from the same display values, with the callback's timeline
 // edits applied to the complete history (see scoped_mutation.go: records of
 // resources outside every chunk are written with the first one).
@@ -83,9 +83,8 @@ func latestComment(items []domain.Comment) int {
 
 // chunkHistory reads one chunk's comments, activities, notifications and
 // deliveries as the full writer reads the scope (issueChildContentRows) and
-// decodes their display values, refreshed over image, on owner. It returns
-// the stored delivery IDs too.
-func (h *issueSuggestionHistoryHeads) chunkHistory(ctx context.Context, owner *ResourceRead, index int) (domain.Bootstrap, []string, error) {
+// decodes their display values, refreshed over image, on owner.
+func (h *issueSuggestionHistoryHeads) chunkHistory(ctx context.Context, owner *ResourceRead, index int) (domain.Bootstrap, *recordBase, error) {
 	keys := h.chunks[index]
 	content := h.store.newIssueChildContentRows(h.tx, h.workspace)
 	defer content.Close()
@@ -107,13 +106,6 @@ func (h *issueSuggestionHistoryHeads) chunkHistory(ctx context.Context, owner *R
 				}
 			}
 		}
-	}
-	deliveries := make([]string, 0, len(loaded.NotificationDeliveries))
-	for _, delivery := range loaded.NotificationDeliveries {
-		deliveries = append(deliveries, delivery.ID)
-	}
-	if err := owner.reserve(ctx, uint64(len(deliveries))*64+4096); err != nil {
-		return domain.Bootstrap{}, nil, err
 	}
 	selected, err := boundedDiscussionEventSource(ctx, h.image, domain.Bootstrap{Comments: loaded.Comments, Activities: loaded.Activities,
 		Notifications: loaded.Notifications, NotificationDeliveries: loaded.NotificationDeliveries})
@@ -139,7 +131,7 @@ func (h *issueSuggestionHistoryHeads) chunkHistory(ctx context.Context, owner *R
 		}
 		reflect.ValueOf(&result).Elem().Field(field).Set(value)
 	}
-	return result, deliveries, ctx.Err()
+	return result, h.tx.issueInbox, ctx.Err()
 }
 
 // load is the callback's ActivityHistoryLoader. It loads the heads of the
@@ -267,8 +259,7 @@ func (h *issueSuggestionHistoryHeads) apply(key string, recorded bool, stored, i
 }
 
 // sync writes every scoped issue's history back chunk by chunk as the full
-// writer's sync writes the scope: comments, activities (with timeline),
-// notifications, then the notifications' deliveries. aggregate must not name
+// writer does. Notifications and deliveries stay unchanged. aggregate must not name
 // a history record, which the event source here does not carry.
 func (h *issueSuggestionHistoryHeads) sync(ctx context.Context, data domain.Bootstrap, recorded map[string]domain.ActivityEvent, timeline map[string][]domain.ActivityEvent, aggregate string) error {
 	outside := map[string][]domain.ActivityEvent{}
@@ -281,8 +272,12 @@ func (h *issueSuggestionHistoryHeads) sync(ctx context.Context, data domain.Boot
 		if err := func() error {
 			work := &ResourceRead{store: h.store}
 			defer work.Close()
-			history, stored, err := h.chunkHistory(ctx, work, index)
+			h.tx.beginIssueInbox()
+			history, inbox, err := h.chunkHistory(ctx, work, index)
 			if err != nil {
+				return err
+			}
+			if err := inbox.fingerprintLoaded(history); err != nil {
 				return err
 			}
 			if history.Activities == nil {
@@ -332,25 +327,7 @@ func (h *issueSuggestionHistoryHeads) sync(ctx context.Context, data domain.Boot
 			if err := syncContentRecords(ctx, h.tx, h.workspace, "activity", history.Activities, data, keys); err != nil {
 				return err
 			}
-			if err := syncContentRecords(ctx, h.tx, h.workspace, "notification", notificationRecords(history.Notifications), data, keys); err != nil {
-				return err
-			}
-			written := make(map[string]bool, len(history.NotificationDeliveries))
-			for _, delivery := range history.NotificationDeliveries {
-				written[delivery.ID] = true
-				if err := writeContentRecord(ctx, h.tx, h.workspace, "delivery", "", delivery); err != nil {
-					return err
-				}
-			}
-			for _, id := range stored {
-				if written[id] {
-					continue
-				}
-				if _, err := h.tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, h.workspace, id); err != nil {
-					return err
-				}
-			}
-			return nil
+			return h.tx.writeIssueInbox(ctx, h.workspace, history)
 		}(); err != nil {
 			return err
 		}

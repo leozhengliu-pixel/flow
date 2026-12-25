@@ -19,6 +19,11 @@ describe('documentViewerRole', () => {
     expect(documentViewerRole(member, { ...base, permissions: [grant('user', teammate.id, 'owner')] })).toBe('none')
     expect(documentViewerRole(member, base)).toBe('viewer')
   })
+  it('uses the current document grant for an administrator', () => {
+    const admin = makeBootstrap({ viewerRole: 'admin' })
+    expect(documentViewerRole(admin, base, 'viewer')).toBe('viewer')
+    expect(documentViewerRole(admin, base, 'editor')).toBe('editor')
+  })
   it('maps roles to abilities', () => {
     expect([canEditDocument('editor'), canEditDocument('commenter'), canCommentOnDocument('commenter'), canCommentOnDocument('viewer')]).toEqual([true, false, true, false])
   })

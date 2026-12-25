@@ -143,7 +143,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
-		"document_detail_read.go": "45c0924d300503ce9fbfb09fa81c59292d9ce222feb05bf7c5c087366d4d7f37",
+		"document_detail_read.go": "a064ff6516505a5346da18f4785c27ff7343f375d76415a09a256015f889d1b5",
 		// Point authorization owns and releases its recovery snapshot before
 		// handing off the retained source and principal. Validation reads live.
 		"point_authorization.go": "e576511be26e3f0bf8baaeeee7f1cd647259e9e0795dd4fdbb68eea826cd6024",
@@ -157,13 +157,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "d3a1d6084468b3fb44e2f183644b8e78960cb220092fe2cb320e19542b50931a",
+		"auth.go":                                "9a55103547c0b5974554da5f01eee5196cd15353c1876fedbd977c7c6f5aabd5",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "30cb771d0d34a400944df72229c5a552925e3d8a298afe3cc5b7dde411db0366",
+		"../../cmd/server/advanced_features.go":  "6ce7ba164242007cb8ebc9a14a30b246453cc90b21613a6b28fdb81597ef0854",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "76994d06d582327e8a95fe5ba4d92a2bf37386c9db53e8b11f41ea89e487de2d",
+		"../../cmd/server/main.go":               "f6bec43a8d5050fe2eaf36360f2ccd382d4d8bf78e760e6eb54e4eae19f2c129",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "5fb59ab52bf021aaf426483681da53e265ce8d254564c495ac889f1d30a0048e",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -185,11 +185,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "d311eae85ba49281556135427538e84e18d8bda6065b836e3a2a54e94ae61a70",
 		"../../cmd/server/issue_update_targets.go":            "9fcac2945c623d8824262201006ba806f9cbcb28c117c8bd020c45bfca7ab673",
 		"../../cmd/server/triage_suggestions.go":              "0f7a4536168d55fce0f99108167549aaffc8202e1bf468f09b27f34f8b10d063",
-		"../../cmd/server/settings_features.go":               "f03aff3735b1daa9570efec4a60f623778c99c8cbb0d1233bd6081842dd5a9f9",
+		"../../cmd/server/settings_features.go":               "bb875e048cdc349dd3b3f7baa430cae7267dc01e770af34744ab4f0f4ad4c080",
 		"authz_epoch.go":                                      "773419b1b3789c03a7f211362417a2155b3344aadb637001336a1034f184bc77",
-		"content_records.go":                                  "4ad2a35105f7ee1c1b5712ba146ddd4d93b63da6d085a6106ef74bcce65cad28",
-		"database.go":                                         "46ce37b0043b80b48bcfc14ffc77b770e7654c3c503143753ed150e30f3b604f",
-		"issue_access_metadata.go":                            "56bb00e94d1140d29998d84db8a09474ac4428aa6bc69fa15b3cf502e652230b",
+		"content_records.go":                                  "8835a005ba14b1f8a725eba4407dddf1ac51952f1b1327994f6b31311dcff25e",
+		"database.go":                                         "42b07151bebfa2fea576e514a0ccb5681af99b97e1f3e41f4b335a8654c433b8",
+		"issue_access_metadata.go":                            "71db28ad3a29958bc2bd2ccfbd4b743dbfdbea62b44878d1d59c3c3d7fa9ee13",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "8f37beba9fe0d11948ddced8c29ab457ac59feb44b7fce4b8ec7f385fc4506c1",
 		"metadata_copy_revision.go":                           "266d1711d5a5fe2d1639ac70c2fbaa3305b2387b6f7f1cdb657ebdbe7274e078",
@@ -222,7 +222,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// residentImageFrom decodes the changed fields of that generation.
 		// No new origin, scope filter or carrier.
 		"bootstrap_projection_read.go":   "d2d2be57f329ff23e7ebd6a2bc53bfe368bc624faf42bf18d718344f14814ec0",
-		"collaboration_document_read.go": "9edcedd36b9cd220f62b84719c55e5f35239fbc00a0c804210627759c423abf5",
+		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
 		"cycle_schedule_write.go":        "0e017e7b127585e4b8f2ee1828099c442d4a7a57d87f588a9e54b4e1916c9b50",
 		// Re-audited: a notification also carries its projectId and the updates
@@ -230,7 +230,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// two column reads. An issue also carries its team's id, one more column
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. No new origin, scope filter or carrier.
-		"delivery_context.go":              "073360ffef0aaec0ee6c82c7883902908eca34c22b7dd6a53e29d94f06dfb3e1",
+		"delivery_context.go":              "d2eeaf43dd1352691fcc9510a53322d56a73fdb4f409ee0efd0f0bc13cd80114",
 		"desktop_ack_write.go":             "2ea1f4358c19b573cfff8991d70cdb7108248445fb471d0320b2da419e50648f",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "943ec82afbed8c4e6900d16b76beb22aa765a3e0c9029f5abe4dd5c0b115af26",

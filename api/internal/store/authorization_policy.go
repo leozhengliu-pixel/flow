@@ -21,7 +21,10 @@ func (r *ResourceRead) authorizationPrincipal(ctx context.Context, workspaceID, 
 // Select the teams named by a point route and the ancestors their policy can
 // depend on, using the installed generation's team directory.
 func authorizationTeamPolicy(source domain.Bootstrap, ids []string) ([]domain.Team, map[string]domain.TeamSettings) {
-	wanted := make(map[string]bool, len(ids))
+	return selectAuthorizationTeams(source, ids, make(map[string]bool, len(ids)))
+}
+
+func selectAuthorizationTeams(source domain.Bootstrap, ids []string, wanted map[string]bool) ([]domain.Team, map[string]domain.TeamSettings) {
 	settings := make(map[string]domain.TeamSettings, len(ids))
 	var teams []domain.Team
 	for _, id := range ids {
@@ -32,7 +35,8 @@ func authorizationTeamPolicy(source domain.Bootstrap, ids []string) ([]domain.Te
 				settings[id] = domain.TeamSettings{ParentTeamID: value.ParentTeamID, Access: value.Access, MembershipRestriction: value.MembershipRestriction}
 			}
 			index, found := source.TeamByID[id]
-			if source.TeamByID == nil {
+			// A filtered directory can still carry the original row offsets.
+			if len(source.TeamByID) != len(source.Teams) || !found || index < 0 || index >= len(source.Teams) || source.Teams[index].ID != id {
 				index = slices.IndexFunc(source.Teams, func(team domain.Team) bool { return team.ID == id })
 				found = index != -1
 			}

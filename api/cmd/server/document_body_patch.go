@@ -203,7 +203,7 @@ func (s *server) prepareDocumentBodyPatch(r *http.Request, generation store.Docu
 		return input, nil, err
 	}
 	document, err := documentByID(&read.Data, generation.RecordID)
-	if err != nil || !canEditDocument(documentRole(s, read.Data, *document)) {
+	if err != nil || !canEditDocument(s.requestDocumentRole(r.Context(), read.Data, *document)) {
 		read.Close()
 		return input, nil, store.ErrAuthForbidden
 	}

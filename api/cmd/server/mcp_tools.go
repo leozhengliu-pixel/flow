@@ -756,8 +756,10 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 	}
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, actor.APIKey))
 	filterBootstrapForAPIKey(&data, request)
+	var teams map[string]bool
+	allowed := func(id string) bool { return teams[id] }
 	if apiKeyTeamRestrictionSelected(actor.APIKey) {
-		allowed := func(id string) bool { return slices.Contains(actor.APIKey.TeamIDs, id) }
+		teams = apiKeyTeamSet(actor.APIKey)
 		data.Initiatives = slices.DeleteFunc(initiatives, func(item domain.Initiative) bool {
 			return !initiativeInTeams(item, data.ViewerRole, allowed, func(id string) bool { return resourceExists(&data, "project", id) })
 		})
@@ -766,16 +768,21 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 		for _, item := range data.Documents {
 			visible[item.ID] = item
 		}
+		workspaceRoles := store.NewDocumentRoleEvaluator(data, nil)
 		data.Documents = []domain.Document{}
 		for _, item := range documents {
 			if projected, ok := visible[item.ID]; ok {
 				data.Documents = append(data.Documents, projected)
 			} else if !item.Restricted && len(item.TeamIDs) == 0 && len(item.InheritedTeamIDs) == 0 {
-				// MCP workspace documents retain their workspace access.
+				explicit := len(item.Permissions) != 0
+				item.Permissions = filterOwned(item.Permissions, func(p domain.DocumentPermission) bool {
+					return p.SubjectType != "team" || allowed(p.SubjectID)
+				})
+				item.ProjectedRole, _ = workspaceRoles.ProjectedRoleWithGrants(item, explicit)
 				data.Documents = append(data.Documents, item)
 			}
 		}
-		redactAPIKeyReferences(&data, actor.APIKey)
+		redactAPIKeyReferences(&data, teams)
 	}
 	if err := s.filterPreferenceIssueTeams(request, &data); err != nil {
 		return domain.Bootstrap{}, err
@@ -783,7 +790,6 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 	if !apiKeyTeamRestrictionSelected(actor.APIKey) {
 		return data, nil
 	}
-	allowed := func(id string) bool { return slices.Contains(actor.APIKey.TeamIDs, id) }
 	data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !allowed(item.ID) })
 	data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !allowed(item.TeamID) })
 	data.Issues = slices.DeleteFunc(data.Issues, func(item domain.Issue) bool { return !allowed(item.Team.ID) })
@@ -841,7 +847,7 @@ func (s *server) mcpWorkspaceDataFrom(ctx context.Context, actor mcpActor, paged
 		data.Reviews[index].IssueIDs = slices.DeleteFunc(data.Reviews[index].IssueIDs, func(id string) bool { return !visibleIssues[id] })
 		data.Reviews[index].TeamReviewers = slices.DeleteFunc(data.Reviews[index].TeamReviewers, func(id string) bool { return !allowed(id) })
 	}
-	redactAPIKeyReferences(&data, actor.APIKey)
+	redactAPIKeyReferences(&data, teams)
 	return data, nil
 }
 

@@ -10,6 +10,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent chats can refer to documents with a long history or a large body.
 - Issues whose agent session is finished no longer appear under “Agents waiting for input” in large workspaces.
 - Requests that wait for new work no longer count as slow. The time they spend working still does.
+- When a Pulse summary is due, Flow checks for updates and time zone changes saved on other servers. If the check fails, scheduled loops still run.
+- The API now recognizes personal settings and workspace preferences regardless of capitalization, including nested fields. It rejects updates that use two spellings of the same field.
+- When team permissions change in quick succession, Flow pauses briefly before checking access again so team requests are less likely to fail.
+- The server checks for interrupted notification emails once a minute and marks them failed for manual retry. Check whether the message arrived before retrying. The server limits each SMTP send to 45 seconds.
+- While sending mail, the server queues requests for immediate email from other workspaces and handles them in order.
+- When a notification changes during an email send, the latest update keeps its own delivery result and retry time.
+- A new update set for immediate email no longer waits for an earlier digest or retry.
+- Issue and comment edits preserve your Inbox changes and delivery progress on notifications they leave untouched. If you read, archive or delete a notification, a later edit in the same activity can appear as unread again.
+- Workspace permissions on a document now check both the teams the reader can see and the access rules of its linked teams.
+- If a document links to an archived team through a project or issue, restore the team first, even if the document also links to it directly. Separate grants still apply.
+- Administrators outside an archived private team need a separate grant to read its documents, including in the trash. Membership in an archived team no longer grants editing rights.
+- For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
+- Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
 - Workspace exports resume after an interruption. If an export still fails, you can retry it.
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.

@@ -104,6 +104,7 @@ type server struct {
 	workflowSchedulerStarted       atomic.Bool
 	deliverySchedulerStarted       atomic.Bool
 	notificationEmailPending       atomic.Bool
+	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
 	settingsLastSweep              atomic.Int64
 	exportCursor                   atomic.Pointer[store.ExportCursor]
 	agentOrigin                    atomic.Value // last browser origin on an agent request; loop-run links fall back to it
@@ -1620,6 +1621,80 @@ func workspaceScope(scope string) bool {
 	return scope == "" || strings.EqualFold(scope, "workspace")
 }
 
+// Count candidates by team ID before allocating the projection. This leaves
+// the handoff's rows untouched without copying a whole workspace for a small
+// key. Inherited links and trash payloads are checked in the fill pass.
+func keyProjectionBuffer[T any](rows []T, ids func(*T) []string, allowed func(string) bool) []T {
+	if len(rows) == 0 {
+		return slices.Clip(rows)
+	}
+	n := 0
+	for i := range rows {
+		if teams := ids(&rows[i]); len(teams) == 0 || slices.ContainsFunc(teams, allowed) {
+			n++
+		}
+	}
+	return make([]T, 0, n)
+}
+
+// Decide roles while all parent links and grants are still present. A
+// previously projected read already has its decisions from the original rows.
+func filterKeyDocuments(data *domain.Bootstrap, key domain.APIKey, teams map[string]bool) {
+	allowed := func(id string) bool { return teams[id] }
+	var roles *store.DocumentRoleEvaluator
+	single := len(data.Documents)+len(data.Trash) == 1
+	forDocument := func(doc domain.Document) *store.DocumentRoleEvaluator {
+		if roles == nil {
+			view := *data
+			if single {
+				view = store.DocumentRolePolicy(view, doc)
+			}
+			roles = store.NewSelectedDocumentRoleEvaluator(view, key.Actor == "app", teams)
+		}
+		return roles
+	}
+	save := !data.DocumentRolesProjected
+	data.DocumentRolesProjected = true
+	kept := keyProjectionBuffer(data.Documents, func(doc *domain.Document) []string { return doc.TeamIDs }, allowed)
+	for _, doc := range data.Documents {
+		evaluator := forDocument(doc)
+		if save {
+			var keep bool
+			doc.ProjectedRole, keep = evaluator.ProjectedRole(doc)
+			if !keep {
+				continue
+			}
+		} else if !evaluator.WithinKeyTeams(doc) {
+			continue
+		}
+		kept = append(kept, doc)
+	}
+	data.Documents = kept
+	var policy func(domain.Document) domain.Document
+	trash := keyProjectionBuffer(data.Trash, func(entry *domain.TrashEntry) []string { return entry.TeamIDs }, allowed)
+	for _, entry := range data.Trash {
+		if len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, allowed) {
+			continue
+		}
+		if entry.ResourceType == "document" {
+			var doc domain.Document
+			if json.Unmarshal(entry.Payload, &doc) == nil {
+				if !forDocument(doc).WithinKeyTeams(doc) {
+					continue
+				}
+				if save {
+					if policy == nil {
+						policy = deletedDocumentPolicies(*data)
+					}
+					entry.ProjectedDocumentRole = roles.Role(policy(doc))
+				}
+			}
+		}
+		trash = append(trash, entry)
+	}
+	data.Trash = trash
+}
+
 func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.CommentActions = nil
 	if slices.ContainsFunc(data.IssueSuggestions, domain.IssueSuggestion.IsSelfTarget) {
@@ -1653,10 +1728,10 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	if !apiKeyTeamRestrictionSelected(key) {
 		return
 	}
-	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
-	keyTeams := make(map[string]bool, len(key.TeamIDs))
-	for _, id := range key.TeamIDs {
-		keyTeams[id] = true
+	teams := apiKeyTeamSet(key)
+	allowed := func(id string) bool { return teams[id] }
+	if len(data.Documents) > 0 || len(data.Trash) > 0 {
+		filterKeyDocuments(data, key, teams)
 	}
 	data.Teams = slices.DeleteFunc(data.Teams, func(item domain.Team) bool { return !allowed(item.ID) })
 	data.States = slices.DeleteFunc(data.States, func(item domain.WorkflowState) bool { return item.TeamID != "" && !allowed(item.TeamID) })
@@ -1714,26 +1789,6 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	})
 	data.ProjectTemplates = slices.DeleteFunc(data.ProjectTemplates, func(item domain.ProjectTemplate) bool {
 		return len(item.TeamIDs) > 0 && !slices.ContainsFunc(item.TeamIDs, allowed)
-	})
-	// The one document rule of every key read, single reads included
-	// (apiKeyDocumentOutOfTeams). The viewer projection has already applied
-	// the document's grants.
-	documentScope := apiKeyDocumentLinkScope(*data, keyTeams)
-	documentOutside := func(item domain.Document) bool {
-		return apiKeyDocumentOutOfTeams(key, keyTeams, documentScope, item)
-	}
-	data.Documents = slices.DeleteFunc(data.Documents, documentOutside)
-	// A deleted resource stays within its teams like a live one: the key's
-	// owner having deleted (or created) it does not widen the key.
-	data.Trash = slices.DeleteFunc(data.Trash, func(entry domain.TrashEntry) bool {
-		if len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, allowed) {
-			return true
-		}
-		if entry.ResourceType != "document" {
-			return false
-		}
-		var document domain.Document
-		return json.Unmarshal(entry.Payload, &document) == nil && documentOutside(document)
 	})
 	for id := range data.Comments {
 		if !visibleIssue(id) && !visibleProject(id) && !slices.ContainsFunc(data.Documents, func(item domain.Document) bool { return item.ID == id || item.SlugID == id }) {
@@ -1856,7 +1911,7 @@ func filterBootstrapForAPIKey(data *domain.Bootstrap, r *http.Request) {
 	data.Webhooks = slices.DeleteFunc(data.Webhooks, func(item domain.Webhook) bool {
 		return !webhookWithinKeyTeams(item, key)
 	})
-	applyAPIKeyProjection(data, key)
+	finishAPIKeyProjection(data, key, teams)
 }
 
 func (s *server) updateWorkspaceSettings(w http.ResponseWriter, r *http.Request) {
@@ -5334,7 +5389,7 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 		updated = *issue
 		payload.Issue = updated
 		activity := appendIssueUpdateActivity(data, id, changes)
-		appendIssueNotifications(data, *issue, activity, nil)
+		appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		s.stageTriageWork(postCommit, r, data, []domain.Issue{updated})
 		stageIssueCollaborationWork(postCommit, workspace, updated, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
@@ -5498,7 +5553,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			issue.Version++
 			updated = append(updated, *issue)
 			activity := appendIssueUpdateActivity(data, id, changes)
-			appendIssueNotifications(data, *issue, activity, nil)
+			appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		}
 		if !changed {
 			if bounded {

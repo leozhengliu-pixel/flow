@@ -309,6 +309,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if current.Activities, err = scopedContentChunked[domain.ActivityEvent](ctx, tx, workspaceKey, "activity", keys); err != nil {
 			return err
 		}
+		tx.beginIssueInbox()
 		notifications, err := scopedContentChunked[domain.Notification](ctx, tx, workspaceKey, "notification", keys)
 		if err != nil {
 			return err
@@ -319,10 +320,6 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		if current.NotificationDeliveries, err = issueNotificationDeliveries(ctx, tx, workspaceKey, current.Notifications); err != nil {
 			return err
-		}
-		loadedDeliveries := map[string]bool{}
-		for _, delivery := range current.NotificationDeliveries {
-			loadedDeliveries[delivery.ID] = true
 		}
 		// The loaded records are owned by this transaction; only webhook
 		// before/after comparison needs a second copy.
@@ -366,7 +363,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		readers := s.newIssueReadersLookup(ctx, tx, workspaceKey, stored)
 		next.IssueReaders = readers.readers
 		next.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspaceKey)
-		aggregateID, err := s.documentSubscriberCallback(ctx, tx, mutate)(&next)
+		aggregateID, err := tx.mutateWithIssueInbox(&next, s.documentSubscriberCallback(ctx, tx, mutate))
 		next.CollaborationUpdates = nil
 		if len(fields) > 0 {
 			restoreUnlistedMetadata(&current, stored, fields)
@@ -438,7 +435,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
 			return err
 		}
-		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, loadedDeliveries)
+		written, err := s.persistScopedRecords(ctx, tx, workspaceKey, next, loaded, payloads, scope.CreateIssues, keys, nil)
 		if err != nil {
 			return err
 		}
@@ -912,9 +909,15 @@ func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, works
 		if err := syncContentRecords(ctx, tx, workspace, "activity", activities, metadata, chunk); err != nil {
 			return nil, err
 		}
+		if tx.issueInbox != nil {
+			continue
+		}
 		if err := syncContentRecords(ctx, tx, workspace, "notification", notifications, metadata, chunk); err != nil {
 			return nil, err
 		}
+	}
+	if tx.issueInbox != nil {
+		return written, tx.writeIssueInbox(ctx, workspace, data)
 	}
 	for _, delivery := range data.NotificationDeliveries {
 		delete(loadedDeliveries, delivery.ID)

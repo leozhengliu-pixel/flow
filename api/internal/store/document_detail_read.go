@@ -276,6 +276,7 @@ func (r *DocumentRead) documentDetailVisibility(userID string, key *domain.APIKe
 		}
 	}
 	scope := viewerTeamScope(*data, allowed, userID, role)
+	data.ArchivedDocumentTeams = scope.archivedDocumentTeams
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
 	links := NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	projected := make(map[string]domain.TeamSettings, len(allowed))

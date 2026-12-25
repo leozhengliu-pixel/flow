@@ -47,15 +47,12 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	query := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
 	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
+	visible := s.projectedDocumentVisibility(policy)
+	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	project := directoryDocumentProjection(policy, key)
 	entries := slices.DeleteFunc(read.Entries, func(entry store.DocumentDirectoryEntry) bool {
-		view := policy
-		view.Documents = []domain.Document{entry.Document}
-		filterBootstrapForAPIKey(&view, r)
-		if len(view.Documents) == 0 {
-			return true
-		}
-		document := view.Documents[0]
-		return !documentVisibleToViewer(s, policy, document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
+		document, ok := project(entry.Document)
+		return !ok || !visible(document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
 	})
 	slices.SortStableFunc(entries, func(a, b store.DocumentDirectoryEntry) int {
 		return b.Document.UpdatedAt.Compare(a.Document.UpdatedAt)
@@ -102,13 +99,11 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				if value.RevisionError != nil {
 					log.Printf("load document versions document=%s: %v", value.Document.ID, value.RevisionError)
 				}
-				view := policy
-				view.Documents = []domain.Document{value.Document}
-				filterBootstrapForAPIKey(&view, r)
-				if len(view.Documents) == 0 {
+				document, ok := project(value.Document)
+				if !ok {
 					return nil
 				}
-				value.Document = view.Documents[0]
+				value.Document = document
 				if !first {
 					if err := buffer.WriteByte(','); err != nil {
 						return err
@@ -162,4 +157,40 @@ func documentDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	writeError(w, http.StatusServiceUnavailable, "Workspace snapshot is busy; retry later")
+}
+
+// Directory headers and loaded documents use the same already filtered
+// directory, so build the key scope and reference sets once for both passes.
+func directoryDocumentProjection(policy domain.Bootstrap, key domain.APIKey) func(domain.Document) (domain.Document, bool) {
+	if !apiKeyTeamRestrictionSelected(key) {
+		return func(doc domain.Document) (domain.Document, bool) { return doc, true }
+	}
+	teams := make(map[string]bool, len(key.TeamIDs))
+	for _, id := range key.TeamIDs {
+		teams[id] = true
+	}
+	links := apiKeyDocumentLinkScope(policy, teams)
+	allowed := func(id string) bool { return teams[id] }
+	issues, projects := map[string]bool{}, map[string]bool{}
+	for _, issue := range policy.Issues {
+		issues[issue.ID] = true
+	}
+	for _, project := range policy.Projects {
+		projects[project.ID] = true
+	}
+	paged := policy.IssueCollectionPaged && len(policy.Issues) == 0
+	return func(doc domain.Document) (domain.Document, bool) {
+		if apiKeyDocumentOutOfTeams(key, teams, links, doc) {
+			return domain.Document{}, false
+		}
+		if !paged && !issues[doc.IssueID] {
+			doc.IssueID = ""
+		}
+		doc.TeamIDs = slices.Clone(doc.TeamIDs)
+		doc.ProjectIDs = slices.Clone(doc.ProjectIDs)
+		doc.InheritedTeamIDs = slices.Clone(doc.InheritedTeamIDs)
+		doc.Permissions = slices.Clone(doc.Permissions)
+		redactAPIKeyDocument(&doc, allowed, projects)
+		return doc, true
+	}
 }

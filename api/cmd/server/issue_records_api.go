@@ -760,7 +760,7 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		issue.UpdatedAt = time.Now().UTC()
 		applySLARules(data, issue, issue.UpdatedAt)
 		activity := appendIssueUpdateActivity(data, id, changes)
-		pendingEmail = appendIssueNotifications(data, *issue, activity, nil)
+		pendingEmail = appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		s.stageTriageWork(postCommit, r, data, []domain.Issue{*issue})
 		stageIssueCollaborationWork(postCommit, query.Workspace, *issue, previousDocumentID, input.DocumentUpdateIDs)
 		return nil

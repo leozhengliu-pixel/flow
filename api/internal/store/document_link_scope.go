@@ -19,9 +19,11 @@ import (
 // team private or public applies to its documents at once, without
 // rewriting them.
 type DocumentLinkScope struct {
-	teams    []domain.Team
-	settings map[string]domain.TeamSettings
-	byID     map[string]domain.Team
+	teams              []domain.Team
+	settings           map[string]domain.TeamSettings
+	byID               map[string]domain.Team
+	visible            map[string]bool // optional viewer directory, including for ancestor lookups
+	closeArchivedLinks bool
 }
 
 // NewDocumentLinkScope prepares the team graph once for checking many
@@ -58,6 +60,24 @@ func (scope *DocumentLinkScope) Open(document domain.Document, readable func(tea
 	return len(closed) == 0 || slices.ContainsFunc(closed, readable)
 }
 
+// A workspace grant must also pass the linked teams' own policies.
+// A public child can be closed only because its parent is outside the
+// reader's directory. Check mixed links again on the same team index.
+func (scope *DocumentLinkScope) grantOpen(document domain.Document, readable func(string) bool) bool {
+	if !scope.Open(document, readable) {
+		return false
+	}
+	if scope.visible == nil || len(document.InheritedTeamIDs) < 2 {
+		return true
+	}
+	policy := *scope
+	policy.visible = nil
+	// Archived links stay closed. An archived ancestor still supplies
+	// its own privacy policy to the active teams below it.
+	policy.closeArchivedLinks = true
+	return policy.Open(document, readable)
+}
+
 // documentScopes returns stored with the inherited scope fields (the only
 // ones a bounded issue write changes on documents) taken from documents, and
 // whether any changed. Stored is not modified.
@@ -88,11 +108,14 @@ func (scope *DocumentLinkScope) teamClosed(teamID string) bool {
 	for current := teamID; current != "" && !seen[current]; current = scope.settings[current].ParentTeamID {
 		seen[current] = true
 		team, ok := scope.byID[current]
-		if !ok {
+		if !ok || scope.visible != nil && !scope.visible[current] {
 			return true
 		}
 		policy := scope.settings[current]
 		if current == teamID {
+			if scope.closeArchivedLinks && team.ArchivedAt != nil {
+				return true
+			}
 			// The non-member rule of visibleIssueTeams.
 			access := strings.ToLower(strings.TrimSpace(policy.Access))
 			if team.Private || access == "private" || access == "restricted" || strings.EqualFold(policy.MembershipRestriction, "members") || strings.EqualFold(policy.MembershipRestriction, "owners") {

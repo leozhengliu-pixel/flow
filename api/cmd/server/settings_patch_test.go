@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
-
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -53,6 +53,75 @@ func TestSettingsPatchProtectsIdentityAndRejectsInvalidShapes(t *testing.T) {
 	for _, value := range []string{`null`, `"true"`, `{}`} {
 		if _, err := mergeSettingsPatch(current, map[string]json.RawMessage{"autoAssign": json.RawMessage(value)}); err == nil {
 			t.Errorf("accepted invalid boolean %s", value)
+		}
+	}
+}
+
+func TestSettingsPatchKeyCase(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws := f.data.Workspace.URLKey
+	account := f.host.URL + "/api/account/settings"
+	for _, key := range []string{"username", "Username", "USERNAME", "uſername"} {
+		status := authRequestStatus(t, f.admin, http.MethodPatch, account, map[string]string{key: "invalid name"}, ws)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s returned %d, want 400", key, status)
+		}
+	}
+	for _, key := range []string{"commitSigningKey", "CommitSigningKey", "commitsigningkey"} {
+		settings := authRequest[domain.UserSettings](t, f.admin, http.MethodPatch, account, map[string]any{key: map[string]string{"name": "ignored"}}, ws, http.StatusOK)
+		if settings.CommitSigningKey != nil {
+			t.Errorf("%s changed the signing key", key)
+		}
+	}
+	if status := authRequestStatus(t, f.admin, http.MethodPatch, account, map[string]string{"Username": "one", "username": "two"}, ws); status != http.StatusBadRequest {
+		t.Errorf("ambiguous username returned %d, want 400", status)
+	}
+	saved := authRequest[domain.UserSettings](t, f.admin, http.MethodPatch, account, map[string]string{"USERNAME": " Chosen "}, ws, http.StatusOK)
+	if saved.Username != "chosen" {
+		t.Errorf("normalized username = %q", saved.Username)
+	}
+	member, _ := resourceAccessScaleJoin(t, f, "Second member", idgen.New("member-")+"@example.test", "member")
+	if status := authRequestStatus(t, member, http.MethodPatch, account, map[string]string{"Username": "chosen"}, ws); status != http.StatusConflict {
+		t.Errorf("taken username returned %d, want 409", status)
+	}
+	condition := map[string]string{"ExpectedInterfaceTheme": "Dark", "InterfaceTheme": "Light"}
+	if normalizedInterfaceTheme(saved.InterfaceTheme) == "dark" {
+		condition["ExpectedInterfaceTheme"] = "Light"
+	}
+	unchanged := authRequest[domain.UserSettings](t, f.admin, http.MethodPatch, account, condition, ws, http.StatusOK)
+	if unchanged.InterfaceTheme != saved.InterfaceTheme {
+		t.Error("theme changed despite a different expected theme")
+	}
+	prefs := f.host.URL + "/api/workspace/preferences"
+	if status := authRequestStatus(t, f.admin, http.MethodPatch, prefs, map[string]bool{"MCPConnectors": true, "mcpconnectors": false}, ws); status != http.StatusBadRequest {
+		t.Errorf("ambiguous workspace choice returned %d, want 400", status)
+	}
+	policy := authRequest[domain.WorkspaceSettings](t, f.admin, http.MethodPatch, prefs, map[string]bool{"AgentWebAccess": false, "MCPConnectors": false}, ws, http.StatusOK)
+	if !policy.AgentWebSearchDisabled || policy.MCPConnectorsEnabled {
+		t.Error("workspace choices and legacy flags disagree")
+	}
+	harness := func(fields map[string]string) map[string]any {
+		return map[string]any{"codingAgentSettings": fields}
+	}
+	stored := authRequest[domain.WorkspaceSettings](t, f.admin, http.MethodPatch, prefs, harness(map[string]string{"harness": "auto"}), ws, http.StatusOK)
+	if stored.CodingAgentSettings.Harness == "" || stored.CodingAgentSettings.Harness == "pi" {
+		t.Fatal("expected a different stored harness")
+	}
+	nested := harness(map[string]string{"Harness": "pi"})
+	nested["featureFlags"] = map[string]bool{"custom": true, "CUSTOM": false}
+	updated := authRequest[domain.WorkspaceSettings](t, f.admin, http.MethodPatch, prefs, nested, ws, http.StatusOK)
+	upper, found := updated.FeatureFlags["CUSTOM"]
+	if updated.CodingAgentSettings.Harness != "pi" || !updated.FeatureFlags["custom"] || !found || upper {
+		t.Error("nested field or distinct map keys were not preserved")
+	}
+	if status := authRequestStatus(t, f.admin, http.MethodPatch, prefs, harness(map[string]string{"Harness": "pi", "harness": "auto"}), ws); status != http.StatusBadRequest {
+		t.Errorf("ambiguous nested field returned %d, want 400", status)
+	}
+	for _, key := range []string{"codingAgentSettings", "CodingAgentSettings", "codingagentsettings"} {
+		input := map[string]any{key: map[string]string{"harness": "invalid"}}
+		status := authRequestStatus(t, f.admin, http.MethodPatch, prefs, input, ws)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s returned %d, want 400", key, status)
 		}
 	}
 }

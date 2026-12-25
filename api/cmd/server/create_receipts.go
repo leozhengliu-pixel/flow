@@ -66,7 +66,7 @@ func (s *server) canReplayDocument(ctx context.Context, workspace, userID, ref s
 	defer read.Close()
 	document, err := documentByID(&read.Data, ref)
 	r := (&http.Request{}).WithContext(ctx)
-	return err == nil && documentRole(s, read.Data, *document) != "none" &&
+	return err == nil && store.DocumentRole(read.Data, *document, key) != "none" &&
 		!apiKeyDocumentOutsideScope(r, read.Data, *document) &&
 		(!s.store.BoundedMetadataEnabled() || read.ValidateAuthority(ctx) == nil)
 }

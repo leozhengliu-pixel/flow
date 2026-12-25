@@ -114,8 +114,8 @@ func (s *server) queryAPIKeyNotifications(ctx context.Context, key domain.APIKey
 // Record filtering must precede reference filtering and count derivation.
 // This runs only on credential projections; cookie projections keep their
 // existing contract, including the paged metadata's zero issue counts.
-func redactAPIKeyReferences(data *domain.Bootstrap, key domain.APIKey) {
-	allowed := func(id string) bool { return slices.Contains(key.TeamIDs, id) }
+func redactAPIKeyReferences(data *domain.Bootstrap, teams map[string]bool) {
+	allowed := func(id string) bool { return teams[id] }
 	users := []*domain.User{&data.Viewer}
 	for i := range data.Users {
 		users = append(users, &data.Users[i])
@@ -205,16 +205,7 @@ func redactAPIKeyReferences(data *domain.Bootstrap, key domain.APIKey) {
 	}
 	for i := range data.Documents {
 		item := &data.Documents[i]
-		users = append(users, &item.Creator)
-		item.TeamIDs = slices.DeleteFunc(item.TeamIDs, func(id string) bool { return !allowed(id) })
-		item.InheritedTeamIDs = slices.DeleteFunc(item.InheritedTeamIDs, func(id string) bool { return !allowed(id) })
-		item.ProjectIDs = slices.DeleteFunc(item.ProjectIDs, func(id string) bool { return !projects[id] })
-		if !allowed(item.IssueTeamID) {
-			item.IssueID, item.IssueTeamID = "", ""
-		}
-		item.Permissions = slices.DeleteFunc(item.Permissions, func(permission domain.DocumentPermission) bool {
-			return permission.SubjectType == "team" && !allowed(permission.SubjectID)
-		})
+		redactAPIKeyDocument(item, allowed, projects)
 	}
 	for i := range data.Issues {
 		item := &data.Issues[i]
@@ -278,4 +269,17 @@ func redactAPIKeyReferences(data *domain.Bootstrap, key domain.APIKey) {
 		}
 	}
 	store.RefreshResourceCounts(data)
+}
+
+func redactAPIKeyDocument(item *domain.Document, allowed func(string) bool, projects map[string]bool) {
+	store.RedactUserTeams(&item.Creator, allowed)
+	item.TeamIDs = slices.DeleteFunc(item.TeamIDs, func(id string) bool { return !allowed(id) })
+	item.InheritedTeamIDs = slices.DeleteFunc(item.InheritedTeamIDs, func(id string) bool { return !allowed(id) })
+	item.ProjectIDs = slices.DeleteFunc(item.ProjectIDs, func(id string) bool { return !projects[id] })
+	if !allowed(item.IssueTeamID) {
+		item.IssueID, item.IssueTeamID = "", ""
+	}
+	item.Permissions = slices.DeleteFunc(item.Permissions, func(permission domain.DocumentPermission) bool {
+		return permission.SubjectType == "team" && !allowed(permission.SubjectID)
+	})
 }

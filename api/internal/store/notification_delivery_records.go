@@ -136,6 +136,14 @@ func (s *SQLiteStore) MutateNotificationDelivery(ctx context.Context, workspace,
 	return s.mutateNotificationDelivery(ctx, workspace, id, func(_ *sqlTx, d *domain.NotificationDelivery) error { return mutate(d) }, false)
 }
 
+// MutateNotificationDeliveryWithRetry reads the row again after a write
+// conflict. The callback must recheck the claim and have no side effects.
+func (s *SQLiteStore) MutateNotificationDeliveryWithRetry(ctx context.Context, workspace, id string, mutate func(*domain.NotificationDelivery) error) error {
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		return s.MutateNotificationDelivery(ctx, workspace, id, mutate)
+	}, nil)
+}
+
 // PersonalChatJobID identifies one claim across provider and account changes.
 func PersonalChatJobID(id string, at time.Time) string {
 	return ChatRecordID("personal", id, at.UTC().Format(time.RFC3339Nano))
@@ -293,6 +301,7 @@ func issueNotificationDeliveries(ctx context.Context, tx *sqlTx, workspace strin
 				rows.Close()
 				return nil, err
 			}
+			tx.recordInboxRow("delivery", "", delivery.ID, raw)
 			result = append(result, delivery)
 		}
 		if err := rows.Err(); err != nil {

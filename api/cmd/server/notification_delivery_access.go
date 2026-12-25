@@ -176,10 +176,23 @@ func accessRefused(err error) bool {
 // their projection of the workspace holds, read once for all of them.
 func (s *server) recipientDocumentRoles(ctx context.Context, workspace, recipientID string, ids []string) (map[string]string, error) {
 	roles := map[string]string{}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var viewer *store.DocumentRoleEvaluator
 	add := func(data domain.Bootstrap, document domain.Document) {
-		if slices.Contains(ids, document.ID) {
-			roles[document.ID] = documentRole(s, data, document)
+		if !wanted[document.ID] {
+			return
 		}
+		if s.authDisabled || data.DocumentRolesProjected || len(wanted) == 1 {
+			roles[document.ID] = documentRole(s, data, document)
+			return
+		}
+		if viewer == nil {
+			viewer = store.NewDocumentRoleEvaluator(data, nil)
+		}
+		roles[document.ID] = viewer.Role(document)
 	}
 	if !s.store.BoundedMetadataEnabled() {
 		data, err := s.store.PagedWorkspaceMetadata(ctx, workspace, recipientID)
@@ -210,12 +223,12 @@ func (s *server) recipientDocumentRoles(ctx context.Context, workspace, recipien
 }
 
 // dropNotificationDelivery ends a delivery for good: no retry, no later digest.
-func (s *server) dropNotificationDelivery(ctx context.Context, key, id string) {
+func (s *server) dropNotificationDelivery(ctx context.Context, key string, claim domain.NotificationDelivery) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = s.store.MutateNotificationDelivery(persistCtx, key, id, func(item *domain.NotificationDelivery) error {
-		if item.Status != "delivering" {
-			return nil
+	_ = s.store.MutateNotificationDelivery(persistCtx, key, claim.ID, func(item *domain.NotificationDelivery) error {
+		if item.Status != "delivering" || !item.UpdatedAt.Equal(claim.UpdatedAt) {
+			return store.ErrNoMutation
 		}
 		item.Attempts++
 		item.Status, item.Error, item.NextAttemptAt, item.UpdatedAt = "failed", errNotificationNoAccess, nil, time.Now().UTC()

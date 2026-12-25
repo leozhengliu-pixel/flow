@@ -48,8 +48,9 @@ type postCommitCompletionKey struct{}
 // PostCommitPlan is owned by one mutation. Its callback stages the work of
 // its current attempt; only the transaction inserting that event can save it.
 type PostCommitPlan struct {
-	event string
-	jobs  []PostCommitJob
+	event       string
+	jobs        []PostCommitJob
+	occurrences map[contentRecordKey][32]byte
 }
 
 func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *PostCommitPlan) {
@@ -57,7 +58,10 @@ func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *Po
 	return context.WithValue(ctx, postCommitPlanKey{}, plan), plan
 }
 
-func (p *PostCommitPlan) Reset() { p.jobs = p.jobs[:0] }
+func (p *PostCommitPlan) Reset() {
+	p.jobs = p.jobs[:0]
+	clear(p.occurrences)
+}
 
 func (p *PostCommitPlan) Add(job PostCommitJob) { p.jobs = append(p.jobs, job) }
 

@@ -100,6 +100,7 @@ func (r *DocumentRead) projectDocumentAuthorizationFor(ctx context.Context, requ
 	data.Viewer, data.ViewerRole, data.TeamMembers = user, role, memberships
 	allowed := visibleTeamSet(data, userID, role)
 	scope := viewerTeamScope(*data, allowed, userID, role)
+	data.ArchivedDocumentTeams = scope.archivedDocumentTeams
 	// The workspace projection computes inherited document visibility after
 	// filtering team rows, but before filtering the saved team settings.
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
@@ -115,8 +116,7 @@ func (r *DocumentRead) projectDocumentAuthorizationFor(ctx context.Context, requ
 		if entry.DeletedBy.ID == userID {
 			return false
 		}
-		return !isWorkspaceAdminRole(role) || slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.AdminClosed[id] }) &&
-			!slices.ContainsFunc(entry.TeamIDs, func(id string) bool { return scope.Content[id] })
+		return !isWorkspaceAdminRole(role) || scope.trashClosed(entry)
 	})
 	stripTrashLinks(data)
 	data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(member domain.TeamMember) bool { return !allowed[member.TeamID] })

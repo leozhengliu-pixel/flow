@@ -34,14 +34,16 @@ func (s *server) pagedPresence(r *http.Request, values []domain.Presence) ([]dom
 // It never changes values (a roster decoded once is shared by every stream).
 func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query store.IssueRecordQuery, values []domain.Presence) ([]domain.Presence, error) {
 	ids := []string{}
-	documents := false
+	documents := 0
 	for _, presence := range values {
 		if presence.IssueID != "" {
 			ids = append(ids, presence.IssueID)
 		}
-		documents = documents || presence.DocumentID != ""
+		if presence.DocumentID != "" {
+			documents++
+		}
 	}
-	if len(ids) == 0 && !documents {
+	if len(ids) == 0 && documents == 0 {
 		// Nobody is on an issue or a document: everyone may see the whole roster (shared, unchanged).
 		return values, nil
 	}
@@ -54,6 +56,19 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 		for id := range visible {
 			data.Issues = append(data.Issues, domain.Issue{ID: id})
 		}
+	}
+	// Every header has its own read lifetime, but the roster shares a
+	// single viewer policy. Keep only that policy between headers.
+	var batch documentRoleBatch
+	visibleDocument := func(doc domain.Document) bool {
+		if documents == 1 {
+			return s.rosterDocumentVisible(r, data, doc)
+		}
+		if batch.viewer == nil {
+			key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+			batch.viewer = store.NewDocumentRoleEvaluator(data, &key)
+		}
+		return batch.viewer.WithinKeyTeams(doc) && s.resolveDocumentRole(r.Context(), data, doc, &batch) != "none"
 	}
 	if s.store.BoundedMetadataEnabled() {
 		var readErr error
@@ -70,7 +85,7 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 				return true
 			}
 			defer read.Close()
-			return !read.Found || !s.rosterDocumentVisible(r, data, read.Document)
+			return !read.Found || !visibleDocument(read.Document)
 		})
 		if readErr != nil {
 			return nil, readErr
@@ -81,20 +96,18 @@ func (s *server) pagedPresenceFor(r *http.Request, data domain.Bootstrap, query 
 				return false
 			}
 			document, ok := s.store.DocumentByID(workspaceKey(r), item.DocumentID)
-			return !ok || !s.rosterDocumentVisible(r, data, document)
+			return !ok || !visibleDocument(document)
 		})
 	}
 	return filterPresenceForViewer(data, values), nil
 }
 
 func (s *server) rosterDocumentVisible(r *http.Request, data domain.Bootstrap, document domain.Document) bool {
-	if apiKeyDocumentOutsideScope(r, data, document) {
+	// A stored role and the development viewer bypass the normal key check.
+	if (s.authDisabled || data.DocumentRolesProjected) && apiKeyDocumentOutsideScope(r, data, document) {
 		return false
 	}
-	if document.Restricted {
-		return realtimeDocumentRole(s, data, document) != "none"
-	}
-	return documentRole(s, data, document) != "none"
+	return s.requestDocumentRole(r.Context(), data, document) != "none"
 }
 
 func (s *server) pagedRealtimeEvent(r *http.Request, event domain.RealtimeEvent) (domain.RealtimeEvent, bool, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -477,24 +478,6 @@ func apiKeyDocumentOutsideScope(r *http.Request, data domain.Bootstrap, document
 	return apiKeyDocumentOutOfTeams(key, allowed, apiKeyDocumentLinkScope(data, allowed), document)
 }
 
-// documentOutsideTeamList is apiKeyDocumentOutsideScope for the realtime
-// projections, which carry the key's team list in the access query
-// (IssueRecordQuery.AllowedTeamIDs: nil for a session or an unrestricted key).
-func documentOutsideTeamList(data domain.Bootstrap, allowedTeamIDs []string, appKey bool, document domain.Document) bool {
-	if allowedTeamIDs == nil {
-		return false
-	}
-	allowed := make(map[string]bool, len(allowedTeamIDs))
-	for _, id := range allowedTeamIDs {
-		allowed[id] = true
-	}
-	key := domain.APIKey{}
-	if appKey {
-		key.Actor = "app"
-	}
-	return apiKeyDocumentOutOfTeams(key, allowed, apiKeyDocumentLinkScope(data, allowed), document)
-}
-
 // apiKeyTrashOutsideScope is apiKeyDocumentOutsideScope for a deleted
 // resource: a restricted key restores or purges only entries within its teams,
 // whoever deleted them.
@@ -517,14 +500,35 @@ func apiKeyTrashOutsideScope(r *http.Request, data domain.Bootstrap, entry domai
 // projection. API keys are often narrower than the creator's membership, so
 // returning the unrestricted bootstrap would expose unrelated resources.
 func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
-	filterApplicationScopeProjection(data, key)
 	if !apiKeyTeamRestrictionSelected(key) {
+		filterApplicationScopeProjection(data, key)
 		return
 	}
+	// Direct callers have not run filterKeyDocuments to own the rows.
+	data.Documents = slices.Clone(data.Documents)
+	finishAPIKeyProjection(data, key, apiKeyTeamSet(key))
+}
+
+func apiKeyTeamSet(key domain.APIKey) map[string]bool {
 	allowed := make(map[string]bool, len(key.TeamIDs))
 	for _, id := range key.TeamIDs {
 		allowed[id] = true
 	}
+	return allowed
+}
+
+// Keep team filtering and final reference redaction together on every response.
+// Only references verified against the returned rows go on the wire.
+func finishAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey, allowed map[string]bool) {
+	filterApplicationScopeProjection(data, key)
+	if !apiKeyTeamRestrictionSelected(key) {
+		return
+	}
+	applyAPIKeyProjectionWithTeams(data, key, allowed)
+	redactAPIKeyReferences(data, allowed)
+}
+
+func applyAPIKeyProjectionWithTeams(data *domain.Bootstrap, key domain.APIKey, allowed map[string]bool) {
 	data.Teams = slices.DeleteFunc(data.Teams, func(team domain.Team) bool { return !allowed[team.ID] })
 	data.Issues = slices.DeleteFunc(data.Issues, func(issue domain.Issue) bool { return !allowed[issue.Team.ID] })
 	data.Cycles = slices.DeleteFunc(data.Cycles, func(cycle domain.Cycle) bool { return !allowed[cycle.TeamID] })
@@ -588,14 +592,18 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 		return visibleIssues[id] || (data.IssueCollectionPaged && len(data.Issues) == 0)
 	}
 	if len(data.Documents) > 0 {
-		data.Documents = slices.Clone(data.Documents)
 		for index := range data.Documents {
 			doc := &data.Documents[index]
+			// Final reference redaction needs owned slices even when the
+			// project rows were not loaded for team filtering.
+			doc.ProjectIDs = slices.Clone(doc.ProjectIDs)
+			doc.InheritedTeamIDs = slices.Clone(doc.InheritedTeamIDs)
+			doc.Permissions = slices.Clone(doc.Permissions)
 			if len(doc.TeamIDs) > 0 {
 				doc.TeamIDs = slices.DeleteFunc(slices.Clone(doc.TeamIDs), func(id string) bool { return !allowed[id] })
 			}
 			if data.Projects != nil && len(doc.ProjectIDs) > 0 {
-				doc.ProjectIDs = slices.DeleteFunc(slices.Clone(doc.ProjectIDs), func(id string) bool { return !visibleProjects[id] })
+				doc.ProjectIDs = slices.DeleteFunc(doc.ProjectIDs, func(id string) bool { return !visibleProjects[id] })
 			}
 			if doc.IssueID != "" && !visibleIssue(doc.IssueID) {
 				doc.IssueID = ""
@@ -676,7 +684,6 @@ func applyAPIKeyProjection(data *domain.Bootstrap, key domain.APIKey) {
 		})
 		saveSettingCollection(data, meetingsSettingsKey, meetings)
 	}
-	redactAPIKeyReferences(data, key)
 }
 
 type teamMembershipUpdateInput struct {
@@ -1619,6 +1626,9 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	}
 	legacyReleaseEdit := r.Method == http.MethodPut && len(parts) == 4 && parts[1] == "issues" && parts[3] == "releases"
 	if resourcePreferenceRequest(r) || legacyReleaseEdit {
+		// The filter removes rows in place. The copy handed to updateDocument
+		// keeps the rows that decide the document's role.
+		data.Teams, data.TeamMembers, data.TeamSettings = slices.Clone(data.Teams), slices.Clone(data.TeamMembers), maps.Clone(data.TeamSettings)
 		filterBootstrapForAPIKey(&data, r)
 	}
 	if authorizationBodyError(r) != nil {
@@ -1881,7 +1891,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			return releaseAllowed(id)
 		case "document":
 			return slices.ContainsFunc(data.Documents, func(item domain.Document) bool {
-				return (item.ID == id || item.SlugID == id) && documentRole(s, data, item) != "none" && !apiKeyDocumentOutsideScope(r, data, item)
+				return (item.ID == id || item.SlugID == id) && s.requestDocumentRole(r.Context(), data, item) != "none" && !apiKeyDocumentOutsideScope(r, data, item)
 			})
 		case "customer":
 			return customerAllowed(id)
@@ -2232,7 +2242,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				}
 				// The key's team restriction applies over the person-level
 				// grants (creator, admin, user grants) of its owner.
-				return !apiKeyDocumentOutsideScope(r, data, item) && (documentRole(s, data, item) != "none" ||
+				return !apiKeyDocumentOutsideScope(r, data, item) && (s.requestDocumentRole(r.Context(), data, item) != "none" ||
 					!item.Restricted && (len(item.TeamIDs) == 0 || slices.ContainsFunc(item.TeamIDs, teamAllowed)))
 			})
 		}
@@ -2273,7 +2283,10 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 		// workspace admin) — the handlers check authorship against the
 		// loaded thread. Viewers are read-only.
 		if len(parts) >= 4 && parts[3] == "comments" {
-			documentRoleRankValue := documentRoleRank(documentRole(s, data, data.Documents[documentIndex]))
+			documentRoleRankValue := documentRoleRank(s.requestDocumentRole(r.Context(), data, data.Documents[documentIndex]))
+			if len(parts) == 6 && parts[5] == "subscription" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+				return documentRoleRankValue >= documentRoleRank("viewer")
+			}
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
 				return true
 			}
@@ -2399,7 +2412,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]any{"user": user, "verificationRequired": true}
 	if s.mailer != nil {
-		if err := s.mailer.sendVerification(user.Email, token); err != nil {
+		if err := s.mailer.sendVerification(requestMailContext(r), user.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Account created, but the verification email could not be sent")
 			return
 		}
@@ -2423,7 +2436,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendVerification(input.Email, token); err != nil {
+		if err := s.mailer.sendVerification(requestMailContext(r), input.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send verification email")
 			return
 		}
@@ -2549,7 +2562,7 @@ func (s *server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]any{"sent": true}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendPasswordReset(input.Email, token); err != nil {
+		if err := s.mailer.sendPasswordReset(requestMailContext(r), input.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send password reset email")
 			return
 		}
@@ -2613,7 +2626,7 @@ func (s *server) magicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendMagicLink(input.Email, token); err != nil {
+		if err := s.mailer.sendMagicLink(requestMailContext(r), input.Email, token); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send login email")
 			return
 		}
@@ -2696,7 +2709,7 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.mailer != nil {
-			if err := s.mailer.sendInvitation(item.Email, data.Workspace.Name, authUser(r), item.Token); err != nil {
+			if err := s.mailer.sendInvitation(requestMailContext(r), item.Email, data.Workspace.Name, authUser(r), item.Token); err != nil {
 				writeError(w, http.StatusBadGateway, "Invitation created, but the email could not be sent")
 				return
 			}
@@ -2937,7 +2950,7 @@ func (s *server) resendInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.mailer != nil {
 		// The resent email comes from whoever resent it, so replies reach someone who is acting on it now.
-		err = s.mailer.sendInvitation(invitation.Email, data.Workspace.Name, authUser(r), invitation.Token)
+		err = s.mailer.sendInvitation(requestMailContext(r), invitation.Email, data.Workspace.Name, authUser(r), invitation.Token)
 	}
 	if !devAuthTokens() {
 		invitation.Token = ""

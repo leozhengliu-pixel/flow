@@ -104,7 +104,7 @@ func (s *server) editableAttachmentDocument(r *http.Request, workspace, ref stri
 	if err != nil {
 		return domain.Document{}, err
 	}
-	if !canEditDocument(documentRole(s, read.Data, *document)) {
+	if !canEditDocument(s.requestDocumentRole(r.Context(), read.Data, *document)) {
 		return domain.Document{}, mcpDocumentNotEditable(*document)
 	}
 	return domain.Document{ID: strings.Clone(document.ID), Title: strings.Clone(document.Title),

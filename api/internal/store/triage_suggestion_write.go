@@ -605,6 +605,9 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		data.Activities = map[string][]domain.ActivityEvent{}
 		data.Notifications = []domain.Notification{}
 		data.NotificationDeliveries = []domain.NotificationDelivery{}
+		if !input.HistoryHeads {
+			tx.beginIssueInbox()
+		}
 		attempt.content = s.newIssueChildContentRows(tx, workspace)
 		if len(keys) != 0 && !input.HistoryHeads {
 			content, err := attempt.content.loadMutationScope(ctx, keys)
@@ -613,10 +616,6 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			}
 			data.Comments, data.Activities = content.Comments, content.Activities
 			data.Notifications, data.NotificationDeliveries = content.Notifications, content.NotificationDeliveries
-		}
-		oldDeliveries := make(map[string]bool, len(data.NotificationDeliveries))
-		for _, delivery := range data.NotificationDeliveries {
-			oldDeliveries[delivery.ID] = true
 		}
 		selected, err := boundedDiscussionEventSource(ctx, cloned, data)
 		if err != nil {
@@ -706,7 +705,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		transferred = true
 		traceMark(ctx, "load")
-		aggregate, callbackErr := mutate(&data)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		historyErr := data.ActivityHistoryError
 		data.ActivityHistoryLoader, data.ActivityHistoryError = nil, nil
@@ -777,25 +776,10 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			if err := syncContentRecords(writeCtx, tx, workspace, "activity", data.Activities, data, keys); err != nil {
 				return err
 			}
-			if err := syncContentRecords(writeCtx, tx, workspace, "notification", notificationRecords(data.Notifications), data, keys); err != nil {
-				return err
-			}
-			for _, delivery := range data.NotificationDeliveries {
-				delete(oldDeliveries, delivery.ID)
-				if err := writeContentRecord(writeCtx, tx, workspace, "delivery", "", delivery); err != nil {
-					return err
-				}
-			}
-			for id := range oldDeliveries {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`, workspace, id); err != nil {
-					return err
-				}
-			}
-			return nil
+			return tx.writeIssueInbox(writeCtx, workspace, data)
 		}(); err != nil {
 			return err
 		}
-		oldDeliveries = nil
 		patch, releasePatch, err := s.issueSuggestionPatchNode(ctx, display, dropped, edits, appended)
 		if err != nil {
 			return err

@@ -64,10 +64,8 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 		if err := a.loadActor(ctx, &data); err != nil {
 			return err
 		}
-		if !isWorkspaceAdminRole(data.ViewerRole) && document.Creator.ID != data.Viewer.ID && len(document.InheritedTeamIDs) > 0 {
-			if err := portfolioReadFields(ctx, a.owner, a.source, &data, "teams", "teamSettings"); err != nil {
-				return err
-			}
+		if err := portfolioReadFields(ctx, a.owner, a.source, &data, "teams", "teamSettings"); err != nil {
+			return err
 		}
 		if err := (&boundedDiscussionAttempt{owner: a.owner}).reserveCallback(ctx, data, payload); err != nil {
 			return err

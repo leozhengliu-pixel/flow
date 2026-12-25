@@ -166,7 +166,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const comments = data.comments[document.id] ?? NO_COMMENTS
   // Viewers and commenters read the document (the collaboration socket
   // enforces the same); commenters can still start and answer threads.
-  const role = documentViewerRole(data, document)
+  const role = documentViewerRole(data, document, shareState.state.access?.viewerRole)
   const canEdit = !deleted && !bodyPending && bodyLoaded && canEditDocument(role)
   const canComment = !deleted && !bodyPending && bodyLoaded && canCommentOnDocument(role)
   const schedule = (input: Parameters<typeof updateDocument>[1]) => {
@@ -280,7 +280,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     } finally { setSubscriptionBusy(false) }
   }
   const viewerOwnsDocument = documentOwner(document, people)?.id === data.viewer.id
-  const canManageAccess = data.viewer.id === document.creator.id || data.viewerRole === 'admin' || String(data.viewerRole) === 'owner'
+  const canManageAccess = shareState.state.access?.canManage ?? (role === 'owner')
   // "Share…" opens the popover under the Share button; without share state from the server the staged-changes dialog stays the way in.
   const openShare = () => {
     if (shareState.state.status === 'unsupported') void openAccess()
@@ -371,7 +371,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
               <div className={phone && !deleted ? 'document-page-options-list' : undefined} style={phone && !deleted ? undefined : { display: 'contents' }}>
                 {deleted && deletedEntry
                   ? <DeletedDocumentMenuItems ctx={ctx} document={document} entry={deletedEntry}/>
-                  : <DocumentMenuItems ctx={ctx} document={document} variant="page" phone={phone} query={phone ? menuQuery : ''} showAuthorNames={authorNamesOpen} onToggleAuthorNames={toggleAuthorNames} onOpenAccess={canManageAccess ? openShare : undefined} onUiAction={runUiAction} canDelete={canManageAccess || viewerOwnsDocument}/>}
+                  : <DocumentMenuItems ctx={ctx} document={document} variant="page" phone={phone} query={phone ? menuQuery : ''} showAuthorNames={authorNamesOpen} onToggleAuthorNames={toggleAuthorNames} onOpenAccess={canManageAccess ? openShare : undefined} onUiAction={runUiAction} canDelete={shareState.state.access ? role === 'owner' : canManageAccess || viewerOwnsDocument}/>}
               </div>
             </FlowDropdownMenuContent>
           </DropdownMenu.Portal>

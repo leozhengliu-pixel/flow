@@ -63,21 +63,7 @@ func (s *server) createDocumentAttachment(w http.ResponseWriter, r *http.Request
 // canAttachDocument checks the current document for each principal. The
 // application and the person can have different team and user grants.
 func (s *server) canAttachDocument(ctx context.Context, data domain.Bootstrap, document domain.Document) bool {
-	if !workspaceFeatureEnabled(data.WorkspaceSettings, "documents") || !canEditDocument(documentRole(s, data, document)) {
-		return false
-	}
-	auth, tool := ctx.Value(internalRequesterAuthorizationKey{}).(internalRequesterAuthorization)
-	if !tool {
-		return true
-	}
-	if apiKeyDocumentOutsideScope((&http.Request{}).WithContext(ctx), data, document) {
-		return false
-	}
-	if auth.actor.AuthorizationUserID == "" {
-		return true
-	}
-	person := auth.actor.requester
-	return person != nil && canEditDocument(documentRole(s, *person, document))
+	return workspaceFeatureEnabled(data.WorkspaceSettings, "documents") && canEditDocument(s.requestDocumentRole(ctx, data, document))
 }
 
 // recordDocumentAttachment records a stored upload on a document the actor
@@ -173,7 +159,8 @@ func (s *server) deleteDocumentAttachment(ctx context.Context, workspace, docume
 
 // documentAttachmentVisible reports whether an upload belongs to a document the viewer can see.
 func documentAttachmentVisible(s *server, data domain.Bootstrap, url string) bool {
+	visible := s.projectedDocumentVisibility(data)
 	return slices.ContainsFunc(data.Documents, func(document domain.Document) bool {
-		return slices.ContainsFunc(document.Attachments, func(attachment domain.Attachment) bool { return attachment.URL == url }) && documentVisibleToViewer(s, data, document)
+		return slices.ContainsFunc(document.Attachments, func(attachment domain.Attachment) bool { return attachment.URL == url }) && visible(document)
 	})
 }
