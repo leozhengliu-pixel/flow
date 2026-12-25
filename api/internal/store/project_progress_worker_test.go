@@ -297,13 +297,14 @@ func TestProjectProgressRefreshAfterBusyWriter(t *testing.T) {
 	if view.WorkspaceNeedsRefresh(ws) {
 		t.Fatal("fresh view already marked")
 	}
-	view.SetSaveCatchUpSink(func(string) { t.Error("worker woke a refresh") }, nil)
+	var wakes []string
+	view.SetSaveCatchUpSink(func(key string) { wakes = append(wakes, key) }, nil)
 	job := claimProjectProgressFixture(t, view, ws)
 	view.writeMu.Lock()
 	err := view.RunProjectProgressJob(t.Context(), job)
 	view.writeMu.Unlock()
-	if err != nil || !view.WorkspaceNeedsRefresh(ws) {
-		t.Fatalf("expected a pending reader refresh after progress publication: %v", err)
+	if err != nil || !view.WorkspaceNeedsRefresh(ws) || len(wakes) != 1 || wakes[0] != ws {
+		t.Fatalf("expected one wake and a pending reader refresh after progress publication: %v, %v", wakes, err)
 	}
 	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil || view.WorkspaceNeedsRefresh(ws) {
 		t.Fatalf("reader refresh: %v", err)

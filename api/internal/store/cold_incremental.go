@@ -489,6 +489,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 	}
 	trace := workspaceReloadTrace(ctx)
 	started := time.Now()
+	repair := ctx.Value(documentSaveCatchUpKey{}) == workspace && ctx.Value(refreshWithoutWaitKey{}) != nil
 	b := &coldPublishBase{
 		workspace: workspace, source: known.source, state: known.state, stillInstalled: stillInstalled,
 	}
@@ -499,19 +500,53 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		trace.DeltaBuild += time.Since(started)
 	}
 	if err != nil || prepared == nil {
+		if repair && errors.Is(err, errColdPublishInexact) && !stillInstalled() {
+			return errResidentReloadRace
+		}
 		if err != nil && observeDeltaRefusal != nil {
 			observeDeltaRefusal(err, peer, writer)
 		}
 		return err
 	}
 	defer prepared.close()
+	if repair && trace != nil && !trace.RepairAdvanced {
+		// A successful swap can also discard a displaced candidate. Count
+		// only this build becoming the installed or private derivation base.
+		defer func() {
+			coldPublishKnownMu.Lock()
+			now := coldPublishKnownStates[coldLabelCacheKey{r, workspace}]
+			trace.RepairAdvanced = now != known && now.state == prepared.state
+			coldPublishKnownMu.Unlock()
+		}()
+	}
 	if hook := residentReloadBeforeInstall.Load(); hook != nil {
 		(*hook)()
+	}
+	var stamp copyStamp
+	var head int64
+	var generation string
+	// A repair probes off lock. A local handoff during the probe also
+	// limits it to private progress, even if the lock is free again.
+	releases := s.writeMu.releases.Load()
+	if repair {
+		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID)
+		if err != nil {
+			return err
+		}
 	}
 	markBuildPhase(ctx, "delta.install-wait")
 	started = time.Now()
 	if ctx.Value(refreshWithoutWaitKey{}) != nil {
-		if !s.writeMu.TryLock() {
+		locked := s.writeMu.TryLock()
+		if !locked || repair && releases != s.writeMu.releases.Load() {
+			if locked {
+				s.writeMu.Unlock()
+			}
+			state := prepared.state
+			if repair && ctx.Err() == nil && generation != "" && generation == state.generation && head >= prepared.head &&
+				stamp.workspaceID == state.stamp.workspaceID && stamp.revision >= state.stamp.revision {
+				advanceColdBuildBase(coldLabelCacheKey{r, workspace}, known, prepared)
+			}
 			return errMutationCopyStale
 		}
 	} else if err := s.writeMu.LockInstall(ctx, reloadInstallKey{workspace, prepared.state.stamp}); err != nil {
@@ -528,9 +563,11 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		}
 		return errResidentReloadRace
 	}
-	stamp, head, generation, err := s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID)
-	if err != nil {
-		return err
+	if !repair {
+		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID)
+		if err != nil {
+			return err
+		}
 	}
 	if generation == "" || generation != prepared.state.generation || head < prepared.head {
 		if trace != nil {
@@ -545,7 +582,7 @@ func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace stri
 		}
 		if ctx.Err() == nil && stamp.workspaceID == prepared.state.stamp.workspaceID && stamp.revision > prepared.state.stamp.revision {
 			key := coldLabelCacheKey{r, workspace}
-			if peer {
+			if peer || repair {
 				advanceColdBuildBase(key, known, prepared)
 			}
 		}

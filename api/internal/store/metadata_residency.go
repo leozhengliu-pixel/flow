@@ -184,8 +184,9 @@ type metadataResidency struct {
 	writerRefresh  map[string]*writerRefreshFlight
 	// unpublished: workspaces whose installed copy lacks a write this server
 	// committed (unpublished_write.go).
-	unpublished sync.Map
-	saveCatchUp atomic.Pointer[saveCatchUpSink]
+	unpublished  sync.Map
+	markSequence uint64 // under mu, orders missed installs against catalog snapshots
+	saveCatchUp  atomic.Pointer[saveCatchUpSink]
 	// journalRepairFailed holds when a refresh last failed to repair a
 	// workspace's record journal; see RefreshUnpublishedWorkspace.
 	journalRepairFailed sync.Map

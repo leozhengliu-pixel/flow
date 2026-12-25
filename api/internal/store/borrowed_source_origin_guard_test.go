@@ -210,7 +210,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "b6bc5ca79b255a8b9eb1342f16910e13141905b952c62a22f16cd75347360806",
+		"../../cmd/server/main.go":               "758725ab2cc6c20b3df77246589c317ab35d1a1fea3aab54f2dd1d180ce35566",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "c41b46fb61aef910f311b9c2a64fd28d4d46fe0adb7f7fc4dad48f6be4bb996a",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",
@@ -266,8 +266,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The delete binding stores scalar IDs and a credential, never a source.
 		// Its session validation uses only the current transaction.
 		// The locked deletion rechecks coverage and the stamp together without retaining any borrowed values.
-		"issue_delete_point.go":                 "347e249cd82c9ea4aa46003687e9df8008423933e290ec41915321f2d3356aa8",
-		"issue_create_session.go":               "782f5a22720097ff987bb1b453bb6d86a40df33a248d96f90f2db6bad5356faa",
+		"issue_delete_point.go":                 "34d7e5992b35f75730b33c9130242147c2edd94670f06383de478ea0cbb1c232",
+		"issue_create_session.go":               "2e711b8e25bc1064b5b09bce48fe4e33fbd08260455007bdc05b1ea2677c0fea",
 		"issue_create_read.go":                  "2f3b94c3036cb5e4f0c138dcef6393eb112a3c3b9a7deb0fbc6c722617ada196",
 		"issue_record_authorization_release.go": "9f812ba7e907bca285aeefa89ff5cbb08825046d045e469336ebb0bd81c2d64d",
 		"issue_update_targets.go":               "65cf81b0f8624487db91331a5e2e3b74d780a3ae890b37fe86e0d8d6909f49c3",

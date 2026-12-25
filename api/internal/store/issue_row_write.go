@@ -482,7 +482,7 @@ func (w *issueRowWrite) commit(ctx context.Context, tx *sqlTx) error {
 		// Not to be retried here, nor answered as busy.
 		slog.ErrorContext(ctx, "issue update commit outcome unknown", "workspace", w.workspace, "cause", DatabaseErrorCode(err))
 		// If it did, neither the installed copy nor the cached records know.
-		w.store.markUnpublished(w.workspace)
+		w.store.markSaveUnpublished(w.workspace, "", true)
 		drop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		w.store.invalidateIssueRecords(drop, w.workspace, w.written)

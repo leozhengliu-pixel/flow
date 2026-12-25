@@ -310,6 +310,7 @@ func TestSaveRetryRetirement(t *testing.T) {
 	ws := p.data.Workspace.URLKey
 	missing := ws + "-gone"
 	v.mu.Lock()
+	v.retries = map[string]*repairRetry{ws: {}, missing: {}}
 	v.saveRetry = map[string]time.Time{ws: time.Now().Add(-time.Second), missing: time.Now().Add(time.Minute)}
 	v.mu.Unlock()
 	if load := s.startPeerRefresh(ws, nil); load != nil {
@@ -328,7 +329,7 @@ func TestSaveRetryRetirement(t *testing.T) {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.saveRetry != nil {
-		t.Error("empty retry map retained after peer removal")
+	if len(v.saveRetry) != 0 || len(v.retries) != 0 {
+		t.Error("retry retained after peer removal")
 	}
 }

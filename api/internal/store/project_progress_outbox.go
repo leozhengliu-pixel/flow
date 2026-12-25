@@ -410,7 +410,7 @@ func (s *SQLiteStore) publishProjectProgress(ctx context.Context, job PostCommit
 	if event.ID != "" {
 		s.dropMetadataCache(ctx, workspace)
 		if s.BoundedMetadataEnabled() && s.tryRefreshKnownMetadataSourceNow(ctx, workspace) != nil {
-			// Leave repair to the next reader without waking a worker per job.
+			// Share the pending repair with other commits in this workspace.
 			s.markUnpublished(workspace)
 		}
 		// This is derived state. Notify readers after commit without

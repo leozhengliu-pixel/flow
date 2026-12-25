@@ -51,6 +51,8 @@ func (s *SQLiteStore) preparedSmallRecordAttempts(ctx context.Context, workspace
 			// COMMIT without an answer may have stored the write.
 			if a == nil || !a.tx.commitStarted {
 				err = PreWriteDatabaseError(databaseContextError(ctx, err))
+			} else if errors.Is(err, ErrCommitOutcomeUnknown) {
+				s.markSaveUnpublished(workspace, "", true)
 			} else if err != nil {
 				s.markUnpublished(workspace)
 			}

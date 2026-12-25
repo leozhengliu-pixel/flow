@@ -80,7 +80,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 	if mode == "off" {
 		err := s.store.ReloadWorkspace(ctx, workspace)
 		if errors.Is(err, sql.ErrNoRows) {
-			s.workspaceVersions.forgetSaveRetry(workspace)
+			s.forgetSaveRetry(workspace)
 		}
 		return err
 	}
@@ -112,7 +112,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		if err := s.store.ReloadAllWorkspaces(ctx); err != nil {
 			return err
 		}
-		s.workspaceVersions.forgetSaveRetry(workspace)
+		s.forgetSaveRetry(workspace)
 		c.initialized = false
 		s.remoteEvents.clearClients(workspace)
 		s.realtime.resetPeerReplay(workspace, 0)
@@ -137,7 +137,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 			}
 		}
 		if c.initialized && c.workspaceID != state.WorkspaceID {
-			s.workspaceVersions.forgetSaveRetry(workspace)
+			s.forgetSaveRetry(workspace)
 		}
 		c.workspaceID, c.cursor, c.initialized = state.WorkspaceID, state.Head, true
 		c.eventCursor = state.EventHead
