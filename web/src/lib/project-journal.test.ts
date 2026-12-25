@@ -286,3 +286,47 @@ describe('project write and bootstrap ordering', () => {
     }
   })
 })
+
+describe('journal retention', () => {
+  it('retires old workspace reads and keeps a recently used journal', () => {
+    const first = beginProjectRead('first')
+    const recent = read()
+    for (let i = 0; i < 100; i++) {
+      beginProjectRead('workspace-' + i)
+      read()
+    }
+    expect(first.active()).toBe(false)
+    expect(recent.active()).toBe(true)
+  })
+
+  it('bounds confirmed writes and keeps delayed reads and edits from replacing newer rows', () => {
+    const early = read()
+    const late = edit('delayed')
+    const first = edit('saved')
+    first.complete(row('saved'))
+    for (let i = 1; i <= 600; i++) {
+      const id = 'project-' + i
+      const updated = { ...row('confirmed'), id }
+      save('new', tag + '.' + i, id)
+      const fresh = read()
+      fresh.observe(response(fresh.sent))
+      confirmProjectReads(mergeWorkspaceDirectory(scope, fresh.record(body([updated]))))
+    }
+    expect(first.current(scope)).toBe(false)
+    expect(early.active()).toBe(false)
+    late.complete(row('delayed'))
+    expect(late.current(scope)).toBe(false)
+    expect(read().sent).toBeUndefined()
+  })
+
+  it('keeps a concurrent rename after retiring older edit markers', () => {
+    const delayed = edit('summary')
+    for (let i = 0; i < 600; i++) {
+      const id = i ? 'other-' + i : project.id
+      const rename = beginProjectEdit(scope, id, { name: 'changed' })
+      rename.complete({ ...project, id, name: 'changed' })
+    }
+    delayed.complete(row('summary'))
+    expect(delayed.merge({ ...project, name: 'changed' }, row('summary')).name).toBe('changed')
+  })
+})

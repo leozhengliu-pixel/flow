@@ -244,6 +244,7 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 	if marked && r.deferKeyUse(workspace, mark.(*unpublishedWrite)) {
 		return nil
 	}
+	failed, hadFailure := r.journalRepairFailed.Load(workspace)
 	for range 3 {
 		err := s.checkResidentMutationCopy(ctx, workspace)
 		gap := errors.Is(err, ErrRecordJournalCoverage)
@@ -255,26 +256,27 @@ func (s *SQLiteStore) RefreshUnpublishedWorkspace(ctx context.Context, workspace
 		// every request is refused until this refresh succeeds.
 		if gap || errors.Is(err, errMutationCopyStale) {
 			err = s.ReloadWorkspace(ctx, workspace)
-			if marked && errors.Is(err, sql.ErrNoRows) {
+			if (marked || hadFailure) && errors.Is(err, sql.ErrNoRows) {
 				// A reload reads other rows too. Confirm the workspace itself is gone.
 				if _, probe := readMetadataStamp(ctx, s.db, workspace); !errors.Is(probe, sql.ErrNoRows) {
 					return err
 				}
 			}
-			if err != nil && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
+			if err != nil && !errors.Is(err, sql.ErrNoRows) && (gap || errors.Is(err, ErrRecordJournalCoverage)) {
 				// A removal during the reload also retires its retry state.
 				r.mu.Lock()
 				if _, pending := r.unpublished.Load(workspace); pending || r.logical[workspace] != nil {
 					r.journalRepairFailed.Store(workspace, time.Now())
 				}
 				r.mu.Unlock()
-			} else {
-				r.journalRepairFailed.Delete(workspace)
 			}
 			if err == nil && s.installedBehind(workspace) {
 				// Another write displaced or refused the reloaded image.
 				continue
 			}
+		}
+		if hadFailure && (err == nil || errors.Is(err, sql.ErrNoRows)) {
+			r.journalRepairFailed.CompareAndDelete(workspace, failed)
 		}
 		if marked && (err == nil || errors.Is(err, sql.ErrNoRows)) {
 			// A write that failed to publish meanwhile left its own mark.
@@ -292,7 +294,11 @@ const journalRepairPause = time.Second
 
 func (r *metadataResidency) journalRepairPaused(workspace string) bool {
 	failed, ok := r.journalRepairFailed.Load(workspace)
-	return ok && time.Since(failed.(time.Time)) < journalRepairPause
+	if ok && time.Since(failed.(time.Time)) >= journalRepairPause {
+		r.journalRepairFailed.CompareAndDelete(workspace, failed)
+		return false
+	}
+	return ok
 }
 
 func (s *SQLiteStore) installedBehind(workspace string) bool {

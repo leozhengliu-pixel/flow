@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -39,6 +40,7 @@ const (
 var (
 	errStreamCredentialEnded = errors.New("the stream's session or key is no longer valid")
 	errStreamAccessRefused   = errors.New("the stream's session or key has no access to the workspace")
+	errStreamPolicyRefused   = fmt.Errorf("%w: sign-in policy", errStreamAccessRefused)
 )
 
 type streamCredentialKey struct{}
@@ -382,7 +384,7 @@ func (s *server) checkStreamSessions(ctx context.Context, read *streamCredential
 		case !time.Now().Before(expires):
 			answers[i].refused = errStreamCredentialEnded
 		case !allowed[alike]:
-			answers[i].refused = errStreamAccessRefused
+			answers[i].refused = errStreamPolicyRefused
 		}
 	}
 }

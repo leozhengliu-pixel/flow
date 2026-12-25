@@ -104,7 +104,7 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 				// A live session can fail the same sign-in rule twice. Keep
 				// the policy response when it names the required step.
 				var policy struct{ Code string }
-				if !errors.Is(err, errStreamAccessRefused) || refused.status != http.StatusForbidden ||
+				if !errors.Is(err, errStreamPolicyRefused) || refused.status != http.StatusForbidden ||
 					json.Unmarshal(refused.body.Bytes(), &policy) != nil || policy.Code == "" {
 					writeStreamCredentialError(w, err)
 					return nil, false

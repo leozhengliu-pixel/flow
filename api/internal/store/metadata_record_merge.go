@@ -1512,6 +1512,7 @@ func lockMetadataRecords(ctx context.Context, tx *sqlTx, workspace, field string
 }
 
 func lockStoredMetadataRecords(ctx context.Context, tx *sqlTx, workspace, field string, keys []string) (map[string][]byte, error) {
+	tx.metadataRootNoWait = true
 	if budget := legacyMetadataDeltaBudget(ctx); budget != nil {
 		return budget.lockRecords(ctx, tx, workspace, field, keys)
 	}

@@ -302,3 +302,33 @@ func TestDocumentSaveCatchUpKeyInterval(t *testing.T) {
 		}
 	})
 }
+
+func TestSaveRetryRetirement(t *testing.T) {
+	p := newSyncChangesPair(t)
+	s := p.peer
+	v := &s.workspaceVersions
+	ws := p.data.Workspace.URLKey
+	missing := ws + "-gone"
+	v.mu.Lock()
+	v.saveRetry = map[string]time.Time{ws: time.Now().Add(-time.Second), missing: time.Now().Add(time.Minute)}
+	v.mu.Unlock()
+	if load := s.startPeerRefresh(ws, nil); load != nil {
+		<-load.done
+	}
+	v.mu.Lock()
+	_, expired := v.saveRetry[ws]
+	_, active := v.saveRetry[missing]
+	v.mu.Unlock()
+	if expired || !active {
+		t.Errorf("expired=%t active=%t", expired, active)
+	}
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "on")
+	if err := s.syncPeerWorkspace(t.Context(), missing); err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.saveRetry != nil {
+		t.Error("empty retry map retained after peer removal")
+	}
+}

@@ -636,3 +636,43 @@ func TestJournalRepairForgetsRemovedWorkspace(t *testing.T) {
 		})
 	}
 }
+
+func TestUnpublishedRepairRetirement(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	r := view.metadataResidency
+	r.journalRepairFailed.Store(ws, time.Now())
+	view.markUnpublished(ws)
+	if err := view.RefreshUnpublishedWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.journalRepairFailed.Load(ws); ok {
+		t.Error("current copy kept the repair pause")
+	}
+	r.journalRepairFailed.Store(ws, time.Now().Add(-2*journalRepairPause))
+	if r.journalRepairPaused(ws) {
+		t.Fatal("expired repair still paused")
+	}
+	if _, ok := r.journalRepairFailed.Load(ws); ok {
+		t.Error("expired repair retained")
+	}
+	r.journalRepairFailed.Store(ws, time.Now())
+	view.markUnpublished(ws)
+	ctx := WithColdWork(t.Context(), "rename fixture")
+	old := f.data.Workspace
+	next := old
+	next.URLKey += "-moved"
+	if _, err := f.UpdateWorkspace(ctx, ws, next); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := f.UpdateWorkspace(ctx, next.URLKey, old); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := view.ReloadAllWorkspaces(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.journalRepairFailed.Load(ws); ok || view.WorkspaceUnpublished(ws) {
+		t.Error("catalog kept retry state for the previous key")
+	}
+}

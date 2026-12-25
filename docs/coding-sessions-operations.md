@@ -294,6 +294,7 @@ flow namespace                         opensandbox-system           opensandbox
 ### Rollback
 
 `helm rollback flow <revision> -n flow` restores the previous manifests.
-Database migrations are additive, so rolling back Flow one release is safe;
-sessions that started on the newer version continue or end with a runtime
-error and can be restarted.
+Check [storage and journal compatibility](bounded-metadata-activation.md#roll-back)
+before starting an older image. A manifest rollback leaves the database and
+objects in their upgraded formats. Older workers also leave queued project
+progress updates pending. Restart any sessions that end with a runtime error.

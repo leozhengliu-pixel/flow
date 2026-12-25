@@ -237,6 +237,17 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			break
 		}
 	}
+	// A complete field can change the collection layout. Take the root
+	// before rebase when starting the metadata phase with such a field.
+	// Nested writers keep their existing lock window and try the root
+	// without waiting if they reach the slow path.
+	if tx.dialect != "sqlite" && !tx.metadataRootNoWait && tx.metadataWrites == 0 &&
+		(progressBackfill || slices.ContainsFunc(plan.fields, func(field *legacyMetadataWriteField) bool { return field.full })) {
+		if err := lockRows(ctx, tx, "SELECT workspace_key FROM workspace_states WHERE workspace_key=? FOR UPDATE", workspace); err != nil {
+			return nil, err
+		}
+	}
+	tx.metadataRootNoWait = true
 	// Rebase the union in the original field/key order before any metadata
 	// row or root write. The callback-final directory is immutable here.
 	sorted := append([]*legacyMetadataWriteField(nil), plan.fields...)
@@ -1476,8 +1487,8 @@ func (p *legacyMetadataWritePlan) rootShapes(ctx context.Context) (map[string]st
 		if p.store.dialect != "sqlite" {
 			// Streaming uses several reads; pin the root after the union's
 			// metadata row locks and recapture its current byte length.
-			if err := p.tx.QueryRowContext(ctx, "SELECT "+length+" FROM workspace_states WHERE workspace_key=? FOR UPDATE", p.workspace).Scan(&size); err != nil {
-				return nil, err
+			if err := p.tx.QueryRowContext(ctx, "SELECT "+length+" FROM workspace_states WHERE workspace_key=?"+p.tx.metadataRootLock(), p.workspace).Scan(&size); err != nil {
+				return nil, deleteLockError(err)
 			}
 		}
 		if size < 0 || size > int64(p.store.maxStateBytes) {

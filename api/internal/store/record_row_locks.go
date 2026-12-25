@@ -49,6 +49,7 @@ func lockReferencedRecords(ctx context.Context, tx *sqlTx, workspace string, key
 // in the workspace_states row, which a write of that collection locks FOR
 // UPDATE until it commits (writeWorkspaceMetadataDelta).
 func lockRecordRows(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, update bool) (map[RecordKey]bool, error) {
+	tx.metadataRootNoWait = true
 	keys = slices.DeleteFunc(slices.Clone(keys), overlongMetadataKey)
 	slices.SortFunc(keys, compareRecordKeys)
 	keys = slices.Compact(keys)
@@ -84,6 +85,7 @@ func lockMetadataRowsBeforeEpoch(ctx context.Context, tx *sqlTx, workspace, wher
 			break
 		}
 	}
+	tx.metadataRootNoWait = true
 	table, _ := metadataRowLockOrder(tx.dialect)
 	return lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND ("+where+") ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+" FOR UPDATE", append([]any{workspace}, args...)...)
 }

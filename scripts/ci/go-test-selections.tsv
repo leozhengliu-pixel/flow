@@ -864,6 +864,7 @@ dialect	./cmd/server	TestRealtimeReplayLimit
 dialect	./cmd/server	TestRealtimeReplayLimitJournal
 dialect	./cmd/server	TestRealtimeReplayLimitLiveHandoff
 dialect	./cmd/server	TestRealtimeReplayRestoredStream
+dialect	./cmd/server	TestRealtimeSessionMembershipResponse
 dialect	./cmd/server	TestRealtimeSessionNotificationRace
 dialect	./cmd/server	TestRealtimeSessionPeerLag
 dialect	./cmd/server	TestRealtimeSessionRosterRetry
@@ -946,6 +947,7 @@ dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSMTPMailerFinishesRequestMailAfterDisconnect
 dialect	./cmd/server	TestSanitizeBootstrapDifferential
 dialect	./cmd/server	TestSaveOfAMissingDocument
+dialect	./cmd/server	TestSaveRetryRetirement
 dialect	./cmd/server	TestSavingAnInitiativeForAPersonFollowsTheSetting
 dialect	./cmd/server	TestScaleAIConversationGolden
 dialect	./cmd/server	TestScaleAPIDocumentProjectionMatchesLegacy
@@ -2509,8 +2511,10 @@ dialect	./internal/store	TestMetadataHeaderByteOrder
 dialect	./internal/store	TestMetadataHeaderCancellation
 dialect	./internal/store	TestMetadataHeaderSQLiteTextBytes
 dialect	./internal/store	TestMetadataInlineConversion
+dialect	./internal/store	TestMetadataInlineExplicitImage
 dialect	./internal/store	TestMetadataInlinePreimage
 dialect	./internal/store	TestMetadataInlineRetry
+dialect	./internal/store	TestMetadataRootBeforeRecord
 dialect	./internal/store	TestMetadataSearchCatalogPageRunsOncePerPage
 dialect	./internal/store	TestMetadataSearchCatalogPagesReadNoSummaryJSON
 dialect	./internal/store	TestMetadataSearchDocumentLinkTeams
@@ -3649,6 +3653,7 @@ dialect	./internal/store	TestUnpublishedFirstLoad
 dialect	./internal/store	TestUnpublishedMarksShareOneReload
 dialect	./internal/store	TestUnpublishedPolicyWriteStream
 dialect	./internal/store	TestUnpublishedRename
+dialect	./internal/store	TestUnpublishedRepairRetirement
 dialect	./internal/store	TestUnpublishedWriteRefreshRepairsJournalGap
 dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestUploadRecordCommit
@@ -3721,6 +3726,7 @@ dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
+dialect	./internal/store	TestWorkspaceKeyFieldCounters
 dialect	./internal/store	TestWorkspacePurgeAndRenameOrder
 dialect	./internal/store	TestWorkspacePurgeOverlappingPostgresBatches
 dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows

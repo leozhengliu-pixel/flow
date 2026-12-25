@@ -34,6 +34,7 @@ type workspaceVersions struct {
 	applied   map[string]int64
 	loading   map[string]*workspaceReload
 	saveRetry map[string]time.Time // next optional refresh after exhaustion
+	saveSweep *time.Timer
 }
 
 type workspaceReload struct {
@@ -52,9 +53,35 @@ type workspaceReload struct {
 func (v *workspaceVersions) forgetSaveRetry(workspace string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	delete(v.saveRetry, workspace)
+	v.clearSaveRetryLocked(workspace)
 	if load := v.loading[workspace]; load != nil {
 		load.retired = true
+	}
+}
+
+func (v *workspaceVersions) clearSaveRetryLocked(workspace string) {
+	delete(v.saveRetry, workspace)
+	if len(v.saveRetry) == 0 {
+		v.saveRetry = nil
+	}
+}
+
+// A single timer releases the last burst even if no further save arrives.
+func (v *workspaceVersions) expireSaveRetries() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.saveSweep = nil
+	now := time.Now()
+	var first time.Time
+	for ws, until := range v.saveRetry {
+		if !now.Before(until) {
+			v.clearSaveRetryLocked(ws)
+		} else if first.IsZero() || until.Before(first) {
+			first = until
+		}
+	}
+	if !first.IsZero() {
+		v.saveSweep = time.AfterFunc(time.Until(first), v.expireSaveRetries)
 	}
 }
 
@@ -334,9 +361,12 @@ func (s *server) startWorkspacePeerRefresh(workspace string) *workspaceReload {
 func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Context, string) error) *workspaceReload {
 	versions := &s.workspaceVersions
 	versions.mu.Lock()
-	if syncPeer == nil && time.Now().Before(versions.saveRetry[workspace]) {
-		versions.mu.Unlock()
-		return nil
+	if until, ok := versions.saveRetry[workspace]; ok && syncPeer == nil {
+		if time.Now().Before(until) {
+			versions.mu.Unlock()
+			return nil
+		}
+		versions.clearSaveRetryLocked(workspace)
 	}
 	if versions.loading == nil {
 		versions.loading = map[string]*workspaceReload{}
@@ -383,12 +413,10 @@ func (s *server) startPeerRefresh(workspace string, syncPeer func(context.Contex
 				if versions.saveRetry == nil {
 					versions.saveRetry = make(map[string]time.Time)
 				}
-				for ws, until := range versions.saveRetry {
-					if !now.Before(until) {
-						delete(versions.saveRetry, ws)
-					}
-				}
 				versions.saveRetry[workspace] = now.Add(time.Second)
+				if versions.saveSweep == nil {
+					versions.saveSweep = time.AfterFunc(time.Second, versions.expireSaveRetries)
+				}
 				load.savePending = false
 			}
 			select {

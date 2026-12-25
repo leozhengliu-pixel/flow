@@ -350,3 +350,47 @@ func TestWorkspaceRenameRetryDropsRetiredBlob(t *testing.T) {
 		t.Error("destination objects differ from the committed rows")
 	}
 }
+
+func TestWorkspaceKeyFieldCounters(t *testing.T) {
+	for _, action := range []string{"create", "rename"} {
+		t.Run(action, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "workspace fixture")
+			old := f.data.Workspace
+			next := old
+			next.URLKey += "-reuse"
+			key := next.URLKey
+			if _, err := f.db.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,?)", key, "teams", 9000); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := f.db.ExecContext(ctx, "DELETE FROM metadata_field_versions WHERE workspace_key=?", key); err != nil {
+					t.Error(err)
+				}
+			}()
+			if action == "create" {
+				if _, err := f.CreateWorkspace(ctx, "Reuse", key, "us"); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := f.DeleteWorkspace(ctx, key); err != nil {
+						t.Error(err)
+					}
+				}()
+			} else {
+				if _, err := f.UpdateWorkspace(ctx, old.URLKey, next); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if _, err := f.UpdateWorkspace(ctx, key, old); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			var counter int64
+			if err := f.db.QueryRowContext(ctx, "SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='teams'", key).Scan(&counter); err != nil || counter < 9000 {
+				t.Fatalf("counter %d: %v", counter, err)
+			}
+		})
+	}
+}

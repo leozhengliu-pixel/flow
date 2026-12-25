@@ -196,6 +196,7 @@ func (s *SQLiteStore) lockWriteAuthority(ctx context.Context, tx *sqlTx, authori
 // lockAuthzEpochRow locks the epoch and returns what readAuthzEpoch would read
 // after it. The subqueries take no lock.
 func lockAuthzEpochRow(ctx context.Context, tx *sqlTx, workspaceID string, mode authzEpochLock) (string, error) {
+	tx.metadataRootNoWait = true
 	query := `SELECT epoch,(SELECT generation FROM record_journal_mode WHERE id=1),(SELECT enabled FROM record_journal_mode WHERE id=1),
 		(SELECT COUNT(*) FROM workspace_states WHERE workspace_id=?) FROM workspace_authz_epochs WHERE workspace_id=?` + authzEpochLockClause(tx.dialect, mode)
 	var epoch int64
