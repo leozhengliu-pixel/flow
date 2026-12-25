@@ -190,7 +190,8 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 		return
 	}
 	page := store.RecordPage{Items: []store.MetadataRecord{}, Revision: revision, AuthzEpoch: access.AuthzEpoch}
-	remaining, index := q.MaxBytes-4096, start
+	budget := q.MaxBytes - 4096
+	remaining, index := budget, start
 	for index < len(nodes) {
 		node := nodes[index]
 		raw, _ := json.Marshal(node)
@@ -232,21 +233,27 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 		index++
 	}
 	if kind == "projects" && !s.authDisabled {
-		// Projects are contiguous. Count only the rows that fit both page
-		// limits and account for any extra digits before sealing the cursor.
+		// Repack the contiguous candidates from the full budget. A larger
+		// count can move the last record to the next page.
 		projects := data.Projects[start:index]
 		if err := s.store.CountProjectPage(r.Context(), access, projects); err != nil {
 			writeSyncError(w, err)
 			return
 		}
+		remaining = budget
 		for i, project := range projects {
 			raw, err := json.Marshal(project)
 			if err != nil {
 				writeSyncError(w, err)
 				return
 			}
-			remaining += len(page.Items[i].Data) - len(raw)
-			if remaining < 0 {
+			page.Items[i].Data = raw
+			encoded, err := json.Marshal(page.Items[i])
+			if err != nil {
+				writeSyncError(w, err)
+				return
+			}
+			if len(encoded)+1 > remaining {
 				if i == 0 {
 					writeSyncWindowUnavailable(w, "page_budget")
 					return
@@ -254,7 +261,7 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 				page.Items, index = page.Items[:i], start+i
 				break
 			}
-			page.Items[i].Data = raw
+			remaining -= len(encoded) + 1
 		}
 	}
 	page.HasMore = index < len(nodes)
