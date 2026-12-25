@@ -1805,6 +1805,7 @@ dialect	./internal/store	TestDiscussionWriterGolden
 dialect	./internal/store	TestDiscussionWriterRollbackAndOwnership
 dialect	./internal/store	TestDocumentAliasHeaderAdmissionAndRelease
 dialect	./internal/store	TestDocumentAliasHeaderDifferential
+dialect	./internal/store	TestDocumentAttachmentDuringTriggerSwitchback
 dialect	./internal/store	TestDocumentAttachmentRootBeforeEpoch
 dialect	./internal/store	TestDocumentAuxiliaryCallerAndOutputOwner
 dialect	./internal/store	TestDocumentAuxiliaryFailureAfterCapture
