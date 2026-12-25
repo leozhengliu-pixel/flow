@@ -425,7 +425,7 @@ func TestIssueRecurrenceUnpublishedTimezone(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.markUnpublished(ws)
-	ctx := ContextWithIssueRecurrenceTimingMutation(WithMutationScope(t.Context(), MutationScope{IssueIDs: []string{issue.ID}}))
+	ctx := ContextWithIssueRecurrenceTimingMutation(WithMutationScope(scaleResourceOutputContext(t), MutationScope{IssueIDs: []string{issue.ID}}))
 	var seen string
 	err := view.MutateWorkspace(ctx, ws, "issue.updated", issue.ID, map[string]string{"automation": "recurring"}, func(data *domain.Bootstrap) error {
 		seen = data.TeamSettings[team].Timezone
