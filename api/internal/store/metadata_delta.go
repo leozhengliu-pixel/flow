@@ -477,15 +477,65 @@ func (s *SQLiteStore) syncMetadataDelta(ctx context.Context, tx *sqlTx, workspac
 			if !write.exact || write.base.workspaceID != stamp.workspaceID || write.base.revision != stamp.revision {
 				return errMutationCopyStale
 			}
-		} else if s.metadataResidency != nil {
-			if err := s.metadataResidency.checkInstalledStamp(workspace, stamp); err != nil {
-				return err
+		} else {
+			// A caller supplying an explicit image need not have installed it.
+			// Certify the converted rows themselves when the copy cannot do so.
+			current := false
+			if s.metadataResidency != nil {
+				current = s.metadataResidency.checkInstalledStamp(workspace, stamp) == nil
+			} else if base, ok := s.copyRevisionOf(workspace); ok {
+				current = base.workspaceID == stamp.workspaceID && base.revision == stamp.revision
 			}
-		} else if base, ok := s.copyRevisionOf(workspace); !ok || base.workspaceID != stamp.workspaceID || base.revision != stamp.revision {
-			return errMutationCopyStale
+			if !current {
+				stored := storedMetadataRecordMap(tx.dialect, known)
+				for _, name := range moving {
+					if prior[name] != "array" || legacyMetadataDeltaOwner(ctx) != nil {
+						return errMutationCopyStale
+					}
+					if err := checkInlineRows(ctx, tx, workspace, name, refs, stored); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	return syncMetadataRecords(ctx, tx, workspace, refs, shapes, wanted, names, known)
+}
+
+// Every row must still be present, in the same relative order. Read one
+// payload at a time under the locks taken by syncMetadataDelta.
+func checkInlineRows(ctx context.Context, tx *sqlTx, workspace, field string, refs issueReferences, known map[metadataRecordKey]metadataRecord) error {
+	remaining := 0
+	for key := range known {
+		if key.field == field {
+			remaining++
+		}
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key", workspace, field)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	index := 0
+	for rows.Next() {
+		var key string
+		var data []byte
+		if err := rows.Scan(&key, &data); err != nil {
+			return err
+		}
+		record, ok := known[metadataRecordKey{field, key}]
+		if !ok || record.order != index || !storedRecordEqual(tx, refs, field, data, record.data) {
+			return errMutationCopyStale
+		}
+		index++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if index != remaining {
+		return errMutationCopyStale
+	}
+	return nil
 }
 
 func splitMetadataImage(ctx context.Context, owner *ResourceRead, value reflect.Value, pageLimited bool) (map[string]json.RawMessage, map[string]string, map[metadataRecordKey]metadataRecord, error) {
