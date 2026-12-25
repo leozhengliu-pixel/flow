@@ -78,12 +78,12 @@ func scimBadRequest(scimType, detail string) error {
 }
 
 func writeSCIMRequestError(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrAuthForbidden) {
-		writeSCIMError(w, http.StatusForbidden, "", "SCIM token is not valid for this workspace")
-		return
-	}
 	if status, detail := protocolStoreFailure(w, err); status != 0 {
 		writeSCIMError(w, status, "", detail)
+		return
+	}
+	if errors.Is(err, store.ErrAuthForbidden) {
+		writeSCIMError(w, http.StatusForbidden, "", "SCIM token is not valid for this workspace")
 		return
 	}
 	var requestErr *scimRequestError
