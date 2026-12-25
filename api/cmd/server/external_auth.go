@@ -362,6 +362,13 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 				continue // SCIM provisioning owns this member's role
 			}
 			if err := s.setProviderRole(r.Context(), membership.Workspace.ID, membership.Workspace.URLKey, session.User.ID, role); err != nil {
+				// The session listed active memberships before role mapping began.
+				if errors.Is(err, store.ErrAuthForbidden) {
+					_, status, readErr := s.store.WorkspaceRole(r.Context(), membership.Workspace.ID, session.User.ID)
+					if readErr == nil && status == "suspended" {
+						continue
+					}
+				}
 				s.refuseExternalSession(w, r, sessionToken, http.StatusForbidden, "could not apply identity role")
 				return
 			}
