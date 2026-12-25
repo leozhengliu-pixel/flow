@@ -34,7 +34,7 @@ func (o *issueRowSQLObserver) observe(ctx context.Context) context.Context {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.counts.total++
-		if strings.Contains(query, "FROM workspace_states") && strings.Contains(query, "CASE WHEN") {
+		if strings.Contains(query, "THEN data ELSE NULL END FROM workspace_states") {
 			o.counts.rootBody++
 		}
 		if strings.HasPrefix(query, "SELECT field,record_key,collection_order,data FROM workspace_metadata_records") {
@@ -153,12 +153,12 @@ func (f *issueRowCopyFixture) authCtx(t *testing.T) context.Context {
 func (f *issueRowCopyFixture) authCtxLiveEpoch(t *testing.T) context.Context {
 	t.Helper()
 	authority := admittedAuthority(t, f.view, f.workspace, f.member.ID, f.token, 30*24*time.Hour, nil)
-	var epoch int64
-	if err := f.db.QueryRowContext(t.Context(), `SELECT COALESCE(epoch,0) FROM workspace_authz_epochs WHERE workspace_id=?`, f.workspaceID).Scan(&epoch); err != nil {
+	epoch, err := readAuthzEpoch(t.Context(), f.db, f.workspaceID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	copied := *authority
-	copied.epoch = strconv.FormatInt(epoch, 10)
+	copied.epoch = epoch
 	if copied.homeID == f.workspaceID {
 		copied.homeEpoch = copied.epoch
 	}
@@ -642,12 +642,12 @@ func TestIssueRowWriteDetectsMetadataChangeBeforeLock(t *testing.T) {
 		if afterRev != beforeRev {
 			t.Fatalf("expected ScheduleRecordJournalResync to leave cache revision %d unchanged, got %d", beforeRev, afterRev)
 		}
-		var epoch int64
-		if err := f.db.QueryRowContext(t.Context(), `SELECT COALESCE(epoch,0) FROM workspace_authz_epochs WHERE workspace_id=?`, f.workspaceID).Scan(&epoch); err != nil {
+		epoch, err := readAuthzEpoch(t.Context(), f.db, f.workspaceID)
+		if err != nil {
 			t.Fatal(err)
 		}
 		copied := *authority
-		copied.epoch = strconv.FormatInt(epoch, 10)
+		copied.epoch = epoch
 		if copied.homeID == f.workspaceID {
 			copied.homeEpoch = copied.epoch
 		}
