@@ -829,6 +829,11 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			if credential.sessionToken != "" && credential.apiKey == nil {
 				var err error
 				uploadEpoch, err = s.store.DocumentBodySocketEpoch(r.Context(), key)
+				if errors.Is(err, store.ErrAuthForbidden) {
+					// The workspace stamp had no row.
+					writeError(w, http.StatusNotFound, "workspace not found")
+					return false
+				}
 				if err == nil {
 					uploadSessionStart, err = s.store.SessionCreatedAt(r.Context(), credential.sessionToken)
 					if errors.Is(err, sql.ErrNoRows) {
@@ -2132,6 +2137,7 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			})
 		}
 		if r.Method == http.MethodPatch {
+			prepareAuthorizationBody(r).afterAccess = false
 			var input domain.ProjectMutationInput
 			return peekRequestJSON(r, &input) && projectMutationAllowed(input)
 		}
