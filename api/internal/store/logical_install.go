@@ -94,12 +94,14 @@ func (s *SQLiteStore) swapLogicalCandidate(workspace string, candidate, expected
 	}
 	previous := r.logical[workspace]
 	committed := candidate.committedStamp()
-	// A logical-only patch can advance while the full writer holds writeMu.
-	// Keep the committed policy when its base policy has not moved. Neither
-	// partial image can certify the combined result until refresh.
+	// A logical-only patch can advance while the full writer holds writeMu,
+	// and is exact when it committed first. Keep the committed policy: it is
+	// newer than the installed one, even if its own base was partial. Neither
+	// image can certify the combined result until refresh.
 	if policy != nil && policy.fullWrite && expected != nil && previous != nil && previous != expected &&
-		previous.Stamp().workspaceID == committed.workspaceID && (previous.Stamp().revision < 0 || previous.behind.Load()) &&
-		r.stamps[workspace] == expected.Stamp() && !preferExactMetadata(previous, candidate, committed) {
+		previous.Stamp().workspaceID == committed.workspaceID &&
+		(r.stamps[workspace] == expected.Stamp() || metadataStampPrecedes(r.stamps[workspace], committed)) &&
+		!preferExactMetadata(previous, candidate, committed) {
 		if newer := previous.committedStamp(); metadataStampPrecedes(committed, newer) {
 			committed = newer
 		}

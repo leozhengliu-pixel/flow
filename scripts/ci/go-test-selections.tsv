@@ -1907,6 +1907,7 @@ dialect	./internal/store	TestFormerMembersInstalledLogicalOutcomes
 dialect	./internal/store	TestFormerMembersOutcomes
 dialect	./internal/store	TestFormerMembersPinsBeforeMembershipQuery
 dialect	./internal/store	TestFormerMembersRepeatedRoot
+dialect	./internal/store	TestFullPolicyFollowsRecordInstall
 dialect	./internal/store	TestFullPublicationLease
 dialect	./internal/store	TestFullReloadAdvancesJournalAtSameRevision
 dialect	./internal/store	TestFullReloadInstallsWhileJournalAdvances
