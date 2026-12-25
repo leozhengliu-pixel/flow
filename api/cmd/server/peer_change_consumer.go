@@ -78,7 +78,11 @@ func (q *remoteEventQueue) consumerLocked(workspace string) *peerChangeConsumer 
 func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error {
 	mode := s.recordPeerSyncMode()
 	if mode == "off" {
-		return s.store.ReloadWorkspace(ctx, workspace)
+		err := s.store.ReloadWorkspace(ctx, workspace)
+		if errors.Is(err, sql.ErrNoRows) {
+			s.workspaceVersions.forgetSaveRetry(workspace)
+		}
+		return err
 	}
 	s.remoteEvents.mu.Lock()
 	c := s.remoteEvents.consumerLocked(workspace)
@@ -108,6 +112,7 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 		if err := s.store.ReloadAllWorkspaces(ctx); err != nil {
 			return err
 		}
+		s.workspaceVersions.forgetSaveRetry(workspace)
 		c.initialized = false
 		s.remoteEvents.clearClients(workspace)
 		s.realtime.resetPeerReplay(workspace, 0)
@@ -130,6 +135,9 @@ func (s *server) syncPeerWorkspace(ctx context.Context, workspace string) error 
 			if err := s.store.ReloadWorkspace(ctx, workspace); err != nil {
 				return err
 			}
+		}
+		if c.initialized && c.workspaceID != state.WorkspaceID {
+			s.workspaceVersions.forgetSaveRetry(workspace)
 		}
 		c.workspaceID, c.cursor, c.initialized = state.WorkspaceID, state.Head, true
 		c.eventCursor = state.EventHead
