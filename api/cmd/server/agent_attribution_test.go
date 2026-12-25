@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
 
@@ -281,11 +282,13 @@ func TestAgentThreadToolCallsAttributeHistoryToFlowOnBehalfOfTheInvoker(t *testi
 // An agent run holds no stored key to recheck. Its actor must still be a live
 // member, its team limit must hold, and an incomplete stored key is refused.
 func TestAgentProjectWritesRequireLiveMembership(t *testing.T) {
-	f := newAgentAttributionFixture(t)
-	outsider, _, err := f.s.store.Register(t.Context(), "Outside person", "agent-outsider@example.test", "outsider-password")
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	outsider, _, err := repo.Register(t.Context(), "Outside person", idgen.New("agent-outsider-")+"@example.test", "outsider-password")
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.resources.users = append(f.resources.users, outsider)
 	application := f.data.Viewer
 	application.App = true
 	name, team := "Refused project", f.data.Teams[0].ID
@@ -305,7 +308,7 @@ func TestAgentProjectWritesRequireLiveMembership(t *testing.T) {
 		t.Run(item.name, func(t *testing.T) {
 			item.actor.Via = &domain.ActorBot{Type: domain.ActorBotTypeAgent, Name: "Flow"}
 			ctx := projectRecordScope(context.WithValue(t.Context(), apiKeyContextKey{}, item.key), "project", "create", "", input)
-			err := f.s.store.CreateProjectRecord(store.ContextWithActor(ctx, item.actor), f.data.Workspace.URLKey, input, func(*domain.Bootstrap, *float64) (string, error) {
+			err := repo.CreateProjectRecord(store.ContextWithActor(ctx, item.actor), f.data.Workspace.URLKey, input, func(*domain.Bootstrap, *float64) (string, error) {
 				t.Error("ran the create")
 				return "", store.ErrInvalidValue
 			})
