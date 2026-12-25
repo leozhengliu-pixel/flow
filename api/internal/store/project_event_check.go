@@ -58,9 +58,12 @@ func (s *SQLiteStore) readProjectEventProof(ctx context.Context, workspace, work
 		defer release()
 		ctx = admitted
 		body = ",CASE WHEN " + metadataByteLength(s.dialect, "p.data") + "<=? THEN p.data END"
-		args = append(args, ProjectEventProofBytes)
+		args = append(args, ProjectEventProofBytes, workspace, id)
 		fields = append(fields, &raw)
-		join = " JOIN workspace_metadata_records p ON " + s.metadataRecordKeyEquals("p.workspace_key", "w.workspace_key") + " AND " + s.metadataRecordKeyEquals("p.field", "v.field") + " AND " + s.metadataRecordKeyEquals("p.record_key", "v.record_key")
+		// The journal's keys are stored as bytes. A comparison with them alone
+		// finds the record through no index on MySQL, nor on PostgreSQL when
+		// the database sorts by language.
+		join = " JOIN workspace_metadata_records p ON p.workspace_key=? AND p.field='projects' AND " + s.metadataRecordKeyEquals("p.record_key", "?") + " AND " + s.metadataRecordKeyEquals("p.workspace_key", "w.workspace_key") + " AND " + s.metadataRecordKeyEquals("p.field", "v.field") + " AND " + s.metadataRecordKeyEquals("p.record_key", "v.record_key")
 	}
 	q := "SELECT w.workspace_key,w.workspace_id,m.generation,COALESCE(a.epoch,0),v.version," + coverage + body +
 		" FROM workspace_states w CROSS JOIN record_journal_mode m LEFT JOIN workspace_authz_epochs a ON a.workspace_id=" + recordJournalIdentity(s.db, "w.workspace_id") +

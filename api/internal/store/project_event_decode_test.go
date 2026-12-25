@@ -3,8 +3,11 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
@@ -155,5 +158,70 @@ func TestProjectEventDependencyBatch(t *testing.T) {
 	}
 	if repo.MetadataWorkUsedForTesting() != before {
 		t.Fatal("batch retained scratch")
+	}
+}
+
+// A live project update finds its records by their keys. MySQL compares the
+// journal's keys as bytes, which alone would read every record of every
+// workspace for each update.
+func TestProjectEventReadsByKey(t *testing.T) {
+	repo, _, ws := coldIncrementalFixture(t)
+	if repo.dialect != "mysql" {
+		t.Skip("only MySQL stores the journal's keys in another type")
+	}
+	ctx := t.Context()
+	workspaceID, err := repo.WorkspaceIDForKey(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp, epoch, err := repo.accessStampAndEpoch(ctx, ws)
+	if err != nil || stamp.workspaceID != workspaceID {
+		t.Fatalf("stamp %+v: %v", stamp, err)
+	}
+	type statement struct {
+		query string
+		args  []any
+	}
+	var reads []statement
+	watched := WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		if strings.Contains(query, "JOIN workspace_metadata_records p") {
+			reads = append(reads, statement{query, slices.Clone(args)})
+		}
+	})
+	if item, _, _, version, err := repo.ReadLiveProjectEvent(watched, ws, workspaceID, epoch, "ci-project-08"); err != nil || version == "" || item.ID != "ci-project-08" {
+		t.Fatalf("live project %q version %q: %v", item.ID, version, err)
+	}
+	if _, _, ok, err := repo.readProjectEventDependencies(watched, ws, "ci-project-08", []string{"ci-project-01", "ci-project-02"}); !ok || err != nil {
+		t.Fatalf("dependencies ok=%t: %v", ok, err)
+	}
+	if len(reads) != 2 {
+		t.Fatalf("%d reads of project records, want 2", len(reads))
+	}
+	for _, read := range reads {
+		rows, err := repo.db.QueryContext(ctx, "EXPLAIN "+read.query, read.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		names, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			values, dest := make([]sql.NullString, len(names)), make([]any, len(names))
+			for i := range values {
+				dest[i] = &values[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				t.Fatal(err)
+			}
+			column := func(name string) string { return values[slices.Index(names, name)].String }
+			if table := column("table"); (table == "p" || table == "v") && (column("key") != "PRIMARY" || column("type") == "ALL" || column("type") == "index") {
+				t.Errorf("%s is read by %s with key %q in %s", table, column("type"), column("key"), read.query)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

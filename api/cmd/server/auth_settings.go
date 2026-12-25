@@ -105,6 +105,17 @@ func (s *server) policyPrincipalFor(ctx context.Context, r *http.Request) policy
 	return policyPrincipal{auth: auth, found: err == nil, err: err}
 }
 
+// credentialPrincipalFor is policyPrincipalFor for a request that may be an
+// in-process tool's: it carries the verified session without a cookie.
+func (s *server) credentialPrincipalFor(ctx context.Context, r *http.Request, sessionToken string) policyPrincipal {
+	principal := s.policyPrincipalFor(ctx, r)
+	if !principal.found && principal.err == nil {
+		principal.auth, principal.err = s.store.SessionAuthentication(ctx, sessionToken)
+		principal.found = principal.err == nil
+	}
+	return principal
+}
+
 // workspaceAuthenticationFailure checks a principal against one workspace's
 // sign-in methods and second-factor requirement. The workspace's identity
 // providers are always read here: the metadata handed in by the request path

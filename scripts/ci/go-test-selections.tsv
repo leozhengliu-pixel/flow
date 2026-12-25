@@ -2900,6 +2900,7 @@ dialect	./internal/store	TestProjectEventDependencyBounds
 dialect	./internal/store	TestProjectEventJSONComparison
 dialect	./internal/store	TestProjectEventPeerBounds
 dialect	./internal/store	TestProjectEventProofPools
+dialect	./internal/store	TestProjectEventReadsByKey
 dialect	./internal/store	TestProjectEventSmallRow
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
 dialect	./internal/store	TestProjectProgressAfterEarlierRetention

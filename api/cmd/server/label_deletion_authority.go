@@ -60,7 +60,7 @@ func (s *server) labelDeletionContext(r *http.Request, teamID string) context.Co
 			}
 		}
 		if credential.sessionToken != "" && data.Viewer.ID == credential.userID {
-			if failure := s.workspaceAuthenticationFailure(snapshot, workspaceKey(r), data, data.ViewerRole, s.policyPrincipalFor(snapshot, r), false); failure != nil {
+			if failure := s.workspaceAuthenticationFailure(snapshot, workspaceKey(r), data, data.ViewerRole, s.credentialPrincipalFor(snapshot, r, credential.sessionToken), false); failure != nil {
 				if failure.cause != nil {
 					return failure.cause
 				}

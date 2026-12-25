@@ -171,7 +171,7 @@ func TestKeepPolicyStampGuards(t *testing.T) {
 	if err := samePolicy.setPublicationStamp(nextStamp, nextStamp, false, true); err != nil {
 		t.Fatal(err)
 	}
-	retired := view.swapLogicalCandidate(ws, samePolicy, base, nil, true, false)
+	retired := view.swapLogicalCandidate(ws, samePolicy, base, nil, swapExact, false)
 	if retired != nil {
 		retired.Release()
 	}
@@ -196,7 +196,7 @@ func TestKeepPolicyStampGuards(t *testing.T) {
 	if err := changedPolicy.setPublicationStamp(policyStamp, policyStamp, false, true); err != nil {
 		t.Fatal(err)
 	}
-	retired = view.swapLogicalCandidate(ws, changedPolicy, samePolicy, nil, true, false)
+	retired = view.swapLogicalCandidate(ws, changedPolicy, samePolicy, nil, swapExact, false)
 	if retired != nil {
 		retired.Release()
 	}
@@ -216,7 +216,7 @@ func TestKeepPolicyStampGuards(t *testing.T) {
 	if err := behindCand.setPublicationStamp(behindStamp, behindStamp, true, false); err != nil {
 		t.Fatal(err)
 	}
-	retired = view.swapLogicalCandidate(ws, behindCand, changedPolicy, nil, true, false)
+	retired = view.swapLogicalCandidate(ws, behindCand, changedPolicy, nil, swapExact, false)
 	if retired != nil {
 		retired.Release()
 	}

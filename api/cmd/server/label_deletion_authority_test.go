@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 // request still has the original session, membership and policy in context.
 // Neither the handler nor the writer gets another middleware pass.
 func TestLabelDeletionAuthorityAfterAdmission(t *testing.T) {
-	for _, change := range []string{"unchanged", "team-policy", "team-removal", "workspace-role", "workspace-policy", "logout", "key-revoked", "key-unchanged"} {
+	for _, change := range []string{"unchanged", "team-policy", "team-removal", "workspace-role", "workspace-policy", "logout", "key-revoked", "key-unchanged", "agent", "agent-team", "agent-second-factor"} {
 		t.Run(change, func(t *testing.T) {
 			f := scaleTeamCreateSetup(t)
 			workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -33,7 +35,14 @@ func TestLabelDeletionAuthorityAfterAdmission(t *testing.T) {
 			case "workspace-role":
 				path = "/api/label-groups/sw600-g-ws"
 			}
+			// The agent of the app deletes for the person who asked, with the
+			// session of that request and without its cookie.
+			agent := strings.HasPrefix(change, "agent")
 			req := httptest.NewRequestWithContext(ctx, http.MethodDelete, path, nil)
+			if agent {
+				req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/agent/sessions/stream", nil)
+				service.agent.ToolsEnabled, service.agent.WriteTools = true, true
+			}
 			req.Header.Set("X-Workspace-Key", workspace)
 			token := oAuthClientLookupSession(member)
 			if change == "key-revoked" || change == "key-unchanged" {
@@ -93,8 +102,28 @@ func TestLabelDeletionAuthorityAfterAdmission(t *testing.T) {
 						t.Fatal("missing fixture key")
 					})
 				}
+				var data domain.Bootstrap
+				if agent {
+					data = service.workspaceData(r)
+				}
+				if change == "agent-second-factor" {
+					f.mutate(t, "workspace.settings_updated", func(data *domain.Bootstrap) { data.WorkspaceSettings.RequireTwoFactor = true })
+				}
 				before = state()
-				mux.ServeHTTP(w, r)
+				if !agent {
+					mux.ServeHTTP(w, r)
+					return
+				}
+				label := "sw600-l-ws"
+				if change == "agent-team" {
+					label = "sw600-l-public"
+				}
+				if _, err := service.executeAgentTool(r, data, domain.AgentToolCall{Name: "delete_label", Arguments: json.RawMessage(`{"id":"` + label + `"}`)}); err != nil {
+					t.Log(err)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
 			})
 			w := httptest.NewRecorder()
 			service.withColdMetadataRouteMux(mux, service.authenticate(dispatch)).ServeHTTP(w, req)
@@ -102,7 +131,7 @@ func TestLabelDeletionAuthorityAfterAdmission(t *testing.T) {
 				t.Fatalf("original admission failed, status=%d", w.Code)
 			}
 			after := state()
-			if change == "unchanged" || change == "key-unchanged" {
+			if change == "unchanged" || change == "key-unchanged" || change == "agent" || change == "agent-team" {
 				if w.Code != http.StatusNoContent || len(after[0]) >= len(before[0]) || len(after[3]) != len(before[3])+1 {
 					t.Fatalf("authorized deletion failed, status=%d", w.Code)
 				}

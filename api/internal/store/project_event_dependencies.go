@@ -73,15 +73,23 @@ func (s *SQLiteStore) readProjectEventDependencies(ctx context.Context, workspac
 	defer release()
 	// Keep the version and body in the same statement. Reject a large row
 	// before transferring it. Only team IDs survive this read.
-	args := []any{ProjectEventProofBytes, workspace}
-	marks := make([]string, n)
+	// Find the body by its own table's keys: the journal stores the same keys as
+	// bytes, which find it through no index on MySQL, nor on PostgreSQL when the
+	// database sorts by language.
+	args, marks := []any{ProjectEventProofBytes, workspace}, make([]string, n)
 	for i, id := range ids {
 		args = append(args, id)
 		marks[i] = recordJournalIdentity(s.db, "?")
 	}
+	args = append(args, args[1:]...)
+	listed, index := " IN ("+strings.Join(marks, ",")+")", ""
+	if s.dialect == "mysql" {
+		// For several keys MySQL prefers to walk the whole collection.
+		index = " FORCE INDEX (PRIMARY)"
+	}
 	q := "SELECT v.record_key,v.version,CASE WHEN " + metadataByteLength(s.dialect, "p.data") + "<=? THEN p.data END" + " FROM record_versions v" +
-		" JOIN workspace_metadata_records p ON " + s.metadataRecordKeyEquals("p.workspace_key", "v.workspace_key") + " AND " + s.metadataRecordKeyEquals("p.field", "v.field") + " AND " + s.metadataRecordKeyEquals("p.record_key", "v.record_key") +
-		" WHERE " + s.metadataRecordKeyEquals("v.workspace_key", "?") + " AND " + s.metadataRecordKeyEquals("v.field", "'projects'") + " AND v.deleted=0 AND v.record_key IN (" + strings.Join(marks, ",") + ")"
+		" JOIN workspace_metadata_records p" + index + " ON p.workspace_key=? AND p.field='projects' AND p.record_key" + listed + " AND " + s.metadataRecordKeyEquals("p.workspace_key", "v.workspace_key") + " AND " + s.metadataRecordKeyEquals("p.field", "v.field") + " AND " + s.metadataRecordKeyEquals("p.record_key", "v.record_key") +
+		" WHERE " + s.metadataRecordKeyEquals("v.workspace_key", "?") + " AND " + s.metadataRecordKeyEquals("v.field", "'projects'") + " AND v.deleted=0 AND v.record_key" + listed
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, nil, false, err
