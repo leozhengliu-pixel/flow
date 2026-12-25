@@ -280,8 +280,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return ErrResourceAccessChanged
 			}
 			if source.lacksCommit(baseStamp) || (snapshot || refreshEpoch != "") && source.Stamp() != baseStamp {
-				// Return before taking the issue lock or handing any inputs to
-				// the callback. The retry refreshes after releasing writeMu.
+				// Retry with a fresh copy before locking the issue or calling the callback.
 				if guarded {
 					refreshEpoch = policy.epoch
 				} else if refreshEpoch == "" {
@@ -368,8 +367,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		}
-		// Overflow can still race a delivery worker, which does not take
-		// writeMu. Keep the exact preimages owned by this read attempt.
+		// Keep the exact preimages in case a delivery worker updates a notification.
 		fallback := !snapshot && merge != nil
 		var preimages [][]byte
 		var groups, channels int

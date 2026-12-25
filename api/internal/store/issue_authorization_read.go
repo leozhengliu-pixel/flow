@@ -98,11 +98,7 @@ type commentCreationPolicy struct {
 
 type issuePointWritePolicyKey struct{}
 
-// IssueUpdatePolicyNeutral reports whether a point PATCH with this input
-// leaves authorization unchanged. Only a team move (issue_records.team_id,
-// the scope of attached documents, renumbering) and a parent change
-// (issue_records.parent_id) reach a statement that bumps the epoch; every
-// other field is reviewed in TestIssueUpdatePolicyFieldInventory.
+// IssueUpdatePolicyNeutral reports whether a point edit leaves the team and parent unchanged.
 func IssueUpdatePolicyNeutral(update domain.IssueUpdateInput) bool {
 	return update.TeamID == nil && update.ParentID == nil
 }

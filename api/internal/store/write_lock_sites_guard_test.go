@@ -14,17 +14,7 @@ import (
 	"testing"
 )
 
-// Every acquisition of a store's write lock goes through coldWriteMutex,
-// whose queue serves reload installs ahead of waiting writers
-// (write_admission.go). That order is only safe because each writer checks
-// the installed generation again once it holds the lock. The sites below
-// were audited for that (reload-first, 2026-12-16): they take the lock
-// before reading installed state, or compare what they prepared outside it
-// with the installed or SQL stamp under it (stillInstalled, readMetadataStamp,
-// readResidentPublicationStamp, retained-source and copy-revision checks,
-// ErrConcurrentWrite / errMutationCopyStale retries). A new site must be
-// audited the same way before it is added here; only reload installs may use
-// LockInstall.
+// Writers must read or revalidate installed state after acquiring the lock.
 var auditedWriteLockSites = map[string]int{
 	"agent_conversation_point.go writeAgentConversation LockContext":           1,
 	"agent_session_retry.go refreshMetadataLifecycleConflict LockContext":      1,

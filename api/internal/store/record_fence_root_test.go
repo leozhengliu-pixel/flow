@@ -185,7 +185,6 @@ func TestMySQLRootVersionMigration(t *testing.T) {
 }
 
 // Restore the version 52 triggers and close the store before the next startup.
-// The metadata trigger bodies follow 00c76961e journal_schema.go:631-708.
 func restoreVersion52Triggers(t *testing.T, s *SQLiteStore) (map[string]string, func(*SQLiteStore, string) string) {
 	t.Helper()
 	query := "SELECT sql FROM sqlite_schema WHERE name=?"

@@ -42,8 +42,7 @@ func TestIssueCommentCreationBehindPeer(t *testing.T) {
 					locked++
 				}
 			}
-			// The old post-commit reload uses the store lifetime. A pre-write
-			// refresh uses the request context. Observe both on this test view.
+			// Observe refreshes on both the store and request contexts.
 			view.lifecycle = WithSQLStatementObserver(t.Context(), observe)
 			ctx, cancel := context.WithCancel(WithSQLStatementObserver(ContextWithActor(scaleResourceOutputContext(t), actor), observe))
 			defer cancel()

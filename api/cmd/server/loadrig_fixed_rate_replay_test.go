@@ -126,7 +126,7 @@ func (r *loadRigR4Replay) start(ctx, window context.Context, wait *sync.WaitGrou
 			for tick := int64(i); tick < slots; tick += int64(len(r.users)) {
 				due, attempt := pairs.slot(tick)
 				at := start.Add(time.Duration(due) * r.Interval)
-				// R4 writes on A and reads on B, then reverses the pair.
+				// Alternate the writing and reading replicas after each pair.
 				op, replica := tick%2, (tick/2+tick%2)%2
 				if r.Mixed != nil {
 					op, replica = loadRigMixedRoute(tick)

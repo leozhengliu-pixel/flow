@@ -294,13 +294,7 @@ func writeLockClassFrom(ctx context.Context) writeLockClass {
 // times is served next. A waiter can give up (its context ends or its
 // deadline passes) without taking the lock. The zero value is unlocked.
 //
-// A prepared reload install (coldWriteMutex.LockInstall) is served before all of them: a
-// replica behind a peer's commit refuses or redoes every write until the
-// install lands, so writers queued ahead of it only wait longer. The jump is
-// bounded so local writers are never starved by a stream of peer commits:
-// after an install was served ahead of waiting writers, the next grant goes
-// to a writer, and an install of the same version (installKey) that already
-// jumped once waits in its class's queue like any writer.
+// Peer installs may bypass waiting writers once per version, with a writer served between jumps.
 type writeLockQueue struct {
 	mu          sync.Mutex
 	held        bool

@@ -225,7 +225,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 					break
 				}
 				if len(above) > 64 {
-					locked = true // A refusal, like those found under the lock.
+					locked = true // Check policy before returning the validation error.
 					return fmt.Errorf("%w: issue ancestor limit exceeded", ErrInvalidValue)
 				}
 				var raw []byte

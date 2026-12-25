@@ -63,15 +63,7 @@ func (m *coldWriteMutex) LockContext(ctx context.Context) error {
 	return m.lockAs(ctx, nil)
 }
 
-// LockInstall takes the lock for a prepared reload's install of key's
-// version, as LockContext does for ctx's class. When ctx is a peer install
-// (WithPeerInstall) the install is served right after the current holder,
-// ahead of writers already waiting (writeLockQueue bounds this so writers
-// are not starved): a replica behind a peer's commit cannot serve its queued
-// writers until the install lands. Any other reload, such as the one a
-// writer runs for its own stale copy, keeps its place in the queue. Every
-// waiter re-checks the installed generation under the lock, so the order is
-// not a correctness property.
+// LockInstall gives prepared peer reloads bounded priority over queued writers.
 func (m *coldWriteMutex) LockInstall(ctx context.Context, key reloadInstallKey) error {
 	if err := ctx.Err(); err != nil {
 		return err

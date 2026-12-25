@@ -90,9 +90,7 @@ func (l *lockTurns) release(name string) string {
 	}
 }
 
-// A prepared reload install is served right after the current holder, ahead
-// of every writer already waiting, whatever their class; the writers then
-// keep their order.
+// A peer install preserves the order of the waiting writers it passes.
 func TestWriteLockServesReloadInstallBeforeQueuedWriters(t *testing.T) {
 	var lock coldWriteMutex
 	turns := newLockTurns(t, &lock)
@@ -180,11 +178,7 @@ func TestWriteLockReloadInstallsDoNotStarveWriters(t *testing.T) {
 	lock.Unlock()
 }
 
-// A reload prepared while writers queue on the replica's write lock installs
-// after at most the writer that holds the lock: every queued writer then
-// finds the peer's commit installed instead of a stale generation.
-// A peer install (WithPeerInstall) goes ahead of writers already queued; a
-// reload a writer runs for its own stale copy keeps its place behind them.
+// Only a peer reload can pass queued writers.
 func TestReloadInstallGoesAheadOfQueuedWriters(t *testing.T) {
 	for _, peer := range []bool{true, false} {
 		for _, path := range []string{"incremental", "full"} {

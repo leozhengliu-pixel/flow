@@ -43,7 +43,7 @@ func TestProjectProgressAfterEarlierRetention(t *testing.T) {
 	}
 }
 
-// PruneRecordJournal from 00c76961e, record_journal.go:1306-1368.
+// Simulate retention by an older server that prunes pending jobs’ source events.
 func pruneEarlierJournal(ctx context.Context, s *SQLiteStore, workspaceID string, before time.Time, maxRetainedBytes int64) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

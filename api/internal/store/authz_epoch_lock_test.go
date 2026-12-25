@@ -18,9 +18,7 @@ import (
 	"flow/api/internal/idgen"
 )
 
-// Every read of workspace_authz_epochs that locks the row is reviewed here
-// with its mode. A shared holder must never bump the epoch afterwards in the
-// same transaction: two such holders would deadlock on the upgrade.
+// Writers that can change the epoch must lock it exclusively from the start.
 func TestAuthzEpochLockSiteInventory(t *testing.T) {
 	if authzEpochLockClause("sqlite", authzEpochShared) != "" || authzEpochLockClause("sqlite", authzEpochExclusive) != "" {
 		t.Fatal("SQLite has no row locks")
@@ -314,8 +312,7 @@ func (f authzEpochLockFixture) checkpointRead(t *testing.T) (*DocumentRead, stri
 	return read, f.document
 }
 
-// Writers that change no policy check the epoch together. On main each took
-// the row FOR UPDATE, so the second waited for the first to commit.
+// Writers that leave policy unchanged can check the epoch concurrently.
 func TestAuthzEpochLockSharedWritersCheckTogether(t *testing.T) {
 	f := newAuthzEpochLockFixture(t)
 	ctx := t.Context()

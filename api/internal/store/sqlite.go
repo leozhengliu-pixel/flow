@@ -461,8 +461,7 @@ func (s *SQLiteStore) ReloadWorkspace(ctx context.Context, workspaceKey string) 
 	// Partial views do not have the coverage evidence for optimistic
 	// publication. Only the owning store can establish that evidence.
 	started := time.Now()
-	// The locked reload installs what SQL holds once it has the lock; the
-	// stamp read here names the version it jumps the writer queue for.
+	// The sampled stamp identifies the queued install, while the reload reads SQL under the lock.
 	lock := s.writeMu.LockContext
 	if stamp, err := readMetadataStamp(ctx, s.db, workspaceKey); err == nil {
 		lock = func(ctx context.Context) error {

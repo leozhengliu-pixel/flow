@@ -448,7 +448,7 @@ func TestNotificationBatchPageStatements(t *testing.T) {
 					}
 				}
 			}
-			check(4) // Main selects once and updates twice per page. Allow one locking read.
+			check(4) // Allow one locking read per page.
 			var stored int
 			if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND owner_id=? AND status=? AND "+f.jsonText("data", tc.field)+" IS NOT NULL", workspace, user, tc.status).Scan(&stored); err != nil || stored != total {
 				t.Fatalf("stored %d: %v", stored, err)

@@ -434,7 +434,7 @@ func TestDiscussionWriteHoldsSession(t *testing.T) {
 	}
 }
 
-// native authorizes the comment for the older writer, as its HTTP route does.
+// native binds a plain comment to its authorization snapshot.
 func (f *discussionWriteFixture) native(t *testing.T, ctx context.Context, issue string, input domain.CommentCreateInput, merge func(*domain.Bootstrap)) context.Context {
 	t.Helper()
 	_, access, err := f.view.IssueQueryAccess(t.Context(), f.ws, f.actor.ID)
@@ -462,9 +462,7 @@ func (f *discussionWriteFixture) native(t *testing.T, ctx context.Context, issue
 	return ctx
 }
 
-// A policy change that leaves the author's access alone costs the older writer
-// one new authorization, not the comment. That holds for its snapshot path and
-// for a write it hands to its ordinary path.
+// Both comment paths retry authorization when an unrelated policy changes.
 func TestDiscussionWriteAuthorizesAgainAfterPolicyChange(t *testing.T) {
 	for _, writer := range []string{"snapshot", "ordinary"} {
 		t.Run(writer, func(t *testing.T) {

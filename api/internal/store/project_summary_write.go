@@ -66,10 +66,7 @@ func (s *SQLiteStore) TryProjectSummary(ctx context.Context, workspace, workspac
 	return s.writeProjectSummary(ctx, workspace, workspaceID, id, summary, mutate)
 }
 
-// The preparation transaction never waits for writeMu. Release its connection
-// first, then recheck all inputs in the transaction that performs the patch.
-// For a live store the common case takes writeMu only to swap the
-// committed image. A facade can run refresh hooks on lock acquisition.
+// Release the preparation connection before rechecking inputs in the write transaction.
 func (s *SQLiteStore) writeProjectSummary(ctx context.Context, workspace, workspaceID, id, summary string, mutate func(*domain.Bootstrap) error) (handled bool, err error) {
 	if mutationTraceFrom(ctx) == nil {
 		var trace *mutationTrace

@@ -1407,10 +1407,7 @@ func (s *SQLiteStore) swapResidentPolicy(workspace string, data domain.Bootstrap
 		}
 		return nil
 	}
-	// A record write can commit later and install first without a policy.
-	// Keep its copy, but apply this commit's policy: policy writers hold
-	// writeMu from commit to install, so no newer policy can be in place
-	// under an unknown stamp. A policy without a source has no such order.
+	// A later record write may have installed a newer copy without updating its policy.
 	newer := current != nil && metadataStampPrecedes(stamp, current.committedStamp())
 	drop := len(sources) == 1 && preferExactMetadata(current, sources[0], stamp) ||
 		metadataStampPrecedes(stamp, residency.stamps[workspace]) ||
