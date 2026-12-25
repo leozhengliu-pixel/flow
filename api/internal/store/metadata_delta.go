@@ -358,7 +358,7 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			shapes[name] = shape
 		}
 	}
-	if err := syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, wanted, names, knownRecords); err != nil {
+	if err := s.syncMetadataDelta(ctx, tx, workspace, refs, storedShapes, shapes, wanted, names, knownRecords); err != nil {
 		return false, err
 	}
 	patchRoot := func(root map[string]json.RawMessage, storedShapes map[string]string) ([]byte, error) {
@@ -416,9 +416,12 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 	return true, err
 }
 
-// Moving a field into the root replaces even the entries unchanged by
-// this edit. Check their locked values before deleting any of the rows.
-func syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
+type inlinePreimageKey struct{}
+
+// A conversion removes every stored row. Lock them without retaining
+// payloads, then check the revision of the image the callback read.
+// Defaults and packed data have no byte-for-byte SQL counterpart.
+func (s *SQLiteStore) syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs issueReferences, prior, shapes map[string]string, wanted map[metadataRecordKey]metadataRecord, names []string, known map[metadataRecordKey]metadataRecord) error {
 	var moving []string
 	for _, name := range names {
 		if prior[name] != "" && shapes[name] == "" {
@@ -427,37 +430,34 @@ func syncMetadataDelta(ctx context.Context, tx *sqlTx, workspace string, refs is
 	}
 	slices.Sort(moving)
 	for _, name := range moving {
-		stored := storedMetadataRecordMap(tx.dialect, known)
-		var keys []string
-		for key := range stored {
-			if key.field == name {
-				keys = append(keys, key.key)
+		// Rebase may already hold later rows or the epoch. Never queue
+		// for an earlier lock while those are held.
+		if tx.dialect != "sqlite" {
+			table, order := metadataRowLockOrder(tx.dialect)
+			if err := lockRows(ctx, tx, "SELECT 1 FROM "+table+" WHERE workspace_key=? AND field=? ORDER BY "+order+" FOR UPDATE NOWAIT", workspace, name); err != nil {
+				return deleteLockError(err)
 			}
 		}
-		slices.Sort(keys)
-		table, order := metadataRowLockOrder(tx.dialect)
-		locked, err := queryStrings(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND field=? ORDER BY "+order+" LIMIT ?"+fenceLock(tx, true), workspace, name, len(keys)+1)
+	}
+	if len(moving) != 0 {
+		stamp, err := readMetadataStamp(ctx, tx, workspace)
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(keys, locked) {
-			return ErrConcurrentWrite
-		}
-		rows, err := lockStoredMetadataRecords(ctx, tx, workspace, name, keys)
-		if err != nil {
-			return err
-		}
-		if len(rows) != len(keys) {
-			return ErrConcurrentWrite
-		}
-		for key, raw := range rows {
-			same, err := compareLegacyDeltaRecord(ctx, legacyMetadataDeltaOwner(ctx), tx, refs, name, raw, stored[metadataRecordKey{name, key}].data)
-			if err != nil {
+		if base, ok := ctx.Value(inlinePreimageKey{}).(copyStamp); ok {
+			if base != stamp {
+				return errMutationCopyStale
+			}
+		} else if write, _ := ctx.Value(metadataWriteKey{}).(*metadataWrite); write != nil && write.workspace == workspace {
+			if !write.exact || write.base.workspaceID != stamp.workspaceID || write.base.revision != stamp.revision {
+				return errMutationCopyStale
+			}
+		} else if s.metadataResidency != nil {
+			if err := s.metadataResidency.checkInstalledStamp(workspace, stamp); err != nil {
 				return err
 			}
-			if !same {
-				return ErrConcurrentWrite
-			}
+		} else if base, ok := s.copyRevisionOf(workspace); !ok || base.workspaceID != stamp.workspaceID || base.revision != stamp.revision {
+			return errMutationCopyStale
 		}
 	}
 	return syncMetadataRecords(ctx, tx, workspace, refs, shapes, wanted, names, known)
