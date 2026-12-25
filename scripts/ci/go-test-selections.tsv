@@ -2485,8 +2485,10 @@ dialect	./internal/store	TestPersonalScrubAtomicAdmission
 dialect	./internal/store	TestPersonalScrubBaseline
 dialect	./internal/store	TestPersonalScrubCodec
 dialect	./internal/store	TestPersonalScrubDifferential
+dialect	./internal/store	TestPersonalScrubLockRetry
 dialect	./internal/store	TestPersonalScrubNestedLease
 dialect	./internal/store	TestPersonalScrubPageIndexOrder
+dialect	./internal/store	TestPersonalScrubWorkspaceIdentity
 dialect	./internal/store	TestPinnedReadRejectsInstalledImage
 dialect	./internal/store	TestPointAuthorizationRecoversSQLSnapshot
 dialect	./internal/store	TestPointDocumentAttachmentAfterUnrelatedCallbackCommit
