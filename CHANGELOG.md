@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Directory sync now processes large group additions and removals in batches.
 - Project lists count the active issues you can open in each project.
 - You can load your account and create a workspace while the server catches up on changes to your current workspace.
 - Tool calls stop waiting when the server is busy. If a change was refused before it was saved, you can retry with the same key.

@@ -54,11 +54,22 @@ type domainEventRow struct {
 	WorkspaceKey          string
 }
 
+const insertEventSQL = `INSERT INTO domain_events(id,event_type,aggregate_id,payload,previous_values,created_at,workspace_id,seq,actor_id) VALUES`
+
 // insertDomainEvent appends the event and assigns its change-log cursor. It
 // must run inside the mutation's transaction so the event and the change
 // commit together; through an *sqlTx on MySQL or PostgreSQL the cursor is
 // assigned once it commits.
 func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEventRow) (sql.Result, error) {
+	args, err := domainEventArgs(ctx, db, row, 0)
+	if err != nil {
+		return nil, err
+	}
+	return db.ExecContext(ctx, insertEventSQL+"(?,?,?,?,?,?,?,?,?)", args...)
+}
+
+// A SQLite batch reserves its consecutive cursors in the same transaction.
+func domainEventArgs(ctx context.Context, db domainEventExecer, row domainEventRow, reserved int64) ([]any, error) {
 	if tx, ok := db.(*sqlTx); ok {
 		if err := tx.queueEventCacheRevisions(ctx, row); err != nil {
 			return nil, err
@@ -89,8 +100,10 @@ func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEven
 	if row.WorkspaceID != "" {
 		if tx, after := sequencesAfterCommit(db); after {
 			tx.sequencing = append(tx.sequencing, pendingEventSequence{workspaceID: row.WorkspaceID, eventID: row.ID})
+		} else if reserved > 0 {
+			seq = reserved
 		} else {
-			next, err := nextWorkspaceSeq(ctx, db, row.WorkspaceID)
+			next, err := nextWorkspaceSeq(ctx, db, row.WorkspaceID, 1)
 			if err != nil {
 				return nil, err
 			}
@@ -100,12 +113,12 @@ func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEven
 			actor = user.ID
 		}
 	}
-	return db.ExecContext(ctx, `INSERT INTO domain_events(id,event_type,aggregate_id,payload,previous_values,created_at,workspace_id,seq,actor_id) VALUES(?,?,?,?,?,?,?,?,?)`, row.ID, row.Type, eventAggregateKey(row.AggregateID), row.Payload, row.PreviousValues, normalizeStoredTime(row.CreatedAt), workspace, seq, actor)
+	return []any{row.ID, row.Type, eventAggregateKey(row.AggregateID), row.Payload, row.PreviousValues, normalizeStoredTime(row.CreatedAt), workspace, seq, actor}, nil
 }
 
-func nextWorkspaceSeq(ctx context.Context, db domainEventExecer, workspaceID string) (int64, error) {
+func nextWorkspaceSeq(ctx context.Context, db domainEventExecer, workspaceID string, count int) (int64, error) {
 	update := func() (bool, error) {
-		result, err := db.ExecContext(ctx, `UPDATE workspace_event_seq SET head=head+1 WHERE workspace_id=?`, workspaceID)
+		result, err := db.ExecContext(ctx, `UPDATE workspace_event_seq SET head=head+? WHERE workspace_id=?`, count, workspaceID)
 		if err != nil {
 			return false, err
 		}

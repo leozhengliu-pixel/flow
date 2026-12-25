@@ -825,7 +825,7 @@ var scaleRouteTemperature = map[string]string{
 	"POST /api/workspaces/{workspaceKey}/members/{userId}/erase":                 "cold: server/server.erasePersonInWorkspace",
 	"POST /api/workspaces/{workspaceKey}/members/{userId}/resume":                "cold: server/server.resumeMember",
 	"POST /api/workspaces/{workspaceKey}/members/{userId}/suspend":               "cold: server/server.suspendMember",
-	"POST /api/workspaces/{workspaceKey}/teams":                                  "cold: store/SQLiteStore.cleanupTeamMemberData",
+	"POST /api/workspaces/{workspaceKey}/teams":                                  "cold: store/SQLiteStore.cleanupTeamMemberIssues",
 	"POST /internal/agent-runtime/cancels":                                       "hot",
 	"POST /internal/agent-runtime/claim":                                         "hot",
 	"POST /internal/agent-runtime/runs/{id}/activities":                          "hot",

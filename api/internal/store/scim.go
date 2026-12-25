@@ -1357,7 +1357,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	}
 	changes := []domain.TeamMemberChange{}
 	var workspaceKey string
-	var chain, descendants []string
+	var chain, descendants, removed []string
 	stamp := formatStoredTime(time.Now())
 	needCleanup := errors.New("team removal requires issue cleanup")
 	err = s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
@@ -1523,7 +1523,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 			return err
 		}
 		desired := make(map[string]bool, len(nextMembers))
-		var removed []string
+		removed = removed[:0]
 		for _, id := range users {
 			role := roles[membership{teamID, id}]
 			if members[id] == "app" {
@@ -1606,24 +1606,18 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 	slices.SortFunc(changes, func(a, b domain.TeamMemberChange) int {
 		return strings.Compare(a.Action+"\x00"+a.UserID, b.Action+"\x00"+b.UserID)
 	})
-	// A peer may have renamed the workspace since the initial lookup.
-	if !s.HasWorkspace(workspaceKey) && slices.ContainsFunc(changes, func(c domain.TeamMemberChange) bool { return c.Action == domain.TeamMemberRemoved }) {
+	// The HTTP handlers detach cancellation because a repeated sync
+	// finds no memberships left to remove.
+	if len(removed) > 0 && !s.HasWorkspace(workspaceKey) {
 		if err := s.ReloadWorkspace(ctx, workspaceKey); err != nil {
 			return changes, err
 		}
 	}
 	var failures []error
-	for _, change := range changes {
-		if change.Action != domain.TeamMemberRemoved {
-			continue
-		}
-		// The memberships are gone and a repeated sync finds nothing to remove,
-		// so one person's failure does not end the cleanup of the others.
-		if err := s.cleanupTeamMemberData(ctx, workspaceKey, teamID, change.UserID); err != nil {
-			failures = append(failures, err)
-			if ctx.Err() != nil {
-				break
-			}
+	for page := range slices.Chunk(removed, 500) {
+		failures = append(failures, s.cleanupTeamMemberData(ctx, workspaceKey, teamID, page...))
+		if ctx.Err() != nil {
+			break
 		}
 	}
 	return changes, errors.Join(failures...)
