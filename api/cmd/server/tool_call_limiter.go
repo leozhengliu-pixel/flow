@@ -58,14 +58,15 @@ func (l *toolCallLimiter) acquire(ctx context.Context) (context.Context, func(),
 		return context.WithValue(ctx, toolCallSlotKey{}, true), func() { <-l.slots }, nil
 	}
 	var expired <-chan time.Time
-	if admission := store.WriteAdmissionFrom(ctx); admission != nil {
-		// Limit only the queue. A call that gets in retains its original context.
+	if store.InteractiveWrite(ctx) {
+		// A chat can start several calls over its lifetime. Each wait gets
+		// its own budget and leaves the running call's context unchanged.
 		select {
 		case l.slots <- struct{}{}:
 			return take()
 		default:
 		}
-		timer := time.NewTimer(time.Until(admission.Deadline()))
+		timer := time.NewTimer(store.InteractiveWriteAdmissionBudget())
 		defer timer.Stop()
 		expired = timer.C
 	}

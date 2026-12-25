@@ -280,8 +280,13 @@ func (q *coldSlotQueue) acquire(ctx context.Context) error {
 	if request {
 		wait := time.Duration(q.timeout.Load())
 		if write := WriteAdmissionFrom(ctx); write != nil {
-			// A person's write also stops at its admission deadline.
-			wait = min(wait, max(0, time.Until(write.Deadline())))
+			// Tools in a long chat start their own waits. Ordinary writes
+			// share the request's original admission deadline.
+			if _, tool := ctx.Value(coldWorkKey{}).(coldRequestTool); tool {
+				wait = min(wait, InteractiveWriteAdmissionBudget())
+			} else {
+				wait = min(wait, max(0, time.Until(write.Deadline())))
+			}
 		}
 		timer := time.NewTimer(wait)
 		defer timer.Stop()

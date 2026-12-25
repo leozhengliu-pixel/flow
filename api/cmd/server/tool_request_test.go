@@ -87,7 +87,25 @@ func TestToolRequestViewWait(t *testing.T) {
 	}
 }
 
+func TestToolRequestSlotAfterArrival(t *testing.T) {
+	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Now().Add(-time.Minute))
+	l := newToolCallLimiter(1)
+	_, release, err := l.acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(30*time.Millisecond, release)
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, drop, err := l.acquire(wait)
+	if err != nil {
+		t.Fatalf("slot freed during this call: %v", err)
+	}
+	drop()
+}
+
 func TestToolRequestSlotWait(t *testing.T) {
+	defer store.SetInteractiveWriteAdmissionBudgetForTesting(30 * time.Millisecond)()
 	l := newToolCallLimiter(1)
 	ctx, _ := store.WithInteractiveWrite(t.Context(), time.Now().Add(30*time.Millisecond))
 	held, release, err := l.acquire(ctx)
