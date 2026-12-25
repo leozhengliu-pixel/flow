@@ -17,10 +17,12 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 	admission := WriteAdmissionFrom(ctx)
 	wait := ctx
 	class := writeLockBackground
+	var deadline time.Time
 	if admission != nil {
 		class = writeLockInteractive
 		var cancel context.CancelFunc
-		wait, cancel = context.WithDeadlineCause(ctx, admission.lockDeadline(), ErrWriteLockBusy)
+		deadline = admission.lockDeadline()
+		wait, cancel = context.WithDeadlineCause(ctx, deadline, ErrWriteLockBusy)
 		defer cancel()
 	}
 	refused := func(err error) (*sql.Tx, func(), error) {
@@ -42,10 +44,6 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 			if err != nil {
 				return refused(err)
 			}
-		} else if admission != nil && pool.InUse == 0 && time.Now().After(admission.lockDeadline()) {
-			// Like the store lock, the admission deadline only limits waits.
-			// A completed transfer can take an immediately available writer.
-			wait = ctx
 		}
 		release = d.sqliteWriter.unlock
 	}
@@ -56,6 +54,11 @@ func (d *sqlDatabase) beginSQLiteWrite(ctx context.Context, options *sql.TxOptio
 			return nil, nil, PreWriteDatabaseError(err)
 		}
 		return tx, sync.OnceFunc(release), nil
+	}
+	// Like the store lock, the admission deadline only limits waits. A
+	// completed transfer can use spare capacity in a wider pool too.
+	if time.Now().After(deadline) && (pool.MaxOpenConnections == 0 || pool.InUse < pool.MaxOpenConnections) {
+		wait = ctx
 	}
 	// The admission deadline bounds acquisition only. The transaction
 	// itself must retain the original request's lifetime.
