@@ -109,10 +109,15 @@ func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build
 					stamps++
 				}
 			}
-			d.save(t.Context(), sign, `{"title":"Warm"}`)
-			if w := d.save(store.WithSQLStatementObserver(t.Context(), count), sign, `{"title":"Kept"}`); w.Code != http.StatusOK || !snapshot || stamps == 0 {
-				t.Fatalf("undisturbed save: %d after %d stamps, snapshot %t: %s", w.Code, stamps, snapshot, w.Body)
+			keep := func() {
+				t.Helper()
+				stamps, snapshot = 0, false
+				if w := d.save(store.WithSQLStatementObserver(t.Context(), count), sign, `{"title":"Kept"}`); w.Code != http.StatusOK || !snapshot || stamps == 0 {
+					t.Fatalf("undisturbed save: %d after %d stamps, snapshot %t: %s", w.Code, stamps, snapshot, w.Body)
+				}
 			}
+			d.save(t.Context(), sign, `{"title":"Warm"}`)
+			keep()
 			ctx, changed := t.Context(), false
 			change := func() {
 				if !changed {
@@ -140,16 +145,29 @@ func (d documentSaves) refusedAfter(t *testing.T, name string, status int, build
 						change()
 					}
 				})
-			default:
-				last := stamps
-				stamps, snapshot = 0, false
-				ctx = store.WithSQLStatementObserver(ctx, func(query string) {
-					if count(query); stamps == last {
-						change()
-					}
-				})
 			}
-			w := d.save(ctx, sign, `{"title":"Late"}`)
+			late := func() *httptest.ResponseRecorder { return d.save(ctx, sign, `{"title":"Late"}`) }
+			if moment == "before the writer reads" {
+				late = func() (w *httptest.ResponseRecorder) {
+					// Recording the key's use can add a stamp read to one save.
+					// Count again when the next save never got that far.
+					for range 3 {
+						last := stamps
+						stamps, snapshot = 0, false
+						w = d.save(store.WithSQLStatementObserver(ctx, func(query string) {
+							if count(query); stamps == last {
+								change()
+							}
+						}), sign, `{"title":"Late"}`)
+						if changed {
+							break
+						}
+						keep()
+					}
+					return w
+				}
+			}
+			w := late()
 			if undo != nil {
 				undo()
 			}
