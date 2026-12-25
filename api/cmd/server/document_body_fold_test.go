@@ -50,6 +50,7 @@ func checkDocumentFold(t *testing.T, f initiativeLinkFixture, head store.Documen
 
 func TestDocumentBodyFoldAfterMembershipChange(t *testing.T) {
 	f := newDocumentNoticeFixture(t)
+	defer f.database.sqlDB(t).Close()
 	_, reader := f.join(t, "Reader", "member", f.public)
 	for _, change := range []string{"removed", "suspended", "deleted"} {
 		t.Run(change, func(t *testing.T) {
@@ -64,6 +65,10 @@ func TestDocumentBodyFoldAfterMembershipChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			if change == "deleted" {
+				// Clean up the account before simulating a missing user row.
+				if err := f.repository.EraseAccount(t.Context(), author.ID); err != nil {
+					t.Fatal(err)
+				}
 				query := "DELETE FROM auth_users WHERE id=?"
 				if strings.HasPrefix(f.database.config.Driver, "postgres") {
 					query = strings.Replace(query, "?", "$1", 1)
@@ -71,6 +76,7 @@ func TestDocumentBodyFoldAfterMembershipChange(t *testing.T) {
 				if _, err := f.database.sqlDB(t).ExecContext(t.Context(), query, author.ID); err != nil {
 					t.Fatal(err)
 				}
+				f.resources.users = slices.DeleteFunc(f.resources.users, func(u domain.User) bool { return u.ID == author.ID })
 			}
 			checkDocumentFold(t, f.initiativeLinkFixture, head, author.ID)
 			if !slices.ContainsFunc(f.notices(t, head.RecordID), func(n domain.Notification) bool {
