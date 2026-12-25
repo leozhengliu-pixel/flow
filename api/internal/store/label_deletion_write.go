@@ -275,7 +275,9 @@ func labelReferenceFields(ctx context.Context, name string, node metadataLogical
 		return nil, err
 	}
 	if len(pending) != 0 {
-		return nil, ErrMetadataRecordQuery
+		// A read-committed scan can include a project or initiative
+		// created after the base stamp. Reopen the deletion on its new base.
+		return nil, ErrConcurrentWrite
 	}
 	return fields, nil
 }

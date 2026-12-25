@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Label removal retries when a new project or initiative appears during the reference scan.
 - Repeating issue creation with the same key returns the original issue after its workflow state is replaced.
 - Recurring issues use the latest team time zone after a missed workspace refresh.
 - Loop output contracts retry when a concurrent update interrupts workspace recovery.
