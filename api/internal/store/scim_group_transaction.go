@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -138,30 +139,33 @@ func (s *SQLiteStore) writeSCIMGroup(ctx context.Context, ws, id string, add, re
 				return err
 			}
 		}
-		modified := false
-		for _, user := range ids {
-			if desired[user] == current[user] {
-				continue
+		// Keep the sorted write order even when a replacement mixes additions and removals.
+		ids = slices.DeleteFunc(ids, func(user string) bool { return desired[user] == current[user] })
+		modified := len(ids) > 0
+		for len(ids) > 0 {
+			adding := desired[ids[0]]
+			n := 1
+			for n < min(500, len(ids)) && desired[ids[n]] == adding {
+				n++
 			}
+			page := ids[:n]
+			ids = ids[n:]
 			var result sql.Result
-			if desired[user] {
-				result, err = tx.ExecContext(ctx, "INSERT INTO scim_group_memberships(workspace_id,group_id,user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(group_id,user_id) DO NOTHING", ws, id, user, stamp)
+			if adding {
+				args := make([]any, 0, n*4)
+				for _, user := range page {
+					args = append(args, ws, id, user, stamp)
+				}
+				values := strings.TrimSuffix(strings.Repeat("(?,?,?,?),", n), ",")
+				result, err = tx.ExecContext(ctx, "INSERT INTO scim_group_memberships(workspace_id,group_id,user_id,updated_at) VALUES"+values+" ON CONFLICT(group_id,user_id) DO NOTHING", args...)
+				changes.Added = append(changes.Added, page...)
 			} else {
-				result, err = tx.ExecContext(ctx, "DELETE FROM scim_group_memberships WHERE workspace_id=? AND group_id=? AND user_id=?", ws, id, user)
+				clause, args := bindList("user_id", page)
+				result, err = tx.ExecContext(ctx, "DELETE FROM scim_group_memberships WHERE workspace_id=? AND group_id=? AND "+clause, append([]any{ws, id}, args...)...)
+				changes.Removed = append(changes.Removed, page...)
 			}
-			if err != nil {
+			if err := checkSCIMTeamPage(result, err, n); err != nil {
 				return err
-			}
-			if n, err := result.RowsAffected(); err != nil {
-				return err
-			} else if n == 0 {
-				continue
-			}
-			modified = true
-			if desired[user] {
-				changes.Added = append(changes.Added, user)
-			} else {
-				changes.Removed = append(changes.Removed, user)
 			}
 		}
 		switch {
