@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project summary edits check project access before reporting malformed JSON.
+- Issue creation checks the selected workflow state and labels, including those supplied by a template.
+- When you move issues between teams, the move rechecks which documents are attached.
 - Issue edits can finish while a workspace is created or a workflow state is removed.
 - You can edit labels and milestones when a label or project ID is too long for a separate metadata row.
 - Unknown issue targets now return a validation error without retrying the write.

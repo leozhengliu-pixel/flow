@@ -1665,9 +1665,11 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 	var err error
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if s.store.BoundedMetadataEnabled() {
-		// The literal record selector validates the body before checking the
-		// target. Keep that order even when point authorization can deny early.
+		// A summary probe defers its decode error until the project is visible.
 		if body := projectRecordAuthorizationBody(r, parts); body != nil && !peekRequestJSON(r, body) {
+			if deferredBodyError(r) && len(parts) == 3 && parts[1] == "projects" && s.boundedPointResourceDecision(r, workspace, userID, "projects", parts[2]) {
+				prepareAuthorizationBody(r).afterAccess = false
+			}
 			return false
 		}
 	}
@@ -2137,7 +2139,6 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 			})
 		}
 		if r.Method == http.MethodPatch {
-			prepareAuthorizationBody(r).afterAccess = false
 			var input domain.ProjectMutationInput
 			return peekRequestJSON(r, &input) && projectMutationAllowed(input)
 		}
