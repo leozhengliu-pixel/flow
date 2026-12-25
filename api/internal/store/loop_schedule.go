@@ -296,6 +296,7 @@ func (r *LoopScheduleRead) loadTriggerRecord(ctx context.Context, field, id stri
 		return err
 	}
 	defer tx.Rollback()
+	ctx = WithDeliveryWorkspace(ctx, r.source.Stamp().workspaceID)
 	inline, err := metadataFieldStoredInline(ctx, tx, s.dialect, r.workspace, field)
 	if err != nil {
 		return err

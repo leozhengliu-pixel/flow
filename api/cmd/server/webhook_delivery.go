@@ -1304,15 +1304,6 @@ func (s *server) runWebhookDelivery(ctx context.Context, id string, now time.Tim
 	return completed, true
 }
 
-// Both event envelope versions carry the workspace that queued the event.
-func webhookDeliveryWorkspace(delivery domain.WebhookDelivery) string {
-	var envelope struct {
-		ID string `json:"organizationId"`
-	}
-	_ = json.Unmarshal(delivery.Payload, &envelope)
-	return envelope.ID
-}
-
 // attemptWebhookDelivery sends a claimed delivery once and records the result.
 func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, now time.Time) (domain.WebhookDelivery, error) {
 	return s.sendWebhookAttempt(ctx, delivery, now, s.store.CompleteWebhookDeliveryAttempt)
@@ -1321,7 +1312,7 @@ func (s *server) attemptWebhookDelivery(ctx context.Context, delivery domain.Web
 func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.WebhookDelivery, now time.Time, record func(context.Context, domain.WebhookDelivery, store.WebhookDeliveryOutcome) (domain.WebhookDelivery, error)) (domain.WebhookDelivery, error) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "webhook")
 	defer timing.End()
-	owner := webhookDeliveryWorkspace(delivery)
+	owner := store.WebhookDeliveryWorkspace(delivery)
 	if owner == "" {
 		owner = s.store.MustWorkspaceID(delivery.WorkspaceKey)
 	}
@@ -1485,7 +1476,7 @@ func webhookBodyWithTimestamp(payload json.RawMessage, timestamp int64) []byte {
 // recordWebhookHealth tracks a webhook's failing period and disables it when
 // deliveries keep failing. It only writes when the state changes.
 func (s *server) recordWebhookHealth(workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery, now time.Time) {
-	s.recordWebhookHealthFor(webhookDeliveryWorkspace(delivery), workspace, webhook, delivery, now)
+	s.recordWebhookHealthFor(store.WebhookDeliveryWorkspace(delivery), workspace, webhook, delivery, now)
 }
 
 func (s *server) recordWebhookHealthFor(owner, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery, now time.Time) {

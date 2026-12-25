@@ -51,12 +51,16 @@ func metadataFieldStoredInlineLocked(ctx context.Context, q metadataRowQuerier, 
 	text := (&SQLiteStore{dialect: dialect}).jsonText
 	var shape sql.NullString
 	var present int
-	err := q.QueryRowContext(ctx, `SELECT `+text("data", metadataCollectionsKey+"."+field)+`,CASE WHEN `+text("data", field)+` IS NULL THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&shape, &present)
+	var owner string
+	err := q.QueryRowContext(ctx, `SELECT workspace_id,`+text("data", metadataCollectionsKey+"."+field)+`,CASE WHEN `+text("data", field)+` IS NULL THEN 0 ELSE 1 END FROM workspace_states WHERE workspace_key=?`+lock, workspace).Scan(&owner, &shape, &present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if deliveryWorkspaceChanged(ctx, owner) {
+		return false, ErrResourceAccessChanged
 	}
 	return present == 1 && shape.String != want, nil
 }

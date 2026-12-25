@@ -165,6 +165,15 @@ func (s *SQLiteStore) EnqueueWebhookDelivery(ctx context.Context, delivery domai
 	return s.insertWebhookDelivery(ctx, delivery, millis(next), 0, []byte("[]"))
 }
 
+// Both event envelope versions carry the workspace that queued the event.
+func WebhookDeliveryWorkspace(delivery domain.WebhookDelivery) string {
+	var envelope struct {
+		ID string `json:"organizationId"`
+	}
+	_ = json.Unmarshal(delivery.Payload, &envelope)
+	return envelope.ID
+}
+
 func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, next, completed int64, attempts []byte) (bool, error) {
 	var publicTeamIDs any
 	if delivery.PublicTeamIDs != nil {
@@ -174,10 +183,19 @@ func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain
 		}
 		publicTeamIDs = string(encoded)
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-		delivery.ID, delivery.WorkspaceKey, delivery.WebhookID, delivery.SecretRef, delivery.Kind, delivery.EventID, truncateText(delivery.EventType, 64), truncateText(delivery.Action, 64), delivery.URL,
+	args := []any{delivery.ID, delivery.WorkspaceKey, delivery.WebhookID, delivery.SecretRef, delivery.Kind, delivery.EventID, truncateText(delivery.EventType, 64), truncateText(delivery.Action, 64), delivery.URL,
 		delivery.Status, delivery.Attempt, delivery.MaxAttempts, next, delivery.LeaseUntil, delivery.ResponseStatus, delivery.ResponseBody, delivery.Error, delivery.DurationMS, attempts, delivery.RedeliveryOf,
-		millis(delivery.CreatedAt), millis(delivery.UpdatedAt), completed, []byte(delivery.Payload), publicTeamIDs)
+		millis(delivery.CreatedAt), millis(delivery.UpdatedAt), completed, []byte(delivery.Payload), publicTeamIDs}
+	const values = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
+	source := " VALUES(" + values + ")"
+	if owner := WebhookDeliveryWorkspace(delivery); owner != "" {
+		if deliveryWorkspaceChanged(ctx, owner) {
+			return false, ErrResourceAccessChanged
+		}
+		source = " SELECT " + values + " FROM workspace_states WHERE workspace_key=? AND " + s.metadataRecordKeyEquals("workspace_id", "?")
+		args = append(args, delivery.WorkspaceKey, owner)
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids)`+source+` ON CONFLICT(id) DO NOTHING`, args...)
 	if err != nil {
 		return false, err
 	}
