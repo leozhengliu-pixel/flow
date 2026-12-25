@@ -24,6 +24,14 @@ import (
 
 func checkDocumentSaveBudgetIdle(t *testing.T, service *server, key string) {
 	t.Helper()
+	// This fixture has no periodic workers. A refresh can close its done
+	// channel before starting a successor, but stays counted until it returns.
+	background := service.backgroundWork()
+	streamWait(t, "document save catch-up", func() bool {
+		background.mu.Lock()
+		defer background.mu.Unlock()
+		return background.running == 0
+	})
 	if personalStreamRefresh(service, key) != nil {
 		t.Fatal("save catch-up still running at the budget check")
 	}
