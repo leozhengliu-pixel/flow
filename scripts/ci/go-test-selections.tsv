@@ -83,6 +83,7 @@ dialect	./cmd/server	TestAccountDeletionErasesPersonalData
 dialect	./cmd/server	TestAccountNativeIconProducerWitness
 dialect	./cmd/server	TestAccountProductionCallset
 dialect	./cmd/server	TestAccountRoutesDifferential
+dialect	./cmd/server	TestAccountRoutesDuringPeerLag
 dialect	./cmd/server	TestAccountSettings
 dialect	./cmd/server	TestAccountSettingsAdapter
 dialect	./cmd/server	TestAccountSettingsThemeSync
@@ -630,6 +631,7 @@ dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed
 dialect	./cmd/server	TestRecentProjectRetriesAfterAuthorizationChanges
+dialect	./cmd/server	TestRecentProjectRetryDuringPeerLag
 dialect	./cmd/server	TestRecordEditAfterMembershipEnds
 dialect	./cmd/server	TestRecordEditForPersonKeepsUnseen
 dialect	./cmd/server	TestRecordKindAuthorizationOutcomes
