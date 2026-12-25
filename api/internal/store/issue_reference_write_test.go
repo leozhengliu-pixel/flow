@@ -59,7 +59,7 @@ func TestIssueMoveRechecksAttachedDocuments(t *testing.T) {
 }
 
 func TestIssueCreateSelectedReferences(t *testing.T) {
-	for _, mode := range []string{"default", "labels", "template"} {
+	for _, mode := range []string{"default", "fallback", "labels", "template"} {
 		t.Run(mode, func(t *testing.T) {
 			f, p := projectIssueFixture(t)
 			ws := f.data.Workspace.URLKey
@@ -67,6 +67,14 @@ func TestIssueCreateSelectedReferences(t *testing.T) {
 			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.create_defaults", "", nil, func(data *domain.Bootstrap) error {
 				settings := data.TeamSettings[p.input.TeamID]
 				settings.TeamID, settings.DefaultStateID = p.input.TeamID, "ci-state-0"
+				if mode == "fallback" {
+					// A team workflow supersedes the shared default. The first
+					// state by position, name and ID need not be stored first.
+					settings.DefaultStateID = "state_backlog"
+					for _, id := range []string{"ready-b", "ready-a"} {
+						data.States = append(data.States, domain.WorkflowState{ID: id, TeamID: p.input.TeamID, Name: "Ready", Type: "unstarted", Position: 1})
+					}
+				}
 				data.TeamSettings[p.input.TeamID] = settings
 				data.IssueTemplates = append(data.IssueTemplates, domain.IssueTemplate{ID: "create-template", StateID: "ci-state-1", LabelIDs: []string{"ci-label-0"}})
 				return nil
@@ -79,11 +87,23 @@ func TestIssueCreateSelectedReferences(t *testing.T) {
 			switch mode {
 			case "default":
 				ctx = p.bind(t)
+			case "fallback":
+				ctx = p.bind(t)
+				state = "ready-a"
 			case "labels":
 				p.input.LabelIDs = []string{"ci-label-0"}
 			case "template":
 				p.input.TemplateID = "create-template"
 				state = "ci-state-1"
+			}
+			if mode == "fallback" {
+				ctx = WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+					if strings.HasPrefix(query, "SELECT field,record_key FROM workspace_metadata_records") && strings.HasSuffix(query, " FOR SHARE NOWAIT") {
+						if len(args) != 3 || args[1] != "states" || args[2] != state {
+							t.Error("expected only the workflow fallback in the lock plan")
+						}
+					}
+				})
 			}
 			stop := errors.New("selected")
 			_, err := p.create(ctx, func(data *domain.Bootstrap) error {
@@ -98,7 +118,7 @@ func TestIssueCreateSelectedReferences(t *testing.T) {
 						}
 					}
 					probe("states", state)
-					if mode != "default" {
+					if mode == "labels" || mode == "template" {
 						probe("labels", "ci-label-0")
 					}
 				}
