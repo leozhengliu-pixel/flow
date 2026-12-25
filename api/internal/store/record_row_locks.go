@@ -249,9 +249,102 @@ func (s *SQLiteStore) lockIssueProgressPreimages(ctx context.Context, tx *sqlTx,
 	return lockIssuePreimages(ctx, tx, workspace, raw, nil)
 }
 
-// lockRetiredRecords locks the projects, cycles, states and labels a full
-// replace removes, and reports a conflict when an issue came to reference one
-// after the replace loaded its issues: the callback never saw that issue.
+// A full replacement can rebase a record or rewrite the collection order
+// after it has locked issues and content. Hold the root and the affected
+// collections in field/key order first, including any progress rebuild.
+func lockReplacementMetadata(ctx context.Context, tx *sqlTx, workspace string, before, after domain.Bootstrap, base *recordBase) error {
+	before = collectionMetadata(before)
+	fields := map[string]metadataField{}
+	for _, field := range changedMetadataFields(before, after) {
+		fields[field.name] = field
+	}
+	projects := slices.Concat(base.progressProjects, initiativeLinkBasisFrom(ctx).records()["projects"])
+	if len(projects) > 0 {
+		fields["projects"], _ = metadataFieldByName("projects")
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	if err := lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key=?"+tx.metadataRootLock(), workspace); err != nil {
+		return deleteLockError(err)
+	}
+	tx.metadataRootNoWait = true
+	left, right := reflect.ValueOf(&before).Elem(), reflect.ValueOf(&after).Elem()
+	for _, name := range sortedKeys(fields) {
+		if name == "workspace" || name == "viewer" {
+			continue // Scalars in the locked root.
+		}
+		field := fields[name]
+		keys, exact := replacementRecordKeys(field, left.Field(field.index), right.Field(field.index))
+		if !exact {
+			if err := lockMetadataFields(ctx, tx, workspace, []string{name}); err != nil {
+				return err
+			}
+			continue
+		}
+		if name == "projects" {
+			for _, id := range projects {
+				if id != "" {
+					keys = append(keys, RecordKey{name, id})
+				}
+			}
+		}
+		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Ordinary array removals and edits keep surviving rows in their stored
+// order. A reorder, a layout conversion or a nested update list can require
+// a full field sync, so take that field's rows together.
+func replacementRecordKeys(field metadataField, before, after reflect.Value) ([]RecordKey, bool) {
+	if !rebaseableMetadataField(field, before.Type()) || !splitDeltaField(before) || !splitDeltaField(after) {
+		return nil, false
+	}
+	old, next := newMetadataCollection(field, before), newMetadataCollection(field, after)
+	var keys []RecordKey
+	for id := range old.ids {
+		value, kept := next.record(id)
+		if kept {
+			prior, _ := old.record(id)
+			if metadataValueEqual(prior, value) {
+				continue
+			}
+		}
+		keys = append(keys, RecordKey{field.name, id})
+	}
+	for id := range next.ids {
+		if _, existed := old.ids[id]; !existed {
+			keys = append(keys, RecordKey{field.name, id})
+		}
+	}
+	for _, key := range keys {
+		if !validMetadataKey(key) {
+			return nil, false
+		}
+	}
+	if !old.isMap() {
+		last := -1
+		for i := 0; i < after.Len(); i++ {
+			id, _ := metadataRecordValueKey(after.Index(i))
+			if pos, kept := old.ids[id]; kept {
+				if pos <= last {
+					return nil, false
+				}
+				last = pos
+			} else if last >= 0 {
+				// Only trailing additions can follow a surviving row.
+				last = before.Len()
+			}
+		}
+	}
+	return keys, true
+}
+
+// The replacement holds the retired rows before checking for references
+// that arrived after it loaded the issues. SQLite has a single writer.
 func (s *SQLiteStore) lockRetiredRecords(ctx context.Context, tx *sqlTx, workspace string, before, after domain.Bootstrap, base *recordBase) error {
 	if base.issues == nil {
 		return nil
@@ -262,29 +355,19 @@ func (s *SQLiteStore) lockRetiredRecords(ctx context.Context, tx *sqlTx, workspa
 		"states":   removedRecordIDs(before.States, after.States, func(v *domain.WorkflowState) string { return v.ID }),
 		"labels":   removedRecordIDs(before.Labels, after.Labels, func(v *domain.IssueLabel) string { return v.ID }),
 	}
-	var keys []RecordKey
-	// Keep progress and retired rows in one field/key order. Only retired
-	// rows need the reference checks below.
-	if tx.expectedEpoch != nil && tx.dialect != "sqlite" && len(base.progressProjects) > 0 {
-		if err := s.lockIssueMetadataTargets(ctx, tx, workspace, nil); err != nil {
-			return err
-		}
-		for _, id := range base.progressProjects {
-			if id != "" {
-				keys = append(keys, RecordKey{"projects", id})
+	if tx.dialect == "sqlite" {
+		var keys []RecordKey
+		for field, ids := range retired {
+			for _, id := range ids {
+				keys = append(keys, RecordKey{Kind: field, ID: id})
 			}
 		}
-	}
-	for field, ids := range retired {
-		for _, id := range ids {
-			keys = append(keys, RecordKey{Kind: field, ID: id})
+		if len(keys) == 0 {
+			return nil
 		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
-		return err
+		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+			return err
+		}
 	}
 	const labeled = "SELECT i.id,i.data FROM issue_label_records l JOIN issue_records i ON i.workspace_key=l.workspace_key AND i.id=l.issue_id WHERE l.workspace_key=? AND "
 	const direct = "SELECT i.id,i.data FROM issue_records i WHERE i.workspace_key=? AND "

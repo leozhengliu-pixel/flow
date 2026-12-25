@@ -2594,6 +2594,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	data.Notifications = nil
 	data.NotificationDeliveries = nil
 	if base != nil {
+		if before != nil && tx.dialect != "sqlite" {
+			if err := lockReplacementMetadata(ctx, tx, workspaceKey, *before, data, base); err != nil {
+				return err
+			}
+		}
 		if before != nil && issues != nil {
 			if err := s.lockRetiredRecords(ctx, tx, workspaceKey, *before, data, base); err != nil {
 				return err
