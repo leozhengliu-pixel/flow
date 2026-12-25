@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -67,4 +68,52 @@ func TestIssueUnknownReferences(t *testing.T) {
 			t.Fatal("creation key did not return the original issue")
 		}
 	})
+}
+
+func TestIssueCreationReplayAfterStateDeletion(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	base := f.host.URL + "/api/teams/" + team + "/states"
+	state := func(name string) string {
+		return authRequest[domain.WorkflowState](t, f.admin, "POST", base, map[string]string{"name": name, "type": "started"}, ws, 201).ID
+	}
+	first, replacement := state("Original"), state("Replacement")
+	raw, err := json.Marshal(map[string]string{"teamId": team, "title": "Replay", "stateId": first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, err := url.Parse(f.host.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(key string, status int) domain.Issue {
+		t.Helper()
+		ctx := store.WithIssueCreationKey(t.Context(), key)
+		r := httptest.NewRequestWithContext(ctx, "POST", "/api/issue-records", bytes.NewReader(raw))
+		for _, cookie := range f.admin.Jar.Cookies(origin) {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("X-Workspace-Key", ws)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("creation status=%d want %d: %s", w.Code, status, w.Body)
+		}
+		var issue domain.Issue
+		if status == 201 {
+			if err := json.Unmarshal(w.Body.Bytes(), &issue); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return issue
+	}
+	const key = "issue_state_replay"
+	original := create(key, 201)
+	authRequest[any](t, f.admin, "DELETE", base+"/"+first, map[string]string{"replacementStateId": replacement}, ws, 204)
+	create("issue_new_key", 400)
+	replay := create(key, 201)
+	if original.ID != key || replay.ID != original.ID || replay.Number != original.Number || replay.State.ID != replacement {
+		t.Fatal("expected the original issue in its replacement state")
+	}
 }

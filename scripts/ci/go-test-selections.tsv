@@ -581,6 +581,7 @@ dialect	./cmd/server	TestIssueCreateSessionHTTP
 dialect	./cmd/server	TestIssueCreateSessionPolicyRetry
 dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
+dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
 dialect	./cmd/server	TestIssueDeleteFamilyWithLimitedKey
 dialect	./cmd/server	TestIssueDeleteForRequester
 dialect	./cmd/server	TestIssueDeletePartialUndo
