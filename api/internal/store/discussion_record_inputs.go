@@ -22,11 +22,12 @@ type discussionWriteInputs struct {
 	creation *domain.CommentCreateInput
 	event    string
 
-	split            map[string]bool // Collections stored as rows.
-	issueRaw         []byte
-	notificationRows [][]byte
-	notifications    int
-	deliveries       int
+	split               map[string]bool // Collections stored as rows.
+	subscriptionThreads []string
+	issueRaw            []byte
+	notificationRows    [][]byte
+	notifications       int
+	deliveries          int
 }
 
 var discussionRecordFields = []string{
@@ -295,10 +296,11 @@ func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock 
 	if r.event == "comment.deleted" && !slices.Contains(threads, target) {
 		threads = append(threads, target)
 	}
+	slices.Sort(threads)
+	r.subscriptionThreads = threads
 	if !r.split["threadSubscriptions"] {
 		return nil, nil
 	}
-	slices.Sort(threads)
 	var items []domain.ThreadSubscription
 	for _, thread := range threads {
 		if err := r.rawRows(ctx, a.store.commentSubscriptionQuery()+lock, []any{a.workspace, thread}, func(raw []byte) error {

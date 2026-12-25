@@ -409,8 +409,8 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 	if source.Stamp() != r.small.base || source.behind.Load() {
 		return nil, nil
 	}
-	installed, updated, err := r.installedSubscriptions(ctx, source, before, next)
-	if err != nil {
+	installed, updated, ok, err := r.installedSubscriptions(ctx, source, before, next)
+	if err != nil || !ok {
 		return nil, err
 	}
 	candidate, err := s.discussionThreadPostimage(ctx, source, installed, updated, r.write.IssueID)
@@ -428,10 +428,11 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 }
 
 // installedSubscriptions replays the change on every subscription the image
-// holds for this issue: its postimage selects them by issue.
-func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, err error) {
+// holds for this issue: its postimage selects them by issue. ok is false when
+// the image no longer matches the thread rows read under READ COMMITTED.
+func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, ok bool, err error) {
 	if err := source.Retain(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	read := &issueHotInputs{store: r.owner.store, source: source}
 	r.owner.release = append(r.owner.release, read.close)
@@ -439,9 +440,19 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 	if err := read.selectSlice(ctx, "threadSubscriptions", func(record metadataLogicalNode) (bool, error) {
 		return issueHotMatches(ctx, record, "IssueID", issues)
 	}); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	installed = read.data.ThreadSubscriptions
+	var current []domain.ThreadSubscription
+	for _, item := range installed {
+		if slices.Contains(r.subscriptionThreads, item.CommentID) {
+			current = append(current, item)
+		}
+	}
+	slices.SortFunc(current, func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) })
+	if len(current) != len(before) || len(before) > 0 && !reflect.DeepEqual(current, before) {
+		return nil, nil, false, nil
+	}
 	values := make(map[string]domain.ThreadSubscription, len(next))
 	for _, item := range next {
 		values[item.ID] = item
@@ -451,7 +462,7 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 		loaded[item.ID] = true
 	}
 	for _, item := range installed {
-		if value, ok := values[item.ID]; ok {
+		if value, found := values[item.ID]; found {
 			item = value
 			delete(values, item.ID)
 		} else if loaded[item.ID] {
@@ -462,5 +473,5 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 	for _, id := range slices.Sorted(maps.Keys(values)) {
 		updated = append(updated, values[id])
 	}
-	return installed, updated, nil
+	return installed, updated, true, nil
 }

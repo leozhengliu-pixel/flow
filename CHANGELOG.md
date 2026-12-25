@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Removing a comment thread subscription succeeds when another person updated subscriptions on the same thread concurrently.
 - Policy rows read under READ COMMITTED are no longer inserted into the shared snapshot policy cache.
 - Comment and reaction access checks use the team's current privacy after team settings change.
 - Workspace requests check the exact workspace key across servers and return 404 when the case differs.
