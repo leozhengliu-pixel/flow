@@ -78,6 +78,9 @@ func (o *projectCreateOrder) prepare(ctx context.Context, a *smallRecordAttempt,
 func (a *smallRecordAttempt) readProjectCreateRanks(ctx context.Context, keys []RecordKey, catalog bool, visit func(string, projectCreateRank) error) error {
 	where, args := "workspace_key=? AND field='projects'", []any{a.workspace}
 	order := " ORDER BY collection_order,record_key"
+	if a.tx.dialect == "postgres" {
+		order += ` COLLATE "C"`
+	}
 	if len(keys) > 0 {
 		where, args = recordFencePredicate(a.workspace, keys, a.tx.dialect == "sqlite")
 		order = ""

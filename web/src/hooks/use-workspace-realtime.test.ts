@@ -247,6 +247,14 @@ describe('useWorkspaceRealtime', () => {
     expect(await read('acme', 'p2')).toBe(0)
     expect(await read('other', 'p1')).toBe(0)
     expect(fetch).toHaveBeenCalledTimes(4)
+    // A delta and a resync do not name the updated projects.
+    completed = 2
+    act(() => { FakeEventSource.all[0].emit('evt_2', { type: 'sync.delta' }) })
+    expect(await read('acme', 'p1')).toBe(2)
+    completed = 3
+    act(() => { FakeEventSource.all[0].emit('evt_3', { type: 'resync' }) })
+    expect(await read('acme', 'p1')).toBe(3)
+    expect(await read('other', 'p1')).toBe(0)
   })
 
   it('resumes a dropped stream from the instance-tagged id and hands the server resync to the workspace sync', async () => {

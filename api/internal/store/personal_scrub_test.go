@@ -470,7 +470,7 @@ func TestPersonalScrubPageIndexOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := " AND ((field>?) OR (field=? AND record_key>?)) ORDER BY field,record_key LIMIT 50"
-		if f.dialect != "sqlite" {
+		if f.dialect == "postgres" {
 			want += " FOR UPDATE NOWAIT"
 		}
 		if !strings.HasSuffix(query, want) {
@@ -634,7 +634,7 @@ func TestPersonalScrubLockRetry(t *testing.T) {
 			})
 			head := scaleHead(t, f)
 			count, err := view.scrubPersonCopiesBounded(ctx, w.URLKey, w.ID, anon)
-			if count != 0 || !errors.Is(err, ErrConcurrentWrite) || !errors.Is(err, errScrubLockConflict) || attempts != 3 || guard.Err() != nil {
+			if count != 0 || !errors.Is(err, ErrConcurrentWrite) || !errors.Is(err, errScrubLockConflict) || attempts != fullMutationAttempts || guard.Err() != nil {
 				t.Fatalf("held lock: changed %d values in %d attempts, error %v", count, attempts, err)
 			}
 			if head != scaleHead(t, f) {
@@ -650,4 +650,32 @@ func TestPersonalScrubLockRetry(t *testing.T) {
 			checkScrubDirectoryRow(t, f, w.URLKey, anon)
 		})
 	}
+}
+
+// An edit in progress of an issue that does not name the person must not stop
+// the erasure.
+func TestPersonalScrubBesideAnotherEdit(t *testing.T) {
+	f, view, anon := scrubDirectoryFixture(t)
+	if f.dialect == "sqlite" {
+		t.Skip("requires independent row locks")
+	}
+	w := f.data.Workspace
+	holder := beginFenceTx(t, f.SQLiteStore)
+	defer holder.Rollback()
+	var id string
+	if err := holder.QueryRowContext(t.Context(), `SELECT id FROM issue_records WHERE workspace_key=? ORDER BY id LIMIT 1`, w.URLKey).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	if err := holder.QueryRowContext(t.Context(), `SELECT data FROM issue_records WHERE workspace_key=? AND id=? FOR UPDATE`, w.URLKey, id).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), anon.ID) {
+		t.Fatal("the edited issue names the person")
+	}
+	count, err := view.scrubPersonCopiesBounded(t.Context(), w.URLKey, w.ID, anon)
+	if count != 1 || err != nil {
+		t.Fatalf("changed %d values beside another edit: %v", count, err)
+	}
+	checkScrubDirectoryRow(t, f, w.URLKey, anon)
 }

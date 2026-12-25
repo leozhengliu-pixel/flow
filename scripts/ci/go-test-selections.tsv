@@ -1920,6 +1920,7 @@ dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
 dialect	./internal/store	TestDiscussionCreationRefreshCoverage
 dialect	./internal/store	TestDiscussionCreationRefreshShared
 dialect	./internal/store	TestDiscussionCreationRefreshTimestamp
+dialect	./internal/store	TestDiscussionDeletionFindsTheFirstSubscription
 dialect	./internal/store	TestDiscussionFirstSubscriptionLocksRootBeforeIssue
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound
@@ -1931,6 +1932,7 @@ dialect	./internal/store	TestDiscussionOrdinalScopeGolden
 dialect	./internal/store	TestDiscussionRows
 dialect	./internal/store	TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize
 dialect	./internal/store	TestDiscussionSubscriptionDeleteSurvivesPeerSubscriptionWrite
+dialect	./internal/store	TestDiscussionSubscriptionOfTheDeepestReply
 dialect	./internal/store	TestDiscussionSubscriptionRefreshAfterPeerWrite
 dialect	./internal/store	TestDiscussionWriteAuthorizesAgainAfterPolicyChange
 dialect	./internal/store	TestDiscussionWriteChecksIssueReaders
@@ -2728,6 +2730,7 @@ dialect	./internal/store	TestPersonalErasureUsesResidentIdentity
 dialect	./internal/store	TestPersonalLeakCheckUsesResidentIdentity
 dialect	./internal/store	TestPersonalScrubAtomicAdmission
 dialect	./internal/store	TestPersonalScrubBaseline
+dialect	./internal/store	TestPersonalScrubBesideAnotherEdit
 dialect	./internal/store	TestPersonalScrubCodec
 dialect	./internal/store	TestPersonalScrubDifferential
 dialect	./internal/store	TestPersonalScrubLockRetry

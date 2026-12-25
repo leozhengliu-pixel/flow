@@ -679,15 +679,10 @@ func TestDiscussionWriteKeepsNotificationProgress(t *testing.T) {
 	}
 }
 
-// The first subscription of a workspace declares its collection in the root.
-// It waits for the root before it holds the issue, or it would deadlock with
-// a writer that holds the root and wants the issue.
-func TestDiscussionFirstSubscriptionLocksRootBeforeIssue(t *testing.T) {
-	f := newDiscussionThreadFixture(t, false)
-	if f.dialect == "sqlite" {
-		t.Skip("SQLite admits one writer at a time")
-	}
-	issue := f.issues[0]
+// undeclareSubscriptions leaves the root as it is before the workspace's first
+// subscription.
+func (f *discussionWriteFixture) undeclareSubscriptions(t *testing.T) {
+	t.Helper()
 	var raw []byte
 	if err := f.db.QueryRowContext(t.Context(), `SELECT data FROM workspace_states WHERE workspace_key=?`, f.ws).Scan(&raw); err != nil {
 		t.Fatal(err)
@@ -709,6 +704,83 @@ func TestDiscussionFirstSubscriptionLocksRootBeforeIssue(t *testing.T) {
 	if _, err := f.db.ExecContext(t.Context(), `UPDATE workspace_states SET data=? WHERE workspace_key=?`, raw, f.ws); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A deletion that read the root before the first subscription declared its
+// collection must still remove that subscription.
+func TestDiscussionDeletionFindsTheFirstSubscription(t *testing.T) {
+	f := newDiscussionThreadFixture(t, false)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	issue := f.issues[0]
+	f.undeclareSubscriptions(t)
+	operations := map[string]discussionOperation{}
+	for _, op := range f.operations(issue) {
+		operations[op.event] = op
+	}
+	ctx, cancel := context.WithTimeout(scaleResourceOutputContext(t), 20*time.Second)
+	defer cancel()
+	subscribed := false
+	deletion := WithSQLStatementObserver(ctx, func(query string) {
+		if subscribed || !strings.HasPrefix(query, "SELECT id,parent_id,owner_id FROM workspace_content_records") {
+			return
+		}
+		subscribed = true
+		if err := f.run(t, ctx, issue, operations["comment.thread_subscription"], true); err != nil {
+			t.Errorf("subscribe: %v", err)
+		}
+	})
+	if err := f.run(t, deletion, issue, operations["comment.deleted"], true); err != nil {
+		t.Fatal(err)
+	}
+	if !subscribed {
+		t.Fatal("the deletion never read its thread")
+	}
+	if saved, err := f.view.subscriptionsOf(t.Context(), f.ws, issue.ID); err != nil || len(saved) != 0 {
+		t.Fatalf("subscriptions of a deleted thread %+v: %v", saved, err)
+	}
+}
+
+// The deepest reply of a thread shares the subscriptions of its root.
+func TestDiscussionSubscriptionOfTheDeepestReply(t *testing.T) {
+	f := newDiscussionThreadFixture(t, true)
+	issue := f.issues[0]
+	parent := issue.ID + "-reply"
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "deep thread"), f.ws, "test.deep_thread", "", nil, func(data *domain.Bootstrap) error {
+		// The root and its reply come first.
+		for depth := 2; depth < 16; depth++ {
+			above := parent
+			parent = fmt.Sprintf("%s-depth-%02d", issue.ID, depth)
+			data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{ID: parent, Version: 1, Body: "Reply", ParentID: &above, User: f.actor, CreatedAt: f.at, Reactions: map[string][]string{}})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.view = coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
+	op := discussionOperation{event: "comment.thread_subscription", comment: parent, payload: map[string]any{"commentId": issue.ID + "-root", "state": "none"}, edit: func(data *domain.Bootstrap, issue domain.Issue) error {
+		data.ThreadSubscriptions = slices.DeleteFunc(data.ThreadSubscriptions, func(item domain.ThreadSubscription) bool { return item.CommentID == issue.ID+"-root" })
+		return nil
+	}}
+	if err := f.run(t, scaleResourceOutputContext(t), issue, op, true); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := f.view.subscriptionsOf(t.Context(), f.ws, issue.ID); err != nil || len(saved) != 0 {
+		t.Fatalf("the subscription of the thread stayed: %+v %v", saved, err)
+	}
+}
+
+// The first subscription of a workspace declares its collection in the root.
+// It waits for the root before it holds the issue, or it would deadlock with
+// a writer that holds the root and wants the issue.
+func TestDiscussionFirstSubscriptionLocksRootBeforeIssue(t *testing.T) {
+	f := newDiscussionThreadFixture(t, false)
+	if f.dialect == "sqlite" {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	issue := f.issues[0]
+	f.undeclareSubscriptions(t)
 	holder, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
 	if err != nil {
 		t.Fatal(err)

@@ -19,6 +19,11 @@ export function announceProjectProgress(detail: ProjectProgressChange) {
   window.dispatchEvent(new CustomEvent(PROJECT_PROGRESS_CHANGED, { detail }))
 }
 
+/** A resync or a sync delta does not name the projects whose histories changed. Closed charts read theirs again. */
+export function expireProjectProgress(workspaceKey: string) {
+  cache.expireMatching(key => JSON.parse(key)[0] === workspaceKey)
+}
+
 type HistoryResult = { key: string; refresh: number } & ({ history: ProjectProgressHistory } | { error: true })
 
 async function loadHistory(workspace: string, project: string, from: string, signal: AbortSignal) {

@@ -99,7 +99,7 @@ func scrubByteLength(dialect, column string) string {
 	return "LENGTH(" + column + ")"
 }
 
-// Each page locks its candidate rows before the first chunk is read.
+// A candidate row is locked before its first chunk is read.
 // No rewritten body outlives its one-record allowance.
 func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey, workspaceID string, anonymous domain.User) (int, error) {
 	ctx, release, err := s.admitMetadataWork(ctx, scrubFixedWork)
@@ -109,8 +109,11 @@ func (s *SQLiteStore) scrubPersonCopiesBounded(ctx context.Context, workspaceKey
 	defer release()
 	for attempt := 0; ; attempt++ {
 		count, err := s.scrubPersonAttempt(ctx, workspaceKey, workspaceID, anonymous)
-		if !errors.Is(err, errScrubLockConflict) || attempt == 2 || ctx.Err() != nil {
+		if !errors.Is(err, errScrubLockConflict) || attempt == fullMutationAttempts-1 || ctx.Err() != nil {
 			return count, err
+		}
+		if err := concurrentWriteBackoff(ctx, attempt+1); err != nil {
+			return 0, err
 		}
 	}
 }
@@ -146,6 +149,15 @@ func (s *SQLiteStore) scrubPersonAttempt(ctx context.Context, workspaceKey, work
 					return 0, err
 				}
 				for _, header := range page {
+					if tx.dialect == "mysql" && len(target.keys) != 0 {
+						found, err := lockScrubRow(ctx, tx, index, column, scope, &header)
+						if err != nil {
+							return 0, err
+						}
+						if !found {
+							continue
+						}
+					}
 					reader := &scrubReader{ctx: ctx, tx: tx, target: index, column: column, scope: scope, header: header}
 					part, cost, valid, err := scrubPreflight(ctx, reader, header.size)
 					if err != nil {
@@ -245,8 +257,10 @@ func (s *SQLiteStore) scrubHeaders(ctx context.Context, tx *sqlTx, index int, co
 	if len(target.keys) != 0 {
 		order = " ORDER BY " + strings.Join(target.keys, ",")
 	}
+	// MySQL would lock every row it scans, also those that do not name the
+	// person, and fail on any edit in progress. lockScrubRow follows there.
 	lock := ""
-	if tx.dialect != "sqlite" {
+	if tx.dialect == "postgres" {
 		lock = " FOR UPDATE NOWAIT"
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(selected, ",")+" FROM "+target.table+" WHERE "+where+order+" LIMIT 50"+lock, args...)
@@ -289,6 +303,27 @@ func (s *SQLiteStore) scrubHeaders(ctx context.Context, tx *sqlTx, index int, co
 		page = append(page, item)
 	}
 	return page, rows.Err()
+}
+
+// lockScrubRow locks one row found by a scan without locks and takes its size
+// again: the row can have changed or gone since.
+func lockScrubRow(ctx context.Context, tx *sqlTx, index int, column string, scope any, header *scrubHeader) (bool, error) {
+	target := personScrubTargets[index]
+	where, args := target.scope+"=?", []any{scope}
+	for i, key := range target.keys {
+		where += " AND " + key + "=?"
+		args = append(args, header.keys[i])
+	}
+	var size sql.NullInt64
+	err := tx.QueryRowContext(ctx, "SELECT "+scrubByteLength(tx.dialect, column)+" FROM "+target.table+" FORCE INDEX (PRIMARY) WHERE "+where+" FOR UPDATE NOWAIT", args...).Scan(&size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock %s.%s: %w", target.table, column, err)
+	}
+	header.size = size.Int64
+	return size.Valid, nil
 }
 
 // Generic JSON admission charges decoder/raw storage, structural containers,

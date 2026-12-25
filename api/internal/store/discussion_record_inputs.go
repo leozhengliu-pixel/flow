@@ -298,7 +298,9 @@ func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock 
 	}
 	slices.Sort(threads)
 	r.subscriptionThreads = threads
-	if !r.split["threadSubscriptions"] {
+	// The workspace's first subscription can be written after the root was
+	// read. A deletion must still find it, or its row stays behind.
+	if !r.split["threadSubscriptions"] && r.event != "comment.deleted" {
 		return nil, nil
 	}
 	var items []domain.ThreadSubscription
@@ -313,6 +315,10 @@ func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock 
 		}); err != nil {
 			return nil, err
 		}
+	}
+	if len(items) != 0 && !r.split["threadSubscriptions"] {
+		// Read the root again before the issue is locked.
+		return nil, ErrConcurrentWrite
 	}
 	slices.SortFunc(items, func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) })
 	return items, nil
