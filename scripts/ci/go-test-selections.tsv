@@ -720,6 +720,7 @@ dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
+dialect	./cmd/server	TestMCPHandshakeOnLaggingReplica
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestMCPToolsColdPerOperation
