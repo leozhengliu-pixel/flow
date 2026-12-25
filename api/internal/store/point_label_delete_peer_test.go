@@ -452,7 +452,12 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 			if strings.Contains(q, " LIMIT 100") {
 				pages++
-				if !strings.Contains(q, "ORDER BY field,record_key LIMIT 100") || strings.Contains(q, "COLLATE") || strings.HasSuffix(q, " FOR UPDATE") != (work == nil && f.dialect == "mysql") {
+				cursor, order := "(field>? OR (field=? AND record_key>?))", "ORDER BY field,record_key LIMIT 100"
+				if f.dialect == "postgres" {
+					cursor = `(field COLLATE "C">? OR (field COLLATE "C"=? AND record_key COLLATE "C">?))`
+					order = `ORDER BY field COLLATE "C",record_key COLLATE "C" LIMIT 100`
+				}
+				if !strings.Contains(q, cursor) || !strings.Contains(q, order) || strings.Contains(q, "COLLATE") != (f.dialect == "postgres") || strings.HasSuffix(q, " FOR UPDATE") != (work == nil && f.dialect == "mysql") {
 					t.Errorf("unexpected candidate page %s", q)
 				}
 			}
@@ -482,8 +487,8 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 		if err != nil || pages != 2 || !slices.Equal(lockArgs, wantArgs) || len(visited) != 101 {
 			t.Fatalf("pages=%d lock arguments=%v visits=%d err=%v", pages, lockArgs, len(visited), err)
 		}
-		if f.dialect == "postgres" && !slices.IsSorted(visited[:100]) {
-			t.Fatal("first page not in byte order")
+		if f.dialect == "postgres" && !slices.IsSorted(visited) {
+			t.Fatal("page sequence not in byte order")
 		}
 		slices.Sort(visited)
 		if len(slices.Compact(visited)) != 101 {
