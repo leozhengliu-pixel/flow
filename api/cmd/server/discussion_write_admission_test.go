@@ -171,9 +171,13 @@ func TestDiscussionHTTPOnReplicaBehind(t *testing.T) {
 		if w := f.send(t.Context(), http.MethodPost, path, `{"body":`); w.Code != http.StatusBadRequest || f.reloads.Load() != 0 {
 			t.Fatalf("malformed: status=%d reloads=%d", w.Code, f.reloads.Load())
 		}
-		// A request with a query belongs to the ordinary path, which waits.
-		if w := f.send(t.Context(), http.MethodPost, path+"?source=link", `{"body":"Wait"}`); w.Code != http.StatusServiceUnavailable || f.reloads.Load() == 0 {
-			t.Fatalf("ordinary path: status=%d reloads=%d", w.Code, f.reloads.Load())
+		// A request with a query takes the ordinary path, which updates the
+		// copy itself instead of asking for a workspace reload.
+		if w := f.send(t.Context(), http.MethodPost, path+"?source=link", `{"body":"Linked"}`); w.Code != http.StatusCreated || f.reloads.Load() != 0 {
+			t.Fatalf("ordinary path: status=%d reloads=%d body=%s", w.Code, f.reloads.Load(), w.Body)
+		}
+		if w := f.send(t.Context(), http.MethodPost, "/api/issue-records/scope-hidden-issue/comments?source=link", `{"body":"No"}`); w.Code != http.StatusForbidden {
+			t.Fatalf("ordinary path, other team: status=%d", w.Code)
 		}
 	})
 }
