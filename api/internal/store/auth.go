@@ -2275,7 +2275,32 @@ func ensureAnotherTeamOwner(ctx context.Context, tx *sqlTx, workspaceID, teamID,
 // intact so a private issue can still be shared intentionally. Only the
 // team's issues assigned to or subscribed by the member are loaded (through
 // the assignee column and subscriber index), never the whole workspace.
-func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, teamID, userID string) error {
+func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, teamID string, users ...string) error {
+	issues, err := s.teamMemberIssueIDs(ctx, workspaceKey, teamID, users)
+	if err != nil && len(users) == 1 {
+		return err
+	}
+	var empty []string
+	var failures []error
+	for _, userID := range users {
+		if err != nil {
+			failures = append(failures, s.cleanupTeamMemberData(ctx, workspaceKey, teamID, userID))
+			continue
+		}
+		ids := issues[userID]
+		if len(ids) == 0 {
+			empty = append(empty, userID)
+			continue
+		}
+		failures = append(failures, s.cleanupTeamMemberIssues(ctx, workspaceKey, teamID, userID, ids))
+	}
+	if len(empty) > 0 {
+		failures = append(failures, s.recordMetadataEvent(ctx, workspaceKey, "team_member.cleaned_up", teamID, empty))
+	}
+	return errors.Join(failures...)
+}
+
+func (s *SQLiteStore) cleanupTeamMemberIssues(ctx context.Context, workspaceKey, teamID, userID string, ids []string) error {
 	payload := map[string]string{"userId": userID}
 	cleanup := func(data *domain.Bootstrap) error {
 		for index := range data.Issues {
@@ -2289,13 +2314,8 @@ func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, t
 		}
 		return nil
 	}
-	ids, err := s.teamMemberIssueIDs(ctx, workspaceKey, teamID, userID)
-	if err != nil {
-		return err
-	}
-	if len(ids) == 0 {
-		return s.recordMetadataEvent(ctx, workspaceKey, "team_member.cleaned_up", teamID, payload)
-	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	const chunk = 500
 	for start := 0; start < len(ids); start += chunk {
 		scope := WithIssueRecordMutations(ctx, ids[start:min(start+chunk, len(ids))]...)
@@ -2306,44 +2326,30 @@ func (s *SQLiteStore) cleanupTeamMemberData(ctx context.Context, workspaceKey, t
 	return nil
 }
 
-// teamMemberIssueIDs lists the team's issues assigned to or subscribed by the
-// user, using indexed columns only: the assignee index, then the user's
-// subscriber index rows narrowed to the team by primary key.
-func (s *SQLiteStore) teamMemberIssueIDs(ctx context.Context, workspaceKey, teamID, userID string) ([]string, error) {
-	collect := func(query string, args ...any) ([]string, error) {
-		rows, err := s.db.QueryContext(ctx, query, args...)
+// Read assignments and subscriptions for one page, narrowing both to the team.
+func (s *SQLiteStore) teamMemberIssueIDs(ctx context.Context, workspaceKey, teamID string, users []string) (map[string][]string, error) {
+	ids := make(map[string][]string)
+	collect := func(query, column string) error {
+		clause, args := bindList(column, users)
+		rows, err := s.db.QueryContext(ctx, query+clause, append([]any{workspaceKey, teamID}, args...)...)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer rows.Close()
-		ids := []string{}
 		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return nil, err
+			var id, user string
+			if err := rows.Scan(&id, &user); err != nil {
+				return err
 			}
-			ids = append(ids, id)
+			ids[user] = append(ids[user], id)
 		}
-		return ids, rows.Err()
+		return rows.Err()
 	}
-	ids, err := collect(`SELECT id FROM issue_records WHERE workspace_key=? AND assignee_id=? AND team_id=?`, workspaceKey, userID, teamID)
-	if err != nil {
+	if err := collect("SELECT id,assignee_id FROM issue_records WHERE workspace_key=? AND team_id=? AND ", "assignee_id"); err != nil {
 		return nil, err
 	}
-	subscribed, err := collect(`SELECT issue_id FROM issue_subscriber_records WHERE workspace_key=? AND user_id=?`, workspaceKey, userID)
-	if err != nil {
-		return nil, err
-	}
-	for start := 0; start < len(subscribed); start += 500 {
-		clause, args := bindList("id", subscribed[start:min(start+500, len(subscribed))])
-		inTeam, err := collect(`SELECT id FROM issue_records WHERE workspace_key=? AND team_id=? AND `+clause, append([]any{workspaceKey, teamID}, args...)...)
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, inTeam...)
-	}
-	slices.Sort(ids)
-	return slices.Compact(ids), nil
+	err := collect("SELECT i.id,s.user_id FROM issue_subscriber_records s JOIN issue_records i ON i.workspace_key=s.workspace_key AND i.id=s.issue_id WHERE s.workspace_key=? AND i.team_id=? AND ", "s.user_id")
+	return ids, err
 }
 
 func (s *SQLiteStore) DeleteTeamMemberships(ctx context.Context, workspaceID, teamID string) error {

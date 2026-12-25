@@ -647,8 +647,13 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at) VALUES(?,?,?,?,?,?)`, p.change.TxID, workspaceID, seq, p.change.AuthzEpoch, raw, formatStoredTime(time.Now())); err != nil {
 			return err
 		}
-		for _, event := range p.events {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal_events(event_id,journal_id,workspace_id) VALUES(?,?,?)`, event, p.change.TxID, workspaceID); err != nil {
+		for events := range slices.Chunk(p.events, 500) {
+			args := make([]any, 0, len(events)*3)
+			for _, event := range events {
+				args = append(args, event, p.change.TxID, workspaceID)
+			}
+			values := strings.TrimSuffix(strings.Repeat("(?,?,?),", len(events)), ",")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO record_journal_events(event_id,journal_id,workspace_id) VALUES`+values, args...); err != nil {
 				return err
 			}
 		}
