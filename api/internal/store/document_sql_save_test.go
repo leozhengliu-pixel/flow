@@ -176,8 +176,11 @@ func TestDocumentSaveLocalFormerMembers(t *testing.T) {
 	const doc = "ci-doc-0"
 	request := WithMetadataOutputOwner(withMutationAggregateID(ContextWithServerViewer(ctx, f.data.Viewer), doc), func(close func()) bool { t.Cleanup(close); return true })
 	refused := errors.New("former member mention")
-	for _, installed := range []bool{false, true} {
-		profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: doc, EditorSave: true, LocalViewer: true, InstalledCopy: installed}}
+	for _, mode := range []string{"sql", "installed", "behind"} {
+		if mode == "behind" {
+			view.markUnpublishedState(ws, true)
+		}
+		profile := &documentUpdateImageProfile{request: DocumentUpdateWriteRequest{Ref: doc, EditorSave: true, LocalViewer: true, InstalledCopy: mode == "installed"}}
 		handled, err := view.writeResidentDocument(request, ws, "document.updated", nil, profile, func(data *domain.Bootstrap) (string, error) {
 			if data.FormerMembers()[former] {
 				return "", refused
@@ -185,7 +188,7 @@ func TestDocumentSaveLocalFormerMembers(t *testing.T) {
 			return "", ErrNoMutation
 		}, false, &residentWriteOutcome{})
 		if !handled || !errors.Is(err, refused) {
-			t.Errorf("installed=%t handled=%t mention decision=%v", installed, handled, err)
+			t.Errorf("mode=%s handled=%t mention decision=%v", mode, handled, err)
 		}
 	}
 }
