@@ -16,6 +16,11 @@ import (
 
 var errLoopRunStartMatched = errors.New("loop run start record matched")
 
+// ErrLoopStartChanged asks the caller to repeat the start with the current loop.
+var ErrLoopStartChanged = errors.New("loop changed during run start")
+
+type loopStartRecordKey struct{}
+
 // LoopRunStartRead owns the installed inputs of one loop run start: the
 // workspace key, the loops feature flag, the first loop with the requested ID
 // (its complete native value) and, on request, the name of the run's entity.
@@ -30,6 +35,7 @@ type LoopRunStartRead struct {
 	closed  bool
 	initial sync.Once
 	pin     *ResourceRead
+	record  metadataLogicalNode
 	owned   *ResourceRead
 }
 
@@ -58,6 +64,7 @@ func (r *LoopRunStartRead) Close() {
 		r.closed = true
 		pin := r.pin
 		r.pin = nil
+		r.record = metadataLogicalNode{}
 		r.mu.Unlock()
 		pin.Close()
 		r.release()
@@ -88,6 +95,7 @@ func (r *LoopRunStartRead) MutationContext(ctx context.Context) (context.Context
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	ctx = context.WithValue(ctx, loopStartRecordKey{}, r.record)
 	return r.owned.metadataOutputContext(metadataLogicalUnpinnedContext(ctx)), nil
 }
 
@@ -165,6 +173,7 @@ func (s *SQLiteStore) BeginLoopRunStartRead(ctx context.Context, workspace, loop
 	}
 	r.Data.WorkspaceSettings = value.Interface().(domain.WorkspaceSettings)
 	err = loopRunStartFirst(ctx, source, "loops", loopID, func(_ int, record metadataLogicalNode) error {
+		r.record = record
 		value, err := largeRowRecordValue(ctx, r.owned, record)
 		if err == nil {
 			r.Data.Loops = []domain.Loop{value.Interface().(domain.Loop)}
@@ -270,6 +279,14 @@ func (s *SQLiteStore) loadLoopRunStampInputs(ctx context.Context, source *metada
 		return nil, err
 	}
 	if r.ordinal >= 0 && !nextRun {
+		// The callback normally sees only the ID. Compare the pinned and
+		// current records before choosing a version, without decoding a
+		// second copy of the instructions.
+		if prior, ok := ctx.Value(loopStartRecordKey{}).(metadataLogicalNode); ok && prior != record {
+			if err := checkLoopStartRecord(ctx, prior, record); err != nil {
+				return nil, err
+			}
+		}
 		index, _, _ = metadataLogicalField("loopVersions")
 		err = source.fields[index].Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
 			parent, found, err := loopRunStartChild(ctx, node, "LoopID")
@@ -316,6 +333,30 @@ func (s *SQLiteStore) loadLoopRunStampInputs(ctx context.Context, source *metada
 	}
 	r.before = cloneBootstrap(r.data)
 	return r, ctx.Err()
+}
+
+func checkLoopStartRecord(ctx context.Context, prior, current metadataLogicalNode) error {
+	if prior.typ == nil {
+		return ErrLoopStartChanged
+	}
+	fields := make(map[string]metadataLogicalNode)
+	if err := prior.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		fields[key.String()] = node
+		return nil
+	}); err != nil {
+		return err
+	}
+	return current.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+		switch key.String() {
+		case "LastRunAt", "NextRunAt", "RunCount30d":
+			return nil
+		}
+		equal, err := legacyMetadataWriteEqualMode(ctx, fields[key.String()], node, 0, true)
+		if err == nil && !equal {
+			return ErrLoopStartChanged
+		}
+		return err
+	})
 }
 
 // image checks the callback changed only the first loop's Version, VersionID

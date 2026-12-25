@@ -24,6 +24,7 @@ import (
 )
 
 type eventLoopFixture struct {
+	platform       scalePlatformFixture
 	workspace      string
 	writer, reader *store.SQLiteStore
 	service        *server
@@ -36,8 +37,9 @@ func newEventLoopFixture(t *testing.T, behind bool, loops ...string) *eventLoopF
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	writer := openScaleServerTestStore(t, config)
-	workspace := apiKeyScopeFixture(t, writer).data.Workspace.URLKey
-	f := &eventLoopFixture{workspace: workspace, writer: writer}
+	platform := apiKeyScopeFixture(t, writer)
+	workspace := platform.data.Workspace.URLKey
+	f := &eventLoopFixture{platform: platform, workspace: workspace, writer: writer}
 	if behind {
 		f.reader = openScaleServerTestStore(t, config)
 	}

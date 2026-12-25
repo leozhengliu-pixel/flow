@@ -85,10 +85,9 @@ func (g *loopRunGuard) release(key string) {
 	g.recent[key] = time.Now()
 }
 
-// abandon releases a key whose run did not start for err. A start refused
-// work room is tried again, so it does not begin the retrigger cooldown.
+// A start retried for work room or a changed loop keeps no cooldown.
 func (g *loopRunGuard) abandon(key string, err error) {
-	if !store.MetadataWorkContended(err) {
+	if !store.MetadataWorkContended(err) && !errors.Is(err, store.ErrLoopStartChanged) {
 		g.release(key)
 		return
 	}
