@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +58,7 @@ func TestDocumentSaveSessionEndsInsideTheSave(t *testing.T) {
 	if platformDatabaseFixtureScaleDatabaseConfig(t).Driver == "postgres" {
 		expires, user = "$1", "$2"
 	}
-	for attempt := range 8 {
+	for attempt := range 4 { // One client may sign in five times.
 		client, member := f.join(t, fmt.Sprintf("Writer %d", attempt), "member", f.public)
 		sign, _ := d.session(client)
 		end := time.Now().Add(400 * time.Millisecond)
@@ -66,7 +67,7 @@ func TestDocumentSaveSessionEndsInsideTheSave(t *testing.T) {
 		}
 		reached := false
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-			if !reached && strings.Contains(query, "(SELECT generation FROM record_journal_mode WHERE id=1),(SELECT enabled") && time.Now().Before(end) {
+			if !reached && strings.Contains(query, "workspace_authz_epochs") && strings.Contains(string(debug.Stack()), ").lockEditorSaveEpoch(") && time.Now().Before(end) {
 				reached = true
 				time.Sleep(time.Until(end) + 5*time.Millisecond)
 			}
