@@ -157,8 +157,11 @@ func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *
 		return err
 	}
 	defer release()
-	shape := func(field, kind, empty string) string {
-		return s.jsonText("w.data", metadataCollectionsKey+"."+field) + "='" + kind + "' AND COALESCE(" + s.jsonText("w.data", field) + ",'" + empty + "')='" + empty + "'"
+	// Match inlineMetadataFields. A missing or null value can take its
+	// first record even when the manifest has no entry yet.
+	shape := func(field, kind string) string {
+		manifest := recordJournalIdentitySQL(s.dialect, s.jsonText("w.data", metadataCollectionsKey+"."+field))
+		return "(" + s.jsonText("w.data", field) + " IS NULL OR " + manifest + "='" + kind + "')"
 	}
 	var columns []string
 	var joins, order string
@@ -182,18 +185,18 @@ func (s *SQLiteStore) checkPriorityInputs(ctx context.Context, tx *sqlTx, read *
 	}
 	if p.target.CycleID == nil {
 		point("cs", "cycleSettings", []string{team}, &cycles)
-		where += " AND " + shape("cycleSettings", "map", "{}")
+		where += " AND " + shape("cycleSettings", "map")
 	}
 	if triage || business {
 		point("ts", "teamSettings", []string{team}, &policy)
-		where += " AND " + shape("teamSettings", "map", "{}")
+		where += " AND " + shape("teamSettings", "map")
 	}
 	if cycle {
 		ids, known, err := p.cycleKeys(ctx, read.pointStamp)
 		if err != nil {
 			return err
 		}
-		where += " AND " + shape("cycles", "array", "[]")
+		where += " AND " + shape("cycles", "array")
 		if !known || len(ids) > 0 {
 			// Without a complete key list use the row writer's team/status
 			// selector. Only the first matching cycle reaches the callback.
