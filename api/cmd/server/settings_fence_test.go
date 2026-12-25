@@ -42,6 +42,7 @@ func TestSettingsFenceHTTP(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Language != "fr" || got.InterfaceTheme != "dark" {
 		t.Fatal("response omitted a committed edit")
 	}
+	savedVersion, savedUpdatedAt := got.PersonalSettingsVersion, got.UpdatedAt
 	for _, body := range []string{
 		`{"interfaceTheme":"system","expectedInterfaceTheme":"light"}`,
 		`{"InterfaceTheme":"system","ExpectedInterfaceTheme":"light"}`,
@@ -53,9 +54,9 @@ func TestSettingsFenceHTTP(t *testing.T) {
 		}
 	}
 	// Protected fields in any case are normalized and ignored on the fenced path.
-	w = f.send(t.Context(), http.MethodPatch, path, `{"CommitSigningKey":{"name":"forged"},"UserId":"usr_other","PersonalSettingsVersion":99}`)
+	w = f.send(t.Context(), http.MethodPatch, path, `{"CommitSigningKey":{"name":"forged"},"UserId":"usr_other","PersonalSettingsVersion":99,"UpdatedAt":"2020-01-01T00:00:00Z"}`)
 	got = domain.UserSettings{}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.CommitSigningKey != nil || got.UserID != f.actor.ID || got.PersonalSettingsVersion != 0 || f.reloads.Load() != 0 || f.lock.calls.Load() != 0 {
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.CommitSigningKey != nil || got.UserID != f.actor.ID || got.PersonalSettingsVersion != savedVersion || !got.UpdatedAt.Equal(savedUpdatedAt) || f.reloads.Load() != 0 || f.lock.calls.Load() != 0 {
 		t.Fatalf("protected fields changed: status=%d got=%+v reloads=%d locks=%d", w.Code, got, f.reloads.Load(), f.lock.calls.Load())
 	}
 	// Duplicate spellings are rejected before writing.
