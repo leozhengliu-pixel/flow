@@ -13,7 +13,7 @@ import (
 )
 
 func TestMetadataDeltaLockOrderScope(t *testing.T) {
-	for _, action := range []string{"edit", "insert conflict", "remove"} {
+	for _, action := range []string{"edit", "insert conflict", "peer insert", "remove"} {
 		t.Run(action, func(t *testing.T) {
 			f, _, ws := lockOrderFixture(t)
 			epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
@@ -29,12 +29,39 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 				after.Labels[i].Name += " updated"
 			case "remove":
 				after.Labels = slices.Delete(after.Labels, i, i+1)
+			case "peer insert":
+				if f.dialect == "sqlite" {
+					t.Skip("one writer")
+				}
+				label := before.Labels[i]
+				label.ID = "competing-label"
+				after.Labels = append(after.Labels, label)
 			case "insert conflict":
 				before.Labels = slices.Delete(slices.Clone(before.Labels), i, i+1)
 				after.Labels[i].Name += " competing"
 			}
 			statements := 0
-			ctx := WithSQLStatementObserver(WithExpectedAuthzEpoch(WithColdWork(t.Context(), "lock scope"), epoch), func(string) { statements++ })
+			inserted := false
+			ctx := WithSQLStatementObserver(WithExpectedAuthzEpoch(WithColdWork(t.Context(), "lock scope"), epoch), func(q string) {
+				statements++
+				// Publish a new key after the ordered read but before the epoch check.
+				if action == "peer insert" && !inserted && strings.Contains(q, "FROM workspace_authz_epochs") && strings.Contains(q, "FOR UPDATE") {
+					peerCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+					defer cancel()
+					peer, err := f.db.BeginTx(peerCtx, f.recordTxOptions())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer peer.Rollback()
+					label := after.Labels[len(after.Labels)-1]
+					label.Name = "peer"
+					journalScalePut(t, peer, ws, "labels", label.ID, label)
+					if err := peer.Commit(); err != nil {
+						t.Fatalf("peer insert: %v", err)
+					}
+					inserted = true
+				}
+			})
 			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
 			if err != nil {
 				t.Fatal(err)
@@ -45,7 +72,10 @@ func TestMetadataDeltaLockOrderScope(t *testing.T) {
 			}
 			_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
 			t.Logf("%s statements=%d", action, statements)
-			if action == "insert conflict" {
+			if action == "peer insert" && !inserted {
+				t.Fatalf("did not reach the epoch check: %v", err)
+			}
+			if action == "insert conflict" || inserted {
 				if !errors.Is(err, ErrConcurrentWrite) {
 					t.Fatalf("insert over existing key: %v", err)
 				}
