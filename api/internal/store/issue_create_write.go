@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -83,7 +84,7 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 	// held above; released once they are published (or abandoned).
 	releaseEvent := func() {}
 	defer func() { releaseEvent() }()
-	lockReferences := s.issueReferenceLocks(workspace, input.CycleID, input.ProjectID, input.StateID, input.LabelIDs...)
+	extra := map[RecordKey]bool{}
 	metadataWritten := false
 	pointProjects := newLegacyMetadataPointRequest([]string{"projects"})
 	traceStart(ctx, "issue_create")
@@ -164,6 +165,11 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			}
 			data.ViewerRole = role
 		}
+		inputs, err := s.beginIssueCreateInputs(ctx, cloned, &data, input)
+		if err != nil {
+			return err
+		}
+		attempt.inputs = inputs.issueHotInputs
 		var workflowVersions map[string]int64
 		if binding.target.project != "" {
 			workflowVersions, err = binding.workflowVersions(ctx)
@@ -176,14 +182,19 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 			return err
 		}
 		defer tx.Rollback()
-		if input.ProjectID != nil || input.ParentID != nil || input.TemplateID != "" || input.CycleID != nil || input.StateID != nil {
-			if session && tx.dialect != "sqlite" {
+		var refs map[RecordKey]bool
+		if tx.dialect != "sqlite" {
+			if binding.target.project != "" {
 				tx.issueProjectTarget = binding.target.project
 				if err := binding.lockInlineProject(ctx, tx); err != nil {
 					return err
 				}
-			} else if err := lockReferences(ctx, tx, nil, input.ParentID != nil || input.TemplateID != ""); err != nil {
-				return err
+			} else {
+				refs = inputs.createReferences(extra)
+				lockReferences := s.planIssueReferences(workspace, input.CycleID, input.ProjectID, nil, refs, nil)
+				if err := lockReferences(ctx, tx, nil, input.ParentID != nil || input.TemplateID != ""); err != nil {
+					return err
+				}
 			}
 		}
 		verifyFamily, err := lockCreationFamily(ctx, tx, workspace, input.ParentID)
@@ -283,11 +294,10 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 				return fmt.Errorf("issue family exceeds synchronous limit")
 			}
 		}
-		inputs, err := s.loadIssueCreateInputs(ctx, cloned, &data, input)
+		_, err = inputs.finishCreateInputs(ctx, &data)
 		if err != nil {
 			return err
 		}
-		attempt.inputs = inputs.issueHotInputs
 		inputs.install(&data)
 		var point *smallRecordAttempt
 		var expires time.Time
@@ -346,6 +356,11 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		if binding.target.project != "" && (!binding.matches(input) || created.Team.ID != binding.team ||
 			created.Project == nil || created.Project.ID != binding.target.project || created.State.ID != binding.target.state) {
 			return ErrAuthForbidden
+		}
+		if refs != nil {
+			if err := checkCreateReferences(ctx, tx, workspace, refs, extra, previous, changed); err != nil {
+				return err
+			}
 		}
 		if err := lockCallbackCycles(ctx, tx, workspace, input.CycleID, previous, changed); err != nil {
 			return err
@@ -553,6 +568,89 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 		return err
 	}
 	s.publishMutation(ctx, workspace, event, realtime)
+	return nil
+}
+
+func (read *issueCreateInputs) createReferences(extra map[RecordKey]bool) map[RecordKey]bool {
+	refs := maps.Clone(extra)
+	add := func(team, state string, labels []string) {
+		if team == "" {
+			team = read.effective.TeamID
+		}
+		if state == "" {
+			state = read.data.TeamSettings[team].DefaultStateID
+		}
+		if state != "" {
+			refs[RecordKey{"states", state}] = false
+		}
+		for _, id := range labels {
+			refs[RecordKey{"labels", id}] = false
+		}
+	}
+	add(read.effective.TeamID, optionalString(read.effective.StateID), read.effective.LabelIDs)
+	for _, child := range read.children {
+		add(child.TeamID, "", child.LabelIDs)
+	}
+	return refs
+}
+
+func lockCreateReferences(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, held map[RecordKey]bool) error {
+	slices.SortFunc(keys, compareRecordKeys)
+	table, _ := metadataRowLockOrder(tx.dialect)
+	for batch := range slices.Chunk(keys, recordFenceBatch) {
+		where, args := recordFencePredicate(workspace, batch, false)
+		rows, err := tx.QueryContext(ctx, "SELECT field,record_key FROM "+table+" WHERE "+where+" ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+" FOR SHARE", args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var key RecordKey
+			if err := rows.Scan(&key.Kind, &key.ID); err != nil {
+				rows.Close()
+				return err
+			}
+			held[key] = true
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A fallback state or automation can select a different row. Plan it on
+// the next attempt, without taking another metadata lock after numbering.
+func checkCreateReferences(ctx context.Context, tx *sqlTx, workspace string, refs, extra map[RecordKey]bool, previous map[string]domain.Issue, changed []domain.Issue) error {
+	replan := false
+	var stale []metadataRecordKey
+	for _, issue := range changed {
+		if _, existed := previous[issue.ID]; existed {
+			continue
+		}
+		for key := range issueRefKeys(issue) {
+			if key.Kind != "states" && key.Kind != "labels" || key.ID == "" {
+				continue
+			}
+			if held, planned := refs[key]; !planned {
+				extra[key] = false
+				replan = true
+			} else if !held {
+				inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, key.Kind)
+				if err != nil {
+					return err
+				}
+				if !inline {
+					stale = append(stale, metadataRecordKey{key.Kind, key.ID})
+				}
+			}
+		}
+	}
+	if len(stale) != 0 {
+		return &metadataConflictError{keys: stale}
+	}
+	if replan {
+		return ErrConcurrentWrite
+	}
 	return nil
 }
 

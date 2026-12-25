@@ -325,11 +325,11 @@ func (s *SQLiteStore) issueReferenceInstalled(ctx context.Context, workspace str
 	return found, err
 }
 
-func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string, labels ...string) func(context.Context, *sqlTx, []string, bool) error {
-	return s.planIssueReferences(workspace, cycle, project, state, labels, nil)
+func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string) func(context.Context, *sqlTx, []string, bool) error {
+	return s.planIssueReferences(workspace, cycle, project, state, nil, nil)
 }
 
-func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, state *string, labels []string, documents *[]RecordKey) func(context.Context, *sqlTx, []string, bool) error {
+func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, state *string, create map[RecordKey]bool, documents *[]RecordKey) func(context.Context, *sqlTx, []string, bool) error {
 	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
 		if tx.dialect == "sqlite" {
 			return nil
@@ -345,12 +345,18 @@ func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, stat
 				if err := s.lockIssueDocuments(ctx, tx, workspace, moving, documents); err != nil {
 					return err
 				}
-				for batch := range slices.Chunk(slices.Sorted(slices.Values(labels)), recordFenceBatch) {
-					table, order := metadataRowLockOrder(tx.dialect)
-					clause, args := bindList("record_key", batch)
-					if err := lockRows(ctx, tx, "SELECT record_key FROM "+table+" WHERE workspace_key=? AND field='labels' AND "+clause+" ORDER BY "+order+" FOR SHARE", append([]any{workspace}, args...)...); err != nil {
-						return err
+			}
+			if len(create) > 0 && (key.Kind == "projects" || key.Kind == "states") {
+				// Without a project between them, take labels and states together.
+				var keys []RecordKey
+				for ref := range create {
+					beforeProject := ref.Kind == "labels" || optionalString(project) == ""
+					if beforeProject == (key.Kind == "projects") && issueKeyUsable(ref) {
+						keys = append(keys, ref)
 					}
+				}
+				if err := lockCreateReferences(ctx, tx, workspace, keys, create); err != nil {
+					return err
 				}
 			}
 			if !issueKeyUsable(key) {
