@@ -772,6 +772,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeAccountFactorChange(w, r, user) {
 		return false
 	}
+	if r.Method == http.MethodDelete && r.URL.Path == "/api/account" {
+		// Account deletion may already have left the browser's workspace.
+		return true
+	}
 	key := workspaceKey(r)
 	if key == "" && s.authDisabled && r.URL.Path == "/api/workspace/preferences" {
 		if metadata, ok := s.store.WorkspaceSettingsMetadata(""); ok {

@@ -69,6 +69,9 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 		if ctx.Err() != nil {
 			return false
 		}
+		if errors.Is(err, store.ErrWorkspacePurgeCompleted) || errors.Is(s.store.CheckWorkspacePurge(ctx, target), store.ErrWorkspacePurgeCompleted) {
+			return true
+		}
 		// The receipt keeps the step and a short error; the log has the rest.
 		log.Printf("Workspace purge workspace_id=%s: %s: %v", target.ID, step, err)
 		message := step + ": " + err.Error()
@@ -99,25 +102,16 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 	if err := s.deleteWorkspaceObjects(ctx, target, &receipt); err != nil {
 		return fail("objects", err)
 	}
-	// "Download your data" archives of the workspace's people hold its data.
-	// The people are read while the membership rows still name them; their
-	// archives go now and again once the workspace left the catalog, for an
-	// export requested in between.
-	people, err := s.store.WorkspaceUserIDs(ctx, target.ID)
-	if err != nil {
-		return fail("data exports", err)
-	}
-	expireExports := func() bool {
-		deleted, err := s.expirePersonalDataExports(ctx, people)
-		receipt.AddCount("objects.personal_data_exports", deleted)
-		return err == nil || fail("data exports", err)
-	}
-	if !expireExports() {
-		return false
-	}
 	if inCatalog {
+		// Catalog removal expires these exports atomically. Remove their
+		// archives now when possible. Maintenance also finds expired jobs
+		// with an object key after an interrupted pass.
+		people, err := s.store.WorkspaceUserIDs(ctx, target.ID)
+		if err != nil {
+			return fail("data exports", err)
+		}
 		counts := map[string]int64{}
-		err := s.store.RemoveWorkspaceFromCatalog(ctx, target.Key, counts)
+		err = s.store.RemoveWorkspaceFromCatalog(ctx, target, counts)
 		for name, n := range counts {
 			receipt.AddCount(name, n)
 		}
@@ -128,8 +122,10 @@ func (s *server) purgeWorkspace(ctx context.Context, receipt store.WorkspaceDele
 		if err := s.deleteWorkspaceObjects(ctx, target, &receipt); err != nil {
 			return fail("objects", err)
 		}
-		if !expireExports() {
-			return false
+		deleted, err := s.expirePersonalDataExports(ctx, people, true, &target)
+		receipt.AddCount("objects.personal_data_exports", deleted)
+		if err != nil {
+			return fail("data exports", err)
 		}
 	}
 	counts := map[string]int64{}
@@ -186,6 +182,9 @@ func (s *server) deleteWorkspaceObjects(ctx context.Context, target store.Worksp
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if err := s.store.CheckWorkspacePurge(ctx, target); err != nil {
+				return err
+			}
 			if err := storage.Delete(ctx, key); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failed++
 				continue
@@ -216,7 +215,7 @@ func (s *server) deleteWorkspaceCredentials(ctx context.Context, target store.Wo
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	return s.store.DeleteConnectorSecrets(ctx, ids)
+	return s.store.DeleteConnectorSecrets(ctx, target, ids)
 }
 
 // workspaceDeletionView is what the workspace deletion endpoints return:

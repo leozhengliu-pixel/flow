@@ -78,6 +78,7 @@ bounded-activation	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetad
 dialect	./cmd/server	TestAPIKeyAndMCPSettingsRoutes
 dialect	./cmd/server	TestAPIKeyTeamListPatch
 dialect	./cmd/server	TestAccountCallsetRejectsFalseProofs
+dialect	./cmd/server	TestAccountDeletionAfterWorkspaceDeparture
 dialect	./cmd/server	TestAccountDeletionErasesPersonalData
 dialect	./cmd/server	TestAccountNativeIconProducerWitness
 dialect	./cmd/server	TestAccountProductionCallset
@@ -87,6 +88,7 @@ dialect	./cmd/server	TestAccountSettingsAdapter
 dialect	./cmd/server	TestAccountSettingsThemeSync
 dialect	./cmd/server	TestAddingLocksWhoeverAsksFirst
 dialect	./cmd/server	TestAddingToTeamNeedsItsParents
+dialect	./cmd/server	TestAdminFinishesDirectoryMemberErasure
 dialect	./cmd/server	TestAdvancedScheduleTickerDueGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerGolden
 dialect	./cmd/server	TestAdvancedScheduleTickerLargeInlineReloadedGolden
@@ -375,10 +377,18 @@ dialect	./cmd/server	TestEscapedTeamAuthorizationGolden
 dialect	./cmd/server	TestEscapedTeamFamilyBoundary
 dialect	./cmd/server	TestExportCompletionSourceHold
 dialect	./cmd/server	TestExportNamespaceSourceDifferential
+dialect	./cmd/server	TestExportRecoveryAfterRestart
+dialect	./cmd/server	TestExportRecoveryConcurrentCompletion
+dialect	./cmd/server	TestExportRecoveryRecentPage
+dialect	./cmd/server	TestExportRecoveryRemoval
+dialect	./cmd/server	TestExportRecoveryRetryAge
+dialect	./cmd/server	TestExportRecoveryStalePeer
+dialect	./cmd/server	TestExportRecoveryWriteFailures
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
+dialect	./cmd/server	TestFinishedErasureStaysFinished
 dialect	./cmd/server	TestFirstStoredSettings
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
@@ -537,12 +547,14 @@ dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMemberChangesReconcileApplicationWebhooks
 dialect	./cmd/server	TestMemberDirectoryAllocationSample
 dialect	./cmd/server	TestMemberDirectoryDifferential
+dialect	./cmd/server	TestMemberErasureResumesAtEachCommit
 dialect	./cmd/server	TestMembershipAuthorizationGolden
 dialect	./cmd/server	TestMentionDifferential
 dialect	./cmd/server	TestMentionFailureIsNotInvalidOldState
 dialect	./cmd/server	TestMessagePointDifferential
 dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestMissedChangesReachEveryStream
+dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
@@ -1226,7 +1238,9 @@ dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
+dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey
+dialect	./cmd/server	TestWorkspacePurgeResumesOnStalePeer
 dialect	./cmd/server	TestWorkspaceRenameBack
 dialect	./cmd/server	TestWorkspaceRenameOnce
 dialect	./cmd/server	TestWorkspaceRenamePreservesColdRecordsAfterReopen
@@ -1257,6 +1271,8 @@ dialect	./internal/store	TestAccountJoinedDefaultsAndSort
 dialect	./internal/store	TestAccountLiteralCountErrorsAndNativeValues
 dialect	./internal/store	TestAccountOrphanAndBodyGrowth
 dialect	./internal/store	TestAccountOutputTransferAndBorrowedValues
+dialect	./internal/store	TestAccountWorkspaceChecksAfterPeerRename
+dialect	./internal/store	TestAccountWorkspaceChecksLoadPeerCreations
 dialect	./internal/store	TestActorRetryIsolation
 dialect	./internal/store	TestActorRoleReadUnderTheStoreLock
 dialect	./internal/store	TestActualDeliveryWriterWarmReload
@@ -1385,6 +1401,7 @@ dialect	./internal/store	TestCapturedLogicalSourceLargeAndCancelled
 dialect	./internal/store	TestCapturedLogicalSourceRetainedGeneration
 dialect	./internal/store	TestCapturedLogicalSourceWarmAndReloaded
 dialect	./internal/store	TestCatalogNumberGrammar
+dialect	./internal/store	TestCatalogRemovalRetriesOutsideWorkspaceLocks
 dialect	./internal/store	TestCatalogScalarEOF
 dialect	./internal/store	TestCatalogScalarInvalidEOF
 dialect	./internal/store	TestCatalogScalarOtherBranches
@@ -1478,6 +1495,9 @@ dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
 dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot
 dialect	./internal/store	TestDirectorySyncLocksTeamMembersBeforeChanges
 dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
+dialect	./internal/store	TestDirectoryTeamSyncAfterPeerCatalogRemoval
+dialect	./internal/store	TestDirectoryTeamSyncAfterPeerRename
+dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound
 dialect	./internal/store	TestDiscussionInputsLiteralReferences
@@ -1508,6 +1528,7 @@ dialect	./internal/store	TestDocumentSaveStaleInstalledSourceRefusesScopedWriter
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestEditorWorkBudget
 dialect	./internal/store	TestEditorWorkLifetime
+dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
 dialect	./internal/store	TestExpiredTeamPolicyParentLease
 dialect	./internal/store	TestExpiredTeamPolicySelectedBudget
@@ -1857,6 +1878,8 @@ dialect	./internal/store	TestLoopRunStampReadsCurrentVersions
 dialect	./internal/store	TestLoopRunStartReadLifetimes
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
+dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
+dialect	./internal/store	TestMembershipWriteUnconfirmedCommit
 dialect	./internal/store	TestMetadataCommitStampFailures
 dialect	./internal/store	TestMetadataCommitStampGuard
 dialect	./internal/store	TestMetadataCommitStampPublication
@@ -1913,11 +1936,14 @@ dialect	./internal/store	TestParentMapCancellationAndRelease
 dialect	./internal/store	TestParentMapClosedEligibility
 dialect	./internal/store	TestParentNativeNULDifferential
 dialect	./internal/store	TestParentSQLStageDeclaration
+dialect	./internal/store	TestPasswordResetCommitsWithChatRevocation
+dialect	./internal/store	TestPasswordResetCommitsWithToken
 dialect	./internal/store	TestPayloadWorkDenseJSON
 dialect	./internal/store	TestPayloadWorkEncodingBounds
 dialect	./internal/store	TestPayloadWorkPreflight
 dialect	./internal/store	TestPayloadWorkProducerDifferential
 dialect	./internal/store	TestPeerFixtureSQLitePath
+dialect	./internal/store	TestPendingPurgeReservesWorkspaceKey
 dialect	./internal/store	TestPersistIssueMetadataCallset
 dialect	./internal/store	TestPersonalErasureUsesResidentIdentity
 dialect	./internal/store	TestPersonalLeakCheckUsesResidentIdentity
@@ -2002,6 +2028,7 @@ dialect	./internal/store	TestPulseScheduleReadSource
 dialect	./internal/store	TestPurgeLifecycleDifferential
 dialect	./internal/store	TestPurgeMeasurement
 dialect	./internal/store	TestPurgeMissingAndCancellation
+dialect	./internal/store	TestPurgeTargetAfterPeerKeyReuse
 dialect	./internal/store	TestRawLogicalRecoveryCancellationAndQuotas
 dialect	./internal/store	TestRawLogicalRecoveryJSONFixedZones
 dialect	./internal/store	TestRawLogicalRecoveryLegalLargeRecord
@@ -2086,6 +2113,7 @@ dialect	./internal/store	TestSCIMGroupAccountIDCase
 dialect	./internal/store	TestSCIMGroupLockedLists
 dialect	./internal/store	TestSCIMGroupReadAfterCommit
 dialect	./internal/store	TestSCIMGroupReadBatches
+dialect	./internal/store	TestSCIMGroupRechecksResolvedAdditions
 dialect	./internal/store	TestSCIMGroupRoleRollback
 dialect	./internal/store	TestSCIMGuestInvitationWithoutTeam
 dialect	./internal/store	TestSCIMInvitationEffectiveRole
@@ -2702,6 +2730,10 @@ dialect	./internal/store	TestWorkflowWriterKernelBoundary
 dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
+dialect	./internal/store	TestWorkspacePurgeAndRenameOrder
+dialect	./internal/store	TestWorkspacePurgeOverlappingPostgresBatches
+dialect	./internal/store	TestWorkspacePurgePeerFinishesDuringRows
+dialect	./internal/store	TestWorkspacePurgePostgresUpdatedRow
 dialect	./internal/store	TestWorkspaceReloadCanceledAtCommit
 dialect	./internal/store	TestWorkspaceRenameCleanupKeepsCurrentRevisions
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder

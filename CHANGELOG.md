@@ -12,10 +12,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Administrators outside an archived private team need a separate grant to read its documents, including in the trash. Membership in an archived team no longer grants editing rights.
 - For team-scoped keys, only team grants in scope count toward the editing role. Reads are unchanged. When owners save a workspace document without edits, the receipt confirms that nothing changed.
 - Administrators outside a private team need the appropriate permission to edit, comment on, share, restore or delete its documents. A view grant stays view-only.
+- Workspace exports resume after an interruption. If an export still fails, you can retry it.
+- A password reset link works until the new password is saved and can be used only once.
+- Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
+- You can retry an interrupted erasure to finish removing personal data.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
 - The directory waits for activation before inviting an existing account. It saves the account, profile, membership and any invitation together before sending email.
+- Directory updates check that the workspace still exists and that people added to a group still belong to its directory.
 - Directory group updates now match the same account IDs as directory user lookups. External IDs still require an exact match.
 - Directory group audits show the members and roles each update actually changed, including changes made after a role mapping is edited.
 - When you accept an invitation, you join the workspace. Of the invited teams, you join only those the sender can still add you to. A guest invitation from a person stays pending if none of its teams are available. Guests invited by the directory can join before their teams sync.
