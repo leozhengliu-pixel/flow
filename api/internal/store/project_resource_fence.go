@@ -304,6 +304,9 @@ func (f *projectResourceFence) authorize(ctx context.Context, a *smallRecordAtte
 		}
 		live, err := a.store.apiKeyAuthenticationByID(keyCtx, a.workspace, key.ID, credential.approved, func(home, client string) error {
 			stamp, err := readMetadataStamp(keyCtx, a.tx, home)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrConcurrentWrite
+			}
 			if err != nil {
 				return err
 			}
@@ -431,6 +434,41 @@ func (f *projectResourceFence) authorizeTeams(ctx context.Context, a *smallRecor
 	return nil
 }
 
+// Lock the project's epoch and any foreign registration in workspace ID
+// order. Creation and directory insertion can advance the local epoch.
+func (f *projectResourceFence) lockProjectEpochs(ctx context.Context, a *smallRecordAttempt, exclusive bool) error {
+	homeFirst := f.registration != nil && f.registration.workspaceID < a.base.workspaceID
+	if homeFirst {
+		if err := f.lockRegistration(ctx, a); err != nil {
+			return err
+		}
+	}
+	if !f.epoch.Valid {
+		if err := a.reserveAuthorizationEpoch(ctx, exclusive); err != nil {
+			return err
+		}
+		f.epoch.Valid = true
+	}
+	lock := a.shareLock
+	if exclusive {
+		lock = a.lock
+	}
+	epoch, err := a.authorizationEpoch(ctx, lock)
+	if err != nil {
+		return err
+	}
+	if !epoch.Valid && f.project.ID != "" {
+		return ErrRecordJournalCoverage
+	}
+	if epoch != f.epoch {
+		return ErrConcurrentWrite
+	}
+	if !homeFirst {
+		return f.lockRegistration(ctx, a)
+	}
+	return nil
+}
+
 // A registration can be owned by another workspace. Its policy changes
 // independently of the project. Fail fast on lock contention so opposite
 // cross-workspace operations cannot wait on each other's policy rows.
@@ -451,8 +489,19 @@ func (f *projectResourceFence) lockRegistration(ctx context.Context, a *smallRec
 	if err != nil {
 		return err
 	}
-	if !epoch.Valid {
-		return ErrRecordJournalCoverage
+	if !epoch.Valid && !r.epoch.Valid {
+		// INSERT has no NOWAIT. Release this attempt's locks, reserve zero
+		// only for a live home, then recheck the registration on retry.
+		if err := a.tx.Rollback(); err != nil {
+			return err
+		}
+		short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		if _, err := a.tx.database.ExecContext(short, `INSERT INTO workspace_authz_epochs(workspace_id,epoch)
+			SELECT workspace_id,0 FROM workspace_states WHERE workspace_id=? ON CONFLICT(workspace_id) DO NOTHING`, r.workspaceID); err != nil && short.Err() == nil {
+			return err
+		}
+		return ErrConcurrentWrite
 	}
 	if epoch != r.epoch {
 		return ErrConcurrentWrite
@@ -474,6 +523,9 @@ func (f *projectResourceFence) lockRegistration(ctx context.Context, a *smallRec
 		return ErrConcurrentWrite
 	}
 	stamp, err := readMetadataStamp(check, a.tx, home)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConcurrentWrite
+	}
 	if err != nil {
 		return err
 	}
@@ -600,31 +652,7 @@ func (f *projectResourceFence) lockPolicy(ctx context.Context, a *smallRecordAtt
 			if err := a.store.lockWriteAuthority(ctx, a.tx, authority, mode); err != nil {
 				return err
 			}
-		} else {
-			if !f.epoch.Valid {
-				// A locking SELECT cannot protect a missing epoch. Reserve the
-				// initial value and then check the winner of a simultaneous insert.
-				if err := a.reserveAuthorizationEpoch(ctx, inserting); err != nil {
-					return err
-				}
-				f.epoch.Valid = true
-			}
-			epochLock := a.shareLock
-			if inserting {
-				epochLock = a.lock
-			}
-			epoch, err := a.authorizationEpoch(ctx, epochLock)
-			if err != nil {
-				return err
-			}
-			if !epoch.Valid {
-				return ErrRecordJournalCoverage
-			}
-			if epoch != f.epoch {
-				return ErrConcurrentWrite
-			}
-		}
-		if err := f.lockRegistration(ctx, a); err != nil {
+		} else if err := f.lockProjectEpochs(ctx, a, inserting); err != nil {
 			return err
 		}
 		// Time-based expiry need not advance the epoch while the callback
