@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- On standalone SQLite servers, comment, project and document writes can prepare while searches occupy both snapshot connections.
 - On standalone SQLite servers, edits take priority over queued background transactions on the single writer and report a retry delay when admission times out.
 - Issue and comment creation reserve the SQLite writer on contention retries and return a retry delay when it remains busy.
 - Interrupted account settings reads release their snapshot and memory budget.

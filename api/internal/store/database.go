@@ -1087,14 +1087,15 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 			return tx, err
 		}
 	}
-	if d.snapshots != nil && options != nil && options.ReadOnly && (d.useSQLiteSnapshots || d.isSQLiteSearchRead(ctx)) {
+	writeSnapshot := options == sqliteWriteSnapshot
+	if d.snapshots != nil && !writeSnapshot && options != nil && options.ReadOnly && (d.useSQLiteSnapshots || d.isSQLiteSearchRead(ctx)) {
 		pool = d.snapshots
 	}
 	timing := telemetry.Begin(ctx, telemetry.SQLBegin)
 	var tx *sql.Tx
 	var release func()
 	var err error
-	if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (options == nil || !options.ReadOnly) {
+	if d.dialect == "sqlite" && pool == d.DB && !d.sqliteCoordinated.Load() && (writeSnapshot || options == nil || !options.ReadOnly) {
 		tx, release, err = d.beginSQLiteWrite(ctx, options)
 	} else {
 		tx, err = beginBuildPoolTx(ctx, pool, options)

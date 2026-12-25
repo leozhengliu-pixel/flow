@@ -241,7 +241,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "6a5385e21ca847b4778f3a254b3f706a91d7e2ddb9e1373dc13ecec4f29e7b3e",
 		"authz_epoch.go":                                      "65613ae21105e23773e2d75e279b64adf8dc9ecc6f5ea2628ce26ec1600261a4",
 		"content_records.go":                                  "9a8ca95df81105e0c9700950412d7a89db46a613eb05a8bf36a379609322484e",
-		"database.go":                                         "312fa0bd5900fae94c267b75a029c630f6813e141e0c3a186ec53055b639e09c",
+		"database.go":                                         "a3029ac30c61d4de7564a79e5802c44fe3a87e8da30e2962c6abece12334399d",
 		"issue_access_metadata.go":                            "6fe2f09b982f1af4191187c89be87b3f6d48b297988e939460796215903d3991",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "ec4136e119c8e29789c4c65753fa736a3870fec913e5031f7e9d940d8e795d67",
@@ -394,7 +394,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// transaction stays with the attempt. The committed overlay derives its
 		// lookup indexes from the source it retains, and that source is
 		// released with the installation.
-		"document_save_record_fence.go": "f0b70cd538d40841a8ade4eb01af1b1c9210e422b5b9c2a2d98f3c9c63f4208b",
+		"document_save_record_fence.go": "c0b80e1fbfb9a6c270557ef97bd1cc0f02172bba21c20bb07977c1a51c7cea83",
 		// The reader closes before the callback, and only the committed
 		// overlay can acquire a retained logical source.
 		// Authority exports only workspace ID and epoch for the session handoff.
@@ -422,7 +422,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_progress_read.go": "19eb0fe6a37de0e331c7aa0a63f87fc783c92732ab78dbacc61ad89421d3c8bd",
 		// Project resource authorization and final session validation use
 		// only the attempt's SQL reader. Neither context escapes to the callback.
-		"project_create_fence.go": "5284217fa380192afc232446a5de24138a1e968ab9a370e8d0fd3f1762df4ec8",
+		"project_create_fence.go": "0fb420652716ff8602308ea18cb69fd380deef3d054a57b47675d38ebc4f4b5b",
 		// Summary preparation uses the same pinned reader for three session fields. No new borrowed reader is introduced.
 		// Only a summary read in the same fixed snapshot reuses the SQL revision. No source ownership or publication changes.
 		// The person an agent run acts for is read through the attempt's own

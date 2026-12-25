@@ -34,7 +34,7 @@ func (a *smallRecordAttempt) archiveProjectBatch(ctx context.Context, event stri
 	if err := a.tx.Rollback(); err != nil {
 		return true, err
 	}
-	read, err := a.store.db.BeginTx(ctx, metadataReadOptions(a.tx.dialect))
+	read, err := a.store.db.BeginTx(ctx, a.store.writeSnapshotOptions())
 	if err != nil {
 		return true, err
 	}

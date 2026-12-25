@@ -254,7 +254,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		traceLoadMark(ctx, "actor")
 		options := s.recordTxOptions()
 		if snapshot {
-			options = metadataReadOptions(s.dialect)
+			options = s.writeSnapshotOptions()
 		}
 		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
