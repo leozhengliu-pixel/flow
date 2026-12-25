@@ -261,7 +261,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		if resolve := teamIssueCascadeFromContext(ctx); resolve != nil && eventType == "team.settings_updated" {
 			var issues []domain.Issue
 			var err error
-			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next))
+			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), &snap)
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
 				rollbackTeamMutation(&next, &snap, snap.hintID)
