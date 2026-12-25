@@ -828,7 +828,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		if !s.pinIssueRead(w, r, key) {
 			return false
 		}
-	} else if !editorSave && key != "" {
+	} else if !editorSave {
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the workspace's committed state.
 		if !s.requireCurrentWorkspace(w, r, key) {

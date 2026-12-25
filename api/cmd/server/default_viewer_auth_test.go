@@ -135,6 +135,35 @@ func TestDefaultViewerAuthenticationDifferential(t *testing.T) {
 			t.Fatal("paired default viewer oracles differ")
 		}
 		decoy := nativeUser(f.data.Viewer, "decoy")
+		t.Run("expired-account-requests", func(t *testing.T) {
+			cold, scope := store.WithColdScope(t.Context(), "GET /api/account/bootstrap")
+			defer scope.Close()
+			legacy, err := repo.ColdRequestView(cold, f.data.Workspace.URLKey)
+			if err != nil || legacy == nil || legacy.BoundedMetadataEnabled() {
+				t.Fatalf("expected ordinary store: %v", err)
+			}
+			result := defaultViewerAuthAuthenticate(t, legacy, legacy.DefaultViewer(), decoy, "/api/sw120-viewer", "", "", true)
+			if result.Code != http.StatusServiceUnavailable || result.Called {
+				t.Fatalf("canceled ordinary viewer: status=%d handler=%t", result.Code, result.Called)
+			}
+			expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			for _, source := range []*store.SQLiteStore{legacy, view} {
+				service := &server{store: source}
+				for _, route := range []struct{ method, path, workspace string }{
+					{http.MethodGet, "/api/account/bootstrap", ""},
+					{http.MethodPost, "/api/workspaces", f.data.Workspace.URLKey},
+					{http.MethodPost, "/api/invitations/accept", ""},
+				} {
+					r := httptest.NewRequestWithContext(expired, route.method, route.path, nil)
+					r.Header.Set("X-Workspace-Key", route.workspace)
+					w := httptest.NewRecorder()
+					if service.authorizeWorkspaceRequest(w, r, f.data.Viewer) || w.Code != http.StatusServiceUnavailable {
+						t.Errorf("bounded=%t expired %s: status=%d", source.BoundedMetadataEnabled(), route.path, w.Code)
+					}
+				}
+			}
+		})
 		for _, test := range []struct {
 			name, path, workspace, authorization string
 			canceled                             bool
