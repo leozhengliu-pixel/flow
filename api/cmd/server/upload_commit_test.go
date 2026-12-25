@@ -23,6 +23,7 @@ type uploadCommitStorage struct {
 	objectstore.Store
 	key          string
 	unbounded    bool
+	putErr       error
 	afterPut     func()
 	beforeDelete func(string)
 }
@@ -34,6 +35,7 @@ func (o *uploadCommitStorage) Put(ctx context.Context, key string, body io.Reade
 		if o.afterPut != nil {
 			o.afterPut()
 		}
+		err = o.putErr
 	}
 	return n, err
 }
@@ -185,14 +187,18 @@ func TestPreparedUploadCommit(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			s.receiveFileUpload(w, httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader("file")), name, "asset")
-			if w.Code != http.StatusConflict {
+			want := http.StatusConflict
+			if name == "cancelled" {
+				want = http.StatusNoContent
+			}
+			if w.Code != want {
 				t.Errorf("status=%d", w.Code)
 			}
 			saved, err := s.store.FileUpload(t.Context(), u.ID)
-			if err != nil || (saved.Status == store.FileUploadCompleted) != (name == "lost") {
+			if err != nil || saved.Status != store.FileUploadCompleted {
 				t.Errorf("status=%s err=%v", saved.Status, err)
 			}
-			objects.check(t, u.ObjectKey, name == "lost")
+			objects.check(t, u.ObjectKey, true)
 		})
 	}
 }
@@ -326,5 +332,78 @@ func TestUploadCommitLog(t *testing.T) {
 	}
 	if got := logs.String(); strings.Contains(got, "private") || strings.Count(got, "workspace=workspace-key") != 4 {
 		t.Fatal("unexpected upload log fields")
+	}
+}
+
+func TestCodingArtifactUploadCommit(t *testing.T) {
+	for _, name := range []string{"cancelled", "put", "lookup", "missing", "refused"} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureServerLogs(t)
+			env := artifactTestEnvForStore(t, selectedFixtureStore(t))
+			s := env.server
+			storage, err := s.storage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			objects := &uploadCommitStorage{Store: storage}
+			s.objectStore = objects
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			artifact := domain.CodingArtifact{ID: codingArtifactID("s1", "retry"), SessionID: "s1"}
+			objects.afterPut = func() {
+				switch name {
+				case "cancelled":
+					cancel()
+				case "refused":
+					s.store.SetWriteCommitForTesting(t, false, func() error { return store.ErrAuthForbidden }, nil, false)
+				case "put", "lookup":
+					// Another request finishes after this one listed the session.
+					if err := s.store.AddCodingArtifact(t.Context(), env.workspace, artifact, objects.key); err != nil {
+						t.Fatal(err)
+					}
+					if name == "lookup" {
+						if err := s.store.CloseDatabasePoolForTesting(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			if name == "put" || name == "missing" {
+				objects.putErr = io.ErrUnexpectedEOF
+			}
+			w := env.uploadContext(t, ctx, uploadFields{token: "fcs_session", kind: "screenshot", label: "Before", clientID: "retry", file: testPNG})
+			if name == "cancelled" {
+				_, key, err := s.store.CodingArtifact(t.Context(), env.workspace, artifact.SessionID, artifact.ID)
+				if err != nil || key != objects.key || w.Code != http.StatusCreated {
+					t.Errorf("status=%d key=%q err=%v", w.Code, key, err)
+				}
+			} else if w.Code < 400 {
+				t.Errorf("status=%d", w.Code)
+			}
+			if name == "put" || name == "lookup" {
+				if !strings.Contains(logs.String(), objects.key) || !strings.Contains(logs.String(), "workspace="+env.workspace) {
+					t.Error("missing retained artifact log")
+				}
+			}
+			objects.check(t, objects.key, name != "missing" && name != "refused")
+		})
+	}
+}
+
+func TestUploadCommitRetryAfter(t *testing.T) {
+	for _, cause := range []error{store.ErrDatabaseWriteBusy, driver.ErrBadConn, store.ErrWriteLockBusy, store.ErrMetadataWorkBudget} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			writeStoreFailure(w, errors.Join(store.ErrCommitOutcomeUnknown, cause), "failure")
+			_, err := mcpHandlerResult(w)
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || strings.Contains(w.Body.String(), "not saved") || err == nil || strings.Contains(err.Error(), "not saved") {
+				t.Errorf("status=%d header=%v body=%s tool=%v", w.Code, w.Header(), w.Body, err)
+			}
+			w = httptest.NewRecorder()
+			writeStoreFailure(w, cause, "failure")
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Error("missing retry delay on refusal")
+			}
+		})
 	}
 }

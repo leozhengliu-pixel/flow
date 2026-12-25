@@ -28,12 +28,25 @@ func TestUploadRecordCommit(t *testing.T) {
 		}
 		return driver.ErrBadConn
 	}, false)
-	if err := f.AddCodingArtifact(ctx, workspace, artifact, artifact.ID); !errors.Is(err, driver.ErrBadConn) || !errors.Is(err, ErrCommitOutcomeUnknown) {
+	if err := f.AddCodingArtifact(ctx, workspace, artifact, artifact.ID); err != nil {
 		t.Errorf("artifact: %v", err)
 	}
 	if _, key, err := f.CodingArtifact(ctx, workspace, artifact.SessionID, artifact.ID); err != nil || key != artifact.ID {
 		t.Errorf("stored artifact: %v", err)
 	}
+	t.Run("missing", func(t *testing.T) {
+		f.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			return driver.ErrBadConn
+		}, false)
+		missing := artifact
+		missing.ID = idgen.New("artifact_")
+		if err := f.AddCodingArtifact(ctx, workspace, missing, missing.ID); !errors.Is(err, driver.ErrBadConn) || !errors.Is(err, ErrCommitOutcomeUnknown) {
+			t.Fatalf("missing artifact: %v", err)
+		}
+	})
 	if err := f.FinishPersonalDataExport(ctx, item.ID, item.ID, 4, "", now, now.Add(time.Hour)); !errors.Is(err, driver.ErrBadConn) || !errors.Is(err, ErrCommitOutcomeUnknown) {
 		t.Errorf("export: %v", err)
 	}
@@ -55,7 +68,7 @@ func TestUploadCommitAttempts(t *testing.T) {
 		}
 		return (&sqlTx{Tx: tx, ctx: ctx}).Commit()
 	}, nil)
-	if calls != 1 || !errors.Is(err, failure) || !errors.Is(err, ErrCommitOutcomeUnknown) {
+	if calls != 1 || errors.Is(err, ErrDatabaseWriteBusy) || !errors.Is(err, failure) || !errors.Is(err, ErrCommitOutcomeUnknown) {
 		t.Fatalf("attempts=%d err=%v", calls, err)
 	}
 }
