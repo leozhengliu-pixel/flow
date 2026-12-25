@@ -19,6 +19,30 @@ func (s *SQLiteStore) ProjectDirectoryScope(access AccessContext) (IssueRecordAc
 	return issueAccessFromPolicy(p.metadata, p.principal, role), role, nil
 }
 
+// CountProjectPage fills an already selected page before its live access check.
+func (s *SQLiteStore) CountProjectPage(ctx context.Context, access AccessContext, projects []domain.Project) error {
+	if len(projects) == 0 {
+		return nil
+	}
+	scope, _, err := s.ProjectDirectoryScope(access)
+	if err != nil {
+		return err
+	}
+	p := access.policy
+	query := IssueRecordQuery{Workspace: p.workspace, Access: &scope}
+	if p.selected() {
+		// Keep an empty selection distinct from unrestricted team access.
+		query.AllowedTeamIDs = append([]string{}, p.key.TeamIDs...)
+	}
+	if held, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && held.database == s.db {
+		if held.workspace != query.Workspace || held.reader == nil {
+			return ErrResourceAccessChanged
+		}
+		return refreshProjectPageIssueCounts(ctx, held.reader, query, projects)
+	}
+	return s.RefreshProjectPageIssueCounts(ctx, query, projects)
+}
+
 // ProjectDirectoryMetadata projects the same SQL generation for team
 // visibility, project filters, and page content. Bounded callers use it only
 // for compatibility lookup in the cold lane.
