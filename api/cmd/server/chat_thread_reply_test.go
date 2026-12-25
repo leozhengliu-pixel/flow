@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -110,7 +111,12 @@ func TestChatThreadReplyDifferential(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.EnsureWorkspaceMembership(t.Context(), database.workspaceID, actor.ID); err != nil {
+				err = repo.EnsureWorkspaceMembership(t.Context(), database.workspaceID, actor.ID)
+				if errors.Is(err, store.ErrAuthForbidden) {
+					// The previous pair suspended this member.
+					err = repo.ResumeMember(t.Context(), database.workspaceID, actor.ID)
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 				onTeam := test.mode != "viewer" && test.mode != "private-outsider"
