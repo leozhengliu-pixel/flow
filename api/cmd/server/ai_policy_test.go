@@ -404,41 +404,69 @@ func TestEveryModelCallerHasAnAIPolicyEntryPoint(t *testing.T) {
 }
 
 func TestWorkspaceAIPolicyRoleReadFailure(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
-		f := resourceAccessScaleFixture(t, repo)
-		workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
-		s := &server{store: repo}
-		s.agent.Enabled = true
-		if err := s.workspaceAIPolicy(t.Context(), workspace, "absent"); !errors.Is(err, store.ErrAuthForbidden) {
-			t.Fatalf("missing member: %v", err)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	config.AuthorizationStatementTimeout = time.Second
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	workspace, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+	s := &server{store: repo}
+	s.agent.Enabled = true
+	if err := s.workspaceAIPolicy(t.Context(), workspace, "absent"); !errors.Is(err, store.ErrAuthForbidden) {
+		t.Fatalf("missing member: %v", err)
+	}
+	cancelRoleRead := func() context.Context {
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		return store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.Contains(query, "role,status FROM workspace_memberships") {
+				cancel()
+			}
+			if strings.Contains(query, "DELETE FROM post_commit_jobs") {
+				t.Error("tried to finish triage after an interrupted role check")
+			}
+		})
+	}
+	if err := s.workspaceAIPolicy(cancelRoleRead(), workspace, user); !errors.Is(err, context.Canceled) {
+		t.Errorf("interrupted role check: %v", err)
+	}
+	job := store.PostCommitJob{Workspace: workspace, UserID: user, RecoveryTeamID: "team"}
+	if err := s.runCommittedTriage(cancelRoleRead(), job); !errors.Is(err, context.Canceled) {
+		t.Errorf("triage did not return the read error: %v", err)
+	}
+	principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: user})
+	queued, created, err := repo.EnqueueAgentRun(t.Context(), store.AgentRunInput{
+		WorkspaceKey: workspace, SessionID: user, Kind: store.AgentRunKindBackground,
+		Principal: principal, NotBefore: time.Unix(1, 0),
+	})
+	if err != nil || !created {
+		t.Fatal("enqueue policy run", err)
+	}
+	claim := store.AgentRunClaim{Owner: "policy-worker", Free: map[int]int{3: 1}, Now: time.Now(), Lease: time.Minute}
+	claimed, err := repo.ClaimAgentRuns(t.Context(), claim)
+	if err != nil || len(claimed) != 1 || claimed[0].ID != queued.ID {
+		t.Fatal("claim policy run", err)
+	}
+	// Expire only the authorization statement. The worker can still finish
+	// its leased row with the same context.
+	reached := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if strings.Contains(query, "role,status FROM workspace_memberships") {
+			reached = true
+			<-time.After(config.AuthorizationStatementTimeout + 50*time.Millisecond)
 		}
-		cancelRoleRead := func() context.Context {
-			ctx, cancel := context.WithCancel(t.Context())
-			t.Cleanup(cancel)
-			return store.WithSQLStatementObserver(ctx, func(query string) {
-				if strings.Contains(query, "role,status FROM workspace_memberships") {
-					cancel()
-				}
-				if strings.Contains(query, "DELETE FROM post_commit_jobs") {
-					t.Error("tried to finish triage after an interrupted role check")
-				}
-			})
-		}
-		if err := s.workspaceAIPolicy(cancelRoleRead(), workspace, user); !errors.Is(err, context.Canceled) {
-			t.Errorf("interrupted role check: %v", err)
-		}
-		job := store.PostCommitJob{Workspace: workspace, UserID: user, RecoveryTeamID: "team"}
-		if err := s.runCommittedTriage(cancelRoleRead(), job); !errors.Is(err, context.Canceled) {
-			t.Errorf("triage did not return the read error: %v", err)
-		}
-		logs := captureServerLogs(t)
-		principal, _ := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: user})
-		run := store.AgentRun{ID: "pending", WorkspaceKey: workspace, Principal: principal}
-		if got := s.aiPolicyClaimedRuns(cancelRoleRead(), "worker", []store.AgentRun{run}); len(got) != 0 || strings.Contains(logs.String(), "refused by workspace AI policy") {
-			t.Error("interrupted policy check must neither dispatch nor fail the run")
-		}
-		if got := s.aiPolicyClaimedRuns(t.Context(), "worker", []store.AgentRun{run}); len(got) != 1 {
-			t.Error("an active member's run should pass the next policy check")
-		}
+	})
+	logs := captureServerLogs(t)
+	if got := s.aiPolicyClaimedRuns(ctx, claim.Owner, claimed); !reached || len(got) != 0 || strings.Contains(logs.String(), "refused by workspace AI policy") {
+		t.Error("interrupted policy check must neither dispatch nor fail the run")
+	}
+	run, err := repo.AgentRun(ctx, queued.ID)
+	if err != nil || run.Status != store.AgentRunLeased || run.LeaseOwner != claim.Owner || run.FinishedAt != 0 {
+		t.Fatalf("interrupted policy check left status %q, finished %d, err=%v", run.Status, run.FinishedAt, err)
+	}
+	if got := s.aiPolicyClaimedRuns(t.Context(), claim.Owner, []store.AgentRun{run}); len(got) != 1 {
+		t.Error("an active member's run should pass the next policy check")
+	}
+	if _, err := repo.FinishAgentRun(ctx, run.ID, claim.Owner, store.AgentRunResult{Status: store.AgentRunDone}, time.Now()); err != nil {
+		t.Fatal("finish policy run", err)
 	}
 }
