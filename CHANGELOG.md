@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The online list now removes people whose connections expired while someone was joining.
 - The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
+- Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
 - When you retry a failed workflow, Flow skips actions it recorded as complete, even after a later run on another issue. Older runs without that record may repeat actions.
 - Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
