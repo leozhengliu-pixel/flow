@@ -261,6 +261,8 @@ type applicationReconcileKey struct {
 }
 
 type applicationReconcile struct {
+	mu      sync.Mutex
+	changed bool // A fresh change arrived while waiting.
 	waiting atomic.Bool
 	stopped atomic.Bool
 	// started is written and read by the holder of waiting only.
@@ -283,18 +285,22 @@ func (s *server) queueApplicationWebhookReconcile(workspace string, members bool
 	s.scheduleApplicationWebhooks([]string{workspace}, members, false)
 }
 
-// A retry shares the waiting member pass of each affected workspace. Even a
-// failed sweep starts only one worker and builds only one fresh client index.
+// A retry uses one worker and one fresh index for the failed batch. Changes
+// during its delay share a subsequent pass with their own retry allowance.
 func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool) {
 	var pending []*applicationReconcile
 	workspaces := make([]string, 0, len(keys))
 	for _, workspace := range keys {
 		value, _ := s.webhookReconciles.LoadOrStore(applicationReconcileKey{workspace, members}, &applicationReconcile{})
 		next := value.(*applicationReconcile)
+		next.mu.Lock()
 		if !next.waiting.Swap(true) {
 			pending = append(pending, next)
 			workspaces = append(workspaces, workspace)
+		} else if !retry {
+			next.changed = true
 		}
+		next.mu.Unlock()
 	}
 	if len(pending) == 0 {
 		return
@@ -304,8 +310,15 @@ func (s *server) scheduleApplicationWebhooks(keys []string, members, retry bool)
 			if started.IsZero() && !retry && !next.stopped.Swap(true) {
 				log.Printf("Application webhooks workspace=%s: deferred to startup: %v", workspaces[i], errServerShutdown)
 			}
+			next.mu.Lock()
+			again := retry && next.changed && !started.IsZero()
+			next.changed = false
 			next.started = started
 			next.waiting.Store(false)
+			next.mu.Unlock()
+			if again {
+				s.queueApplicationWebhookReconcile(workspaces[i], true)
+			}
 		}
 	}
 	if !s.goBackground(func(ctx context.Context) {
