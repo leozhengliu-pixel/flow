@@ -569,6 +569,37 @@ func TestStandaloneEventReceiverStatements(t *testing.T) {
 	}
 }
 
+func TestCommentRangeStaysOutOfJSON(t *testing.T) {
+	encode := func(value any) json.RawMessage {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	public := domain.DomainEvent{
+		ID: "event", Type: "comment.created", AggregateID: "issue",
+		Payload: json.RawMessage(`{"commentId":"reply"}`), CreatedAt: time.Unix(100, 0).UTC(),
+	}
+	routed := public
+	routed.CommentRange = &domain.CommentReceiverRange{EventID: public.ID, WorkspaceID: "workspace", From: 41, Through: 43}
+	for _, tc := range []struct {
+		name  string
+		value func(domain.DomainEvent) any
+	}{
+		{"event", func(e domain.DomainEvent) any { return e }},
+		{"pointer", func(e domain.DomainEvent) any { return &e }},
+		{"list", func(e domain.DomainEvent) any { return []domain.DomainEvent{public, e} }},
+		{"change", func(e domain.DomainEvent) any { return ChangeRecord{Seq: 1, Event: e} }},
+		{"realtime", func(e domain.DomainEvent) any { return domain.RealtimeEvent{Type: e.Type, Payload: encode(e)} }},
+	} {
+		if got, want := encode(tc.value(routed)), encode(tc.value(public)); string(got) != string(want) {
+			t.Errorf("%s JSON changed with the internal comment range: %s", tc.name, got)
+		}
+	}
+}
+
 func commentReceiverFixture(t *testing.T) (standaloneFixture, *discussionWriteFixture, domain.Issue, *eventReceiverFixture) {
 	t.Helper()
 	f, d, target := commentRestartFixture(t, false)
