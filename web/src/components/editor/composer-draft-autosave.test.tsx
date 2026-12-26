@@ -387,6 +387,22 @@ describe('comment draft autosave', () => {
     expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
   })
 
+  it('clears the unchanged local copy after a lost update reply and post', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    await mount(issueProps({ onSubmit }))
+    await typeText('Almost')
+    await settle()
+    await typeText(' done')
+    await tick(350)
+    await answer(unsettled('update')[0], 'lose-response')
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Almost')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    expect(onSubmit).toHaveBeenCalledWith('Almost done', expect.anything())
+    expect(recordsFor(issueId)).toHaveLength(0)
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
+  })
+
   it('5. sending while the first create is in flight leaves no draft behind', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
     await mount(issueProps({ onSubmit }))

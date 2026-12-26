@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Opening a draft after a discard conflict shows the refreshed text when you have no unsaved edits.
 - Reopening a project update during its first save keeps your latest edits.
 - Discard all keeps loops published while the confirmation was open.
