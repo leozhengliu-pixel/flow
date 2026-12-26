@@ -154,6 +154,21 @@ func TestDocumentBodyFoldAfterRestore(t *testing.T) {
 	}
 }
 
+func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	id := f.document(t, map[string]any{"title": "Notes"})
+	head := queueDocumentFold(t, f, id, f.storedDocument(t, id).Creator.ID)
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+	authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
+	drainPostCommitJobs(t, f.service)
+	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
+		t.Fatalf("pending after purge: %+v, %v", receipts, err)
+	}
+	if updates, err := f.repository.DocumentCollaborationUpdates(t.Context(), f.key, id); err != nil || len(updates) != 0 {
+		t.Fatalf("updates after purge: %d, %v", len(updates), err)
+	}
+}
+
 func TestDocumentBodyFoldWithInlineCollections(t *testing.T) {
 	for _, field := range []string{"projects", "documents"} {
 		t.Run(field, func(t *testing.T) {
