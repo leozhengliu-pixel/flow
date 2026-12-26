@@ -1117,7 +1117,7 @@ func TestApplicationTaskRetriesChangedEpoch(t *testing.T) {
 	defer closeOutputs()
 	read := func(ctx context.Context) error {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/task?workspace="+data.Workspace.URLKey, nil)
-		_, err := s.applicationTaskContext(r, domain.AgentTask{WorkspaceKey: data.Workspace.URLKey, ResourceType: "project", ResourceID: "project_aut", TeamID: data.Teams[0].ID}, false)
+		_, err := s.applicationTaskContext(r, domain.AgentTask{WorkspaceKey: data.Workspace.URLKey, ResourceType: "project", ResourceID: "project_aut", TeamID: data.Teams[0].ID}, taskContextOptions{})
 		return err
 	}
 	changed := false

@@ -28,7 +28,7 @@ func (s *server) builtinApplicationContext(r *http.Request, app domain.Applicati
 		return r, metadata, refusedAccess(store.ErrAuthForbidden, err)
 	}
 	ctx := context.WithValue(r.Context(), authUserContextKey{}, user)
-	data, err := s.applicationTaskContext(r.WithContext(ctx), task, false)
+	data, err := s.applicationTaskContext(r.WithContext(ctx), task, taskContextOptions{})
 	if err != nil {
 		return r, data, err
 	}

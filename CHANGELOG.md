@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Agent tasks on projects, documents and coding environments skip unrelated issue details and report a busy server when read capacity runs out.
 - Scrolling to the end of Inbox during a refresh loads the next page when the refresh finishes.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.

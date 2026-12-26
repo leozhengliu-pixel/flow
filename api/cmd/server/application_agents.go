@@ -203,6 +203,9 @@ func (s *server) applicationConsentTeams(w http.ResponseWriter, r *http.Request)
 
 func (s *server) authorizedAgentTask(r *http.Request, id string, editing bool) (domain.AgentTask, domain.Bootstrap, error) {
 	task, data, err := s.lookupAuthorizedAgentTask(r, id, editing)
+	if errors.Is(err, store.ErrMetadataWorkBudget) {
+		return task, data, store.ErrMetadataWorkBudget
+	}
 	if failure, ok := err.(unreadAccess); ok {
 		err = failure.refusal
 	}
@@ -231,7 +234,7 @@ func (s *server) lookupAuthorizedAgentTask(r *http.Request, id string, editing b
 	if err != nil {
 		return task, domain.Bootstrap{}, refusedAccess(errNotFound, err)
 	}
-	data, err := s.applicationTaskContext(r, task, editing)
+	data, err := s.applicationTaskContext(r, task, taskContextOptions{editing: editing})
 	if err != nil {
 		return task, data, refusedAccess(errNotFound, err)
 	}
@@ -248,7 +251,13 @@ func agentTaskVisibleToViewer(task domain.AgentTask, viewer domain.User, role st
 		(task.CodingSessionID == "" || role != "guest" || task.CreatorID == viewer.ID)
 }
 
-func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, editing bool) (domain.Bootstrap, error) {
+type taskContextOptions struct {
+	editing bool
+	webhook bool
+}
+
+func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, options taskContextOptions) (domain.Bootstrap, error) {
+	editing := options.editing
 	if task.ResourceType == "" || task.ResourceType == "issue" {
 		data, err := s.agentIssueContext(r, []string{task.IssueID})
 		if err != nil || len(data.Issues) != 1 {
@@ -308,6 +317,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			var err error
 			resourceRead, err = s.store.BeginApplicationTaskContextRead(ctx, workspaceKey(r), userID, documentRecordCredential(r), store.ApplicationTaskContextRequest{
 				ResourceType: task.ResourceType, ResourceID: task.ResourceID, TeamID: task.TeamID, MetadataOnly: metadataReadRequest(r),
+				NeedProjectIssueCount: options.webhook && task.ResourceType == "project",
 			})
 			if errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) {
 				return data, err
@@ -610,9 +620,15 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	app, closeApp, err := s.applicationAccessRead(ctx, task.AppUserID, "delivery")
 	defer closeApp()
 	// A failed read does not end the task: the next attempt asks again.
-	later := func() { s.deferApplicationTask(ctx, task, time.Minute) }
+	later := func(cause error) {
+		delay := time.Minute
+		if errors.Is(cause, store.ErrMetadataWorkBudget) {
+			delay = busyDeadlineRetryAfter
+		}
+		s.deferApplicationTask(ctx, task, delay)
+	}
 	if accessReadFailed(err) {
-		later()
+		later(err)
 		return
 	}
 	if err != nil || !app.Active || !slices.Contains(app.AccessTeamIDs(), task.TeamID) {
@@ -661,9 +677,9 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	// (relative when no app URL is known).
 	ctx = context.WithValue(ctx, agentBaseURLKey{}, s.loopAppURL())
 	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://flow.internal/api/agent-tasks/"+task.ID, nil)
-	data, err := s.applicationTaskContext(r, task, false)
+	data, err := s.applicationTaskContext(r, task, taskContextOptions{webhook: !app.Builtin})
 	if accessReadFailed(err) {
-		later()
+		later(err)
 		return
 	}
 	if err != nil {
@@ -682,7 +698,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		var err error
 		r, data, err = s.builtinApplicationContext(r, app, task)
 		if accessReadFailed(err) {
-			later()
+			later(err)
 			return
 		}
 		if err != nil {
@@ -714,7 +730,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	}
 	target, err := s.agentSessionTarget(ctx, app)
 	if err != nil {
-		later()
+		later(err)
 		return
 	}
 	if target.url == "" {
@@ -724,7 +740,7 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 	result := s.sendAgentSessionEvent(ctx, app, task, data, target)
 	success := result == domain.WebhookDeliverySucceeded
 	if result == "" || !success && ctx.Err() != nil {
-		later()
+		later(ctx.Err())
 		return
 	}
 	save, release := context.WithTimeout(context.WithoutCancel(ctx), webhookDeliveryTimeout)

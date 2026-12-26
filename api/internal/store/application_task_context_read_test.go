@@ -43,7 +43,7 @@ func TestScaleApplicationTaskContextReadNative(t *testing.T) {
 	view.lastWorkspaceKey = "physical\x00"
 	for _, metadata := range []bool{false, true} {
 		for _, kind := range []string{"project", "document", "codingEnvironment"} {
-			request := ApplicationTaskContextRequest{ResourceType: kind, ResourceID: "project", TeamID: "team", MetadataOnly: metadata}
+			request := ApplicationTaskContextRequest{ResourceType: kind, ResourceID: "project", TeamID: "team", MetadataOnly: metadata, NeedProjectIssueCount: true}
 			if kind == "document" {
 				request.ResourceID = "alias"
 			}
@@ -216,7 +216,7 @@ func TestScaleApplicationTaskContextReadDatabase(t *testing.T) {
 					for previous := peak.Load(); used > previous && !peak.CompareAndSwap(previous, used); previous = peak.Load() {
 					}
 				})
-				read, err := view.BeginApplicationTaskContextRead(ctx, workspace, f.data.Viewer.ID, nil, ApplicationTaskContextRequest{ResourceType: kind, ResourceID: ref, TeamID: f.data.Teams[0].ID})
+				read, err := view.BeginApplicationTaskContextRead(ctx, workspace, f.data.Viewer.ID, nil, ApplicationTaskContextRequest{ResourceType: kind, ResourceID: ref, TeamID: f.data.Teams[0].ID, NeedProjectIssueCount: true})
 				if err != nil {
 					t.Fatal(kind, state, err)
 				}

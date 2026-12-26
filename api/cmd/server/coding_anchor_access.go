@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 
@@ -181,6 +182,9 @@ func codingLoopSession(session domain.CodingSession) bool {
 // may always act on a session they can still read.
 func (s *server) codingSessionAnchorAccess(r *http.Request, session domain.CodingSession, editing bool) error {
 	err := s.lookupCodingSessionAnchor(r, session, editing)
+	if errors.Is(err, store.ErrMetadataWorkBudget) {
+		return store.ErrMetadataWorkBudget
+	}
 	if failure, ok := err.(unreadAccess); ok {
 		return failure.refusal
 	}
@@ -224,6 +228,9 @@ func (s *server) lookupCodingSessionAnchor(r *http.Request, session domain.Codin
 		return nil
 	}
 	if _, _, err := s.authorizedAgentTask(r, session.AgentSessionID, true); err != nil {
+		if errors.Is(err, store.ErrMetadataWorkBudget) {
+			return err
+		}
 		return coding.ErrForbidden
 	}
 	return nil

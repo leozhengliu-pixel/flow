@@ -279,11 +279,35 @@ func TestScaleApplicationTaskContextReadSQLDifferential(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.releaseMetadataLogicalSources()
+	request := ApplicationTaskContextRequest{ResourceType: "project", ResourceID: prefix + "project", NeedProjectIssueCount: true}
+	checkCount := func(want int) {
+		t.Helper()
+		counts := 0
+		ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "issue_records") {
+				if !strings.Contains(q, ",COUNT(*) FROM issue_records i WHERE ") || !strings.Contains(q, "GROUP BY") {
+					t.Errorf("unexpected issue query %.120s", q)
+				}
+				counts++
+			}
+		})
+		current, err := view.BeginApplicationTaskContextRead(ctx, workspace, f.data.Viewer.ID, nil, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer current.Close()
+		if counts != 1 || current.ProjectIssueCount != want || len(current.Data.Issues) != 0 {
+			t.Fatalf("aggregate statements=%d count=%d want=%d", counts, current.ProjectIssueCount, want)
+		}
+	}
+	// The raw reference keeps testing divergent rows. The webhook uses the
+	// indexed project, archive and permission state of the same snapshot.
+	checkCount(0)
 	legacy, ok, err := f.BootstrapForUser(t.Context(), workspace, f.data.Viewer.ID)
 	if !ok || err != nil || len(legacy.Projects) != 1 {
 		t.Fatal("literal SQL count fixture failed", err)
 	}
-	read, err := view.BeginApplicationTaskContextRead(t.Context(), workspace, f.data.Viewer.ID, nil, ApplicationTaskContextRequest{ResourceType: "project", ResourceID: prefix + "project"})
+	read, err := view.legacyApplicationTaskContextRead(t.Context(), workspace, f.data.Viewer.ID, nil, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,11 +356,40 @@ func TestScaleApplicationTaskContextReadSQLDifferential(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatal("raw count literal", fixture.name, err)
 		}
-		read, err := view.BeginApplicationTaskContextRead(t.Context(), workspace, f.data.Viewer.ID, nil, ApplicationTaskContextRequest{ResourceType: "project", ResourceID: prefix + "project"})
+		read, err := view.legacyApplicationTaskContextRead(t.Context(), workspace, f.data.Viewer.ID, nil, request)
 		if err != nil || read.ProjectIssueCount != legacy.Projects[0].IssueCount || read.ProjectIssueCount != fixture.want {
 			t.Fatalf("raw policy count %s legacy=%d bounded=%v err=%v want=%d", fixture.name, legacy.Projects[0].IssueCount, read, err, fixture.want)
 		}
 		read.Close()
+		// Give the indexed reader the same relationships using physical IDs.
+		project, parentID := prefix+"project", ""
+		if fixture.null {
+			project = ""
+		}
+		if fixture.inherited {
+			parentID = prefix + "parent"
+		}
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE issue_records SET project_id=?,team_id=?,parent_id=?,archived=0 WHERE workspace_key=? AND id=?`, project, fixture.team, parentID, workspace, prefix+"issue"); err != nil {
+			t.Fatal(err)
+		}
+		if fixture.granted || fixture.inherited {
+			target := prefix + "issue"
+			if fixture.inherited {
+				target = parentID
+			}
+			if _, err := f.db.ExecContext(t.Context(), `INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES(?,?,'user',?,'viewer')`, workspace, target, f.data.Viewer.ID); err != nil {
+				t.Fatal(err)
+			}
+			checkCount(fixture.want)
+			if _, err := f.db.ExecContext(t.Context(), `DELETE FROM issue_permission_records WHERE workspace_key=? AND issue_id=?`, workspace, target); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			checkCount(fixture.want)
+		}
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE issue_records SET project_id=?,team_id=?,parent_id=?,archived=1 WHERE workspace_key=? AND id=?`, prefix+"indexed-other", prefix+"indexed-team", prefix+"indexed-parent", workspace, prefix+"issue"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("raw SQL count retained admission")

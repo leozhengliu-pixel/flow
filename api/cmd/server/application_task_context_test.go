@@ -140,7 +140,7 @@ func TestScaleApplicationTaskContextDifferential(t *testing.T) {
 									})
 								}
 								r = r.WithContext(ctx)
-								data, err := service.applicationTaskContext(r, task, editing)
+								data, err := service.applicationTaskContext(r, task, taskContextOptions{editing: editing, webhook: true})
 								var output any
 								if err != nil {
 									output = err.Error()
@@ -201,7 +201,7 @@ func TestScaleApplicationTaskContextOutputOwner(t *testing.T) {
 		f := setupPolicyDifferential(t, repo)
 		r := f.literalRequest(f.data.Viewer, nil, nil)
 		r.Method, r.URL.Path = http.MethodGet, "/api/agent-tasks/task"
-		_, err := (&server{store: f.probe}).applicationTaskContext(r, domain.AgentTask{ResourceType: codingEnvironmentAnchorResource}, false)
+		_, err := (&server{store: f.probe}).applicationTaskContext(r, domain.AgentTask{ResourceType: codingEnvironmentAnchorResource}, taskContextOptions{})
 		if err == nil || f.probe.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal(fmt.Sprintf("unowned task context escaped: %v", err))
 		}
@@ -209,7 +209,7 @@ func TestScaleApplicationTaskContextOutputOwner(t *testing.T) {
 		cancel()
 		ctx, closeOutputs := applicationOutputContext(cancelled)
 		defer closeOutputs()
-		_, err = (&server{store: f.probe}).applicationTaskContext(r.WithContext(ctx), domain.AgentTask{ResourceType: codingEnvironmentAnchorResource}, false)
+		_, err = (&server{store: f.probe}).applicationTaskContext(r.WithContext(ctx), domain.AgentTask{ResourceType: codingEnvironmentAnchorResource}, taskContextOptions{})
 		if err == nil || f.probe.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal("cancelled task context retained work")
 		}
@@ -272,10 +272,68 @@ func TestScaleApplicationTaskContextAccess(t *testing.T) {
 				t.Errorf("budget returned %d, Retry-After=%q", w.Code, w.Header().Get("Retry-After"))
 			}
 		}
+		r, closeOutputs := request()
+		err := service.codingSessionAnchorAccess(r, domain.CodingSession{AgentSessionID: id, CreatorID: guest.ID, WorkspaceKey: ws}, false)
+		closeOutputs()
+		if err != store.ErrMetadataWorkBudget {
+			t.Errorf("coding anchor budget: %v", err)
+		}
 		restore()
 		if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, guest.ID); err != nil {
 			t.Fatal(err)
 		}
 		check(false, false)
+	}
+}
+
+func TestScaleApplicationTaskContextDelivery(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	hook := f.grant(t, false, f.team.ID)
+	project := requestJSON[domain.Project](t, f.handler, http.MethodPost, "/api/projects?workspace="+f.workspace, map[string]any{"name": "Session counts", "teamIds": []string{f.team.ID, f.other.ID}}, http.StatusCreated)
+	create := func(team domain.Team, title string) domain.Issue {
+		t.Helper()
+		return requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace="+f.workspace, map[string]any{"title": title, "teamId": team.ID, "projectId": project.ID}, http.StatusCreated)
+	}
+	create(f.team, "Visible")
+	create(f.other, "Other team")
+	moved := create(f.team, "Moved")
+	trashed := create(f.team, "Trashed")
+	requestJSON[domain.Issue](t, f.handler, http.MethodPatch, "/api/issues/"+moved.ID+"?workspace="+f.workspace, map[string]any{"projectId": ""}, http.StatusOK)
+	requestJSON[any](t, f.handler, http.MethodDelete, "/api/issues/"+trashed.ID+"?workspace="+f.workspace, nil, http.StatusNoContent)
+	task := domain.AgentTask{ID: idgen.New("mention_"), WorkspaceKey: f.workspace, AppUserID: f.installed.UserID, CreatorID: f.s.store.Bootstrap().Viewer.ID, TeamID: f.team.ID, ResourceType: "project", ResourceID: project.ID, Version: 1}
+	if err := f.s.store.CreateMentionTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	claim := func() {
+		t.Helper()
+		if ok, err := f.s.store.ClaimApplicationTask(t.Context(), &task); err != nil || !ok {
+			t.Fatalf("claim=%v err=%v", ok, err)
+		}
+	}
+	f.s.authDisabled = false
+	claim()
+	var retry time.Time
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if strings.HasPrefix(q, "UPDATE application_agent_tasks SET lease_until='',next_attempt=") {
+			stamp, _ := args[0].(string)
+			retry, _ = time.Parse(time.RFC3339Nano, stamp)
+		}
+	})
+	restore := f.s.store.SetMetadataWorkLimitForTesting(1)
+	start := time.Now()
+	f.s.deliverApplicationTask(ctx, task)
+	restore()
+	if retry.Before(start.Add(busyDeadlineRetryAfter)) || retry.After(time.Now().Add(busyDeadlineRetryAfter)) {
+		t.Fatalf("busy delivery rescheduled for %v", retry)
+	}
+	claim()
+	f.s.deliverApplicationTask(t.Context(), task)
+	delivery, ok := f.delivery(t, hook, task.ID)
+	var event struct {
+		Project      domain.Project
+		AgentSession struct{ Project domain.Project }
+	}
+	if err := json.Unmarshal(delivery.Payload, &event); !ok || err != nil || event.Project.ID != project.ID || event.Project.IssueCount != 1 || !reflect.DeepEqual(event.AgentSession.Project, event.Project) {
+		t.Fatalf("delivered=%t project counts=%d/%d err=%v", ok, event.Project.IssueCount, event.AgentSession.Project.IssueCount, err)
 	}
 }
