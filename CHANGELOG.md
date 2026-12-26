@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
 - Deleting several documents now stops if you sign out or switch accounts.
+- Reopening a document and editing its title now cancels retries for the earlier title.
 - If a draft save loses its reply, cleanup now retries temporary errors before marking the draft as cleared.
 - Signing out right after clearing a composer now waits for its server draft to be deleted.
 - Open project overviews now show documents as they move into or out of the project.

@@ -229,6 +229,26 @@ describe('DocumentPage header', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('keeps the newer title queued after reopening when the earlier save fails', async () => {
+    vi.useFakeTimers()
+    try {
+      let refuse!: (error: Error) => void
+      api.updateDocument.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+      const view = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'Earlier' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      fireEvent.blur(title)
+      view.unmount()
+      renderPage()
+      const reopened = screen.getByLabelText('Document title')
+      fireEvent.change(reopened, { target: { value: 'Later' } })
+      fireEvent.blur(reopened)
+      await act(async () => { refuse(new ApiError('busy', 503)) })
+      expect(api.updateDocument.mock.calls.map(([, input]) => input.title)).toEqual(['Earlier', 'Later'])
+    } finally { vi.useRealTimers() }
+  })
+
   it('retries a blurred title after unmount', async () => {
     vi.useFakeTimers()
     try {
