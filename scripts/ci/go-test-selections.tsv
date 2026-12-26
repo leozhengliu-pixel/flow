@@ -1591,6 +1591,7 @@ dialect	./cmd/server	TestUneditedUserSettingsStayUnstored
 dialect	./cmd/server	TestUnpublishedHTTPRefresh
 dialect	./cmd/server	TestUnpublishedRefreshDocumentDeadline
 dialect	./cmd/server	TestUnpublishedRefreshParticipants
+dialect	./cmd/server	TestUnpublishedRefreshSharedProgress
 dialect	./cmd/server	TestUnpublishedRefreshUnderWrites
 dialect	./cmd/server	TestUnpublishedWriteIsNotServedAsCurrent
 dialect	./cmd/server	TestUnpublishedWriteRecoversFromJournalGap
