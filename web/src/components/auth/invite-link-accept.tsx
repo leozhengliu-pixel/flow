@@ -154,7 +154,8 @@ export function InviteLinkAccept({ session, onJoined, onSignedOut }: Props) {
               <button
                 className="auth-text-button"
                 onClick={() =>
-                  void logoutAccount().then(() => {
+                  void logoutAccount().then(result => {
+                    if (result === false) return;
                     onSignedOut?.();
                     navigate(`/join/${token}`, { replace: true });
                   })

@@ -48,8 +48,7 @@ export function OrganizationNotFound({ orgKey, onLogout }: Props) {
     try {
       if (onLogout) await onLogout();
       else {
-        await logoutAccount();
-        location.assign("/login");
+        if (await logoutAccount() !== false) location.assign("/login");
       }
     } finally {
       setBusy(false);

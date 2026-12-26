@@ -1,3 +1,4 @@
+import { completeActionDialog, currentActionDialog } from '@/components/ui/action-dialog-service'
 import { act, renderHook } from '@testing-library/react'
 import { useIssueAutosave } from '@/components/issue/editor/use-issue-autosave'
 import { queueIssueWrite } from './issue-mutation-queue'
@@ -26,6 +27,12 @@ afterEach(() => {
   localStorage.clear()
 })
 
+async function confirmLogout() {
+  expect(currentActionDialog()).toMatchObject({ kind: 'confirm', confirmLabel: 'Log out' })
+  completeActionDialog(true)
+  await vi.advanceTimersByTimeAsync(0)
+}
+
 function fixture() {
   vi.useFakeTimers()
   const events: string[] = []
@@ -42,6 +49,7 @@ function fixture() {
     edits.push(edit)
     return true
   })
+  const prune = vi.fn(async () => {})
   vi.spyOn(LocalStoreDB, 'openRetained').mockImplementation(async (viewerId, workspaceId, workspaceKey) => {
     const edits = stores.get(name({ viewerId, workspaceId, workspaceKey }))
     if (!edits) return undefined
@@ -56,7 +64,7 @@ function fixture() {
         edits.splice(index, 1)
         return true
       },
-      clearSettledEdits: async () => {},
+      clearSettledEdits: prune,
     } as unknown as LocalStoreDB
   })
   vi.stubGlobal('indexedDB', { deleteDatabase(key: string) {
@@ -91,7 +99,7 @@ function fixture() {
     void queued!.acknowledged.catch(() => undefined)
     return queued!
   }
-  return { events, pending, retain, tab, enqueue, patch, manifest, append }
+  return { events, pending, retain, tab, enqueue, patch, manifest, append, prune }
 }
 
 it.each(['offline', 503, 429])('retries a queued edit after %s with the same mutation ID before logout', async (failure) => {
@@ -135,6 +143,79 @@ it('waits for an edit being staged in a follower and sends the other retained wo
   } finally { tab.close() }
 })
 
+it.each(['offline', 'expired', 'unreadable', 'blocked'])('skips the viewer check for an idle retained store (%s)', async failure => {
+  const { tab, events } = fixture()
+  tab.close()
+  const send = globalThis.fetch
+  const session = vi.fn(async () => {
+    if (failure === 'offline') throw new TypeError('offline')
+    if (failure === 'expired') return new Response(null, { status: 401 })
+    return Response.json({ user: { id: scope.viewerId } })
+  })
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => url === '/api/auth/session' ? session() : send(url, init))
+  if (failure === 'unreadable') vi.mocked(LocalStoreDB.openRetained).mockRejectedValue(new Error('unavailable'))
+  if (failure === 'blocked') vi.mocked(LocalStoreDB.openRetained).mockReturnValue(new Promise(() => {}))
+  const logout = logoutAccount()
+  await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+  const dialog = currentActionDialog()
+  if (dialog) completeActionDialog(false)
+  await logout
+  expect(dialog).toBeUndefined()
+  expect(session).not.toHaveBeenCalled()
+  expect(events).toContain('logout')
+})
+
+it('asks when a store with a known pending edit cannot be reopened', async () => {
+  const { tab, enqueue, events } = fixture()
+  try {
+    await enqueue()
+    vi.mocked(LocalStoreDB.openRetained).mockResolvedValue(undefined)
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const dialog = currentActionDialog()
+    if (dialog) completeActionDialog(false)
+    await logout
+    expect(dialog?.kind).toBe('confirm')
+    expect(events).toEqual([])
+  } finally { tab.close() }
+})
+
+it.each([401, 503])('handles an offline retained edit when the viewer check returns %i', async status => {
+  const { tab, enqueue, events, pending } = fixture()
+  try { await enqueue() } finally { tab.close() }
+  const send = globalThis.fetch
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+    url === '/api/auth/session' ? Response.json({}, { status }) : send(url, init))
+  const logout = logoutAccount()
+  await vi.advanceTimersByTimeAsync(0)
+  const dialog = currentActionDialog()
+  if (dialog) completeActionDialog(false)
+  await logout
+  if (status === 401) {
+    expect(dialog).toBeUndefined()
+    expect(events).toContain('logout')
+  } else {
+    expect(dialog?.kind).toBe('confirm')
+    expect(pending).toHaveLength(1)
+    expect(events).toEqual([])
+  }
+})
+
+it('does not count receipt cleanup as an unsaved edit', async () => {
+  const { tab, events, enqueue, prune } = fixture()
+  try {
+    await enqueue()
+    prune.mockReturnValue(new Promise(() => {}))
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    const dialog = currentActionDialog()
+    if (dialog) completeActionDialog(false)
+    await logout
+    expect(dialog).toBeUndefined()
+    expect(events).toEqual(['patch team', 'logout', `delete ${name(scope)} with 0 pending`])
+  } finally { tab.close() }
+})
+
 it('sends retained edits from a sign-out page with no connected outbox', async () => {
   const { tab, enqueue, events, manifest, retain } = fixture()
   try { await enqueue() } finally { tab.close() }
@@ -143,6 +224,23 @@ it('sends retained edits from a sign-out page with no connected outbox', async (
   await logoutAccount()
   expect(events.slice(0, 2)).toEqual(['patch team', 'logout'])
   expect(manifest).toHaveBeenCalledExactlyOnceWith(scope.workspaceId)
+})
+
+it('keeps a failed outbox edit for another logout attempt', async () => {
+  const { tab, enqueue, events, patch, pending } = fixture()
+  try {
+    await enqueue()
+    patch.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events).toEqual(['patch team'])
+    expect(currentActionDialog()?.kind).toBe('confirm')
+    completeActionDialog(false)
+    expect(await logout).toBe(false)
+    expect(pending).toHaveLength(1)
+    await logoutAccount()
+    expect(events).toEqual(['patch team', 'patch team', 'logout', `delete ${name(scope)} with 0 pending`])
+  } finally { tab.close() }
 })
 
 it('stops the last attempt at the shared deadline and clears the unsent edit', async () => {
@@ -156,6 +254,7 @@ it('stops the last attempt at the shared deadline and clears the unsent edit', a
     await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS - 1)
     const beforeDeadline = [...events]
     await vi.advanceTimersByTimeAsync(1)
+    await confirmLogout()
     await logout
     expect(beforeDeadline).toEqual(['patch team'])
     expect(patch.mock.calls[0][1].aborted).toBe(true)
@@ -172,7 +271,10 @@ it('checks the viewer again before sending a retained edit', async () => {
       capabilities: ['local-store-issues-v1', 'local-store-outbox-v1'],
     }))
     manifest.mockClear()
-    await logoutAccount()
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    await confirmLogout()
+    await logout
     expect(manifest).toHaveBeenCalledOnce()
     expect(events).toEqual(['logout', `delete ${name(scope)} with 1 pending`])
   } finally { tab.close() }
@@ -288,6 +390,7 @@ it.each([false, true])('waits for a delayed fallback within the original deadlin
     expect(events).toEqual(['ordinary'])
     if (timeout) {
       await vi.advanceTimersByTimeAsync(1)
+      await confirmLogout()
       expect(events.slice(0, 2)).toEqual(['ordinary', 'logout'])
     }
     complete()
@@ -321,6 +424,7 @@ it.each([false, true])('keeps a running send through a handoff but not through s
     await vi.advanceTimersByTimeAsync(0)
     expect(signals[0].aborted).toBe(true)
     await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    if (fails) await confirmLogout()
     expect(await logout).toBe(fails ? 'failed' : 'done')
     if (fails) {
       expect(pending).toHaveLength(1)
@@ -353,6 +457,7 @@ it('keeps fallback edits and new clicks closed through logout cleanup until a fr
     const fallback = queueDurableIssueEdit(scope, 'issue', { title: 'first', expectedVersion: 1 })!.then(staged => staged ?? edit(), edit)
     const logout = logoutAccount()
     await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    await confirmLogout()
     expect(events).toEqual(['logout'])
     expect(deletion.onsuccess).toBeTypeOf('function')
     resume()
