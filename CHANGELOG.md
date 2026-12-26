@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Restoring a project or initiative keeps its remaining labels and skips labels deleted while it was in Trash.
 - Bundle imports keep sub-initiatives under their imported parents in the original order.
 - Bundle imports keep replies with their parent comments on projects, project updates and initiative updates.
 - The project update editor gets focus when it opens. Adding a source link to a customer request keeps focus in the URL field.
