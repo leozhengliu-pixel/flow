@@ -215,7 +215,8 @@ func TestReleaseProjectVisibilityMatchesRead(t *testing.T) {
 
 func TestReleaseRepliesUseWriteSnapshot(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
-	release := f.release(t, []string{f.project(t, "Public", f.public)}, nil)
+	public, private := f.project(t, "Public", f.public), f.project(t, "Private", f.private)
+	release := f.release(t, []string{public, private}, []string{f.issueOf(t, f.public)})
 	path := "/api/releases/" + release.ID
 	check := func(event, method, path, body string) {
 		t.Helper()
@@ -233,18 +234,22 @@ func TestReleaseRepliesUseWriteSnapshot(t *testing.T) {
 			t.Errorf("%s status %d, event written %t, memberships reread %t", event, w.Code, written.Load(), reread.Load())
 		}
 	}
-	// An application may update a stage without receiving the release.
+	// A stage-only application receives the release with its team's project.
 	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
 	ctx = context.WithValue(ctx, authUserContextKey{}, f.data.Viewer)
-	ctx = context.WithValue(ctx, apiKeyContextKey{}, domain.APIKey{Actor: "app", Scopes: []string{"releaseStage:update"}})
+	ctx = context.WithValue(ctx, apiKeyContextKey{}, domain.APIKey{
+		Actor: "app", Scopes: []string{"releaseStage:update"}, TeamRestriction: "selected", TeamIDs: []string{f.public},
+	})
 	r := httptest.NewRequestWithContext(ctx, http.MethodPatch, path, strings.NewReader(`{"stageFrozen":false}`))
 	r.SetPathValue("id", release.ID)
 	r.Header.Set("X-Workspace-Key", f.key)
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	f.peers.servers[0].updateRelease(w, r)
-	if w.Code != http.StatusOK || w.Body.Len() != 0 {
-		t.Errorf("stage-only update status %d, response bytes %d", w.Code, w.Body.Len())
+	var answer domain.Release
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || answer.ID != release.ID ||
+		!slices.Equal(answer.ProjectIDs, []string{public}) || !slices.Equal(answer.IssueIDs, release.IssueIDs) {
+		t.Errorf("stage-only update status %d, release %q, projects %v, issues %v", w.Code, answer.ID, answer.ProjectIDs, answer.IssueIDs)
 	}
 	check("release.updated", http.MethodPatch, path, `{"name":"Edited"}`)
 	check("release.reordered", http.MethodPost, "/api/releases/reorder", `{"pipelineId":"`+release.PipelineID+`","ids":["`+release.ID+`"]}`)

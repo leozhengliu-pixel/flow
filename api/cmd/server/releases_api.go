@@ -303,7 +303,6 @@ func (s *server) getRelease(w http.ResponseWriter, r *http.Request) {
 type releaseLinkView struct {
 	projectVisible func(string) bool
 	hideLinks      bool
-	hideRelease    bool
 }
 
 func (s *server) releaseLinks(r *http.Request, data *domain.Bootstrap) releaseLinkView {
@@ -312,25 +311,20 @@ func (s *server) releaseLinks(r *http.Request, data *domain.Bootstrap) releaseLi
 			return validateResourceIDs(data, "project", []string{id})
 		}}
 	}
-	key := documentRecordCredential(r)
 	return releaseLinkView{
-		projectVisible: store.MutationProjectVisible(*data, key),
+		projectVisible: store.MutationProjectVisible(*data, documentRecordCredential(r)),
 		hideLinks:      namesNobody(r),
-		hideRelease:    key != nil && key.Actor == "app" && !apiKeyHasScope(*key, "release:read"),
 	}
 }
 
 // Each reply owns its filtered list. The stored release keeps every link.
-func (view releaseLinkView) reply(row domain.Release) (domain.Release, bool) {
-	if view.hideRelease {
-		return domain.Release{}, false
-	}
+func (view releaseLinkView) reply(row domain.Release) domain.Release {
 	if view.hideLinks {
 		row.ProjectIDs, row.IssueIDs = nil, nil
 	} else {
 		row.ProjectIDs = keepStrings(row.ProjectIDs, view.projectVisible)
 	}
-	return row, true
+	return row
 }
 
 func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
@@ -355,9 +349,7 @@ func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
 		for position, id := range input.IDs {
 			index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
 			data.Releases[index].Position, data.Releases[index].UpdatedAt = float64(position), now
-			if row, ok := view.reply(data.Releases[index]); ok {
-				reordered = append(reordered, row)
-			}
+			reordered = append(reordered, view.reply(data.Releases[index]))
 		}
 		return nil
 	})

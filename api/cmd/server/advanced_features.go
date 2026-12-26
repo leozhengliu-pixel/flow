@@ -1941,10 +1941,9 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var updated domain.Release
-	var showRelease bool
 	ctx := releaseMutationScope(r.Context(), input, func(release domain.Release) bool { return release.ID == id })
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "release.updated", id, input, func(data *domain.Bootstrap) error {
-		updated, showRelease = domain.Release{}, false
+		updated = domain.Release{}
 		index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -1971,22 +1970,18 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 			data.Releases[index].Position = targetPosition
 		}
 		if unchangedEdit(before, data.Releases[index]) {
-			updated, showRelease = view.reply(before)
+			updated = view.reply(before)
 			return store.ErrNoMutation
 		}
 		now := time.Now().UTC()
 		data.Releases[index].UpdatedAt = now
-		updated, showRelease = view.reply(data.Releases[index])
+		updated = view.reply(data.Releases[index])
 		appendAudit(data, "updated", "release", id, nil)
 		data.ReleaseHistory = append(data.ReleaseHistory, domain.ReleaseHistory{ID: idgen.New("release_history_"), ReleaseID: id, Actor: data.Viewer, Action: "updated", Metadata: map[string]any{}, CreatedAt: now})
 		return nil
 	})
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "frozen release stages do not accept new issues")
-		return
-	}
-	if !showRelease {
-		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
 	if err == nil {
@@ -3542,9 +3537,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if entry.Links != nil {
 				restoreResourcePreferences(data, entry.Links)
 			}
-			if row, ok := s.releaseLinks(r, data).reply(value); ok {
-				restored = row
-			}
+			restored = s.releaseLinks(r, data).reply(value)
 		case "release_pipeline":
 			var value domain.ReleasePipeline
 			if json.Unmarshal(entry.Payload, &value) != nil {
