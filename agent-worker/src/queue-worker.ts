@@ -57,8 +57,8 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   const payload = (run.payload ?? {}) as { prompt?: string; systemPrompt?: string; chat?: unknown; thread?: unknown; loop?: unknown }
   const isLoop = run.kind === 'loop'
   const errorDetail = (error: unknown) => isLoop ? '' : `: ${(error as Error).message}`
-  // Leave time for the first heartbeat or a failed completion, even if a request stalls.
-  const deadline = lastBeat + leaseMs - Math.min(15_000, leaseMs / 2)
+  // Budget startup from the claim reply, but cap it at the earliest possible lease expiry.
+  const deadline = Math.min(lastBeat + leaseMs, performance.now() + leaseMs - Math.min(15_000, leaseMs / 2))
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), deadline - performance.now())
   let canceled = run.cancelRequested
@@ -127,6 +127,14 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     await complete('failed', { error })
     return
   }
+  const overdue = () => performance.now() - lastBeat >= leaseMs - 15_000
+  if (overdue()) {
+    const sent = performance.now()
+    const beat = await retry(() => withinLease(signal => client.heartbeat(run.id, signal)), true)
+    if (!beat || performance.now() - sent >= leaseMs) return
+    lastBeat = sent
+    if (beat.cancel) return complete('canceled')
+  }
   const conversation = flowRun ? chatConversation(details?.context?.messages ?? []) : undefined
   let session: FlowAgentSession | undefined
   const onError = (error: unknown) => log(`${run.id} activity failed${errorDetail(error)}`)
@@ -172,7 +180,6 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   cancels.started()
   const loseLease = () => { lost = true; session.stop() }
   let pending = false
-  const overdue = () => performance.now() - lastBeat >= leaseMs - 15_000
   const heartbeat = setInterval(async () => {
     if (pending) {
       if (overdue()) loseLease()
