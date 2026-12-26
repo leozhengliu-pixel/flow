@@ -12,13 +12,13 @@ The editor reads the authorized snapshot and can join collaboration with that in
 
 ## Rollout and rollback
 
-Fresh databases initialized by this release start with rollout confirmation. Existing databases wait for confirmation before accepting new checkpoints, even with an explicit `true`. Replicas continue to take full saves. Migrations 37 and 38 install the checkpoint log and retry deadline. Migration 39 records rollout confirmation and whether migration 38 was already installed. These migrations leave existing document rows intact.
+Fresh databases start with rollout confirmation. Existing databases keep their confirmation. An unconfirmed database waits for confirmation before accepting new checkpoints, even with an explicit `true`. Replicas continue to take full saves. Migrations 37 and 38 install the checkpoint log and retry deadline. Migration 39 records rollout confirmation and whether migration 38 was already installed. These migrations leave existing document rows intact.
 
 The release that installed migration 38 understands packed document bodies. On a database that already had migration 38, SQLite keeps packing large full saves with checkpoints off. MySQL and PostgreSQL installations that already set `checkpoints: true` retain full-save packing while checkpoint acceptance pauses if they keep that setting. Ordinary full-save packing waits for confirmation on MySQL and PostgreSQL with the setting unset, on upgrades from earlier schemas, and after `documents unpack`.
 
 Follow [Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version) on all three databases.
 
-Roll out this release to every writer sharing the database, including background jobs and any replica that can start later. Apply the desired checkpoint setting consistently across writers and keep bounded metadata and journal capture enabled for checkpoint recovery. Once all older writers have stopped, run the following command once against that database.
+Roll out this release to every writer sharing the database, including background jobs and any replica that can start later. Apply the desired checkpoint setting consistently across writers and keep bounded metadata and journal capture enabled for checkpoint recovery. Once all older writers have stopped, check `SELECT confirmed FROM document_checkpoint_rollout WHERE id=1`. If it returns `0`, run the following command once against that database.
 
 ```sh
 flow-api documents confirm-rollout --config /etc/flow/config.yaml
@@ -34,7 +34,7 @@ For a flag rollback, set `server.documents.checkpoints: false` or `documents.che
 
 ### Downgrade the Binary
 
-Check the [release rollback procedure](bounded-metadata-activation.md#roll-back) before choosing a document conversion. An in-place downgrade on PostgreSQL is unsupported for this release.
+Check the [release rollback procedure](bounded-metadata-activation.md#roll-back) before choosing a document conversion. This release requires restoring the matching backup on SQLite, MySQL and PostgreSQL. The document commands alone cannot downgrade the database.
 
 A release that predates packed bodies can return HTTP 200 with only the search prefix and missing rich JSON and Yjs state. Disabling checkpoints and draining the log leaves the packed records in place. For document storage, there are two options.
 

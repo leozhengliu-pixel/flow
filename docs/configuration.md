@@ -614,9 +614,12 @@ server:
 
 ### File-only settings
 
-New server settings exist only in the config file: they have no environment
-variable, so `server.env` and the process environment neither set nor
-override them. The settings above keep their variables.
+These keys have no environment variables. Nest them under `server:` in YAML.
+Helm supports all eight at the same paths without `server.`. Empty or null
+chart values keep the server defaults. A key in `config.file.server` wins.
+With `config.fileConfigMap.name`, set overrides in the external file instead.
+The [example](#full-example) shows a subset. [Telemetry](#telemetry) has
+its own YAML and Helm reference.
 
 | Key under `server:` | Type | Default |
 | --- | --- | --- |
@@ -625,6 +628,9 @@ override them. The settings above keep their variables.
 | `database.metadataSpoolBytes` | integer bytes greater than 16 MiB | `4294967296` (4 GiB) |
 | `database.authorizationStatementTimeoutMs` | integer milliseconds from 1 to 60000 | `2000` |
 | `documents.requestBodyMaxBytes` | number: 1048576 to 1073741824 | derived from the metadata work budget, at least 16 MiB |
+| `documents.checkpoints` | boolean | MySQL and PostgreSQL `true`, SQLite `false`. Acceptance requires [writer confirmation](document-checkpoints.md#rollout-and-rollback). |
+| `documents.teamRestrictions` | boolean | `true` |
+| `projects.compactProgressHistory` | boolean | `false`. [Enable after upgrading all writers](project-progress-history.md#rollout). |
 
 #### Record journal capture (MySQL)
 
@@ -664,7 +670,7 @@ history is enabled in Performance Schema and the database user can read it.
 
 #### Upload size limit
 
-The upload limit (`server.storage.uploadMaxBytes` in the config file, 100 MB
+The upload limit (`server.storage.uploadMaxBytes` in the config file, 100 MiB
 by default) is the largest file Flow stores from one upload, in plain bytes:
 
 ```yaml
@@ -742,7 +748,7 @@ must accept bodies this large.
 and `false` on SQLite when omitted. In Helm, leave `documents.checkpoints`
 at `null` for the database default. Set `true` to opt in or `false` on every
 writer for a flag rollback. With `config.fileConfigMap`, set it in that file.
-Existing databases wait for writer rollout confirmation before accepting
+Databases without writer rollout confirmation wait for it before accepting
 checkpoints. SQLite databases upgrading from migration 38 retain large
 full-save packing with checkpoints off. See [Document checkpoints](document-checkpoints.md)
 for the rollout, prerequisites, and binary downgrade procedure.
@@ -831,6 +837,10 @@ automatically at startup for all three drivers.
 | `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact journal hints and requires a ready journal and a coordinated switch of all replicas. |
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |
 | `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. See [all tier overrides](bounded-metadata.md#tuning). |
+
+Use `server.env` in YAML or `config.env` in Helm for these variables. Quote
+`"on"` and `"off"`. See [file-only settings](#file-only-settings) for the
+separate disk budget and MySQL capture mode.
 
 Remove `FLOW_BOUNDED_METADATA`, `FLOW_RECORD_JOURNAL`, `FLOW_RECORD_HYDRATION`,
 `FLOW_METADATA_CATALOG`, `FLOW_SQLITE_SNAPSHOT_POOL`, `FLOW_NARROW_MUTATION_INPUTS`,
@@ -1905,6 +1915,7 @@ credentials to the browser.
 | `FLOW_AGENT_MAX_OUTPUT_TOKENS` | `4096` | Maximum output tokens per provider turn. |
 | `FLOW_AGENT_MAX_TOOL_TURNS` | `40` | Model turns with tool calls one Agent chat reply or built-in agent thread run may take (4–200). When a reply reaches it, the Agent stops calling tools and answers with what it did and what is left; saying "Continue" picks up from there. Chat replies on the agent worker (`FLOW_AGENT_RUNTIME=worker`) get this budget and `FLOW_AGENT_MAX_TOOL_CALLS` from Flow; other agent-worker runs keep their own `FLOW_WORKER_MAX_TURNS`. |
 | `FLOW_AGENT_MAX_TOOL_CALLS` | `150` | Tool calls one Agent chat reply or built-in agent thread run may run across all its turns (at least `FLOW_AGENT_MAX_TOOL_TURNS`, at most 2000), so a model that sends many calls per turn stops at the same kind of summary. Identical calls that already failed are not run again, and a reply that keeps repeating them stops early. |
+| `FLOW_AGENT_RUNTIME` | `inprocess` | Set `worker` for separately deployed agent queue workers. Set `FLOW_AGENT_WORKER_SECRET` on the API and the matching `FLOW_WORKER_SECRET` on the workers. [Upgrade both together](bounded-metadata-activation.md#what-to-stop). |
 | `FLOW_AGENT_WORKER_CLAIM_TIMEOUT` | `2m` | With `FLOW_AGENT_RUNTIME=worker`: how long a chat reply waits for an agent worker to take its run (10s–24h). When no worker took it in that time (none is running, or all are busy), the run is cancelled and the reply ends with "No agent worker is available; try again or contact your admin". It also applies to the run that continues a reply after its approvals. Calls waiting for approval are rejected after 30 minutes, as in-process, and the reply goes on without them. |
 | `FLOW_AGENT_ANTHROPIC_VERSION` | `2023-06-01` | Anthropic API version header. |
 | `FLOW_AGENT_TOOLS_ENABLED` | `true` | Expose Flow MCP read tools to the Agent. |
@@ -2986,6 +2997,12 @@ docker compose -f docker-compose.yml -f deploy/egress-proxy/compose.coding.yml -
 
 Workspace security preferences are enforced by the API, including session authentication methods, second-factor requirements, guest Agent access and file types. Passkeys can satisfy the second-factor challenge. A positive authenticator ceremony still needs verification on each deployment's origin/RP configuration.
 
+New sign-ins start with 30 days or the longest session duration among the
+account's active workspaces, whichever is longer. Each workspace enforces
+its own shorter limit. When a provider sign-in creates a Flow account, the
+first session starts with 30 days, before the first membership is granted. Existing sessions
+keep their expiry. If membership checks are unavailable, retry sign-in.
+
 Database migration 4 adds per-session authentication context for existing installations. New password sessions write this context atomically; external callbacks replace it with the verified provider context before issuing a cookie. Legacy sessions with an unknown authentication method must sign in again when method restrictions apply. MFA checks also apply before an interactive OAuth grant is issued for a workspace.
 
 `reviewThirdPartyApplications` gates incoming OAuth applications. An authorization attempt creates an approval request without issuing a code. Administrators review it in Security settings. Approval binds the client ID and its scopes; requesting additional scopes requires another decision. Rejecting or removing approval blocks existing access tokens and refresh tokens while the policy is enabled. A delegated API key needs the `admin` scope to approve applications.
@@ -3075,8 +3092,9 @@ The API stores issues in `issue_records`, with separate indexed label,
 subscriber, permission, and activity references. Comments, activity events,
 notifications, and notification deliveries use entity records instead of the
 workspace JSON. Existing workspace collections migrate when the API opens the
-database. Back up the database and stop older API instances before upgrading;
-mixed old/new binaries are not supported. Rollback requires restoring the backup.
+database. [Stop older servers and workers](bounded-metadata-activation.md#what-to-stop)
+and back up the database and files together before upgrading. Rollback
+requires restoring the matching backup.
 
 The bounded API is `/api/issue-records`, including `/groups`, `/bootstrap`,
 `/{id}/context`, and the issue mutation subroutes. Cursors are tied to their

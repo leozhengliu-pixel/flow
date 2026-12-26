@@ -276,9 +276,14 @@ flow namespace                         opensandbox-system           opensandbox
 
 ## Upgrades
 
-1. Read the release notes for changes to the runner protocol, the egress-check protocol or values.
+1. Check the release notes for runner, proxy and values changes. Ask users to copy
+   messages still waiting in the browser before reloading or signing out. The new
+   queue is per viewer and cannot send those messages. Check the conversation
+   afterwards and resend only missing messages, attaching files again.
 2. Prepare matching versions of Flow, the sandbox image and the egress proxy image. The egress image defaults to the chart's appVersion; keep `coding.image` pinned to the matching sandbox image.
 3. Follow [Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version).
+   [Drain agent queue workers](bounded-metadata-activation.md#what-to-stop) before
+   stopping Flow. Running sandbox Pods are separate from those workers.
    Apply the chart at the step that starts the first new server.
    For this upgrade, set `updateStrategy.type` to `Recreate`, `replicaCount`
    to `1` and `autoscaling.enabled` to `false` in the values used below.
@@ -291,8 +296,9 @@ flow namespace                         opensandbox-system           opensandbox
    helm test flow -n flow
    ```
 4. Wait for `/api/health` to return 200 and [check the database](bounded-metadata-activation.md#verify)
-   before restoring the usual replica count. Check updates between servers
-   before restoring traffic, autoscaling and the usual deployment strategy.
+   before restoring the usual replica count. Check updates between servers.
+   In worker mode, start matching agent workers and check a reply. Then
+   restore traffic, autoscaling and the usual deployment strategy.
    Running sessions continue through the restart as reconcilers resume and runners reconnect. Sandboxes keep the image they started with. New sessions use the new image. Warm pool sandboxes are recycled within `coding.warmPoolMaxAge`.
 5. With a single replica on SQLite or a ReadWriteOnce volume, the Deployment uses `Recreate`, so Flow is down for the restart (sandboxes keep running and buffer events). Use rolling updates only between compatible releases.
 6. Snapshots whose `config_hash` changes (a new image is part of it) are rebuilt on demand; the first sessions after an image upgrade run setup inline.
@@ -300,11 +306,11 @@ flow namespace                         opensandbox-system           opensandbox
 
 ### Rollback
 
-Pause incoming writes. Let current workers finish [project progress jobs](project-progress-history.md#rollback)
-before stopping every new server and worker. Older workers cannot process these jobs.
+Pause incoming writes. Drain agent workers and let the API finish
+[project progress jobs](project-progress-history.md#rollback) before stopping all servers.
 Follow the [rollback procedure](bounded-metadata-activation.md#roll-back)
 to restore the matching database and objects. Deploy the prior version with
 `Recreate` and one replica, then wait for `/api/health` to return 200 before
-starting the others. A plain `helm rollback` restores the saved manifests,
+starting the others and their matching workers. A plain `helm rollback` restores the saved manifests,
 which may specify a rolling update. Restart any sessions that end with a
 runtime error.
