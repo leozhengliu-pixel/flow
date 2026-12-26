@@ -1,3 +1,4 @@
+import { completeActionDialog, currentActionDialog } from '@/components/ui/action-dialog-service'
 import { act, renderHook } from '@testing-library/react'
 import { useIssueAutosave } from '@/components/issue/editor/use-issue-autosave'
 import { queueIssueWrite } from './issue-mutation-queue'
@@ -25,6 +26,12 @@ afterEach(() => {
   vi.useRealTimers()
   localStorage.clear()
 })
+
+async function confirmLogout() {
+  expect(currentActionDialog()).toMatchObject({ kind: 'confirm', confirmLabel: 'Log out' })
+  completeActionDialog(true)
+  await vi.advanceTimersByTimeAsync(0)
+}
 
 function fixture() {
   vi.useFakeTimers()
@@ -145,6 +152,23 @@ it('sends retained edits from a sign-out page with no connected outbox', async (
   expect(manifest).toHaveBeenCalledExactlyOnceWith(scope.workspaceId)
 })
 
+it('keeps a failed outbox edit for another logout attempt', async () => {
+  const { tab, enqueue, events, patch, pending } = fixture()
+  try {
+    await enqueue()
+    patch.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events).toEqual(['patch team'])
+    expect(currentActionDialog()?.kind).toBe('confirm')
+    completeActionDialog(false)
+    expect(await logout).toBe(false)
+    expect(pending).toHaveLength(1)
+    await logoutAccount()
+    expect(events).toEqual(['patch team', 'patch team', 'logout', `delete ${name(scope)} with 0 pending`])
+  } finally { tab.close() }
+})
+
 it('stops the last attempt at the shared deadline and clears the unsent edit', async () => {
   const { tab, enqueue, events, patch } = fixture()
   try {
@@ -156,6 +180,7 @@ it('stops the last attempt at the shared deadline and clears the unsent edit', a
     await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS - 1)
     const beforeDeadline = [...events]
     await vi.advanceTimersByTimeAsync(1)
+    await confirmLogout()
     await logout
     expect(beforeDeadline).toEqual(['patch team'])
     expect(patch.mock.calls[0][1].aborted).toBe(true)
@@ -172,7 +197,10 @@ it('checks the viewer again before sending a retained edit', async () => {
       capabilities: ['local-store-issues-v1', 'local-store-outbox-v1'],
     }))
     manifest.mockClear()
-    await logoutAccount()
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    await confirmLogout()
+    await logout
     expect(manifest).toHaveBeenCalledOnce()
     expect(events).toEqual(['logout', `delete ${name(scope)} with 1 pending`])
   } finally { tab.close() }
@@ -288,6 +316,7 @@ it.each([false, true])('waits for a delayed fallback within the original deadlin
     expect(events).toEqual(['ordinary'])
     if (timeout) {
       await vi.advanceTimersByTimeAsync(1)
+      await confirmLogout()
       expect(events.slice(0, 2)).toEqual(['ordinary', 'logout'])
     }
     complete()
@@ -321,6 +350,7 @@ it.each([false, true])('keeps a running send through a handoff but not through s
     await vi.advanceTimersByTimeAsync(0)
     expect(signals[0].aborted).toBe(true)
     await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    if (fails) await confirmLogout()
     expect(await logout).toBe(fails ? 'failed' : 'done')
     if (fails) {
       expect(pending).toHaveLength(1)
@@ -353,6 +383,7 @@ it('keeps fallback edits and new clicks closed through logout cleanup until a fr
     const fallback = queueDurableIssueEdit(scope, 'issue', { title: 'first', expectedVersion: 1 })!.then(staged => staged ?? edit(), edit)
     const logout = logoutAccount()
     await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    await confirmLogout()
     expect(events).toEqual(['logout'])
     expect(deletion.onsuccess).toBeTypeOf('function')
     resume()

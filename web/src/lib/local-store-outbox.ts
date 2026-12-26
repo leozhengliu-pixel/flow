@@ -7,7 +7,7 @@ import { openLocalStoreNotices, localStoreOwnerName, type LocalStoreScope } from
 import type { OutboxEdit, OutboxOutcome } from './local-store-outbox-model'
 import { readLocalIssueManifest } from './local-store-resume'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
-import { registerSessionFlusher } from './session-cache-registry'
+import { allSaved, registerSessionFlusher } from './session-cache-registry'
 
 const tabs = new Map<string, ReturnType<typeof createLocalOutbox>>()
 const receiptWindowMs = 7 * 24 * 60 * 60_000
@@ -33,14 +33,14 @@ registerSessionFlusher(async (signal, editorsDone) => {
   // Sign-out can also start on a page without a workspace subscription.
   const viewers = new Set([...tabs.values()].filter(tab => tab.valid()).map(tab => tab.viewerId))
   const viewerId = viewers.size === 1 ? [...viewers][0] : (await readAuthSession({ signal })).user.id
-  await Promise.allSettled(stores.map(async ({ token, ...scope }) => {
+  return allSaved(stores.map(async ({ token, ...scope }) => {
     if (signal.aborted || scope.viewerId !== viewerId ||
         retainedLocalAuthority(viewerId, scope.workspaceId, scope.workspaceKey)?.token !== token) return
     const tab = tabs.get(localStoreOwnerName(scope))
-    if (tab?.valid()) return tab.finish(signal, editorsDone)
-    const outbox = createLocalOutbox(scope)
-    try { await outbox.finish(signal) }
-    finally { outbox.close() }
+    const outbox = tab?.valid() ? tab : createLocalOutbox(scope)
+    try { return await outbox.finish(signal, outbox === tab ? editorsDone : undefined) }
+    catch { return !outbox.valid() } // Forced access loss already cleared this store.
+    finally { if (outbox !== tab) outbox.close() }
   }))
 }, 'outbox')
 
@@ -183,7 +183,9 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
     try {
       const edits = await db.pendingEdits()
       signal.throwIfAborted()
-      if (!edits?.length || !await authorized(signal)) return
+      if (!edits?.length) return
+      if (!await authorized(signal)) return !valid()
+      let saved = true
       for (const { id } of edits) {
         signal.throwIfAborted()
         if (!db.valid || !valid()) return
@@ -201,6 +203,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         } catch (error) {
           if (sending.aborted || !valid()) return
           if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) throw error
+          saved = false
           outcome = { ok: false, status: error.status, code: error.code, message: error.message }
         }
         if (sending.aborted || !valid()) return
@@ -222,6 +225,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         }
       }
       await db.clearSettledEdits(Date.now() - 60 * 60_000)
+      return saved
     } finally { db.close() }
   }
 
@@ -262,19 +266,20 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         owner = new AbortController()
       }
       // Wait for local appends, never for a receipt from the writer in another tab.
-      await Promise.allSettled(staging)
+      const staged = await allSaved(staging)
       if (signal.aborted) return
-      let pass = flush(signal)
+      const sendPending = async (saved: boolean) => await flush(signal) !== false && saved
+      let pass = sendPending(staged)
       if (!editorsDone) return pass
       // An editor can stage another title once its earlier save is confirmed.
       // Serialize that pass behind the one already sending this workspace.
       appended = () => {
-        pass = pass.then(() => signal.aborted ? undefined : flush(signal))
+        pass = pass.then(saved => signal.aborted ? false : sendPending(saved))
         void pass.catch(() => undefined)
       }
       try {
         await Promise.allSettled([editorsDone, pass])
-        await pass
+        return await pass
       } finally { appended = undefined }
     },
     async enqueue(issueId: string, input: IssueUpdateInput) {

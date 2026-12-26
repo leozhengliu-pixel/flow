@@ -1,5 +1,6 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
+import { confirmAction } from "@/components/ui/action-dialog-service";
 import { flushBeforeSessionEnd, holdIssueWrites } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
@@ -210,11 +211,15 @@ export function loginAccount(
 ): Promise<AuthSession> {
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
-export async function logoutAccount(onConfirmed?: () => void): Promise<void> {
-  // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
+/** Returns false if the viewer chooses to stay and keep unsaved changes. */
+export async function logoutAccount(onConfirmed?: () => void): Promise<void | false> {
   let release: (() => void) | undefined;
-  await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
+  const saved = await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
   try {
+    if (!saved && !(await confirmAction("Discard changes?", {
+      description: "Could not save your changes",
+      confirmLabel: "Log out",
+    }))) return false;
     await request("/api/auth/logout", { method: "POST" }).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
     });

@@ -1,6 +1,6 @@
 import { ApiError } from './api-client'
 import { signedOut } from './api-startup'
-import { endsSession, issueWriteHolds, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
+import { drainSessionWrites, endsSession, issueWriteHolds, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 
 /*
@@ -56,7 +56,7 @@ function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
   const task = previous.length || issueWriteHolds.size
     ? Promise.race([Promise.all(previous).then(guarded), currentSessionEnd.then(() => Promise.reject(sessionEnded()))])
     : guarded()
-  const tail: Promise<unknown> = task.then(() => undefined, () => undefined)
+  const tail: Promise<unknown> = task.then(() => true, () => false)
   for (const id of ids) tails.set(id, tail)
   void tail.then(() => {
     for (const id of ids) {
@@ -190,6 +190,4 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
   resetIssueMutationQueue()
 })
 
-registerSessionFlusher(async signal => {
-  while (!signal.aborted && tails.size) await Promise.all([...tails.values()])
-}, 'issues')
+registerSessionFlusher(signal => drainSessionWrites(signal, tails), 'issues')

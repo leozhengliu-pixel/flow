@@ -9,6 +9,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, viewer } from '@/test/fixtures'
+import { ActionDialogHost } from '@/components/ui/action-dialogs'
+import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { queueIssueWrite } from '@/lib/issue-mutation-queue'
 
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
@@ -69,6 +71,25 @@ it('keeps the settings sign-out redirect to login', async () => {
   await openPage('/workspace/settings/account/preferences')
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })) })
   expect(screen.getByRole('status')).toHaveTextContent('/login')
+})
+
+it('stays on the page after cancelling and allows a second logout', async () => {
+  const path = '/workspace/settings/account/preferences'
+  await openPage(path)
+  render(<ActionDialogHost/>)
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  const click = async (name: string) => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name })) })
+  }
+  try {
+    await click('Sign out')
+    expect(screen.getByRole('dialog')).toHaveTextContent('Could not save your changes')
+    await click('Cancel')
+    expect(screen.getByRole('status')).toHaveTextContent(path)
+    await click('Sign out')
+    await click('Log out')
+    expect(screen.getByRole('status')).toHaveTextContent('/login')
+  } finally { unregister() }
 })
 
 it('clears queued writes and shows the signed-out page on a peer logout', async () => {

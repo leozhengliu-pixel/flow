@@ -1080,11 +1080,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const logout = useRef<Promise<void> | undefined>(undefined);
   const signOut = () => {
     if (logout.current) return logout.current;
-    const pending = logout.current = logoutAccount(endSession);
-    pending.then(() => {
-      logout.current = undefined;
-      navigateTo('/login', { replace: true });
-    }, () => { logout.current = undefined; });
+    const pending = logout.current = logoutAccount(endSession).then(result => {
+      if (result !== false) navigateTo('/login', { replace: true });
+    });
+    const clear = () => { logout.current = undefined; };
+    pending.then(clear, clear);
     return pending;
   };
   const retryBootstrap = () => {

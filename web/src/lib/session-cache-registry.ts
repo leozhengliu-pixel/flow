@@ -36,6 +36,19 @@ export function holdIssueWrites() {
   }
 }
 
+// Wait for every save, including siblings of one that failed. Editors may
+// report failure by resolving false instead of rejecting.
+export async function allSaved(saves: Iterable<Promise<unknown>>): Promise<boolean> {
+  const results = await Promise.allSettled(saves)
+  return results.every(result => result.status === 'fulfilled' && result.value !== false)
+}
+
+export async function drainSessionWrites(signal: AbortSignal, pending: ReadonlyMap<string, Promise<unknown>>) {
+  let saved = true
+  while (!signal.aborted && pending.size) saved = await allSaved(pending.values()) && saved
+  return saved
+}
+
 /** Unsaved work (draft saves, queued writes) registers a flusher that resolves once it has been sent. */
 export type SessionFlusher = (signal: AbortSignal, editorsDone: Promise<unknown>) => Promise<unknown>
 
@@ -61,24 +74,24 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
 export const SESSION_FLUSH_BOUND_MS = 1500
 
 /**
- * Sends what is still pending while the session cookie is valid, waiting at most `boundMs`. Whatever is left after the
- * bound is dropped by the session clearers, never sent as the next viewer. Call before the logout request.
+ * Send pending changes as the current viewer. Only a confirmed logout clears unsaved work.
  */
-export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, onFlushed?: () => void): Promise<void> {
+export async function flushBeforeSessionEnd(boundMs = SESSION_FLUSH_BOUND_MS, onFlushed?: () => void): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const controller = new AbortController()
   if (onFlushed) controller.signal.addEventListener('abort', onFlushed, { once: true })
   const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, boundMs) })
   // Start editors first. Some await an outbox receipt, so sending must
   // proceed while the editors finish staging their last changes.
-  const editorsDone = Promise.allSettled([...editors.keys()].map(async flush => flush()))
-  const run = (group: Set<SessionFlusher>) => Promise.allSettled([...group].map(async flush => flush(controller.signal, editorsDone)))
-  const staged = Promise.all([editorsDone, run(outboxes)])
+  const editorsDone = allSaved([...editors.keys()].map(async flush => flush()))
+  const run = (group: Set<SessionFlusher>) => allSaved([...group].map(async flush => flush(controller.signal, editorsDone)))
+  const staged = allSaved([editorsDone, run(outboxes)])
   const issues = run(issueQueues)
   // An outbox that declined an edit can have handed it to the ordinary queue.
   const fallback = staged.then(() => controller.signal.aborted ? undefined : run(issueQueues))
-  const work = Promise.all([run(flushers), issues, fallback])
-  await Promise.race([work, deadline])
+  const work = allSaved([run(flushers), issues, staged, fallback])
+  const saved = await Promise.race([work, deadline])
   if (timer !== undefined) clearTimeout(timer)
   controller.abort()
+  return saved === true
 }
