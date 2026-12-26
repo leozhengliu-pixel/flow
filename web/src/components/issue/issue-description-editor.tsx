@@ -684,7 +684,9 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     const onOutbox = ({ pending, failed, backupFailed }: { pending: boolean; failed: boolean; backupFailed: boolean }) => {
       unsaved.set(pending)
       setBackupFailed(backupFailed)
-      if (!blockedRef.current) setSaveError(failed ? 'Saving…' : undefined)
+      if (!blockedRef.current) setSaveError(collaborationSession.provider.isOversized()
+        ? 'This change is too large to save. Undo it or remove some text to resume saving.'
+        : failed ? 'Saving…' : undefined)
     }
     collaborationSession.provider.on('status', onStatus)
     collaborationSession.provider.on('access', onAccess)
