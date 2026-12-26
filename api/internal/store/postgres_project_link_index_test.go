@@ -389,6 +389,8 @@ func TestPostgresProjectLinkRestricted(t *testing.T) {
 	s.db.SetMaxOpenConns(1)
 	for _, q := range []string{
 		`INSERT INTO workspace_metadata_records VALUES ('w','projects','p',0,convert_to('{"resources":[{"id":"doc"}]}','UTF8'))`,
+		`INSERT INTO workspace_metadata_records VALUES ('w','projects','q',0,convert_to('{"resources":[{"id":"doc"}],','UTF8'))`,
+		`INSERT INTO workspace_metadata_records VALUES ('w','projects','r',0,convert_to('{"resources":[null,{"id":"doc"}],"name":"\u0000"}','UTF8'))`,
 		"SET ROLE pg_read_all_data",
 	} {
 		if _, err := s.db.DB.ExecContext(ctx, q); err != nil {
@@ -403,7 +405,8 @@ func TestPostgresProjectLinkRestricted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	checkProjectQuery(t, s, tx, postgresProjectScan, "w", "doc", "p")
+	checkProjectQuery(t, s, tx, postgresProjectScan, "w", "doc", "p", "r")
+	checkProjectQuery(t, s, tx, postgresProjectScan, "w", "absent")
 }
 
 func TestPostgresProjectLinkDamaged(t *testing.T) {

@@ -716,18 +716,13 @@ func (e *residentDocumentEdit) projectVersionSum(ctx context.Context, tx *sqlTx)
 	return sum, err
 }
 
-// PostgreSQL jsonb cannot represent a NUL even in an unrelated property.
-// Return those rows in key order and compare their resource IDs in Go.
-const postgresProjectNUL = `CASE WHEN POSITION(decode('5c7530303030','hex') IN p.data)>0
-	THEN POSITION((repeat(chr(92),2)||'u0000') IN replace(encode(p.data,'escape'),repeat(chr(92),4),''))>0 ELSE FALSE END`
 const postgresProjectMatch = `CASE WHEN
 	POSITION(convert_to($2::text,'UTF8') IN p.data)>0 OR POSITION(decode('5c','hex') IN p.data)>0
 	THEN (flow_utf8(p.data)::jsonb ->> 'resources')::jsonb @> jsonb_build_array(jsonb_build_object('id',$3::text))
 	ELSE FALSE END`
 
-const postgresProjectScan = postgresProjectRows + `SELECT p.record_key,CASE WHEN ` + postgresProjectNUL + ` THEN p.data END AS raw
-	FROM workspace_metadata_records p WHERE p.workspace_key=$1 AND p.field='projects'
-	AND CASE WHEN ` + postgresProjectNUL + ` THEN TRUE ELSE ` + postgresProjectMatch + ` END` + postgresProjectOrder
+const postgresProjectScan = `SELECT p.record_key,NULL::int,NULL::bytea
+	FROM workspace_metadata_records p WHERE p.workspace_key=$1 AND p.field='projects' AND ` + postgresProjectMatch + ` ORDER BY p.record_key`
 
 // Imported resources can reference a document without a matching ProjectIDs
 // entry. A peer adding a reverse link invalidates this document's resource
@@ -744,10 +739,10 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 		candidate = "LOCATE(?,p.data)>0 OR LOCATE(CHAR(92),p.data)>0"
 		match = "JSON_CONTAINS(" + e.store.jsonText("p.data", "resources") + ",JSON_OBJECT('id',?))"
 	case "postgres":
-		query = postgresProjectScan
-		if tx.database != nil && tx.database.projectLinkQuery != "" {
-			query = tx.database.projectLinkQuery
+		if tx.database == nil || tx.database.projectLinkQuery == "" {
+			return e.scanPostgresProjects(ctx, tx)
 		}
+		query = tx.database.projectLinkQuery
 	default:
 		candidate = "instr(CAST(p.data AS BLOB),CAST(? AS BLOB))>0 OR instr(CAST(p.data AS BLOB),x'5c')>0"
 		match = "EXISTS (SELECT 1 FROM json_each(p.data,'$.resources') r WHERE json_extract(r.value,'$.id')=?)"
@@ -760,6 +755,11 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 	if err != nil {
 		return nil, err
 	}
+	return e.readProjectLinks(ctx, tx, rows)
+}
+
+func (e *residentDocumentEdit) readProjectLinks(ctx context.Context, tx *sqlTx, rows *sql.Rows) ([]string, error) {
+	id := e.base.selectedID
 	defer rows.Close()
 	var ids []string
 	for rows.Next() {

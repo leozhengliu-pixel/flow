@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"strings"
 )
 
 // The first row for a key is a header. Only a Go recheck has a size and
@@ -22,7 +23,10 @@ const postgresProjectOrder = ` OFFSET 0) p
 // Admit the driver chunk, two scanner buffers, grammar stack, string
 // decoder and reader state before fetching the first body bytes.
 func (e *residentDocumentEdit) matchProjectResources(ctx context.Context, rows *sql.Rows, key string, size int64) (bool, error) {
-	release, err := e.owner.retain(ctx, 4*metadataRecordChunkBytes+2*MetadataJSONStringChunkBytes+16384)
+	// The outer array reader has a fixed buffer. The row and nested
+	// object readers grow only to the smaller of a chunk or the value.
+	chunk := uint64(min(max(size, 16), metadataRecordChunkBytes))
+	release, err := e.owner.retain(ctx, metadataRecordChunkBytes+3*chunk+2*MetadataJSONStringChunkBytes+16384)
 	if err != nil {
 		return false, err
 	}
@@ -151,4 +155,81 @@ func projectResourceMatch(ctx context.Context, body legacySessionJSONPart, id st
 		err = s.end()
 	}
 	return match && err == nil, err
+}
+
+// Without installation rights the plain scan has no exception handler.
+// Retry only a decoding error. Bind the inputs through a transaction-local
+// cursor so the anonymous block needs no schema objects or SQL literals
+// from the caller. Only unreadable row versions need the chunked result.
+const postgresProjectRetry = `DO $block$
+DECLARE
+	args refcursor := 'flow_project_args';
+	result refcursor := 'flow_project_matches';
+	ws text;
+	doc text;
+	r record;
+	bad tid[] := '{}';
+BEGIN
+	FETCH args INTO ws,doc;
+	CLOSE args;
+	FOR r IN SELECT ctid AS location,data FROM workspace_metadata_records WHERE workspace_key=ws AND field='projects' LOOP
+		BEGIN
+			PERFORM (flow_utf8(r.data)::jsonb ->> 'resources')::jsonb;
+		EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
+			bad := array_append(bad,r.location);
+		END;
+	END LOOP;
+	OPEN result FOR EXECUTE $query$` + postgresProjectRows + `
+		SELECT p.record_key,CASE WHEN p.ctid=ANY($4) THEN p.data END AS raw
+		FROM workspace_metadata_records p WHERE p.workspace_key=$1 AND p.field='projects'
+		AND CASE WHEN p.ctid=ANY($4) THEN TRUE ELSE ` + postgresProjectMatch + ` END` + postgresProjectOrder + `
+	$query$ USING ws,doc,doc,bad;
+END
+$block$`
+
+func (e *residentDocumentEdit) scanPostgresProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
+	if _, err := tx.Tx.ExecContext(ctx, "SAVEPOINT flow_project_scan"); err != nil {
+		return nil, err
+	}
+	id := e.base.selectedID
+	reserved := len(e.owner.release)
+	rows, err := tx.QueryContext(ctx, postgresProjectScan, e.workspace, id, id)
+	var ids []string
+	if err == nil {
+		ids, err = e.readProjectLinks(ctx, tx, rows)
+	}
+	if err != nil {
+		var state interface{ SQLState() string }
+		if !errors.As(err, &state) || !(strings.HasPrefix(state.SQLState(), "22") || strings.HasPrefix(state.SQLState(), "54")) {
+			return nil, err
+		}
+		// The driver may have delivered part of the result before the error.
+		for _, release := range e.owner.release[reserved:] {
+			release()
+		}
+		clear(e.owner.release[reserved:])
+		e.owner.release = e.owner.release[:reserved]
+		if _, err = tx.Tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT flow_project_scan"); err != nil {
+			return nil, err
+		}
+		if _, err = tx.Tx.ExecContext(ctx, "DECLARE flow_project_args CURSOR FOR SELECT $1::text,$2::text", e.workspace, StripNUL(id)); err != nil {
+			return nil, err
+		}
+		if _, err = tx.Tx.ExecContext(ctx, postgresProjectRetry); err != nil {
+			return nil, err
+		}
+		rows, err = tx.Tx.QueryContext(ctx, "FETCH ALL FROM flow_project_matches")
+		if err != nil {
+			return nil, err
+		}
+		ids, err = e.readProjectLinks(ctx, tx, rows)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.Tx.ExecContext(ctx, "CLOSE flow_project_matches"); err != nil {
+			return nil, err
+		}
+	}
+	_, err = tx.Tx.ExecContext(ctx, "RELEASE SAVEPOINT flow_project_scan")
+	return ids, err
 }
