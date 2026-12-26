@@ -27,16 +27,29 @@ func TestPostgresProjectLinkStartup(t *testing.T) {
 	if _, err := e.reverseProjects(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(q, "flow_project_resource_keys(") {
+	if q != s.db.projectLinkQuery || !strings.Contains(q, "flow_project_resource_keys_v1(") {
 		t.Fatalf("expected indexed lookup, got %s", q)
 	}
 }
 
 func checkProjectLinks(t *testing.T, s *SQLiteStore, tx *sqlTx, ws, id string, want ...string) {
 	t.Helper()
+	if s.db.projectLinkQuery == "" {
+		t.Fatal("expected verified project link index")
+	}
+	checkProjectQuery(t, s, tx, s.db.projectLinkQuery, ws, id, want...)
+}
+
+func checkProjectQuery(t *testing.T, s *SQLiteStore, tx *sqlTx, query, ws, id string, want ...string) {
+	t.Helper()
 	e := saveLinksEdit(s, ws, domain.Document{ID: id}, copyStamp{})
 	defer e.owner.Close()
-	got, err := e.reverseProjects(t.Context(), tx)
+	var q string
+	ctx := WithSQLStatementObserver(t.Context(), func(sql string) { q = sql })
+	got, err := e.reverseProjects(ctx, tx)
+	if q != query {
+		t.Fatalf("unexpected lookup: %s", q)
+	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("workspace %q document %.40q: got %q, want %q, error %v", ws, id, got, want, err)
 	}
@@ -164,8 +177,8 @@ func TestPostgresProjectLinkPlan(t *testing.T) {
 	defer e.owner.Close()
 	var q string
 	observed := WithSQLStatementObserver(ctx, func(query string) {
-		if strings.Contains(query, "flow_project_resource_keys(") {
-			q = rewriteSQL(query, "postgres")
+		if query != "" && query == s.db.projectLinkQuery {
+			q = query
 		}
 	})
 	got, _, err := e.prepareReverseProjects(observed, tx, nil, nil)
@@ -182,7 +195,7 @@ func TestPostgresProjectLinkPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := string(raw)
-	if !strings.Contains(plan, "project_resource_gin") || strings.Contains(plan, "Seq Scan") || strings.Contains(plan, "workspace_metadata_records_pkey") || strings.Contains(plan, "workspace_metadata_order_idx") {
+	if !strings.Contains(plan, "project_resource_gin_v1") || strings.Contains(plan, "Seq Scan") || strings.Contains(plan, "workspace_metadata_records_pkey") || strings.Contains(plan, "workspace_metadata_order_idx") {
 		t.Fatalf("project lookup plan: %s", plan)
 	}
 }
@@ -227,7 +240,7 @@ func TestPostgresProjectLinkEquality(t *testing.T) {
 		put("w", fmt.Sprintf("generated-%d", i), string(raw))
 	}
 	ids := []string{"A", "a", "A ", "A\x00", "old", "文é", `a"b`, long, "wrapped", "42", "absent", "doc-50", "doc-99", "foreign"}
-	lookup := func() [][]string {
+	lookup := func(query string) [][]string {
 		t.Helper()
 		tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
 		if err != nil {
@@ -237,25 +250,29 @@ func TestPostgresProjectLinkEquality(t *testing.T) {
 		var all [][]string
 		for _, id := range ids {
 			e := saveLinksEdit(s, "w", domain.Document{ID: id}, copyStamp{})
-			got, err := e.reverseProjects(ctx, tx)
+			var q string
+			got, err := e.reverseProjects(WithSQLStatementObserver(ctx, func(sql string) { q = sql }), tx)
 			e.owner.Close()
+			if q != query {
+				t.Fatalf("unexpected lookup: %s", q)
+			}
 			if err != nil {
 				t.Fatalf("%.40q: %v", id, err)
 			}
 			all = append(all, got)
 		}
-		checkProjectLinks(t, s, tx, "other", "foreign", "p0")
-		checkProjectLinks(t, s, tx, "other", "A")
+		checkProjectQuery(t, s, tx, query, "other", "foreign", "p0")
+		checkProjectQuery(t, s, tx, query, "other", "A")
 		return all
 	}
-	want := lookup()
+	want := lookup(postgresProjectScan)
 	if err := s.ensureProjectLinkIndex(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !s.db.projectLinkIndex {
+	if s.db.projectLinkQuery == "" {
 		t.Fatal("index unavailable")
 	}
-	for i, got := range lookup() {
+	for i, got := range lookup(s.db.projectLinkQuery) {
 		if !slices.Equal(got, want[i]) {
 			t.Errorf("%.40q: got %q, want %q", ids[i], got, want[i])
 		}
@@ -274,7 +291,7 @@ func TestPostgresProjectLinkRestart(t *testing.T) {
 		t.Helper()
 		s := openPreparationDatabase(t, config)
 		t.Cleanup(func() { s.Close() })
-		if !s.db.projectLinkIndex {
+		if s.db.projectLinkQuery == "" {
 			t.Fatal("startup did not verify project links")
 		}
 		return s
@@ -286,45 +303,54 @@ func TestPostgresProjectLinkRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	oid := func() int64 {
+	oid := func(name string) int64 {
 		var n int64
-		if err := s.db.DB.QueryRowContext(ctx, `SELECT 'project_resource_gin'::regclass::oid::bigint`).Scan(&n); err != nil {
+		if err := s.db.DB.QueryRowContext(ctx, `SELECT coalesce(to_regclass($1)::oid::bigint,0)`, name).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	first := oid()
+	first := oid("project_resource_gin_v1")
 	s.Close()
 	s = open()
-	if oid() != first {
+	if oid("project_resource_gin_v1") != first {
 		t.Fatal("rebuilt a valid index")
 	}
-	exec("DROP INDEX project_resource_gin")
+	exec("DROP INDEX project_resource_gin_v1")
 	exec(`INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data)
 		SELECT 'w','projects','p'||i,i,convert_to('{"resources":[{"id":"doc"}]}','UTF8') FROM generate_series(1,2) i`)
-	_, err := s.db.DB.ExecContext(ctx, `CREATE UNIQUE INDEX CONCURRENTLY project_resource_gin ON workspace_metadata_records(field)`)
+	_, err := s.db.DB.ExecContext(ctx, `CREATE UNIQUE INDEX CONCURRENTLY project_resource_gin_v1 ON workspace_metadata_records(field)`)
 	var state interface{ SQLState() string }
 	if !errors.As(err, &state) || state.SQLState() != "23505" {
 		t.Fatalf("expected duplicate fields, got %v", err)
 	}
 	var valid bool
-	if err := s.db.DB.QueryRowContext(ctx, "SELECT indisvalid FROM pg_index WHERE indexrelid='project_resource_gin'::regclass").Scan(&valid); err != nil || valid {
+	if err := s.db.DB.QueryRowContext(ctx, "SELECT indisvalid FROM pg_index WHERE indexrelid='project_resource_gin_v1'::regclass").Scan(&valid); err != nil || valid {
 		t.Fatalf("invalid index setup: valid=%v err=%v", valid, err)
 	}
 	// Remove fixture rows before the unrelated startup workspace checks.
 	exec("DELETE FROM workspace_metadata_records WHERE workspace_key='w'")
-	for _, change := range []string{"", "ALTER INDEX project_resource_gin SET (fastupdate=on)",
-		`CREATE OR REPLACE FUNCTION flow_project_resource_keys(workspace text,body bytea) RETURNS bytea[] IMMUTABLE STRICT LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp COST 1000 AS $$ BEGIN RETURN '{}'::bytea[]; END $$`,
-		"DROP INDEX project_resource_gin"} {
-		old := oid()
-		if change != "" {
-			exec(change)
-		}
-		s.Close()
+	s.Close()
+	s = open()
+	if oid("project_resource_gin_v1") != 0 || oid("project_resource_gin_v1_2") == 0 {
+		t.Fatal("invalid index was not replaced")
+	}
+	for i, change := range []string{
+		"ALTER INDEX project_resource_gin_v1_2 SET (fastupdate=on)",
+		`CREATE OR REPLACE FUNCTION flow_project_resource_keys_v1_3(workspace text,body bytea) RETURNS bytea[] IMMUTABLE STRICT LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp COST 1000 AS $$ BEGIN RETURN '{}'::bytea[]; END $$`,
+	} {
+		name := fmt.Sprintf("project_resource_gin_v1_%d", i+2)
+		old := oid(name)
+		exec(change)
 		s = open()
-		if oid() == old {
-			t.Fatalf("index unchanged after %q", change)
+		if old == 0 || oid(name) != old || !strings.Contains(s.db.projectLinkQuery, fmt.Sprintf("flow_project_resource_keys_v1_%d(", i+3)) {
+			t.Fatalf("expected replacement alongside %s after %q", name, change)
 		}
+	}
+	exec("DROP INDEX project_resource_gin_v1_4")
+	s = open()
+	if !strings.Contains(s.db.projectLinkQuery, "flow_project_resource_keys_v1_4(") || oid("project_resource_gin_v1_4") == 0 {
+		t.Fatal("missing index was not rebuilt")
 	}
 }
 
@@ -351,7 +377,7 @@ func TestPostgresProjectLinkConcurrentStartup(t *testing.T) {
 			continue
 		}
 		defer r.store.Close()
-		if !r.store.db.projectLinkIndex {
+		if r.store.db.projectLinkQuery == "" {
 			t.Error("index unavailable after concurrent startup")
 		}
 	}
@@ -369,15 +395,15 @@ func TestPostgresProjectLinkRestricted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.ensureProjectLinkIndex(ctx); err != nil || s.db.projectLinkIndex {
-		t.Fatalf("restricted startup: ready=%v error=%v", s.db.projectLinkIndex, err)
+	if err := s.ensureProjectLinkIndex(ctx); err != nil || s.db.projectLinkQuery != "" {
+		t.Fatalf("restricted startup: ready=%v error=%v", s.db.projectLinkQuery != "", err)
 	}
 	tx, err := s.db.BeginTx(ctx, s.writeSnapshotOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	checkProjectLinks(t, s, tx, "w", "doc", "p")
+	checkProjectQuery(t, s, tx, postgresProjectScan, "w", "doc", "p")
 }
 
 func TestPostgresProjectLinkDamaged(t *testing.T) {
@@ -409,15 +435,15 @@ func TestPostgresProjectLinkDamaged(t *testing.T) {
 			}
 		}
 		if pass == 0 {
-			if err := s.ensureProjectLinkIndex(ctx); err != nil || !s.db.projectLinkIndex {
+			if err := s.ensureProjectLinkIndex(ctx); err != nil || s.db.projectLinkQuery == "" {
 				t.Fatalf("build: %v", err)
 			}
 		}
 		var marked int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM workspace_metadata_records
-			WHERE flow_project_resource_keys(workspace_key,data)=flow_project_resource_keys('w',convert_to('{','UTF8'))
-			AND flow_project_resource_keys(workspace_key,data)<>flow_project_resource_keys('other',data)
-			AND cardinality(flow_project_resource_keys(workspace_key,data))=1`).Scan(&marked); err != nil || marked != len(bodies)-2 {
+			WHERE flow_project_resource_keys_v1(workspace_key,data)=flow_project_resource_keys_v1('w',convert_to('{','UTF8'))
+			AND flow_project_resource_keys_v1(workspace_key,data)<>flow_project_resource_keys_v1('other',data)
+			AND cardinality(flow_project_resource_keys_v1(workspace_key,data))=1`).Scan(&marked); err != nil || marked != len(bodies)-2 {
 			t.Fatalf("marked %d, want %d, err=%v", marked, len(bodies)-2, err)
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -444,4 +470,85 @@ func TestPostgresProjectLinkDamaged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestPostgresProjectLinkSchema(t *testing.T) {
+	s := projectLinkRecords(t)
+	s.db.SetMaxOpenConns(1)
+	ctx := t.Context()
+	for _, q := range []string{
+		`CREATE SCHEMA first_path`, `CREATE SCHEMA "record? data"`,
+		`ALTER TABLE workspace_metadata_records SET SCHEMA "record? data"`,
+		`ALTER FUNCTION flow_utf8(bytea) SET SCHEMA "record? data"`,
+		`SET search_path=first_path,"record? data",public`,
+		`CREATE FUNCTION first_path.flow_project_resource_keys_v1(text,bytea) RETURNS bytea[] LANGUAGE sql IMMUTABLE AS $$ SELECT '{}'::bytea[] $$`,
+		`CREATE TABLE first_path.other_records(id int)`,
+		`CREATE INDEX project_resource_gin_v1 ON first_path.other_records(id)`,
+		`INSERT INTO workspace_metadata_records VALUES ('w','projects','p',0,convert_to('{"resources":[{"id":"doc"}]}','UTF8'))`,
+	} {
+		if _, err := s.db.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var first int64
+	for range 2 {
+		if err := s.ensureProjectLinkIndex(ctx); err != nil || !strings.Contains(s.db.projectLinkQuery, `"record? data".flow_project_resource_keys_v1(`) {
+			t.Fatalf("schema lookup: %s, %v", s.db.projectLinkQuery, err)
+		}
+		var oid int64
+		if err := s.db.DB.QueryRowContext(ctx, `SELECT '"record? data".project_resource_gin_v1'::regclass::oid::bigint`).Scan(&oid); err != nil || first != 0 && oid != first {
+			t.Fatalf("index oid %d, previous %d, %v", oid, first, err)
+		}
+		first = oid
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	checkProjectLinks(t, s, tx, "w", "doc", "p")
+}
+
+func TestPostgresProjectLinkUnavailable(t *testing.T) {
+	s := projectLinkRecords(t)
+	ctx := t.Context()
+	s.db.SetMaxOpenConns(2)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := s.db.DB.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ensureProjectLinkIndex(ctx); err != nil || s.db.projectLinkQuery == "" {
+		t.Fatalf("initial build: %v", err)
+	}
+	exec("ALTER INDEX project_resource_gin_v1 SET (fastupdate=on)")
+	fallback := func() {
+		t.Helper()
+		if err := s.ensureProjectLinkIndex(ctx); err != nil || s.db.projectLinkQuery != "" {
+			t.Fatalf("expected scan: %v", err)
+		}
+		var valid bool
+		if err := s.db.DB.QueryRowContext(ctx, `SELECT indisvalid FROM pg_index WHERE indexrelid='project_resource_gin_v1'::regclass`).Scan(&valid); err != nil || !valid {
+			t.Fatalf("original index: %v, %v", valid, err)
+		}
+	}
+	tx, err := s.db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE workspace_metadata_records IN SHARE UPDATE EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{"lock_timeout", "statement_timeout"} {
+		exec("SET " + setting + "='250ms'")
+		fallback()
+		exec("RESET " + setting)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	exec("ALTER FUNCTION flow_project_resource_keys_v1(text,bytea) OWNER TO pg_read_all_data")
+	fallback()
 }

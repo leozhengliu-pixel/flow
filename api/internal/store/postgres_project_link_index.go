@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
+	"strings"
 )
 
 // Use the same resources projection as postgresProjectMatch. Resource IDs
@@ -38,93 +40,154 @@ EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
 END
 `
 
-const projectLinkFunction = `CREATE OR REPLACE FUNCTION flow_project_resource_keys(workspace text, body bytea)
+const projectLinkFunction = `CREATE FUNCTION flow_project_resource_keys(workspace text, body bytea)
 	RETURNS bytea[] IMMUTABLE STRICT LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp COST 1000 AS $$` + projectLinkSource + `$$`
 
+// CREATE INDEX always takes the index schema from the qualified table.
 const projectLinkGIN = `CREATE INDEX CONCURRENTLY project_resource_gin ON workspace_metadata_records
 	USING gin (flow_project_resource_keys(workspace_key,data)) WITH (fastupdate=off) WHERE (field || '')='projects'`
 
-type projectLinkCatalog struct {
-	function, callable, present, valid bool
+type projectLinkVersion struct {
+	schema, decoder string // quoted schema names from the catalog
+	number          int
 }
 
-// Read the definitions on every open, including after a restore. Replacing
-// the function alone would leave old expression results in a valid index.
-func (s *SQLiteStore) projectLinkCatalog(ctx context.Context) (projectLinkCatalog, error) {
-	var c projectLinkCatalog
-	err := s.db.QueryRowContext(ctx, `SELECT
+func (v projectLinkVersion) suffix() string {
+	if v.number == 1 {
+		return "_v1"
+	}
+	return "_v1_" + strconv.Itoa(v.number)
+}
+
+func (v projectLinkVersion) sql(template string) string {
+	return strings.NewReplacer(
+		"workspace_metadata_records", v.schema+".workspace_metadata_records",
+		"flow_project_resource_keys", v.schema+".flow_project_resource_keys"+v.suffix(),
+		"project_resource_gin", "project_resource_gin"+v.suffix(),
+		"flow_utf8(", v.decoder+".flow_utf8(",
+	).Replace(template)
+}
+
+// Check every build of this version, including interrupted builds. Never
+// replace a function under an existing expression index or running server.
+func (s *SQLiteStore) projectLinkCatalog(ctx context.Context) (latest, ready projectLinkVersion, createFunction bool, invalid []string, err error) {
+	rows, err := s.db.DB.QueryContext(ctx, `WITH target AS (
+		SELECT r.oid,r.relnamespace,r.relowner,quote_ident(n.nspname) AS ns
+		FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace
+		WHERE r.oid='workspace_metadata_records'::regclass
+	), builds AS (
+		SELECT 1 AS num
+		UNION SELECT substring(c.relname FROM '^project_resource_gin_v1_([1-9][0-9]{0,8})$')::int FROM target t JOIN pg_catalog.pg_class c ON c.relnamespace=t.relnamespace
+		UNION SELECT substring(p.proname FROM '^flow_project_resource_keys_v1_([1-9][0-9]{0,8})$')::int FROM target t JOIN pg_catalog.pg_proc p ON p.pronamespace=t.relnamespace
+	), versions AS (
+		SELECT num,CASE WHEN num=1 THEN '_v1' ELSE '_v1_'||num END AS suffix FROM builds WHERE num IS NOT NULL
+	)
+	SELECT t.ns,quote_ident(decoder.nspname),v.num,f.oid IS NULL,idx.oid IS NULL,
+		t.relowner=current_user::regrole,
+		coalesce(f.proowner<>t.relowner OR NOT has_function_privilege(f.oid,'EXECUTE'),false)
+			OR coalesce(idx.relowner<>t.relowner,false),
 		COALESCE(f.prosrc=$1 AND f.provolatile='i' AND f.proisstrict AND f.procost=1000
 			AND f.prorettype='bytea[]'::regtype AND NOT f.proretset AND NOT f.prosecdef
 			AND f.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
-			AND f.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql'),false),
-		COALESCE(has_function_privilege(f.oid,'EXECUTE'),false),
-		i.indexrelid IS NOT NULL,
+			AND f.prolang=(SELECT oid FROM pg_catalog.pg_language WHERE lanname='plpgsql'),false),
+		COALESCE(NOT i.indisvalid,false),
 		COALESCE(i.indisvalid AND i.indisready AND i.indislive AND i.indnatts=1
 			AND am.amname='gin' AND op.opcnamespace='pg_catalog'::regnamespace AND op.opcdefault AND op.opcname='array_ops'
 			AND idx.reloptions=ARRAY['fastupdate=off']
-			AND pg_get_expr(i.indexprs,i.indrelid) IN ('flow_project_resource_keys((workspace_key)::text, data)','flow_project_resource_keys(workspace_key, data)')
+			AND replace(pg_get_expr(i.indexprs,i.indrelid),t.ns||'.','') IN (f.proname||'((workspace_key)::text, data)',f.proname||'(workspace_key, data)')
 			AND pg_get_expr(i.indpred,i.indrelid)=$pred$(((field)::text || ''::text) = 'projects'::text)$pred$
-			AND EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=i.indexrelid
+			AND EXISTS (SELECT FROM pg_catalog.pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=i.indexrelid
 				AND d.refclassid='pg_proc'::regclass AND d.refobjid=f.oid),false)
-	FROM pg_class r
-	LEFT JOIN pg_proc f ON f.oid=to_regprocedure('flow_project_resource_keys(text,bytea)') AND f.pronamespace=r.relnamespace
-	LEFT JOIN pg_class idx ON idx.relname='project_resource_gin' AND idx.relnamespace=r.relnamespace
-	LEFT JOIN pg_index i ON i.indexrelid=idx.oid AND i.indrelid=r.oid
-	LEFT JOIN pg_am am ON am.oid=idx.relam
-	LEFT JOIN pg_opclass op ON op.oid=i.indclass[0]
-	WHERE r.oid='workspace_metadata_records'::regclass`, projectLinkSource).Scan(&c.function, &c.callable, &c.present, &c.valid)
-	return c, err
+	FROM target t CROSS JOIN versions v
+	JOIN pg_catalog.pg_proc u ON u.oid=coalesce(to_regprocedure(t.ns||'.flow_utf8(bytea)'),to_regprocedure('flow_utf8(bytea)'))
+	JOIN pg_catalog.pg_namespace decoder ON decoder.oid=u.pronamespace
+	LEFT JOIN pg_catalog.pg_proc f ON f.oid=to_regprocedure(t.ns||'.flow_project_resource_keys'||v.suffix||'(text,bytea)')
+	LEFT JOIN pg_catalog.pg_class idx ON idx.relname='project_resource_gin'||v.suffix AND idx.relnamespace=t.relnamespace
+	LEFT JOIN pg_catalog.pg_index i ON i.indexrelid=idx.oid AND i.indrelid=t.oid
+	LEFT JOIN pg_catalog.pg_am am ON am.oid=idx.relam
+	LEFT JOIN pg_catalog.pg_opclass op ON op.oid=i.indclass[0]
+	ORDER BY v.num`, projectLinkSource)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var owner bool
+	for rows.Next() {
+		var v projectLinkVersion
+		var noFunction, noIndex, restricted, function, broken, valid bool
+		if err = rows.Scan(&v.schema, &v.decoder, &v.number, &noFunction, &noIndex, &owner, &restricted, &function, &broken, &valid); err != nil {
+			return
+		}
+		if restricted {
+			err = errors.New("project link ownership or execution rights differ")
+			return
+		}
+		if broken {
+			invalid = append(invalid, v.schema+".project_resource_gin"+v.suffix())
+		}
+		if function && valid {
+			ready = v
+		}
+		latest = v
+		createFunction = noFunction
+		if !noIndex || (!noFunction && !function) {
+			latest.number++
+			createFunction = true
+		}
+	}
+	if err = rows.Err(); err == nil && latest.schema == "" {
+		err = errors.New("missing project link schema")
+	} else if err == nil && !owner && (ready.schema == "" || len(invalid) > 0) {
+		err = errors.New("project link installation requires the metadata owner")
+	}
+	return
 }
 
-// The startup lock is held across the autocommit statements. A failed
-// concurrent build remains visible to the next startup with indisvalid=false.
+// The startup lock spans the autocommit statements. A timeout or missing
+// privilege leaves this server on the scan. Peers keep their verified SQL.
 func (s *SQLiteStore) ensureProjectLinkIndex(ctx context.Context) error {
 	if s.dialect != "postgres" {
 		return nil
 	}
-	ready, err := s.installProjectLinkIndex(ctx)
-	s.db.projectLinkIndex = ready
-	var state interface{ SQLState() string }
-	if errors.As(err, &state) && state.SQLState() == "42501" {
+	query, err := s.installProjectLinkIndex(ctx)
+	if err != nil {
 		slog.WarnContext(ctx, "PostgreSQL project link index unavailable, using project scan", "error", err)
-		return nil
 	}
-	return err
+	s.db.projectLinkQuery = query
+	return ctx.Err()
 }
 
-func (s *SQLiteStore) installProjectLinkIndex(ctx context.Context) (bool, error) {
-	c, err := s.projectLinkCatalog(ctx)
+func (s *SQLiteStore) installProjectLinkIndex(ctx context.Context) (string, error) {
+	next, ready, create, invalid, err := s.projectLinkCatalog(ctx)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	if c.function && c.valid {
-		return c.callable, nil
-	}
-	if c.present {
-		if _, err := s.db.ExecContext(ctx, "DROP INDEX CONCURRENTLY project_resource_gin"); err != nil {
-			return false, err
+	if ready.schema == "" {
+		if create {
+			if _, err = s.db.DB.ExecContext(ctx, next.sql(projectLinkFunction)); err != nil {
+				return "", err
+			}
+		}
+		if _, err = s.db.DB.ExecContext(ctx, next.sql(projectLinkGIN)); err != nil {
+			return "", err
+		}
+		if _, err = s.db.DB.ExecContext(ctx, next.sql("ANALYZE workspace_metadata_records")); err != nil {
+			return "", err
+		}
+		_, ready, _, invalid, err = s.projectLinkCatalog(ctx)
+		if err != nil {
+			return "", err
+		}
+		if ready != next {
+			return "", errors.New("project link index could not be verified")
 		}
 	}
-	if !c.function {
-		if _, err := s.db.ExecContext(ctx, projectLinkFunction); err != nil {
-			return false, err
+	for _, name := range invalid {
+		if _, err = s.db.DB.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+name); err != nil {
+			return "", err
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, projectLinkGIN); err != nil {
-		return false, err
-	}
-	if _, err := s.db.ExecContext(ctx, "ANALYZE workspace_metadata_records"); err != nil {
-		return false, err
-	}
-	c, err = s.projectLinkCatalog(ctx)
-	if err != nil {
-		return false, err
-	}
-	if !c.function || !c.valid {
-		slog.WarnContext(ctx, "PostgreSQL project link index could not be verified, using project scan")
-		return false, nil
-	}
-	return c.callable, nil
+	return ready.sql(postgresProjectLookup), nil
 }
 
 // Neither workspace nor field is a bare B-tree column in the candidate

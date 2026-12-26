@@ -33,7 +33,7 @@ func TestDocumentSaveProjectQuery(t *testing.T) {
 	case "mysql":
 		predicate = "LOCATE(?,p.data)>0 OR LOCATE(CHAR(92),p.data)>0 THEN JSON_CONTAINS(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(p.data USING utf8mb4), '$.resources')), 'null'),JSON_OBJECT('id',?))"
 	case "postgres":
-		if q != postgresProjectLookup {
+		if q == "" || q != s.db.projectLinkQuery {
 			t.Fatalf("unexpected project query: %s", q)
 		}
 		tx.countMetadataWrite(q + "; DELETE FROM workspace_metadata_records")

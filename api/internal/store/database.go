@@ -81,7 +81,7 @@ type sqlDatabase struct {
 	dialect                       string
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
-	projectLinkIndex              bool // PostgreSQL catalog verified under the startup lock
+	projectLinkQuery              string // PostgreSQL catalog verified under the startup lock
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -1252,7 +1252,7 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 // example INSERT ... RETURNING) as a possible write.
 func (tx *sqlTx) countMetadataWrite(query string) {
 	// Only this complete, read-only CTE is a known save lookup.
-	if tx.dialect == "postgres" && query == postgresProjectLookup {
+	if tx.isProjectLinkQuery(query) {
 		return
 	}
 	query = strings.TrimSpace(query)
@@ -1266,6 +1266,10 @@ func (tx *sqlTx) countMetadataWrite(query string) {
 	}
 }
 
+func (tx *sqlTx) isProjectLinkQuery(query string) bool {
+	return tx.dialect == "postgres" && tx.database != nil && query != "" && query == tx.database.projectLinkQuery
+}
+
 func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if tx.journalOrder.valid {
 		tx.journalOrder.valid = false
@@ -1273,7 +1277,12 @@ func (tx *sqlTx) QueryContext(ctx context.Context, query string, args ...any) (*
 	tx.countMetadataWrite(query)
 	observeSQLStatement(ctx, query, args...)
 	defer telemetry.BeginSQL(ctx, query).End()
-	rows, err := tx.Tx.QueryContext(ctx, tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect))), textArgs(tx.dialect, args)...)
+	// The catalog-qualified lookup already uses numbered parameters. Its
+	// quoted schema name may contain a literal question mark.
+	if !tx.isProjectLinkQuery(query) {
+		query = tx.mysqlReadSQL(ctx, mysqlAuthorizationSQL(ctx, tx.dialect, rewriteSQL(query, tx.dialect)))
+	}
+	rows, err := tx.Tx.QueryContext(ctx, query, textArgs(tx.dialect, args)...)
 	if err != nil {
 		recordTransactionConflict(ctx, tx.dialect, err, false)
 	}

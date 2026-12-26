@@ -745,8 +745,8 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 		match = "JSON_CONTAINS(" + e.store.jsonText("p.data", "resources") + ",JSON_OBJECT('id',?))"
 	case "postgres":
 		query = postgresProjectScan
-		if tx.database != nil && tx.database.projectLinkIndex {
-			query = postgresProjectLookup
+		if tx.database != nil && tx.database.projectLinkQuery != "" {
+			query = tx.database.projectLinkQuery
 		}
 	default:
 		candidate = "instr(CAST(p.data AS BLOB),CAST(? AS BLOB))>0 OR instr(CAST(p.data AS BLOB),x'5c')>0"
