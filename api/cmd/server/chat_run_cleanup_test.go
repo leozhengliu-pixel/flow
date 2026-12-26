@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,71 +15,61 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestChatRunLockOrder(t *testing.T) {
+func TestChatRunCleanupResumesAfterInterruption(t *testing.T) {
 	repo := selectedFixtureStore(t)
-	key := repo.Bootstrap().Workspace.URLKey
-	run, _, err := repo.EnqueueAgentRun(t.Context(), store.AgentRunInput{WorkspaceKey: key, SessionID: "chat", Kind: store.AgentRunKindChat})
+	ctx := t.Context()
+	data := repo.Bootstrap()
+	key := data.Workspace.URLKey
+	principal, err := json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: data.Viewer.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := repo.ClaimAgentRuns(t.Context(), store.AgentRunClaim{Owner: "worker", Free: map[int]int{0: 1}})
-	if err != nil || len(claimed) != 1 || claimed[0].ID != run.ID {
-		t.Fatalf("claim: %d runs, %v", len(claimed), err)
+	run, _, err := repo.EnqueueAgentRun(ctx, store.AgentRunInput{WorkspaceKey: key, SessionID: "chat", Kind: store.AgentRunKindChat, Principal: principal})
+	if err != nil {
+		t.Fatal(err)
 	}
-	run = claimed[0]
-	// Match the child order in the workspace rename and purge catalog.
-	tables := []string{"agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_states", "agent_run_tokens", "agent_run_tool_calls", "agent_session_states", "agent_runs"}
-	var statements []string
-	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-		statements = append(statements, query)
+	if _, err := repo.AppendAgentRunActivity(ctx, run, 1, []byte("reply")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendAgentRunChange(ctx, run, "save_issue", nil, domain.AgentChange{Action: "updated"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var starts atomic.Int64
+	counted := store.WithSQLTransactionCountForTesting(ctx, &starts)
+	interrupted, cancel := context.WithCancel(counted)
+	defer cancel()
+	interrupted = store.WithSQLStatementObserver(interrupted, func(query string) {
+		if strings.HasPrefix(query, "DELETE FROM agent_run_changes ") {
+			cancel()
+		}
 	})
-	check := func(want ...string) {
-		t.Helper()
-		var got []string
-		for _, q := range statements {
-			for _, table := range tables {
-				if strings.Contains(q, " "+table) && !slices.Contains(got, table) {
-					if table == "agent_runs" && strings.Contains(q, "id>?") {
-						continue // Unlocked page selection.
-					}
-					got = append(got, table)
-				}
-			}
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("first table accesses %v, want %v", got, want)
-		}
-		statements = nil
+	if err := repo.DeleteAgentSessionRuns(interrupted, key, []string{run.SessionID}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted cleanup: %v", err)
 	}
-	for i := range 2 {
-		seq, err := repo.AppendAgentRunChange(ctx, run, "save_issue", nil, domain.AgentChange{Action: "updated"})
-		if err != nil || seq != int64(i+1) {
-			t.Fatalf("change %d: seq=%d, %v", i, seq, err)
-		}
-		check("agent_run_changes", "agent_runs")
-		if err := repo.UpdateAgentSessionStateForRun(ctx, run, &store.AgentSessionState{Data: []byte("reply")}); err != nil {
-			t.Fatal(err)
-		}
-		check("agent_session_states", "agent_runs")
+	if activities, err := repo.AgentRunActivities(ctx, run.ID, 1, 0); err != nil || len(activities) != 0 {
+		t.Fatalf("first delete did not commit: %d activities, %v", len(activities), err)
 	}
-	if err := repo.CreateAgentRunToken(t.Context(), run, "fixture-hash", time.Now().Add(time.Hour)); err != nil {
+	if changes, err := repo.AgentRunChanges(ctx, run.ID); err != nil || len(changes) != 1 {
+		t.Fatalf("expected one pending change, got %d, %v", len(changes), err)
+	}
+	if _, err := repo.AgentRun(ctx, run.ID); err != nil {
+		t.Fatalf("run missing before retry: %v", err)
+	}
+
+	// Erasure can finish without the purged session ID.
+	if err := repo.DeleteUserChatRuns(counted, key, data.Viewer.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.FinishAgentRun(ctx, run.ID, "other", store.AgentRunResult{Status: store.AgentRunDone}, time.Now()); !errors.Is(err, store.ErrAgentRunLeaseLost) {
-		t.Fatalf("wrong owner finish: %v", err)
+	if changes, err := repo.AgentRunChanges(ctx, run.ID); err != nil || len(changes) != 0 {
+		t.Errorf("after retry: %d changes, %v", len(changes), err)
 	}
-	check("agent_run_tokens", "agent_runs")
-	if _, err := repo.AgentRunForToken(t.Context(), "fixture-hash", time.Now()); err != nil {
-		t.Fatalf("token after refused finish: %v", err)
+	if _, err := repo.AgentRun(ctx, run.ID); !errors.Is(err, store.ErrAgentRunNotFound) {
+		t.Errorf("run after retry: %v", err)
 	}
-	if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunDone}, time.Now()); err != nil {
-		t.Fatal(err)
+	if n := starts.Load(); n != 0 {
+		t.Errorf("expected standalone deletes, got %d explicit transactions", n)
 	}
-	check("agent_run_tokens", "agent_runs")
-	if err := repo.DeleteAgentSessionRuns(ctx, key, []string{run.SessionID}); err != nil {
-		t.Fatal(err)
-	}
-	check(tables...)
 }
 
 func TestChatPurgeDrainsExpiredSessions(t *testing.T) {
