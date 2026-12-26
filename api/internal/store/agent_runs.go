@@ -536,7 +536,7 @@ func (s *SQLiteStore) HeartbeatAgentRunAttempt(ctx context.Context, run AgentRun
 		lease = time.Minute
 	}
 	at := millis(now)
-	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, millis(now.Add(lease)), at, at, id, owner, run.Attempts, run.Attempts)
+	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND lease_until>=? AND (?=0 OR attempts=?)`, millis(now.Add(lease)), at, at, id, owner, at, run.Attempts, run.Attempts)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -572,7 +572,7 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
+	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND lease_until>=? AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, at, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -928,8 +928,44 @@ func (s *SQLiteStore) ReplaceAgentRunKey(ctx context.Context, run AgentRun, key 
 
 // ---------------------------------------------------------------- session state
 
+// UpdateAgentSessionStateForRun saves the worker's state or deletes it when state is nil.
+// Hold the run before touching session state and use the deadline of the latest heartbeat.
+func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run AgentRun, state *AgentSessionState) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var until int64
+	err = tx.QueryRowContext(ctx, `SELECT lease_until FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=?
+		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, false),
+		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(&until)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && until < millis(time.Now()) {
+		return ErrAgentRunLeaseLost
+	}
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		err = deleteAgentSessionState(ctx, tx, run.WorkspaceKey, run.SessionID)
+	} else {
+		err = saveAgentSessionState(ctx, tx, AgentSessionState{
+			WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: run.ID,
+			ContentType: state.ContentType, Data: state.Data,
+		})
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SaveAgentSessionState stores (replaces) a session's serialized harness state.
 func (s *SQLiteStore) SaveAgentSessionState(ctx context.Context, state AgentSessionState) error {
+	return saveAgentSessionState(ctx, s.db, state)
+}
+
+func saveAgentSessionState(ctx context.Context, db sqlExecer, state AgentSessionState) error {
 	if state.WorkspaceKey == "" || state.SessionID == "" || len(state.Data) > AgentSessionStateMaxBytes || len(state.ContentType) > 128 {
 		return ErrAgentRunInput
 	}
@@ -939,7 +975,7 @@ func (s *SQLiteStore) SaveAgentSessionState(ctx context.Context, state AgentSess
 	if state.Data == nil {
 		state.Data = []byte{}
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_session_states(workspace_key,session_id,run_id,content_type,state,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_key,session_id) DO UPDATE SET run_id=excluded.run_id,content_type=excluded.content_type,state=excluded.state,updated_at=excluded.updated_at`,
+	_, err := db.ExecContext(ctx, `INSERT INTO agent_session_states(workspace_key,session_id,run_id,content_type,state,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_key,session_id) DO UPDATE SET run_id=excluded.run_id,content_type=excluded.content_type,state=excluded.state,updated_at=excluded.updated_at`,
 		state.WorkspaceKey, state.SessionID, state.RunID, state.ContentType, state.Data, millis(time.Now()))
 	return err
 }
@@ -956,6 +992,10 @@ func (s *SQLiteStore) AgentSessionStateFor(ctx context.Context, workspace, sessi
 
 // DeleteAgentSessionState removes a session's stored state.
 func (s *SQLiteStore) DeleteAgentSessionState(ctx context.Context, workspace, sessionID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=?`, workspace, sessionID)
+	return deleteAgentSessionState(ctx, s.db, workspace, sessionID)
+}
+
+func deleteAgentSessionState(ctx context.Context, db sqlExecer, workspace, sessionID string) error {
+	_, err := db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND session_id=?`, workspace, sessionID)
 	return err
 }

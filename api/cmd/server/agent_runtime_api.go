@@ -774,7 +774,11 @@ func (s *server) putAgentSessionState(w http.ResponseWriter, r *http.Request, _ 
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
-	if err := s.store.SaveAgentSessionState(r.Context(), store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: run.ID, ContentType: contentType, Data: data}); err != nil {
+	if err := s.store.UpdateAgentSessionStateForRun(r.Context(), run, &store.AgentSessionState{ContentType: contentType, Data: data}); err != nil {
+		if errors.Is(err, store.ErrAgentRunLeaseLost) {
+			writeError(w, http.StatusConflict, "This worker does not hold the run")
+			return
+		}
 		if errors.Is(err, store.ErrAgentRunInput) {
 			writeError(w, http.StatusBadRequest, "invalid session state")
 			return
@@ -786,7 +790,11 @@ func (s *server) putAgentSessionState(w http.ResponseWriter, r *http.Request, _ 
 }
 
 func (s *server) deleteAgentSessionState(w http.ResponseWriter, r *http.Request, _ agentRuntimeCaller, run store.AgentRun) {
-	if err := s.store.DeleteAgentSessionState(r.Context(), run.WorkspaceKey, run.SessionID); err != nil {
+	if err := s.store.UpdateAgentSessionStateForRun(r.Context(), run, nil); err != nil {
+		if errors.Is(err, store.ErrAgentRunLeaseLost) {
+			writeError(w, http.StatusConflict, "This worker does not hold the run")
+			return
+		}
 		writeReceiverFailure(w, err, "the session state could not be deleted")
 		return
 	}
