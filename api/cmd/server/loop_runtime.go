@@ -1494,30 +1494,28 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 	}
 	defer read.Close()
 	for _, loop := range read.Data.Loops {
-		if loop.TriggerType != "schedule" || !loopLive(loop) {
+		if loop.TriggerType != "schedule" || !loopLive(loop) || loop.NextRunAt != nil && now.Before(*loop.NextRunAt) {
 			continue
 		}
 		next := loop.NextRunAt
-		if next == nil {
-			computed := nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now)
-			s.setLoopNextRun(workspace, loop.ID, computed)
-			next = &computed
-		}
-		if now.Before(*next) {
+		if !s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now), &loop) || next == nil {
 			continue
 		}
-		s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now))
 		if _, err := s.startLoopRun(context.Background(), workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
 			log.Printf("Scheduled loop workspace=%s loop=%s: %v", workspace, loop.ID, err)
 		}
 	}
 }
 
-func (s *server) setLoopNextRun(workspace, loopID string, next time.Time) {
+func (s *server) setLoopNextRun(workspace, loopID string, next time.Time, observed *domain.Loop) bool {
 	err := s.store.MutateLoopNextRun(context.Background(), workspace, loopID, func(data *domain.Bootstrap) error {
 		loop := loopByID(data, loopID)
 		if loop == nil {
 			return errNotFound
+		}
+		if observed != nil && (loop.TriggerType != "schedule" || !loopLive(*loop) ||
+			(loop.NextRunAt == nil) != (observed.NextRunAt == nil) || loop.NextRunAt != nil && !loop.NextRunAt.Equal(*observed.NextRunAt)) {
+			return errConflict
 		}
 		loop.NextRunAt = &next
 		return nil
@@ -1525,6 +1523,7 @@ func (s *server) setLoopNextRun(workspace, loopID string, next time.Time) {
 	if err != nil {
 		log.Printf("Loop schedule workspace=%s loop=%s: %v", workspace, loopID, err)
 	}
+	return err == nil
 }
 
 func parseLoopDate(value string) (time.Time, error) {

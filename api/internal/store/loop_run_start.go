@@ -247,8 +247,6 @@ type loopRunStampInputs struct {
 	before  domain.Bootstrap
 	ordinal int
 	once    sync.Once
-	// nextRun: the loop.scheduled stamp, which reads only the loop's ID
-	// and changes only its NextRunAt.
 	nextRun bool
 }
 
@@ -279,7 +277,7 @@ func (s *SQLiteStore) loadLoopRunStampInputs(ctx context.Context, source *metada
 	r.data.Workspace = value.Interface().(domain.Workspace)
 	var record metadataLogicalNode
 	err = loopRunStartFirst(ctx, source, "loops", loopID, func(ordinal int, node metadataLogicalNode) error {
-		value, err := r.owner.projectNode(ctx, node, "ID")
+		value, err := r.owner.projectNodeMode(ctx, node, true, "ID", "Enabled", "Status", "TriggerType", "NextRunAt")
 		if err == nil {
 			r.ordinal, record = ordinal, node
 			r.data.Loops = []domain.Loop{value.Interface().(domain.Loop)}
@@ -290,7 +288,7 @@ func (s *SQLiteStore) loadLoopRunStampInputs(ctx context.Context, source *metada
 		return nil, err
 	}
 	if r.ordinal >= 0 && !nextRun {
-		// The callback normally sees only the ID. Compare the pinned and
+		// For run starts, compare the pinned and
 		// current records before choosing a version, without decoding a
 		// second copy of the instructions.
 		if prior, ok := ctx.Value(loopStartRecordKey{}).(metadataLogicalNode); ok && prior != record {
