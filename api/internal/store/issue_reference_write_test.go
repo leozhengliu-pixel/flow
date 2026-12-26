@@ -124,26 +124,34 @@ func TestIssueNoticeInputsDuringJournalGap(t *testing.T) {
 	for i := range recordFenceBatch {
 		ids = append(ids, fmt.Sprintf("recipient-%d", i))
 	}
-	reads := 0
-	ctx = WithSQLStatementObserver(ctx, func(q string) {
-		if strings.Contains(q, "FROM workspace_metadata_records") && (strings.Contains(q, "userId") || strings.Contains(q, "issueId")) {
-			reads++
+	check := func() {
+		t.Helper()
+		reads := 0
+		observed := WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "FROM workspace_metadata_records") && (strings.Contains(q, "userId") || strings.Contains(q, "issueId")) {
+				reads++
+			}
+		})
+		stop := errors.New("checked notice inputs")
+		scope := IssueMutationScope{Payload: domain.IssueUpdateInput{SubscriberIDs: &ids}}
+		_, err := f.view.UpdateIssueRecord(observed, f.workspace, issue.ID, nil, scope, func(data *domain.Bootstrap, _ *domain.Issue) error {
+			if len(data.PushSubscriptions) != 1 || data.PushSubscriptions[0].UserID != f.mentionUser.ID || !data.PushSubscriptions[0].Enabled {
+				t.Errorf("expected the subscriber's enabled push subscription, got %d subscriptions", len(data.PushSubscriptions))
+			}
+			if len(data.IssueSLAs) != 1 || data.IssueSLAs[0].ID != "sla-test" || data.IssueSLAs[0].IssueID != issue.ID || data.IssueSLAs[0].Status != "breached" {
+				t.Errorf("expected the issue's breached SLA, got %d SLAs", len(data.IssueSLAs))
+			}
+			return stop
+		})
+		if !errors.Is(err, stop) || reads != 2 {
+			t.Fatalf("filtered notice reads=%d, want 2: %v", reads, err)
 		}
-	})
-	stop := errors.New("checked notice inputs")
-	scope := IssueMutationScope{Payload: domain.IssueUpdateInput{SubscriberIDs: &ids}}
-	_, err := f.view.UpdateIssueRecord(ctx, f.workspace, issue.ID, nil, scope, func(data *domain.Bootstrap, _ *domain.Issue) error {
-		if len(data.PushSubscriptions) != 1 || data.PushSubscriptions[0].UserID != f.mentionUser.ID || !data.PushSubscriptions[0].Enabled {
-			t.Errorf("expected the subscriber's enabled push subscription, got %d subscriptions", len(data.PushSubscriptions))
-		}
-		if len(data.IssueSLAs) != 1 || data.IssueSLAs[0].ID != "sla-test" || data.IssueSLAs[0].IssueID != issue.ID || data.IssueSLAs[0].Status != "breached" {
-			t.Errorf("expected the issue's breached SLA, got %d SLAs", len(data.IssueSLAs))
-		}
-		return stop
-	})
-	if !errors.Is(err, stop) || reads != 2 {
-		t.Fatalf("filtered notice reads=%d, want 2: %v", reads, err)
 	}
+	check()
+	if err := f.view.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 func TestIssueNoticeInputStatementCount(t *testing.T) {
@@ -180,6 +188,10 @@ func TestIssueNoticeInputStatementCount(t *testing.T) {
 	src.behind.Store(true)
 	src.Release()
 	check(8) // Stamp, root, policy, two catalog checks, two relation reads and one key refresh.
+	if err := f.view.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	check(7) // Without an installed copy the stamp read is unnecessary.
 }
 
 func TestIssueCreateSelectedReferences(t *testing.T) {
