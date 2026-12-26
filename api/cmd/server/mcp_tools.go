@@ -2023,16 +2023,18 @@ func (s *server) mcpDocumentTarget(ctx context.Context, data domain.Bootstrap, q
 			return domain.Document{}, missing
 		}
 		if mcpDocumentIDPrefix.MatchString(ref) {
-			// The ID may name a document outside the caller's teams.
+			byTitle := func(item domain.Document) bool { return equalFoldAny(query, item.Title) }
+			i := slices.IndexFunc(data.Documents, byTitle)
+			if i < 0 || slices.ContainsFunc(data.Documents[i+1:], byTitle) {
+				return domain.Document{}, missing
+			}
+			// The ID may name a document outside the caller's teams. This
+			// reads every document, so only do it when a title matches.
 			all, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, data.Workspace.URLKey, "documents", "trash")
 			if err != nil {
 				return domain.Document{}, workspaceProjectionError{cause: err}
 			}
-			if !ok || slices.ContainsFunc(all.Trash, deleted) || slices.ContainsFunc(all.Documents, func(d domain.Document) bool { return equalFoldAny(ref, d.ID) }) {
-				return domain.Document{}, missing
-			}
-			byTitle := func(item domain.Document) bool { return equalFoldAny(query, item.Title) }
-			if i := slices.IndexFunc(data.Documents, byTitle); i >= 0 && !slices.ContainsFunc(data.Documents[i+1:], byTitle) {
+			if ok && !slices.ContainsFunc(all.Trash, deleted) && !slices.ContainsFunc(all.Documents, func(d domain.Document) bool { return equalFoldAny(ref, d.ID) }) {
 				return data.Documents[i], nil
 			}
 			return domain.Document{}, missing
