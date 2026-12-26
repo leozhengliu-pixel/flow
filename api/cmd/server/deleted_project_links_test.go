@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -230,6 +232,19 @@ func TestReleaseRepliesUseWriteSnapshot(t *testing.T) {
 		if w.Code != http.StatusOK || !written.Load() || reread.Load() {
 			t.Errorf("%s status %d, event written %t, memberships reread %t", event, w.Code, written.Load(), reread.Load())
 		}
+	}
+	// An application may update a stage without receiving the release.
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	ctx = context.WithValue(ctx, authUserContextKey{}, f.data.Viewer)
+	ctx = context.WithValue(ctx, apiKeyContextKey{}, domain.APIKey{Actor: "app", Scopes: []string{"releaseStage:update"}})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPatch, path, strings.NewReader(`{"stageFrozen":false}`))
+	r.SetPathValue("id", release.ID)
+	r.Header.Set("X-Workspace-Key", f.key)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.peers.servers[0].updateRelease(w, r)
+	if w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Errorf("stage-only update status %d, response bytes %d", w.Code, w.Body.Len())
 	}
 	check("release.updated", http.MethodPatch, path, `{"name":"Edited"}`)
 	check("release.reordered", http.MethodPost, "/api/releases/reorder", `{"pipelineId":"`+release.PipelineID+`","ids":["`+release.ID+`"]}`)

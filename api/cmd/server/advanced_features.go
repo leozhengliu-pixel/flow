@@ -1941,8 +1941,10 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	var updated domain.Release
+	var showRelease bool
 	ctx := releaseMutationScope(r.Context(), input, func(release domain.Release) bool { return release.ID == id })
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "release.updated", id, input, func(data *domain.Bootstrap) error {
+		updated, showRelease = domain.Release{}, false
 		index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -1956,28 +1958,25 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 		if err := applyReleaseInput(data, &data.Releases[index], input); err != nil {
 			return err
 		}
+		view := s.releaseLinks(r, data)
 		if input.ProjectIDs != nil {
 			// Replace only the links a read would show on this attempt.
-			shown := store.MutationProjectVisible(*data, documentRecordCredential(r))
-			if s.authDisabled {
-				shown = func(id string) bool { return validateResourceIDs(data, "project", []string{id}) }
-			}
 			sent := data.Releases[index].ProjectIDs
-			if undecidedLink(before.ProjectIDs, sent, shown) {
+			if undecidedLink(before.ProjectIDs, sent, view.projectVisible) {
 				return store.ErrAuthForbidden
 			}
-			data.Releases[index].ProjectIDs = keepUnseenLinks(before.ProjectIDs, sent, shown, nil)
+			data.Releases[index].ProjectIDs = keepUnseenLinks(before.ProjectIDs, sent, view.projectVisible, nil)
 		}
 		if data.Releases[index].PipelineID != previousPipelineID {
 			data.Releases[index].Position = targetPosition
 		}
 		if unchangedEdit(before, data.Releases[index]) {
-			updated = before
+			updated, showRelease = view.reply(before)
 			return store.ErrNoMutation
 		}
 		now := time.Now().UTC()
 		data.Releases[index].UpdatedAt = now
-		updated = data.Releases[index]
+		updated, showRelease = view.reply(data.Releases[index])
 		appendAudit(data, "updated", "release", id, nil)
 		data.ReleaseHistory = append(data.ReleaseHistory, domain.ReleaseHistory{ID: idgen.New("release_history_"), ReleaseID: id, Actor: data.Viewer, Action: "updated", Metadata: map[string]any{}, CreatedAt: now})
 		return nil
@@ -1986,9 +1985,17 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "frozen release stages do not accept new issues")
 		return
 	}
-	if err == nil {
-		s.answerReleaseWrite(w, r, updated, true)
+	if !showRelease {
+		respondMutation(w, err, http.StatusOK, nil)
 		return
+	}
+	if err == nil {
+		projection := domain.Bootstrap{Workspace: domain.Workspace{URLKey: workspaceKey(r)}, Releases: []domain.Release{updated}}
+		if progressErr := s.store.PopulateReleaseProgress(r.Context(), &projection); progressErr != nil {
+			err = progressErr
+		} else {
+			updated = projection.Releases[0]
+		}
 	}
 	respondMutation(w, err, http.StatusOK, updated)
 }
@@ -3503,6 +3510,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	}
 	var restored any
 	err := s.store.MutateWorkspace(trashRestoreScope(ctx, id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
+		restored = nil
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -3534,7 +3542,9 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if entry.Links != nil {
 				restoreResourcePreferences(data, entry.Links)
 			}
-			restored = value
+			if row, ok := s.releaseLinks(r, data).reply(value); ok {
+				restored = row
+			}
 		case "release_pipeline":
 			var value domain.ReleasePipeline
 			if json.Unmarshal(entry.Payload, &value) != nil {
@@ -3693,10 +3703,6 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 	})
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "resource cannot be restored until its dependencies are available")
-		return
-	}
-	if release, ok := restored.(domain.Release); ok && err == nil {
-		s.answerReleaseWrite(w, r, release, false)
 		return
 	}
 	respondMutation(w, err, http.StatusOK, restored)

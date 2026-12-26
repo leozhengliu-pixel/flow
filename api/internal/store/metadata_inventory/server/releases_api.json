@@ -1,6 +1,6 @@
 {
   "source": "server/releases_api.go",
-  "unmigrated": 8,
+  "unmigrated": 7,
   "consumers": {
     "deleteReleasePipeline": {
       "owner": "P21",
@@ -88,14 +88,6 @@
       "callers": [
         "POST /api/releases/reorder (server/main.go:558)"
       ]
-    },
-    "shownReleaseWrites": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": ["PagedWorkspaceMetadata", "WorkspaceMetadataFieldsContext"],
-      "temperature": "cold",
-      "temperatureReason": "Release edits, reordering and trash restoration use the release read projection for their replies.",
-      "callers": ["server/server.answerReleaseWrite", "server/server.reorderReleases"]
     },
     "setIssueReleases": {
       "owner": "P21",

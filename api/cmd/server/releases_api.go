@@ -300,71 +300,37 @@ func (s *server) getRelease(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, data.Releases[index])
 }
 
-// Keep the write's values and order, but return only releases and links
-// shown by the same paged projection and credential filter as getRelease.
-func (s *server) shownReleaseWrites(r *http.Request, rows []domain.Release) ([]domain.Release, error) {
-	if s.authDisabled {
-		data, _, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "projects")
-		for i := range rows {
-			rows[i].ProjectIDs = keepStrings(rows[i].ProjectIDs, func(id string) bool {
-				_, err := fullProjectByID(&data, id)
-				return err == nil
-			})
-		}
-		return rows, err
-	}
-	if namesNobody(r) {
-		for i := range rows {
-			rows[i].ProjectIDs, rows[i].IssueIDs = nil, nil
-		}
-		return rows, nil
-	}
-	if !acquireProjectionWaiting(r) {
-		return nil, r.Context().Err()
-	}
-	data, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
-	if err != nil {
-		return nil, err
-	}
-	filterBootstrapForAPIKey(&data, r)
-	shown := make(map[string]*domain.Release, len(data.Releases))
-	for i := range data.Releases {
-		if _, found := shown[data.Releases[i].ID]; !found {
-			shown[data.Releases[i].ID] = &data.Releases[i]
-		}
-	}
-	links := func(written, read []string) []string {
-		if slices.Equal(written, read) {
-			return written
-		}
-		visible := make(map[string]bool, len(read))
-		for _, id := range read {
-			visible[id] = true
-		}
-		return keepStrings(written, func(id string) bool { return visible[id] })
-	}
-	result := rows[:0]
-	for _, row := range rows {
-		if read := shown[row.ID]; read != nil && read.PipelineID == row.PipelineID {
-			row.ProjectIDs = links(row.ProjectIDs, read.ProjectIDs)
-			row.IssueIDs = links(row.IssueIDs, read.IssueIDs)
-			result = append(result, row)
-		}
-	}
-	return result, nil
+type releaseLinkView struct {
+	projectVisible func(string) bool
+	hideLinks      bool
+	hideRelease    bool
 }
 
-func (s *server) answerReleaseWrite(w http.ResponseWriter, r *http.Request, release domain.Release, progress bool) {
-	rows, err := s.shownReleaseWrites(r, []domain.Release{release})
-	if err != nil || len(rows) == 0 {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
+func (s *server) releaseLinks(r *http.Request, data *domain.Bootstrap) releaseLinkView {
+	if s.authDisabled {
+		return releaseLinkView{projectVisible: func(id string) bool {
+			return validateResourceIDs(data, "project", []string{id})
+		}}
 	}
-	if progress {
-		projection := domain.Bootstrap{Workspace: domain.Workspace{URLKey: workspaceKey(r)}, Releases: rows}
-		err = s.store.PopulateReleaseProgress(r.Context(), &projection)
+	key := documentRecordCredential(r)
+	return releaseLinkView{
+		projectVisible: store.MutationProjectVisible(*data, key),
+		hideLinks:      namesNobody(r),
+		hideRelease:    key != nil && key.Actor == "app" && !apiKeyHasScope(*key, "release:read"),
 	}
-	respondMutation(w, err, http.StatusOK, rows[0])
+}
+
+// Each reply owns its filtered list. The stored release keeps every link.
+func (view releaseLinkView) reply(row domain.Release) (domain.Release, bool) {
+	if view.hideRelease {
+		return domain.Release{}, false
+	}
+	if view.hideLinks {
+		row.ProjectIDs, row.IssueIDs = nil, nil
+	} else {
+		row.ProjectIDs = keepStrings(row.ProjectIDs, view.projectVisible)
+	}
+	return row, true
 }
 
 func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
@@ -384,17 +350,17 @@ func (s *server) reorderReleases(w http.ResponseWriter, r *http.Request) {
 		if !sameIDs(scope, input.IDs) {
 			return errInvalid
 		}
+		view := s.releaseLinks(r, data)
 		now := time.Now().UTC()
 		for position, id := range input.IDs {
 			index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
 			data.Releases[index].Position, data.Releases[index].UpdatedAt = float64(position), now
-			reordered = append(reordered, data.Releases[index])
+			if row, ok := view.reply(data.Releases[index]); ok {
+				reordered = append(reordered, row)
+			}
 		}
 		return nil
 	})
-	if err == nil {
-		reordered, err = s.shownReleaseWrites(r, reordered)
-	}
 	respondMutation(w, err, http.StatusOK, reordered)
 }
 
