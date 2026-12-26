@@ -66,6 +66,9 @@ func (s *SQLiteStore) labelDeletionProof(ctx context.Context, workspace string) 
 		sessionUserID: request.SessionUserID,
 	}
 	ctx = read.work.metadataOutputContext(read.Context())
+	// Credential checks and the application home lookup run sequentially
+	// after loading policy. Both can reuse the snapshot's scratch.
+	checkCtx := context.WithValue(ctx, metadataWorkLeaseKey{}, read.policyScratch)
 	for _, id := range []string{actor.ID, request.RequesterID} {
 		if id == "" {
 			continue
@@ -77,7 +80,6 @@ func (s *SQLiteStore) labelDeletionProof(ctx context.Context, workspace string) 
 		if data.Viewer.ID != id || !data.Viewer.Active || data.Viewer.Deleted {
 			return nil, ErrAuthForbidden
 		}
-		checkCtx := ctx
 		if id == p.sessionUserID && p.session != "" {
 			created, err := s.SessionCreatedAt(ctx, p.session)
 			if err != nil {
@@ -88,9 +90,6 @@ func (s *SQLiteStore) labelDeletionProof(ctx context.Context, workspace string) 
 				days = 30
 			}
 			p.expires = created.Add(time.Duration(days) * 24 * time.Hour)
-			// Policy loading has finished. Reuse its scratch for the provider
-			// aggregate without waiting for another lease inside the snapshot.
-			checkCtx = context.WithValue(ctx, metadataWorkLeaseKey{}, read.policyScratch)
 		}
 		if data.Viewer.App && request.TeamID != "" {
 			// An installed application may still see previously public
@@ -111,7 +110,7 @@ func (s *SQLiteStore) labelDeletionProof(ctx context.Context, workspace string) 
 		if key.GrantType == "client_credentials" || key.GrantType == "developer_token" || strings.HasPrefix(client, "flow_client_") {
 			// Registered clients can live in a different workspace. The
 			// credential check and both versions use the same SQL snapshot.
-			home, found, err := s.LookupOAuthApplicationHome(ctx, client)
+			home, found, err := s.LookupOAuthApplicationHome(checkCtx, client)
 			if err != nil {
 				return nil, err
 			}

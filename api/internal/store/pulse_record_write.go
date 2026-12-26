@@ -323,7 +323,12 @@ func (w *pulseSummaryWork) lockPulseInputs(a *smallRecordAttempt, batch *pulseSc
 		}
 		if checkTeams {
 			for id, old := range snapshot.TeamSettings {
-				if teamZones[id] != old.Timezone {
+				zone, stored := teamZones[id]
+				if !stored {
+					// Match the schedule default only for a missing team row.
+					zone = "Etc/UTC"
+				}
+				if zone != old.Timezone {
 					return in, errPulseScheduleChanged
 				}
 				delete(teamZones, id)

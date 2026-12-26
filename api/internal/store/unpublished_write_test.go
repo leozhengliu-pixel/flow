@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -706,5 +709,138 @@ func TestUnpublishedMetadataAfterJournalFlush(t *testing.T) {
 			}
 			assertUnpublishedThenRefreshed(t, f, f.SQLiteStore, ws)
 		})
+	}
+}
+
+// Late publications can name the same removed workspace while its stamp is
+// being checked. Only the newest mark can settle that workspace.
+func TestAbsentMarksShareWorkers(t *testing.T) {
+	f := journalScaleDatabase(t)
+	first := f.data.Workspace.URLKey + "-removed"
+	keys := []string{first}
+	for i := range 24 {
+		keys = append(keys, fmt.Sprintf("%s-%d", first, i))
+	}
+	gate := make(chan struct{})
+	open := sync.OnceFunc(func() { close(gate) })
+	entered := make(chan string, 128)
+	var mu sync.Mutex
+	reads := map[string]int{}
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+		if !strings.Contains(query, "FROM workspace_cache_revisions") {
+			return
+		}
+		key := args[0].(string)
+		mu.Lock()
+		reads[key]++
+		mu.Unlock()
+		entered <- key
+		<-gate
+	})
+	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency(), lifecycle: ctx}
+	defer view.workers.Wait()
+	defer open()
+	view.markUnpublished(first)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first stamp read did not start")
+	}
+	for range 32 {
+		view.markSaveUnpublished(first, "", false)
+	}
+	for _, key := range keys[1:] {
+		view.markUnpublished(key)
+	}
+	select {
+	case key := <-entered:
+		if key == first {
+			t.Fatal("concurrent checks for the same workspace")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second workspace made no progress")
+	}
+	select {
+	case <-entered:
+		t.Fatal("more than two concurrent stamp reads")
+	case <-time.After(100 * time.Millisecond):
+	}
+	open()
+	view.workers.Wait()
+	for _, key := range keys {
+		want := 1
+		if key == first {
+			want = 2
+		}
+		if reads[key] != want || view.WorkspaceUnpublished(key) {
+			t.Fatalf("%s: stamp reads=%d want=%d, still marked=%t", key, reads[key], want, view.WorkspaceUnpublished(key))
+		}
+	}
+}
+
+func TestAbsentMarkRetriesStamp(t *testing.T) {
+	t.Run("per key backoff", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// A closed pool fails every stamp immediately.
+			db := sql.OpenDB(commitErrorConnector{})
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			start := time.Now()
+			var mu sync.Mutex
+			at := map[string][]int64{}
+			ctx = WithSQLStatementArgsObserverForTesting(ctx, func(_ string, args []any) {
+				key := args[0].(string)
+				mu.Lock()
+				defer mu.Unlock()
+				at[key] = append(at[key], time.Since(start).Milliseconds())
+			})
+			view := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: "sqlite"}, metadataResidency: newMetadataResidency(), lifecycle: ctx}
+			defer view.workers.Wait()
+			defer stop()
+			view.markUnpublished("a")
+			view.markUnpublished("b")
+			synctest.Wait()
+			<-time.After(500 * time.Millisecond)
+			view.markUnpublished("c")
+			synctest.Wait()
+			<-time.After(3 * time.Second)
+			view.markUnpublished("b")
+			synctest.Wait()
+			<-time.After(180 * time.Second)
+			synctest.Wait()
+			if !slices.Equal(at["a"], []int64{0, 1000, 3000, 7000, 15000, 31000, 63000, 123000, 183000}) ||
+				len(at["b"]) < 5 || !slices.Equal(at["b"][:5], []int64{0, 1000, 3000, 3500, 4500}) ||
+				len(at["c"]) == 0 || at["c"][0] != 500 {
+				t.Fatalf("stamp attempts in ms: %v", at)
+			}
+		})
+	})
+
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey + "-absent"
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	var attempts int
+	var first time.Time
+	ctx = WithSQLStatementObserver(ctx, func(query string) {
+		if !strings.Contains(query, "FROM workspace_cache_revisions") {
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			// Outlast the stamp deadline without ending the worker lifetime.
+			<-time.After(2100 * time.Millisecond)
+			first = time.Now()
+		} else if time.Since(first) < journalRepairPause {
+			t.Error("stamp retry missed the repair pause")
+		}
+	})
+	view := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency(), lifecycle: ctx}
+	view.markUnpublished(key)
+	view.workers.Wait()
+	if attempts != 2 || view.WorkspaceUnpublished(key) {
+		t.Fatalf("stamp attempts=%d marked=%t", attempts, view.WorkspaceUnpublished(key))
 	}
 }

@@ -45,6 +45,7 @@ type sharedEventReceivers struct {
 	workspace string
 	checked   bool
 	current   bool
+	readErr   error
 	stamp     copyStamp
 	source    *metadataLogicalSource
 	names     map[string]bool
@@ -52,13 +53,14 @@ type sharedEventReceivers struct {
 	copied    error // Why the installed copy stood in for SQL.
 }
 
+// ErrEventReceiversUnavailable asks the dispatcher to retry receiver selection.
+var ErrEventReceiversUnavailable = errors.New("event receivers unavailable")
+
 // WithEventReceivers routes one committed event through a single read of the
 // receivers it can reach. The returned func releases it after the dispatch.
 //
-// A read refused because other work holds the budget fails with an error
-// MetadataWorkContended reports, and the caller routes the event again once
-// there is room. Only the last attempt uses the installed copy instead, which
-// may lack a receiver SQL has; the returned func then reports why.
+// Receiver selection requires a verified copy on every attempt. Only user
+// details may come from an older copy, as reported by the returned func.
 func (s *SQLiteStore) WithEventReceivers(ctx context.Context, reach EventReach, last bool) (context.Context, func() error) {
 	shared := &sharedEventReceivers{store: s, reach: reach, last: last}
 	return context.WithValue(ctx, sharedEventReceiversKey{}, shared), func() error {
@@ -93,7 +95,7 @@ func (s *SQLiteStore) useInstalledCopy(ctx context.Context, workspace string, er
 		shared.mu.Unlock()
 		return
 	}
-	slog.WarnContext(ctx, "event receivers read from the installed copy", "workspace", workspace, "error", err)
+	slog.WarnContext(ctx, "event user details read from the installed copy", "workspace", workspace, "error", err)
 }
 
 // eventReceivers returns the named collections as of a commit no older than
@@ -113,6 +115,8 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 	if installed.pinned {
 		return source, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, MetadataReadWait())
+	defer cancel()
 	var current *metadataLogicalSource
 	if shared := s.sharedEventReceivers(ctx); shared != nil {
 		current, err = shared.read(ctx, source, installed.workspace, names)
@@ -124,17 +128,12 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 		}
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			source.Release()
-			return nil, ctx.Err()
-		}
-		if errors.Is(err, ErrResourceAccessChanged) || s.retryEventRouting(ctx, err) {
-			source.Release()
+		source.Release()
+		if errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrBoundedMetadataCoverage) ||
+			errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataPageBudget) {
 			return nil, err
 		}
-		// Dropping the event would lose every receiver, not only a new one.
-		s.useInstalledCopy(ctx, installed.workspace, err)
-		return source, nil
+		return nil, errors.Join(ErrEventReceiversUnavailable, err)
 	}
 	if current == nil {
 		return source, nil
@@ -147,12 +146,18 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 func (r *sharedEventReceivers) read(ctx context.Context, source *metadataLogicalSource, workspace string, names []string) (*metadataLogicalSource, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// The combined receiver read serves all steps of this attempt.
+	if r.readErr != nil {
+		return nil, r.readErr
+	}
 	if err := r.check(ctx, source, workspace); err != nil || r.current {
+		r.readErr = err
 		return nil, err
 	}
 	if r.source == nil {
 		var err error
 		if r.source, r.names, err = r.store.readEventReceivers(ctx, r.stamp, workspace, r.reach.fields(), r.reach, source); err != nil {
+			r.readErr = err
 			return nil, err
 		}
 	}

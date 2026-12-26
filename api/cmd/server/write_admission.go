@@ -60,10 +60,11 @@ func markInteractiveWrites(next http.Handler) http.Handler {
 // writeAdmissionWriter adds the admission report to the response header.
 type writeAdmissionWriter struct {
 	http.ResponseWriter
-	ctx       context.Context
-	admission *store.WriteAdmission
-	mu        sync.Mutex
-	written   bool
+	ctx         context.Context
+	admission   *store.WriteAdmission
+	mu          sync.Mutex
+	written     bool
+	unconfirmed bool
 	// stage and cause of a refusal the handler answered (noteWriteRefusal),
 	// when the store recorded none.
 	stage telemetry.Stage
@@ -113,20 +114,19 @@ func (w *writeAdmissionWriter) report(status int) {
 	if lockWaits > 0 {
 		header.Add("Server-Timing", fmt.Sprintf("write-lock;dur=%.2f", float64(lockWait.Microseconds())/1000))
 	}
-	if status != http.StatusServiceUnavailable {
+	if status != http.StatusServiceUnavailable || writeMayHaveCommitted(w) {
 		return
 	}
 	stageName, cause := w.admission.Refusal()
 	stage, known := telemetry.StageNamed(stageName)
+	w.mu.Lock()
+	unconfirmed := w.unconfirmed
 	if !known || cause == "" {
-		w.mu.Lock()
 		stage, cause = w.stage, w.cause
-		w.mu.Unlock()
-		if cause == "" {
-			// A 503 the admission did not cause (an unavailable database or
-			// feature); not a write refusal.
-			return
-		}
+	}
+	w.mu.Unlock()
+	if unconfirmed || cause == "" {
+		return
 	}
 	header.Add("Server-Timing", fmt.Sprintf("write-refused;desc=%q", stage.String()+" "+cause))
 	telemetry.RecordWriteRefusal(w.ctx, stage, cause)
@@ -135,24 +135,29 @@ func (w *writeAdmissionWriter) report(status int) {
 		"retry_after", header.Get("Retry-After"))
 }
 
-// noteWriteRefusal records why the handler answers a write 503 with err, when
-// the store did not record the refusal itself.
-func noteWriteRefusal(w http.ResponseWriter, err error) {
+func admissionWriter(w http.ResponseWriter) *writeAdmissionWriter {
 	for {
 		if admission, ok := w.(*writeAdmissionWriter); ok {
-			stage, cause := writeRefusalStage(err)
-			admission.mu.Lock()
-			if admission.cause == "" {
-				admission.stage, admission.cause = stage, cause
-			}
-			admission.mu.Unlock()
-			return
+			return admission
 		}
 		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
-			return
+			return nil
 		}
 		w = wrapped.Unwrap()
+	}
+}
+
+// noteWriteRefusal records why the handler answers a write 503 with err, when
+// the store did not record the refusal itself.
+func noteWriteRefusal(w http.ResponseWriter, err error) {
+	if admission := admissionWriter(w); admission != nil {
+		stage, cause := writeRefusalStage(err)
+		admission.mu.Lock()
+		if admission.cause == "" {
+			admission.stage, admission.cause = stage, cause
+		}
+		admission.mu.Unlock()
 	}
 }
 

@@ -17,6 +17,12 @@ func (s *SQLiteStore) RealtimeSubscriptionHead(ctx context.Context, workspaceID 
 	return s.WorkspaceChangeHeadByID(s.db.withCriticalReads(ctx), workspaceID)
 }
 
+// RealtimePolicyContext lends the ended snapshot's scratch to the live
+// provider check. The caller must finish the check before Close.
+func (r *IssueReadSnapshot) RealtimePolicyContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, metadataWorkLeaseKey{}, r.policyScratch)
+}
+
 // ValidateRealtimeSession combines SessionValid and ValidateMember for a
 // browser handshake after End. Observe both at one instant, after registering
 // the subscriber and filtering its roster. Only unique point lookups join the

@@ -22,6 +22,11 @@ func (w *issueProgressWork) addQueuedActivityBatch(ctx context.Context, tx *sqlT
 	clause, args := bindList("a.resource_id", ids)
 	args = append([]any{workspace}, args...)
 	from := progressActivityRows + clause
+	if tx.dialect == "mysql" {
+		// Keep the indexed match and require the same spelling as the
+		// issue key before sizing or streaming the activity.
+		from += " AND " + w.inputs.store.metadataRecordKeyEquals("a.resource_id", "i.id")
+	}
 	// Both reads are on the worker's repeatable snapshot. The decoder, raw
 	// row and driver buffer are charged for the widest row, never the sum.
 	var width int64

@@ -384,3 +384,48 @@ func TestMetadataInlineRetry(t *testing.T) {
 		t.Fatal("conversion omitted a saved value")
 	}
 }
+
+func TestPulseScheduleMissingTeamSettings(t *testing.T) {
+	f, _, ws, actor, _ := settingsFenceFixture(t)
+	team := f.data.Teams[0].ID
+	if _, err := f.db.ExecContext(t.Context(), "DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND record_key=?", ws, team); err != nil {
+		t.Fatal(err)
+	}
+	view := coldIncrementalReloadedView(t, f, ws)
+	view.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	c := scalePulseSummaryCandidates("schedule", 1, true)[0]
+	c.UserID, c.Notification.RecipientID = actor.ID, actor.ID
+	c.Notification.ID = fmt.Sprintf("pulse_%s_%d", actor.ID, c.End.Unix())
+	attempts, sent := 0, 0
+	err := view.RunPulseSchedule(t.Context(), ws, func(ctx context.Context) error {
+		if err := view.PinPulseSchedule(ctx, ws); err != nil {
+			return err
+		}
+		read, found, err := view.BeginPulseScheduleRead(ctx, ws)
+		if err != nil || !found {
+			t.Fatal("schedule", err)
+		}
+		defer read.Close()
+		if err := read.LoadSchedule(ctx); err != nil {
+			return err
+		}
+		settings := read.Snapshot.TeamSettings[team]
+		if settings.Timezone != "Etc/UTC" {
+			t.Fatal("default zone", settings.Timezone)
+		}
+		attempts++
+		if attempts == 1 {
+			// A window prepared in another zone must be recalculated.
+			settings.Timezone = "Asia/Tokyo"
+			read.Snapshot.TeamSettings[team] = settings
+		}
+		return view.CommitPulseSummaries(ctx, ws, []PulseSummaryCandidate{c}, func(PulseSummaryDispatchInput) (PulseSummaryDispatch, error) {
+			sent++
+			return PulseSummaryDispatch{Send: true}, nil
+		})
+	})
+	var cursor map[string]time.Time
+	if err != nil || attempts != 2 || sent != 1 || json.Unmarshal(scalePulseSummaryCursor(t, view, ws), &cursor) != nil || !cursor[actor.ID].Equal(c.End) {
+		t.Fatalf("attempts=%d dispatches=%d cursor=%v err=%v", attempts, sent, cursor, err)
+	}
+}

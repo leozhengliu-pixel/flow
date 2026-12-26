@@ -384,7 +384,9 @@ dialect	./cmd/server	TestDocumentBodyFoldAfterArchiveAndDeparture
 dialect	./cmd/server	TestDocumentBodyFoldAfterMembershipChange
 dialect	./cmd/server	TestDocumentBodyFoldWithInlineCollections
 dialect	./cmd/server	TestDocumentBodyHeadInline
+dialect	./cmd/server	TestDocumentBodySocketJoinPolicyChange
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
+dialect	./cmd/server	TestDocumentBodySocketSignInPolicy
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentCheckpointMixedPatch
 dialect	./cmd/server	TestDocumentCheckpointUnversionedBody
@@ -490,8 +492,11 @@ dialect	./cmd/server	TestEscapedTeamAuthorizationGolden
 dialect	./cmd/server	TestEscapedTeamFamilyBoundary
 dialect	./cmd/server	TestEventAccessParallel
 dialect	./cmd/server	TestEventAccessWaiters
+dialect	./cmd/server	TestEventPassesWaitingLoopStarts
+dialect	./cmd/server	TestEventRetriesReceiverRead
 dialect	./cmd/server	TestEventStartsLoopAddedOnAnotherServer
 dialect	./cmd/server	TestEventStartsNoLoopAfterLoopsSwitchedOffOnAnotherServer
+dialect	./cmd/server	TestEventWorkspaceWorkLimits
 dialect	./cmd/server	TestExpiredUploadAttachmentCommit
 dialect	./cmd/server	TestExpiredUploadLateCommit
 dialect	./cmd/server	TestExportCompletionSourceHold
@@ -645,6 +650,7 @@ dialect	./cmd/server	TestIssueReleaseRouteVisibility
 dialect	./cmd/server	TestIssueReleasesConcurrent
 dialect	./cmd/server	TestIssueReleasesDifferential
 dialect	./cmd/server	TestIssueSessionProjectDeletion
+dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP
@@ -727,6 +733,8 @@ dialect	./cmd/server	TestLoopRunReads
 dialect	./cmd/server	TestLoopRunReadsDifferential
 dialect	./cmd/server	TestLoopRunStartOutcomes
 dialect	./cmd/server	TestLoopSettingsSourceHold
+dialect	./cmd/server	TestLoopStartDrain
+dialect	./cmd/server	TestLoopStartStampWait
 dialect	./cmd/server	TestLoopTeamKeyDispatchDifferential
 dialect	./cmd/server	TestLoopTextDifferential
 dialect	./cmd/server	TestLoopTextFailures
@@ -909,6 +917,7 @@ dialect	./cmd/server	TestPulseSummaryPeerCommit
 dialect	./cmd/server	TestPurgeContinuesAfterWorkRefusal
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestPurgeRequiresSelectedArchive
+dialect	./cmd/server	TestQueuedEventWorkWait
 dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues
@@ -928,6 +937,7 @@ dialect	./cmd/server	TestRealtimeSessionNotificationRace
 dialect	./cmd/server	TestRealtimeSessionPeerLag
 dialect	./cmd/server	TestRealtimeSessionRosterRetry
 dialect	./cmd/server	TestRealtimeSessionSignInResponse
+dialect	./cmd/server	TestRealtimeSessionWaitReleasesPolicy
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesAReaderAddedMeanwhile
 dialect	./cmd/server	TestRealtimeWithdrawnIssueReachesItsReaders
 dialect	./cmd/server	TestRealtimeWithdrawnIssueWithManyReadersIsNotNamed
@@ -1583,6 +1593,7 @@ dialect	./cmd/server	TestUserIdentityReplayUsername
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomes
 dialect	./cmd/server	TestViewDashboardAuthorizationOutcomesPart2
 dialect	./cmd/server	TestWaitingEventsKeepEntityOrderAndBounds
+dialect	./cmd/server	TestWaitingLoopStarts
 dialect	./cmd/server	TestWebhookChildOutputFailure
 dialect	./cmd/server	TestWebhookDeliveryWorkspaceIdentity
 dialect	./cmd/server	TestWebhookDisableRequiresSameFailurePeriod
@@ -1630,11 +1641,15 @@ dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
 dialect	./cmd/server	TestWriteAdmissionLockWaitIsBounded
 dialect	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
 dialect	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
+dialect	./cmd/server	TestWriteAdmissionUnconfirmedCommit
 dialect	./cmd/server	TestWriteChainHotBoundaries
 dialect	./cmd/server	TestWritePolicyReadStalled
 dialect	./cmd/server	TestWritesMovePolicyEpochOnlyForAccess
 dialect	./cmd/server	TestWritesNamingInlineProjectsAndCycles
+dialect	./internal/store	TestAPIKeyUseConfirmsBeforeWriteLock
 dialect	./internal/store	TestAPIKeyUseDifferential
+dialect	./internal/store	TestAbsentMarkRetriesStamp
+dialect	./internal/store	TestAbsentMarksShareWorkers
 dialect	./internal/store	TestAccountCancellationAdmissionAndStageFailure
 dialect	./internal/store	TestAccountCollectionAdmission
 dialect	./internal/store	TestAccountCollectionGeneration
@@ -2842,6 +2857,7 @@ dialect	./internal/store	TestPointLabelDeleteAfterUnrelatedPeerCommit
 dialect	./internal/store	TestPointLabelDeleteCatalogPages
 dialect	./internal/store	TestPointLabelDeleteFinalAuthorization
 dialect	./internal/store	TestPointLabelDeleteGroupReadBound
+dialect	./internal/store	TestPointLabelDeleteOAuthScratch
 dialect	./internal/store	TestPointLabelDeleteSessionScratch
 dialect	./internal/store	TestPointLabelDeleteSuspendedMember
 dialect	./internal/store	TestPointPolicyLiveReadPool
@@ -2962,6 +2978,7 @@ dialect	./internal/store	TestProjectEventProofPools
 dialect	./internal/store	TestProjectEventReadsByKey
 dialect	./internal/store	TestProjectEventSmallRow
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
+dialect	./internal/store	TestProjectProgressActivityExactResource
 dialect	./internal/store	TestProjectProgressAfterEarlierRetention
 dialect	./internal/store	TestProjectProgressBodyWorkBound
 dialect	./internal/store	TestProjectProgressCompactDifferential
@@ -3094,6 +3111,7 @@ dialect	./internal/store	TestPulsePruneRegistryDifferential
 dialect	./internal/store	TestPulseRecordYields
 dialect	./internal/store	TestPulseScheduleEpoch
 dialect	./internal/store	TestPulseScheduleGeneration
+dialect	./internal/store	TestPulseScheduleMissingTeamSettings
 dialect	./internal/store	TestPulseScheduleReadSource
 dialect	./internal/store	TestPulseSummaryRefresh
 dialect	./internal/store	TestPulseSummaryRefreshRefusal
@@ -3177,6 +3195,7 @@ dialect	./internal/store	TestResidentBoundsRootTextBytes
 dialect	./internal/store	TestResidentCacheHits
 dialect	./internal/store	TestResidentCatalogInstallRace
 dialect	./internal/store	TestResidentCatalogRecoversBehindAndDropsDeleted
+dialect	./internal/store	TestResidentCatalogSingleAdmission
 dialect	./internal/store	TestResidentImageOversizeVerdict
 dialect	./internal/store	TestResidentImageProjectHistoryOversize
 dialect	./internal/store	TestResidentImageReaders

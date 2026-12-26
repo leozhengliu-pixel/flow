@@ -135,8 +135,26 @@ func (s *SQLiteStore) markSaveUnpublished(workspace, keyWorkspaceID string, pass
 	}
 }
 
-// A post-commit callback can finish after catalog removal. Check once outside
-// the writer, leaving a first load or a later mark to its own publication.
+type absentMarkKey struct {
+	store     *SQLiteStore
+	workspace string
+}
+
+type absentMarkCheck struct {
+	mark    *unpublishedWrite
+	readyAt time.Time
+	pause   time.Duration
+}
+
+// Under the owner's workerMu, latest covers both queued and running checks.
+// A workspace marked again during its read takes another turn at the tail.
+type absentMarkChecks struct {
+	queue   []absentMarkKey
+	latest  map[absentMarkKey]absentMarkCheck
+	wake    chan struct{}
+	running int
+}
+
 func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) {
 	owner := s.workerOwner()
 	owner.workerMu.Lock()
@@ -144,11 +162,91 @@ func (s *SQLiteStore) checkAbsentMark(workspace string, mark *unpublishedWrite) 
 	if owner.workersClosed || s.db == nil {
 		return
 	}
-	owner.workers.Go(func() {
-		ctx, cancel := context.WithTimeout(s.WorkerContext(), 2*time.Second)
-		defer cancel()
-		_ = s.dropMissingWorkspace(ctx, workspace, mark)
-	})
+	// Notifications can arrive out of order after the residency lock drops.
+	if current, _ := s.metadataResidency.unpublished.Load(workspace); current != mark {
+		return
+	}
+	q := &owner.absentChecks
+	if q.latest == nil {
+		q.latest = make(map[absentMarkKey]absentMarkCheck)
+	}
+	key := absentMarkKey{s, workspace}
+	_, pending := q.latest[key]
+	q.latest[key] = absentMarkCheck{mark: mark}
+	if q.wake != nil {
+		close(q.wake)
+		q.wake = nil
+	}
+	if pending {
+		return
+	}
+	q.queue = append(q.queue, key)
+	if q.running < 2 {
+		q.running++
+		owner.workers.Go(owner.runAbsentChecks)
+	}
+}
+
+func (s *SQLiteStore) runAbsentChecks() {
+	lifetime := s.WorkerContext()
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	q := &s.absentChecks
+	for len(q.queue) != 0 && !s.workersClosed && lifetime.Err() == nil {
+		// Skip keys in backoff. Only sleep when no key is ready.
+		now := time.Now()
+		var next time.Time
+		i := 0
+		for ; i < len(q.queue); i++ {
+			at := q.latest[q.queue[i]].readyAt
+			if !at.After(now) {
+				break
+			}
+			if next.IsZero() || at.Before(next) {
+				next = at
+			}
+		}
+		if i == len(q.queue) {
+			if q.wake == nil {
+				q.wake = make(chan struct{})
+			}
+			wake := q.wake
+			s.workerMu.Unlock()
+			select {
+			case <-time.After(time.Until(next)):
+			case <-wake:
+			case <-lifetime.Done():
+			}
+			s.workerMu.Lock()
+			continue
+		}
+		key := q.queue[i]
+		copy(q.queue[1:i+1], q.queue[:i])
+		q.queue[0] = absentMarkKey{}
+		q.queue = q.queue[1:]
+		check := q.latest[key]
+		s.workerMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(key.store.WorkerContext(), 2*time.Second)
+		err := key.store.dropMissingWorkspace(ctx, key.workspace, check.mark)
+		cancel()
+
+		s.workerMu.Lock()
+		if q.latest[key].mark == check.mark {
+			if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, errMutationCopyStale) {
+				delete(q.latest, key)
+				continue
+			}
+			check.pause = min(time.Minute, max(journalRepairPause, 2*check.pause))
+			check.readyAt = time.Now().Add(check.pause)
+			q.latest[key] = check
+		}
+		q.queue = append(q.queue, key)
+	}
+	q.running--
+	if q.running == 0 {
+		*q = absentMarkChecks{}
+	}
 }
 
 // SaveCatchUpPending is safe under the server's refresh lock.

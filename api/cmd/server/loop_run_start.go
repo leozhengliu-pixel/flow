@@ -70,17 +70,25 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	limits := s.loopLimits()
 	registry := s.loopRunRegistry()
 	onWorker := s.loopRunsOnWorker()
+	// Keep the start's cancellation without borrowing request values.
+	// MutationContext carries the input read's work demand to the stamp.
+	writeCtx := context.Background()
+	if ctx.Done() != nil {
+		var stop context.CancelFunc
+		writeCtx, stop = bindLifetime(writeCtx, ctx)
+		defer stop()
+	}
 	var budgetErr error
 	if onWorker {
-		if s.workerLoopRunInFlight(context.Background(), workspace, loopID, trigger.EntityID) {
+		if s.workerLoopRunInFlight(writeCtx, workspace, loopID, trigger.EntityID) {
 			loopGuards.release(guardKey)
 			return domain.LoopRun{}, errConflict
 		}
-		budgetErr = s.reserveWorkerLoopRun(context.Background(), workspace, limits)
+		budgetErr = s.reserveWorkerLoopRun(writeCtx, workspace, limits)
 	} else {
 		budgetErr = registry.reserve(workspace, limits)
 	}
-	stampCtx, err := read.MutationContext(context.Background())
+	stampCtx, err := read.MutationContext(writeCtx)
 	if err == nil {
 		err = s.store.MutateLoopRunStart(stampCtx, workspace, loopID, map[string]any{"runId": run.ID, "trigger": trigger.Kind}, func(data *domain.Bootstrap) error {
 			item := loopByID(data, loopID)
@@ -103,7 +111,7 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	if budgetErr != nil {
 		defer loopGuards.release(guardKey)
 		run.Status, run.FailureReason, run.Error, run.FinishedAt = "failed", "budget_exhausted", budgetErr.Error(), &now
-		if err := s.store.CreateLoopRun(context.Background(), workspace, run, store.LoopRunLease{}); err != nil {
+		if err := s.store.CreateLoopRun(writeCtx, workspace, run, store.LoopRunLease{}); err != nil {
 			return domain.LoopRun{}, err
 		}
 		s.publishLoopRunEvent(workspace, "loop_run.finished", run)
@@ -111,7 +119,7 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	}
 	if onWorker {
 		defer loopGuards.release(guardKey)
-		return s.queueLoopRunOnWorker(workspace, *loop, trigger, run, limits)
+		return s.queueLoopRunOnWorker(writeCtx, workspace, *loop, trigger, run, limits)
 	}
 	// The local run keeps the captured loop, so it keeps the loop's allowance.
 	releaseLoop, err := read.ExecutionLease()
@@ -122,7 +130,7 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	}
 	run.HeartbeatAt = &now
 	work := s.registerLoopWork(workspace, run.ID, limits)
-	if err := s.store.CreateLoopRun(context.Background(), workspace, run, store.LoopRunLease{Owner: s.loopInstanceID(), ExpiresAt: now.Add(limits.LeaseTTL)}); err != nil {
+	if err := s.store.CreateLoopRun(writeCtx, workspace, run, store.LoopRunLease{Owner: s.loopInstanceID(), ExpiresAt: now.Add(limits.LeaseTTL)}); err != nil {
 		releaseLoop()
 		work.abandon()
 		loopGuards.release(guardKey)

@@ -36,6 +36,7 @@ type LoopRunStartRead struct {
 	initial sync.Once
 	pin     *ResourceRead
 	record  metadataLogicalNode
+	demand  *metadataWorkDemand
 	owned   *ResourceRead
 }
 
@@ -65,6 +66,7 @@ func (r *LoopRunStartRead) Close() {
 		pin := r.pin
 		r.pin = nil
 		r.record = metadataLogicalNode{}
+		r.demand = nil
 		r.mu.Unlock()
 		pin.Close()
 		r.release()
@@ -94,6 +96,11 @@ func (r *LoopRunStartRead) MutationContext(ctx context.Context) (context.Context
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// The stamp has an independent write context. Keep its work
+	// refusals on the same demand as the inputs still held here.
+	if r.demand != nil {
+		ctx = context.WithValue(ctx, metadataWorkDemandKey{}, r.demand)
 	}
 	ctx = WithDeliveryWorkspace(ctx, r.pin.source.Stamp().workspaceID)
 	ctx = context.WithValue(ctx, loopStartRecordKey{}, r.record)
@@ -155,7 +162,7 @@ func (s *SQLiteStore) BeginLoopRunStartRead(ctx context.Context, workspace, loop
 	if err != nil {
 		return nil, true, err
 	}
-	r := &LoopRunStartRead{refs: 1, pin: &ResourceRead{store: s, source: source}, owned: &ResourceRead{store: s}}
+	r := &LoopRunStartRead{refs: 1, demand: metadataWorkDemandFrom(ctx), pin: &ResourceRead{store: s, source: source}, owned: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
 			r.Close()

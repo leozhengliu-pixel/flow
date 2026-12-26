@@ -75,6 +75,9 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	if serving && (len(written) == 0 || final.workspaceID != base.workspaceID || behind || final.revision != base.revision+1) {
 		return nil
 	}
+	// Check SQL before taking the writer lock. The swap still checks the
+	// installed predecessor under the lock, including any intervening install.
+	current := !serving || confirmed || s.committedStampCurrent(ctx, use.workspace, final)
 	// Event numbering follows this callback. A busy writer leaves the
 	// installation to the shared incremental refresh.
 	if !s.writeMu.TryLock() {
@@ -94,7 +97,7 @@ func (s *SQLiteStore) publishBoundedAPIKeyUse(ctx context.Context, use apiKeyUse
 	}
 	defer source.Release()
 	if serving && (source.behind.Load() || source.committedStamp() != base ||
-		source.Stamp() == base && !confirmed && !s.committedStampCurrent(ctx, use.workspace, final)) {
+		source.Stamp() == base && !current) {
 		// Another commit can be visible in SQL before its writer installs
 		// it. A patch of this generation would lack it while ordering after
 		// it, and that writer would then drop its generation.

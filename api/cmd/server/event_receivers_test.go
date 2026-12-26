@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	appconfig "flow/api/internal/config"
@@ -97,6 +101,293 @@ func TestEventStartsLoopAddedOnAnotherServer(t *testing.T) {
 	f := newEventLoopFixture(t, true, added)
 	f.updateProject()
 	f.awaitRun(t, added)
+}
+
+func TestWaitingLoopStarts(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		name := "resume"
+		if shutdown {
+			name = "shutdown"
+		}
+		t.Run(name, func(t *testing.T) {
+			ids := []string{idgen.New("loop-a-"), idgen.New("loop-b-"), idgen.New("loop-c-")}
+			f := newEventLoopFixture(t, true, ids...)
+			// This fixture launches no other background work before a start.
+			b := f.service.backgroundWork()
+			blocked, resume := make(chan struct{}), make(chan struct{})
+			signal := sync.OnceFunc(func() { close(blocked) })
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			b.ctx = store.WithSQLStatementObserver(b.ctx, func(string) {
+				signal()
+				<-resume
+			})
+			f.updateProject()
+			select {
+			case <-blocked:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no refresh")
+			}
+			for range 12 {
+				f.updateProject()
+			}
+			b.mu.Lock()
+			workers := b.running
+			b.mu.Unlock()
+			q := &f.service.waitingEvents
+			q.mu.Lock()
+			waiting := len(q.starts.events)
+			q.mu.Unlock()
+			if workers != 1 || waiting != len(ids) {
+				t.Fatalf("refresh goroutines=%d queued starts including active=%d", workers, waiting)
+			}
+			if shutdown {
+				b.stop()
+			}
+			release()
+			if !shutdown {
+				for _, id := range ids {
+					f.awaitRun(t, id)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), waitingEventsDrain)
+			defer cancel()
+			if err := f.service.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range ids {
+				if got := f.runs(t, id); got != 1 {
+					t.Fatalf("%s started %d times", id, got)
+				}
+			}
+		})
+	}
+	t.Run("full", func(t *testing.T) {
+		id := idgen.New("loop-full-")
+		f := newEventLoopFixture(t, true, id)
+		q := &f.service.waitingEvents
+		q.running, q.events = true, make([]*routedEvent, maxWaitingEvents)
+		expired, cancel := context.WithCancel(t.Context())
+		cancel()
+		logs := captureChatLogs(t)
+		f.service.startLoopRunAfterRefresh(expired, f.workspace, "ended", id, loopTrigger{Kind: "event", EntityID: "scope-allowed-project"})
+		if f.runs(t, id) != 0 || len(logs.records(t, "event routing incomplete")) != 1 {
+			t.Fatal("expected a reported start at the end of the routing turn")
+		}
+		f.updateProject()
+		if got := f.runs(t, id); got != 1 {
+			t.Fatalf("inline starts=%d", got)
+		}
+	})
+	t.Run("inline start shares shutdown", func(t *testing.T) {
+		id := idgen.New("loop-inline-")
+		f := newEventLoopFixture(t, false, id)
+		s := f.service
+		q := &s.waitingEvents
+		q.events = make([]*routedEvent, maxWaitingEvents-3)
+		q.starts.events = []*routedEvent{{}, {}, {}}
+		// Shutdown begins after refresh, while the stamp still needs the lock.
+		release := f.reader.HoldWriteLockForTesting()
+		defer release()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		started := false
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT data FROM issue_records") {
+				started = true
+				s.backgroundWork().stop()
+			}
+		})
+		logs := captureChatLogs(t)
+		s.startLoopRunAfterRefresh(ctx, f.workspace, "inline", id, loopTrigger{Kind: "event", EntityType: "issue", EntityID: "inline-target"})
+		release()
+		if !started || ctx.Err() != nil || f.runs(t, id) != 0 || len(logs.records(t, "event routing incomplete")) != 1 {
+			t.Fatalf("inline start did not end in its share: started=%t err=%v", started, ctx.Err())
+		}
+	})
+	t.Run("joined after failed refresh", func(t *testing.T) {
+		id := idgen.New("loop-joined-")
+		f := newEventLoopFixture(t, true, id)
+		q := &f.service.waitingEvents
+		q.starts.running = true
+		for range 3 {
+			f.updateProject()
+		}
+		if len(q.starts.events) != 1 {
+			t.Fatalf("got %d pending starts", len(q.starts.events))
+		}
+		first := q.starts.events[0].event.ID
+		var seen []string
+		f.service.drainEvents(t.Context(), &q.starts, func(ctx context.Context, e *routedEvent, last bool) error {
+			seen = append(seen, e.event.ID)
+			if e.event.ID == first {
+				attempt, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = attempt
+			}
+			return f.service.routeLoopStart(ctx, e, last)
+		})
+		if len(seen) != 2 || seen[1] == first || f.runs(t, id) != 1 || q.bytes != 0 {
+			t.Fatalf("attempted %v, retained %d bytes", seen, q.bytes)
+		}
+	})
+	t.Run("reported", func(t *testing.T) {
+		id := idgen.New("loop-paused-")
+		f := newEventLoopFixture(t, true, id)
+		f.service.waitingEvents.starts.running = true // Hold the worker back.
+		f.updateProject()
+		editEventLoops(t, f, func(data *domain.Bootstrap) {
+			loopByID(data, id).Enabled = false
+		})
+		logs := captureChatLogs(t)
+		f.service.routeWaitingStarts(t.Context())
+		lines := logs.records(t, "event routing incomplete")
+		if len(lines) != 1 || lines[0]["outcome"] != "dropped" || !strings.Contains(logs.String(), id) || f.runs(t, id) != 0 {
+			t.Fatalf("expected one reported start for %s, got %d reports", id, len(lines))
+		}
+	})
+}
+
+func TestWaitingLoopStartBounds(t *testing.T) {
+	t.Run("joined capacity", func(t *testing.T) {
+		s := &server{}
+		q := &s.waitingEvents
+		q.running, q.starts.running = true, true
+		start := func(id, loop string) *routedEvent {
+			e := &routedEvent{workspace: "ws", event: domain.DomainEvent{ID: id}, start: &waitingLoopStart{loopID: loop, queued: time.Now(), trigger: loopTrigger{Kind: "event", EntityID: "entity"}}}
+			if !s.waitForRoom(e) {
+				t.Fatal("start did not fit")
+			}
+			return e
+		}
+		first := start("first", "loop")
+		for i := range maxWaitingEvents {
+			match := start(strings.Repeat("x", i+1), "loop")
+			if len(q.starts.events) != 1 || q.joined != 1 || q.bytes != first.size()+match.size() {
+				t.Fatalf("match %d: %d joined, %d bytes", i, q.joined, q.bytes)
+			}
+		}
+		start("other", "other-loop")
+		for range maxWaitingEvents - 3 {
+			if !s.waitForRoom(&routedEvent{}) {
+				t.Fatal("no room for unrelated event")
+			}
+		}
+		if s.waitForRoom(&routedEvent{}) {
+			t.Fatal("exceeded shared capacity")
+		}
+		start("latest", "loop")
+		var seen []string
+		s.drainEvents(t.Context(), &q.starts, func(_ context.Context, e *routedEvent, _ bool) error {
+			seen = append(seen, e.event.ID)
+			if e == first {
+				e.failed = context.DeadlineExceeded
+			}
+			return nil
+		})
+		if !slices.Equal(seen, []string{"first", "other", "latest"}) || q.bytes != 0 || q.joined != 0 {
+			t.Fatalf("starts %v, %d joined, %d bytes", seen, q.joined, q.bytes)
+		}
+	})
+	t.Run("one large event", func(t *testing.T) {
+		s := &server{}
+		q := &s.waitingEvents
+		q.running, q.starts.running = true, true
+		large := &routedEvent{event: domain.DomainEvent{Snapshot: make(json.RawMessage, maxWaitingEventBytes+1)}}
+		if !s.waitForRoom(large) || s.waitForRoom(&routedEvent{}) || s.waitForRoom(&routedEvent{start: &waitingLoopStart{}}) {
+			t.Fatal("a single oversized event must wait alone")
+		}
+	})
+
+	s := &server{}
+	q := &s.waitingEvents
+	q.running, q.starts.running = true, true
+	now := time.Now()
+	start := func(kind string, at time.Time) bool {
+		return s.waitForRoom(&routedEvent{workspace: "ws", event: domain.DomainEvent{ID: "same-event"}, start: &waitingLoopStart{
+			loopID: "loop", trigger: loopTrigger{Kind: kind, EntityID: "entity"}, queued: at,
+		}})
+	}
+	if !start("event", now) || !start("event", now.Add(time.Second)) ||
+		!start("event", now.Add(loopRetriggerCooldown)) || !start("manual", now) || len(q.starts.events) != 3 {
+		t.Fatalf("queued %d starts", len(q.starts.events))
+	}
+	if q.bytes == 0 || s.waitForRoom(&routedEvent{event: domain.DomainEvent{Payload: make(json.RawMessage, maxWaitingEventBytes)}}) {
+		t.Fatal("starts and events did not share the byte limit")
+	}
+	for range maxWaitingEvents - 3 {
+		if !s.waitForRoom(&routedEvent{}) {
+			t.Fatal("event refused before shared limit")
+		}
+	}
+	if s.waitForRoom(&routedEvent{}) || start("manual", now) {
+		t.Fatal("exceeded shared entry limit")
+	}
+}
+
+func TestEventPassesWaitingLoopStarts(t *testing.T) {
+	for _, mode := range []string{"route", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			ids := []string{idgen.New("loop-a-"), idgen.New("loop-b-"), idgen.New("loop-c-")}
+			f := newEventLoopFixture(t, true, ids...)
+			comments := &discussionLagFixture{workspace: f.workspace, writer: f.writer, reader: f.reader, actor: f.platform.data.Viewer}
+			hook := comments.addWebhook(t)
+			event := comments.commentEvent("queued-comment")
+			start, routing := make(chan struct{}), make(chan struct{})
+			resume, deliver := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			send := sync.OnceFunc(func() { close(deliver) })
+			defer release()
+			defer send()
+			b := f.service.backgroundWork()
+			var probes atomic.Int32
+			b.ctx = store.WithSQLStatementObserver(b.ctx, func(string) {
+				switch probes.Add(1) {
+				case 1:
+					close(start)
+					<-resume
+				case 2:
+					close(routing)
+					<-deliver
+				}
+			})
+			f.updateProject()
+			select {
+			case <-start:
+			case <-time.After(5 * time.Second):
+				t.Fatal("refresh did not start")
+			}
+			if !f.service.waitForRoom(&routedEvent{workspace: f.workspace, event: event}) {
+				t.Fatal("event did not queue")
+			}
+			select {
+			case <-routing:
+			case <-time.After(2 * time.Second):
+				t.Fatal("event waited for loop refresh")
+			}
+			if mode == "shutdown" {
+				b.stop()
+			}
+			send()
+			if mode == "route" {
+				comments.awaitQueued(t, hook, event.ID)
+			}
+			release()
+			ctx, cancel := context.WithTimeout(t.Context(), waitingEventsDrain)
+			defer cancel()
+			if err := f.service.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !comments.queued(t, hook, event.ID) {
+				t.Fatal("missing webhook")
+			}
+			for _, id := range ids {
+				if got := f.runs(t, id); got != 1 {
+					t.Fatalf("%s started %d times", id, got)
+				}
+			}
+		})
+	}
 }
 
 // The budget fills up between two loops of one event. The second starts when
@@ -391,7 +682,7 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 	for _, test := range []struct {
 		outcome string
 		room    int
-	}{{"dropped", 0}, {"installed_copy", 1 << 20}} {
+	}{{"dropped", 0}, {"dropped", 1 << 20}} {
 		release, err := f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - test.room)
 		if err != nil {
 			t.Fatal(err)
@@ -406,6 +697,12 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 			t.Fatalf("%s: %v", test.outcome, lines)
 		}
 	}
+	// An actor lookup can still use the installed copy after receiver selection.
+	actor := f.commentEvent(f.issue)
+	f.peer.reportEventRouting(&routedEvent{workspace: f.workspace, event: actor, copied: store.ErrMetadataWorkBudget})
+	if lines := reported(actor); len(lines) != 1 || lines[0]["outcome"] != "installed_copy" {
+		t.Fatalf("actor lookup: %v", lines)
+	}
 	complete := f.commentEvent(f.issue)
 	f.peer.dispatchDomainEvent(f.workspace, complete)
 	if lines := reported(complete); len(lines) != 0 {
@@ -415,7 +712,7 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 		t.Fatal("the log holds event content")
 	}
 	total := map[string]int64{}
-	for deadline := time.After(10 * time.Second); total["dropped"] == 0 || total["installed_copy"] == 0; {
+	for deadline := time.After(10 * time.Second); total["dropped"] < 2 || total["installed_copy"] == 0; {
 		select {
 		case found := <-counts:
 			for outcome, count := range found {
@@ -425,7 +722,7 @@ func TestIncompleteEventRoutingIsReported(t *testing.T) {
 			t.Fatalf("counted %v", total)
 		}
 	}
-	if total["dropped"] != 1 || total["installed_copy"] != 1 {
+	if total["dropped"] != 2 || total["installed_copy"] != 1 {
 		t.Fatalf("counted %v", total)
 	}
 }
@@ -480,4 +777,420 @@ func TestDocumentWebhookOnReplicaBehind(t *testing.T) {
 	save("Disabled", false)
 	change()
 	save("Removed", false)
+}
+
+func TestQueuedEventWorkWait(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	hook := f.addWebhook(t)
+	q := &f.peer.waitingEvents
+	q.running = true
+	restore := sync.OnceFunc(store.SetMetadataWorkRetryWaitForTesting(80 * time.Millisecond))
+	defer restore()
+	release := f.holdWorkRoom(t)
+	events := []domain.DomainEvent{f.commentEvent(f.issue), f.commentEvent(f.issue), f.commentEvent(f.issue)}
+	for _, event := range events {
+		f.peer.dispatchDomainEvent(f.workspace, event)
+	}
+	if len(q.events) != len(events) {
+		t.Fatalf("queued %d events", len(q.events))
+	}
+	// The head waits longer than a read window. The next event meets
+	// fresh contention during its own receiver read.
+	time.AfterFunc(200*time.Millisecond, func() {
+		restore()
+		release()
+	})
+	blocked := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if blocked || !strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+			return
+		}
+		q.mu.Lock()
+		second := len(q.events) == 2
+		q.mu.Unlock()
+		if second {
+			blocked = true
+			if !f.queued(t, hook, events[0].ID) || f.queued(t, hook, events[2].ID) {
+				t.Error("events routed out of order")
+			}
+			time.AfterFunc(40*time.Millisecond, f.holdWorkRoom(t))
+		}
+	})
+	failed := false
+	f.peer.drainEvents(ctx, &q.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
+		if e.event.ID == events[0].ID && e.demand != nil && !failed {
+			attempt, cancel := context.WithCancel(ctx)
+			defer cancel()
+			ctx = store.WithSQLStatementObserver(attempt, func(query string) {
+				if strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+					failed = true
+					cancel()
+				}
+			})
+		}
+		return f.peer.routeEvent(ctx, e, last)
+	})
+	if !failed {
+		t.Fatal("first event did not encounter a receiver failure after waiting for room")
+	}
+	if !blocked {
+		t.Fatal("second event missed contention")
+	}
+	for _, event := range events {
+		if !f.queued(t, hook, event.ID) {
+			t.Fatalf("missing delivery for %s", event.ID)
+		}
+	}
+}
+
+func TestEventWorkspaceWorkLimits(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	other, err := f.writer.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Event routing", idgen.New("routing-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := other.Workspace.URLKey
+	f.resources.workspaces = append(f.resources.workspaces, ws)
+	if err := f.reader.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.peer", "", nil, func(data *domain.Bootstrap) error {
+		data.Workspace.Name += " updated"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hook := f.addWebhook(t)
+	for _, mode := range []string{"too large", "contended"} {
+		t.Run(mode, func(t *testing.T) {
+			q := &f.peer.waitingEvents
+			q.running = true
+			first, healthy := f.commentEvent(f.issue), f.commentEvent(f.issue)
+			if !f.peer.waitForRoom(&routedEvent{workspace: ws, event: first}) ||
+				!f.peer.waitForRoom(&routedEvent{workspace: f.workspace, event: healthy}) {
+				t.Fatal("events were not queued")
+			}
+			var restore func()
+			if mode == "too large" {
+				restore = f.reader.SetMetadataWorkLimitForTesting(1 << 20)
+			} else {
+				var err error
+				restore, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (1 << 20))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			restore = sync.OnceFunc(restore)
+			defer restore()
+			attempts, passed := 0, false
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+				if !strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+					return
+				}
+				if args[0] == ws {
+					attempts++
+				} else if args[0] == f.workspace && !passed {
+					passed = true
+					if attempts != 1 {
+						t.Errorf("first workspace made %d attempts before healthy one", attempts)
+					}
+					restore()
+				}
+			})
+			logs := captureChatLogs(t)
+			f.peer.routeWaitingEvents(ctx)
+			if !passed || ctx.Err() != nil || !f.queued(t, hook, healthy.ID) {
+				t.Fatal("healthy workspace did not make progress")
+			}
+			drops := len(logs.records(t, "event routing incomplete"))
+			if mode == "too large" && (attempts != 1 || drops != 1) || mode == "contended" && (attempts < 2 || drops != 0) {
+				t.Fatalf("attempts=%d drops=%d", attempts, drops)
+			}
+		})
+	}
+}
+
+func TestEventRetriesReceiverRead(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	old := f.addWebhook(t)
+	if err := f.reader.ReloadWorkspace(t.Context(), f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "test.webhook_removed", "", nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = slices.DeleteFunc(data.Webhooks, func(h domain.Webhook) bool { return h.ID == old })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := f.addWebhook(t)
+	event := f.commentEvent(f.issue)
+	q := &f.peer.waitingEvents
+	q.running = true
+	// Cancel only the receiver SQL statement, leaving the event eligible
+	// for retry. The fifth queued attempt gets a working connection.
+	attempts := 0
+	route := func(ctx context.Context, e *routedEvent, last bool) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+				attempts++
+				if attempts < 5 {
+					cancel()
+				}
+			}
+		})
+		return f.peer.routeEvent(ctx, e, last)
+	}
+	release, err := f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (1 << 20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.peer.dispatchDomainEvent(f.workspace, event)
+	release()
+	// Passing assignments gives the webhook read its own window.
+	initial := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue), retryUntil: time.Now().Add(-time.Second)}
+	if err := route(t.Context(), initial, false); !errors.Is(err, store.ErrEventReceiversUnavailable) || !initial.retryUntil.IsZero() {
+		t.Fatalf("receiver retry: %v", err)
+	}
+	last := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
+	err = route(t.Context(), last, true)
+	if err != nil || last.failed == nil || len(q.events) != 1 || q.events[0].step != 1 || q.events[0].event.ID != event.ID {
+		t.Fatalf("waiting=%d final=%v err=%v", len(q.events), last.failed, err)
+	}
+	attempts = 0
+	parked := false
+	f.peer.drainEvents(t.Context(), &q.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
+		if !parked && e.failures == 1 {
+			// The first failed read has armed a window. Let it expire
+			// while the next turn is waiting for memory.
+			release := f.holdWorkRoom(t)
+			defer release()
+			err := f.peer.routeEvent(ctx, e, last)
+			if !store.MetadataWorkContended(err) || e.retryUntil.IsZero() {
+				t.Fatalf("expected contention after a failed read: %v", err)
+			}
+			e.retryUntil = time.Now().Add(-time.Second)
+			parked = true
+			return err
+		}
+		return route(ctx, e, last)
+	})
+	if !parked {
+		t.Fatal("no intervening work wait")
+	}
+	if attempts < 5 {
+		t.Fatalf("receiver read stopped after %d attempts", attempts)
+	}
+	if f.queued(t, old, event.ID) || f.queued(t, old, last.event.ID) || !f.queued(t, current, event.ID) || len(q.events) != 0 {
+		t.Fatal("expected only the current webhook to receive the waiting event")
+	}
+	if err := f.reader.CloseDatabasePoolForTesting(); err != nil {
+		t.Fatal(err)
+	}
+	q.running = true
+	f.peer.dispatchDomainEvent(f.workspace, f.commentEvent(f.issue))
+	if len(q.events) != 1 || !q.events[0].retryUntil.IsZero() {
+		t.Fatal("dispatch started the queued retry window")
+	}
+}
+
+func TestEventReceiverRetryWindow(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		window, shutdown time.Duration
+		want             []int64
+	}{
+		{"backoff", 5 * time.Second, 0, []int64{0, 100, 300, 700, 1500, 3100}},
+		{"deadline", 450 * time.Millisecond, 0, []int64{0, 100, 300, 450}},
+		{"shutdown", 5 * time.Second, 120 * time.Millisecond, []int64{0, 100, 120}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &server{}
+				defer store.SetMetadataWorkRetryWaitForTesting(test.window)()
+				s.waitingEvents.running = true
+				if !s.waitForRoom(&routedEvent{}) {
+					t.Fatal("event was not queued")
+				}
+				// Time spent behind another event uses none of this window.
+				<-time.After(2 * test.window)
+				if test.shutdown != 0 {
+					time.AfterFunc(test.shutdown, func() { s.backgroundWork().stop() })
+				}
+				start := time.Now()
+				var got []int64
+				s.drainEvents(s.backgroundWork().ctx, &s.waitingEvents.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
+					last = last || e.finalRead()
+					got = append(got, time.Since(start).Milliseconds())
+					if ctx.Err() != nil || last != (len(got) == len(test.want)) {
+						t.Fatalf("attempts at %v ms, last=%v err=%v", got, last, ctx.Err())
+					}
+					if last {
+						return nil
+					}
+					return store.ErrEventReceiversUnavailable
+				})
+				if !slices.Equal(got, test.want) {
+					t.Fatalf("attempts at %v ms, want %v", got, test.want)
+				}
+			})
+		})
+	}
+}
+
+func TestEventRoutingTurnLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &server{}
+		b := s.backgroundWork()
+		q := &s.waitingEvents
+		q.running = true
+		if !s.waitForRoom(&routedEvent{}) {
+			t.Fatal("event was not queued")
+		}
+		s.drainEvents(b.ctx, &q.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
+			// Work after the receiver read may outlast its deadline.
+			<-time.After(2 * store.MetadataReadWait())
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("active routing ended before shutdown: %v", err)
+			}
+			start := time.Now()
+			b.stop()
+			<-ctx.Done()
+			if elapsed := time.Since(start); elapsed != waitingEventsDrain {
+				t.Fatalf("drain took %v", elapsed)
+			}
+			return nil
+		})
+	})
+}
+
+func TestLoopRefreshDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &server{}
+		b := s.backgroundWork()
+		q := &s.waitingEvents
+		q.starts.events = make([]*routedEvent, 3)
+		active, stop := s.loopStartContext(t.Context())
+		defer stop()
+		<-time.After(2 * waitingEventsDrain)
+		if active.Err() != nil {
+			t.Fatal("ordinary start ended at the refresh deadline")
+		}
+		start := time.Now()
+		b.stop()
+		<-active.Done()
+		if elapsed := time.Since(start); elapsed != waitingEventsDrain/3 {
+			t.Fatalf("active start took %v", elapsed)
+		}
+		<-time.After(500 * time.Millisecond)
+		q.starts.events = q.starts.events[1:]
+		next, cancel := s.loopStartContext(t.Context())
+		defer cancel()
+		<-next.Done()
+		if elapsed := time.Since(start); elapsed != 2250*time.Millisecond {
+			t.Fatalf("second start ended at %v", elapsed)
+		}
+	})
+}
+
+func TestLoopStartStampWait(t *testing.T) {
+	id := idgen.New("loop-stamp-")
+	f := newEventLoopFixture(t, false, id)
+	trigger := loopTrigger{Kind: "event", EntityType: "issue", EntityID: "stamp-target"}
+	q := &f.service.waitingEvents
+	q.starts.running = true
+	f.service.startLoopRunAfterRefresh(t.Context(), f.workspace, "event", id, trigger)
+	// The installed loop fits. Take the remaining room at the entity
+	// lookup, just before the start writes its timestamp.
+	var release func()
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if release == nil && strings.HasPrefix(query, "SELECT data FROM issue_records") {
+			var err error
+			release, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		}
+	})
+	attempts := 0
+	f.service.drainEvents(ctx, &q.starts, func(ctx context.Context, e *routedEvent, last bool) error {
+		attempts++
+		if attempts == 2 && (last || !e.demand.Contended()) {
+			t.Fatal("stamp refusal did not keep the start's demand")
+		}
+		err := f.service.routeLoopStart(ctx, e, last)
+		if attempts == 1 {
+			if release == nil || !store.MetadataWorkContended(err) {
+				t.Fatalf("stamp contention: %v", err)
+			}
+			time.AfterFunc(100*time.Millisecond, release)
+		}
+		return err
+	})
+	if attempts != 2 || f.runs(t, id) != 1 {
+		t.Fatalf("expected one run in two attempts, got %d attempts", attempts)
+	}
+}
+
+func TestLoopStartDrain(t *testing.T) {
+	id := idgen.New("loop-drain-")
+	f := newEventLoopFixture(t, false, id)
+	s := f.service
+	loop := domain.Loop{ID: id}
+	run := domain.LoopRun{ID: idgen.New("run-"), LoopID: id, Status: "running", StartedAt: time.Now().UTC()}
+	t.Run("stamp", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT data FROM issue_records") {
+				cancel()
+			}
+		})
+		_, err := s.startLoopRun(ctx, f.workspace, id, loopTrigger{Kind: "event", EntityType: "issue", EntityID: "target"}, "")
+		if ctx.Err() == nil || !errors.Is(err, context.Canceled) || f.runs(t, id) != 0 {
+			t.Fatalf("start after drain: %v", err)
+		}
+	})
+	t.Run("enqueue", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		created := false
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "INSERT INTO loop_run_records") {
+				created = true
+			}
+			if strings.HasPrefix(query, "INSERT INTO agent_runs") {
+				cancel()
+			}
+		})
+		got, err := s.queueLoopRunOnWorker(ctx, f.workspace, loop, loopTrigger{}, run, s.loopLimits())
+		if !created || ctx.Err() == nil || err == nil || got.ID != run.ID {
+			t.Fatalf("worker enqueue after drain: created=%t err=%v", created, err)
+		}
+		stored, err := f.reader.LoopRun(t.Context(), f.workspace, run.ID)
+		if err != nil || stored.Status != "running" {
+			t.Fatalf("expected a lease for reconciliation: %s %v", stored.Status, err)
+		}
+	})
+	t.Run("finish", func(t *testing.T) {
+		run := run
+		run.ID = idgen.New("run-")
+		if err := f.reader.CreateLoopRun(t.Context(), f.workspace, run, store.LoopRunLease{Owner: s.loopInstanceID(), ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		var finish, trim bool
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			finish = finish || strings.HasPrefix(query, "SELECT data,status,heartbeat_at,lease_owner FROM loop_run_records")
+			trim = trim || strings.HasPrefix(query, "SELECT started_at FROM loop_run_records")
+		})
+		rec := &loopRunRecorder{s: s, workspace: f.workspace, run: run}
+		s.finishLoopRunWithContext(ctx, ctx, f.workspace, loop, rec, errors.New("worker unavailable"))
+		if !finish || !trim {
+			t.Fatalf("drain context on finish=%t trim=%t", finish, trim)
+		}
+	})
 }

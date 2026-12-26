@@ -174,3 +174,16 @@ func TestResidentCatalogRecoversBehindAndDropsDeleted(t *testing.T) {
 		t.Fatal("catalog work leaked")
 	}
 }
+
+func TestResidentCatalogSingleAdmission(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	for _, limit := range []int{194 << 20, 210 << 20} {
+		restore := view.SetMetadataWorkLimitForTesting(limit)
+		err := view.ReloadAllWorkspaces(t.Context())
+		restore()
+		if err != nil || view.MetadataWorkUsedForTesting() != 0 {
+			t.Fatalf("limit=%d retained=%d err=%v", limit, view.MetadataWorkUsedForTesting(), err)
+		}
+		coldIncrementalAssertExact(t, f, view, ws, "single admission")
+	}
+}

@@ -882,20 +882,11 @@ func (s *SQLiteStore) loadResidentWorkspaces(ctx context.Context, lock ...func(c
 	// Admission: every workspace this pass installs is audited in full.
 	ctx = withMetadataBackfillAudit(metadataLogicalUnpinnedContext(ctx))
 	r := s.metadataResidency
-	ctx, release, err := r.work.acquire(ctx, metadataPolicyBytes+2<<20)
+	ctx, base, release, err := s.captureCatalogBase(ctx, len(lock) != 0)
 	if err != nil {
 		return err
 	}
 	defer release()
-	var base *residentCatalogBase
-	if len(lock) != 0 {
-		var finish func()
-		base, finish, err = s.captureCatalogBase(ctx)
-		if err != nil {
-			return err
-		}
-		defer finish()
-	}
 	// Read local defaults before taking a SQL connection. A legacy writer
 	// may hold mu while waiting for that very connection.
 	s.mu.RLock()

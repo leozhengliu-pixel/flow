@@ -67,11 +67,15 @@ type loopRunGuard struct {
 
 var loopGuards = &loopRunGuard{inFlight: map[string]bool{}, recent: map[string]time.Time{}}
 
+func loopEventCooling(event bool, now, previous time.Time) bool {
+	return event && now.Sub(previous) < loopRetriggerCooldown
+}
+
 // claim reserves a loop/entity pair for a run, honoring the retrigger cooldown.
 func (g *loopRunGuard) claim(key string, event bool, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.inFlight[key] || event && now.Sub(g.recent[key]) < loopRetriggerCooldown {
+	if g.inFlight[key] || loopEventCooling(event, now, g.recent[key]) {
 		return false
 	}
 	g.inFlight[key] = true
@@ -586,6 +590,10 @@ func (rec *loopRunRecorder) setOutputNow(text string) {
 // timed out, provider or budget failures) or, when the agent finished, the
 // acceptance check of what the run produced.
 func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domain.Loop, rec *loopRunRecorder, runErr error) {
+	s.finishLoopRunWithContext(ctx, context.Background(), workspace, loop, rec, runErr)
+}
+
+func (s *server) finishLoopRunWithContext(ctx, writeCtx context.Context, workspace string, loop domain.Loop, rec *loopRunRecorder, runErr error) {
 	limits := s.loopLimits()
 	now := time.Now().UTC()
 	run := rec.run
@@ -606,7 +614,7 @@ func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domai
 	}
 	events := append(rec.events, rec.timingEvent(), loopRunEvent("finished", map[string]string{"status": run.Status, "reason": run.FailureReason, "error": run.Error}))
 	rec.events = nil
-	stored, err := s.store.FinishLoopRun(context.Background(), workspace, run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID()), events, func(current *domain.LoopRun) error {
+	stored, err := s.store.FinishLoopRun(writeCtx, workspace, run.ID, firstNonEmpty(rec.leaseOwner, s.loopInstanceID()), events, func(current *domain.LoopRun) error {
 		if current.Status != "running" {
 			// Reconciled (interrupted) or cancelled elsewhere first.
 			return store.ErrNoMutation
@@ -627,7 +635,7 @@ func (s *server) finishLoopRun(ctx context.Context, workspace string, loop domai
 		log.Printf("Loop run finished workspace=%s loop=%s run=%s status=%s reason=%s", workspace, run.LoopID, run.ID, run.Status, run.FailureReason)
 	}
 	s.publishLoopRunEvent(workspace, "loop_run.finished", run)
-	if err := s.store.TrimLoopRuns(context.Background(), workspace, run.LoopID, loopRunHistory); err != nil {
+	if err := s.store.TrimLoopRuns(writeCtx, workspace, run.LoopID, loopRunHistory); err != nil {
 		log.Printf("Loop run history trim workspace=%s loop=%s: %v", workspace, run.LoopID, err)
 	}
 }

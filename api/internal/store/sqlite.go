@@ -88,6 +88,7 @@ type SQLiteStore struct {
 	workersClosed    bool
 	workerShutdowns  []func() <-chan struct{}
 	workers          sync.WaitGroup
+	absentChecks     absentMarkChecks
 	apiKeyUseMu      sync.Mutex
 	apiKeyUseTimes   map[string]time.Time
 	apiKeyUseQueue   chan credentialActivity[apiKeyUse]

@@ -806,3 +806,30 @@ func TestLabelDeletionNewProject(t *testing.T) {
 		t.Fatalf("project labels=%v err=%v", got.LabelIDs, err)
 	}
 }
+
+func TestPointLabelDeleteOAuthScratch(t *testing.T) {
+	f, view, workspace := coldIncrementalFixture(t)
+	viewer := f.data.Viewer
+	key := &domain.APIKey{GrantType: "developer_token", OAuthClientID: "client-1"}
+	before := view.MetadataWorkUsedForTesting()
+	held := 0
+	request := WithLabelDeletionAuthorization(ContextWithActor(t.Context(), viewer), LabelDeletionAuthorization{
+		WorkspaceID: f.data.Workspace.ID, PrincipalID: viewer.ID, Key: key,
+		Check: func(snapshot context.Context, _ domain.Bootstrap, _ IssueRecordAccess) error {
+			held = view.MetadataWorkUsedForTesting()
+			view.MetadataWorkPeakForTesting()
+			home, found, err := view.LookupOAuthApplicationHome(snapshot, key.OAuthClientID)
+			if err != nil || !found || home != workspace {
+				t.Fatal("credential home", found, err)
+			}
+			return nil
+		},
+	})
+	proof, err := view.labelDeletionProof(request, workspace)
+	if err != nil || proof == nil || len(proof.versions) != 1 {
+		t.Fatal("label authority", err)
+	}
+	if peak := view.MetadataWorkPeakForTesting(); held-before < 2<<20 || peak != held || view.MetadataWorkUsedForTesting() != before {
+		t.Fatalf("work before=%d snapshot=%d peak=%d after=%d", before, held, peak, view.MetadataWorkUsedForTesting())
+	}
+}

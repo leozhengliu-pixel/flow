@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -669,7 +670,7 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		// The loop was matched in SQL. The installed copy a run starts from can
 		// still lack it, or have it paused: another server just changed it.
 		if errors.Is(err, store.ErrLoopStartChanged) || errors.Is(err, errNotFound) || errors.Is(err, errLoopUnavailable) && s.agent.Enabled {
-			s.startLoopRunAfterRefresh(ctx, workspace, loop.ID, trigger)
+			s.startLoopRunAfterRefresh(ctx, workspace, event.ID, loop.ID, trigger)
 			continue
 		}
 		logLoopStart(workspace, loop.ID, err)
@@ -677,29 +678,73 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 	return refused
 }
 
-// startLoopRunAfterRefresh starts the run once this server has the change,
-// after the request that caused the event has its answer.
-func (s *server) startLoopRunAfterRefresh(ctx context.Context, workspace, loopID string, trigger loopTrigger) {
-	owner := store.DeliveryWorkspaceID(ctx)
-	run := func(lifetime context.Context) {
-		err := s.retryForWorkRoom(lifetime, func(ctx context.Context, _ bool) error {
-			ctx = store.WithDeliveryWorkspace(ctx, owner)
-			refresh, stop := bindLifetime(ctx, lifetime)
-			defer stop()
-			if err := s.store.RefreshInstalledMetadataSource(s.coldWorkerContext(refresh), workspace); err != nil {
-				return err
-			}
-			_, err := s.startLoopRun(ctx, workspace, loopID, trigger, "")
-			return err
-		})
-		logLoopStart(workspace, loopID, err)
+type waitingLoopStart struct {
+	loopID  string
+	trigger loopTrigger
+	queued  time.Time
+	joined  *routedEvent // Protected by waitingEvents.mu.
+}
+
+// Only join event starts inside the first event's guard window. A new
+// match does not extend that window or take the place of the first event.
+func (p *waitingLoopStart) covers(next *waitingLoopStart) bool {
+	return p.loopID == next.loopID && p.trigger.EntityID == next.trigger.EntityID &&
+		p.trigger.Kind == "event" && loopEventCooling(next.trigger.Kind == "event", next.queued, p.queued)
+}
+
+func (s *server) startLoopRunAfterRefresh(ctx context.Context, workspace, eventID, loopID string, trigger loopTrigger) {
+	e := &routedEvent{
+		workspace: workspace, workspaceID: store.DeliveryWorkspaceID(ctx),
+		event: domain.DomainEvent{ID: eventID, Type: trigger.EventType},
+		start: &waitingLoopStart{loopID: loopID, trigger: trigger, queued: time.Now()},
 	}
-	if !s.goBackground(run) {
-		// The server is shutting down, and waits for this event.
-		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), waitingEventsDrain)
-		defer cancel()
-		run(last)
+	if !s.waitForRoom(e) {
+		_ = s.routeLoopStart(ctx, e, true)
 	}
+}
+
+func (s *server) loopStartContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	// Leave time for each remaining entry, including when shutdown begins
+	// during refresh or start. Completed starts return unused time to the queue.
+	b := s.backgroundWork()
+	share := func() time.Duration {
+		b.mu.Lock()
+		end := b.stoppedAt.Add(waitingEventsDrain)
+		b.mu.Unlock()
+		q := &s.waitingEvents
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return time.Until(end) / time.Duration(max(1, len(q.starts.events)+q.joined))
+	}
+	if b.ctx.Err() != nil {
+		return context.WithTimeout(ctx, share())
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(b.ctx, func() { time.AfterFunc(share(), cancel) })
+	return ctx, func() { stop(); cancel() }
+}
+
+func (s *server) routeLoopStart(ctx context.Context, e *routedEvent, last bool) error {
+	ctx = store.WithDeliveryWorkspace(ctx, e.workspaceID)
+	ctx, stop := s.loopStartContext(ctx)
+	defer stop()
+	refresh, cancel := context.WithTimeout(ctx, waitingEventsDrain)
+	err := s.store.RefreshInstalledMetadataSource(s.coldWorkerContext(refresh), e.workspace)
+	if err == nil {
+		err = refresh.Err()
+	}
+	cancel()
+	if err == nil {
+		_, err = s.startLoopRun(ctx, e.workspace, e.start.loopID, e.start.trigger, "")
+	}
+	if !last && store.MetadataWorkContended(err) {
+		return err
+	}
+	if err != nil && !errors.Is(err, errConflict) {
+		e.failed = fmt.Errorf("loop %s: %w", e.start.loopID, err)
+		s.reportEventRouting(e)
+	}
+	return nil
 }
 
 func logLoopStart(workspace, loopID string, err error) {

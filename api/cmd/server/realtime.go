@@ -715,10 +715,18 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	const openingShare = 4 << 20
-	if err := s.realtime.budget.wait(r.Context(), openingShare); err != nil {
-		setRetryAfter(w, busyDeadlineRetryAfter)
-		writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
-		return
+	session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
+	if session == nil || r.Context().Err() != nil || !s.realtime.budget.acquire(openingShare) {
+		// A stream already holding transport space may need policy work.
+		// Drop ours before queuing and authorize again after admission.
+		if session != nil {
+			session.release()
+		}
+		if err := s.realtime.budget.wait(r.Context(), openingShare); err != nil {
+			setRetryAfter(w, busyDeadlineRetryAfter)
+			writeError(w, http.StatusServiceUnavailable, "Realtime is temporarily unavailable")
+			return
+		}
 	}
 	boundedWriter := &realtimeBudgetWriter{ResponseWriter: w, budget: s.realtime.budget, telemetry: s.telemetry, share: openingShare}
 	defer boundedWriter.releaseShare()
@@ -735,7 +743,17 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	workspace := workspaceKey(r)
-	session, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
+	if session != nil && session.read == nil {
+		if !s.authorizeWorkspaceRequest(w, r, authUser(r)) {
+			return
+		}
+		fresh, _ := r.Context().Value(realtimeSessionKey{}).(*realtimeSession)
+		if fresh == nil || fresh.read == nil || fresh.workspaceID != session.workspaceID {
+			writeError(w, http.StatusNotFound, "workspace not found")
+			return
+		}
+		session = fresh
+	}
 	var metadata domain.Bootstrap
 	if session != nil {
 		defer session.release()

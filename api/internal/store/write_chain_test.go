@@ -431,3 +431,36 @@ func TestIssueUpdateConflictRetry(t *testing.T) {
 		t.Fatal("bounded retry changed the policy copy, decoded the workspace or leaked work admission")
 	}
 }
+
+func TestAPIKeyUseConfirmsBeforeWriteLock(t *testing.T) {
+	f, view, ws := coldIncrementalFixture(t)
+	peer := coldIncrementalReloadedView(t, f, ws)
+	base := view.metadataResidency.logical[ws].Stamp()
+	use := apiKeyUse{workspace: ws, keyID: "ci-key-1", at: time.Now().UTC()}
+	if err := peer.writeAPIKeyUse(t.Context(), use); err != nil {
+		t.Fatal(err)
+	}
+	final, err := readMetadataStamp(t.Context(), f.db, ws)
+	if err != nil || final.revision != base.revision+1 {
+		t.Fatal("key use revision", base, final, err)
+	}
+	checks := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(string) {
+		checks++
+		if !view.writeMu.TryLock() {
+			t.Error("publication held the writer lock during SQL")
+			return
+		}
+		view.writeMu.Unlock()
+	})
+	if err := view.publishBoundedAPIKeyUse(ctx, use, map[string]bool{"apiKeys": true}, base, final, false, false); err != nil {
+		t.Fatal(err)
+	}
+	want := 1
+	if view.dialect == "sqlite" {
+		want = 0
+	}
+	if got := view.metadataResidency.logical[ws].Stamp(); checks != want || got != final {
+		t.Fatalf("checks=%d want %d installed=%v want %v", checks, want, got, final)
+	}
+}

@@ -261,3 +261,33 @@ func TestProjectProgressOutboxActivityOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectProgressActivityExactResource(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	view := scaleIssuePersistenceView(t, f, true, false)
+	scaleIssuePersistenceUpdate(t, view, workspace, issue, true)
+	job := claimProjectProgressFixture(t, view, workspace)
+	want, err := f.RecordJournalEventSeq(ctx, job.Subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := issue.CreatedAt.AddDate(0, 0, 2)
+	other := strings.ToUpper(issue.ID)
+	if other == issue.ID {
+		t.Fatal("expected distinct resource IDs")
+	}
+	raw, err := json.Marshal(domain.ActivityEvent{ID: "other-resource", Type: "issue.updated", CreatedAt: stamp, Metadata: domain.ActivityMetadata{"estimateBefore": "42"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data) VALUES(?,'activity',?,?,?,?)`, workspace, other, "other-resource", stamp.Format(issueRecordTimestamp), raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.RunProjectProgressJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectProgressFixtureCursor(t, f, issue.Project.ID); got != want {
+		t.Fatalf("progress cursor=%s want %s", got, want)
+	}
+}

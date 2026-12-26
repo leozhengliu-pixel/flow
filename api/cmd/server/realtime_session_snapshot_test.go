@@ -750,3 +750,37 @@ func TestRealtimeSessionMembershipResponse(t *testing.T) {
 		t.Fatalf("changed=%t status=%d code=%q error=%q", changed, rec.Code, body["code"], body["error"])
 	}
 }
+
+func TestRealtimeSessionWaitReleasesPolicy(t *testing.T) {
+	p := newSyncChangesPair(t)
+	handler := newHandler(p.peer)
+	if err := p.peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.host.URL+"/api/realtime/events", nil)
+	req.Header.Set("X-Workspace-Key", p.data.Workspace.URLKey)
+	for _, cookie := range p.admin.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	budget := p.peer.realtime.budget
+	held := budget.limit - budget.used.Load()
+	if !budget.acquire(held) {
+		t.Fatal("realtime budget already in use")
+	}
+	before := p.peer.store.MetadataWorkUsedForTesting()
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(encodingFlushRecorder{ResponseRecorder: rec, onFlush: cancel}, req)
+	}()
+	streamWait(t, "session opening", func() bool { return budget.waiters.Load() > 0 })
+	waiting := p.peer.store.MetadataWorkUsedForTesting()
+	budget.release(held)
+	<-done
+	if waiting != before || rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"type":"connected"`) {
+		t.Fatalf("metadata before=%d waiting=%d status=%d", before, waiting, rec.Code)
+	}
+}

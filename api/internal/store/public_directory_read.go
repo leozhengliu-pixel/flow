@@ -453,6 +453,14 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 			return err
 		}
 		if derived {
+			// Directory readers only need the typed fields. Drop the private
+			// build's version maps before sharing it with waiters. An exact
+			// publication can also be returned here and owns another reference.
+			source.mu.Lock()
+			if source.refs == 1 {
+				source.fenceState.Store(nil)
+			}
+			source.mu.Unlock()
 			snapshotRecoveryDerived.Add(1)
 			if r.source != nil {
 				r.source.Release()

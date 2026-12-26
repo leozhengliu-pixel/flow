@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"reflect"
@@ -213,6 +214,33 @@ func TestScaleTeamSlackNotificationsDifferential(t *testing.T) {
 					key := workspace
 					if test.variant == "default" {
 						key = ""
+					}
+					if test.name == "project-duplicates" {
+						s := &server{store: source}
+						s.backgroundWork().stop()
+						ctx, cancel := context.WithCancel(t.Context())
+						defer cancel()
+						done := make(chan error, 1)
+						go func() {
+							done <- s.dispatchTeamSlackEvent(ctx, &routedEvent{workspace: key, event: domain.DomainEvent{Type: test.event, AggregateID: test.aggregate}})
+						}()
+						for range test.want {
+							select {
+							case post := <-posts:
+								defer close(post.release)
+							case <-time.After(3 * time.Second):
+								t.Fatal("missing inline post")
+							}
+						}
+						cancel()
+						select {
+						case err := <-done:
+							if !errors.Is(err, context.Canceled) {
+								t.Fatalf("inline post returned %v", err)
+							}
+						case <-time.After(time.Second):
+							t.Fatal("inline posts outlived the drain")
+						}
 					}
 					(&server{store: source}).dispatchTeamSlackEvent(context.Background(), &routedEvent{workspace: key, event: domain.DomainEvent{Type: test.event, AggregateID: test.aggregate, PreviousValues: json.RawMessage(test.previous)}})
 					var current []output

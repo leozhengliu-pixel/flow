@@ -37,21 +37,36 @@ func (s *SQLiteStore) catalogBaseSizeLocked() int {
 	return max(len(s.workspaces), len(r.logical), len(r.stamps), len(r.applied), len(r.policy))
 }
 
-func (s *SQLiteStore) captureCatalogBase(ctx context.Context) (*residentCatalogBase, func(), error) {
+func (s *SQLiteStore) captureCatalogBase(ctx context.Context, live bool) (context.Context, *residentCatalogBase, func(), error) {
 	r := s.metadataResidency
+	const scan = metadataPolicyBytes + 2<<20
+	if !live {
+		ctx, release, err := r.work.acquire(ctx, scan)
+		return ctx, nil, release, err
+	}
 	s.mu.RLock()
 	r.mu.Lock()
 	n := s.catalogBaseSizeLocked()
 	r.mu.Unlock()
 	s.mu.RUnlock()
 
-	// Only headers and references, no bodies or retained spool leases.
+	// A bulk read can use the write reserve only when admitted alone.
+	// Admit the headers and scan together, leaving only the scan's share
+	// available to nested decoders on a tightly budgeted store.
 	if n > (metadataWorkBytes()-4096)/2048 {
-		return nil, nil, ErrMetadataWorkBudget
+		return ctx, nil, nil, ErrMetadataWorkBudget
 	}
-	_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 4096+2048*n)
+	headers := 4096 + 2048*n
+	r.work.mu.Lock()
+	limit := r.work.limit
+	r.work.mu.Unlock()
+	total := max(scan, min(limit, scan+headers))
+	if total-headers < 2<<20 {
+		return ctx, nil, nil, ErrMetadataWorkBudget
+	}
+	ctx, release, err := r.work.acquire(ctx, total)
 	if err != nil {
-		return nil, nil, err
+		return ctx, nil, nil, err
 	}
 	s.mu.RLock()
 	r.mu.Lock()
@@ -59,7 +74,7 @@ func (s *SQLiteStore) captureCatalogBase(ctx context.Context) (*residentCatalogB
 		r.mu.Unlock()
 		s.mu.RUnlock()
 		release()
-		return nil, nil, errResidentReloadRace
+		return ctx, nil, nil, errResidentReloadRace
 	}
 	defer s.mu.RUnlock()
 	defer r.mu.Unlock()
@@ -82,7 +97,13 @@ func (s *SQLiteStore) captureCatalogBase(ctx context.Context) (*residentCatalogB
 			b.behind[key] = source.behind.Load()
 		}
 	}
-	return b, release, nil
+	scratch := &metadataWorkLease{budget: r.work, bytes: total - headers, live: true}
+	return context.WithValue(ctx, metadataWorkLeaseKey{}, scratch), b, func() {
+		r.work.mu.Lock()
+		scratch.live = false
+		r.work.mu.Unlock()
+		release()
+	}, nil
 }
 
 // The caller holds writeMu, mu and metadataResidency.mu through the swap.
