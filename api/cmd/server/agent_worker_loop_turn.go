@@ -122,7 +122,11 @@ func (s *server) postWorkerLoopActivity(w http.ResponseWriter, r *http.Request, 
 	}
 	rec, err := s.workerLoopRecorder(r.Context(), run, info)
 	if err != nil {
-		writeError(w, http.StatusConflict, "the loop run is unavailable")
+		if errors.Is(err, store.ErrLoopRunNotFound) || errors.Is(err, errNotFound) {
+			writeError(w, http.StatusConflict, "the loop run is unavailable")
+		} else if !writeStoreReadUnavailable(w, err) {
+			writeReceiverFailure(w, err, "the loop run could not be read")
+		}
 		return
 	}
 	if !workerLoopRecorderRunning(rec) {

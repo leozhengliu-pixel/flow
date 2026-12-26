@@ -3,6 +3,8 @@ package store
 import (
 	"strings"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 func requireExclusiveAgentRun(t *testing.T, f scaleFixture, id string) {
@@ -150,5 +152,55 @@ func TestAgentStateSaveReservesSQLiteWriter(t *testing.T) {
 	}
 	if got, err := repo.AgentSessionStateFor(ctx, run.WorkspaceKey, run.SessionID); err != nil || string(got.Data) != "next" {
 		t.Fatalf("saved state: data=%q err=%v", got.Data, err)
+	}
+}
+
+func TestLoopProgressLocksAgentBeforeRecord(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	run := enqueueTestRun(t, f.SQLiteStore, ws, "progress", AgentRunKindLoop)
+	run.Status, run.LeaseOwner, run.Attempts = AgentRunLeased, "worker", 1
+	if _, err := f.db.ExecContext(ctx, "UPDATE agent_runs SET status='leased',lease_owner=?,attempts=? WHERE id=?", run.LeaseOwner, run.Attempts, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CreateLoopRun(ctx, ws, domain.LoopRun{ID: run.SessionID, LoopID: "loop", Status: "running"}, LoopRunLease{}); err != nil {
+		t.Fatal(err)
+	}
+	save := func() error {
+		_, err := f.UpdateLoopRunForAttempt(ctx, ws, run.SessionID, &run, nil, func(record *domain.LoopRun) error {
+			record.Output = "Working"
+			return nil
+		})
+		return err
+	}
+	if f.dialect == "sqlite" {
+		if err := save(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		requireLockOrder(t, f, rowLock{"SELECT id FROM agent_runs WHERE id=?", []any{run.ID}},
+			rowLock{"SELECT id FROM loop_run_records WHERE workspace_key=? AND id=?", []any{ws, run.SessionID}}, save)
+	}
+	if record, err := f.LoopRun(ctx, ws, run.SessionID); err != nil || record.Output != "Working" {
+		t.Fatalf("progress = %q, %v", record.Output, err)
+	}
+	// Even when a particular MySQL plan happens to read the agent first,
+	// verify the lock is already held before issuing the loop query.
+	if f.dialect == "mysql" {
+		probed := false
+		ctx = WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, " FROM loop_run_records ") {
+				probed = true
+				peer := beginFenceTx(t, f.SQLiteStore)
+				defer peer.Rollback()
+				err := lockRows(t.Context(), peer, "SELECT id FROM agent_runs WHERE id=? FOR UPDATE NOWAIT", run.ID)
+				if DatabaseErrorCode(err) != "mysql_3572" {
+					t.Errorf("expected the agent lock before the loop read, got %v", err)
+				}
+			}
+		})
+		if err := save(); err != nil || !probed {
+			t.Fatalf("agent lock probe=%v, %v", probed, err)
+		}
 	}
 }

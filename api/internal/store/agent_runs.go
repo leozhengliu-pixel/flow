@@ -151,6 +151,7 @@ const AgentChatResumePrefix = "chat-resume:"
 const AgentChatBudgetKey = "chat:budget"
 const AgentRunGuardKey = "guard:state"
 const AgentLoopStateKey = "loop:state"
+const AgentLoopReplyPrefix = "loop-reply:"
 
 // AgentRunResult ends a run.
 type AgentRunResult struct {
@@ -636,6 +637,16 @@ func (s *SQLiteStore) CancelAgentRun(ctx context.Context, id string) (AgentRun, 
 	return s.AgentRun(ctx, id)
 }
 
+// CancelAgentRunAttempt asks the worker to stop only while it holds this attempt.
+func (s *SQLiteStore) CancelAgentRunAttempt(ctx context.Context, run AgentRun) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET cancel_requested=1,updated_at=?
+		WHERE id=? AND attempts=? AND lease_owner=? AND status IN ('leased','running')`, millis(time.Now()), run.ID, run.Attempts, run.LeaseOwner)
+	if err == nil && rowsAffected(result) == 1 {
+		s.agentRunCancel.wake()
+	}
+	return err
+}
+
 // CancelUnclaimedAgentRun cancels a run that is still queued and has waited
 // since queuedBefore (when it was queued or requeued, or its retry was due),
 // with reason as its error; false when a worker took it, it ended, or it has
@@ -747,7 +758,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 				}
 				exec = tx.ExecContext
 			}
-			result, err = exec(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts)
+			result, err = exec(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0 AND workspace_key=?`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts, run.WorkspaceKey)
 			if tx != nil {
 				if err == nil && rowsAffected(result) == 1 {
 					err = resetAgentRunStateAndCommit(ctx, tx, run)

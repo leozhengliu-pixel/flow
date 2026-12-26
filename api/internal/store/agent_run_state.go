@@ -199,6 +199,11 @@ func resetAgentRunStateAndCommit(ctx context.Context, tx *sqlTx, run AgentRun) e
 			return err
 		}
 	}
+	if run.Kind == AgentRunKindLoop {
+		if err := tx.restartLoopRun(ctx, run); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

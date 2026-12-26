@@ -11,6 +11,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workflow retries can run with less memory when the same workflow has a long history.
 - Retried loops keep the new worker’s steps and output as the answer streams in.
 - When another worker retries a loop, the new attempt starts with the previous error cleared.
+- Loop workers retry streaming updates when the server temporarily cannot read a run.
+- Retried loops keep the new worker’s steps and output as the answer streams in. Only the current attempt’s tool calls count toward its limit.
+- When another worker retries a loop, the new attempt starts with the previous error, summary and output cleared.
 - The agent’s batch report and audit log count each requested sub-issue deleted with its parent once. The count stays correct even if an earlier attempt failed or the batch stopped early.
 - Direct chat now checks the destination workspace again when saving a conversation.
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
