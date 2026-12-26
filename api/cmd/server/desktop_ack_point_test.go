@@ -45,6 +45,15 @@ func desktopAckRows(t *testing.T, repo *store.SQLiteStore, workspace string) []d
 	return data.NotificationDeliveries
 }
 
+func desktopAckContext(t *testing.T, f scalePlatformFixture, legacy bool) context.Context {
+	t.Helper()
+	if legacy {
+		// Use the same router and authentication with the installed fallback.
+		return context.WithValue(t.Context(), writeAdmissionKey{}, &writeAdmission{rule: routeWriteModes[desktopAckPattern], installed: true, workspaceID: f.data.Workspace.ID})
+	}
+	return t.Context()
+}
+
 func TestDesktopAcknowledgementDifferential(t *testing.T) {
 	f := notificationsSetup(t)
 	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
@@ -60,11 +69,12 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 		ids     []string
 		updated int
 	}{
-		{"selected", ids, 3}, {"no-match", []string{"other", "missing"}, 0}, {"empty", []string{}, 0}, {"nil", nil, 0},
+		{"selected", ids[:5], 3}, {"one-batch", ids[:200], 3}, {"over-limit", ids[:201], 3}, {"multiple-batches", ids, 3},
+		{"no-match", []string{"other", "missing"}, 0}, {"empty", []string{}, 0}, {"nil", nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var want any
-			for _, point := range []bool{false, true} {
+			var want [2]any
+			for _, legacy := range []bool{true, false} {
 				desktopAckSeed(t, f.scalePlatformFixture, viewer)
 				// Exercise a nonempty webhook diff against the signed-in account.
 				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "desktop.display", "", nil, func(data *domain.Bootstrap) error {
@@ -77,73 +87,212 @@ func TestDesktopAcknowledgementDifferential(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				before := desktopAckRows(t, repo, ws)
-				prior, err := repo.Events(t.Context(), viewer)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var hooks []domain.DomainEvent
-				var live []domain.RealtimeEvent
-				repo.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e) })
-				repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { live = append(live, e) })
-				ctx := t.Context()
-				if !point {
-					// Use the same router and authentication with the installed fallback.
-					ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: routeWriteModes[desktopAckPattern], installed: true, workspaceID: f.data.Workspace.ID})
-				}
-				var attempted atomic.Bool
-				var locked []string
-				ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-					if strings.Contains(q, "FROM issue_records_migrations WHERE") && strings.Contains(q, "FROM workspace_states WHERE") {
-						attempted.Store(true)
+				// Only the first acknowledgement should refresh the directory.
+				for i := range want {
+					got := desktopAckStep(t, f, tc.ids, tc.updated, legacy, i == 0)
+					if legacy {
+						want[i] = got
+					} else if !reflect.DeepEqual(want[i], got) {
+						t.Fatalf("acknowledgement %d differs in response, rows, journal or publications", i+1)
 					}
-					if point && strings.HasPrefix(q, "SELECT id,data,record_version FROM workspace_content_records") {
-						for _, id := range args[3:] {
-							locked = append(locked, id.(string))
-						}
-					}
-				})
-				start := time.Now()
-				w := desktopAckRequest(t, ctx, f.scalePlatformFixture, f.host.Config.Handler, f.admin, tc.ids)
-				end := time.Now()
-				repo.SetWebhookSink(nil)
-				repo.SetRealtimeSink(nil)
-				if point && !slices.Equal(locked, []string{"ack-a", "ack-b", "ack-z"}[:tc.updated]) {
-					t.Fatalf("delivery lock order %q", locked)
-				}
-				events, err := repo.Events(t.Context(), viewer)
-				if err != nil || len(events) != len(prior)+1 || len(hooks) != 1 || len(live) != 1 || w.Code != 204 || w.Body.Len() != 0 || attempted.Load() != point {
-					t.Fatalf("point=%v attempted=%v status=%d events=%d webhook=%d realtime=%d err=%v", point, attempted.Load(), w.Code, len(events)-len(prior), len(hooks), len(live), err)
-				}
-				saved := events[len(events)-1]
-				if len(hooks[0].PreviousValues) == 0 || saved.ID != hooks[0].ID || saved.ID != live[0].ID || saved.Type != "notification.desktop_acknowledged" || saved.AggregateID != viewer {
-					t.Fatal("publication does not match saved event")
-				}
-				after := desktopAckRows(t, repo, ws)
-				changed := 0
-				for i, d := range after {
-					if reflect.DeepEqual(before[i], d) {
-						continue
-					}
-					if d.RecipientID != viewer || d.Channel != "desktop" || !slices.Contains(tc.ids, d.NotificationID) || d.Status != "delivered" || d.AcknowledgedAt == nil || d.DeliveredAt == nil || !d.DeliveredAt.Equal(d.UpdatedAt) || !d.AcknowledgedAt.Equal(d.UpdatedAt) || d.UpdatedAt.Before(start) || d.UpdatedAt.After(end) {
-						t.Fatal("unexpected delivery change", d.ID)
-					}
-					d.UpdatedAt, d.AcknowledgedAt, d.DeliveredAt = before[i].UpdatedAt, before[i].AcknowledgedAt, before[i].DeliveredAt
-					after[i] = d
-					before[i].Status = "delivered"
-					changed++
-				}
-				if changed != tc.updated || !reflect.DeepEqual(before, after) {
-					t.Fatal("unexpected delivery fields or count", changed)
-				}
-				got := []any{w.Code, w.Body.String(), after, notificationsEvents(t, append(hooks, saved), live)}
-				if !point {
-					want = got
-				} else if !reflect.DeepEqual(want, got) {
-					t.Fatal("point response, deliveries or publications differ from installed writer")
 				}
 			}
 		})
+	}
+}
+
+func desktopAckStep(t *testing.T, f notificationsFixture, ids []string, updated int, legacy, stale bool) any {
+	t.Helper()
+	repo, ws, viewer := f.repository, f.data.Workspace.URLKey, f.data.Viewer.ID
+	before := desktopAckRows(t, repo, ws)
+	prior, err := repo.Events(t.Context(), viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := journalHead(t, repo, f.data.Workspace.ID)
+	versions := map[store.RecordKey]int{}
+	rows := f.reader.query(t, "SELECT field,record_key,version FROM record_versions WHERE workspace_key=?", ws)
+	for rows.Next() {
+		var key store.RecordKey
+		var version int
+		if err := rows.Scan(&key.Kind, &key.ID, &version); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		versions[key] = version
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var hooks []domain.DomainEvent
+	var live []domain.RealtimeEvent
+	repo.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e) })
+	repo.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { live = append(live, e) })
+	ctx := desktopAckContext(t, f.scalePlatformFixture, legacy)
+	var attempted, full atomic.Bool
+	var selected, locks int
+	var locked []string
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.Contains(q, "FROM issue_records_migrations WHERE") && strings.Contains(q, "FROM workspace_states WHERE") {
+			attempted.Store(true)
+		}
+		if strings.Contains(q, "FROM issue_records WHERE") {
+			full.Store(true)
+		}
+		if strings.Contains(q, "FROM workspace_content_records") && strings.Contains(q, "parent_id IN") {
+			selected++
+		}
+		if strings.HasPrefix(q, "SELECT id,data,record_version FROM workspace_content_records") {
+			locks++
+			for _, id := range args[3:] {
+				locked = append(locked, id.(string))
+			}
+		}
+	})
+	start := time.Now()
+	w := desktopAckRequest(t, ctx, f.scalePlatformFixture, f.host.Config.Handler, f.admin, ids)
+	end := time.Now()
+	repo.SetWebhookSink(nil)
+	repo.SetRealtimeSink(nil)
+	fallback := legacy || stale || len(ids) > 200
+	if attempted.Load() != (!legacy && len(ids) <= 200) {
+		t.Fatalf("legacy=%v request IDs=%d point attempt=%v", legacy, len(ids), attempted.Load())
+	}
+	if full.Load() != fallback || fallback && (selected != 0 || locks != 0) {
+		t.Fatalf("legacy=%v stale=%v full=%v selections=%d locks=%d", legacy, stale, full.Load(), selected, locks)
+	}
+	if !fallback && (selected > 1 || len(ids) > 0 && selected != 1 || locks > 1 || !slices.Equal(locked, []string{"ack-a", "ack-b", "ack-z"}[:updated])) {
+		t.Fatalf("selections=%d locks=%d delivery order=%q", selected, locks, locked)
+	}
+	events, err := repo.Events(t.Context(), viewer)
+	if err != nil || len(events) != len(prior)+1 || len(hooks) != 1 || len(live) != 1 || w.Code != 204 || w.Body.Len() != 0 {
+		t.Fatalf("status=%d events=%d webhook=%d realtime=%d err=%v", w.Code, len(events)-len(prior), len(hooks), len(live), err)
+	}
+	saved := events[len(events)-1]
+	if (len(hooks[0].PreviousValues) != 0) != stale || saved.ID != hooks[0].ID || saved.ID != live[0].ID || saved.Type != "notification.desktop_acknowledged" || saved.AggregateID != viewer {
+		t.Fatal("unexpected profile change or publication")
+	}
+	after := desktopAckRows(t, repo, ws)
+	changed := 0
+	for i, d := range after {
+		if reflect.DeepEqual(before[i], d) {
+			continue
+		}
+		if d.RecipientID != viewer || d.Channel != "desktop" || !slices.Contains(ids, d.NotificationID) || d.Status != "delivered" || d.AcknowledgedAt == nil || d.DeliveredAt == nil || !d.DeliveredAt.Equal(d.UpdatedAt) || !d.AcknowledgedAt.Equal(d.UpdatedAt) || d.UpdatedAt.Before(start) || d.UpdatedAt.After(end) {
+			t.Fatal("unexpected delivery change", d.ID)
+		}
+		d.UpdatedAt, d.AcknowledgedAt, d.DeliveredAt = before[i].UpdatedAt, before[i].AcknowledgedAt, before[i].DeliveredAt
+		after[i] = d
+		before[i].Status = "delivered"
+		changed++
+	}
+	if changed != updated || !reflect.DeepEqual(before, after) {
+		t.Fatal("unexpected delivery fields or count", changed)
+	}
+	// The two runs start at different record versions. Compare each increment.
+	seq, err := repo.RecordJournalEventSeq(t.Context(), saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := repo.ReadCommittedChanges(t.Context(), f.data.Workspace.ID, head, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(page.Transactions, func(c store.CommittedChange) bool { return c.Seq == seq })
+	if index < 0 {
+		t.Fatal("missing acknowledgement journal entry")
+	}
+	change := page.Transactions[index]
+	user := store.RecordKey{Kind: "users", ID: viewer}
+	var refreshed bool
+	for i, delta := range change.Records {
+		version, err := strconv.Atoi(delta.Version)
+		if err != nil || version != versions[delta.Key]+1 || delta.Deleted {
+			t.Fatal("unexpected journal delta", delta)
+		}
+		change.Records[i].Version = "1"
+		refreshed = refreshed || delta.Key == user
+	}
+	if refreshed != stale {
+		t.Fatalf("profile refresh=%v stale=%v", refreshed, stale)
+	}
+	for i, d := range after {
+		if d.RecipientID == viewer && d.Channel == "desktop" && slices.Contains(ids, d.NotificationID) {
+			after[i].AcknowledgedAt, after[i].DeliveredAt, after[i].UpdatedAt = nil, nil, time.Time{}
+		}
+	}
+	return []any{w.Code, w.Body.String(), after, notificationsRows(t, repo, ws, user), change.Records, change.Invalidations, notificationsEvents(t, append(hooks, saved), live)}
+}
+
+func TestDesktopAcknowledgementConflict(t *testing.T) {
+	f := notificationsSetup(t)
+	ws := f.data.Workspace.URLKey
+	desktopAckSeed(t, f.scalePlatformFixture, f.data.Viewer.ID)
+	before := desktopAckRows(t, f.repository, ws)
+	var want string
+	for _, legacy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
+			var commits, selections atomic.Int32
+			ctx := store.WithSQLStatementObserver(desktopAckContext(t, f.scalePlatformFixture, legacy), func(q string) {
+				if strings.Contains(q, "FROM workspace_content_records") && strings.Contains(q, "parent_id IN") {
+					selections.Add(1)
+				}
+			})
+			f.repository.SetWriteCommitForTesting(t, false, func() error {
+				commits.Add(1)
+				return store.ErrConcurrentWrite
+			}, nil, false)
+			w := desktopAckRequest(t, ctx, f.scalePlatformFixture, f.host.Config.Handler, f.admin, []string{"a"})
+			if commits.Load() < 2 || !legacy && selections.Load() < 2 || w.Code != http.StatusConflict || w.Header().Get("Retry-After") != "" {
+				t.Fatalf("commits=%d selections=%d status=%d retry=%q", commits.Load(), selections.Load(), w.Code, w.Header().Get("Retry-After"))
+			}
+			if legacy {
+				want = w.Body.String()
+			} else if w.Body.String() != want {
+				t.Fatal("conflict response differs from the installed writer")
+			}
+			if !reflect.DeepEqual(before, desktopAckRows(t, f.repository, ws)) {
+				t.Fatal("conflicting acknowledgement changed rows")
+			}
+		})
+	}
+}
+
+func TestDesktopAcknowledgementManyDeliveries(t *testing.T) {
+	f := notificationsSetup(t)
+	ws, viewer := f.data.Workspace.URLKey, f.data.Viewer.ID
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "desktop.seed", "", nil, func(data *domain.Bootstrap) error {
+		data.NotificationDeliveries = nil
+		at := time.Now().UTC()
+		for i := range 201 {
+			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: fmt.Sprintf("ack-%03d", i), RecipientID: viewer, Channel: "desktop", NotificationID: "a", Status: "pending", CreatedAt: at, UpdatedAt: at})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var legacy, selected, locked atomic.Bool
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "FROM issue_records WHERE") {
+			legacy.Store(true)
+		}
+		if strings.Contains(q, "FROM workspace_content_records") && strings.Contains(q, "parent_id IN") {
+			selected.Store(true)
+		}
+		if strings.HasPrefix(q, "SELECT id,data,record_version FROM workspace_content_records") {
+			locked.Store(true)
+		}
+	})
+	w := desktopAckRequest(t, ctx, f.scalePlatformFixture, f.host.Config.Handler, f.admin, []string{"a"})
+	data, ok := f.repository.BootstrapFor(ws)
+	if w.Code != 204 || !selected.Load() || !legacy.Load() || locked.Load() || !ok || len(data.NotificationDeliveries) != 201 {
+		t.Fatalf("status=%d selected=%v legacy=%v point lock=%v rows=%d", w.Code, selected.Load(), legacy.Load(), locked.Load(), len(data.NotificationDeliveries))
+	}
+	for _, d := range data.NotificationDeliveries {
+		if d.AcknowledgedAt == nil || d.Status != "delivered" {
+			t.Fatal("missing acknowledgement", d.ID)
+		}
 	}
 }
 

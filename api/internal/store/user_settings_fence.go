@@ -17,6 +17,21 @@ import (
 // before running the callback again after a rolled-back attempt.
 var ErrSettingsSelection = errors.New("personal settings require the installed selection")
 
+func (a *smallRecordAttempt) lockAdmittedSession(ctx context.Context, auth *WriteAuthority, token string) error {
+	expiry, err := lockEditorSessionExpiry(ctx, a.tx, token, auth.actor)
+	if errors.Is(err, ErrAuthExpired) {
+		return errors.Join(ErrAuthForbidden, err)
+	}
+	if err != nil {
+		return err
+	}
+	a.tx.familyDeadline = auth.deadline
+	if expiry.Before(auth.deadline) || auth.deadline.IsZero() {
+		a.tx.familyDeadline = expiry
+	}
+	return nil
+}
+
 func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id string, payload any, mutate func(*domain.Bootstrap) error) error {
 	auth := writeAuthorityFrom(ctx)
 	actor, ok := actorFromContext(ctx)
@@ -45,16 +60,8 @@ func (s *SQLiteStore) writeAdmittedSettings(ctx context.Context, workspace, id s
 		if err != nil {
 			return err
 		}
-		expiry, err := lockEditorSessionExpiry(ctx, a.tx, session.token, id)
-		if errors.Is(err, ErrAuthExpired) {
-			return errors.Join(ErrAuthForbidden, err)
-		}
-		if err != nil {
+		if err := a.lockAdmittedSession(ctx, auth, session.token); err != nil {
 			return err
-		}
-		a.tx.familyDeadline = auth.deadline
-		if expiry.Before(auth.deadline) || auth.deadline.IsZero() {
-			a.tx.familyDeadline = expiry
 		}
 		var data domain.Bootstrap
 		if err := a.loadActorRole(ctx, &data, actor); err != nil {

@@ -14,6 +14,9 @@ import (
 	"flow/api/internal/idgen"
 )
 
+// ErrDesktopAckSelection requests the installed writer after rollback.
+var ErrDesktopAckSelection = errors.New("desktop acknowledgement requires the installed writer")
+
 type DesktopAckInput struct {
 	NotificationIDs []string `json:"notificationIds"`
 }
@@ -26,10 +29,10 @@ func (s *SQLiteStore) AcknowledgeDesktopDeliveries(ctx context.Context, workspac
 	if !ok || auth == nil || actor.ID != auth.actor || workspace != auth.workspace || session == "" {
 		return ErrAuthForbidden
 	}
-	if field, _ := metadataAggregatePrefixField(actor.ID); field != "users" || !s.SmallRecordWritesEnabled() {
-		return ErrMetadataFieldInline
+	if field, _ := metadataAggregatePrefixField(actor.ID); field != "users" || !s.SmallRecordWritesEnabled() || len(input.NotificationIDs) > recordFenceBatch {
+		return ErrDesktopAckSelection
 	}
-	err := s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+	err := s.runSmallRecordAttempts(ctx, workspace, false, s.recordTxOptions(), nil, nil, func(ctx context.Context, a *smallRecordAttempt) error {
 		if a.base.workspaceID != auth.workspaceID {
 			return ErrResourceAccessChanged
 		}
@@ -43,13 +46,8 @@ func (s *SQLiteStore) AcknowledgeDesktopDeliveries(ctx context.Context, workspac
 		if err := a.checkSummaryAccount(ctx, actor, a.shareLock); err != nil {
 			return err
 		}
-		expiry, err := lockEditorSessionExpiry(ctx, a.tx, session, actor.ID)
-		if err != nil {
+		if err := a.lockAdmittedSession(ctx, auth, session); err != nil {
 			return err
-		}
-		a.tx.familyDeadline = auth.deadline
-		if expiry.Before(auth.deadline) || auth.deadline.IsZero() {
-			a.tx.familyDeadline = expiry
 		}
 		if err := a.loadActorRole(ctx, &domain.Bootstrap{}, actor); err != nil {
 			return err
@@ -60,8 +58,7 @@ func (s *SQLiteStore) AcknowledgeDesktopDeliveries(ctx context.Context, workspac
 			}
 			return err
 		}
-		before, err := a.desktopAckUser(ctx, actor.ID)
-		if err != nil {
+		if err := a.checkDesktopAckProfile(ctx, actor); err != nil {
 			return err
 		}
 		payload, release, err := s.encodeMetadataMutationPayload(ctx, input)
@@ -69,20 +66,10 @@ func (s *SQLiteStore) AcknowledgeDesktopDeliveries(ctx context.Context, workspac
 			return err
 		}
 		defer release()
-		webhook := false
-		if s.webhookConfigured() && !resourceWireEqual(before, actor) {
-			webhook, err = a.receiverDecision(ctx, true)
-			if err != nil {
-				return err
-			}
-		}
 		const eventType = "notification.desktop_acknowledged"
-		outputs, err := s.prepareMetadataAggregateResolvedOutputs(ctx, func(prior bool) (metadataAggregateNode, error) {
-			if prior {
-				return metadataAggregateNativeNode{reflect.ValueOf(before)}, nil
-			}
+		outputs, err := s.prepareMetadataAggregateResolvedOutputs(ctx, func(bool) (metadataAggregateNode, error) {
 			return metadataAggregateNativeNode{reflect.ValueOf(actor)}, nil
-		}, actor.ID, webhook, payload, eventType, true)
+		}, actor.ID, false, payload, eventType, true)
 		if err != nil {
 			return err
 		}
@@ -96,12 +83,8 @@ func (s *SQLiteStore) AcknowledgeDesktopDeliveries(ctx context.Context, workspac
 			}
 			return err
 		}
-		event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: actor.ID, Payload: payload, PreviousValues: outputs.PreviousValues, CreatedAt: time.Now().UTC()}
-		previous, err := storedEventPreviousValuesOwned(ctx, a.owner, a.tx, workspace, eventType, actor.ID, event.PreviousValues)
-		if err != nil {
-			return err
-		}
-		if err := a.insertEvent(ctx, event, previous); err != nil {
+		event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: actor.ID, Payload: payload, CreatedAt: time.Now().UTC()}
+		if err := a.insertEvent(ctx, event, nil); err != nil {
 			return err
 		}
 		if err := a.tx.Commit(); err != nil {
@@ -120,9 +103,8 @@ func (s *SQLiteStore) AcknowledgeDesktopDeliveries(ctx context.Context, workspac
 }
 
 // Hold the collection layout and the aggregate preimage through commit.
-func (a *smallRecordAttempt) desktopAckUser(ctx context.Context, id string) (domain.User, error) {
+func (a *smallRecordAttempt) checkDesktopAckProfile(ctx context.Context, actor domain.User) error {
 	var user domain.User
-	var workspaceID string
 	var split int
 	conditions := []string{
 		"EXISTS (SELECT 1 FROM issue_records_migrations WHERE workspace_key=?)",
@@ -132,81 +114,38 @@ func (a *smallRecordAttempt) desktopAckUser(ctx context.Context, id string) (dom
 	for _, field := range []string{"issues", "activities", "comments", "notifications", "notificationDeliveries"} {
 		conditions = append(conditions, a.store.jsonText("data", field)+" IS NULL")
 	}
-	query := "SELECT workspace_id,CASE WHEN " + strings.Join(conditions, " AND ") + " THEN 1 ELSE 0 END FROM workspace_states WHERE workspace_key=?" + a.shareLock
-	err := a.tx.QueryRowContext(ctx, query, a.workspace, a.workspace).Scan(&workspaceID, &split)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && workspaceID != a.base.workspaceID {
-		return user, ErrResourceAccessChanged
-	}
-	if err != nil {
-		return user, err
+	query := "SELECT CASE WHEN " + strings.Join(conditions, " AND ") + " THEN 1 ELSE 0 END FROM workspace_states WHERE workspace_key=? AND workspace_id=?" + a.shareLock
+	if err := a.tx.QueryRowContext(ctx, query, a.workspace, a.workspace, a.base.workspaceID).Scan(&split); err != nil {
+		return err
 	}
 	if split == 0 {
-		return user, ErrMetadataFieldInline
+		return ErrDesktopAckSelection
 	}
-	row, err := readLabelCascadeRow(ctx, a.tx, a.workspace, metadataRecordKey{"users", id}, a.shareLock, a.owner)
+	row, err := readLabelCascadeRow(ctx, a.tx, a.workspace, metadataRecordKey{"users", actor.ID}, a.shareLock, a.owner)
 	if errors.Is(err, sql.ErrNoRows) {
-		return user, ErrMetadataFieldInline
+		return ErrDesktopAckSelection
 	}
 	if err != nil {
-		return user, err
+		return err
 	}
 	if err := unmarshalMetadataRecord(row.data, &user); err != nil {
-		return user, err
+		return err
 	}
-	if user.ID != id || user.Deleted {
-		return user, ErrAuthForbidden
+	if user.ID != actor.ID || user.Deleted {
+		return ErrAuthForbidden
 	}
-	return user, nil
-}
-
-func (a *smallRecordAttempt) writeDesktopDeliveries(ctx context.Context, actor string, ids []string) error {
-	selected := map[string]bool{}
-	candidates := map[string]bool{}
-	for _, id := range ids {
-		if !selected[id] {
-			if err := a.owner.reserve(ctx, uint64(len(id))+256); err != nil {
-				return err
-			}
-			selected[id] = true
-		}
-	}
-	for part := range slices.Chunk(sortedKeys(selected), recordFenceBatch) {
-		if err := a.desktopDeliveryIDs(ctx, actor, part, candidates); err != nil {
-			return err
-		}
-	}
-	// Acquire the complete set in primary key order before any version
-	// changes. A parent can have several desktop deliveries for this user.
-	keys := sortedKeys(candidates)
-	locked := make(map[string]lockedContentRow, len(keys))
-	for part := range slices.Chunk(keys, recordFenceBatch) {
-		if err := lockChanged(ctx, a.tx, a.workspace, "delivery", "", part, nil, locked, a.owner); err != nil {
-			return err
-		}
-	}
-	now := time.Now().UTC()
-	for _, id := range keys {
-		row := locked[id]
-		if !row.exists {
-			continue
-		}
-		var d domain.NotificationDelivery
-		if err := json.Unmarshal(row.raw, &d); err != nil {
-			return err
-		}
-		if d.ID != id || d.RecipientID != actor || d.Channel != "desktop" || !selected[d.NotificationID] {
-			continue
-		}
-		d.Status, d.AcknowledgedAt, d.DeliveredAt, d.UpdatedAt = "delivered", &now, &now, now
-		if err := writeContentRecord(ctx, a.tx, a.workspace, "delivery", "", d, row); err != nil {
-			return err
-		}
+	// The installed writer persists a profile change together with its event.
+	if !resourceWireEqual(user, actor) {
+		return ErrDesktopAckSelection
 	}
 	return nil
 }
 
-func (a *smallRecordAttempt) desktopDeliveryIDs(ctx context.Context, actor string, parents []string, ids map[string]bool) error {
-	predicate, args := bindList("parent_id", parents)
+func (a *smallRecordAttempt) writeDesktopDeliveries(ctx context.Context, actor string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	predicate, args := bindList("parent_id", ids)
 	table := "workspace_content_records"
 	channel := a.store.jsonText("data", "channel")
 	if a.tx.dialect == "mysql" {
@@ -221,18 +160,50 @@ func (a *smallRecordAttempt) desktopDeliveryIDs(ctx context.Context, actor strin
 		return err
 	}
 	defer rows.Close()
+	var keys []string
 	for rows.Next() {
 		var id, parent, owner string
 		if err := rows.Scan(&id, &parent, &owner); err != nil {
 			return err
 		}
-		if owner != actor || !slices.Contains(parents, parent) {
+		if owner != actor || !slices.Contains(ids, parent) {
 			continue
+		}
+		if len(keys) == recordFenceBatch {
+			return ErrDesktopAckSelection
 		}
 		if err := a.owner.reserve(ctx, uint64(len(id))*4+512); err != nil {
 			return err
 		}
-		ids[id] = true
+		keys = append(keys, id)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil || len(keys) == 0 {
+		return err
+	}
+	// Several deliveries can share a parent. Lock the complete set in
+	// one statement so the database orders every key by its primary index.
+	slices.Sort(keys)
+	locked := make(map[string]lockedContentRow, len(keys))
+	if err := lockChanged(ctx, a.tx, a.workspace, "delivery", "", keys, nil, locked, a.owner); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for _, id := range keys {
+		row := locked[id]
+		if !row.exists {
+			continue
+		}
+		var d domain.NotificationDelivery
+		if err := json.Unmarshal(row.raw, &d); err != nil {
+			return err
+		}
+		if d.ID != id || d.RecipientID != actor || d.Channel != "desktop" || !slices.Contains(ids, d.NotificationID) {
+			continue
+		}
+		d.Status, d.AcknowledgedAt, d.DeliveredAt, d.UpdatedAt = "delivered", &now, &now, now
+		if err := writeContentRecord(ctx, a.tx, a.workspace, "delivery", "", d, row); err != nil {
+			return err
+		}
+	}
+	return nil
 }

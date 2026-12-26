@@ -5,7 +5,7 @@
     "acknowledgeDesktopNotifications": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Browser sessions use AcknowledgeDesktopDeliveries for split records. The writer checks the live session, membership and policy, then updates matching desktop deliveries in ID order. Inline or unmigrated workspaces and other principals retain the installed callback with its scoped viewer read. Desktop acknowledgement tests compare both writers, check the read set and exercise access changes, a retry and journal visibility on two servers.",
+      "reason": "Browser sessions use AcknowledgeDesktopDeliveries for one batch of split records with a current profile. The writer checks the live session, membership and policy, then locks matching deliveries in ID order. The installed callback handles profile changes, missing directory entries, larger requests or delivery sets, inline or unmigrated workspaces and other principals. Desktop acknowledgement tests compare consecutive acknowledgements, journal and publications, selection and lock counts, access changes, conflict responses and visibility on two servers.",
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",

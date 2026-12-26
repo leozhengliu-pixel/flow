@@ -283,7 +283,7 @@ func (s *server) acknowledgeDesktopNotifications(w http.ResponseWriter, r *http.
 			writeExpiredAdmission(w, r)
 			return
 		}
-		if store.MayHaveCommitted(err) || !errors.Is(err, store.ErrMetadataFieldInline) {
+		if store.MayHaveCommitted(err) || !errors.Is(err, store.ErrDesktopAckSelection) {
 			respondMutation(w, err, http.StatusNoContent, nil)
 			return
 		}
