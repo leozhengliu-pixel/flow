@@ -84,7 +84,9 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 					recoverySQL++
 				}
 			})
+			before := SnapshotRecoveryStatsForTesting()
 			read, err := s.BeginDocumentDetailRead(observed, ws, f.data.Viewer.ID, nil, DocumentReadRequest{Ref: id, ReadOnly: true, Versioned: true})
+			after := SnapshotRecoveryStatsForTesting()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,12 +94,19 @@ func TestKeptDocumentSnapshot(t *testing.T) {
 			if len(read.Data.Documents) != 1 || read.Data.Documents[0].ID != expected.ID || read.Data.Documents[0].Title != expected.Title || read.Data.Documents[0].Content != expected.Content {
 				t.Fatal("answer differs from pinned SQL")
 			}
+			// Recovery can return the original publication after verifying its
+			// stamp in SQL. The pointer alone cannot distinguish it from a pin.
+			derived := after["derived"] - before["derived"]
+			full := after["fullReads"] - before["fullReads"]
 			if mode == "control" || mode == "behind" {
-				if read.owner.source == original || recoverySQL == 0 {
-					t.Fatal("expected recovery from the SQL snapshot")
+				if derived+full != 1 || recoverySQL == 0 {
+					t.Fatalf("expected one recovery: derived=%d full=%d SQL=%d", derived, full, recoverySQL)
 				}
-			} else if read.owner.source != original || recoverySQL != 0 {
-				t.Fatalf("original source=%t recovery statements=%d", read.owner.source == original, recoverySQL)
+				if read.owner.source == original && (mode == "behind" || derived != 1) {
+					t.Fatal("only recovery from an exact publication may reuse the original source")
+				}
+			} else if read.owner.source != original || derived != 0 || full != 0 || recoverySQL != 0 {
+				t.Fatalf("original source=%t derived=%d full=%d SQL=%d", read.owner.source == original, derived, full, recoverySQL)
 			}
 			live, err := snap.End()
 			if err != nil {
@@ -488,9 +497,24 @@ func checkKeptDocumentFallback(t *testing.T, f scaleFixture, view *SQLiteStore, 
 		}
 		return counts{open, n}
 	}
-	want := run(false)
-	if got := run(true); got != want {
-		t.Fatalf("statements open/total=%v, control=%v", got, want)
+	// The first policy read caches row bodies by revision. Reverse the
+	// order with an empty row cache so both paths run cold and warm.
+	pair := func(detailFirst bool) (counts, counts) {
+		t.Helper()
+		r := view.metadataResidency
+		r.mu.Lock()
+		for key, element := range r.cache {
+			if key.workspace == ws {
+				r.removeCacheEntry(element)
+			}
+		}
+		r.mu.Unlock()
+		return run(detailFirst), run(!detailFirst)
+	}
+	coldControl, warmDetail := pair(false)
+	coldDetail, warmControl := pair(true)
+	if coldDetail != coldControl || warmDetail != warmControl {
+		t.Fatalf("statements open/total: cold detail=%v control=%v, warm detail=%v control=%v", coldDetail, coldControl, warmDetail, warmControl)
 	}
 	if sourceRefs(source) != base || view.MetadataWorkUsedForTesting() != work {
 		t.Fatal("retained work or source")
