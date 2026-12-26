@@ -403,7 +403,8 @@ func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite
 		defer func() {
 			if databaseLockWait(err) {
 				traceMark(ctx, "lock-order-retry")
-				err = fmt.Errorf("%w: %v", ErrConcurrentWrite, err)
+				// A wrapped lock wait would end the attempts as busy.
+				err = ErrConcurrentWrite
 			}
 		}()
 	}
