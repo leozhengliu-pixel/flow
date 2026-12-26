@@ -153,7 +153,7 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
 	for _, test := range []string{"order", "budget", "cold", "growth", "reuse", "behind", "unknown",
-		"keyed", "containers", "busy", "short", "expiry", "crossing", "work", "lookup", "full"} {
+		"keyed", "containers", "busy", "short", "expiry", "crossing", "work", "occupied", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
@@ -242,6 +242,25 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 					t.Error("missed matching frames above the patch budget")
 				}
 				checkWork(0, 0, 0)
+				return
+			case "occupied":
+				newer := fork(2, "new")
+				r.work = newMetadataWorkBudget(4 << 20)
+				release, err := store.HoldMetadataWorkForTesting(r.work.limit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := ResidentImageStatsForTesting()
+				got := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true)
+				release()
+				if got != nil || residentVerdictDelta(before)["refusals"] != 0 {
+					t.Error("expected a temporary fallback without a size verdict")
+				}
+				checkWork(0, 0, 0)
+				if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) == nil {
+					t.Error("expected the same patch to fit after release")
+				}
+				checkWork(1, 1, 0)
 				return
 			case "crossing", "work":
 				newer := fork(2, strings.Repeat("n", 16<<10))
@@ -357,17 +376,24 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			}
 			if test == "expiry" {
 				cache := &r.coldImages
-				cache.mu.Lock()
+				image.usedMu.Lock()
 				image.used = time.Time{}
-				cache.mu.Unlock()
+				image.usedMu.Unlock()
 				if got, _ := reader(base).sessionImageCandidate(ctx, ws); got != image {
 					t.Fatal("missing session candidate")
 				}
-				cache.mu.Lock()
-				touched := !image.used.IsZero()
-				cache.mu.Unlock()
-				if touched {
+				if !image.lastUsed().IsZero() {
 					t.Error("candidate lookup changed recency before the SQL match")
+				}
+				r.work = newMetadataWorkBudget(4 << 20)
+				if err := base.Retain(); err != nil {
+					t.Fatal(err)
+				}
+				read := reader(base)
+				read.sessionImageHit = true
+				defer read.Close()
+				if err := read.useResidentImage(ctx, image); err != nil || image.lastUsed().IsZero() {
+					t.Fatalf("matched session did not refresh recency: %v", err)
 				}
 				if old := store.swapLogicalCandidate(ws, newer, base, nil, swapExact); old != base {
 					t.Fatal("did not install the session revision")
@@ -393,16 +419,76 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			if residentVerdictDelta(before)["builds"] != 0 {
 				t.Error("patched a newer session image backwards")
 			}
-			// Finish the older request with the candidate it took before
-			// revision 3 was cached, including the final publication check.
+			// A late request checks the revision both before building and
+			// when publishing a patch it has already built.
 			if _, err := r.residentImageFrom(ctx, ws, reader(older).residentImageRequest(), installed, true); err != nil {
 				t.Fatal(err)
 			}
 			if d := residentVerdictDelta(before); d["builds"] != 0 {
 				t.Errorf("late request rebuilt an older image: %v", d)
 			}
+			late := &coldDecodedImage{sessionStamp: older.Stamp(), bytes: image.bytes}
+			r.cacheColdImage(coldDecodeCacheKey{workspace: ws, stripped: true, session: true}, late, coldDecodeCacheBudget(), installed)
 			if got, _ := reader(base).sessionImageCandidate(ctx, ws); got != image {
 				t.Error("late session displaced the newer revision")
+			}
+		})
+	}
+}
+
+func TestBootstrapSessionImageEviction(t *testing.T) {
+	const budget = 100
+	full := coldDecodeCacheKey{workspace: "a"}
+	paged := coldDecodeCacheKey{workspace: "a", stripped: true}
+	other := coldDecodeCacheKey{workspace: "b"}
+	session := coldDecodeCacheKey{workspace: "a", stripped: true, session: true}
+	for _, test := range []string{"stale", "room", "base", "replace", "remove"} {
+		t.Run(test, func(t *testing.T) {
+			r := &metadataResidency{}
+			defer r.closeColdImages()
+			now := time.Now()
+			put := func(key coldDecodeCacheKey, revision, size int64, age time.Duration) *coldDecodedImage {
+				stamp := copyStamp{workspaceID: key.workspace, revision: revision}
+				image := &coldDecodedImage{installedStamp: stamp, bytes: size, used: now.Add(-age)}
+				r.cacheColdImage(key, image, budget, nil)
+				return image
+			}
+			size := int64(70)
+			if test == "room" {
+				size = 85
+			}
+			put(full, 1, size, 2*time.Second)
+			r.coldImages.installed("a", copyStamp{workspaceID: "a", revision: 2})
+			base := put(paged, 2, 10, time.Second)
+			switch test {
+			case "replace", "remove":
+				if test == "replace" {
+					r.coldImages.installed("a", copyStamp{workspaceID: "new", revision: 1})
+				} else {
+					store := &SQLiteStore{metadataResidency: r}
+					store.forgetCatalogWorkspaceLocked("a", nil, "")
+				}
+				if r.cachedImage(full) != nil || r.cachedImage(paged) != nil || r.coldImages.bytes != 0 {
+					t.Error("retained images for the prior workspace")
+				}
+				return
+			case "base":
+				// The patch base is oldest. Only the other entry can go.
+				r.forgetColdImage("a")
+				base = put(paged, 2, 10, time.Second)
+				put(other, 1, 90, 0)
+			case "stale":
+				put(other, 1, 20, 0)
+			}
+			before := ColdDecodeCacheStatsForTesting()
+			patch := &coldDecodedImage{sessionStamp: copyStamp{workspaceID: "a", revision: 3}, bytes: 10, used: now}
+			r.cacheColdImage(session, patch, budget, base)
+			if r.cachedImage(session) != patch || r.cachedImage(paged) != base || r.cachedImage(full) != nil ||
+				(r.cachedImage(other) != nil) != (test == "stale") || r.coldImages.bytes > budget {
+				t.Error("expected the patch and its base to survive ordinary LRU eviction")
+			}
+			if n := ColdDecodeCacheStatsForTesting()["evictions"] - before["evictions"]; n != 1 {
+				t.Errorf("got %d evictions, want one", n)
 			}
 		})
 	}
