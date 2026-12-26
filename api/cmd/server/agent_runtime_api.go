@@ -449,7 +449,12 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		// A chat reply: the prompt was rendered when the message was sent, in the owner's request
 		// (agent_worker_chat.go); a resume continues from the suspended state instead.
 		response["chat"] = info
-		if raw, found, err := s.store.AgentRunKey(r.Context(), run.ID, workerChatContextKey); err == nil && found {
+		if raw, found, err := s.store.AgentRunKey(r.Context(), run.ID, workerChatContextKey); err != nil {
+			if !writeStoreReadUnavailable(w, err) {
+				writeReceiverFailure(w, err, "the run's prompt could not be read")
+			}
+			return
+		} else if found {
 			var prompt agentRunPromptContext
 			if json.Unmarshal(raw, &prompt) == nil {
 				s.inlineAgentRunImages(r.Context(), &prompt)

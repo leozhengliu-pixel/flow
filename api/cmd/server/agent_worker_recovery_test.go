@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,6 +94,42 @@ func TestWorkerLoopRecoveryAfterFinish(t *testing.T) {
 		record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
 		if err != nil || record.Status != "cancelled" {
 			t.Errorf("loop status %s: %v", record.Status, err)
+		}
+	}
+}
+
+func TestWorkerChatRetriesPromptRead(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		prompt := agentRunPromptContext{Messages: []agentRunPromptMessage{{Role: "user", Content: "Hello"}}}
+		if err := h.s.saveWorkerChatPrompt(t.Context(), run, prompt); err != nil {
+			t.Fatal(err)
+		}
+		call := runtimeCall{method: http.MethodGet, path: "/internal/agent-runtime/runs/" + run.ID + "/payload", worker: run.LeaseOwner}
+		stored, err := repo.AgentRun(t.Context(), run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			outage := &outageContext{Context: r.Context(), done: make(chan struct{})}
+			ctx := store.WithSQLStatementArgsObserverForTesting(outage, func(query string, args []any) {
+				if strings.Contains(query, "FROM agent_run_keys") && len(args) == 2 && args[1] == workerChatContextKey && outage.Err() == nil {
+					close(outage.done)
+				}
+			})
+			h.s.agentRunPayload(w, r.WithContext(ctx), agentRuntimeCaller{}, stored)
+			if outage.Err() == nil {
+				t.Fatal("prompt lookup was not reached")
+			}
+		})
+		status, _, headers := runtimeDo(t, failed, call)
+		if status != http.StatusServiceUnavailable || headers.Get("Retry-After") != "2" {
+			t.Errorf("prompt read status %d, Retry-After %q", status, headers.Get("Retry-After"))
+		}
+		payload := runtimeJSON[workerChatPayload](t, h.handler, call, http.StatusOK)
+		if len(payload.Context.Messages) != 1 || payload.Context.Messages[0].Content != "Hello" {
+			t.Fatal("retry did not return the saved prompt")
 		}
 	}
 }
