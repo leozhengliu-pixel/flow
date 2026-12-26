@@ -82,15 +82,18 @@ func refuseNewFormerMemberMentions(data *domain.Bootstrap, before, after any) er
 }
 
 func checkRetainedMentions(data *domain.Bootstrap, after any, mentioned, kept []string, description ...*string) error {
+	if data == nil || data.FormerMembers == nil {
+		return nil
+	}
 	erased := map[string]bool{}
 	for _, id := range mentioned {
-		if !formerMember(data, id) {
+		if !slices.Contains(kept, id) {
+			if formerMember(data, id) {
+				return errFormerMemberMention
+			}
 			continue
 		}
-		if !slices.Contains(kept, id) {
-			return errFormerMemberMention
-		}
-		if workspaceIdentityErased(data, id) {
+		if workspaceIdentityErased(data, id) && formerMember(data, id) {
 			erased[id] = true
 		}
 	}

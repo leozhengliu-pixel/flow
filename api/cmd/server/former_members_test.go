@@ -122,6 +122,27 @@ func mentioningDocument(text string, userIDs ...string) map[string]any {
 	return map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": content}}}
 }
 
+func TestRetainedCommentMentionLookups(t *testing.T) {
+	lookups := 0
+	data := domain.Bootstrap{
+		Users: []domain.User{{ID: "active"}, domain.DeletedUserIdentity("erased")},
+		FormerMembers: func() map[string]bool {
+			lookups++
+			return map[string]bool{"erased": true}
+		},
+	}
+	before := mentioningDocument("Before", "active")
+	after := mentioningDocument("After", "active")
+	if err := refuseNewFormerMemberMentions(&data, before, after); err != nil || lookups != 0 {
+		t.Fatalf("active mention: %d lookups, err %v", lookups, err)
+	}
+	scaleEqualJSON(t, mentioningDocument("After", "active"), after)
+	mixed := mentioningDocument("After", "active", "erased")
+	if err := refuseNewFormerMemberMentions(&data, before, mixed); err != errFormerMemberMention || lookups != 1 {
+		t.Fatalf("added mention: %d lookups, err %v", lookups, err)
+	}
+}
+
 func mentioningCollaborationState(userIDs ...string) string {
 	doc := ygo.NewDoc()
 	fragment := ygo.NewXmlFragment(doc, "prosemirror")

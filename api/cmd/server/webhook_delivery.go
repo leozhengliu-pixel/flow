@@ -1119,19 +1119,25 @@ func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.We
 			continue
 		}
 		if kind == "issue_sla" && key == "issueData" {
+			owner, _ := envelope["organizationId"].(string)
+			owner = firstNonEmpty(owner, store.DeliveryWorkspaceID(ctx))
+			checked := map[string]bool{}
 			for _, field := range []string{"creator", "assignee"} {
 				id := webhookScopeText(objectArg(entity, field), "id")
 				if id == "" {
 					continue
 				}
-				owner, _ := envelope["organizationId"].(string)
-				owner = firstNonEmpty(owner, store.DeliveryWorkspaceID(ctx))
-				erased, err := s.store.ErasedFromWorkspace(ctx, owner, id)
-				if err == nil && !erased {
-					erased, err = s.store.WorkspaceErasureStarted(ctx, owner, id)
-				}
-				if err != nil {
-					return err
+				erased, ok := checked[id]
+				if !ok {
+					var err error
+					erased, err = s.store.ErasedFromWorkspace(ctx, owner, id)
+					if err == nil && !erased {
+						erased, err = s.store.WorkspaceErasureStarted(ctx, owner, id)
+					}
+					if err != nil {
+						return err
+					}
+					checked[id] = erased
 				}
 				if erased {
 					entity[field] = domain.DeletedUserIdentity(id)
