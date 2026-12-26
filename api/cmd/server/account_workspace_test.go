@@ -1,12 +1,20 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+
+	"github.com/fxamacker/cbor/v2"
+	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 // Use the real mux directly. scaleDatabase.handler supplies a workspace
@@ -167,6 +175,123 @@ func TestAccountImplicitWorkspacePolicy(t *testing.T) {
 	authRequest[any](t, client, "GET", base+"/api/account/sessions", nil, "", 200)
 }
 
+// Issue a test passkey in the first workspace and exercise the browser
+// verification endpoints with a signed assertion from that key.
+func accountFactor(t *testing.T, db *scaleDatabase, user domain.User) func(*http.Client, string) {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// COSE OKP, EdDSA, Ed25519.
+	cose, err := cbor.Marshal(map[int]any{1: 1, 3: -8, -1: 6, -2: []byte(public)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := json.Marshal(webauthn.Credential{ID: []byte{1, 2, 3}, PublicKey: cose})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.factor", "", nil, func(data *domain.Bootstrap) error {
+		data.Passkeys = append(data.Passkeys, domain.Passkey{ID: idgen.New("passkey_"), UserID: user.ID, Name: "Account key", CredentialJSON: string(credential)})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return func(client *http.Client, base string) {
+		t.Helper()
+		const origin = "http://localhost:5173"
+		transport := client.Transport
+		defer func() { client.Transport = transport }()
+		client.Transport = chatTestTransport(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.Header.Set("Origin", origin)
+			return http.DefaultTransport.RoundTrip(r)
+		})
+		start := authRequest[struct {
+			ChallengeID string
+			Options     struct{ PublicKey struct{ Challenge string } }
+		}](t, client, "POST", base+"/api/account/mfa/start", nil, "", 200)
+		clientData, err := json.Marshal(map[string]string{"type": "webauthn.get", "challenge": start.Options.PublicKey.Challenge, "origin": origin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rp := sha256.Sum256([]byte("localhost"))
+		authData := append(rp[:], 0x05, 0, 0, 0, 1) // Present, verified, first use.
+		digest := sha256.Sum256(clientData)
+		signature := ed25519.Sign(private, append(authData, digest[:]...))
+		encode := base64.RawURLEncoding.EncodeToString
+		body := map[string]any{"challengeId": start.ChallengeID, "credential": map[string]any{
+			"id": "AQID", "rawId": "AQID", "type": "public-key",
+			"response": map[string]string{"authenticatorData": encode(authData), "clientDataJSON": encode(clientData), "signature": encode(signature)},
+		}}
+		if got := authRequest[map[string]bool](t, client, "POST", base+"/api/account/mfa/finish", body, "", 200); !got["verified"] {
+			t.Fatal("second factor was not verified")
+		}
+	}
+}
+
+func TestAccountFactorWithDifferentSignInMethod(t *testing.T) {
+	checkAccountFactorPolicy(t, false)
+}
+
+func TestAccountFactorWithShorterSession(t *testing.T) {
+	checkAccountFactorPolicy(t, true)
+}
+
+func checkAccountFactorPolicy(t *testing.T, short bool) {
+	t.Helper()
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	user := db.users[0]
+	client := db.login(t, base, user)
+	selected := authRequest[domain.Bootstrap](t, client, "POST", base+"/api/workspaces", map[string]string{"name": "Selected", "urlKey": idgen.New("selected-")}, "", 201)
+	key := selected.Workspace.URLKey
+	db.workspaces = append(db.workspaces, key)
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.RequireTwoFactor = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+		if short {
+			data.WorkspaceSettings.SessionDurationDays = 1
+		} else {
+			data.WorkspaceSettings.DisableAdminBypass = true
+			data.WorkspaceSettings.EmailAuthEnabled = false
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f := policyScopeFixture{baseURL: base, admin: client}
+	f.factorRequest(t, "POST", "/api/account/passkeys/register/start", "", 200)
+	verify := accountFactor(t, db, user)
+	denied := http.StatusForbidden
+	if short {
+		denied = http.StatusUnauthorized
+		if err := db.repo.BackdateSessionForTesting(t.Context(), sessionTokenOf(t, client, base), 48*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := base + "/api/account/settings"
+	authRequest[any](t, client, "GET", settings, nil, "", denied)
+	if got := authRequest[map[string]string](t, client, "GET", settings, nil, db.key, 403); got["code"] != "mfa_required" {
+		t.Fatal("expected a second-factor check for the first workspace")
+	}
+	if keys := authRequest[[]domain.Passkey](t, client, "GET", base+"/api/account/passkeys", nil, "", 200); len(keys) != 1 || keys[0].CredentialJSON != "" {
+		t.Fatal("expected the public account passkey")
+	}
+	verify(client, base)
+	authRequest[domain.UserSettings](t, client, "GET", settings, nil, db.key, 200)
+	f.factorRequest(t, "POST", "/api/account/passkeys/register/start", "", 200)
+	f.factorRequest(t, "POST", "/api/account/passkeys/register/start", key, denied)
+	if short {
+		authRequest[any](t, client, "GET", settings, nil, db.key, 401)
+	}
+}
+
 func TestAccountSecondFactorAfterSuspension(t *testing.T) {
 	db := newScaleDatabase(t)
 	base := accountWorkspaceServer(t, db)
@@ -174,12 +299,7 @@ func TestAccountSecondFactorAfterSuspension(t *testing.T) {
 	if err := db.repo.EnsureWorkspaceMembership(t.Context(), db.workspaceID, user.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.factor", "", nil, func(data *domain.Bootstrap) error {
-		data.Passkeys = append(data.Passkeys, domain.Passkey{ID: idgen.New("passkey_"), UserID: user.ID, Name: "Account key", CredentialJSON: `{"id":"AQID"}`})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	verify := accountFactor(t, db, user)
 	if err := db.repo.SuspendMember(t.Context(), db.workspaceID, user.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -205,9 +325,63 @@ func TestAccountSecondFactorAfterSuspension(t *testing.T) {
 			t.Errorf("challenge check returned %q, want %q", got["error"], want)
 		}
 	}
+	next := f.factorRequest(t, "POST", "/api/account/mfa/start", "", 200)
+	finish(client, "authentication challenge expired")
+	body["challengeId"] = next["challengeId"]
 	finish(db.login(t, base, user), "authentication challenge expired")
 	finish(client, "authentication origin changed")
 	finish(client, "authentication challenge expired")
+	verify(client, base)
+	auth, err := db.repo.SessionAuthentication(t.Context(), sessionTokenOf(t, client, base))
+	if err != nil || auth.MFAVerifiedAt == nil {
+		t.Fatalf("session verification missing, err %v", err)
+	}
+}
+
+func setDeviceReceiptKey(client *http.Client) {
+	client.Transport = chatTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			r = r.Clone(r.Context())
+			r.Header.Set("Idempotency-Key", "device")
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})
+}
+
+func TestAccountReceiptWithAndWithoutHeader(t *testing.T) {
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	client := db.login(t, base, db.users[0])
+	setDeviceReceiptKey(client)
+	input := map[string]string{"endpoint": "https://push.example.test/device", "p256dh": "test", "auth": "test"}
+	for _, key := range []string{"", db.key} {
+		authRequest[domain.PushSubscription](t, client, "POST", base+"/api/push-subscriptions", input, key, 201)
+	}
+	checkSubscriptionWrite(t, db, db.workspaceID)
+}
+
+func TestAccountReceiptInTwoWorkspaces(t *testing.T) {
+	db := newScaleDatabase(t)
+	base := accountWorkspaceServer(t, db)
+	client := db.login(t, base, db.users[0])
+	other := authRequest[domain.Bootstrap](t, client, "POST", base+"/api/workspaces", map[string]string{"name": "Other", "urlKey": idgen.New("other-")}, "", 201)
+	db.workspaces = append(db.workspaces, other.Workspace.URLKey)
+	setDeviceReceiptKey(client)
+	input := map[string]string{"endpoint": "https://push.example.test/device", "p256dh": "test", "auth": "test"}
+	for _, key := range []string{db.key, other.Workspace.URLKey} {
+		authRequest[domain.PushSubscription](t, client, "POST", base+"/api/push-subscriptions", input, key, 201)
+	}
+	checkSubscriptionWrite(t, db, db.workspaceID)
+	checkSubscriptionWrite(t, db, other.Workspace.ID)
+}
+
+func checkSubscriptionWrite(t *testing.T, db *scaleDatabase, workspaceID string) {
+	t.Helper()
+	reader := scaleDB{db.sqlDB(t), db.config.Driver}
+	var count int
+	if err := reader.QueryRow("SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='push_subscription.created'", workspaceID).Scan(&count); err != nil || count != 1 {
+		t.Errorf("expected one subscription write in %s, got %d, err %v", workspaceID, count, err)
+	}
 }
 
 func TestAccountNotificationWorkspace(t *testing.T) {
@@ -224,13 +398,7 @@ func TestAccountNotificationWorkspace(t *testing.T) {
 	if got := authRequest[[]domain.PushSubscription](t, client, "GET", subscriptions, nil, "", 200); len(got) != 1 || got[0].ID != created.ID {
 		t.Error("expected subscriptions in the selected workspace")
 	}
-	client.Transport = chatTestTransport(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodPost {
-			r = r.Clone(r.Context())
-			r.Header.Set("Idempotency-Key", "device")
-		}
-		return http.DefaultTransport.RoundTrip(r)
-	})
+	setDeviceReceiptKey(client)
 	updated := authRequest[domain.PushSubscription](t, client, "POST", subscriptions, input, "", 201)
 	if updated.ID != created.ID {
 		t.Error("did not update the existing subscription")
