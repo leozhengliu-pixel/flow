@@ -37,6 +37,10 @@ func TestStandaloneCreateRefusalOrder(t *testing.T) {
 		{"expired", ErrAuthForbidden},
 		{"ended", ErrAuthForbidden},
 		{"gap", ErrRecordJournalCoverage},
+		{"capture off", ErrResourceAccessChanged},
+		{"journal disabled", ErrResourceAccessChanged},
+		{"missing mode", ErrResourceAccessChanged},
+		{"missing workspace", ErrRecordJournalCoverage},
 		{"missing root", ErrRecordJournalCoverage},
 		{"duplicate versions", ErrRecordJournalCoverage},
 		{"live key", ErrConcurrentWrite},
@@ -71,6 +75,14 @@ func TestStandaloneCreateRefusalOrder(t *testing.T) {
 				fence.auth.expires = &expired
 			case "ended":
 				exec("DELETE FROM auth_sessions WHERE token_hash=?", tokenHash(f.token))
+			case "capture off":
+				exec("UPDATE record_journal_mode SET capturing=0 WHERE id=1")
+			case "journal disabled":
+				exec("UPDATE record_journal_mode SET enabled=0 WHERE id=1")
+			case "missing mode":
+				exec("DELETE FROM record_journal_mode WHERE id=1")
+			case "missing workspace":
+				a.workspace += "-missing"
 			case "missing root":
 				exec("DELETE FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root'", f.ws)
 			case "duplicate versions":

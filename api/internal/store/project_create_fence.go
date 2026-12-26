@@ -333,7 +333,7 @@ func (f *projectCreateFence) lockExactSQLite(ctx context.Context, a *smallRecord
 	args = append(args, keys...)
 	var live copyStamp
 	var gaps, occupied, present int
-	var generation string
+	var generation sql.NullString
 	var root sql.NullInt64
 	var epoch, settings sql.NullInt64
 	err := a.tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,(`+coverage+`),m.generation,
@@ -342,14 +342,15 @@ func (f *projectCreateFence) lockExactSQLite(ctx context.Context, a *smallRecord
  (SELECT version FROM metadata_field_versions WHERE workspace_key=w.workspace_key AND field='workspaceSettings'),
  (SELECT CASE WHEN COUNT(*)>1 THEN 2 ELSE COUNT(CASE WHEN deleted=0 THEN 1 END) END FROM record_versions WHERE `+where+`),
  EXISTS(SELECT 1 FROM workspace_metadata_records WHERE `+where+`)
- FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1 AND m.enabled=1 AND m.capturing=1`, append(args, a.workspace)...).Scan(&live.workspaceID, &live.revision, &gaps, &generation, &root, &epoch, &settings, &occupied, &present)
+ FROM workspace_states w LEFT JOIN record_journal_mode m ON m.id=1 AND m.enabled=1 AND m.capturing=1
+ WHERE w.workspace_key=?`, append(args, a.workspace)...).Scan(&live.workspaceID, &live.revision, &gaps, &generation, &root, &epoch, &settings, &occupied, &present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRecordJournalCoverage
 	}
 	if err != nil {
 		return err
 	}
-	if generation != f.auth.generation || live.workspaceID != a.base.workspaceID {
+	if !generation.Valid || generation.String != f.auth.generation || live.workspaceID != a.base.workspaceID {
 		return ErrResourceAccessChanged
 	}
 	if !root.Valid {
