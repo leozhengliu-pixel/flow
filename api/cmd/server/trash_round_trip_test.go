@@ -330,3 +330,38 @@ func TestTrashRoundTripLoopsAndPipelines(t *testing.T) {
 		t.Fatal("restored release is still in the trash")
 	}
 }
+
+func TestTrashRestoreCurrentLabels(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	api := f.host.URL + "/api/"
+	for _, kind := range []string{"project", "initiative"} {
+		t.Run(kind, func(t *testing.T) {
+			label := func(name string) string {
+				t.Helper()
+				return authRequest[domain.IssueLabel](t, f.admin, http.MethodPost, api+"labels",
+					map[string]string{"name": kind + " " + name, "resourceType": kind}, f.key, http.StatusCreated).ID
+			}
+			keep, drop, add := label("keep"), label("drop"), label("add")
+			var id string
+			if kind == "project" {
+				id = f.project(t, "Restore labels", f.public)
+			} else {
+				id = f.initiative(t, map[string]any{"name": "Restore labels"})
+			}
+			path := "/api/" + kind + "s/" + id
+			f.patch(t, path, map[string]any{"labelIds": []string{drop, keep}})
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+path, nil, f.key, http.StatusNoContent)
+			authRequest[any](t, f.admin, http.MethodDelete, api+"labels/"+drop, nil, f.key, http.StatusNoContent)
+
+			type labeled struct {
+				LabelIDs []string `json:"labelIds"`
+			}
+			restored := authRequest[labeled](t, f.admin, http.MethodPost, f.restoreURL(t, id), nil, f.key, http.StatusOK)
+			stored := authRequest[labeled](t, f.admin, http.MethodGet, f.host.URL+path, nil, f.key, http.StatusOK)
+			if !slices.Equal(restored.LabelIDs, []string{keep}) || !slices.Equal(stored.LabelIDs, []string{keep}) {
+				t.Errorf("restored labels %v, saved labels %v, want [%s]", restored.LabelIDs, stored.LabelIDs, keep)
+			}
+			f.patch(t, path, map[string]any{"labelIds": append(stored.LabelIDs, add)})
+		})
+	}
+}

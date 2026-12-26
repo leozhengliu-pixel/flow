@@ -8,6 +8,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - When SQLite stays busy, writes return a temporary error after one lock wait. You can retry once the server confirms the change was not saved.
+- Restoring a project or initiative keeps its remaining labels and skips labels deleted while it was in Trash.
+- Bundle imports keep sub-initiatives under their imported parents in the original order.
+- Bundle imports keep replies with their parent comments on projects, project updates and initiative updates.
 - The project update editor gets focus when it opens. Adding a source link to a customer request keeps focus in the URL field.
 - On initiatives, switching between Comment and Update refreshes drafts you haven’t edited here. Posting in one tab keeps the text in the other, even if it matches.
 - When Restore fails in an Agent chat, the card no longer repeats the earlier Undo message.

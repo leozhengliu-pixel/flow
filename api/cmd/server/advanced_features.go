@@ -3535,6 +3535,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		if hidden(entry) || apiKeyTrashOutsideScope(r, *data, entry) {
 			return store.ErrAuthForbidden
 		}
+		deletedLabel := func(id string) bool { return labelByID(data, id) == nil }
 		switch entry.ResourceType {
 		case "document":
 			var value domain.Document
@@ -3668,6 +3669,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
+			value.Project.LabelIDs = slices.DeleteFunc(value.Project.LabelIDs, deletedLabel)
 			store.OmitProjectProgress(&value.Project)
 			// A project deleted before slugs carried a stable suffix gets one.
 			value.Project.SlugID, value.Project.PreviousSlugIDs, _ = domain.StableSlug(value.Project.ID, value.Project.Name, value.Project.SlugID, value.Project.PreviousSlugIDs)
@@ -3684,6 +3686,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
+			value.Initiative.LabelIDs = slices.DeleteFunc(value.Initiative.LabelIDs, deletedLabel)
 			value.Initiative.SlugID, value.Initiative.PreviousSlugIDs, _ = domain.StableSlug(value.Initiative.ID, value.Initiative.Name, value.Initiative.SlugID, value.Initiative.PreviousSlugIDs)
 			data.Initiatives = append([]domain.Initiative{value.Initiative}, data.Initiatives...)
 			data.InitiativeUpdates[value.Initiative.ID] = value.Updates

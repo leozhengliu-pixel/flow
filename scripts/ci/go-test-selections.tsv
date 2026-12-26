@@ -640,6 +640,7 @@ dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
 dialect	./cmd/server	TestFinishedErasureStaysFinished
 dialect	./cmd/server	TestFirstDocumentOfAnOldWorkspaceRow
 dialect	./cmd/server	TestFirstStoredSettings
+dialect	./cmd/server	TestFlowMigrationInitiativeParents
 dialect	./cmd/server	TestForcedSignInCommitReply
 dialect	./cmd/server	TestForeignDraftAndPointBudgets
 dialect	./cmd/server	TestFormerMemberCollaborationLease
@@ -1769,6 +1770,7 @@ dialect	./cmd/server	TestTrashAuthorizationGolden
 dialect	./cmd/server	TestTrashIsolatesIssueHeaders
 dialect	./cmd/server	TestTrashKeepsDirectIssueShare
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
+dialect	./cmd/server	TestTrashRestoreCurrentLabels
 dialect	./cmd/server	TestTrashRestoreFamilyLinks
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
 dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
