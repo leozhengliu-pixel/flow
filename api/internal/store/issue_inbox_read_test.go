@@ -548,3 +548,84 @@ func TestIssueInboxRepeatedRead(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueInboxFamilyPeerOccurrence(t *testing.T) {
+	for _, writer := range []string{"row", "fallback"} {
+		t.Run(writer, func(t *testing.T) {
+			f := newIssueRowCopyFixture(t, false)
+			parent := f.seedIssue(t, "parent", 9201, nil)
+			child := f.seedIssue(t, "child", 9202, func(i *domain.Issue) { i.ParentID = &parent.ID })
+			f.reloadView(t)
+			ctx := ContextWithActor(t.Context(), f.member)
+			if writer == "row" {
+				ctx = f.authCtxLiveEpoch(t)
+			}
+			recipient := f.data.Viewer.ID
+			now := time.Now().UTC()
+			fresh := domain.Notification{ID: "new-status", IssueID: child.ID, RecipientID: recipient, GroupKey: recipient + ":" + child.ID + ":statusChanges",
+				Category: "statusChanges", Type: "activity", ActivityID: "close", SourceType: "activity", SourceID: "close", Actor: f.member,
+				LatestActorIDs: []string{f.member.ID}, OccurrenceCount: 1, CreatedAt: now, UpdatedAt: now}
+			delivery := func(id string) domain.NotificationDelivery {
+				return domain.NotificationDelivery{ID: "delivery_" + id + "_chat", NotificationID: id, RecipientID: recipient, Channel: "chat", Status: "pending", CreatedAt: now, UpdatedAt: now}
+			}
+			old := fresh
+			old.ID, old.ActivityID, old.SourceID = "previous-status", "previous", "previous"
+			old.OccurrenceCount, old.Favorite = 3, true
+			old.CreatedAt, old.UpdatedAt = now.Add(-time.Hour), now.Add(-time.Minute)
+			posted := false
+			post := func() {
+				posted = true
+				tx := beginFenceTx(t, f.SQLiteStore)
+				defer tx.Rollback()
+				d := delivery(old.ID)
+				d.Status, d.Attempts, d.CreatedAt = "failed", 2, old.CreatedAt
+				if err := writeContentRecord(t.Context(), tx, f.workspace, "delivery", "", d); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeContentRecord(t.Context(), tx, f.workspace, "notification", child.ID, old); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// SQLite reserves the writer before the callback. On the other
+			// engines commit just before the first Inbox lock or insert.
+			if f.dialect == "sqlite" {
+				post()
+			}
+			ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if !posted && len(args) > 1 && strings.Contains(q, "workspace_content_records") &&
+					(strings.HasPrefix(q, "SELECT id,data") && args[1] == "delivery" || strings.HasPrefix(q, "INSERT INTO") && args[1] == "notification") {
+					post()
+				}
+			})
+			scope := IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{StateID: &f.stateA2.ID}}
+			_, err := f.view.UpdateIssueRecord(ctx, f.workspace, parent.ID, nil, scope, func(data *domain.Bootstrap, target *domain.Issue) error {
+				target.State = f.stateA2
+				for i := range data.Issues {
+					if data.Issues[i].ID == child.ID {
+						data.Issues[i].State = f.stateA2
+						data.Issues[i].Version++
+					}
+				}
+				data.Notifications = append(data.Notifications, fresh)
+				data.NotificationDeliveries = append(data.NotificationDeliveries, delivery(fresh.ID))
+				return nil
+			})
+			if err != nil || !posted {
+				t.Fatalf("peer committed %t, update: %v", posted, err)
+			}
+			rows := issueRowsFixture{other: f.SQLiteStore, workspace: f.workspace}
+			var n domain.Notification
+			var d domain.NotificationDelivery
+			if !rows.row(t, "notification", old.ID, &n) || n.OccurrenceCount != 4 || !n.Favorite || n.ActivityID != fresh.ActivityID ||
+				!rows.row(t, "delivery", delivery(old.ID).ID, &d) || d.Status != "pending" || d.Attempts != 2 || !d.CreatedAt.Equal(old.CreatedAt) {
+				t.Errorf("count %d favorite %t activity %s, delivery %s attempts %d", n.OccurrenceCount, n.Favorite, n.ActivityID, d.Status, d.Attempts)
+			}
+			if rows.row(t, "notification", fresh.ID, &n) || rows.row(t, "delivery", delivery(fresh.ID).ID, &d) {
+				t.Error("expected just the existing group and channel")
+			}
+		})
+	}
+}

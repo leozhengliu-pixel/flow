@@ -244,3 +244,49 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueInboxAutoCloseGroups(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api/"
+	recipient, _ := f.join(t, "Subscriber", "member", team)
+	authRequest[any](t, f.admin, "PATCH", api+"teams/"+team+"/settings", map[string]bool{"autoCloseSubIssues": true}, workspace, 200)
+	states := authRequest[[]domain.WorkflowState](t, f.admin, "GET", api+"teams/"+team+"/states", nil, workspace, 200)
+	state := map[string]string{}
+	for _, s := range states {
+		if !s.Reserved {
+			state[s.Type] = s.ID
+		}
+	}
+	create := func(title, parent string) domain.Issue {
+		input := map[string]string{"title": title, "teamId": team, "stateId": state["unstarted"]}
+		if parent != "" {
+			input["parentId"] = parent
+		}
+		return authRequest[domain.Issue](t, recipient, "POST", api+"issue-records", input, workspace, 201)
+	}
+	parent := create("Parent", "")
+	child := create("Child", parent.ID)
+	authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+child.ID, map[string]string{"stateId": state["started"]}, workspace, 200)
+	first := oneUnreadNotice(t, f, recipient, child.ID)
+	authRequest[domain.Notification](t, recipient, "PATCH", api+"notifications/"+first.ID, map[string]bool{"favorite": true}, workspace, 200)
+	// Keep the subscriber's group older than a thousand other unread rows.
+	if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.notifications", child.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range 1001 {
+			n := first
+			n.ID, n.RecipientID = fmt.Sprintf("other-%d", i), f.data.Viewer.ID
+			n.CreatedAt = first.CreatedAt.Add(time.Second)
+			data.Notifications = append(data.Notifications, n)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authRequest[domain.Issue](t, f.admin, "PATCH", api+"issue-records/"+parent.ID, map[string]string{"stateId": state["completed"]}, workspace, 200)
+	closed := authRequest[domain.Issue](t, f.admin, "GET", api+"issue-records/"+child.ID, nil, workspace, 200)
+	got := oneUnreadNotice(t, f, recipient, child.ID)
+	if closed.State.Type != "completed" || got.ID != first.ID || got.OccurrenceCount != first.OccurrenceCount+1 || !got.Favorite || !got.CreatedAt.Equal(first.CreatedAt) {
+		t.Fatalf("child state %s, notice %s count %d favorite %t", closed.State.Type, got.ID, got.OccurrenceCount, got.Favorite)
+	}
+}

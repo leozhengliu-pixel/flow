@@ -630,6 +630,7 @@ dialect	./cmd/server	TestIssueDeleteSessionHTTP
 dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild
 dialect	./cmd/server	TestIssueFrameCacheSharesActualVersion
 dialect	./cmd/server	TestIssueFrameSharesActualRevision
+dialect	./cmd/server	TestIssueInboxAutoCloseGroups
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
 dialect	./cmd/server	TestIssueLockHold343
@@ -2363,6 +2364,7 @@ dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
 dialect	./internal/store	TestIssueInboxDeliveryAcrossChunks
+dialect	./internal/store	TestIssueInboxFamilyPeerOccurrence
 dialect	./internal/store	TestIssueInboxPayloadChangedAfterHeader
 dialect	./internal/store	TestIssueInboxReadDuringOccurrence
 dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
