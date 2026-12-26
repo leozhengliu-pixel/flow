@@ -971,14 +971,14 @@ func (s *SQLiteStore) ReplaceAgentRunKey(ctx context.Context, run AgentRun, key 
 // UpdateAgentSessionStateForRun saves the worker's state or deletes it when state is nil.
 // Lock the current worker attempt before touching session state.
 func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run AgentRun, state *AgentSessionState) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var held int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=?
-		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, false),
+		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, true),
 		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(&held)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAgentRunLeaseLost

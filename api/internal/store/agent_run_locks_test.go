@@ -47,3 +47,56 @@ func TestWorkspaceRenameLocksRunBeforeChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAgentResumeSaveLocksRunBeforeBackup(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("row locks")
+	}
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	parent := enqueueTestRun(t, f.SQLiteStore, ws, "approval", AgentRunKindChat)
+	if _, err := f.db.ExecContext(ctx, "UPDATE agent_runs SET status='awaiting' WHERE id=?", parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SaveAgentSessionState(ctx, AgentSessionState{
+		WorkspaceKey: ws, SessionID: parent.SessionID, RunID: parent.ID, Data: []byte("first"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, created, err := f.EnqueueAgentRun(ctx, AgentRunInput{
+		WorkspaceKey: ws, SessionID: parent.SessionID, Kind: AgentRunKindChat, IdempotencyKey: AgentChatResumePrefix + parent.ID,
+	})
+	if err != nil || !created {
+		t.Fatalf("enqueue resume: created=%v err=%v", created, err)
+	}
+	run.LeaseOwner, run.Attempts = "worker", 1
+	if _, err := f.db.ExecContext(ctx, "UPDATE agent_runs SET status='leased',lease_owner=?,attempts=? WHERE id=?", run.LeaseOwner, run.Attempts, run.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Check the run before copying the input, then the source row
+	// after the copy but before the new suspension replaces it.
+	backup, replace := false, false
+	save := WithSQLStatementObserver(ctx, func(q string) {
+		switch {
+		case strings.HasPrefix(q, "INSERT INTO agent_run_keys"):
+			requireExclusiveAgentRun(t, f, run.ID)
+			backup = true
+		case strings.HasPrefix(q, "INSERT INTO agent_session_states"):
+			peer := beginFenceTx(t, f.SQLiteStore)
+			defer peer.Rollback()
+			var id string
+			err := peer.QueryRowContext(ctx, "SELECT run_id FROM agent_session_states WHERE workspace_key=? AND session_id=? FOR UPDATE NOWAIT", ws, run.SessionID).Scan(&id)
+			if err != nil || id != parent.ID {
+				t.Errorf("parent after backup: id=%q err=%v", id, err)
+			}
+			replace = backup
+		}
+	})
+	if err := f.UpdateAgentSessionStateForRun(save, run, &AgentSessionState{Data: []byte("next")}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.AgentSessionStateForRun(ctx, run); !replace || err != nil || string(got.Data) != "first" {
+		t.Fatalf("resume input after replacement: ordered=%v data=%q err=%v", replace, got.Data, err)
+	}
+}
