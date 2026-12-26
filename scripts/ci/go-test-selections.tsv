@@ -1883,6 +1883,7 @@ dialect	./internal/store	TestColdFullInstallKeepsNewerCopy
 dialect	./internal/store	TestColdFullWritePreservesCallbackErrorAndSharesMutex
 dialect	./internal/store	TestColdGenericCancellationReleasesOwnership
 dialect	./internal/store	TestColdGenericIndependentOfHotQuota
+dialect	./internal/store	TestColdIncrementalInitiativeLabelInputs
 dialect	./internal/store	TestColdIncrementalPublicationProjectLog
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowOwnership
 dialect	./internal/store	TestColdIncrementalPublicationProjectRowRace
@@ -2173,6 +2174,7 @@ dialect	./internal/store	TestImportIssuesIdentityDifferential
 dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInitiativeLinkRepairConcurrentRemoval
+dialect	./internal/store	TestInitiativeLinkRepairHold
 dialect	./internal/store	TestInlineCancellationAndRelease
 dialect	./internal/store	TestInlineEligibilityAndTransitions
 dialect	./internal/store	TestInlineFieldMaterializationOwnership
