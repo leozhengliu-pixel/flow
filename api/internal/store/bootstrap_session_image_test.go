@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"reflect"
 	"strconv"
 	"strings"
@@ -491,5 +493,48 @@ func TestBootstrapSessionImageEviction(t *testing.T) {
 				t.Errorf("got %d evictions, want one", n)
 			}
 		})
+	}
+}
+
+func TestBootstrapSessionImageContentData(t *testing.T) {
+	ctx := t.Context()
+	builder, err := newMetadataLogicalBuilder(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer builder.Close()
+	store := &SQLiteStore{}
+	defer metadataLogicalSpoolCounting.Store(metadataLogicalSpoolCounting.Load())
+	counts := CountMetadataReadsForTesting()
+	for _, raw := range []string{"null", "{}", "{ }", `{ "doc":[{"text":"` + strings.Repeat("x", 2<<20) + `"}]}`} {
+		node, err := builder.writeCheckpointJSON(store, func(out io.Writer) error {
+			_, err := io.WriteString(out, raw)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := domain.Bootstrap{Documents: []domain.Document{{}}}
+		if err := json.Unmarshal([]byte(raw), &want.Documents[0].ContentData); err != nil {
+			t.Fatal(err)
+		}
+		if err := PagedIssueBootstrapBodies(ctx, &want, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := domain.Bootstrap{Documents: []domain.Document{{}}}
+		body := omittedResourceBody{textField: "Content"}
+		before := counts()
+		if err := body.note(ctx, "ContentData", node); err != nil {
+			t.Fatal(err)
+		}
+		if err := body.mark(ctx, reflect.ValueOf(&got.Documents[0]).Elem()); err != nil {
+			t.Fatal(err)
+		}
+		if n := counts().SpoolBytes - before.SpoolBytes; n > 256 {
+			t.Errorf("read %d bytes for the omission marker, want at most one scanner buffer", n)
+		}
+		if !bytes.Equal(bootstrapProjectionReadEncode(t, got), bootstrapProjectionReadEncode(t, want)) {
+			t.Errorf("omission changed for %d bytes of content data", len(raw))
+		}
 	}
 }
