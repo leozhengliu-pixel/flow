@@ -143,6 +143,11 @@ func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspac
 	if !utf8.ValidString(ref) {
 		return generation, nil
 	}
+	// Both probes precede the edit transaction. Keep a bound reader on
+	// its snapshot even when the session pool is available.
+	if s.dialect != "sqlite" && s.RecordJournalCapture() == RecordJournalCaptureTriggers && !workspaceReadPinned(ctx) && !issueRecordSQLSnapshot(ctx) {
+		ctx = s.db.withCriticalReads(ctx)
+	}
 	const joins = ` FROM document_body_generations g JOIN workspace_metadata_records d ON
 		d.workspace_key=g.workspace_key AND d.field='documents' AND d.record_key=g.record_id`
 	current := `g.workspace_key=? AND g.collaboration_id=COALESCE(NULLIF(` + s.jsonText("d.data", "collaborationId") + `,''),g.record_id)`
