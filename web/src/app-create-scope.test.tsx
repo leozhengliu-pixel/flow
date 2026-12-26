@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { Link, MemoryRouter, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import type { CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
@@ -116,6 +116,32 @@ it.each(cases.flatMap(([path, action, api]) => ['workspace', 'account', 'none'].
     else expect(records()).toBe(before)
   },
 )
+
+it('clears issue prefill on workspace Back', async () => {
+  const data = makeBootstrap({ userSettings: {}, comments: {} })
+  const other = { ...data.workspace, id: 'workspace-2', urlKey: 'other' }
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [data.workspace, other].map(workspace => ({ workspace })) })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, workspace: new Headers(init.headers).get('X-Workspace-Key') === 'other' ? other : data.workspace })
+    return Response.json([])
+  })
+  function Back() {
+    const navigate = useNavigate()
+    return <button onClick={() => navigate(-1)}>Go back</button>
+  }
+  await act(async () => { render(<MemoryRouter initialEntries={['/other/my-issues', '/workspace/my-issues']}><Back/><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  const select = (text: string) => act(async () => {
+    window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text, teamId: data.teams[0].id } }))
+  })
+  await select('First selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('First selection')
+  await act(async () => { fireEvent.click(screen.getByText('Go back')) })
+  expect(screen.getByRole('status')).toHaveTextContent(other.id)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await select('Second selection')
+  expect(screen.getByRole('dialog')).toHaveTextContent('Second selection')
+})
 
 it('clears issue prefill on peer logout', async () => {
   let user = viewer
