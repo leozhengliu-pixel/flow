@@ -580,6 +580,7 @@ async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', resp
   const list = vi.spyOn(api, 'listDrafts').mockImplementation(async key => {
     if (key !== 'workspace') return []
     if (start !== 'ordinary') await pending
+    if (response === 'fail' && list.mock.calls.length === 1) throw new Error('offline')
     if (response === 'empty') return []
     return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, saved]
   })
@@ -643,6 +644,34 @@ it.each(['untouched', 'typed', 'same', 'cleared', 'retry'])('restores a late iss
     expect(update).toHaveBeenCalledWith(action === 'typed' ? 'new' : saved.id, expect.objectContaining({ body: box.textContent }), 'workspace')
     expect(create).toHaveBeenCalledTimes(action === 'typed' ? 1 : 0)
   }
+})
+
+it.each(['before', 'after', 'untouched'])('releases autosave on a failed draft lookup and retries on reconnect (%s)', async action => {
+  const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
+  const update = vi.spyOn(api, 'updateDraft').mockResolvedValue(saved)
+  const { list, finish } = await openStoredIssues('prepared', 'fail')
+  const box = await openStoredComment()
+  vi.useFakeTimers()
+  const type = async () => {
+    act(() => { box.editor.commands.insertContent('New words') })
+    await advance(500)
+  }
+  if (action === 'before') await type()
+  expect(create).not.toHaveBeenCalled()
+  await finish()
+  if (action === 'after') await type()
+  if (action !== 'untouched') expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
+  const online = vi.spyOn(navigator, 'onLine', 'get')
+  for (const connected of [false, true]) {
+    online.mockReturnValue(connected)
+    await act(async () => { window.dispatchEvent(new Event(connected ? 'online' : 'offline')) })
+  }
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(box.textContent).toBe(action === 'untouched' ? saved.body : 'New words')
+  expect(update).not.toHaveBeenCalled()
+  act(() => { box.editor.commands.insertContent('!') })
+  await advance(500)
+  expect(update).toHaveBeenCalledWith(action === 'untouched' ? saved.id : 'new', expect.objectContaining({ body: box.textContent }), 'workspace')
 })
 
 it('creates one new comment only after the viewer draft list returns empty', async () => {

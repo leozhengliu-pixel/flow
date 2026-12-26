@@ -62,8 +62,8 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const updateMention=(editor:Editor)=>{const {$from,empty}=editor.state.selection;const match=empty&&!$from.parent.type.spec.code?$from.parent.textBetween(0,$from.parentOffset,' ',' ').match(mentionTriggerBeforeCaret()):null;const next=match?{query:match[1],from:$from.pos-match[1].length-1,to:$from.pos,index:0}:undefined;mentionRef.current=next;setMention(next)}
   const insertMention=(editor:Editor,option:MentionOption)=>{const range=mentionRef.current;if(!range)return;insertMentionOption(editor.view,range,option);editor.commands.focus();mentionRef.current=undefined;setMention(undefined)}
   const [restored] = useState(() => restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id))
-  const waiting = draftType === 'comment' ? pendingViewerDrafts.get(drafts)?.waiting : undefined
-  const touched = useRef(!waiting || !!restored?.body)
+  const draftDirectory = draftType === 'comment' ? pendingViewerDrafts.get(drafts) : undefined
+  const touched = useRef(!draftDirectory || !!restored?.body)
   const autosave = restored?.autosave
   const initialBody = restored?.body ?? initialValue
   const initialDocument = restored?.document ?? initialData
@@ -90,14 +90,14 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   })
   useEffect(() => {
     if (draftType !== 'comment' || !draftResourceId || !autosave) return
-    autosave.waitForComment(waiting, drafts, draftResourceId)
-    if (waiting || !editor || touched.current || !editor.isEmpty || !autosave.latest) return
+    autosave.waitForComment(draftDirectory?.waiting, drafts, draftResourceId)
+    if (draftDirectory || !editor || touched.current || !editor.isEmpty) return
     const late = restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id)
     if (!late?.body) return
     const doc = late.document?.type === 'doc' ? late.document : undefined
     editor.commands.setContent(doc ?? late.body, { contentType: doc ? 'json' : 'markdown', emitUpdate: true })
     touched.current = false // Rendering saved content isn't an edit.
-  }, [editor, autosave, waiting, drafts, draftType, draftResourceId, draftMetadata, entityData?.workspace.id])
+  }, [editor, autosave, draftDirectory, drafts, draftType, draftResourceId, draftMetadata, entityData?.workspace.id])
   // The draft is saved by what it contains, not by render: a parent re-render (a new metadata object) with the same content
   // saves nothing, and an emptied composer has no draft. The context's autosave debounces, serializes and retries.
   const draftInput: DraftSaveInput | null | undefined = !autosave || !draftType || !draftResourceId || saving ? undefined
