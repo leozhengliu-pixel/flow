@@ -13,6 +13,8 @@ import (
 // The bounded-metadata load rig (scripts/loadrig, cmd/server/loadrig_*).
 // Built only with -tags loadtest; production builds contain none of this.
 
+func collectColdGateMetrics() bool { return true }
+
 // LoadRigColdCounters reports the process-wide bounded-metadata counters
 // the load rig samples: COLD slot use and waits, COLD facade and legacy-view
 // decodes, COLD legacy write-lock holds and writer lock waits.

@@ -403,7 +403,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
 		"issue_detail_read.go":   "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
-		"issue_read_snapshot.go": "5b82e64a0b88b759b5c7476b13f8b406dbaff792d5a7f731082686c1262517b6",
+		"issue_read_snapshot.go": "2e3fc3765ef2365e8804a647af693bbc816af10ed06ed23598ec060c646a72ef",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "c34a84b009032d65b5c1609142818d52c711930574e9803bd1b10e5b843e3d97",
 		// The viewer join requires the same database, workspace and repeatable snapshot.

@@ -1395,12 +1395,14 @@ func (s *SQLiteStore) reloadResidentWorkspaceLogical(ctx context.Context, worksp
 			s.metadataResidency.wakeRepair(workspace)
 		}
 	}
-	// Only the optimistic path built outside writeMu. An incremental
-	// refresh returned earlier, unless it fell back to this full build.
-	if optimistic {
-		installOnlyFullReloads.Add(1)
-	} else {
-		lockedFullReloads.Add(1)
+	if collectColdGateMetrics() {
+		// Only the optimistic path built outside writeMu. An incremental
+		// refresh returned earlier, unless it fell back to this full build.
+		if optimistic {
+			installOnlyFullReloads.Add(1)
+		} else {
+			lockedFullReloads.Add(1)
+		}
 	}
 	residentReloadFulls.Add(1)
 	residentReloadFullNanos.Add(int64(time.Since(started)))

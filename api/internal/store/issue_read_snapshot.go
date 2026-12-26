@@ -163,15 +163,21 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	if !s.BoundedMetadataEnabled() || !s.RecordJournalReady() || workspace == "" {
 		return nil, ErrBoundedMetadataCoverage
 	}
-	started := time.Now()
+	measure := collectColdGateMetrics()
+	var started time.Time
+	if measure {
+		started = time.Now()
+	}
 	var cost issueOpenCost
 	read := &IssueReadSnapshot{store: s, live: ctx, work: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
 			read.Close()
-			elapsed := time.Since(started)
-			cost.finish(elapsed, "error")
-			noteIssueReadSnapshot(ctx, false, true, elapsed)
+			if measure {
+				elapsed := time.Since(started)
+				cost.finish(elapsed, "error")
+				noteIssueReadSnapshot(ctx, false, true, elapsed)
+			}
 		}
 	}()
 	// Keep the base reservation separate from retained rows. Only sequential
@@ -234,10 +240,12 @@ func (s *SQLiteStore) BeginIssueReadSnapshot(ctx context.Context, workspace stri
 	pinned = context.WithValue(pinned, issueSnapshotStateKey{binding}, read.state)
 	pinned = context.WithValue(pinned, issueSnapshotEpochKey{binding}, epoch)
 	read.ctx = context.WithValue(pinned, issueRecordSQLSnapshotKey{}, binding)
-	elapsed := time.Since(started)
-	read.hold.opened(elapsed, source)
-	cost.finish(elapsed, source)
-	noteIssueReadSnapshot(ctx, current, false, elapsed)
+	if measure {
+		elapsed := time.Since(started)
+		read.hold.opened(elapsed, source)
+		cost.finish(elapsed, source)
+		noteIssueReadSnapshot(ctx, current, false, elapsed)
+	}
 	return read, nil
 }
 

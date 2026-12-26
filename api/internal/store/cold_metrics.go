@@ -113,15 +113,17 @@ func ColdMetricsSnapshot() map[string]int64 {
 	for reason, count := range reasons {
 		snapshot["coldPublishFallback "+reason] = count
 	}
-	snapshot["reloadFullsLocked"] = lockedFullReloads.Load()
-	snapshot["reloadFullsInstallOnly"] = installOnlyFullReloads.Load()
-	for i := range writeLockHoldBuckets {
-		if count := writeLockHoldBuckets[i].Load(); count != 0 {
-			snapshot[WriteLockHoldBucketKey(i)] = count
+	if collectColdGateMetrics() {
+		snapshot["reloadFullsLocked"] = lockedFullReloads.Load()
+		snapshot["reloadFullsInstallOnly"] = installOnlyFullReloads.Load()
+		for i := range writeLockHoldBuckets {
+			if count := writeLockHoldBuckets[i].Load(); count != 0 {
+				snapshot[WriteLockHoldBucketKey(i)] = count
+			}
 		}
-	}
-	for name, count := range issueReadSnapshotCounters() {
-		snapshot[name] = count
+		for name, count := range issueReadSnapshotCounters() {
+			snapshot[name] = count
+		}
 	}
 	for name, hold := range WriteLockHoldsSnapshot() {
 		snapshot[writeLockHoldKey+name+" holds"] = hold[0]
