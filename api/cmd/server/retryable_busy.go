@@ -92,19 +92,23 @@ func databaseUnavailable(err error) bool {
 
 const writeUnconfirmedMessage = "The server could not confirm this change"
 
-// A keyed client distinguishes this response from an ordinary busy gateway.
-func writeUnconfirmed(w http.ResponseWriter, err error) {
-	// A detached commit can report its outcome through the error alone.
+// A detached commit can report its outcome through the error alone.
+func markWriteUnconfirmed(w http.ResponseWriter) {
+	w.Header().Del("Retry-After")
 	if admission := admissionWriter(w); admission != nil {
 		admission.mu.Lock()
 		admission.unconfirmed = true
 		admission.mu.Unlock()
 	}
+}
+
+// A keyed client distinguishes this response from an ordinary busy gateway.
+func writeUnconfirmed(w http.ResponseWriter, err error) {
+	markWriteUnconfirmed(w)
 	if recorder, ok := w.(*toolRecorder); ok {
 		recorder.failure = err
 	}
 	setCreateReceiptRefused(w, false)
-	w.Header().Del("Retry-After")
 	writeAPIError(w, http.StatusServiceUnavailable, "write_unconfirmed", writeUnconfirmedMessage)
 }
 
@@ -280,7 +284,7 @@ func storeReadRetryAfter(err error) time.Duration {
 // its database retries can carry both a busy error and a write conflict.
 func protocolStoreFailure(w http.ResponseWriter, err error) (int, string) {
 	if store.MayHaveCommitted(err) {
-		w.Header().Del("Retry-After")
+		markWriteUnconfirmed(w)
 		return http.StatusServiceUnavailable, writeUnconfirmedMessage
 	}
 	if delay := storeReadRetryAfter(err); delay > 0 {

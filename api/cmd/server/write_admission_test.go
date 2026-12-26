@@ -284,7 +284,7 @@ func TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad(t *testing.T) {
 }
 
 func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
-	for _, outcome := range []string{"refused", "unconfirmed", "detached"} {
+	for _, outcome := range []string{"refused", "unconfirmed", "detached", "protocol", "context"} {
 		t.Run(outcome, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
 			repo := f.repository
@@ -311,7 +311,7 @@ func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
 					// and need not capture a metadata stamp on this transaction.
 					repo.SetWriteCommitForTesting(t, false, nil, loseUploadReply, false)
 					retry := r.Context()
-					if outcome == "detached" {
+					if outcome == "detached" || outcome == "protocol" {
 						retry = t.Context()
 					}
 					err = repo.MutateWorkspace(workspaceFixtureContext(retry), f.data.Workspace.URLKey, "workspace_preferences.updated", aggregate, nil, func(data *domain.Bootstrap) error {
@@ -322,7 +322,19 @@ func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
 						t.Fatalf("expected an unconfirmed commit, got %v", err)
 					}
 				}
-				writeStoreFailure(w, err, "write failed")
+				switch outcome {
+				case "protocol":
+					w.Header().Set("Retry-After", "1")
+					writeSCIMRequestError(w, err)
+				case "context":
+					// A later failure carries no commit outcome of its own.
+					if !store.WriteMayHaveCommitted(r.Context()) {
+						t.Fatal("missing request commit mark")
+					}
+					writeSCIMRequestError(w, context.DeadlineExceeded)
+				default:
+					writeStoreFailure(w, err, "write failed")
+				}
 			}))
 			ctx := stages.rec.BeginRequest(t.Context(), route, http.MethodPatch)
 			w := httptest.NewRecorder()
@@ -335,7 +347,13 @@ func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
 					t.Fatalf("committed workspace events=%d err=%v", len(events), err)
 				}
 			}
-			if w.Code != http.StatusServiceUnavailable || (w.Header().Get("Retry-After") != "") != want || strings.Contains(w.Body.String(), "write_unconfirmed") == want {
+			message := "write_unconfirmed"
+			if outcome == "protocol" {
+				message = writeUnconfirmedMessage
+			} else if outcome == "context" {
+				message = databaseUnavailableMessage
+			}
+			if w.Code != http.StatusServiceUnavailable || (w.Header().Get("Retry-After") != "") != want || strings.Contains(w.Body.String(), message) == want {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 			}
 			timing := strings.Join(w.Header().Values("Server-Timing"), ",")
