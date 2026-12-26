@@ -746,7 +746,6 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	defer finish()
 	change := *call.Change
 	ctx = context.WithValue(ctx, agentReplayKey{}, change.EntityID)
-	change.Note, change.Skipped = "", nil
 	var err error
 	switch {
 	case change.Action == "updated":
@@ -796,9 +795,10 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	if change.EntityType == "milestone" {
 		args["project"] = change.ParentID
 	}
-	var written, conflicts []string
+	written, conflicts := []string{}, slices.Clone(change.Skipped)
 	for _, field := range change.Fields {
 		switch {
+		case slices.Contains(change.Skipped, field):
 		case agentValuesEqual(current.Fields[field], expected[field]):
 			args[field] = target[field]
 			written = append(written, field)
@@ -822,6 +822,7 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		}
 		return change, err
 	}
+	change.Fields = written
 	if len(conflicts) > 0 {
 		change.Skipped = conflicts
 		change.Note = fmt.Sprintf("Left %s as is: it changed after the agent's edit.", strings.Join(conflicts, ", "))

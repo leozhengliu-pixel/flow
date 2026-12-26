@@ -129,6 +129,7 @@ dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeExactID
 dialect	./cmd/server	TestAgentChangeKeepSubIssues
 dialect	./cmd/server	TestAgentChangeLostCommitAnswer
+dialect	./cmd/server	TestAgentChangePartialUndoRestore
 dialect	./cmd/server	TestAgentChangeRequestedSteps
 dialect	./cmd/server	TestAgentChangeRestorePending
 dialect	./cmd/server	TestAgentChangeSavedSteps
@@ -150,6 +151,7 @@ dialect	./cmd/server	TestAgentReplyWithLaterQuestion
 dialect	./cmd/server	TestAgentRunBatchDeleteAudit
 dialect	./cmd/server	TestAgentRunBatchDeleteOutcomes
 dialect	./cmd/server	TestAgentRunBatchDeletePanic
+dialect	./cmd/server	TestAgentRunBatchDeletePanicAfterParent
 dialect	./cmd/server	TestAgentRunBatchDeleteUnconfirmed
 dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentRunRequeueChecksMarker
@@ -273,6 +275,7 @@ dialect	./cmd/server	TestChatCommentChecksBeforeSend
 dialect	./cmd/server	TestChatDMApprovalRetriesDestinationLookup
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
+dialect	./cmd/server	TestChatDMReplyChecksWorkspaceAtSessionCreation
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
 dialect	./cmd/server	TestChatDMReplyKeepsDestinationWorkspace
 dialect	./cmd/server	TestChatDMReplyOnColdServer

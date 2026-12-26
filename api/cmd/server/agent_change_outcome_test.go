@@ -323,6 +323,41 @@ func TestAgentChangeExactID(t *testing.T) {
 	}
 }
 
+func TestAgentChangePartialUndoRestore(t *testing.T) {
+	_, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	url := f.host.URL + "/api/views"
+	view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, url, map[string]string{
+		"name": "Planning", "description": "Agent notes", "scope": "workspace", "resource": "issues",
+	}, ws, http.StatusCreated)
+	call := domain.AgentToolCall{Name: "save_view", Change: &domain.AgentChange{
+		Action: "updated", EntityType: "view", EntityID: view.ID, Undoable: true, Fields: []string{"description", "name"},
+		Before: json.RawMessage(`{"name":"Draft","description":"Team notes"}`), After: json.RawMessage(`{"name":"Planning","description":"Agent notes"}`),
+	}}
+	authRequest[domain.SavedView](t, f.admin, http.MethodPatch, url+"/"+view.ID, map[string]string{"description": "Team notes"}, ws, http.StatusOK)
+	for _, undo := range []bool{true, false} {
+		change, err := f.service.applyAgentChange(ctx, actor, call, undo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.Change = &change
+		data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, ws, http.StatusOK)
+		got, err := savedViewByID(&data, view.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "Planning"
+		if undo {
+			want = "Draft"
+		}
+		if got.Name != want || got.Description != "Team notes" {
+			t.Fatalf("undo=%t: name %q, description %q", undo, got.Name, got.Description)
+		}
+	}
+}
+
 type agentViewEditContext struct {
 	context.Context
 	edit func()
