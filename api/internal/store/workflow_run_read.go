@@ -128,10 +128,10 @@ func (r *WorkflowRunPage) setWindow(total, offset, limit int) int {
 
 // WorkflowRetry selects the run and checks its definition and resource
 // against the viewer's teams and any narrower credential.
-func (r *InstalledMetadataRead) WorkflowRetry(ctx context.Context, id string, policy domain.Bootstrap, q IssueRecordQuery) domain.WorkflowRun {
+func (r *InstalledMetadataRead) WorkflowRetry(ctx context.Context, id string, policy domain.Bootstrap, q IssueRecordQuery) (domain.WorkflowRun, error) {
 	owner, ctx, err := r.commentActionOwner(ctx)
 	if err != nil {
-		return domain.WorkflowRun{}
+		return domain.WorkflowRun{}, err
 	}
 	defer owner.Close()
 	var run domain.WorkflowRun
@@ -144,7 +144,7 @@ func (r *InstalledMetadataRead) WorkflowRetry(ctx context.Context, id string, po
 		return ErrMetadataIterationDone
 	})
 	if err != nil || run.ID == "" || q.Access == nil {
-		return run
+		return run, err
 	}
 	teams := visibleTeamSet(&policy, q.Access.UserID, policy.ViewerRole)
 	var credential func(string) bool
@@ -160,7 +160,7 @@ func (r *InstalledMetadataRead) WorkflowRetry(ctx context.Context, id string, po
 		})
 	})
 	if err != nil || !found || q.Access.WorkspaceID != owner.source.Stamp().workspaceID {
-		return domain.WorkflowRun{}
+		return domain.WorkflowRun{}, err
 	}
 	if run.ResourceID != "" && run.ResourceType == "issue" {
 		visible, err := r.store.visibleIssueRecordIDs(ctx, q, []string{run.ResourceID}, true)
@@ -168,16 +168,19 @@ func (r *InstalledMetadataRead) WorkflowRetry(ctx context.Context, id string, po
 			// The full viewer projection checks issue links only in a nonempty collection.
 			var empty bool
 			const check = `SELECT (SELECT collection_order FROM issue_records WHERE workspace_key=? ORDER BY collection_order LIMIT 1) IS NULL`
-			if err != nil || credential != nil || r.store.db.QueryRowContext(ctx, check, q.Workspace).Scan(&empty) != nil || !empty {
-				return domain.WorkflowRun{}
+			if err == nil && credential == nil {
+				err = r.store.db.QueryRowContext(ctx, check, q.Workspace).Scan(&empty)
+			}
+			if err != nil || !empty {
+				return domain.WorkflowRun{}, err
 			}
 		}
 	}
 	if run.ResourceID != "" && run.ResourceType == "project" {
 		scope := viewerTeamScope(policy, teams, q.Access.UserID, policy.ViewerRole)
 		if ok, err := r.ProjectVisibleInProjection(ctx, ViewerProjectionScope{Content: scope.Content}, run.ResourceID, credential); err != nil || !ok {
-			return domain.WorkflowRun{}
+			return domain.WorkflowRun{}, err
 		}
 	}
-	return run
+	return run, err
 }

@@ -565,14 +565,18 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 	var prior domain.WorkflowRun
 	read, ok, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
 	if err == nil && ok {
-		if data, access, err := s.requestIssueQueryAccess(r); err == nil {
+		data, access, accessErr := s.requestIssueQueryAccess(r)
+		if err = accessErr; err == nil {
 			query := store.IssueRecordQuery{Workspace: data.Workspace.URLKey}
 			if !s.authDisabled {
 				query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, data, access)
 			}
-			prior = read.WorkflowRetry(r.Context(), r.PathValue("runId"), data, query)
+			prior, err = read.WorkflowRetry(r.Context(), r.PathValue("runId"), data, query)
 		}
 		read.Close()
+	}
+	if writeAuthorizationReadFailure(w, r, err) {
+		return
 	}
 	if prior.ID == "" {
 		writeError(w, http.StatusNotFound, "workflow run not found")

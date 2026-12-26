@@ -5,7 +5,7 @@
     "WorkflowRetry": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The installed read checks the named workflow and project against team visibility and key restrictions. The issue lookup uses the point permission query.",
+      "reason": "The installed read checks the named workflow and project against team visibility and key restrictions. The issue lookup uses the point permission query. Read errors return to the handler separately from visibility decisions.",
       "accessors": ["ProjectVisibleInProjection"],
       "temperature": "hot",
       "callers": ["server/automation_intake.go:retryWorkflowRun"]

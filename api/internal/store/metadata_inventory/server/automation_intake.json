@@ -190,7 +190,7 @@
     "retryWorkflowRun": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "One installed generation supplies the named run, definition and project. The request supplies viewer and credential access for issue visibility. TestWorkflowIssueKeyedReads covers the HTTP retry.",
+      "reason": "One installed generation supplies the named run, definition and project. The request supplies viewer and credential access for issue visibility. TestWorkflowIssueKeyedReads covers the HTTP retry. TestWorkflowRetryReadFailures checks admission and authorization errors before the write.",
       "accessors": ["BeginInstalledMetadataRead", "WorkflowRetry"],
       "temperature": "hot",
       "temperatureReason": "Manual retries use the workflow writer.",
