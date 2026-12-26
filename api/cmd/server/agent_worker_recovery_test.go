@@ -590,3 +590,36 @@ func TestWorkerChatRetryKeepsApprovalState(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerChatStopBeforeAwaiting(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+			"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
+		}}, http.StatusOK)
+		// The completion request already read the held run when Stop arrived.
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if current, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !current.CancelRequested {
+				t.Fatalf("cancel requested = %v, %v", current.CancelRequested, err)
+			}
+			h.s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		})
+		finished := runtimeJSON[store.AgentRun](t, handler, runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/runs/" + run.ID + "/complete", body: map[string]string{"status": "awaiting"}}, http.StatusOK)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunCanceled || finished.Status != current.Status {
+			t.Errorf("completion = %s, stored = %s, %v", finished.Status, current.Status, err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		part := toolPart(msg.Parts, "c1")
+		if msg.Status == agentMessageStreaming || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || part == nil || part.ToolCall.ApprovalID != "" {
+			t.Fatalf("reply status %q, outcome %+v, call %+v", msg.Status, msg.Outcome, part)
+		}
+	}
+}
