@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
 
@@ -50,6 +51,7 @@ type postCommitCompletionKey struct{}
 // PostCommitPlan is owned by one mutation. Its callback stages the work of
 // its current attempt; only the transaction inserting that event can save it.
 type PostCommitPlan struct {
+	Revocations    []domain.WebhookDelivery
 	projectDisplay projectDisplayReceipt
 	event          string
 	jobs           []PostCommitJob
@@ -63,6 +65,7 @@ func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *Po
 }
 
 func (p *PostCommitPlan) Reset() {
+	p.Revocations = nil
 	p.jobs = p.jobs[:0]
 	p.projectDisplay = projectDisplayReceipt{}
 	if p.projectBarrier != nil {
@@ -142,6 +145,12 @@ func persistPostCommitWork(ctx context.Context, tx *sqlTx, row domainEventRow) e
 	if plan == nil || plan.event != row.Type {
 		return nil
 	}
+	for _, d := range plan.Revocations {
+		if d.WorkspaceKey != row.WorkspaceKey || WebhookDeliveryWorkspace(d) != row.WorkspaceID {
+			return ErrResourceAccessChanged
+		}
+	}
+	tx.revocations = plan.Revocations
 	for offset := 0; offset < len(plan.jobs); offset += 100 {
 		batch := plan.jobs[offset:min(offset+100, len(plan.jobs))]
 		values := make([]string, 0, len(batch))

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,4 +135,65 @@ func TestWebhookDeliveryCompletionAfterRename(t *testing.T) {
 	if err != nil || saved.Status != domain.WebhookDeliverySucceeded || saved.Attempt != 1 || saved.ResponseStatus != 200 {
 		t.Fatalf("saved status=%s attempt=%d response=%d err=%v", saved.Status, saved.Attempt, saved.ResponseStatus, err)
 	}
+}
+
+func TestApplicationWebhookRevocationCommit(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true}
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	workspace := repo.DefaultWorkspaceKey()
+	hook := domain.Webhook{ID: "retired-hook", ManagedBy: "application", ApplicationClientID: "flow_client_retired", URL: "https://example.test/retired", Enabled: true, CreatedAt: time.Now().UTC()}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.webhook", hook.ID, nil, func(data *domain.Bootstrap) error {
+		data.Webhooks = append(data.Webhooks, hook)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	registry := &applicationWebhookRegistry{}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+		if strings.HasPrefix(query, "INSERT INTO webhook_deliveries") {
+			stop()
+		}
+	})
+	err := s.reconcileApplicationWebhooksWith(ctx, workspace, registry)
+	if ctx.Err() == nil {
+		t.Fatal("revocation insert was not attempted")
+	}
+	if _, readErr := repo.WebhookForDelivery(t.Context(), workspace, hook.ID); readErr != nil || err == nil {
+		t.Fatalf("refused insert must preserve hook: read=%v save=%v", readErr, err)
+	}
+	check := func(want int) {
+		t.Helper()
+		page, err := repo.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: workspace, WebhookID: hook.ID})
+		if err != nil || len(page.Items) != want {
+			t.Fatalf("revocations=%d want=%d err=%v", len(page.Items), want, err)
+		}
+		if want == 1 {
+			d := page.Items[0]
+			if d.Kind != domain.WebhookDeliveryKindLifecycle || d.Action != "revoked" || d.Status != domain.WebhookDeliveryPending || d.URL != hook.URL || d.MaxAttempts != webhookMaxAttempts() {
+				t.Fatal("unexpected pending revocation")
+			}
+		}
+	}
+	check(0)
+	published := false
+	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "webhook.updated" {
+			published = true
+			check(1)
+		}
+	})
+	for range 2 {
+		if err := s.reconcileApplicationWebhooksWith(t.Context(), workspace, registry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.WebhookForDelivery(t.Context(), workspace, hook.ID); !errors.Is(err, sql.ErrNoRows) || !published {
+		t.Fatalf("hook after committed revocation: read=%v published=%t", err, published)
+	}
+	check(1)
 }
