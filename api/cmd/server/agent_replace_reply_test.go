@@ -129,7 +129,8 @@ func TestAgentReplyWithLaterQuestion(t *testing.T) {
 	}
 }
 
-func TestAgentReplacementCompletesStream(t *testing.T) {
+func blockedAgentReplyFixture(t *testing.T) workerChatFixture {
+	t.Helper()
 	f := newWorkerChatFixture(t)
 	release := make(chan struct{})
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,11 +143,36 @@ func TestAgentReplacementCompletesStream(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	}))
-	defer provider.Close()
-	defer close(release)
+	t.Cleanup(provider.Close)
+	t.Cleanup(func() { close(release) })
 	f.s.agent.Runtime = appconfig.AgentRuntimeInProcess
 	f.s.agent.Protocol, f.s.agent.BaseURL, f.s.agent.Model = "openai-responses", provider.URL, "flow-test"
 	f.s.agentClient = provider.Client()
+	return f
+}
+
+func TestAgentStopOverlappingReplies(t *testing.T) {
+	f := blockedAgentReplyFixture(t)
+	first := f.stream("/api/agent/sessions/stream", `{"message":"Plan","location":"page"}`)
+	a := nextEvent(t, first, "session.started")
+	id := a.Session.ID
+	second := f.stream("/api/agent/sessions/"+id+"/messages/stream", `{"message":"Continue"}`)
+	b := nextEvent(t, second, "session.started")
+	if !f.s.stopAgentRun(f.data.Workspace.URLKey, id, a.MessageID) {
+		t.Fatal("first reply is no longer reachable")
+	}
+	drain(t, first)
+	if f.s.stopAgentRun(f.data.Workspace.URLKey, id, a.MessageID) || !f.s.stopAgentRun(f.data.Workspace.URLKey, id, b.MessageID) {
+		t.Fatal("expected only the second reply to remain")
+	}
+	drain(t, second)
+	if f.s.stopAgentRun(f.data.Workspace.URLKey, id, b.MessageID) {
+		t.Fatal("completed reply still registered")
+	}
+}
+
+func TestAgentReplacementCompletesStream(t *testing.T) {
+	f := blockedAgentReplyFixture(t)
 	events := f.stream("/api/agent/sessions/stream", `{"message":"Plan","location":"page"}`)
 	started := nextEvent(t, events, "session.started")
 	session := waitForAgentReply(t, f.api.URL, started.Session.ID, func(m domain.AgentMessage) bool {

@@ -9,7 +9,6 @@ Use the same stop and start order for each version.
 | --- | --- |
 | v0.1.0 | Flow decodes all workspaces in memory, applies the [pending migrations](#prerequisites), builds the record journal and catalog, and fills in missing project histories. Leave room above the peak memory use measured in rehearsal. |
 | `main` on 26 December 2026 (`dab04ae08`) | No new numbered migrations. The server now checks for [duplicate team IDs](#duplicate-team-ids) before migrations. New sign-ins honor longer workspace sessions. |
-| `559765125` | Already checks team IDs and honors longer sessions. No new numbered migrations. Upgrade the agent workers along with the servers. |
 
 If you run **`main` from 26 December**, follow the checklist below and skip
 the v0.1.0 migration instructions. If the journal and catalog are current,

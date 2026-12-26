@@ -201,7 +201,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
         for (let i = 0; i < files.length && !owner.aborted; i++) await onUploadProjectUpdateAttachment(project.id, update.id, files[i]).catch(() => undefined)
       }
       if (owner.aborted) return
-      setFiles([])
+      if (savedType === 'project_update') setFiles(current => current.filter(file => !files.includes(file)))
       if (latestDraftType.current !== savedType || latestBody.current !== body) return
       setBody('')
       setCommentData(undefined)

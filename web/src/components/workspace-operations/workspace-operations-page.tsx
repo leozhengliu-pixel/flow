@@ -13,6 +13,7 @@ import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
 import { useI18n } from '@/i18n/i18n'
 import { composerDraftKey, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
+import { ClientStorage } from '@/lib/client-storage'
 import { forgetDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
@@ -244,7 +245,8 @@ function readLocalIssueDrafts(data: BootstrapData): Draft[] {
     if (!current || current.updatedAt.localeCompare(item.updatedAt) < 0) remoteByTeam.set(teamId, item)
   }
   const drafts: Draft[] = []
-  for (const { id: teamId } of data.teams) {
+  const extra = ClientStorage.getKeys().filter(key => key.startsWith(prefix + 'extra:')).map(key => key.slice(prefix.length))
+  for (const teamId of [...data.teams.map(team => team.id), ...extra]) {
     const { value } = issueDraft<Record<string, unknown>>(prefix + teamId)
     if (!value || typeof value !== 'object') continue
     const description = value.description && typeof value.description === 'object' ? value.description as Record<string, unknown> : undefined

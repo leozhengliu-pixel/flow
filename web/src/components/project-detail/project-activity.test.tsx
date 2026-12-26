@@ -240,9 +240,11 @@ describe('ProjectActivity', () => {
     } finally { logout.release() }
   })
 
-  it('keeps identical text in the other project composer', async () => {
-    let posted!: (update: ProjectUpdate) => void
-    const post = vi.fn(() => new Promise<ProjectUpdate>(resolve => { posted = resolve }))
+  it.each(['success', 'failure'])('keeps identical text in the other project composer on post %s', async outcome => {
+    let finish!: () => void
+    const post = vi.fn(() => new Promise<ProjectUpdate>((resolve, reject) => {
+      finish = () => outcome === 'failure' ? reject(new Error('post failed')) : resolve({ id: 'update' } as ProjectUpdate)
+    }))
     render(<I18nProvider><ProjectActivity {...activityProps()} onCreateUpdate={post}/></I18nProvider>)
     const write = async (name: string) => {
       const box = await screen.findByRole('textbox', { name }) as HTMLElement & { editor: import('@tiptap/react').Editor }
@@ -253,7 +255,7 @@ describe('ProjectActivity', () => {
     expect(post).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole('tab', { name: 'Comment' }))
     await write('Project comment')
-    await act(async () => { posted({ id: 'update' } as ProjectUpdate) })
+    await act(async () => { finish() })
     expect(screen.getByRole('textbox', { name: 'Project comment' })).toHaveTextContent('Shipped')
     expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
   })
@@ -354,6 +356,24 @@ describe('ProjectActivity', () => {
     // Comment-mode files are embedded in the body, not queued as update attachments.
     expect(composer.querySelector('.project-activity__files')).toBeNull()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled())
+  })
+
+  it.each([true, false])('keeps files picked during a project upload (failure=%s)', async fail => {
+    let finish!: () => void
+    const upload = vi.fn(() => new Promise<ProjectUpdate>((resolve, reject) => {
+      finish = () => fail ? reject(new Error('upload failed')) : resolve({ id: 'update' } as ProjectUpdate)
+    }))
+    const { container } = render(<I18nProvider><ProjectActivity {...activityProps()} onUploadProjectUpdateAttachment={upload}/></I18nProvider>)
+    const box = await screen.findByRole('textbox', { name: 'Project update' }) as HTMLElement & { editor: import('@tiptap/react').Editor }
+    act(() => { box.editor.commands.setContent('<p>Shipped</p>') })
+    const input = container.querySelector<HTMLInputElement>('.project-activity__composer input[type=file]')!
+    await userEvent.upload(input, new File(['one'], 'one.txt'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Post update' })) })
+    expect(upload).toHaveBeenCalledOnce()
+    await userEvent.upload(input, new File(['two'], 'two.txt'))
+    await act(async () => { finish() })
+    expect(screen.queryByText('one.txt')).toBeNull()
+    expect(screen.getByText('two.txt')).toBeInTheDocument()
   })
 
   it('keeps queuing Update-mode files as update attachments', async () => {

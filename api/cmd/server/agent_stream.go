@@ -367,6 +367,10 @@ func (s *server) runAgentSession(r *http.Request, id string, writer *agentEventW
 	// A stop (stopAgentRun) cancels with errAgentReplyStopped, so the reply is saved as stopped, not interrupted.
 	messageID := idgen.New("agent_message_")
 	run := &agentRun{workspace: workspaceKey(r), messageID: messageID, cancel: func() { cancelRun(errAgentReplyStopped) }}
+	// Keep each visible reply addressable while the session points to the latest.
+	reply := [2]string{session.ID, messageID}
+	s.agentRuns.Store(reply, run)
+	defer s.agentRuns.CompareAndDelete(reply, run)
 	s.agentRuns.Store(session.ID, run)
 	defer s.agentRuns.CompareAndDelete(session.ID, run)
 	r = r.WithContext(withAgentRunContext(runCtx))
@@ -1753,7 +1757,10 @@ type agentRun struct {
 // stopAgentRun cancels the reply this process runs for the session, if any.
 func (s *server) stopAgentRun(workspace, sessionID string, messageID ...string) bool {
 	run, ok := s.agentRuns.Load(sessionID)
-	if !ok || run.(*agentRun).workspace != workspace || len(messageID) > 0 && messageID[0] != "" && run.(*agentRun).messageID != messageID[0] {
+	if len(messageID) > 0 && messageID[0] != "" && (!ok || run.(*agentRun).messageID != messageID[0]) {
+		run, ok = s.agentRuns.Load([2]string{sessionID, messageID[0]})
+	}
+	if !ok || run.(*agentRun).workspace != workspace {
 		return false
 	}
 	run.(*agentRun).cancel()

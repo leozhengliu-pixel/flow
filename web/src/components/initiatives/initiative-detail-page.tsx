@@ -19,7 +19,7 @@ import { ActivitySidebarSection, type ActivitySidebarItem } from '@/components/p
 import { formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
 import { composerDraftAutosave, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
-import { readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
+import { readComposerDraft } from '@/lib/composer-drafts'
 import { Avatar } from '@/components/issue/issue-row'
 import { NoAssigneeIcon, PriorityIcon } from '@/components/issue/issue-icons'
 import { EmojiPicker, ReactionPills } from '@/components/reactions/emoji-picker'
@@ -366,23 +366,29 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
   // Selecting text in the composer offers "Create issue from selection" and "Ask agent".
   const composerSelectionActions = useComposerSelectionActions()
   const workspaceId = props.data?.workspace.id
-  const parentDrafts = useMemo(() => ({
-    comment: drafts.find(item => item.type === 'comment' && item.resourceId === initiative.id && item.metadata?.resourceType === 'initiative' && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('comment', initiative.id, workspaceId),
-    initiative_update: drafts.find(item => item.type === 'initiative_update' && item.resourceId === initiative.id && !wasDiscardedDraft(serverDraftId(item))) ?? readComposerDraft('initiative_update', initiative.id, workspaceId),
-  }), [drafts, initiative.id, workspaceId])
-  const initialDraft = parentDrafts.initiative_update ?? parentDrafts.comment
+  const draftFor = useCallback((type: 'comment' | 'initiative_update') => {
+    const local = readComposerDraft(type, initiative.id, workspaceId)
+    let latest: Draft | typeof local = wasDiscardedDraft(serverDraftId(local)) ? undefined : local
+    for (const item of drafts) {
+      if (item.type !== type || item.resourceId !== initiative.id || (type === 'comment' && item.metadata?.resourceType !== 'initiative')) continue
+      if (!wasDiscardedDraft(serverDraftId(item)) && (!latest || Date.parse(item.updatedAt) >= Date.parse(latest.updatedAt))) latest = item
+    }
+    return latest
+  }, [drafts, initiative.id, workspaceId])
+  const [initialDraft] = useState(() => draftFor('initiative_update') ?? draftFor('comment'))
   const [mode, setMode] = useState<'comment' | 'update'>(() => initialDraft?.type === 'comment' ? 'comment' : 'update')
-  const draftType: ComposerDraftType = mode === 'comment' ? 'comment' : 'initiative_update'
-  const commentBody = useState(parentDrafts.comment?.body ?? '')
-  const updateBody = useState(parentDrafts.initiative_update?.body ?? '')
-  const [body, setBody] = mode === 'comment' ? commentBody : updateBody
+  const draftType = mode === 'comment' ? 'comment' : 'initiative_update'
+  const commentBody = useState<string>()
+  const updateBody = useState<string>()
+  const [edited, setBody] = mode === 'comment' ? commentBody : updateBody
+  const body = edited ?? draftFor(draftType)?.body ?? ''
   const [health, setHealth] = useState<Project['health']>(typeof initialDraft?.metadata?.health === 'string' ? initialDraft.metadata.health as Project['health'] : initiative.health === 'noUpdate' ? 'onTrack' : initiative.health)
   const [saving, setSaving] = useState(false)
   // One autosave per draft (the comment and the update), shared with any other mount of this initiative's composer.
   const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'initiative', initiative.id, workspaceId, parentDrafts.comment),
-    initiative_update: composerDraftAutosave('initiative_update', 'initiative', initiative.id, workspaceId, parentDrafts.initiative_update),
-  }), [initiative.id, parentDrafts, workspaceId])
+    comment: composerDraftAutosave('comment', 'initiative', initiative.id, workspaceId, draftFor('comment')),
+    initiative_update: composerDraftAutosave('initiative_update', 'initiative', initiative.id, workspaceId, draftFor('initiative_update')),
+  }), [draftFor, initiative.id, workspaceId])
   const [editing, setEditing] = useState<InitiativeUpdate>()
   const [editingComment, setEditingComment] = useState<Initiative['comments'][number]>()
   // Inline threads on the description stay beside it (the reference app leaves them out of Activity).
@@ -399,8 +405,8 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
   useEffect(() => () => { draftAutosavesRef.current.comment.flush(); draftAutosavesRef.current.initiative_update.flush() }, [draftAutosavesRef, initiative.id])
   const switchMode = (next: 'comment' | 'update') => {
     if (next === mode) return
-    const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'initiative_update'
-    const nextDraft = parentDrafts[nextType]
+    const nextType = next === 'comment' ? 'comment' : 'initiative_update'
+    const nextDraft = draftFor(nextType)
     setMode(next)
     if (typeof nextDraft?.metadata?.health === 'string') setHealth(nextDraft.metadata.health as Project['health'])
   }
@@ -410,7 +416,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     setSaving(true); const sentDraft = draftAutosaves[draftType].detach()
     try {
       await sentDraft.trackPost<void | InitiativeUpdate>(body.trim(), mode === 'comment' ? onComment(initiative.id, body.trim()) : onCreateUpdate(initiative.id, { body: body.trim(), health }))
-      setBody(current => current === body ? '' : current)
+      setBody(current => current === edited ? undefined : current)
     } catch (error) { sentDraft.restore(); throw error } finally { setSaving(false) }
   }
   return <ActivityPage entityId={initiative.id} entityType="initiative" title="Activity"><div className="li-activity"><div className="li-activity-composer"><header><div role="tablist"><button aria-selected={mode === 'comment'} onClick={() => switchMode('comment')} role="tab" type="button">Comment</button><button aria-selected={mode === 'update'} onClick={() => switchMode('update')} role="tab" type="button">Update</button>{mode === 'update' && <InitiativeHealthMenu health={health} onHealth={setHealth}/>}</div></header><MentionTextField ariaLabel={mode === 'update' ? 'Initiative update' : 'Initiative comment'} selectionActions={composerSelectionActions} placeholder={mode === 'update' ? 'Write an initiative update…' : 'Leave a comment…'} value={body} onChange={setBody} onSubmit={() => void submit()}/><footer><button aria-disabled="true" className="li-agent-write" disabled title="Flow AI is not configured for this workspace" type="button"><AgentWriteGlyph size={14}/>Write with Agent</button><span/><button aria-disabled="true" aria-label="Attach images, files, or videos" disabled title="Initiative update attachments are not available" type="button"><Paperclip size={14}/></button><button disabled={!body.trim() || saving} onClick={() => void submit()} type="button">{mode === 'update' ? 'Post update' : 'Comment'}</button></footer></div>
