@@ -178,3 +178,48 @@ func TestSQLiteWriterLateAdmission(t *testing.T) {
 		t.Fatalf("full pool admission: %v, request error: %v, waits: %d", err, ctx.Err(), s.db.Stats().WaitCount-waits)
 	}
 }
+
+func TestSQLiteWriterAfterUpload(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "upload.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	edit, admission := WithInteractiveWrite(ctx, time.Now().Add(-time.Second))
+	held, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	done := make(chan error, 1)
+	go func() {
+		tx, err := s.db.BeginTx(edit, nil)
+		if err == nil {
+			err = tx.Commit()
+		}
+		done <- err
+	}()
+	for {
+		if front, _ := s.db.sqliteWriter.waitersForTesting(); front == 1 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("edit did not queue: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := held.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, waits := admission.LockWait(); waits != 1 {
+		t.Fatalf("writer waited %d times", waits)
+	}
+}

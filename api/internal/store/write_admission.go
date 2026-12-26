@@ -77,6 +77,8 @@ const (
 type WriteAdmission struct {
 	mayHaveCommitted atomic.Bool
 	deadline         time.Time
+	sqliteBudget     time.Duration
+	sqliteWait       atomic.Int64
 	// locked: the write holds the store's write lock (coldWriteMutex sets
 	// and clears it); its metadata work may then use the write reserve.
 	locked                atomic.Bool
@@ -98,10 +100,14 @@ func WithInteractiveWrite(ctx context.Context, deadline time.Time) (context.Cont
 	if existing := WriteAdmissionFrom(ctx); existing != nil {
 		return ctx, existing
 	}
+	budget := InteractiveWriteAdmissionBudget()
 	if deadline.IsZero() {
-		deadline = time.Now().Add(InteractiveWriteAdmissionBudget())
+		deadline = time.Now().Add(budget)
+	} else if remaining := time.Until(deadline); remaining > 0 {
+		// Honor a caller's shorter admission window.
+		budget = min(budget, remaining)
 	}
-	admission := &WriteAdmission{deadline: deadline}
+	admission := &WriteAdmission{deadline: deadline, sqliteBudget: budget}
 	return context.WithValue(ctx, interactiveWriteKey{}, admission), admission
 }
 

@@ -139,7 +139,9 @@ func (tx *sqlTx) sequenceCommittedEvents() {
 	defer sequencing.postCommit.since(time.Now())
 	pending := tx.sequencing
 	tx.sequencing = nil
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(tx.context()), 10*time.Second)
+	// Numbering has its own lifetime and never queues as an interactive edit.
+	parent := context.WithValue(context.WithoutCancel(tx.context()), interactiveWriteKey{}, nil)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	byWorkspace := map[string][]string{}
 	workspaces := []string{}
