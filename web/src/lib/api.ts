@@ -1830,8 +1830,8 @@ export function createCustomerRequest(input: {
   issueId?: string;
   projectId?: string;
   priority?: number;
-}): Promise<CustomerRequest> {
-  return request("/api/customer-requests", jsonRequest("POST", input));
+}, workspace?: string): Promise<CustomerRequest> {
+  return workspaceRequest(workspace)("/api/customer-requests", jsonRequest("POST", input));
 }
 export function updateCustomerRequest(
   id: string,
@@ -1854,10 +1854,11 @@ export function deleteCustomerRequest(id: string): Promise<void> {
 export function uploadCustomerRequestAttachment(
   id: string,
   file: File,
+  workspace?: string,
 ): Promise<Attachment> {
   const body = new FormData();
   body.append("file", file);
-  return request(`/api/customer-requests/${id}/attachments`, {
+  return workspaceRequest(workspace)(`/api/customer-requests/${id}/attachments`, {
     method: "POST",
     body,
   });
@@ -4213,10 +4214,11 @@ export function uploadProjectUpdateAttachment(
   projectId: string,
   updateId: string,
   file: File,
+  workspace?: string,
 ): Promise<ProjectUpdate> {
   const body = new FormData();
   body.append("file", file);
-  return request(`/api/projects/${projectId}/updates/${updateId}/attachments`, {
+  return workspaceRequest(workspace)(`/api/projects/${projectId}/updates/${updateId}/attachments`, {
     method: "POST",
     body,
   });
@@ -4483,10 +4485,11 @@ export function uploadInitiativeUpdateAttachment(
   id: string,
   updateId: string,
   file: File,
+  workspace?: string,
 ): Promise<InitiativeUpdate> {
   const body = new FormData();
   body.append("file", file);
-  return request(`/api/initiatives/${id}/updates/${updateId}/attachments`, {
+  return workspaceRequest(workspace)(`/api/initiatives/${id}/updates/${updateId}/attachments`, {
     method: "POST",
     body,
   });

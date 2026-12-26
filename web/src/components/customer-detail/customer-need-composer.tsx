@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
@@ -75,13 +76,18 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
       toast.warning(t('Request details or source required'), { description: t('When linked to a new issue, the request must have details or a source.') })
       return
     }
+    const owner = currentWriteSession()
+    const refresh = (issueId?: string) => refreshAfterConfirmedWrite(() => {
+      if (!owner.aborted) return onSaved(issueId ? [issueId] : [])
+    })
     setSaving(true)
     try {
       if (mode === 'edit' && request) {
         await updateCustomerRequest(request.id, { body: text, sourceUrl: sourceUrl ?? '' })
+        if (owner.aborted) return
         toast.success(t('Customer request updated'))
         onClose()
-        refreshAfterConfirmedWrite(async () => onSaved(request.issueId ? [request.issueId] : []))
+        refresh(request.issueId)
         return
       }
       let issueId = issue?.id
@@ -92,6 +98,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
           const team = customerRequestIssueTeam(data)
           if (!team) throw new Error(t('Create a team before adding requests'))
           const created = await createIssue({ title: newTitle.trim() || initialTitle, description: '', teamId: team.id, stateId: customerRequestIssueState(data, team.id)?.id, priority: 0 })
+          if (owner.aborted) return
           issueId = created.id
           targetName = `${created.identifier} ${created.title}`
         } else if (target.kind === 'issue') {
@@ -102,12 +109,13 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
           targetName = target.project.name
         }
       }
-      const created = await createCustomerRequest({ customerId: customer.id, body: text, source: 'manual', sourceUrl: sourceUrl || undefined, issueId, projectId })
-      await Promise.all(files.map(file => uploadCustomerRequestAttachment(created.id, file)))
+      const created = await createCustomerRequest({ customerId: customer.id, body: text, source: 'manual', sourceUrl: sourceUrl || undefined, issueId, projectId }, data.workspace.urlKey)
+      if (!owner.aborted) await Promise.all(files.map(file => uploadCustomerRequestAttachment(created.id, file, data.workspace.urlKey)))
+      if (owner.aborted) return
       if (mode === 'customer') toast.success(t('Request from {customer} added to {target}').replace('{customer}', () => customer.name).replace('{target}', () => targetName ?? ''))
       else toast.success(t('Customer request added'))
       onClose()
-      refreshAfterConfirmedWrite(async () => onSaved(issueId ? [issueId] : []))
+      refresh(issueId)
     } catch (error) {
       toast.error(t('Failed to save customer request'), { description: error instanceof Error ? error.message : undefined })
     } finally {

@@ -3982,10 +3982,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       health?: Project["health"];
     },
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => createInitiativeUpdate(id, input),
       "Could not post initiative update",
     );
+    if (owner.aborted) return update;
     setData((current) =>
       current
         ? {
@@ -4285,11 +4287,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateId: string,
     file: File,
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
-      () => uploadInitiativeUpdateAttachment(initiativeId, updateId, file),
+      () => uploadInitiativeUpdateAttachment(initiativeId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
-    replaceInitiativeUpdate(initiativeId, update);
+    if (!owner.aborted) replaceInitiativeUpdate(initiativeId, update);
     return update;
   };
   const addProjectUpdate = async (
@@ -4300,10 +4303,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       health?: Project["health"];
     },
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => createProjectUpdate(id, input),
       "Could not post project update",
     );
+    if (owner.aborted) return update;
     setData((current) =>
       current
         ? {
@@ -4436,11 +4441,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateId: string,
     file: File,
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
-      () => uploadProjectUpdateAttachment(projectId, updateId, file),
+      () => uploadProjectUpdateAttachment(projectId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
-    replaceProjectUpdate(projectId, update);
+    if (!owner.aborted) replaceProjectUpdate(projectId, update);
     return update;
   };
   const removeProjectUpdateAttachment = async (

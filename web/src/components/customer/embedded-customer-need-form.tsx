@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
@@ -99,6 +100,7 @@ export function EmbeddedCustomerNeedForm({
       toast.error(t('Please select a customer, provide a request, or specify a source.'))
       return
     }
+    const owner = currentWriteSession()
     setSaving(true)
     try {
       let saved: CustomerRequest
@@ -117,9 +119,10 @@ export function EmbeddedCustomerNeedForm({
       }
       if (files.length) {
         const attachments = []
-        for (const file of files) attachments.push(await uploadCustomerRequestAttachment(saved.id, file))
+        for (let i = 0; i < files.length && !owner.aborted; i++) attachments.push(await uploadCustomerRequestAttachment(saved.id, files[i], data.workspace.urlKey))
         saved = { ...saved, attachments: [...(saved.attachments ?? []), ...attachments] }
       }
+      if (owner.aborted) return
       toast.success(t(editing ? 'Customer request updated' : 'Customer request added'))
       if (editing) await onSaved?.(saved)
       else await onCreated?.(saved)
