@@ -171,7 +171,9 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 			}
 		}
 	}
-	if len(q.events)+len(q.starts.events) >= maxWaitingEvents || q.bytes+e.size() > maxWaitingEventBytes {
+	// A single oversized event can wait alone, as before deferred starts.
+	count := len(q.events) + len(q.starts.events)
+	if count >= maxWaitingEvents || (count != 0 || e.start != nil) && q.bytes+e.size() > maxWaitingEventBytes {
 		return false
 	}
 	if !queue.running && !s.goBackground(run) {

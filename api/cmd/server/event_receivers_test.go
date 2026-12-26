@@ -197,6 +197,16 @@ func TestWaitingLoopStarts(t *testing.T) {
 }
 
 func TestWaitingLoopStartBounds(t *testing.T) {
+	t.Run("one large event", func(t *testing.T) {
+		s := &server{}
+		q := &s.waitingEvents
+		q.running, q.starts.running = true, true
+		large := &routedEvent{event: domain.DomainEvent{Snapshot: make(json.RawMessage, maxWaitingEventBytes+1)}}
+		if !s.waitForRoom(large) || s.waitForRoom(&routedEvent{}) || s.waitForRoom(&routedEvent{start: &waitingLoopStart{}}) {
+			t.Fatal("a single oversized event must wait alone")
+		}
+	})
+
 	s := &server{}
 	q := &s.waitingEvents
 	q.running, q.starts.running = true, true
