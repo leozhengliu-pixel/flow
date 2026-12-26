@@ -26,6 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
 - Copy coding messages still waiting in your browser before upgrading or going back. Neither version can send messages queued by the other. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup. You lose changes made since the backup. Start with empty Redis and browser caches.
+- If you’re upgrading from the old coding queue shared by viewers, copy waiting messages first. Flow won’t send messages from that queue. Check both the conversation and the waiting queue before resending anything.
 
 - After a reconnect or when opening an invite link, Flow now keeps loading new workspaces if another workspace is deleted during the refresh.
 - Release edits and reorders now check shared issue links once per reader and use the server’s memory budget.
@@ -49,12 +50,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Open project overviews now show documents as they move into or out of the project.
 - Documents keep oversized edits locally and show a size warning until you undo the edit or remove enough text to resume saving.
 - When you restore a document from Trash, Flow resumes saving text edits it already acknowledged. Some edits may appear after the document reopens. Document history preserves newer revisions and shows erased authors as “Deleted user”.
-- Import recovery skips idle workspaces and waits longer between failed attempts. Scheduled webhook checks now retry on the next minute’s pass.
+- Flow checks import history at startup and every ten minutes. Longer checks continue one page per minute, and failed attempts wait longer between retries. Scheduled webhook checks now retry on the next minute’s pass.
 - Queued coding messages stay on this device when your session expires or someone else signs in. Signing out clears your queues and older queues without a recorded owner.
 - Release pipeline settings keep the latest edit when you sign out.
 - Workspace loading resumes when you cancel sign-out, including after a timeout.
-- The workspace shows the last saved document title even if your next edit fails to save.
-- You can correct the address or other connector settings and retry an interrupted registration.
+- The workspace shows the last saved document title. If your next edit fails, the editor keeps your draft and warning so you can retry.
+- You can correct a connector’s address and retry an interrupted registration. Correcting only a header value keeps the same connector ID.
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - New issues, labels, customers and batch issue edits update lists only in the workspace and account that started the action.
@@ -71,9 +72,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Editing or retrying a chat message now requests a stop for any saved streaming reply it replaces. That reply stays out of the chat when it finishes.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
 - Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
-- Personal chat notifications wait longer between retries when sending cannot start. Oversized notifications follow the usual retry limit.
+- Personal chat notifications wait longer between retries when sending cannot start. They keep the shorter delay when only that retry fits before the deadline. Oversized notifications follow the usual retry limit.
+- The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device. If storage fills up during copying, that account can still read the originals. Flow retries the copy at the next startup for that account.
 - When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
-- Chat shows the server’s explanation when Undo or Restore reports a conflict.
+- Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
@@ -96,6 +98,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
 - For runs without an occurrence ID, Flow automatically retries only the workflow’s latest run and checks that the retry targets the same issue. Manual retries recognize when that automatic retry has succeeded.
 - Retrying a scheduled workflow leaves the last and next regular run times unchanged, even when the next run is already due.
+- Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions. If an older run recorded only action types and positions, Flow stops for review when it cannot confirm the workflow is unchanged. Runs without completion records may repeat actions.
 - Retry now tells you when a workflow run has already succeeded.
 - You can retry an older failed workflow run even after a newer run failed on a different issue.
 - Draft retries now wait for the sign-out account check to confirm the same person.
@@ -111,11 +114,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - When saving a theme change, clients can use the saved value `Follow system` as `expectedInterfaceTheme`.
 - Retrying an interrupted connector registration keeps the same ID. After an explicit refusal, Flow can start a new registration.
+- Retrying an interrupted connector registration with unchanged settings keeps the same ID. After an explicit refusal, Flow can start a new registration.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces.
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Long mail server replies no longer delay later notifications. Delivery errors keep the beginning of the message.
-- When deleting a document, you can use a unique title starting with `document_` if no live or deleted document has that ID. Restoring by ID selects the deleted document even when a live title matches.
+- When deleting a document, you can use a unique title starting with `document_` only if no live or deleted document in the workspace has that ID, including documents outside your teams. Restoring by ID selects the deleted document even when a live title matches.
 - Agent Undo and Restore now check for newer edits before saving changes to a saved view.
 - Agent Undo and Restore are available after the reply finishes. They check recorded IDs and report each requested step. Undoing issue creation keeps sub-issues as separate issues. Restore asks you to check an unconfirmed creation before trying again.
 - Batch deletion and the agent’s activity log count each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
@@ -173,7 +177,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If a connection drops during a save, Flow tells you when the change may already be saved.
 - If Flow cannot confirm an earlier document edit, document tools tell you when your save or restore did not run. You can retry the save with the same key.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
-- Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
+- Once an import has been interrupted for 35 minutes, the next recovery check marks it failed so you can retry it with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
 - Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt. When a reply fails permanently, the next message can use the thread immediately.
 - A replacement issue thread keeps waiting comments while the original link between the group and the team is active and the delivery window is open.
 - Immediate email stops retrying when Flow confirms the notification is gone.

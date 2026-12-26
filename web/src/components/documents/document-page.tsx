@@ -159,8 +159,12 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const subscribed = data.subscriptions.some(item => item.resourceType === 'document' && item.resourceId === document.id && isActiveSubscription(item)) || document.subscriberIds.includes(data.viewer.id)
   const collaborators = [...new Map(presence.filter(user => Boolean(user.id) && user.id !== data.viewer.id).map(user => [user.id, user])).values()]
 
+  const [savedTitle, setSavedTitle] = useState<Pick<FlowDocument, 'id' | 'version' | 'title'>>()
+  const localTitle = savedTitle?.id === document.id && savedTitle.version === document.version && savedTitle.title === document.title
   useResetOnChange([document.title], () => {
+    if (savedTitle?.id === document.id && (document.version ?? 0) < (savedTitle.version ?? 0)) return
     if (saveState === 'error' || saveState === 'conflict') {
+      if (localTitle) return
       if (document.updatedBy?.id !== data.viewer.id) return setSaveState('conflict')
       setSaveState('idle')
     } else if (titleAtFocus !== undefined || saveState === 'saving') return
@@ -173,8 +177,8 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
   const saveTitle = useRef<TitleSave | undefined>(undefined)
-  const latestTitle = useRef(document.title)
-  useLayoutEffect(() => { latestTitle.current = document.title }, [document.title])
+  const latestTitle = useRef<string | undefined>(document.title)
+  useLayoutEffect(() => { latestTitle.current = localTitle ? undefined : document.title }, [document.title, localTitle])
   useLayoutEffect(() => { if (saveState === 'idle' && saveTitle.current?.failed) saveTitle.current = undefined }, [saveState])
   useEffect(() => registerSessionEditor(async () => saveTitle.current?.failed ? false : saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
   useEffect(() => () => {
@@ -193,6 +197,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     window.clearTimeout(pending.current)
     setSaveState('saving')
     const session = currentWriteSession()
+    const renamed = () => latestTitle.current !== undefined && latestTitle.current !== document.title
     let sent = false, blurred = false
     const save: TitleSave = async (blur = false) => {
       if (blur && blurred) return
@@ -205,10 +210,11 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       latestTitleWrite.set(key, attempt)
       return updateDocument(document.id, input, data.workspace.urlKey).catch(error => {
         if (latestTitleWrite.get(key) !== attempt) throw error
-        if (blur || !blurred || session.aborted || saveTitle.current !== save || latestTitle.current !== document.title) throw error
+        if (blur || !blurred || session.aborted || saveTitle.current !== save || renamed()) throw error
         return updateDocument(document.id, input, data.workspace.urlKey)
       }).then(saved => {
         if (session.aborted) return
+        setSavedTitle({ id: saved.id, version: saved.version, title: saved.title })
         refreshAfterConfirmedWrite(() => onReload(saved))
         if (saveTitle.current !== save) return
         saveTitle.current = undefined
@@ -217,7 +223,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         if (!(error instanceof ApiError) || (blur && !save.failed && error.status === 503)) blurred = false
         sent = false
         save.failed = true
-        if (saveTitle.current === save) setSaveState(latestTitle.current === document.title ? 'error' : 'conflict')
+        if (saveTitle.current === save) setSaveState(renamed() ? 'conflict' : 'error')
         return false
       }).finally(() => {
         if (latestTitleWrite.get(key) === attempt) latestTitleWrite.delete(key)

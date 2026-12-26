@@ -19,7 +19,8 @@ with the same migration numbers.
 
 1. Check [requirements](#prerequisites) and [settings](#upgrade-settings).
    Rehearse on an [isolated copy](#backup-and-recovery). Ask users to finish
-   saves and copy any [waiting coding messages](#what-users-notice).
+   saves and, if upgrading from the old shared queue, copy any
+   [waiting coding messages](#what-users-notice).
 2. Pause incoming traffic and scheduled jobs. [Drain the workers and stop every old server](#what-to-stop).
    Back up the database, uploads and offloaded content together.
 3. On MySQL, check [permissions and triggers](#mysql-without-trigger-authority) before migration.
@@ -61,16 +62,20 @@ with the same migration numbers.
 ### What users notice
 
 The new page keeps a separate [coding message queue](coding-sessions-operations.md#upgrades)
-for each viewer. It cannot send messages queued by the older page.
-Going back has the same limit. The old page cannot send messages queued
-by the new one, and signing out on the old page can leave queued text in
-the browser. Before either change, copy waiting text and keep the original
-files. Afterwards, check the conversation and resend only missing messages.
+for each viewer. It cannot send messages from a queue that viewers shared in
+the same browser, so copy that waiting text before reloading or signing out.
+Versions with a separate queue keep sending waiting messages when the agent
+is idle. Going back has the same limit. The old page cannot send messages
+queued by the new one, and signing out on the old page can leave queued text
+in the browser. Before going back, copy waiting text and keep the original
+files. Afterwards, check both the conversation and the waiting queue. Resend
+a message with its files only if it appears in neither place.
 
 Sign in again if a workspace's session limit has expired. Longer limits
 (such as 90 days) apply to new sessions. A first sign-in that creates an account through an identity provider
 starts with 30 days. Shorter workspace limits still apply. If Flow cannot check
 memberships, retry sign-in when the service recovers.
+After upgrading, restart any unfinished two-factor confirmation.
 
 ## Prerequisites
 

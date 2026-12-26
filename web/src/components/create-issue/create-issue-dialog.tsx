@@ -224,7 +224,8 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const initializationKey = [open, draftId ?? '', initialProjectId ?? '', initialProjectMilestoneId ?? '', requestedStateId ?? '', requestedTeamId ?? '', JSON.stringify(initialContext ?? {})].join('\u001f')
   const initializedKeyRef = useRef('')
   const draftKey = `${issueDraftPrefix(data.viewer.id, data.workspace.id)}${teamId || data.teams[0]?.key || 'default'}`
-  const localDraft = useMemo(() => open ? issueDraft<StoredIssueDraft>(draftKey) : undefined, [draftKey, open])
+  const resumeLocal = !!draftId?.startsWith('local:')
+  const localDraft = useMemo(() => open ? issueDraft<StoredIssueDraft>(draftKey, resumeLocal) : undefined, [draftKey, open, resumeLocal])
   const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length)
 
   useEffect(() => {
@@ -249,9 +250,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (!previous || previous.key === draftKey) return scheduleDraft(() => { owned.current = save() ?? previous })
     scheduleDraft()
     const moved = save()
-    if (moved) owned.current = moved
-    if (moved && JSON.stringify(issueDraft<StoredIssueDraft>(previous.key).value) === JSON.stringify(previous.draft)) issueDraft(previous.key).clear()
-  }, [scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+    if (!moved) return
+    owned.current = moved
+    const original = issueDraft<StoredIssueDraft>(previous.key, resumeLocal)
+    if (JSON.stringify(original.value) === JSON.stringify(previous.draft)) original.clear()
+  }, [scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, resumeLocal, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {

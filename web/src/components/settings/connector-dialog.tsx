@@ -283,7 +283,7 @@ export function ConnectorDialog({
       );
       const withHeaders = Object.keys(configuredHeaders).length > 0;
       const policyName = name.trim() || new URL(target).hostname;
-      const key = JSON.stringify([target, policyName, shared, admin, configuredHeaders]);
+      const key = JSON.stringify([target, policyName, shared, admin, withHeaders]);
       if (!savedID && registration.current && registration.current.key !== key) {
         if (!withHeaders && registration.current.sentHeaders) await saveHeaders(registration.current.id).catch(error => {
           if (!(error instanceof ApiError && error.status === 404)) throw error;
