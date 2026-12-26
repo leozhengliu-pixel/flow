@@ -298,7 +298,7 @@ func (s *SQLiteStore) RefreshWorkspaceCatalog(ctx context.Context) error {
 		r.mu.Lock()
 		m, src := r.pending(key), r.logical[key]
 		if m.catalogCandidate(before) && src != nil && !src.behind.Load() && src.Stamp() == o.stamp {
-			if state := src.fenceState.Load(); state != nil && state.generation == generation && state.journal != nil && state.journal.epoch == o.epoch {
+			if state := src.fenceState.Load(); state == nil || state.generation == generation && state.journal != nil && state.journal.epoch == o.epoch {
 				r.unpublished.CompareAndDelete(key, m)
 			}
 		}

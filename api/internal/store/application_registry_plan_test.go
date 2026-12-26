@@ -119,6 +119,8 @@ func TestApplicationRegistryPlan(t *testing.T) {
 	}
 	if got := read(); total != 3 || len(got) != 1 || !strings.Contains(got[0].text, "w.data") {
 		t.Fatal("expected one filtered batch for three pending keys")
+	} else if !strings.Contains(got[0].text, "THEN (SELECT COALESCE(SUM(c.revision),0)") || strings.Index(got[0].text, "w.data") > strings.Index(got[0].text, "SUM(c.revision)") {
+		t.Fatal("expected the revision lookup inside the matching branch")
 	}
 	r.mu.Lock()
 	for i := 3; i < 999; i++ {

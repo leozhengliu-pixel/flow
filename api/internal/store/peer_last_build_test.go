@@ -436,6 +436,15 @@ func TestSubscriptionCatalogSettlement(t *testing.T) {
 			t.Fatalf("%s: %v", mode, err)
 		}
 	}
+	renameMetadataRecord(t, ctx, view, ws, "savedViews", "ci-view-4", true)
+	if view.metadataResidency.logical[ws].fenceState.Load() != nil || view.WorkspaceUnpublished(ws) {
+		t.Fatal("expected a locally installed edit without a journal snapshot")
+	}
+	view.MarkSubscriptionGap()
+	queries = nil
+	if err := view.RefreshWorkspaceCatalog(read); err != nil || view.WorkspaceUnpublished(ws) || len(queries) != 7 {
+		t.Fatalf("local edit: statements=%d pending=%t err=%v", len(queries), view.WorkspaceUnpublished(ws), err)
+	}
 }
 
 func TestSubscriptionCatalogUncertain(t *testing.T) {

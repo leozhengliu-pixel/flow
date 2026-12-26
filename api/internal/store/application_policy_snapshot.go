@@ -198,16 +198,16 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 	var dirs []directory
 	collect := func(from, match string, args []any) error {
 		rows, err := tx.QueryContext(ctx, `SELECT w.workspace_key,w.workspace_id,
-			(SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?),CASE WHEN `+match+` THEN 1 ELSE 0 END
-			FROM `+from, append([]any{cacheKindMetadata}, args...)...)
+			CASE WHEN `+match+` THEN (SELECT COALESCE(SUM(c.revision),0) FROM workspace_cache_revisions c WHERE c.workspace_key=w.workspace_key AND c.kind=?) END
+			FROM `+from, args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var d directory
-			var matched int
-			if err := rows.Scan(&d.key, &d.stamp.workspaceID, &d.stamp.revision, &matched); err != nil {
+			var revision sql.NullInt64
+			if err := rows.Scan(&d.key, &d.stamp.workspaceID, &revision); err != nil {
 				return err
 			}
 			candidate := candidates[d.stamp.workspaceID]
@@ -216,9 +216,10 @@ func (r *ApplicationAccessRead) snapshotRegistry(ctx context.Context, tx *sqlTx,
 			}
 			candidate.found = true
 			candidates[d.stamp.workspaceID] = candidate
-			if matched == 0 {
+			if !revision.Valid {
 				continue
 			}
+			d.stamp.revision = revision.Int64
 			if err := r.charge(ctx, int64(len(d.key)+len(d.stamp.workspaceID))*2+512); err != nil {
 				return err
 			}
@@ -312,6 +313,7 @@ func (r *ApplicationAccessRead) registryFrom(batch []string, candidates map[stri
 			args = append(args, values...)
 		}
 	}
+	args = append([]any{cacheKindMetadata}, args...)
 	match := "TRUE"
 	if len(direct) != len(batch) {
 		filter, inputs := r.registryFilter()
