@@ -147,6 +147,11 @@ func TestCodingMigrationDifferential(t *testing.T) {
 		if err != nil || count != len(legacy)-2 {
 			t.Fatalf("migrated=%d want=%d err=%v", count, len(legacy)-2, err)
 		}
+		if source == view {
+			if stamp, head, ok := view.residentStamp(workspace); !ok || stamp.revision != -1 || head != 0 {
+				t.Fatalf("precommit settings stamp %v head %d", stamp, head)
+			}
+		}
 		rows := codingMigrationRows(t, f.SQLiteStore, workspace)
 		settings := codingMigrationSettings(t, f.SQLiteStore, workspace)
 		large, err := f.CodingEnvironment(t.Context(), workspace, prefix+"-large")

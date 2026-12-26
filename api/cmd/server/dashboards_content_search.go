@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -496,11 +498,60 @@ func (s *server) shareDashboard(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusOK, updated)
 }
 
+// applySharedDashboardAccess replaces what decides the link in the installed
+// data: the dashboards, the teams and the teams of each project. Projects the
+// access read does not have are gone.
+func applySharedDashboardAccess(data *domain.Bootstrap, access domain.Bootstrap) {
+	// Access holds what decides visibility. Capacities also need how each team
+	// estimates.
+	for id, settings := range access.TeamSettings {
+		full := data.TeamSettings[id]
+		settings.EstimateType, settings.EstimateAllowZero = full.EstimateType, full.EstimateAllowZero
+		settings.EstimateCountUnestimated, settings.InheritIssueEstimation = full.EstimateCountUnestimated, full.InheritIssueEstimation
+		access.TeamSettings[id] = settings
+	}
+	data.Settings, data.Teams, data.TeamSettings = access.Settings, access.Teams, access.TeamSettings
+	teamIDs := make(map[string][]string, len(access.Projects))
+	for _, project := range access.Projects {
+		teamIDs[project.ID] = project.TeamIDs
+	}
+	data.Projects = slices.DeleteFunc(data.Projects, func(project domain.Project) bool {
+		_, found := teamIDs[project.ID]
+		return !found
+	})
+	for index := range data.Projects {
+		data.Projects[index].TeamIDs = teamIDs[data.Projects[index].ID]
+	}
+}
+
 func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.store.BootstrapFor(workspaceKey(r))
+	workspace := workspaceKey(r)
+	var access domain.Bootstrap
+	bounded := s.store.BoundedMetadataEnabled()
+	if bounded {
+		if workspace == "" {
+			workspace = s.store.DefaultWorkspaceKey()
+		}
+		var err error
+		access, err = s.store.SharedDashboardAccess(r.Context(), workspace, dashboardsSettingsKey)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeSharedResourceNotFound(w)
+			return
+		}
+		if err != nil {
+			if !writeStoreReadUnavailable(w, err) {
+				writeError(w, http.StatusServiceUnavailable, "Dashboard is temporarily unavailable")
+			}
+			return
+		}
+	}
+	data, ok := s.store.BootstrapFor(workspace)
 	if !ok {
 		writeSharedResourceNotFound(w)
 		return
+	}
+	if bounded {
+		applySharedDashboardAccess(&data, access)
 	}
 	items := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
 	index := slices.IndexFunc(items, func(item domain.Dashboard) bool {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -37,13 +38,15 @@ func commentActionResolutionFromContext(ctx context.Context) (CommentActionResol
 // accepted pending action, the literal update (status, assignee, priority,
 // labels) or sub-issue creation closure. A link only appends to the issue.
 type commentActionResolveProfile struct {
-	resolution CommentActionResolution
-	ready      bool
-	next       int
-	ordinals   []int
-	batch      *issueBatchInputs
-	create     *issueCreateInputs
-	fields     []string
+	resolution               CommentActionResolution
+	ready                    bool
+	directFound              bool
+	directTeam, directParent string
+	next                     int
+	ordinals                 []int
+	batch                    *issueBatchInputs
+	create                   *issueCreateInputs
+	fields                   []string
 }
 
 func (p *commentActionResolveProfile) kind() scopedImageWriteKind {
@@ -63,11 +66,12 @@ func (p *commentActionResolveProfile) resolve(ctx context.Context, _ *ResourceRe
 	return scope, nil
 }
 
-// issueFamily is statusAutomationIssueIDs over the locked records and the
-// installed team settings and states, then the creation sequence lock.
+// issueFamily is statusAutomationIssueIDs over the direct issues and the
+// installed team settings and states. Recheck the inputs under the family locks.
 func (p *commentActionResolveProfile) issueFamily(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, rows *issueMutationRows, source *metadataLogicalSource, scope MutationScope, ids []string) ([]string, error) {
-	s := owner.store
-	records, err := rows.load(ctx, ids, true)
+	records, err := rows.load(ctx, ids, false)
+	direct, found := records[p.resolution.IssueID]
+	p.directFound, p.directTeam, p.directParent = found, strings.Clone(direct.issue.Team.ID), strings.Clone(issueParentID(direct.issue))
 	if err != nil {
 		return nil, err
 	}
@@ -169,13 +173,19 @@ func (p *commentActionResolveProfile) issueFamily(ctx context.Context, tx *sqlTx
 		}
 	}
 	result = slices.DeleteFunc(result, func(id string) bool { _, loaded := records[id]; return loaded })
-	if scope.CreateIssues {
-		if p.next, err = s.issueTeamMoveSequence(ctx, tx, workspace, owner, source); err != nil {
-			return nil, err
-		}
+	ids = append(slices.Clone(ids), result...)
+	slices.Sort(ids)
+	return slices.Compact(ids), ctx.Err()
+}
+
+func (p *commentActionResolveProfile) lockSequence(ctx context.Context, tx *sqlTx, workspace string, owner *ResourceRead, source *metadataLogicalSource, _ []string, records map[string]storedIssueRecord) error {
+	current, found := records[p.resolution.IssueID]
+	if p.directFound != found || p.directTeam != current.issue.Team.ID || p.directParent != issueParentID(current.issue) {
+		return ErrConcurrentWrite
 	}
-	p.ready = true
-	return append(slices.Clone(ids), result...), ctx.Err()
+	next, err := owner.store.issueTeamMoveSequence(ctx, tx, workspace, owner, source)
+	p.next, p.ready = next, err == nil
+	return err
 }
 
 func (p *commentActionResolveProfile) inputs(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource) (domain.Bootstrap, error) {

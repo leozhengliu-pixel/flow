@@ -34,7 +34,7 @@ func (s *SQLiteStore) invitationTeamPolicy(ctx context.Context, tx *sqlTx, ws do
 	if tx.dialect != "sqlite" {
 		lock = " FOR UPDATE"
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT team_id,user_id,role,origin FROM team_memberships WHERE workspace_id=? AND user_id IN (?,?) AND "+clause+" ORDER BY team_id,user_id"+lock, append([]any{ws.ID, actor, user}, args...)...)
+	rows, err := tx.QueryContext(ctx, "SELECT team_id,user_id,role,origin FROM team_memberships WHERE workspace_id=? AND user_id IN (?,?) AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "team_id,user_id")+lock, append([]any{ws.ID, actor, user}, args...)...)
 	if err != nil {
 		return data, asking, err
 	}
@@ -172,7 +172,7 @@ func (s *SQLiteStore) lockInvitationTeams(ctx context.Context, tx *sqlTx, data *
 		return err
 	}
 	clause, args := bindList("record_key", ids)
-	rows, err := tx.QueryContext(ctx, "SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teamSettings','teams') AND "+clause+" ORDER BY field,record_key"+lock, append([]any{data.Workspace.URLKey}, args...)...)
+	rows, err := tx.QueryContext(ctx, "SELECT field,record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teamSettings','teams') AND "+clause+" ORDER BY "+rowLockOrder(tx.dialect, "field,record_key")+lock, append([]any{data.Workspace.URLKey}, args...)...)
 	if err != nil {
 		return err
 	}

@@ -419,11 +419,11 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 	}
 	var previous json.RawMessage
 	if useWebhook {
-		previous = aggregatePreviousValues(before, after, aggregate)
+		previous = aggregatePreviousValuesRef(before, after, eventAggregateRef(eventType, aggregate))
 	}
 	event := domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: payloadRaw,
 		PreviousValues: previous, CreatedAt: time.Now().UTC()}
-	realtime := enrichRealtimePayload(payloadRaw, aggregateJSONValue(after, aggregate), eventType)
+	realtime := enrichRealtimePayload(payloadRaw, aggregateJSONValueRef(after, eventAggregateRef(eventType, aggregate)), eventType)
 	viewer := s.DefaultViewer()
 	if viewer.ID == "" {
 		viewer = after.Viewer
@@ -456,12 +456,12 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		}
 		defer publication.Close()
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitOrMark(tx, workspace); err != nil {
 		return err
 	}
 	if publication != nil {
 		if err := publication.Install(); err != nil {
-			return err
+			s.noteMissedInstall(ctx, workspace, err)
 		}
 	} else if !s.BoundedMetadataEnabled() {
 		s.installLegacyAgentPoint(workspace, after, tx, stamp)

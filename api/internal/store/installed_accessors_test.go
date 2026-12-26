@@ -46,7 +46,10 @@ func TestInstalledAccessorsSurviveReload(t *testing.T) {
 	answers := func(s *SQLiteStore) map[string]string {
 		result := map[string]string{}
 		for _, ref := range []struct{ id, token string }{{cycleID, token}, {cycleID, "wrong"}, {"missing", token}} {
-			cycle, found := s.CycleForCalendar(ref.id, ref.token)
+			cycle, found, err := s.CycleForCalendar(t.Context(), ref.id, ref.token)
+			if err != nil {
+				t.Fatal(err)
+			}
 			result["CycleForCalendar "+ref.id+" "+ref.token] = fmt.Sprint(found, encode(cycle))
 		}
 		for _, key := range []string{workspace, "", workspace + "-missing"} {
@@ -73,6 +76,8 @@ func TestInstalledAccessorsSurviveReload(t *testing.T) {
 		result["legacyAuditLogPending"] = fmt.Sprint(pending)
 		return result
 	}
+	// Keep the same selection even when the database holds other fixtures.
+	f.setLastWorkspaceKey(workspace)
 	warm := answers(f.SQLiteStore)
 	for _, key := range []string{"CycleForCalendar " + cycleID + " " + token, "DocumentByID " + workspace + " " + documentID, "ProjectByID " + workspace + " " + projectID} {
 		if !strings.HasPrefix(warm[key], "true") {
@@ -87,12 +92,35 @@ func TestInstalledAccessorsSurviveReload(t *testing.T) {
 	if !strings.Contains(warm["TrashSnapshot "+workspace], trashID) {
 		t.Fatalf("installed fixture lacks the trash entry: %s", warm["TrashSnapshot "+workspace])
 	}
+	for _, key := range []string{"TrashSnapshot " + workspace, "DocumentByID " + workspace + " " + documentID, "ProjectByID " + workspace + " " + projectID} {
+		if warm[strings.Replace(key, workspace, "", 1)] != warm[key] {
+			t.Fatalf("default workspace lookup differs from %s", key)
+		}
+	}
 	for _, stage := range []string{"warm", "reloaded"} {
 		if stage == "reloaded" {
-			f.dropResidentWorkspace(workspace)
+			// Force a SQL rebuild without dropping the selected workspace.
+			original, err := f.retainMetadataLogicalSource(ctx, workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer original.Release()
+			original.behind.Store(true)
+			f.metadataResidency.forgetColdImage(workspace)
 			if err := f.ReloadAllWorkspaces(ctx); err != nil {
 				t.Fatal(err)
 			}
+			current, err := f.retainMetadataLogicalSource(ctx, workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer current.Release()
+			if current == original || current.behind.Load() {
+				t.Fatal("reload did not rebuild the installed source")
+			}
+		}
+		if got := f.DefaultWorkspaceKey(); got != workspace {
+			t.Fatalf("%s default workspace = %q, want %q", stage, got, workspace)
 		}
 		got := answers(f.SQLiteStore)
 		for key, want := range warm {

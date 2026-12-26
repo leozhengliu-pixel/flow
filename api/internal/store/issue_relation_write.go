@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"reflect"
@@ -27,19 +28,18 @@ func (s *SQLiteStore) mutateBoundedIssueRelation(ctx context.Context, workspace,
 
 // This follows mutateIssueScope's relation-only selection: source, target, then
 // both stored parent chains. It shares its 64-level and 1000-record limits.
-func loadScopedIssueRelationRows(ctx context.Context, rows *issueMutationRows, records map[string]storedIssueRecord, payload any) error {
+func loadScopedIssueRelationRows(ctx context.Context, rows *issueMutationRows, ids []string, payload any) (map[string]storedIssueRecord, error) {
 	input, supported := payload.(domain.RelationCreateInput)
 	if !supported {
-		return fmt.Errorf("%w: unsupported relation input", ErrBoundedMetadataCoverage)
+		return nil, fmt.Errorf("%w: unsupported relation input", ErrBoundedMetadataCoverage)
 	}
-	target, err := rows.load(ctx, []string{input.RelatedIssueID}, true)
+	parent := input.Type == "parent_of" || input.Type == "sub_issue_of"
+	targets := append([]string{input.RelatedIssueID}, ids...)
+	records, err := rows.load(ctx, targets, !parent)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for id, row := range target {
-		records[id] = row
-	}
-	if input.Type == "parent_of" || input.Type == "sub_issue_of" {
+	if parent {
 		for depth := 0; ; depth++ {
 			var parents []string
 			for _, row := range records {
@@ -53,11 +53,11 @@ func loadScopedIssueRelationRows(ctx context.Context, rows *issueMutationRows, r
 				break
 			}
 			if depth == 64 {
-				return fmt.Errorf("issue ancestor limit exceeded")
+				return nil, fmt.Errorf("issue ancestor limit exceeded")
 			}
-			ancestors, err := rows.load(ctx, parents, true)
+			ancestors, err := rows.load(ctx, parents, false)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if len(ancestors) == 0 {
 				break
@@ -68,7 +68,41 @@ func loadScopedIssueRelationRows(ctx context.Context, rows *issueMutationRows, r
 		}
 	}
 	if len(records) > 1000 {
-		return fmt.Errorf("issue mutation scope exceeds 1000 records")
+		return nil, fmt.Errorf("issue mutation scope exceeds 1000 records")
+	}
+	if parent {
+		if err := lockDiscoveredIssues(ctx, rows, records); err != nil {
+			return nil, err
+		}
+	}
+	return records, nil
+}
+
+// The caller discovered these rows without locks. Take one sorted pass
+// before the callback and restart if any of its inputs changed.
+func lockDiscoveredIssues(ctx context.Context, rows *issueMutationRows, records map[string]storedIssueRecord) error {
+	if rows.tx.dialect == "sqlite" {
+		return nil
+	}
+	raw := make(map[string][]byte, len(records))
+	for id, record := range records {
+		raw[id] = record.raw
+	}
+	return lockIssuePreimages(ctx, rows.tx, rows.workspace, raw, rows.owner.reserve)
+}
+
+func lockIssuePreimages(ctx context.Context, tx *sqlTx, workspace string, raw map[string][]byte, reserve func(context.Context, uint64) error) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	locked, err := readIssueRows(ctx, tx, workspace, sortedKeys(raw), true, reserve)
+	if err != nil {
+		return err
+	}
+	for id, before := range raw {
+		if !bytes.Equal(before, locked[id]) {
+			return ErrConcurrentWrite
+		}
 	}
 	return nil
 }

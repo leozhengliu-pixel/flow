@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const documentBodyDeltaSchemaVersion = 41
@@ -90,6 +91,13 @@ func (s *SQLiteStore) RegisterDocumentBodyGeneration(ctx context.Context, worksp
 	return tx.Commit()
 }
 
+type documentBodySessionKey struct{}
+
+// WithDocumentBodySession binds a socket append to its live browser session.
+func WithDocumentBodySession(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, documentBodySessionKey{}, token)
+}
+
 type documentBodyReplacementKey struct{}
 
 type DocumentBodyReplacement struct{ RecordID, CollaborationID string }
@@ -123,6 +131,46 @@ func checkDocumentBodyReplacement(ctx context.Context, tx *sqlTx, workspace, id 
 	return ErrDocumentBodyGeneration
 }
 
+// DocumentSaveBodyGeneration can rule out a joined editor with a marker
+// alone. Admission excluded competing current slugs. The generation lookup
+// also searches earlier slugs of joined documents, even for another ID.
+func (s *SQLiteStore) DocumentSaveBodyGeneration(ctx context.Context, workspace, ref string, check DocumentSaveCheck) (DocumentBodyGeneration, error) {
+	if check.Epoch != "" && check.workspace == workspace && check.document == ref && !workspaceReadPinned(ctx) && !issueRecordSQLSnapshot(ctx) && s.unjoinedSaveID(ctx, check) {
+		return DocumentBodyGeneration{Workspace: workspace}, nil
+	}
+	return s.DocumentBodyGenerationForRef(ctx, workspace, ref)
+}
+
+func (s *SQLiteStore) unjoinedSaveID(ctx context.Context, check DocumentSaveCheck) bool {
+	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), check.workspace)
+	if err != nil {
+		return false
+	}
+	defer source.Release()
+	if source.behind.Load() || source.Stamp() != check.stamp {
+		return false
+	}
+	field, _, _ := metadataLogicalField("documents")
+	index, err := buildDocumentPointIndex(ctx, source.fields[field], nil, nil)
+	if err != nil || index == nil || len(index.byID[check.document]) != 1 {
+		return false
+	}
+	if _, alias := index.aliases[check.document]; alias {
+		return false
+	}
+
+	// Bind the absence of an alias to the marker's statement snapshot.
+	// The writer still checks for registration under the document lock.
+	coverage, args := recordJournalCoverageSQL(s.db, check.workspace)
+	query := `SELECT ` + metadataStampColumns + `,EXISTS(SELECT 1 FROM document_body_generations g
+		WHERE g.workspace_key=? AND g.record_id=?) FROM workspace_states WHERE ` + s.metadataRecordKeyEquals("workspace_key", "?") + ` AND (` + coverage + `)=0`
+	args = append([]any{check.workspace, cacheKindMetadata, check.workspace, check.document, check.workspace}, args...)
+	var stamp copyStamp
+	var joined bool
+	err = s.db.QueryRowContext(s.db.withCriticalReads(ctx), query, args...).Scan(&stamp.workspaceID, &stamp.revision, &joined)
+	return err == nil && stamp == check.stamp && !joined
+}
+
 // DocumentBodyGenerationForRef finds the active generation's join marker on
 // any replica, including before its first edit has reached the server.
 func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspace, ref string) (generation DocumentBodyGeneration, err error) {
@@ -132,6 +180,14 @@ func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspac
 		s.mu.RUnlock()
 	}
 	generation.Workspace = workspace
+	if !utf8.ValidString(ref) {
+		return generation, nil
+	}
+	// A seed can be large, and the alias query visits joined documents.
+	// Keep both on the ordinary pool even for a caller with a short read context.
+	if s.db.criticalPool(ctx) != nil {
+		ctx = context.WithValue(ctx, criticalReadKey{}, (*sqlDatabase)(nil))
+	}
 	const joins = ` FROM document_body_generations g JOIN workspace_metadata_records d ON
 		d.workspace_key=g.workspace_key AND d.field='documents' AND d.record_key=g.record_id`
 	current := `g.workspace_key=? AND g.collaboration_id=COALESCE(NULLIF(` + s.jsonText("d.data", "collaborationId") + `,''),g.record_id)`
@@ -140,10 +196,10 @@ func (s *SQLiteStore) DocumentBodyGenerationForRef(ctx context.Context, workspac
 	if errors.Is(err, sql.ErrNoRows) {
 		// The alias catalog is optional. Only inspect documents with a joined
 		// generation, and let the mutation resolve the canonical ID again.
-		slug := s.jsonText("d.data", "slugId")
+		slug := s.documentSlugMatch("d.data")
 		alias := s.searchJSONArrayMember("d.data", "previousSlugIds")
-		err = s.db.QueryRowContext(ctx, lookup+` AND (`+slug+`=? OR `+alias+`)
-			ORDER BY CASE WHEN `+slug+`=? THEN 0 ELSE 1 END,d.collection_order LIMIT 1`, workspace, ref, ref, ref).
+		err = s.db.QueryRowContext(ctx, lookup+` AND (`+slug+` OR `+alias+`)
+			ORDER BY CASE WHEN `+slug+` THEN 0 ELSE 1 END,d.collection_order LIMIT 1`, workspace, ref, ref, ref).
 			Scan(&generation.RecordID, &generation.CollaborationID, &generation.Seed)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -185,14 +241,24 @@ func (s *SQLiteStore) AppendDocumentBodyDelta(ctx context.Context, workspace, re
 	if err := requireDocumentCommitDurability(ctx, tx); err != nil {
 		return false, err
 	}
+	lock := s.documentBodyReadLock()
+	if lock != "" && !strings.Contains(epoch, ":revision:") {
+		if err := lockDocumentJournalMode(ctx, tx); err != nil {
+			return false, err
+		}
+	}
+	var deadline time.Time
+	if token, ok := ctx.Value(documentBodySessionKey{}).(string); ok {
+		deadline, err = lockSessionLifetime(ctx, tx, workspace, token, actor)
+		if err != nil {
+			return false, err
+		}
+	}
 	if err := s.checkDocumentBodyGeneration(ctx, tx, workspace, record, update.DocumentID); err != nil {
 		return false, err
 	}
-	if lock := s.documentBodyReadLock(); lock != "" {
-		// Match the document-then-policy ordering of checkpoint writes. A
-		// shared lock lets editors append concurrently and fences revocation
-		// through commit. SQLite rejects a write from a stale read snapshot.
-		if err := s.lockDocumentBodyEpoch(ctx, tx, workspace, epoch, lock); err != nil {
+	if lock != "" {
+		if err := s.lockBodyPolicy(ctx, tx, workspace, epoch, lock); err != nil {
 			return false, err
 		}
 	}
@@ -230,7 +296,8 @@ func (s *SQLiteStore) AppendDocumentBodyDelta(ctx context.Context, workspace, re
 		update.ID, workspace, update.DocumentID, update.ClientID, update.Data, createdAt); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	err = tx.commitChecked(nil, func() error { return checkDocumentDeadline(deadline) })
+	return tx.commitStarted, err
 }
 
 func (s *SQLiteStore) documentBodyReadLock() string {
@@ -255,6 +322,15 @@ func (s *SQLiteStore) checkDocumentBodyGeneration(ctx context.Context, tx *sqlTx
 }
 
 func (s *SQLiteStore) lockDocumentBodyEpoch(ctx context.Context, tx *sqlTx, workspace, epoch, lock string) error {
+	if !strings.Contains(epoch, ":revision:") {
+		if err := lockDocumentJournalMode(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return s.lockBodyPolicy(ctx, tx, workspace, epoch, lock)
+}
+
+func (s *SQLiteStore) lockBodyPolicy(ctx context.Context, tx *sqlTx, workspace, epoch, lock string) error {
 	if strings.Contains(epoch, ":revision:") {
 		// Unjournaled databases advance the metadata revision on policy writes.
 		rows, err := tx.QueryContext(ctx, `SELECT revision FROM workspace_cache_revisions WHERE workspace_key=? AND kind=?`+lock, workspace, cacheKindMetadata)
@@ -266,13 +342,6 @@ func (s *SQLiteStore) lockDocumentBodyEpoch(ctx context.Context, tx *sqlTx, work
 		}
 		return rows.Err()
 	}
-	var mode string
-	if err := tx.QueryRowContext(ctx, `SELECT generation FROM record_journal_mode WHERE id=1 AND enabled=1`+lock).Scan(&mode); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrResourceAccessChanged
-		}
-		return err
-	}
 	var workspaceID string
 	if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&workspaceID); err != nil {
 		return err
@@ -281,7 +350,9 @@ func (s *SQLiteStore) lockDocumentBodyEpoch(ctx context.Context, tx *sqlTx, work
 	query := `SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?` + lock
 	err := tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES(?,0) ON CONFLICT DO NOTHING`, workspaceID); err != nil {
+		a := newSmallRecordAttempt(s, tx, nil, workspace, copyStamp{workspaceID: workspaceID}, nil)
+		exclusive := lock != "" && lock == a.lock
+		if err := a.reserveAuthorizationEpoch(ctx, exclusive); err != nil {
 			return err
 		}
 		err = tx.QueryRowContext(ctx, query, workspaceID).Scan(&locked)
@@ -291,6 +362,17 @@ func (s *SQLiteStore) lockDocumentBodyEpoch(ctx context.Context, tx *sqlTx, work
 
 type DocumentBodyDeltaHead struct {
 	Workspace, RecordID, CollaborationID string
+}
+
+// DocumentBodyFoldSeed reads the exact generation named by the receipts,
+// even when the document is now stored in the workspace row.
+func (s *SQLiteStore) DocumentBodyFoldSeed(ctx context.Context, head DocumentBodyDeltaHead) ([]byte, error) {
+	var seed []byte
+	err := s.db.QueryRowContext(ctx, "SELECT seed FROM document_body_generations WHERE workspace_key=? AND record_id=? AND collaboration_id=?", head.Workspace, head.RecordID, head.CollaborationID).Scan(&seed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return seed, err
 }
 
 // DueDocumentBodyDeltas is a bounded sweep over the durable pending index.

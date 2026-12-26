@@ -84,6 +84,11 @@ func (p *legacyMetadataWritePlan) writeLargeRow(ctx context.Context, f *legacyMe
 	if err != nil {
 		return true, err
 	}
+	if name == "projects" {
+		if err := p.tx.checkProjectWriter(ctx, p.workspace); err != nil {
+			return true, err
+		}
+	}
 	// The row itself is one literal statement: chunked SQL appends rewrite
 	// the growing value per chunk (quadratic in the row). Its bytes, the
 	// offload rewrite and the dialect text and driver bind copies of the
@@ -212,6 +217,9 @@ func (p *legacyMetadataWritePlan) largeRowHooks(ctx context.Context, owner *Reso
 		}
 	}
 	if name == "projects" {
+		if err := p.tx.checkProjectWriter(ctx, p.workspace); err != nil {
+			return err
+		}
 		raw, err := largeRowMembers(ctx, owner, fields, largeRowHookMembers[name])
 		if err != nil {
 			return err

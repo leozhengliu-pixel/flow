@@ -79,7 +79,7 @@ func TestNotificationMailRefreshKeepsRetrying(t *testing.T) {
 			t.Fatal(err)
 		}
 		failure := &notificationAccessError{errors.New("busy")}
-		s.finishNotificationEmail(p.workspace, claim, "failed", failure.Error(), failure)
+		s.finishNotificationEmail(t.Context(), p.workspace, claim, "failed", failure.Error(), failure)
 	}
 	if got := p.delivery(t, "notice"); got.Status != "failed" || got.Attempts != 1 || got.NextAttemptAt == nil {
 		t.Fatalf("mail after repeated updates = %+v", got)

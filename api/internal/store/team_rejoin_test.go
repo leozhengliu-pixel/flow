@@ -2,9 +2,11 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func TestTeamRejoinUsesCurrentParents(t *testing.T) {
@@ -121,5 +123,118 @@ func TestApplicationTeamParents(t *testing.T) {
 		if !teamVisible(&policy, index, child, app.UserID, "app") || teamVisible(&policy, index, parent, app.UserID, "app") {
 			t.Error("expected only the granted team to be visible")
 		}
+	}
+}
+
+func TestTeamMembershipAfterPeerRename(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, config)
+	ctx := WithColdWork(ContextWithActor(t.Context(), f.data.Viewer), "rename workspace")
+	old := idgen.New("before-")
+	data, err := f.CreateWorkspace(ctx, "Membership", old, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := data.Workspace.ID
+	const child, parent = "member-child", "member-parent"
+	createScopedTeam(t, f.SQLiteStore, old, child)
+	createScopedTeam(t, f.SQLiteStore, old, parent)
+	user := parentFixtureMember(t, scaleFixture{f.SQLiteStore, data}, "member")
+	app, err := f.InstallApplication(ctx, old, domain.ApplicationInstallation{
+		ClientID: "agent-" + ws, Name: "Team agent", InstalledBy: f.data.Viewer.ID, Active: true,
+		Scopes: []string{"read"}, TeamIDs: []string{child},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetTeamMembership(ctx, ws, child, app.UserID, "member", false); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	directory, err := OpenDatabaseContext(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+	next := data.Workspace
+	next.URLKey = idgen.New("after-")
+	if _, err := f.UpdateWorkspace(ctx, old, next); err != nil {
+		t.Fatal(err)
+	}
+	defer f.DeleteWorkspace(ctx, next.URLKey)
+	patchTeamParent(t, f.SQLiteStore, next.URLKey, child, parent)
+	if err := peer.SetTeamMembership(ctx, ws, child, app.UserID, "member", true); err != nil {
+		t.Errorf("granted team: %v", err)
+	}
+	if err := peer.SetTeamMembership(ctx, ws, child, user, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := originOf(t, peer, ws, parent, user); !ok {
+		t.Error("missing parent membership")
+	}
+	if err := peer.SetTeamMembership(ctx, ws, child, user, "member", false); err != nil {
+		t.Fatal(err)
+	}
+	var events int
+	if err := f.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='team_member.cleaned_up' AND aggregate_id=?", ws, eventAggregateKey(child)).Scan(&events); err != nil || events != 2 {
+		t.Fatalf("cleanup events: %d, want 2: %v", events, err)
+	}
+	joined := parentFixtureMember(t, scaleFixture{directory, data}, "joined")
+	source, ok := directory.memberDirectorySource(ctx, next.URLKey)
+	if !ok || !slices.ContainsFunc(source.Users, func(u domain.User) bool { return u.ID == joined }) {
+		t.Error("missing member in renamed workspace directory")
+	}
+	var published string
+	peer.SetRealtimeSink(func(key string, event domain.RealtimeEvent) {
+		if event.Type == "workspace_member.suspended" {
+			published = key
+		}
+	})
+	if err := peer.SuspendMember(ctx, ws, user); err != nil || published != next.URLKey {
+		t.Fatalf("suspension published to %q: %v", published, err)
+	}
+}
+
+func TestTeamRemovalAfterWorkspaceDeletion(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := ContextWithActor(t.Context(), f.data.Viewer)
+	key := idgen.New("removed-")
+	data, err := f.CreateWorkspace(ctx, "Membership", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := false
+	defer func() {
+		if !deleted {
+			_ = f.DeleteWorkspace(ctx, key)
+		}
+	}()
+	ws, team := data.Workspace.ID, data.Teams[0].ID
+	user := parentFixtureMember(t, scaleFixture{f.SQLiteStore, data}, "member")
+	if err := f.SetTeamMembership(ctx, ws, team, user, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	removing := false
+	observe := WithSQLStatementObserver(ctx, func(q string) {
+		if q == "DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?" {
+			removing = true
+		}
+		if removing && !deleted && q == "SELECT workspace_key FROM workspace_states WHERE workspace_id=?" {
+			if _, found := originOf(t, f.SQLiteStore, ws, team, user); found {
+				t.Fatal("removal has not committed")
+			}
+			if err := f.DeleteWorkspace(ctx, key); err != nil {
+				t.Fatal(err)
+			}
+			deleted = true
+		}
+	})
+	result, err := f.ChangeTeamMembership(observe, TeamMembershipChangeRequest{WorkspaceID: ws, TeamID: team, UserID: user})
+	if !deleted || err != nil || len(result.Changes) != 1 || result.Changes[0].Action != domain.TeamMemberRemoved {
+		t.Fatalf("deleted=%t changes=%d err=%v", deleted, len(result.Changes), err)
 	}
 }

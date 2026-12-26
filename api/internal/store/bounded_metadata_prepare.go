@@ -52,7 +52,16 @@ func (s *SQLiteStore) loadStartupMetadata(ctx context.Context) error {
 		if err := s.admitStartupWorkspaces(ctx); err != nil {
 			return err
 		}
-		return checkMetadataSpoolSpace(s.metadataResidency.startupSpoolReserve())
+		// Only startup and creation establish the initial local history.
+		// A later reload can overlap a commit, even for an absent key.
+		r := s.metadataResidency
+		r.mu.Lock()
+		r.localHeads = make(map[string]localMetadataHead, len(r.stamps))
+		for key, stamp := range r.stamps {
+			r.localHeads[key] = localMetadataHead{minimum: stamp}
+		}
+		r.mu.Unlock()
+		return checkMetadataSpoolSpace(r.startupSpoolReserve())
 	})
 	if err == nil {
 		applyMetadataMemoryPlan()
@@ -167,9 +176,13 @@ func (s *SQLiteStore) prepareStartupMetadata(ctx context.Context) (bool, error) 
 // Check durable journal gaps before running any repair.
 func (s *SQLiteStore) recordJournalStartupPending(ctx context.Context) (bool, error) {
 	var pending bool
+	workspaces := "FROM workspace_states w WHERE " + s.recordJournalWorkspaceMarkersSQL()
+	if s.dialect == "mysql" {
+		workspaces = s.mysqlJournalMarkerWorkspacesSQL("")
+	}
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM record_journal_coverage)
 		OR EXISTS(SELECT 1 FROM record_journal_dirty)
-		OR EXISTS(SELECT 1 FROM workspace_states w WHERE `+s.recordJournalWorkspaceMarkersSQL()+`)`).Scan(&pending)
+		OR EXISTS(SELECT 1 `+workspaces+`)`).Scan(&pending)
 	return pending, err
 }
 
@@ -252,7 +265,7 @@ func (s *SQLiteStore) boundedMetadataReadiness(ctx context.Context, result *Boun
 	}
 	result.Uncovered = []RecordJournalUncovered{}
 	if result.UncoveredWorkspaces > 0 {
-		keys, err := queryStrings(ctx, s.db, s.recordJournalUncoveredSQL("")+` ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
+		keys, err := s.recordJournalReadinessKeys(ctx)
 		if err != nil {
 			return err
 		}
@@ -266,6 +279,10 @@ func (s *SQLiteStore) boundedMetadataReadiness(ctx context.Context, result *Boun
 	}
 	result.Ready = result.IncompleteCollections == 0 && result.UncoveredWorkspaces == 0
 	return nil
+}
+
+func (s *SQLiteStore) recordJournalReadinessKeys(ctx context.Context) ([]string, error) {
+	return queryStrings(ctx, s.db, s.recordJournalUncoveredSQL("")+` ORDER BY 1 LIMIT `+fmt.Sprint(uncoveredReportLimit))
 }
 
 func (s *SQLiteStore) recordJournalUncovered(ctx context.Context, workspace string) (RecordJournalUncovered, error) {

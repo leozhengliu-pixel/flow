@@ -53,3 +53,26 @@ func (s *SQLiteStore) AwaitMetadataRead(ctx context.Context, d *MetadataReadDema
 	}
 	return s.awaitMetadataWork(ctx, d.demand, deadline)
 }
+
+// MetadataReadRoom lets the event dispatcher wait for several ordinary
+// reads on one budget. A nil channel means ready. A demand that cannot
+// fit even alone has no reason to wait.
+func (s *SQLiteStore) MetadataReadRoom(d *MetadataReadDemand) (changed <-chan struct{}, possible bool) {
+	if d == nil || s == nil || s.metadataResidency == nil {
+		return nil, false
+	}
+	d.demand.mu.Lock()
+	need, readNeed, split := d.demand.need, d.demand.readNeed, d.demand.split
+	d.demand.mu.Unlock()
+	b := s.metadataResidency.work
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// A parser and its snapshot must fit together without the solo exception.
+	if need <= 0 || need > b.limit || split && readNeed > b.limit-b.reserve() {
+		return nil, false
+	}
+	if fit, _ := b.admits(readNeed, workRead); fit && need <= b.limit-b.used && (!split || readNeed <= b.readRoom()) {
+		return nil, true
+	}
+	return b.changed, true
+}

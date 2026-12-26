@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -484,5 +485,53 @@ func TestMetadataUpdateParentReadsThePrefix(t *testing.T) {
 		if parent, item := metadataUpdateParent(raw); parent != test.parent || item != test.item {
 			t.Errorf("metadataUpdateParent(%s) = %q, %v", raw, parent, item)
 		}
+	}
+}
+
+func TestMetadataInlineExplicitImage(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	before := cloneBootstrap(f.data)
+	before.Labels = []domain.IssueLabel{{ID: "explicit", Name: "Original"}}
+	writeFullMetadata(t, f.SQLiteStore, ws, before)
+	for _, changed := range []bool{false, true} {
+		if changed {
+			peer := cloneBootstrap(before)
+			peer.Labels[0].Name = "Updated"
+			writeFullMetadata(t, f.SQLiteStore, ws, peer)
+		}
+		after := cloneBootstrap(before)
+		after.Labels = append(after.Labels, after.Labels[0])
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.writeWorkspaceMetadataDelta(ctx, tx, ws, before, &after)
+		tx.Rollback()
+		if changed && !errors.Is(err, ErrConcurrentWrite) || !changed && err != nil {
+			t.Fatalf("peer changed=%t: %v", changed, err)
+		}
+	}
+}
+
+func TestMetadataInlineDuplicateProjects(t *testing.T) {
+	f, _, ws := coldIncrementalFixture(t)
+	if before := scaleIssuePhysical(t, f.SQLiteStore, ws, "projects"); before.Shape != "array" || len(before.Rows) == 0 {
+		t.Fatal("expected stored project rows")
+	}
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := f.MutateWorkspace(ctx, ws, "test.project_conversion", "", nil, func(data *domain.Bootstrap) error {
+		data.Projects = []domain.Project{{ID: "shared", Name: "First"}, {ID: "shared", Name: "Second"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	field := scaleIssuePhysical(t, f.SQLiteStore, ws, "projects")
+	if field.Shape != "" || len(field.Rows) != 0 {
+		t.Fatal("project conversion left split rows")
+	}
+	got := scaleIssueStoredProjects(t, field)
+	if len(got) != 2 || got[0].ID != "shared" || got[1].ID != "shared" || got[0].Name != "First" || got[1].Name != "Second" {
+		t.Fatal("expected both project occurrences in order")
 	}
 }

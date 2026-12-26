@@ -306,6 +306,10 @@ type metadataCatalogCustomers struct {
 }
 
 func (s *SQLiteStore) ReadMetadataCatalogProjectPage(ctx context.Context, query ProjectRecordQuery, q PageRequest) (RecordPage, error) {
+	return s.readCatalogProjectPage(ctx, query, q, nil)
+}
+
+func (s *SQLiteStore) readCatalogProjectPage(ctx context.Context, query ProjectRecordQuery, q PageRequest, policy *resourceAccessPolicy) (RecordPage, error) {
 	filter := struct {
 		ProjectRecordQuery
 		CustomerDigest string
@@ -316,7 +320,7 @@ func (s *SQLiteStore) ReadMetadataCatalogProjectPage(ctx context.Context, query 
 		return RecordPage{}, err
 	}
 	q.Kind, q.Filter = "projects", string(raw)
-	return s.readMetadataCatalogPage(ctx, query.Workspace, q, &query)
+	return s.readMetadataCatalogPage(ctx, query.Workspace, q, &query, policy)
 }
 
 func metadataCatalogCustomerDigest(summaries map[string]*ProjectCustomerSummary) string {
@@ -344,8 +348,8 @@ func metadataCatalogCustomerDigest(summaries map[string]*ProjectCustomerSummary)
 
 func (s *SQLiteStore) MetadataCatalogStatus(ctx context.Context, workspace, kind string) (MetadataCatalogStatus, error) {
 	status := MetadataCatalogStatus{Shadow: true}
-	var phase int
-	err := s.db.QueryRowContext(ctx, `SELECT phase,revision FROM metadata_catalog_collections WHERE workspace_key=? AND field=?`, workspace, kind).Scan(&phase, &status.Revision)
+	phase, revision, _, err := s.catalogPageStamp(ctx, s.db, workspace, kind)
+	status.Revision = revision
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil
 	}
@@ -359,10 +363,10 @@ func (s *SQLiteStore) MetadataCatalogStatus(ctx context.Context, workspace, kind
 // currently support unfiltered summary pages. No canonical body is fetched.
 // Public access-bound tokens and field redaction belong to resource access/sync authorization.
 func (s *SQLiteStore) ReadMetadataCatalogPage(ctx context.Context, workspace string, q PageRequest) (RecordPage, error) {
-	return s.readMetadataCatalogPage(ctx, workspace, q, nil)
+	return s.readMetadataCatalogPage(ctx, workspace, q, nil, nil)
 }
 
-func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace string, q PageRequest, projectQuery *ProjectRecordQuery) (RecordPage, error) {
+func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace string, q PageRequest, projectQuery *ProjectRecordQuery, policy *resourceAccessPolicy) (RecordPage, error) {
 	page := RecordPage{Items: []MetadataRecord{}}
 	limit, budget, err := metadataPageLimits(q)
 	if err != nil {
@@ -406,7 +410,7 @@ func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace str
 			return page, err
 		}
 	}
-	err = tx.QueryRowContext(ctx, `SELECT phase,revision,omissions FROM metadata_catalog_collections WHERE workspace_key=? AND field=?`, workspace, q.Kind).Scan(&phase, &page.Revision, &omissions)
+	phase, page.Revision, omissions, err = s.catalogPageStamp(ctx, tx, workspace, q.Kind)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (phase != 2 || q.Kind == "projects" && omissions > 0) {
 		return page, ErrMetadataCatalogGap
 	}
@@ -469,7 +473,7 @@ func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace str
 			// The canonical helper is the oracle for nil/empty team scopes,
 			// legacy slugs, negation, milestone names and customer filters.
 			query.Cursor, query.Limit, query.IncludeTotal = "", 1, false
-			if len(filterProjectDirectory([]domain.Project{project}, query).Items) == 0 {
+			if !canReadProjectRecord(policy, project) || len(filterProjectDirectory([]domain.Project{project}, query).Items) == 0 {
 				last = position
 				continue
 			}
@@ -497,7 +501,7 @@ func (s *SQLiteStore) readMetadataCatalogPage(ctx context.Context, workspace str
 		page.Items = append(page.Items, item)
 		last = position
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return page, err
 	}
 	if page.HasMore {
@@ -585,4 +589,9 @@ func metadataRecordLabel(kind, id string) string {
 		return kind
 	}
 	return kind + "/" + id
+}
+
+func (s *SQLiteStore) catalogPageStamp(ctx context.Context, reader metadataRowReader, workspace, kind string) (phase int, revision string, omissions int64, err error) {
+	err = reader.QueryRowContext(ctx, `SELECT phase,revision,omissions FROM metadata_catalog_collections WHERE workspace_key=? AND field=?`, workspace, kind).Scan(&phase, &revision, &omissions)
+	return
 }

@@ -49,7 +49,14 @@ type sessionTouchScaleConn struct {
 
 var errScaleAuthRead = errors.New("injected authentication read failure")
 
+type beforeSessionBeginKey struct{}
+
 func (c *sessionTouchScaleConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if before, ok := ctx.Value(beforeSessionBeginKey{}).(func() error); ok {
+		if err := before(); err != nil {
+			return nil, err
+		}
+	}
 	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 }
 

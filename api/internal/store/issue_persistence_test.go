@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 func scaleIssuePersistenceFixture(t *testing.T, projects []domain.Project, documents []domain.Document) (scaleFixture, domain.Issue) {
@@ -235,12 +236,6 @@ func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
 				})
 				prior := scaleIssuePhysical(t, repo, workspace, "projects").Rows[1].Raw
 				issues = append(issues, scaleIssuePersistenceUpdate(t, repo, workspace, issue, true))
-				state := scaleIssuePhysical(t, repo, workspace, "projects")
-				if string(prior) != string(state.Rows[1].Raw) {
-					t.Fatal("unrelated project row changed")
-				}
-				physical = append(physical, state)
-				native = append(native, scaleIssueNative(t, repo, workspace, "projects"))
 				outputs := map[string][]json.RawMessage{}
 				rows, err := f.db.QueryContext(t.Context(), `SELECT kind,data FROM workspace_content_records WHERE workspace_key=? AND kind IN ('activity','notification','delivery') ORDER BY kind,id`, workspace)
 				if err != nil {
@@ -288,6 +283,15 @@ func TestScaleIssuePersistenceSplitBusiness(t *testing.T) {
 				encoded, _ = json.Marshal(content)
 				outputs["issue-search"] = []json.RawMessage{encoded}
 				effects = append(effects, outputs)
+				if repo.BoundedMetadataEnabled() {
+					runProjectProgressFixture(t, repo, workspace)
+				}
+				state := scaleIssuePhysical(t, repo, workspace, "projects")
+				if string(prior) != string(state.Rows[1].Raw) {
+					t.Fatal("unrelated project row changed")
+				}
+				physical = append(physical, state)
+				native = append(native, scaleIssueNative(t, repo, workspace, "projects"))
 				if bounded && (repo.WorkspaceMetadataDecodes() != 0 || repo.MetadataWorkUsedForTesting() != 0) {
 					t.Fatal("bounded writer decoded full metadata or leaked work")
 				}
@@ -392,6 +396,12 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					if err == nil {
 						publication, err = repo.persistSelectedIssueMetadata(ctx, tx, workspace, selected, []domain.Issue{issue}, []domain.Issue{updated}, updatedDocuments, inputs)
 					}
+					if err == nil && len(tx.progressJobs) > 0 {
+						_, err = insertDomainEvent(ctx, tx, domainEventRow{
+							ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: issue.ID, Payload: []byte("{}"),
+							CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), WorkspaceID: f.data.Workspace.ID, WorkspaceKey: workspace,
+						})
+					}
 					if err == nil {
 						err = tx.Commit()
 					}
@@ -405,6 +415,9 @@ func TestScaleIssuePersistenceDocumentChaining(t *testing.T) {
 					repo.writeMu.Unlock()
 					if err != nil {
 						t.Fatal("document/progress transaction failed", reload, err)
+					}
+					if !inlineProjects {
+						runProjectProgressFixture(t, repo, workspace)
 					}
 					projectRows := scaleIssuePhysical(t, repo, workspace, "projects")
 					storedProjects := scaleIssueStoredProjects(t, projectRows)
@@ -678,6 +691,13 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 			peak = max(peak, repo.MetadataWorkUsedForTesting())
 		})
 		scaleIssuePersistenceUpdate(t, repo, workspace, issue, false, ctx)
+		if repo.BoundedMetadataEnabled() {
+			prior := scaleIssuePhysical(t, repo, workspace, "projects")
+			if len(prior.Rows) != 1 || string(prior.Rows[0].Raw) != string(raw) {
+				t.Fatal("foreground issue update rewrote peer project")
+			}
+			runProjectProgressFixture(t, repo, workspace)
+		}
 		state := scaleIssuePhysical(t, repo, workspace, "projects")
 		physical = append(physical, state)
 		records := scaleIssueNative(t, repo, workspace, "projects").([]domain.Project)
@@ -697,8 +717,13 @@ func TestScaleIssuePersistenceCanonicalPeerRebase(t *testing.T) {
 			t.Fatal("peer-rebased source lost the committed stamp or leaked work", stamp, want, err)
 		}
 	}
-	if !reflect.DeepEqual(physical[0], physical[1]) || !reflect.DeepEqual(native[0], native[1]) || peak < len(body)*8 {
-		t.Fatal("peer rebase physical/native equality or row admission differs", peak)
+	if !reflect.DeepEqual(physical[0], physical[1]) || !reflect.DeepEqual(native[0], native[1]) {
+		t.Fatal("peer rebase physical/native equality differs")
+	}
+	// The synchronous rebase formerly admitted at least 8x the peer
+	// body. Issue writers must now fit below one copy of that body.
+	if peak == 0 || peak >= len(body) {
+		t.Fatal("foreground admission includes the canonical project body", peak)
 	}
 	t.Logf("selected_canonical_bytes=%d live_admission=%d", len(body), peak)
 }
@@ -758,5 +783,203 @@ func TestScaleIssuePersistenceCanonicalIdentityBoundary(t *testing.T) {
 	if !errors.Is(err, ErrBoundedMetadataCoverage) || readErr != nil || stored.Title != issue.Title ||
 		!reflect.DeepEqual(prior, scaleIssuePhysical(t, f.SQLiteStore, workspace, "projects")) || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("canonical identity mismatch was silently accepted or mutated", err, readErr)
+	}
+}
+
+func TestIssueProgressChecksEveryProject(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
+		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"}, {ID: "other", Name: "Other"},
+	}, nil)
+	ws := f.data.Workspace.URLKey
+	view := scaleIssuePersistenceView(t, f, true, false)
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "project.deleted", "destination", nil, func(data *domain.Bootstrap) error {
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" || p.ID == "other" })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise progress independently of the request's earlier reference locks.
+	tx, err := view.db.BeginTx(t.Context(), view.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	queued, err := view.deferIssueProgress(t.Context(), tx, ws, []string{issue.Project.ID, "destination", "other", "unknown"}, nil,
+		[]domain.Issue{{ID: issue.ID, Project: &domain.ProjectSummary{ID: "other"}}})
+	if queued || len(tx.progressJobs) != 0 {
+		t.Fatal("queued progress for a partial project set")
+	}
+	_ = tx.Rollback()
+	if !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("expected concurrent project change, got %v", err)
+	}
+	keys, ok := conflictedMetadataKeys(err)
+	want := []metadataRecordKey{{"projects", "destination"}, {"projects", "other"}}
+	if !ok || !slices.Equal(keys, want) {
+		t.Fatalf("refresh keys=%v, want %v", keys, want)
+	}
+	var project string
+	if err := f.db.QueryRowContext(t.Context(), "SELECT project_id FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID).Scan(&project); err != nil || project != issue.Project.ID {
+		t.Fatalf("stored project=%q err=%v", project, err)
+	}
+}
+
+func TestIssueReferenceKeyRefresh(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{
+		{ID: "p21-project", Name: "Selected"}, {ID: "destination", Name: "Destination"},
+	}, nil)
+	ws := f.data.Workspace.URLKey
+	ctx := WithColdWork(t.Context(), "workspace fixture")
+	if err := f.MutateWorkspace(ctx, ws, "cycles.seeded", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = append(data.Cycles, domain.Cycle{ID: "destination", TeamID: issue.Team.ID})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bounded := scaleIssuePersistenceView(t, f, true, false)
+	data, ok := f.BootstrapForContext(ctx, ws)
+	if !ok {
+		t.Fatal("missing workspace")
+	}
+	legacy := f.coldReceiver()
+	legacy.setWorkspaceLocked(ws, collectionMetadata(data))
+	if err := f.MutateWorkspace(ctx, ws, "references.removed", "", nil, func(data *domain.Bootstrap) error {
+		data.Cycles = slices.DeleteFunc(data.Cycles, func(c domain.Cycle) bool { return c.ID == "destination" })
+		data.Projects = slices.DeleteFunc(data.Projects, func(p domain.Project) bool { return p.ID == "destination" })
+		data.States = slices.DeleteFunc(data.States, func(s domain.WorkflowState) bool { return s.ID == "p21-completed" })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []*SQLiteStore{bounded, legacy} {
+		t.Run(fmt.Sprint("bounded=", view.BoundedMetadataEnabled()), func(t *testing.T) {
+			input := domain.IssueUpdateInput{CycleID: new("destination"), ProjectID: new("destination"), StateID: new("p21-completed")}
+			var locks []string
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.Contains(q, "record_key IN (?) ORDER BY") && len(args) == 3 {
+					locks = append(locks, fmt.Sprint(args[1])+q[strings.LastIndex(q, " "):])
+				}
+			})
+			calls := 0
+			_, err := view.UpdateIssueRecord(ctx, ws, issue.ID, &issue.Version, IssueMutationScope{Payload: input}, func(data *domain.Bootstrap, _ *domain.Issue) error {
+				calls++
+				if view.dialect != "sqlite" && (slices.ContainsFunc(data.Cycles, func(c domain.Cycle) bool { return c.ID == *input.CycleID }) ||
+					slices.ContainsFunc(data.Projects, func(p domain.Project) bool { return p.ID == *input.ProjectID }) ||
+					slices.ContainsFunc(data.States, func(s domain.WorkflowState) bool { return s.ID == *input.StateID })) {
+					t.Fatal("callback received a removed target")
+				}
+				return ErrInvalidValue
+			})
+			project := "projects SHARE"
+			if !view.BoundedMetadataEnabled() || !view.RecordJournalReady() {
+				project = "projects UPDATE"
+			}
+			want := []string{"cycles SHARE", project, "states SHARE", "cycles SHARE", project, "states SHARE"}
+			if view.dialect == "sqlite" {
+				want = nil
+			}
+			if calls != 1 || !errors.Is(err, ErrInvalidValue) || !slices.Equal(locks, want) {
+				t.Fatalf("calls=%d err=%v locks=%v, want %v", calls, err, locks, want)
+			}
+			// The missing project must not hide the original creation receipt.
+			var receipt string
+			projectLinkWrite(t, func(ctx context.Context) error {
+				ctx = WithIssueCreationKey(WithIssueRecordMutations(ContextWithActor(ctx, f.data.Viewer)), issue.ID)
+				create := domain.IssueCreateInput{Title: issue.Title, TeamID: issue.Team.ID, ProjectID: input.ProjectID}
+				return view.createIssueRecords(ctx, ws, create, func(data *domain.Bootstrap) (string, error) {
+					receipt = ""
+					for _, saved := range data.Issues {
+						if saved.ID == issue.ID {
+							receipt = saved.ID
+							return receipt, ErrNoMutation
+						}
+					}
+					return "", errors.New("missing creation receipt")
+				})
+			})
+			if receipt != issue.ID {
+				t.Fatal("did not replay the original creation")
+			}
+		})
+	}
+}
+
+func TestIssueExistingProjectProgressRead(t *testing.T) {
+	f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	view := scaleIssuePersistenceView(t, f, true, false)
+	reads := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.HasPrefix(q, "SELECT record_key,") && strings.Contains(q, "field='projects'") {
+			reads++
+			if strings.Contains(q, " FOR SHARE") || strings.Contains(q, " FOR UPDATE") {
+				t.Error("existing membership took a project row lock")
+			}
+		}
+	})
+	scaleIssuePersistenceUpdate(t, view, f.data.Workspace.URLKey, issue, false, ctx)
+	if reads != 1 {
+		t.Fatalf("progress reads=%d, want 1", reads)
+	}
+}
+
+func TestIssueCallbackCycleEdit(t *testing.T) {
+	for _, shape := range []string{"edit", "batch"} {
+		t.Run(shape, func(t *testing.T) {
+			f, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+			ws := f.data.Workspace.URLKey
+			cycle := domain.Cycle{ID: "current-cycle", TeamID: issue.Team.ID, Status: "current"}
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "cycles.seeded", "", nil, func(data *domain.Bootstrap) error {
+				data.Cycles = append(data.Cycles, cycle)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := scaleIssuePersistenceView(t, f, true, false)
+			input := domain.IssueUpdateInput{StateID: new("p21-completed")}
+			assign := func(data *domain.Bootstrap, target *domain.Issue) error {
+				target.State = domain.WorkflowState{ID: *input.StateID, TeamID: issue.Team.ID, Type: "completed", Name: "Completed"}
+				target.CycleID = &cycle.ID
+				return nil
+			}
+			write := func() error {
+				if shape == "batch" {
+					return runIssueBatchTarget(t, view, ws, issue.ID, input, func(data *domain.Bootstrap) error {
+						return assign(data, &data.Issues[0])
+					})
+				}
+				_, err := view.UpdateIssueRecord(t.Context(), ws, issue.ID, &issue.Version, IssueMutationScope{Payload: input}, assign)
+				return err
+			}
+			if f.dialect != "sqlite" {
+				writer := beginFenceTx(t, f.SQLiteStore)
+				var id string
+				if err := writer.QueryRowContext(t.Context(), "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='cycles' AND record_key=? FOR UPDATE", ws, cycle.ID).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				err := write()
+				if releaseErr := writer.Rollback(); releaseErr != nil {
+					t.Fatal(releaseErr)
+				}
+				if !errors.Is(err, ErrConcurrentWrite) || databaseLockWait(err) {
+					t.Fatalf("held cycle: %v", err)
+				}
+			}
+			if err := write(); err != nil {
+				t.Fatal(err)
+			}
+			var stored string
+			if err := f.db.QueryRowContext(t.Context(), "SELECT cycle_id FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID).Scan(&stored); err != nil || stored != cycle.ID {
+				t.Fatalf("stored cycle=%q err=%v", stored, err)
+			}
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if strings.Contains(q, "field='cycles' AND record_key=?") {
+					t.Error("unchanged cycle checked again")
+				}
+			})
+			_, err := view.UpdateIssueRecord(ctx, ws, issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: new("Renamed")}}, func(_ *domain.Bootstrap, target *domain.Issue) error { target.Title = "Renamed"; return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

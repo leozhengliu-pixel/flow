@@ -202,7 +202,7 @@ func legacyIntegrationFixture(t *testing.T, repo *SQLiteStore, workspace string)
 	t.Helper()
 	ctx := WithColdWork(t.Context(), "legacy integration fixture")
 	connectionID = "integration_slack_legacy"
-	if err := repo.MutateWorkspace(ctx, workspace, "integration.connected", connectionID, nil, func(data *domain.Bootstrap) error {
+	if err := repo.MutateWorkspace(ctx, workspace, "integration.updated", connectionID, nil, func(data *domain.Bootstrap) error {
 		data.IntegrationConnections = append(data.IntegrationConnections, domain.IntegrationConnection{ID: connectionID, Provider: "slack", Name: "Slack", Status: "connected", Config: map[string]string{}, Scopes: []string{}, Channels: []string{}})
 		return nil
 	}); err != nil {
@@ -334,4 +334,45 @@ func migratedIntegrationConnection(t *testing.T, repo *SQLiteStore, workspace, i
 	}
 	t.Fatal("connection missing after reload")
 	return domain.IntegrationConnection{}
+}
+
+// A secret names the workspace it was stored for. One stored by a request
+// without a workspace key belongs to its webhook or stream alone.
+func TestDeliverySecretWorkspace(t *testing.T) {
+	t.Setenv(connectorSecretKeyEnv, testSecretKey(1))
+	t.Setenv(connectorPreviousKeysEnv, "")
+	repo := openSecretTestStore(t)
+	ctx := t.Context()
+	var owner string
+	if err := repo.db.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, "test-workspace").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, key, delivery string
+		refused             bool
+	}{
+		{"same", "test-workspace", owner, false},
+		{"replaced", "test-workspace", "workspace-replaced", true},
+		{"removed", "gone-workspace", owner, true},
+		{"unnamed", "", owner, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := repo.SetAuditStreamSecret(ctx, test.key, "stream-"+test.name, "audit"); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.SetWebhookSigningSecret(ctx, "webhook:"+test.name, test.key, "hook"); err != nil {
+				t.Fatal(err)
+			}
+			delivery := WithDeliveryWorkspace(ctx, test.delivery)
+			audit, auditErr := repo.AuditStreamSecret(delivery, "stream-"+test.name)
+			hook, found, hookErr := repo.WebhookSigningSecret(delivery, "webhook:"+test.name)
+			if test.refused {
+				if !errors.Is(auditErr, ErrResourceAccessChanged) || !errors.Is(hookErr, ErrResourceAccessChanged) || audit != "" || hook != "" || found {
+					t.Fatalf("expected both refused, got %v and %v", auditErr, hookErr)
+				}
+			} else if auditErr != nil || hookErr != nil || audit != "audit" || hook != "hook" || !found {
+				t.Fatalf("expected both secrets, got %v and %v", auditErr, hookErr)
+			}
+		})
+	}
 }

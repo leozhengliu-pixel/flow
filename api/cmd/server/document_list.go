@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"reflect"
@@ -12,6 +13,11 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func pinnedDocumentList(r *http.Request) bool {
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	return pinned && r.URL.Path == "/api/documents"
+}
 
 func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *http.Request) {
 	_, _ = takePagedMetadata(r, workspaceKey(r), authUser(r).ID)
@@ -43,17 +49,26 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	defer read.Close()
 	policy := read.Data
 	policy.Documents = nil
-	filterBootstrapForAPIKey(&policy, r)
 	query := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
 	teamID := strings.TrimSpace(r.URL.Query().Get("teamId"))
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
-	visible := s.projectedDocumentVisibility(policy)
+	var visible func(domain.Document) bool
 	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-	project := directoryDocumentProjection(policy, key)
+	// Decide on the original headers while the viewer's parent links are
+	// intact. Only the selected occurrences need reference redaction.
+	teamOutside := false
+	if apiKeyTeamRestrictionSelected(key) {
+		roles := store.NewDocumentRoleEvaluator(policy, &key)
+		visible = func(doc domain.Document) bool { return roles.Role(doc) != "none" }
+		teamOutside = teamID != "" && !slices.Contains(key.TeamIDs, teamID)
+	} else {
+		visible = s.projectedDocumentVisibility(policy)
+	}
 	entries := slices.DeleteFunc(read.Entries, func(entry store.DocumentDirectoryEntry) bool {
-		document, ok := project(entry.Document)
-		return !ok || !visible(document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
+		document := entry.Document
+		return teamOutside || !visible(document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
 	})
+	project := directoryDocumentProjection(policy, key)
 	slices.SortStableFunc(entries, func(a, b store.DocumentDirectoryEntry) int {
 		return b.Document.UpdatedAt.Compare(a.Document.UpdatedAt)
 	})
@@ -66,9 +81,17 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	file, _ := newLegacySpool()
 	defer removeLegacySpool(file)
 	spool := &legacyResponseSpool{ResponseWriter: w, ctx: r.Context(), file: file}
-	spool.Header().Set("Content-Type", "application/json; charset=utf-8")
-	spool.WriteHeader(http.StatusOK)
-	buffer := bufio.NewWriterSize(spool, 32<<10)
+	var dst io.Writer = spool
+	var pending *resourceConnectionSpool
+	if pinnedDocumentList(r) {
+		// Disk exhaustion must not publish even a prefix before reauthorization.
+		pending = &resourceConnectionSpool{file: file, reserve: func(size uint64) error { return read.Reserve(r.Context(), size) }}
+		dst = pending
+	} else {
+		spool.Header().Set("Content-Type", "application/json; charset=utf-8")
+		spool.WriteHeader(http.StatusOK)
+	}
+	buffer := bufio.NewWriterSize(dst, 32<<10)
 	ctx := hydratedSigningContext(r.Context(), spool)
 	err = func() error {
 		if err := buffer.WriteByte('['); err != nil {
@@ -121,8 +144,10 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				return err
 			}
 		}
-		if err := s.validateReadCredential(r); err != nil {
-			return err
+		if pending == nil {
+			if err := s.validateReadCredential(r); err != nil {
+				return err
+			}
 		}
 		if err := read.Validate(r.Context()); err != nil {
 			return err
@@ -132,6 +157,14 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 		}
 		return buffer.Flush()
 	}()
+	if pending != nil {
+		if err != nil {
+			documentDirectoryError(w, r, err)
+			return
+		}
+		s.writePinnedDocumentSpool(w, r, pending, read.Close, release)
+		return
+	}
 	read.Close()
 	releaseHydratedProducer(r.Context())
 	if err != nil || spool.err != nil || r.Context().Err() != nil {
@@ -148,6 +181,24 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	}
 }
 
+// The plain array and connection both finish encoding before the live
+// credential and epoch check. An epoch retry must be able to spend the
+// first attempt's transport, spool and metadata allowances.
+func (s *server) writePinnedDocumentSpool(w http.ResponseWriter, r *http.Request, spool *resourceConnectionSpool, closeRead, release func()) {
+	if len(spool.overflow) == 0 {
+		closeRead()
+	}
+	if !s.validateIssueRead(w, r, func() {
+		spool.overflow = nil
+		removeLegacySpool(spool.file)
+		closeRead()
+		release()
+	}) {
+		return
+	}
+	spool.send(w, r)
+}
+
 func documentDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
 	if authorizationDenied(err) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
@@ -159,26 +210,26 @@ func documentDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusServiceUnavailable, "Workspace snapshot is busy; retry later")
 }
 
-// Directory headers and loaded documents use the same already filtered
-// directory, so build the key scope and reference sets once for both passes.
+// Build the key's reference sets once without changing the viewer's directory.
 func directoryDocumentProjection(policy domain.Bootstrap, key domain.APIKey) func(domain.Document) (domain.Document, bool) {
 	if !apiKeyTeamRestrictionSelected(key) {
 		return func(doc domain.Document) (domain.Document, bool) { return doc, true }
 	}
-	teams := make(map[string]bool, len(key.TeamIDs))
-	for _, id := range key.TeamIDs {
-		teams[id] = true
-	}
+	teams := apiKeyTeamSet(key)
 	links := apiKeyDocumentLinkScope(policy, teams)
 	allowed := func(id string) bool { return teams[id] }
 	issues, projects := map[string]bool{}, map[string]bool{}
 	for _, issue := range policy.Issues {
-		issues[issue.ID] = true
+		if allowed(issue.Team.ID) {
+			issues[issue.ID] = true
+		}
 	}
 	for _, project := range policy.Projects {
-		projects[project.ID] = true
+		if slices.ContainsFunc(project.TeamIDs, allowed) {
+			projects[project.ID] = true
+		}
 	}
-	paged := policy.IssueCollectionPaged && len(policy.Issues) == 0
+	paged := policy.IssueCollectionPaged && len(issues) == 0
 	return func(doc domain.Document) (domain.Document, bool) {
 		if apiKeyDocumentOutOfTeams(key, teams, links, doc) {
 			return domain.Document{}, false

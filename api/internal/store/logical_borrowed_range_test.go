@@ -175,3 +175,141 @@ func TestLogicalBorrowedRangeReleasesOldDocumentIndex(t *testing.T) {
 		t.Fatalf("borrowed frame changed after releasing the source: %v", err)
 	}
 }
+
+// The index belongs to direct readers. A later generation can keep the
+// project bytes alive without retaining the prior generation's lookup maps.
+func TestLogicalBorrowedRangeReleasesOldProjectIndex(t *testing.T) {
+	ctx := t.Context()
+	before := documentProjectIndexBytes.Load()
+	source, err := captureMetadataLogicalSource(ctx, domain.Bootstrap{Projects: []domain.Project{{ID: "project", Name: "Original"}}}, copyStamp{workspaceID: "workspace"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	field, _, _ := metadataLogicalField("projects")
+	frame := source.fields[field]
+	index, err := buildDocumentProjectIndex(ctx, source, nil, nil, false)
+	if err != nil || index == nil {
+		t.Fatalf("project index: %v", err)
+	}
+	want := make([]byte, frame.size)
+	if _, err := frame.source.ReadAt(want, frame.offset); err != nil {
+		t.Fatal(err)
+	}
+	borrower := &metadataLogicalStorage{directory: t.TempDir(), refs: 1}
+	defer borrower.Release()
+	if borrowed, err := borrower.borrowAtLeast(frame.source, frame.offset, frame.size, 1); err != nil || !borrowed {
+		t.Fatalf("borrow: %v %v", borrowed, err)
+	}
+	if err := frame.source.Retain(); err != nil {
+		t.Fatal(err)
+	}
+	source.Release()
+	if frame.documentProjectIndex() != index || documentProjectIndexBytes.Load() != before+index.bytes {
+		t.Error("lost the live direct reader's index")
+	}
+	frame.source.Release()
+	if frame.documentProjectIndex() != nil || documentProjectIndexBytes.Load() != before {
+		t.Error("loan retained the old project index")
+	}
+	got := make([]byte, len(want))
+	if _, err := borrower.ReadAt(got, 0); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("borrowed project changed: %v", err)
+	}
+	borrower.Release()
+	if documentProjectIndexBytes.Load() != before {
+		t.Error("project index charge released twice")
+	}
+}
+
+// A reader may keep the middle frame intact while a younger frame
+// reborrows bytes from both it and its predecessor. Only the last direct
+// reader returning can sever the middle frame's link to the predecessor.
+func TestLogicalBorrowedRangeDirectReaderExit(t *testing.T) {
+	dir := t.TempDir()
+	frame := func() *metadataLogicalStorage {
+		s := &metadataLogicalStorage{directory: dir, refs: 1}
+		return s
+	}
+	store := func(s *metadataLogicalStorage, body string) {
+		t.Helper()
+		if err := s.append([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.settle(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loan := func(to, from *metadataLogicalStorage, n int64) {
+		t.Helper()
+		if ok, err := to.borrowAtLeast(from, 0, n, 1); err != nil || !ok {
+			t.Fatalf("borrow: %v %v", ok, err)
+		}
+	}
+	check := func(s *metadataLogicalStorage, want string) error {
+		got := make([]byte, len(want))
+		if n, err := s.ReadAt(got, 0); err != nil || n != len(want) || string(got) != want {
+			return errors.New("borrowed frame changed")
+		}
+		return nil
+	}
+	old, middle, young, last := frame(), frame(), frame(), frame()
+	store(old, "A")
+	loan(middle, old, 1)
+	store(middle, "B")
+	old.Release()
+	if err := middle.Retain(); err != nil {
+		t.Fatal(err)
+	}
+	loan(young, middle, 2)
+	store(young, "C")
+	middle.Release()
+	if err := check(middle, "AB"); err != nil {
+		t.Fatal(err)
+	}
+	oldRanges := *middle.borrows.Load()
+	ready, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(ready)
+		for range 256 {
+			if err := check(young, "ABC"); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	<-ready
+	middle.Release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// A read of B that loaded the old table before release must see
+	// exactly the same bytes as one starting after the table was dropped.
+	var buf [1]byte
+	if n, err := middle.readBorrowedAt(buf[:], 1, oldRanges); err != nil || n != 1 || buf[0] != 'B' {
+		t.Fatalf("old range table: %d %q %v", n, buf, err)
+	}
+	buf[0] = 0
+	if n, err := middle.ReadAt(buf[:], 1); err != nil || n != 1 || buf[0] != 'B' {
+		t.Fatalf("released range table: %d %q %v", n, buf, err)
+	}
+	if err := middle.Retain(); !errors.Is(err, errMetadataLogicalClosed) {
+		t.Fatalf("revived obsolete frame: %v", err)
+	}
+	if len(middle.lenders) != 0 || middle.borrows.Load() != nil || old.refs != 1 {
+		t.Fatal("old loans survived last direct reader")
+	}
+	loan(last, young, 3)
+	store(last, "D")
+	young.Release()
+	if err := check(last, "ABCD"); err != nil {
+		t.Fatal(err)
+	}
+	last.Release()
+	for _, s := range []*metadataLogicalStorage{old, middle, young, last} {
+		if s.refs != 0 || s.lenderRefs != 0 || !s.closed {
+			t.Fatal("storage still retained after final release")
+		}
+	}
+}

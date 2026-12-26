@@ -201,6 +201,9 @@ func (s *server) finishMFA(w http.ResponseWriter, r *http.Request) {
 		err = s.store.SetSessionAuthentication(r.Context(), cookie.Value, auth.Provider, auth.Issuer, true)
 	}
 	if err != nil {
+		if writeStoreBusy(w, err) {
+			return
+		}
 		writeError(w, 500, "could not save authentication verification")
 		return
 	}

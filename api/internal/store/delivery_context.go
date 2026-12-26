@@ -17,7 +17,8 @@ import (
 // immediate and digest email delivery. Data is a rendering projection, not a
 // complete workspace snapshot, and stays charged until Close.
 type NotificationDeliveryContextRead struct {
-	Data domain.Bootstrap
+	WorkspaceID string
+	Data        domain.Bootstrap
 	// Unread holds the notifications of due deliveries that exist, or may
 	// exist, and could not be read with their issue.
 	Unread map[string]bool
@@ -31,6 +32,7 @@ func (r *NotificationDeliveryContextRead) Close() {
 	if r == nil {
 		return
 	}
+	r.WorkspaceID = ""
 	r.Data = domain.Bootstrap{}
 	if r.due != nil {
 		r.due.Close()
@@ -66,7 +68,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		if err != nil {
 			return nil, err
 		}
-		return &NotificationDeliveryContextRead{Data: data}, nil
+		return &NotificationDeliveryContextRead{WorkspaceID: data.Workspace.ID, Data: data}, nil
 	}
 	r := &NotificationDeliveryContextRead{owner: &ResourceRead{store: s}}
 	defer func() {
@@ -78,6 +80,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	r.WorkspaceID = r.due.WorkspaceID
 	r.Data.NotificationDeliveries = r.due.Deliveries
 	if len(r.due.Deliveries) == 0 {
 		return r, nil
@@ -98,6 +101,10 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 	if !found {
 		return nil, fmt.Errorf("workspace not found")
 	}
+	if r.WorkspaceID != r.id.Identity.ID || r.WorkspaceID != r.source.source.Stamp().workspaceID {
+		return nil, ErrResourceAccessChanged
+	}
+	ctx = WithDeliveryWorkspace(ctx, r.WorkspaceID)
 	if err := r.owner.reserve(ctx, 2<<20); err != nil {
 		return nil, err
 	}
@@ -127,7 +134,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 			}
 		}
 		fields := []string{"id", "type", "issueId", "reviewId", "title", "text", "actor.id", "actor.name", "actor.displayName", "actor.email", "actor.avatarUrl", "actor.app", "actor.builtinAgent", "sourceType", "sourceId", "projectId", "payload.updates", "createdAt", "archivedAt", "deletedAt"}
-		values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, "workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", []any{workspace, delivery.NotificationID}, fields)
+		values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, workspace, "workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", []any{workspace, delivery.NotificationID}, fields)
 		// A missing notification is left out. One that could not be read is
 		// named, so that its delivery waits.
 		if queryErr != nil {
@@ -170,7 +177,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 		if notification.IssueID != "" && !issues[notification.IssueID] {
 			issues[notification.IssueID] = true
 			fields := []string{"id", "identifier", "title", "team.id"}
-			values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, "issue_records", "workspace_key=? AND id=?", []any{workspace, notification.IssueID}, fields)
+			values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, workspace, "issue_records", "workspace_key=? AND id=?", []any{workspace, notification.IssueID}, fields)
 			if queryErr == nil {
 				r.Data.Issues = append(r.Data.Issues, domain.Issue{ID: values[0], Identifier: values[1], Title: values[2], Team: domain.Team{ID: values[3]}})
 			} else if errors.Is(queryErr, ErrMetadataWorkBudget) || ctx.Err() != nil {
@@ -221,7 +228,9 @@ func (r *NotificationDeliveryContextRead) header(ctx context.Context, kind, ref 
 	return result, result.IsValid(), err
 }
 
-func (s *SQLiteStore) deliveryDisplayColumns(ctx context.Context, owner *ResourceRead, table, where string, args []any, fields []string) ([]string, error) {
+func (s *SQLiteStore) deliveryDisplayColumns(ctx context.Context, owner *ResourceRead, workspace, table, where string, args []any, fields []string) ([]string, error) {
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, args)
+	where += filter
 	var reader metadataRowReader
 	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db && snapshot.reader != nil {
 		reader = snapshot.reader

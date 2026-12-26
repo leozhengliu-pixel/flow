@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,5 +111,74 @@ func TestScaleDocumentUpdateWorkBudget(t *testing.T) {
 		if used := f.probe.MetadataWorkUsedForTesting(); used != 0 {
 			t.Fatalf("the edits left %d bytes of work admitted", used)
 		}
+	}
+}
+
+func TestPackedDocumentSaveLowerWorkLimit(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	config.SearchIndexMaxChars = 1000
+	if config.Driver == "sqlite" {
+		config.DocumentCheckpoints = new(true)
+	}
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	ws := f.data.Workspace.URLKey
+	const limit = 8 << 20
+	doc := authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents", map[string]any{
+		"title": "Before", "content": strings.Repeat("a", limit/2),
+	}, ws, http.StatusCreated)
+	db := (&scaleDatabase{config: config}).sqlDB(t)
+	defer db.Close()
+	stored := func() []byte {
+		t.Helper()
+		var raw []byte
+		query := pinnedRequestRebind(config.Driver, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='documents' AND record_key=?")
+		if err := db.QueryRowContext(t.Context(), query, ws, doc.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	before := stored()
+	var header struct {
+		Body domain.ContentRef `json:"_documentBody"`
+	}
+	if err := json.Unmarshal(before, &header); err != nil || header.Body.Size <= limit/2 {
+		t.Fatal("expected a packed body above the reduced limit")
+	}
+	head, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: repo, authDisabled: true, realtime: newRealtimeHub()}
+	cleanupTestServer(t, s)
+	for _, field := range []string{"title", "content"} {
+		t.Run(field, func(t *testing.T) {
+			store.LowerMetadataOperationWorkForTesting(t, limit)
+			defer store.SetMetadataWorkRetryWaitForTesting(200 * time.Millisecond)()
+			var row, manifest bool
+			ctx := context.WithValue(store.ContextWithActor(t.Context(), f.data.Viewer), authUserContextKey{}, f.data.Viewer)
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				row = row || strings.Contains(q, "FROM workspace_metadata_records r JOIN record_versions v")
+				manifest = manifest || strings.Contains(q, "FROM metadata_blobs WHERE workspace_key=? AND blob_key=?")
+			})
+			r := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/documents/"+doc.ID, strings.NewReader(`{"`+field+`":"After"}`))
+			r.Header.Set("X-Workspace-Key", ws)
+			r.Header.Set("Content-Type", "application/json")
+			r.SetPathValue("id", doc.ID)
+			w := httptest.NewRecorder()
+			r, closeReads := beginRequestResourceReads(withDocumentRequestBody(s, w, r))
+			defer closeReads()
+			var input documentInput
+			if !s.decodeDocumentBody(w, r, &input) {
+				t.Fatal("could not decode save request")
+			}
+			_, err := s.applyDocumentUpdate(w, r, input, nil)
+			if !errors.Is(err, store.ErrMetadataWorkBudget) || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || !row || manifest {
+				t.Errorf("save error=%v HTTP=%d retry=%q row=%t manifest=%t", err, w.Code, w.Header().Get("Retry-After"), row, manifest)
+			}
+			if after, err := repo.RecordJournalHead(t.Context(), f.data.Workspace.ID); err != nil || after != head || !bytes.Equal(before, stored()) {
+				t.Errorf("refused save changed document or journal: %v", err)
+			}
+		})
 	}
 }

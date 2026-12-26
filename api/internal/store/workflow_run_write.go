@@ -52,6 +52,7 @@ func (r *workflowRunAttempt) Close() {
 // publishes after the attempt that committed.
 type workflowRunWrite struct {
 	workspace, workflowID    string
+	viewer                   domain.User
 	resourceType, resourceID string
 	payload                  map[string]string
 	webhook                  bool
@@ -59,6 +60,7 @@ type workflowRunWrite struct {
 	event                    domain.DomainEvent
 	realtime                 json.RawMessage
 	eventOwner               *ResourceRead
+	attempts                 int
 	written                  bool
 }
 
@@ -112,6 +114,7 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 	ctx = withBackgroundWriteYield(ctx)
 	apply := func(ctx context.Context) error {
 		w.closeEvent()
+		w.attempts++
 		if err := s.writeMu.LockContext(ctx); err != nil {
 			return err
 		}
@@ -119,15 +122,18 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		traceLocked(ctx)
 		defer traceUnlocked(ctx)
 		noteBackgroundWriteLocked(ctx)
-		if s.coordinator != nil {
-			if err := s.reloadResidentWorkspace(ctx, workspace); err != nil {
+		if s.needsWriterRefresh(workspace) {
+			if err := s.checkResidentMutationCopy(ctx, workspace); err != nil {
 				return err
 			}
-			traceMark(ctx, "reload")
+			traceMark(ctx, "workflow-recheck")
 		}
 		if _, found := s.storedWorkspace(workspace); !found {
 			return fmt.Errorf("workspace %q: not found", workspace)
 		}
+		s.mu.RLock()
+		w.viewer = s.viewer
+		s.mu.RUnlock()
 		err := s.workflowRunPointAttempt(ctx, w)
 		if !errors.Is(err, errWorkflowRunFullImage) {
 			return err
@@ -138,7 +144,11 @@ func (s *SQLiteStore) MutateWorkflowRun(ctx context.Context, workspace, workflow
 		return s.workflowRunFullAttempt(ctx, w)
 	}
 	for {
-		err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		// Prepare the peer delta before either lock. A peer can still
+		// commit before apply, so check the installed source there. A
+		// stale check returns before any action and refreshes off lock.
+		w.attempts = 0
+		err = s.scopedWriterAttempts(ctx, workspace, true, fullMutationAttempts, func(ctx context.Context) error {
 			if s.coordinator != nil {
 				return s.coordinator.WithWorkspaceLock(ctx, workspace, func() error { return apply(ctx) })
 			}
@@ -198,6 +208,9 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	defer before.Release()
+	if err := base.checkJobSource(ctx, workspace, stored); err != nil {
+		return err
+	}
 	display, err := s.refreshLegacyDisplayImage(ctx, before)
 	if err != nil {
 		return err
@@ -270,12 +283,16 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 			return err
 		}
 	}
-	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	base.checkNumber = base.loaded["issue"] && len(attempt.inputs.data.Issues) > len(attempt.inputs.before.Issues)
+	stamp, err := issueImageStamp(ctx, tx, workspace, base)
 	if err != nil {
 		return err
 	}
 	if stamp.workspaceID != stored.Stamp().workspaceID {
 		return ErrResourceAccessChanged
+	}
+	if stamp != stored.Stamp() || stored.behind.Load() {
+		return errMutationCopyStale
 	}
 	if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
 		return err
@@ -289,6 +306,11 @@ func (s *SQLiteStore) workflowRunFullAttempt(ctx context.Context, w *workflowRun
 		return err
 	}
 	traceMark(ctx, "records")
+	if s.dialect == "mysql" && s.metadataResidency.requireCoverage {
+		if err := s.lockMySQLFullWorkflowHistory(ctx, tx, workspace); err != nil {
+			return err
+		}
+	}
 	return s.workflowRunCommit(ctx, w, attempt, tx, stored, stamp, counted, payloadRaw, previous)
 }
 
@@ -363,8 +385,29 @@ func (s *SQLiteStore) workflowRunEvent(ctx context.Context, w *workflowRunWrite,
 // workflowRunCommit persists the metadata image, account row and event, then
 // commits and installs the image. Both attempts end here.
 func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite, attempt *workflowRunAttempt, tx *sqlTx,
-	stored *metadataLogicalSource, stamp copyStamp, target *metadataLogicalSource, payloadRaw, previous json.RawMessage) error {
+	stored *metadataLogicalSource, stamp copyStamp, target *metadataLogicalSource, payloadRaw, previous json.RawMessage) (err error) {
 	workspace := w.workspace
+	// The run holds issues or the number sequence, and now locks the labels
+	// and projects whose counts moved. An issue edit takes them in the other
+	// order, and PostgreSQL looks for a cycle only after a second. Give way to
+	// the edit before that and run again. The last attempts wait as long as
+	// it takes.
+	limited, limit := tx.dialect == "postgres" && w.attempts < fullMutationAttempts-1, ""
+	if limited {
+		if err := tx.QueryRowContext(ctx, "SELECT current_setting('lock_timeout')").Scan(&limit); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT set_config('lock_timeout','200ms',true)").Scan(new(string)); err != nil {
+			return err
+		}
+		defer func() {
+			if databaseLockWait(err) {
+				traceMark(ctx, "lock-order-retry")
+				// A wrapped lock wait would end the attempts as busy.
+				err = ErrConcurrentWrite
+			}
+		}()
+	}
 	persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, []string{"workflowDefinitions", "workflowRuns"})
 	persistCtx = context.WithValue(persistCtx, workflowRunStreamKey{}, true)
 	merged, err := s.persistLegacyMetadataImage(persistCtx, tx, workspace, stored, target)
@@ -372,6 +415,13 @@ func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite
 		return err
 	}
 	defer merged.Release()
+	// The locks from here to the commit are taken in the edit's order too. A
+	// short wait for one must not throw away the finished work.
+	if limited {
+		if err := tx.QueryRowContext(ctx, "SELECT set_config('lock_timeout',?,true)", limit).Scan(new(string)); err != nil {
+			return err
+		}
+	}
 	traceMark(ctx, "metadata")
 	candidate, err := metadataLogicalInstalledCandidate(ctx, merged)
 	if err != nil {
@@ -383,9 +433,7 @@ func (s *SQLiteStore) workflowRunCommit(ctx context.Context, w *workflowRunWrite
 		return err
 	}
 	defer publication.Close()
-	s.mu.RLock()
-	viewer := s.viewer
-	s.mu.RUnlock()
+	viewer := w.viewer
 	viewerWork, err := metadataAggregatePayloadEncodingWork(ctx, reflect.ValueOf(viewer), 0)
 	if err != nil {
 		return err

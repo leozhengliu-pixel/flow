@@ -81,7 +81,10 @@ type metadataLogicalSource struct {
 	stores []*metadataLogicalStorage
 	// committed orders installs even when the source cannot claim exactness.
 	committed copyStamp
-	confirmed bool
+	// Only the writer of this image can acknowledge its own project event.
+	// Never copy this ID into a fork or a rebuilt source.
+	projectEventID string
+	confirmed      bool
 	// behind: this generation is known to lack another server's commit. A
 	// conflict refresh replaced only the records the lost race named, so the
 	// rest of that commit (records it added, removed or changed beside them)
@@ -90,6 +93,23 @@ type metadataLogicalSource struct {
 	behind atomic.Bool
 	// Full writers reuse verified progress inputs across COLD facades.
 	progressChecks atomic.Pointer[projectProgressChecks]
+	// The exact publication inputs of this generation, when available.
+	fenceState atomic.Pointer[coldPublishState]
+	// Only record-only saves and summary edits can transfer a SQL root
+	// proof. Fork and Transform leave this stamp empty.
+	splitSave copyStamp
+	// Only an exact summary installation publishes its receipt on the
+	// previous generation. Neither field is inherited by a fork.
+	summary     *saveSummaryProof
+	nextSummary atomic.Pointer[saveSummaryProof]
+}
+
+func (s *metadataLogicalSource) certifiesSplitSave(stamp copyStamp) bool {
+	if s == nil || stamp.workspaceID == "" || stamp.revision < 0 || s.Stamp() != stamp || s.behind.Load() {
+		return false
+	}
+	state := s.fenceState.Load()
+	return s.splitSave == stamp || state != nil && state.stamp == stamp && state.splitSave
 }
 
 // Storage owners contain no parent-generation links, so sharing an unchanged
@@ -144,6 +164,9 @@ type metadataLogicalStorage struct {
 	documentProjects *documentProjectIndex
 	documentPoints   *documentPointIndex
 	directoryIndexes map[directoryIndexKey]*directoryFrameIndex
+	// The normalized initiatives frame records which creators use the viewer.
+	// Unchanged fields keep their own storage and this proof with it.
+	initiativeDefaults *initiativeCreatorDefaults
 
 	// borrows are the ranges whose bytes other storages hold
 	// (logical_borrowed_range.go), replaced whole under pendingMu;
@@ -476,6 +499,7 @@ func (s *metadataLogicalSource) Release() {
 		}
 		s.stores, s.fields = nil, nil
 		s.progressChecks.Store(nil)
+		s.fenceState.Store(nil)
 	}
 }
 
@@ -486,7 +510,9 @@ func (s *metadataLogicalStorage) Retain() error {
 func (s *metadataLogicalStorage) retain(asLender bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.refs == 0 {
+	// Once only loans remain, the storage no longer owns its borrowed
+	// ranges. Existing loans can still share its own immutable bytes.
+	if s.refs == 0 || !asLender && s.refs == s.lenderRefs {
 		return errMetadataLogicalClosed
 	}
 	s.refs++
@@ -521,7 +547,14 @@ func (s *metadataLogicalStorage) release(asLender bool) {
 			documentPointIndexBytes.Add(-index.bytes)
 			s.documentPoints = nil
 		}
+		s.userIndexes = nil
+		s.userRanges.reset()
 		s.memoMu.Unlock()
+		// lent resolves every loan to the storage owning the bytes.
+		// No borrower needs this storage's loans from older generations.
+		if s.borrows.Load() != nil {
+			s.releaseBorrowed()
+		}
 	}
 	if s.refs == 0 {
 		// An orphan still occupies the temporary volume and keeps its charge.

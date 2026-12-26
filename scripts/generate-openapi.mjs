@@ -38,7 +38,8 @@ for (const route of routes) {
   if (operations[route.method]) continue
   const typed = contract.operations[`${route.method} ${route.routePath}`]
   if (typed) {
-    operations[route.method] = { ...typed, 'x-flow-source': route.source }
+    const responses = { ...typed.responses, 503: { $ref: '#/components/responses/Unavailable' } }
+    operations[route.method] = { ...typed, responses, 'x-flow-source': route.source }
     continue
   }
   const parameters = [...route.routePath.matchAll(/\{([^}]+)\}/g)].map(match => ({ name: match[1], in: 'path', required: true, schema: { type: 'string' } }))
@@ -157,7 +158,7 @@ const document = {
       'Team-restricted credentials intersect the owner\'s access with the selected teams for records, referenced IDs and counts. A selected policy with no teams grants no team content. Application scopes also narrow references; unrestricted credentials keep their owner\'s access.',
       'Lists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.',
       'Routes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.',
-      'Errors use one envelope (`error`, `code`, `type`, `requestId`). Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).',
+      'Errors use one envelope (`error`, `code`, `type`, `requestId`). A write refused before commit returns 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).',
       'The API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.',
     ].join('\n'),
     license: { name: 'Proprietary' },
@@ -203,6 +204,7 @@ const document = {
       AuthenticationError: errorResponseFor('AUTHENTICATION_ERROR: missing, invalid or expired credentials.'),
       Forbidden: errorResponseFor('FORBIDDEN or FEATURE_NOT_ACCESSIBLE: the caller may not access this resource.'),
       NotFound: errorResponseFor('NOT_FOUND: the resource does not exist or is not visible to the caller.'),
+      Unavailable: errorResponseFor('UNAVAILABLE. Retry-After gives the delay for a temporary refusal. With code write_unconfirmed the header is absent and the write may have committed. Check the resource before retrying.', { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }),
       RateLimited: errorResponseFor('RATELIMITED: a request, complexity or endpoint budget is exhausted.', { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }),
     },
     securitySchemes: {

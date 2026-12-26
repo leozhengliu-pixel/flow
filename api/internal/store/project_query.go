@@ -80,15 +80,13 @@ func decodeProjectCursor(cursor string) int {
 func ProjectListProjection(project domain.Project) domain.Project {
 	project.Description = ""
 	project.Resources = nil
-	project.Comments = nil
-	project.CommentAttachments = nil
-	project.DescriptionRevisions = nil
+	children := ChildrenOf(&project)
+	children.OmitHistory()
 	clearProjectProgressHistories(&project)
 	project.UpdateSchedule = nil
-	project.Milestones = slices.Clone(project.Milestones)
-	for index := range project.Milestones {
-		project.Milestones[index].Description = ""
-		project.Milestones[index].DescriptionRevisions = nil
+	milestones := children.Milestones()
+	for i := range milestones {
+		milestones[i].Description = ""
 	}
 	return project
 }
@@ -524,7 +522,7 @@ func projectDirectoryValueMatches(project domain.Project, field, value string) b
 		}
 		return value == "overdue" && project.TargetDate != nil && *project.TargetDate != "" && *project.TargetDate < time.Now().UTC().Format("2006-01-02")
 	case "milestones":
-		return slices.ContainsFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return item.ID == value || item.Name == value })
+		return slices.ContainsFunc(ChildrenOf(&project).Milestones(), func(item domain.ProjectMilestone) bool { return item.ID == value || item.Name == value })
 	case "labels":
 		return value == "" && len(project.LabelIDs) == 0 || slices.Contains(project.LabelIDs, value)
 	case "teams":

@@ -45,25 +45,41 @@ func (s *SQLiteStore) migrateIssueCollections(ctx context.Context) error {
 // With base (the records a full mutation loaded, see recordBase) rows other
 // servers committed after the load are kept rather than deleted or
 // overwritten.
-func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, metadata domain.Bootstrap, base map[string]recordFingerprint) error {
+func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, metadata domain.Bootstrap, snapshot *recordBase) error {
+	base := snapshot.issueRecords()
 	refs := newIssueReferences(metadata)
 	// Compatibility mutations supply the full collection; compare the existing
 	// row payloads so unchanged entities never become database writes.
-	rows, err := tx.QueryContext(ctx, `SELECT id,collection_order FROM issue_records WHERE workspace_key=?`, workspace)
+	query := `SELECT id,collection_order FROM issue_records WHERE workspace_key=?`
+	args := []any{workspace}
+	if tx.dialect == "sqlite" && snapshot != nil && snapshot.checkNumber {
+		// SQLite serializes writers only inside the transaction. Include
+		// its counter in the position scan before inserting any issues.
+		query += ` UNION ALL SELECT NULL,COALESCE(MAX(last_number),0) FROM issue_number_sequences WHERE workspace_key=?`
+		args = append(args, workspace)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	previous := map[string]bool{}
 	positions := map[string]int{}
 	for rows.Next() {
-		var id string
+		var id sql.NullString
 		var position int
 		if err := rows.Scan(&id, &position); err != nil {
 			rows.Close()
 			return err
 		}
-		previous[id] = true
-		positions[id] = position
+		if !id.Valid {
+			if position != snapshot.lastNumber {
+				rows.Close()
+				return ErrConcurrentWrite
+			}
+			continue
+		}
+		previous[id.String] = true
+		positions[id.String] = position
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -384,7 +400,21 @@ func issueRecordValues(workspace string, issue domain.Issue) ([]any, error) {
 	return []any{workspace, issue.ID, issue.Identifier, issue.Team.ID, issue.State.ID, issue.State.Type, project, assignee, issue.Creator.ID, cycle, parent, issue.Priority, issue.SortOrder, StripNUL(issue.Title), issue.CreatedAt.UTC().Format(issueRecordTimestamp), issue.UpdatedAt.UTC().Format(issueRecordTimestamp), archived, issue.Version, list, raw}, nil
 }
 
+// The bytes belong to this lock acquisition only. Any possible write
+// since then (even a failed one, a savepoint or an earlier family row)
+// forces the ordinary read. Rollback never rewinds metadataWrites.
+type lockedIssueRows struct {
+	tx        *sqlTx
+	workspace string
+	writes    uint64
+	rows      map[string][]byte
+}
+
 func (s *SQLiteStore) writeIssueRecord(ctx context.Context, tx *sqlTx, workspace string, issue domain.Issue, metadata ...domain.Bootstrap) error {
+	return s.writeIssueRecordLocked(ctx, tx, workspace, issue, lockedIssueRows{}, metadata...)
+}
+
+func (s *SQLiteStore) writeIssueRecordLocked(ctx context.Context, tx *sqlTx, workspace string, issue domain.Issue, prior lockedIssueRows, metadata ...domain.Bootstrap) error {
 	admission := issueRecordWriteAdmission(ctx)
 	releaseColumns, err := reserveIssueRecordColumns(ctx, admission, issue)
 	if err != nil {
@@ -395,10 +425,13 @@ func (s *SQLiteStore) writeIssueRecord(ctx context.Context, tx *sqlTx, workspace
 	if err != nil {
 		return err
 	}
-	var raw []byte
-	err = tx.QueryRowContext(ctx, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID).Scan(&raw)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	raw, ok := prior.rows[issue.ID]
+	if !ok || prior.tx != tx || prior.workspace != workspace || tx.metadataWrites != prior.writes || ctx.Err() != nil {
+		raw = nil
+		err = tx.QueryRowContext(ctx, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
 	return s.persistIssueRecord(ctx, tx, workspace, issue, values, raw, metadata, false)
 }
@@ -735,6 +768,9 @@ func (s *SQLiteStore) importIssueRecordBatch(ctx context.Context, tx *sqlTx, wor
 		if err := s.recordIssueFieldHistory(ctx, tx, workspace, issues, nil); err != nil {
 			return err
 		}
+	}
+	if err := tx.holdExpectedAuthzEpochForIssues(ctx, workspace, issues); err != nil {
+		return err
 	}
 	insert, tuple, update := issueRecordInsert, issueRecordValuesSQL, issueRecordUpdate
 	if len(orders) > 0 {

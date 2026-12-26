@@ -198,7 +198,7 @@ func (s *SQLiteStore) readAccessRecordPage(ctx context.Context, access AccessCon
 		}
 		catalogFilter := filter
 		catalogFilter.Filters, catalogFilter.TeamIDs, catalogFilter.Search = nil, nil, ""
-		page, err = s.ReadMetadataCatalogProjectPage(ctx, catalogFilter, query)
+		page, err = s.readCatalogProjectPage(ctx, catalogFilter, query, access.policy)
 	} else if q.Filter != "" {
 		return RecordPage{}, ErrMetadataRecordQuery
 	} else {
@@ -308,6 +308,18 @@ func (s *SQLiteStore) readAccessRecords(ctx context.Context, access AccessContex
 	if err := s.ValidateAccess(ctx, access); err != nil {
 		return RecordBatch{}, err
 	}
+	batch, err := s.readRecordBatch(ctx, access, keys, projection)
+	if err != nil {
+		return RecordBatch{}, err
+	}
+	if err := s.ValidateAccess(ctx, access); err != nil {
+		return RecordBatch{}, err
+	}
+	return batch, nil
+}
+
+// The caller checks the live authorization epoch on both sides of this read.
+func (s *SQLiteStore) readRecordBatch(ctx context.Context, access AccessContext, keys []RecordKey, projection string) (RecordBatch, error) {
 	batch := RecordBatch{Items: []MetadataRecord{}, AuthzEpoch: access.AuthzEpoch}
 	allowed := []RecordKey{}
 	positions := []int{}
@@ -323,7 +335,12 @@ func (s *SQLiteStore) readAccessRecords(ctx context.Context, access AccessContex
 			return RecordBatch{}, err
 		} else if omitted != 0 {
 			return RecordBatch{}, ErrMetadataCatalogGap
-		} else {
+		}
+		batch.Items = append(batch.Items, item)
+	}
+	for i, item := range batch.Items {
+		if !item.Missing {
+			key := item.Key
 			redacted, visible, err := s.redactReadRecord(ctx, access, item, true)
 			if err != nil {
 				return RecordBatch{}, err
@@ -332,10 +349,10 @@ func (s *SQLiteStore) readAccessRecords(ctx context.Context, access AccessContex
 				item = MetadataRecord{Key: key, Missing: true}
 			} else {
 				item = redacted
-				positions, allowed = append(positions, len(batch.Items)), append(allowed, key)
+				positions, allowed = append(positions, i), append(allowed, key)
 			}
 		}
-		batch.Items = append(batch.Items, item)
+		batch.Items[i] = item
 	}
 	if projection == "detail" && len(allowed) > 0 {
 		canonical, err := s.ReadCanonicalRecords(ctx, access.policy.workspace, allowed, "detail")
@@ -358,12 +375,19 @@ func (s *SQLiteStore) readAccessRecords(ctx context.Context, access AccessContex
 			batch.Items[position] = redacted
 		}
 	}
-	remaining := MetadataRecordPageMaxBytes - metadataPageOverhead
-	for i := range batch.Items {
-		item := &batch.Items[i]
+	if err := fitRecordBatch(batch.Items, MetadataRecordPageMaxBytes); err != nil {
+		return RecordBatch{}, err
+	}
+	return batch, nil
+}
+
+func fitRecordBatch(items []MetadataRecord, budget int) error {
+	remaining := budget - metadataPageOverhead
+	for i := range items {
+		item := &items[i]
 		size, err := item.recordJSONBytes()
 		if err != nil {
-			return RecordBatch{}, err
+			return err
 		}
 		if size+1 > int64(remaining) {
 			item.Data, item.Omitted, item.Detail = nil, true, &item.Key
@@ -371,13 +395,10 @@ func (s *SQLiteStore) readAccessRecords(ctx context.Context, access AccessContex
 		}
 		remaining -= int(size) + 1
 		if remaining < 0 {
-			return RecordBatch{}, ErrMetadataPageBudget
+			return ErrMetadataPageBudget
 		}
 	}
-	if err := s.ValidateAccess(ctx, access); err != nil {
-		return RecordBatch{}, err
-	}
-	return batch, nil
+	return nil
 }
 
 func (s *SQLiteStore) redactReadRecord(ctx context.Context, access AccessContext, item MetadataRecord, summary bool) (MetadataRecord, bool, error) {
@@ -390,7 +411,7 @@ func (s *SQLiteStore) redactReadRecord(ctx context.Context, access AccessContext
 			return item, false, err
 		}
 		project := domain.Project(header)
-		if !p.projectAllowed(project) || p.selected() && !slices.ContainsFunc(project.TeamIDs, p.teamAllowed) {
+		if !canReadProjectRecord(p, project) {
 			return item, false, nil
 		}
 		if summary {
@@ -443,4 +464,8 @@ func (s *SQLiteStore) redactReadRecord(ctx context.Context, access AccessContext
 		item.Omitted, item.Detail = true, &item.Key
 	}
 	return item, true, err
+}
+
+func canReadProjectRecord(p *resourceAccessPolicy, project domain.Project) bool {
+	return p == nil || p.projectAllowed(project) && (!p.selected() || slices.ContainsFunc(project.TeamIDs, p.teamAllowed))
 }

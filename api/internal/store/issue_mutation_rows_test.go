@@ -245,6 +245,40 @@ func TestIssueMutationRows(t *testing.T) {
 		}
 		usable(t, tx)
 	})
+	for _, lock := range []bool{false, true} {
+		t.Run(fmt.Sprintf("count-header-delete-lock-%t", lock), func(t *testing.T) {
+			tx := begin(t)
+			changed := false
+			ctx := WithSQLStatementObserver(t.Context(), func(query string) {
+				if changed || !strings.HasPrefix(query, "SELECT CASE WHEN ") || !strings.Contains(query, " FROM issue_records ") {
+					return
+				}
+				result, err := tx.Tx.ExecContext(t.Context(), rewriteSQL("DELETE FROM issue_records WHERE workspace_key=? AND id=?", tx.dialect), workspace, ids[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					t.Fatalf("deletion rows=%d err=%v", n, err)
+				}
+				changed = true
+			})
+			read := view.newIssueMutationRows(tx, workspace)
+			defer read.Close()
+			got, err := read.load(ctx, ids[:2], lock)
+			want := error(io.ErrUnexpectedEOF)
+			if lock {
+				want = ErrConcurrentWrite
+			}
+			if !changed || got != nil || !errors.Is(err, want) {
+				t.Fatalf("changed=%t lock=%t err=%v", changed, lock, err)
+			}
+			read.Close()
+			if view.MetadataWorkUsedForTesting() != 0 {
+				t.Fatal("header conflict leaked admission")
+			}
+			usable(t, tx)
+		})
+	}
 	for _, drift := range []string{"grow", "grow-empty", "delete", "cancel"} {
 		t.Run("header-payload-"+drift, func(t *testing.T) {
 			tx := begin(t)
@@ -321,4 +355,106 @@ func TestIssueMutationRows(t *testing.T) {
 			t.Fatal("invalid input or SQL error leaked work")
 		}
 	})
+}
+
+func TestIssueMutationRowsPeerDelete(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires independent writers")
+	}
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	issue := domain.Issue{ID: idgen.New("peer-delete-"), Title: "Concurrent deletion", Number: 1, Version: 1, Team: f.data.Teams[0], Creator: f.data.Viewer, State: domain.WorkflowState{ID: "open", Name: "Open"}}
+	if err := f.ImportIssues(t.Context(), workspace, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	f.db.SetMaxOpenConns(2)
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	changed := false
+	observe := WithSQLStatementObserver(ctx, func(q string) {
+		if changed || !strings.HasPrefix(q, "SELECT CASE WHEN ") || !strings.Contains(q, " FROM issue_records ") {
+			return
+		}
+		changed = true
+		result, err := f.db.ExecContext(ctx, "DELETE FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("peer deletion rows=%d err=%v", n, err)
+		}
+	})
+	read := view.newIssueMutationRows(tx, workspace)
+	defer read.Close()
+	rows, err := read.load(observe, []string{issue.ID}, true)
+	if !changed || rows != nil || !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("peer deletion observed=%t err=%v", changed, err)
+	}
+}
+
+func TestIssueMutationRowsUnlockedRetry(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver == "sqlite" {
+		t.Skip("requires read committed and independent writers")
+	}
+	f, issue := scaleIssuePersistenceFixture(t, nil, nil)
+	view := scaleIssuePersistenceView(t, f, true, false)
+	ws := f.data.Workspace.URLKey
+	for _, step := range []string{"grow", "delete"} {
+		t.Run(step, func(t *testing.T) {
+			changed := false
+			attempts := 0
+			next := issue
+			next.Title += " after change"
+			raw, err := json.Marshal(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				if changed || !strings.Contains(q, " FROM issue_records ") {
+					return
+				}
+				if step == "grow" && strings.Contains(q, " AS ordinal") {
+					changed = true
+					_, err = f.db.ExecContext(t.Context(), "UPDATE issue_records SET data=? WHERE workspace_key=? AND id=?", raw, ws, issue.ID)
+				} else if step == "delete" && strings.HasPrefix(q, "SELECT CASE WHEN ") {
+					changed = true
+					_, err = f.db.ExecContext(t.Context(), "DELETE FROM issue_records WHERE workspace_key=? AND id=?", ws, issue.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+				attempts++
+				tx, err := view.db.BeginTx(ctx, view.recordTxOptions())
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				read := view.newIssueMutationRows(tx, ws)
+				defer read.Close()
+				got, err := read.load(ctx, []string{issue.ID}, false)
+				if err != nil {
+					return err
+				}
+				if step == "grow" && got[issue.ID].issue.Title != next.Title || step == "delete" && len(got) != 0 {
+					t.Fatal("unexpected issue after retry")
+				}
+				return nil
+			}, nil)
+			if !changed || err != nil || attempts != 2 {
+				t.Fatalf("changed=%t attempts=%d err=%v", changed, attempts, err)
+			}
+		})
+	}
 }

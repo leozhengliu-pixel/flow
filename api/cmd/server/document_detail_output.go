@@ -18,14 +18,22 @@ func (s *server) streamDocumentDetail(r *http.Request) bool {
 }
 
 func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, workspace string, doc domain.Document, validate func() error) {
+	if err := s.streamDocumentResponse(w, r, workspace, doc, validate); err != nil && !s.writePolicyMoved(w, r, &err) {
+		writeSyncError(w, err)
+	}
+}
+
+// Return a failed pre-header check after releasing both output reservations.
+// A synchronous retry can then reserve its own buffers.
+func (s *server) streamDocumentResponse(w http.ResponseWriter, r *http.Request, workspace string, doc domain.Document, validate func() error) error {
 	if err := prepareJSONOutput(w, doc); err != nil {
-		return
+		return nil
 	}
 	ctx := r.Context()
 	closeOutput, err := s.store.AdmitRequestBodyWork(ctx, 256<<10)
 	if err != nil {
 		writeSyncError(w, err)
-		return
+		return nil
 	}
 	defer closeOutput()
 	// Admit one reusable revision buffer before committing the status.
@@ -34,7 +42,7 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 		size := revision.Offloaded["body"].Size
 		if size < 0 {
 			writeSyncError(w, store.ErrMetadataWorkBudget)
-			return
+			return nil
 		}
 		versionSize = max(versionSize, size)
 	}
@@ -42,21 +50,18 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 	if versionSize > 0 {
 		if versionSize > s.store.DocumentRevisionWireBytesLimit() {
 			writeSyncError(w, store.ErrMetadataWorkBudget)
-			return
+			return nil
 		}
 		release, err := s.store.AdmitRequestBodyWork(ctx, int64(versionSize))
 		if err != nil {
 			writeSyncError(w, err)
-			return
+			return nil
 		}
 		defer release()
 		versionBody = make([]byte, versionSize)
 	}
 	if err := validate(); err != nil {
-		if !s.writePolicyMoved(w, r, &err) {
-			writeSyncError(w, err)
-		}
-		return
+		return err
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -87,6 +92,7 @@ func (s *server) writeDocumentDetail(w http.ResponseWriter, r *http.Request, wor
 	if err != nil {
 		panic(http.ErrAbortHandler)
 	}
+	return nil
 }
 
 func (s *server) encodeDocumentVersion(ctx context.Context, out *bufio.Writer, workspace string, revision domain.DocumentRevision, body []byte, depth int, validate func() error) error {

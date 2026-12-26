@@ -28,18 +28,21 @@ func (s *server) listLabelsBounded(w http.ResponseWriter, r *http.Request, keep 
 	userID := ""
 	var key *domain.APIKey
 	var handed *domain.Bootstrap
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	if !s.authDisabled {
 		userID = authUser(r).ID
 		if credential, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 			key = &credential
 		}
-		if data, ok := takePagedMetadata(r, workspace, userID); ok {
-			handed = &data
-		} else if !acquireProjection(r) {
-			if retryAfter, refused := projectionRefused(r); refused {
-				writeProjectionBusy(w, retryAfter)
+		if !pinned {
+			if data, ok := takePagedMetadata(r, workspace, userID); ok {
+				handed = &data
+			} else if !acquireProjection(r) {
+				if retryAfter, refused := projectionRefused(r); refused {
+					writeProjectionBusy(w, retryAfter)
+				}
+				return
 			}
-			return
 		}
 	}
 	// Retry a policy change before writing the list. Each attempt owns its
@@ -50,6 +53,13 @@ func (s *server) listLabelsBounded(w http.ResponseWriter, r *http.Request, keep 
 		var read *store.ResourceDirectoryRead
 		read, result, err = s.readLabelsBounded(r, workspace, userID, key, handed, keep)
 		if err == nil {
+			if pinned {
+				defer read.Close()
+				if !s.validateIssueRead(w, r, read.Close) {
+					return
+				}
+				break
+			}
 			if err = s.validateReadCredential(r); err != nil {
 				read.Close()
 				publicResourceDirectoryError(w, err)

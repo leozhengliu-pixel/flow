@@ -80,7 +80,7 @@ func (s *SQLiteStore) mutateFeatureFlags(ctx context.Context, workspace string, 
 		if s.dialect != "sqlite" {
 			lock = " FOR UPDATE"
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='workspaceSettings'`+lock, workspace)
+		rows, err := tx.QueryContext(ctx, `SELECT record_key,data FROM workspace_metadata_records WHERE workspace_key=? AND field='workspaceSettings' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace)
 		if err != nil {
 			return err
 		}

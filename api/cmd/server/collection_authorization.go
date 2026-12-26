@@ -25,6 +25,18 @@ func collectionAuthorizationRequest(r *http.Request) bool {
 // These exact collection roots have no per-resource authorization predicate.
 // Projects use this check in both modes. Initiatives keep the guest refusal.
 func (s *server) boundedHotCollectionAuthorization(r *http.Request, workspace, userID string) (allowed, handled bool) {
+	// The authorization snapshot already established active membership.
+	// Retain the initiative guest check and let each directory apply its
+	// per-record policy in that transaction, including workspace labels.
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned &&
+		(isPublicDirectoryRequest(r) || r.URL.Path == "/api/labels" || r.URL.Path == "/api/initiatives") {
+		if workspaceKey(r) != workspace || authUser(r).ID != userID {
+			return false, true
+		}
+		data, _, err := s.requestIssueQueryAccess(r)
+		noteAuthorizationError(r, err)
+		return err == nil && (r.URL.Path != "/api/initiatives" || data.ViewerRole != "guest"), true
+	}
 	if !collectionAuthorizationRequest(r) || (!s.store.BoundedMetadataEnabled() && r.URL.Path != "/api/projects") {
 		return false, false
 	}

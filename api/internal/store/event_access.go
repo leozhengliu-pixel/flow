@@ -44,8 +44,14 @@ func (s *SQLiteStore) RealtimeSourceVersion(ctx context.Context, workspace strin
 	if err != nil {
 		return EventSourceVersion{}, err
 	}
+	// Route only the live proof. Sync pages call eventSourceVersionAt
+	// directly and must retain their bound SQL snapshot.
+	return s.eventSourceVersionAt(s.db.withCriticalReads(ctx), workspace)
+}
+
+func (s *SQLiteStore) eventSourceVersionAt(ctx context.Context, workspace string) (EventSourceVersion, error) {
 	var version EventSourceVersion
-	err = s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, workspace, workspace, workspace).Scan(&version.WorkspaceID, &version.Metadata, &version.Issues)
+	err := s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+` FROM workspace_states WHERE workspace_key=?`, workspace, workspace, workspace, workspace).Scan(&version.WorkspaceID, &version.Metadata, &version.Issues)
 	return version, err
 }
 
@@ -63,7 +69,7 @@ func (s *SQLiteStore) RealtimeSourceVersionAndEpoch(ctx context.Context, workspa
 	var epoch int64
 	var generation string
 	var enabled int
-	err = s.db.QueryRowContext(ctx, `SELECT `+realtimeSourceVersionColumns+`,
+	err = s.db.QueryRowContext(s.db.withCriticalReads(ctx), `SELECT `+realtimeSourceVersionColumns+`,
 	 COALESCE((SELECT epoch FROM workspace_authz_epochs a WHERE a.workspace_id=`+recordJournalIdentity(s.db, "workspace_states.workspace_id")+`),0),m.generation,m.enabled
 	 FROM workspace_states CROSS JOIN record_journal_mode m WHERE workspace_key=? AND m.id=1`, workspace, workspace, workspace, workspace).
 		Scan(&version.WorkspaceID, &version.Metadata, &version.Issues, &epoch, &generation, &enabled)
@@ -90,6 +96,8 @@ type EventPolicySource struct {
 	version   EventSourceVersion
 	metadata  domain.Bootstrap
 	bytes     int
+	live      *liveTeamSlot
+	installed bool // projected from a matching logical image, not sparse SQL
 }
 
 type eventPolicySourceKey struct{}
@@ -227,6 +235,24 @@ func (s *SQLiteStore) RefreshEventResetAccess(ctx context.Context, previous Even
 }
 
 func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey) (EventAccess, error) {
+	return s.resolveEventAccess(ctx, source, principal, key, "")
+}
+
+// ResolveLiveProjectAccess allows unrelated writes between the live authority
+// sample and a cache miss. The caller must prove the project version, epoch and
+// credential again at delivery. This does not certify a replay snapshot.
+func (s *SQLiteStore) ResolveLiveProjectAccess(ctx context.Context, source *EventPolicySource, version EventSourceVersion, epoch, principal string, key *domain.APIKey) (EventAccess, error) {
+	if !s.RealtimeEpochsReady() || epoch == "" ||
+		source == nil || source.version != version || version.Metadata < 0 || version.WorkspaceID == "" {
+		return EventAccess{}, ErrEventAccessStale
+	}
+	if !s.BoundedMetadataEnabled() || !s.metadataResidency.requireCoverage {
+		return s.ResolveEventAccessFromSource(ctx, source, principal, key)
+	}
+	return s.resolveEventAccess(ctx, source, principal, key, epoch)
+}
+
+func (s *SQLiteStore) resolveEventAccess(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey, liveEpoch string) (EventAccess, error) {
 	if source == nil || source.store != s || principal == "" {
 		return EventAccess{}, ErrAuthForbidden
 	}
@@ -234,6 +260,10 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 	if err != nil {
 		return EventAccess{}, err
 	}
+	return s.resolveEventAccessAt(ctx, source, principal, key, liveEpoch)
+}
+
+func (s *SQLiteStore) resolveEventAccessAt(ctx context.Context, source *EventPolicySource, principal string, key *domain.APIKey, liveEpoch string) (EventAccess, error) {
 	workspace := source.workspace
 	var expiresAt *time.Time
 	if key != nil {
@@ -248,7 +278,7 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 		if live.SubjectID() == principal && strings.HasPrefix(principal, "app_") {
 			// The key of the request is what the stored token stood for when
 			// the request signed in.
-			app, err := s.BeginApplicationAccessRead(ctx, principal, "user")
+			app, err := s.BeginApplicationAccessRead(applicationPolicyContext(ctx, principal, source.version.WorkspaceID), principal, "user")
 			if err != nil {
 				return EventAccess{}, err
 			}
@@ -265,8 +295,16 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 			expiresAt = &deadline
 		}
 	}
-	ctx = context.WithValue(ctx, eventPolicySourceKey{}, source)
-	access, err := s.ResolveAccess(ctx, workspace, principal, key)
+	var live *EventPolicySource
+	if liveEpoch == "" {
+		ctx = context.WithValue(ctx, eventPolicySourceKey{}, source)
+	} else {
+		// Never let the borrowed source verify its own label. Only a
+		// matching independent SQL proof can supply the team directory.
+		ctx = context.WithValue(ctx, eventPolicySourceKey{}, struct{}{})
+		live = source
+	}
+	access, err := s.resolveAccess(ctx, workspace, principal, key, false, live)
 	if err != nil {
 		return EventAccess{}, err
 	}
@@ -276,13 +314,60 @@ func (s *SQLiteStore) ResolveEventAccessFromSource(ctx context.Context, source *
 	if !access.policy.metadata.Viewer.Active || access.policy.metadata.Viewer.Deleted {
 		return EventAccess{}, ErrAuthForbidden
 	}
-	if access.policy.stamp.workspaceID != source.version.WorkspaceID || access.policy.stamp.revision != source.version.Metadata {
+	stamp := access.policy.stamp
+	if stamp.workspaceID != source.version.WorkspaceID {
+		return EventAccess{}, ErrEventAccessStale
+	}
+	if liveEpoch != "" {
+		current, shared := &access.policy.metadata, &source.metadata
+		if access.AuthzEpoch != liveEpoch || stamp.revision < source.version.Metadata ||
+			current.Workspace != shared.Workspace || !reflect.DeepEqual(current.Teams, shared.Teams) ||
+			!sameProjectEventSettings(current.TeamSettings, shared.TeamSettings, source.installed) {
+			return EventAccess{}, ErrEventAccessStale
+		}
+		// Retain one charged directory and the newly resolved principal and scope.
+		current.Workspace, current.Teams, current.TeamSettings = shared.Workspace, shared.Teams, shared.TeamSettings
+	} else if stamp.revision != source.version.Metadata {
 		// ResolveAccess read a newer policy than the source: a revision race,
 		// not a denial. Live principal and credential checks above and in
 		// ResolveAccess still deny genuinely revoked access first.
 		return EventAccess{}, ErrEventAccessStale
 	}
 	return EventAccess{AccessContext: access, version: source.version, source: source, expiresAt: expiresAt}, nil
+}
+
+// A certified installed image may supply these four defaults for sparse
+// SQL settings. No project visibility check distinguishes an empty membership
+// restriction from "open". Preserve the grants derived from the live SQL read.
+func sameProjectEventSettings(current, shared map[string]domain.TeamSettings, installed bool) bool {
+	if !installed {
+		return reflect.DeepEqual(current, shared)
+	}
+	if (current == nil) != (shared == nil) || len(current) != len(shared) {
+		return false
+	}
+	for id, row := range current {
+		other, ok := shared[id]
+		if !ok {
+			return false
+		}
+		if row.MembershipRestriction == "" && other.MembershipRestriction == "open" {
+			row.MembershipRestriction = "open"
+		}
+		if row.SettingsPermission == "" && other.SettingsPermission == "allMembers" {
+			row.SettingsPermission = "allMembers"
+		}
+		if row.LabelPermission == "" && other.LabelPermission == "allMembers" {
+			row.LabelPermission = "allMembers"
+		}
+		if row.MemberPermission == "" && other.MemberPermission == "allMembers" {
+			row.MemberPermission = "allMembers"
+		}
+		if !reflect.DeepEqual(row, other) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *SQLiteStore) ValidateEventAccess(ctx context.Context, access EventAccess) error {
@@ -646,6 +731,16 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 				return nil, err
 			}
 		}
+	}
+	// A sync page builds the source in the transaction that supplied its
+	// version. Delivery rechecks the live credential and epoch after End.
+	if pinned, ok := ctx.Value(syncChangesPolicyKey{}).(*EventPolicySource); ok {
+		binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
+		held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+		if !binding.matches(s, held) || held.workspace != workspace || pinned.store != s || pinned.version != version {
+			return nil, ErrPeerSnapshotRequired
+		}
+		return source, nil
 	}
 	// Detect changes during the source build, including a grant being removed.
 	current, err := s.RealtimeSourceVersion(ctx, workspace)

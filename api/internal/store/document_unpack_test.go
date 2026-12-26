@@ -191,3 +191,64 @@ func mustDocumentUnpackJSON(t *testing.T, ref domain.ContentRef) string {
 	}
 	return string(raw)
 }
+
+func TestSQLiteUnpackBeforeEventMigration(t *testing.T) {
+	ctx := t.Context()
+	config := DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "unpack.db"), DocumentCheckpoints: new(false)}
+	repo, err := OpenDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if repo != nil {
+			_ = repo.Close()
+		}
+	}()
+	user, _, err := repo.Register(ctx, "Owner", idgen.New("owner-")+"@example.test", "unpack-test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := idgen.New("unpack-")
+	if _, err := repo.CreateWorkspace(ContextWithActor(ctx, user), "Unpack", ws, "us"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := repo.db.BeginTx(ctx, repo.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	body, err := writePackedDocumentBody(ctx, tx, ws, map[string]json.RawMessage{"content": json.RawMessage(`"Before"`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"id":"packed","title":"fixture","_documentBody":` + mustDocumentUnpackJSON(t, body) + `}`)
+	if err := writeMetadataRecordRow(ctx, tx, ws, metadataRecordKey{"documents", "packed"}, metadataRecord{data: raw}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if !repo.RecordJournalReady() {
+		t.Fatal("journal disabled")
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repo = nil
+	err = withDocumentMaintenanceDatabase(ctx, config, "unpack fixture", func(s *SQLiteStore) error {
+		if _, err := s.db.ExecContext(ctx, "ALTER TABLE domain_events DROP COLUMN aggregate_field"); err != nil {
+			return err
+		}
+		_, err := s.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version=54")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report, err := UnpackDocuments(ctx, config, false, nil); err != nil || report.ConvertedRecords != 1 {
+		t.Errorf("documents: %+v err=%v", report, err)
+	}
+	if report, err := UnpackProjectProgress(ctx, config, false, nil); err != nil || report.Converted != 0 {
+		t.Errorf("progress: %+v err=%v", report, err)
+	}
+}

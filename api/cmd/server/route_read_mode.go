@@ -1,0 +1,345 @@
+package main
+
+import (
+	"net/http"
+	"strings"
+
+	"flow/api/internal/domain"
+)
+
+// A mode describes workspace authorization and the handler together. An
+// exact-stamp policy or page reused inside a SQL transaction still counts
+// as snapshotOnly. installedOrSnapshot needs a whole-response coverage proof.
+type routeReadMode uint8
+
+const (
+	installedWait routeReadMode = iota
+	snapshotOnly
+	installedOrSnapshot
+)
+
+type routeReadRule struct {
+	mode   routeReadMode
+	reason string
+	waitIf func(*server, *http.Request) string
+}
+
+func waitForInstall(reason string) routeReadRule {
+	return routeReadRule{mode: installedWait, reason: reason}
+}
+
+func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
+	if r.Method != http.MethodGet || workspace == "" || s.coordinator == nil ||
+		!s.store.BoundedMetadataEnabled() || !s.store.RecordJournalReady() {
+		return waitForInstall("outside coordinated workspace reads with a ready journal")
+	}
+	mux, _ := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux)
+	if mux == nil {
+		return waitForInstall("no matched workspace route")
+	}
+	_, pattern := mux.Handler(r)
+	rule, registered := routeReadModes[pattern]
+	if !registered {
+		return waitForInstall("cold or unknown route without a snapshot contract")
+	}
+	// Application grants still consult the installed team directory. Do
+	// not mix those grants with a newer SQL policy on a lagging replica.
+	if rule.mode != installedWait {
+		key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+		user := authUser(r)
+		if key.Actor == "app" || user.App || strings.HasPrefix(user.ID, "app_") {
+			return waitForInstall("application grants require current team and registration directories")
+		}
+	}
+	if rule.waitIf != nil {
+		if reason := rule.waitIf(s, r); reason != "" {
+			return waitForInstall(reason)
+		}
+	}
+	return rule
+}
+
+func issueReadWaitReason(_ *server, r *http.Request) string {
+	if !boundedIssueAuthorizationRequest(r) {
+		return "issue authorization needs a workspace projection"
+	}
+	args := r.URL.Query()
+	if args.Get("releaseId") != "" || args.Get("includeStatusHistory") == "true" {
+		return "release and status history require additional metadata"
+	}
+	return ""
+}
+
+func directoryWaitReason(s *server, _ *http.Request) string {
+	if s.authDisabled {
+		return "development directories read the installed workspace without an authenticated viewer"
+	}
+	return ""
+}
+
+func projectProgressWaitReason(s *server, r *http.Request) string {
+	if s.authDisabled || !projectProgressHistoryRead(r) {
+		return "only authenticated project progress reads share the authorization snapshot"
+	}
+	return ""
+}
+
+func searchWaitReason(s *server, r *http.Request) string {
+	if s.authDisabled {
+		return "the default search viewer comes from the installed workspace"
+	}
+	args := r.URL.Query()
+	if args.Get("releaseId") != "" && strings.TrimSpace(args.Get("q")) == "" && searchTypes(args.Get("types"))["issue"] {
+		return "recent issue filtering needs release membership outside the policy snapshot"
+	}
+	return ""
+}
+
+func projectListWaitReason(s *server, r *http.Request) string {
+	if s.authDisabled || r.URL.Path != "/api/projects" || connectionRequested(r) {
+		return "only authenticated project record pages use the directory snapshot"
+	}
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+		return "team-restricted credentials need their own directory projection"
+	}
+	return ""
+}
+
+var (
+	issueSnapshot   = routeReadRule{mode: snapshotOnly, waitIf: issueReadWaitReason}
+	projectSnapshot = routeReadRule{mode: snapshotOnly, waitIf: projectListWaitReason}
+
+	syncSnapshot             = routeReadRule{mode: snapshotOnly, waitIf: syncChangesWaitReason}
+	documentListSnapshotRule = routeReadRule{mode: snapshotOnly, waitIf: documentListWaitReason}
+	directorySnapshotRule    = routeReadRule{mode: snapshotOnly, waitIf: directoryWaitReason}
+	waitBootstrap            = waitForInstall("R6: bootstrap needs revision coverage and a matching cursor")
+	waitEvents               = waitForInstall("live and sync handlers recheck access across deliveries")
+	waitResources            = waitForInstall("resource handlers own reads independently of workspace authorization")
+	waitSettings             = waitForInstall("workspace authorization or handler still depends on installed policy")
+	waitAccount              = waitForInstall("account routes can carry an optional workspace")
+	waitPublic               = waitForInstall("normally bypasses workspace authorization, keep its checks if entered")
+)
+
+// Keep the hot GET inventory explicit. A newly registered route must make
+// its own choice even when it shares a URL prefix with a snapshot reader.
+var routeReadModes = map[string]routeReadRule{
+	"GET /api/issue-records":              issueSnapshot,
+	"GET /api/issue-records/groups":       issueSnapshot,
+	"GET /api/issue-records/{id}":         issueSnapshot,
+	"GET /api/issue-records/{id}/history": issueSnapshot,
+
+	"GET /api/projects": projectSnapshot,
+
+	"GET /api/sync/changes": syncSnapshot,
+
+	"GET /api/documents": documentListSnapshotRule,
+
+	"GET /api/initiatives":     directorySnapshotRule,
+	"GET /api/issue-labels":    directorySnapshotRule,
+	"GET /api/labels":          directorySnapshotRule,
+	"GET /api/teams":           directorySnapshotRule,
+	"GET /api/users":           directorySnapshotRule,
+	"GET /api/workflow-states": directorySnapshotRule,
+
+	"GET /api/search": {mode: snapshotOnly, waitIf: searchWaitReason},
+
+	"GET /api/bootstrap":               waitBootstrap,
+	"GET /api/issue-records/bootstrap": waitBootstrap,
+
+	"GET /api/events":            waitEvents,
+	"GET /api/live":              waitEvents,
+	"GET /api/realtime/changes":  waitEvents,
+	"GET /api/realtime/events":   waitEvents,
+	"GET /api/realtime/presence": waitEvents,
+	"GET /api/realtime/socket":   waitEvents,
+	"GET /api/sync/manifest":     waitEvents,
+	"GET /api/sync/records":      waitEvents,
+
+	"GET /api/attachments":                           waitResources,
+	"GET /api/attachments/{id}":                      waitResources,
+	"GET /api/comments":                              waitResources,
+	"GET /api/document-templates":                    waitResources,
+	"GET /api/documents/{id}":                        {mode: snapshotOnly, waitIf: documentDetailWaitReason},
+	"GET /api/documents/{id}/access":                 waitResources,
+	"GET /api/documents/{id}/comments":               waitResources,
+	"GET /api/documents/{id}/drafts":                 waitResources,
+	"GET /api/documents/{id}/history":                waitResources,
+	"GET /api/documents/{id}/history/{revisionId}":   waitResources,
+	"GET /api/documents/{id}/permissions":            waitResources,
+	"GET /api/documents/{id}/subscribers":            waitResources,
+	"GET /api/drafts":                                waitResources,
+	"GET /api/initiatives/{id}":                      waitResources,
+	"GET /api/initiatives/{id}/history":              waitResources,
+	"GET /api/initiatives/{id}/relations":            waitResources,
+	"GET /api/initiatives/{id}/updates":              waitResources,
+	"GET /api/initiatives/{id}/updates/diff-preview": waitResources,
+	"GET /api/issue-labels/{id}":                     waitResources,
+	"GET /api/issue-records/project-summary":         waitResources,
+	"GET /api/issue-records/search-ids":              waitResources,
+	"GET /api/issue-records/{id}/comment-actions":    waitResources,
+	"GET /api/issue-records/{id}/context":            waitResources,
+	"GET /api/issue-records/{id}/permissions":        waitResources,
+	"GET /api/issue-records/{id}/related":            waitResources,
+	"GET /api/issue-records/{id}/similar":            waitResources,
+	"GET /api/issue-records/{id}/suggestions":        waitResources,
+	"GET /api/issue-suggestions":                     waitResources,
+	"GET /api/issues":                                waitResources,
+	"GET /api/issues/{id}/comment-actions":           waitResources,
+	"GET /api/issues/{id}/permissions":               waitResources,
+	"GET /api/issues/{id}/suggestions":               waitResources,
+	"GET /api/project-milestones":                    waitResources,
+	"GET /api/project-templates":                     waitResources,
+	"GET /api/projects/{id}":                         waitResources,
+	"GET /api/projects/{id}/history":                 waitResources,
+	"GET /api/projects/{id}/progress-history":        {mode: snapshotOnly, waitIf: projectProgressWaitReason},
+	"GET /api/projects/{id}/relations":               waitResources,
+	"GET /api/projects/{id}/updates":                 waitResources,
+	"GET /api/projects/{id}/updates/diff-preview":    waitResources,
+
+	"GET /api/agent-tasks":                                             waitSettings,
+	"GET /api/agent-tasks/{id}":                                        waitSettings,
+	"GET /api/agent/sessions":                                          waitSettings,
+	"GET /api/agent/sessions/{id}":                                     waitSettings,
+	"GET /api/agent/status":                                            waitSettings,
+	"GET /api/api-keys":                                                waitSettings,
+	"GET /api/application-installations":                               waitSettings,
+	"GET /api/application-policies":                                    waitSettings,
+	"GET /api/application-policies/{id}/authorization":                 waitSettings,
+	"GET /api/coding/environments":                                     waitSettings,
+	"GET /api/coding/environments/{id}":                                waitSettings,
+	"GET /api/coding/environments/{id}/snapshots":                      waitSettings,
+	"GET /api/coding/models":                                           waitSettings,
+	"GET /api/coding/repositories":                                     waitSettings,
+	"GET /api/coding/sessions":                                         waitSettings,
+	"GET /api/coding/sessions/{id}":                                    waitSettings,
+	"GET /api/coding/sessions/{id}/artifacts":                          waitSettings,
+	"GET /api/coding/sessions/{id}/artifacts/{artifactId}/content":     waitSettings,
+	"GET /api/coding/sessions/{id}/diff":                               waitSettings,
+	"GET /api/coding/sessions/{id}/sandboxes/{sandboxId}/logs":         waitSettings,
+	"GET /api/coding/settings":                                         waitSettings,
+	"GET /api/coding/snapshots/{id}/logs":                              waitSettings,
+	"GET /api/coding/status":                                           waitSettings,
+	"GET /api/coding/usage":                                            waitSettings,
+	"GET /api/files/sign":                                              waitSettings,
+	"GET /api/integrations/github-app":                                 waitSettings,
+	"GET /api/integrations/github-app/available-installations":         waitSettings,
+	"GET /api/integrations/link-preview":                               waitSettings,
+	"GET /api/integrations/{provider}/{id}/chat/message-action":        waitPublic,
+	"GET /api/integrations/{provider}/{id}/chat/message-action/config": waitPublic,
+	"GET /api/link-icon":                                               waitSettings,
+	"GET /api/loop-config":                                             waitSettings,
+	"GET /api/loop-templates":                                          waitSettings,
+	"GET /api/notification-preferences":                                waitSettings,
+	"GET /api/notifications":                                           waitSettings,
+	"GET /api/notifications/state":                                     waitSettings,
+	"GET /api/oauth-applications":                                      waitSettings,
+	"GET /api/oauth-applications/{id}":                                 waitSettings,
+	"GET /api/oauth-applications/{id}/webhook":                         waitSettings,
+	"GET /api/oauth/installation":                                      waitSettings,
+	"GET /api/oauth/installation-teams":                                waitSettings,
+	"GET /api/pulse/capabilities":                                      waitSettings,
+	"GET /api/pulse/feed":                                              waitSettings,
+	"GET /api/pulse/subscriptions/initiative/{id}/project-updates":     waitSettings,
+	"GET /api/pulse/subscriptions/{type}/{id}":                         waitSettings,
+	"GET /api/pulse/summaries/{id}":                                    waitSettings,
+	"GET /api/pulse/summaries/{id}/audio":                              waitSettings,
+	"GET /api/pulse/unread":                                            waitSettings,
+	"GET /api/resource-windows/members":                                waitSettings,
+	"GET /api/resource-windows/trash":                                  waitSettings,
+	"GET /api/reviews":                                                 waitSettings,
+	"GET /api/reviews/import":                                          waitSettings,
+	"GET /api/scim/tokens":                                             waitSettings,
+	"GET /api/search/filter-suggestions":                               waitSettings,
+	"GET /api/search/semantic":                                         waitSettings,
+	"GET /api/teams/{id}":                                              waitSettings,
+	"GET /api/teams/{id}/default-favorites":                            waitSettings,
+	"GET /api/teams/{id}/labels":                                       waitSettings,
+	"GET /api/teams/{id}/members":                                      waitSettings,
+	"GET /api/teams/{id}/recurring-issues":                             waitSettings,
+	"GET /api/teams/{id}/resources":                                    waitSettings,
+	"GET /api/teams/{id}/settings":                                     waitSettings,
+	"GET /api/viewer":                                                  waitSettings,
+	"GET /api/webhooks":                                                waitSettings,
+	"GET /api/webhooks/{id}":                                           waitSettings,
+	"GET /api/webhooks/{id}/deliveries":                                waitSettings,
+	"GET /api/webhooks/{id}/failures":                                  waitSettings,
+	"GET /api/workflow-runs":                                           waitSettings,
+	"GET /api/workspace/ai-credits":                                    waitSettings,
+	"GET /api/workspace/audit-log":                                     waitSettings,
+	"GET /api/workspace/audit-log-stream":                              waitSettings,
+	"GET /api/workspace/audit-log/types":                               waitSettings,
+	"GET /api/workspace/audit-log/verify":                              waitSettings,
+	"GET /api/workspace/loop-settings":                                 waitSettings,
+	"GET /api/workspace/preferences":                                   waitSettings,
+	"GET /api/workspaces/{workspaceKey}/invite-link":                   waitSettings,
+	"GET /uploads/{name}":                                              waitSettings,
+
+	"GET /api/account/bootstrap":                             waitAccount,
+	"GET /api/account/connections":                           waitAccount,
+	"GET /api/account/data-exports":                          waitAccount,
+	"GET /api/account/data-exports/{id}/download":            waitAccount,
+	"GET /api/account/identities":                            waitAccount,
+	"GET /api/account/identities/link/enterprise/{id}/start": waitAccount,
+	"GET /api/account/identities/link/{provider}/start":      waitAccount,
+	"GET /api/account/passkeys":                              waitAccount,
+	"GET /api/account/sessions":                              waitAccount,
+	"GET /api/account/settings":                              waitAccount,
+	"GET /api/account/signing-key":                           waitAccount,
+
+	"GET /.well-known/oauth-app-manifest.schema.json":               waitPublic,
+	"GET /.well-known/oauth-authorization-server":                   waitPublic,
+	"GET /.well-known/oauth-protected-resource":                     waitPublic,
+	"GET /.well-known/oauth-protected-resource/mcp":                 waitPublic,
+	"GET /.well-known/oauth-protected-resource/mcp/readonly":        waitPublic,
+	"GET /api/auth/enterprise/{id}/start":                           waitPublic,
+	"GET /api/auth/providers":                                       waitPublic,
+	"GET /api/auth/saml/start":                                      waitPublic,
+	"GET /api/auth/session":                                         waitPublic,
+	"GET /api/auth/{provider}/start":                                waitPublic,
+	"GET /api/connector-oauth/client-metadata":                      waitPublic,
+	"GET /api/email/unsubscribe":                                    waitPublic,
+	"GET /api/files/signed/{name}":                                  waitPublic,
+	"GET /api/health":                                               waitPublic,
+	"GET /api/integrations/{provider}/chat/identity/oauth/callback": waitPublic,
+	"GET /api/shared/issues/{token}":                                waitPublic,
+	"GET /api/shared/views/{token}":                                 waitPublic,
+	"GET /internal/agent-runtime/runs/{id}/changes":                 waitPublic,
+	"GET /internal/agent-runtime/runs/{id}/elicitations":            waitPublic,
+	"GET /internal/agent-runtime/runs/{id}/state":                   waitPublic,
+	"GET /internal/coding-runtime/bootstrap":                        waitPublic,
+	"GET /internal/coding-runtime/git/{path...}":                    waitPublic,
+	"GET /internal/coding-runtime/harness-state":                    waitPublic,
+	"GET /internal/coding-runtime/inbox":                            waitPublic,
+	"GET /internal/coding-runtime/mcp/{server}":                     waitPublic,
+	"GET /internal/coding-runtime/setup-secrets":                    waitPublic,
+	"GET /internal/coding-runtime/snapshots/{id}/archive":           waitPublic,
+	"GET /internal/llm-proxy/openai/v1/models":                      waitPublic,
+	"GET /internal/llm-proxy/opensource/v1/models":                  waitPublic,
+	"GET /scim/v2/{workspace}/ResourceTypes":                        waitPublic,
+	"GET /scim/v2/{workspace}/ResourceTypes/{id}":                   waitPublic,
+	"GET /scim/v2/{workspace}/Schemas":                              waitPublic,
+	"GET /scim/v2/{workspace}/Schemas/{id}":                         waitPublic,
+	"GET /scim/v2/{workspace}/ServiceProviderConfig":                waitPublic,
+}
+
+func syncChangesWaitReason(_ *server, r *http.Request) string {
+	args := r.URL.Query()
+	if scaleSyncRequest(r) || args.Get("surface") == "local-store" && args.Get("mode") == "issues" {
+		return "resource windows and local issue pages have separate authorization and cursors"
+	}
+	return ""
+}
+
+func documentListWaitReason(s *server, r *http.Request) string {
+	if s.authDisabled || r.URL.Path != "/api/documents" {
+		return "only authenticated document lists share the authorization snapshot"
+	}
+	return ""
+}
+
+func documentDetailWaitReason(s *server, r *http.Request) string {
+	if s.authDisabled || !documentPointRead(r) {
+		return "only authenticated document detail reads share the authorization snapshot"
+	}
+	return ""
+}

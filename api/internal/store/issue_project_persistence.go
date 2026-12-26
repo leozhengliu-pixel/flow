@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -26,7 +27,7 @@ func (s *SQLiteStore) admitIssueMetadataRows(ctx context.Context, tx *sqlTx, wor
 		length = "LENGTH(CAST(data AS BLOB))"
 	}
 	clause, args := bindList("record_key", ids)
-	rows, err := tx.QueryContext(ctx, `SELECT `+length+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY record_key`+lock, append([]any{workspace, field}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT `+length+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, append([]any{workspace, field}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -149,6 +150,15 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 	projects, err := inputs.progressProjects(ctx, before, after, selected.TeamSettings, nil)
 	if err != nil {
 		return nil, err
+	}
+	// A split project is reconciled from committed issue rows. The
+	// document scope still changes synchronously with the issue.
+	queued, err := s.deferIssueProgress(ctx, tx, workspace, projects, before, after)
+	if err != nil {
+		return nil, err
+	}
+	if queued {
+		projects = nil
 	}
 	if !scoped && len(projects) == 0 {
 		return nil, nil
@@ -273,4 +283,166 @@ func (s *SQLiteStore) persistSelectedIssueMetadata(ctx context.Context, tx *sqlT
 		candidate = nil
 	}
 	return publication, err
+}
+
+// Split project progress goes to the outbox. Inline progress and attached
+// documents can still be written by the issue transaction itself.
+func (s *SQLiteStore) lockIssueMetadataTargets(ctx context.Context, tx *sqlTx, workspace string, moving []string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	inline := "NOT (" + journalNoInlineArraySQL(tx.dialect, "data", "projects") + ")"
+	if len(moving) > 0 {
+		inline += " OR NOT (" + journalNoInlineDocumentsSQL(tx.dialect, "data") + ")"
+	}
+	// Read the shape without locking. Only a nonempty inline collection
+	// supplies a key to the locking lookup. In particular, MySQL can lock
+	// a unique key before evaluating a condition on its JSON payload.
+	key := "(SELECT workspace_key FROM workspace_states WHERE workspace_key=? AND (" + inline + ") LIMIT 1)"
+	return lockRows(ctx, tx, "SELECT workspace_id FROM workspace_states WHERE workspace_key="+key+" FOR UPDATE", workspace)
+}
+
+// Leave unknown IDs to the callback, including creation-key replays.
+func (s *SQLiteStore) issueReferenceInstalled(ctx context.Context, workspace string, key RecordKey) (bool, error) {
+	if !s.BoundedMetadataEnabled() {
+		s.mu.RLock()
+		data, _, err := s.storedWorkspaceForReadLocked(ctx, workspace)
+		s.mu.RUnlock()
+		field, _ := metadataFieldByName(key.Kind)
+		_, present := newMetadataCollection(field, reflect.ValueOf(data).Field(field.index)).record(key.ID)
+		return present, err
+	}
+	source, err := s.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
+	if err != nil {
+		return false, err
+	}
+	read := &ResourceRead{store: s, source: source}
+	defer read.Close()
+	found := false
+	err = read.visitNativeID(ctx, key.Kind, key.ID, func(int, metadataLogicalNode) error {
+		found = true
+		return ErrMetadataIterationDone
+	})
+	return found, err
+}
+
+func (s *SQLiteStore) issueReferenceLocks(workspace string, cycle, project, state *string) func(context.Context, *sqlTx, []string, bool) error {
+	return s.planIssueReferences(workspace, cycle, project, state, nil, nil, nil)
+}
+
+func (s *SQLiteStore) planIssueReferences(workspace string, cycle, project, state *string, labels *[]string, create map[RecordKey]bool, documents *[]RecordKey) func(context.Context, *sqlTx, []string, bool) error {
+	return func(ctx context.Context, tx *sqlTx, moving []string, root bool) error {
+		if tx.dialect == "sqlite" {
+			return nil
+		}
+		if root || len(moving) > 0 || optionalString(project) != "" {
+			if err := s.lockIssueMetadataTargets(ctx, tx, workspace, moving); err != nil {
+				return err
+			}
+		}
+		var stale []metadataRecordKey
+		for _, key := range []RecordKey{{"cycles", optionalString(cycle)}, {"projects", optionalString(project)}, {"states", optionalString(state)}} {
+			if key.Kind == "projects" {
+				if err := s.lockIssueDocuments(ctx, tx, workspace, moving, documents); err != nil {
+					return err
+				}
+				// Explicit labels follow documents and precede projects. The
+				// index writer still checks newly added references for tombstones.
+				if labels != nil {
+					keys := make([]RecordKey, 0, len(*labels))
+					for _, id := range *labels {
+						ref := RecordKey{"labels", id}
+						if issueKeyUsable(ref) {
+							keys = append(keys, ref)
+						}
+					}
+					if _, err := lockReferencedRecords(ctx, tx, workspace, keys); err != nil {
+						return err
+					}
+				}
+			}
+			if len(create) > 0 && (key.Kind == "projects" || key.Kind == "states") {
+				// Without a project between them, take labels and states together.
+				var keys []RecordKey
+				for ref := range create {
+					beforeProject := ref.Kind == "labels" || optionalString(project) == ""
+					if beforeProject == (key.Kind == "projects") && issueKeyUsable(ref) {
+						keys = append(keys, ref)
+					}
+				}
+				if key.Kind == "projects" && key.ID != "" {
+					// Keep the existing label lock ahead of the project.
+					present, err := lockRecordRows(ctx, tx, workspace, keys, false)
+					if err != nil {
+						return err
+					}
+					maps.Copy(create, present)
+				} else if err := lockCreateReferences(ctx, tx, workspace, keys, create); err != nil {
+					return err
+				}
+			}
+			if !issueKeyUsable(key) {
+				continue
+			}
+			// Synchronous progress needs the project for update from the start.
+			update := key.Kind == "projects" && (!s.BoundedMetadataEnabled() || !s.RecordJournalReady())
+			present, err := lockRecordRows(ctx, tx, workspace, []RecordKey{key}, update)
+			if err != nil {
+				return err
+			}
+			if present[key] && key.Kind == "projects" {
+				tx.issueProjectTarget = key.ID
+			}
+			if present[key] {
+				continue
+			}
+			inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, key.Kind)
+			if err != nil {
+				return err
+			}
+			if !inline {
+				if known, err := s.issueReferenceInstalled(ctx, workspace, key); err != nil {
+					return err
+				} else if known {
+					stale = append(stale, metadataRecordKey{key.Kind, key.ID})
+				}
+			}
+		}
+		if len(stale) > 0 {
+			return &metadataConflictError{keys: stale}
+		}
+		return nil
+	}
+}
+
+func (s *SQLiteStore) lockIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string, planned *[]RecordKey) error {
+	if len(moving) == 0 {
+		return nil
+	}
+	rows := issueRowInputs{issueHotInputs: issueHotInputs{store: s}, tx: tx, workspace: workspace}
+	documents, err := rows.related(ctx, "documents", "issueId", moving)
+	if err != nil {
+		return err
+	}
+	if planned != nil {
+		*planned = documents
+	}
+	_, err = lockRecordRows(ctx, tx, workspace, documents, true)
+	return err
+}
+
+// The issue lock now holds attachment membership steady. A changed set
+// needs a new lock pass, starting with the documents again.
+func (s *SQLiteStore) checkIssueDocuments(ctx context.Context, tx *sqlTx, workspace string, moving []string, planned []RecordKey) error {
+	rows := issueRowInputs{issueHotInputs: issueHotInputs{store: s}, tx: tx, workspace: workspace}
+	current, err := rows.related(ctx, "documents", "issueId", moving)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(planned, compareRecordKeys)
+	slices.SortFunc(current, compareRecordKeys)
+	if !slices.Equal(slices.Compact(planned), slices.Compact(current)) {
+		return ErrConcurrentWrite
+	}
+	return nil
 }

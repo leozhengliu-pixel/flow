@@ -80,7 +80,11 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 				if perTeam[team.ID]++; perTeam[team.ID] > 100 || !slices.Contains(batch, team.ID) {
 					continue
 				}
-				_, err := s.store.UpdateIssueRecord(ctx, key, candidate.ID, &candidate.Version, store.IssueMutationScope{IncludeFamily: mode == "stale", Payload: map[string]string{"automation": mode}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
+				scope := store.IssueMutationScope{IncludeFamily: mode == "stale", Payload: map[string]string{"automation": mode}}
+				if mode == "archive" {
+					scope = store.ScheduledIssueArchiveScope(team.ID, now)
+				}
+				_, err := s.store.UpdateIssueRecord(ctx, key, candidate.ID, &candidate.Version, scope, func(data *domain.Bootstrap, issue *domain.Issue) error {
 					if issue.Team.ID != team.ID || issue.ArchivedAt != nil {
 						return store.ErrNoMutation
 					}

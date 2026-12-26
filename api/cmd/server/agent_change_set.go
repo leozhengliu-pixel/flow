@@ -153,6 +153,7 @@ func (c *agentChangeCapture) names(field string) bool {
 // executeAgentToolRecordingChange runs a chat tool call and, when it is a successful Flow write, records what it changed
 // on call.Change using the preimage and the tool's written record.
 func (s *server) executeAgentToolRecordingChange(r *http.Request, data domain.Bootstrap, call *domain.AgentToolCall) ([]byte, error) {
+	r = r.WithContext(store.WithToolWriteOutcome(r.Context()))
 	capture := s.captureAgentToolChange(r, data, *call)
 	if capture != nil {
 		r = r.WithContext(context.WithValue(r.Context(), agentChangeCaptureKey{}, capture))
@@ -332,7 +333,7 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 		}
 	case "milestone":
 		if project, err := mcpFindProject(data, parent); err == nil {
-			for _, milestone := range project.Milestones {
+			for _, milestone := range store.ChildrenOf(&project).Milestones() {
 				if equalFoldAny(query, milestone.ID, milestone.Name) {
 					return agentSnapshotOf(milestone, project.ID)
 				}

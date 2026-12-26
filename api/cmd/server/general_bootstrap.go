@@ -202,7 +202,7 @@ func (s *server) writeGeneralBootstrapBounded(w http.ResponseWriter, r *http.Req
 			return
 		}
 		visible[project.ID] = true
-		for _, milestone := range project.Milestones {
+		for _, milestone := range store.ChildrenOf(&project).Milestones() {
 			if err := entry(milestone.ID, 512); err != nil {
 				issueRecordsError(w, err)
 				return

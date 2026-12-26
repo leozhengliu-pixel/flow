@@ -162,7 +162,7 @@ func TestScaleApplicationWebhookSweepQueueDifferential(t *testing.T) {
 					case "inbox":
 						service.sweepAppUserNotifications(t.Context(), workspace, now)
 					case "assignment":
-						service.dispatchAppAssignmentNotifications(workspace, domain.DomainEvent{
+						service.dispatchAppAssignmentNotifications(t.Context(), workspace, domain.DomainEvent{
 							ID: prefix + "assigned", Type: "issue.updated", AggregateID: issueID, ActorID: f.data.Viewer.ID, CreatedAt: now,
 							PreviousValues: json.RawMessage(`{"assignee":{"id":"` + apps[1].UserID + `"},"delegate":null}`),
 						}, map[string]any{"assignee": map[string]any{"id": apps[0].UserID}, "delegate": map[string]any{"id": apps[0].UserID}})

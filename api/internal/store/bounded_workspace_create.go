@@ -42,7 +42,7 @@ func (s *SQLiteStore) createResidentWorkspace(ctx context.Context, name, urlKey,
 	if !persisted {
 		return data, err
 	}
-	if publishErr := s.publishCreatedWorkspaceLocked(ctx, urlKey); publishErr != nil && err == nil {
+	if publishErr := s.publishCreatedWorkspaceLocked(ctx, urlKey, data.Workspace.ID); publishErr != nil && err == nil {
 		err = publishErr
 	}
 	return data, err
@@ -50,10 +50,23 @@ func (s *SQLiteStore) createResidentWorkspace(ctx context.Context, name, urlKey,
 
 // publishCreatedWorkspaceLocked installs the resident image of a workspace
 // the caller just created. The caller holds the write lock.
-func (s *SQLiteStore) publishCreatedWorkspaceLocked(ctx context.Context, workspace string) error {
+func (s *SQLiteStore) publishCreatedWorkspaceLocked(ctx context.Context, workspace, id string) error {
 	// The workspace is committed: a cancelled request must not leave it
 	// unserved. Installing it admits it, so the canonical/catalog audit runs
 	// as at startup (metadata_backfill_audit.go).
+	// The first snapshot starts after creation. Only commits still
+	// in flight or starting from here can be absent from that snapshot.
+	r := s.metadataResidency
+	r.mu.Lock()
+	if s.coordinator == nil && id != "" && r.logical[workspace] == nil && r.localHeads[workspace].active == 0 {
+		// The new identity starts at zero. Any commit during the first
+		// load sees no source and withdraws this proof.
+		if r.localHeads == nil {
+			r.localHeads = make(map[string]localMetadataHead)
+		}
+		r.localHeads[workspace] = localMetadataHead{minimum: copyStamp{workspaceID: id}}
+	}
+	r.mu.Unlock()
 	ctx = withMetadataBackfillAudit(context.WithoutCancel(ctx))
 	if err := s.reloadResidentWorkspaceLogical(ctx, workspace, true); err != nil {
 		slog.Error("bounded metadata: a created workspace could not be installed", "workspace", workspace, "error", err)

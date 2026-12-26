@@ -101,8 +101,14 @@ func (s *SQLiteStore) SetWebhookSigningSecret(ctx context.Context, ref, workspac
 
 // WebhookSigningSecret returns the secret and whether one is stored.
 func (s *SQLiteStore) WebhookSigningSecret(ctx context.Context, ref string) (string, bool, error) {
-	var stored string
-	err := s.db.QueryRowContext(ctx, `SELECT secret FROM webhook_signing_secrets WHERE ref=?`, ref).Scan(&stored)
+	var stored, key string
+	var owner sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT secret,workspace_key,(SELECT workspace_id FROM workspace_states WHERE workspace_key=webhook_signing_secrets.workspace_key) FROM webhook_signing_secrets WHERE ref=?`, ref).Scan(&stored, &key, &owner)
+	// A request without a workspace key stored an empty one. The webhook ID
+	// alone identifies that secret.
+	if err == nil && key != "" && !strings.HasPrefix(ref, "app:") && deliveryWorkspaceChanged(ctx, owner.String) {
+		return "", false, ErrResourceAccessChanged
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -165,6 +171,15 @@ func (s *SQLiteStore) EnqueueWebhookDelivery(ctx context.Context, delivery domai
 	return s.insertWebhookDelivery(ctx, delivery, millis(next), 0, []byte("[]"))
 }
 
+// Both event envelope versions carry the workspace that queued the event.
+func WebhookDeliveryWorkspace(delivery domain.WebhookDelivery) string {
+	var envelope struct {
+		ID string `json:"organizationId"`
+	}
+	_ = json.Unmarshal(delivery.Payload, &envelope)
+	return envelope.ID
+}
+
 func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, next, completed int64, attempts []byte) (bool, error) {
 	var publicTeamIDs any
 	if delivery.PublicTeamIDs != nil {
@@ -174,10 +189,19 @@ func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain
 		}
 		publicTeamIDs = string(encoded)
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-		delivery.ID, delivery.WorkspaceKey, delivery.WebhookID, delivery.SecretRef, delivery.Kind, delivery.EventID, truncateText(delivery.EventType, 64), truncateText(delivery.Action, 64), delivery.URL,
+	args := []any{delivery.ID, delivery.WorkspaceKey, delivery.WebhookID, delivery.SecretRef, delivery.Kind, delivery.EventID, truncateText(delivery.EventType, 64), truncateText(delivery.Action, 64), delivery.URL,
 		delivery.Status, delivery.Attempt, delivery.MaxAttempts, next, delivery.LeaseUntil, delivery.ResponseStatus, delivery.ResponseBody, delivery.Error, delivery.DurationMS, attempts, delivery.RedeliveryOf,
-		millis(delivery.CreatedAt), millis(delivery.UpdatedAt), completed, []byte(delivery.Payload), publicTeamIDs)
+		millis(delivery.CreatedAt), millis(delivery.UpdatedAt), completed, []byte(delivery.Payload), publicTeamIDs}
+	const values = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
+	source := " VALUES(" + values + ")"
+	if owner := WebhookDeliveryWorkspace(delivery); owner != "" {
+		if deliveryWorkspaceChanged(ctx, owner) {
+			return false, ErrResourceAccessChanged
+		}
+		source = " SELECT " + values + " FROM workspace_states WHERE workspace_key=? AND " + s.metadataRecordKeyEquals("workspace_id", "?")
+		args = append(args, delivery.WorkspaceKey, owner)
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids)`+source+` ON CONFLICT(id) DO NOTHING`, args...)
 	if err != nil {
 		return false, err
 	}
@@ -329,8 +353,8 @@ func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain
 	body := truncateText(outcome.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	errorText := truncateText(outcome.Error, 2048)
 	if !insert {
-		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`,
-			status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt)
+		filter, args := s.deliveryOwnerFilter(ctx, delivery.WorkspaceKey, []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt})
+		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`+filter, args...)
 		if err != nil {
 			return delivery, err
 		}
@@ -428,7 +452,8 @@ func (s *SQLiteStore) WebhookDelivery(ctx context.Context, workspace, id string)
 // webhook. Lifecycle notices (an application's revocation) are kept.
 func (s *SQLiteStore) CancelWebhookDeliveries(ctx context.Context, workspace, webhookID string) error {
 	now := millis(time.Now())
-	_, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='canceled',updated_at=?,completed_at=? WHERE workspace_key=? AND webhook_id=? AND kind<>'lifecycle' AND status IN ('pending','retrying')`, now, now, workspace, webhookID)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{now, now, workspace, webhookID})
+	_, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status='canceled',updated_at=?,completed_at=? WHERE workspace_key=? AND webhook_id=? AND kind<>'lifecycle' AND status IN ('pending','retrying')`+filter, args...)
 	return err
 }
 
@@ -454,7 +479,8 @@ func (s *SQLiteStore) RecentResourceActivities(ctx context.Context, workspace, r
 	if limit <= 0 || limit > 100 {
 		limit = 10
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id=? ORDER BY created_at DESC,id DESC LIMIT ?`, workspace, resource, limit)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, resource})
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id=?`+filter+` ORDER BY created_at DESC,id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

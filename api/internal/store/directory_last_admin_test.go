@@ -104,7 +104,10 @@ func TestInvitationAccountErasure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted, locked := false, false
+	if _, _, err := f.createSession(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	var accepted, locked, sessions, security bool
 	observed := WithSQLStatementObserver(ctx, func(q string) {
 		// Accept just before the account lock. SQLite takes its writer
 		// after email ledger setup and before reading the account.
@@ -123,6 +126,18 @@ func TestInvitationAccountErasure(t *testing.T) {
 		}
 		if strings.Contains(q, "FROM auth_users") && strings.Contains(q, "FOR UPDATE") || strings.HasPrefix(q, "UPDATE record_journal_context") {
 			locked = true
+		}
+		if strings.Contains(q, "FROM auth_sessions") && strings.Contains(q, "ORDER BY "+rowLockOrder(f.dialect, "token_hash")+" FOR UPDATE") {
+			if !locked {
+				t.Error("session locks before account lock")
+			}
+			sessions = true
+		}
+		if strings.Contains(q, "FROM auth_session_security") && strings.Contains(q, "ORDER BY "+rowLockOrder(f.dialect, "token_hash")+" FOR UPDATE") {
+			security = sessions
+		}
+		if strings.Contains(q, "FROM workspace_memberships") && !security && f.dialect != "sqlite" {
+			t.Error("membership read before session and security locks")
 		}
 		if strings.Contains(q, "FROM workspace_memberships") && !locked && f.dialect != "sqlite" {
 			t.Error("membership read before account lock")

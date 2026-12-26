@@ -22,9 +22,12 @@ type authorizationBodyKey struct{}
 // decode when it takes the same type. A failed check poisons the request even
 // if the permission predicate would otherwise allow a fallback.
 type authorizationBody struct {
-	raw     []byte
-	err     error
-	decoded map[authorizationJSONType]reflect.Value
+	// A discussion needs only its path for access. An unreadable document
+	// create has no usable destinations. Keep their errors through limiting.
+	afterAccess bool
+	raw         []byte
+	err         error
+	decoded     map[authorizationJSONType]reflect.Value
 }
 
 type authorizationJSONType struct {
@@ -42,6 +45,11 @@ func bufferedAuthorizationJSON(r *http.Request) *authorizationBody {
 		return body
 	}
 	return nil
+}
+
+func deferredBodyError(r *http.Request) bool {
+	body := requestAuthorizationBody(r)
+	return body != nil && body.afterAccess && authorizationBodyError(r) != nil
 }
 
 func authorizationBodyError(r *http.Request) error {

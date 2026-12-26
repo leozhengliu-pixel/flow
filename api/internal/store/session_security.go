@@ -33,14 +33,16 @@ func (s *SQLiteStore) SetSessionAuthentication(ctx context.Context, token, provi
 	if mfa {
 		verified = formatStoredTime(time.Now())
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?) ON CONFLICT(token_hash) DO UPDATE SET provider=excluded.provider,issuer=excluded.issuer,mfa_verified_at=excluded.mfa_verified_at`, tokenHash(token), provider, issuer, verified)
-	return err
+	return s.membershipWrite(ctx, func(ctx context.Context, tx *sqlTx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) VALUES(?,?,?,?) ON CONFLICT(token_hash) DO UPDATE SET provider=excluded.provider,issuer=excluded.issuer,mfa_verified_at=excluded.mfa_verified_at`, tokenHash(token), provider, issuer, verified)
+		return err
+	})
 }
 
 func (s *SQLiteStore) SessionAuthentication(ctx context.Context, token string) (SessionAuthentication, error) {
 	result := SessionAuthentication{Provider: "legacy"}
 	var date sql.NullString
-	err := scanPresenceRow(ctx, s.db, telemetry.PresenceSessionSecurity, `SELECT provider,issuer,mfa_verified_at FROM auth_session_security WHERE token_hash=?`, []any{tokenHash(token)}, &result.Provider, &result.Issuer, &date)
+	err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionSecurity, `SELECT provider,issuer,mfa_verified_at FROM auth_session_security WHERE token_hash=?`, []any{tokenHash(token)}, &result.Provider, &result.Issuer, &date)
 	if err == sql.ErrNoRows {
 		return result, nil
 	}
@@ -62,6 +64,23 @@ func (s *SQLiteStore) SessionCreatedAt(ctx context.Context, token string) (time.
 		return time.Time{}, err
 	}
 	return time.Parse(time.RFC3339Nano, raw)
+}
+
+type sessionDurationClockKey struct{}
+
+// WithSessionDurationClockForTesting controls only the age comparisons in
+// one request. The stored timestamps and the database clock stay unchanged.
+func WithSessionDurationClockForTesting(ctx context.Context, now func() time.Time) context.Context {
+	return context.WithValue(ctx, sessionDurationClockKey{}, now)
+}
+
+func sessionDurationNow(ctx context.Context) time.Time {
+	if testing.Testing() {
+		if now, ok := ctx.Value(sessionDurationClockKey{}).(func() time.Time); ok {
+			return now()
+		}
+	}
+	return time.Now()
 }
 
 // BackdateSessionForTesting makes a session, and the second-factor

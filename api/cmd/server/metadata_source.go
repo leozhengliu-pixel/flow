@@ -110,6 +110,22 @@ func (s *server) buildPulseEventSource(ctx context.Context, workspace string, so
 			return store.ErrAuthForbidden
 		}
 		defer read.Close()
+		source.pulseBehind = !read.MatchesEventMetadata(source.version)
+		// A lagging image contributes no fields to a live project proof.
+		// Read the bounded SQL image directly, including its record fence.
+		input, _ := ctx.Value(eventSourceBuildKey{}).(eventSourceBuildInput)
+		if source.pulseBehind && input.projectPolicy != nil && source.event.Type == "project.updated" && !durableEventReplay(ctx) {
+			read.Close()
+			ok, err := s.loadLiveProject(ctx, workspace, source)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errProjectImageMissing
+			}
+			source.projectProof = true
+			return nil
+		}
 		kind := "initiative"
 		if strings.HasPrefix(source.event.Type, "project") {
 			kind = "project"
@@ -455,12 +471,16 @@ func sharedEventType(kind string) bool {
 	if ephemeralRealtimeEvent(kind) && kind != "workspace.resync_required" {
 		return false
 	}
+	return !personalRealtimeEvent(kind) && kind != "workspace_preferences.updated" && kind != "coding.approval_requested"
+}
+
+func personalRealtimeEvent(kind string) bool {
 	for _, prefix := range []string{"favorite.", "favorite_folder.", "subscription.", "notifications.", "notification.", "draft.", "drafts.", "ai.", "document.draft_"} {
 		if strings.HasPrefix(kind, prefix) && kind != "document.draft_published" {
-			return false
+			return true
 		}
 	}
-	return kind != "workspace_preferences.updated" && kind != "coding.approval_requested"
+	return false
 }
 
 func (source *EventSource) authorizationFingerprint() string {

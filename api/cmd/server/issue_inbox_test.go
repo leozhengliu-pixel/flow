@@ -192,7 +192,7 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 					return
 				}
 				read = true
-				if action == "single" || action == "favorite" {
+				if action == "single" || action == "favorite" || strings.HasPrefix(action, "reread") {
 					n, err := peer.UpdateNotificationRecord(t.Context(), workspace, user.ID, first.ID, "notification.updated", nil, func(n *domain.Notification) {
 						now := time.Now().UTC()
 						n.ReadAt, n.UpdatedAt = &now, now
@@ -200,7 +200,9 @@ func TestIssueInboxReadBeforeEditLock(t *testing.T) {
 					if err != nil || n.ReadAt == nil {
 						t.Errorf("single read: %v", err)
 					}
-					return
+					if !strings.HasPrefix(action, "reread") {
+						return
+					}
 				}
 				input := domain.NotificationBatchInput{Action: action}
 				if action == "rereadAll" {

@@ -30,6 +30,7 @@ func TestIssueRecordsErrorMapsBusyTo503WithRetryAfter(t *testing.T) {
 		{"handler deadline", fmt.Errorf("search: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, "2"},
 		{"authorization revision changed", errors.Join(store.ErrAuthForbidden, store.ErrResourceAccessChanged), http.StatusServiceUnavailable, "2"},
 		{"other error stays 500", errors.New("boom"), http.StatusInternalServerError, ""},
+		{"busy with denial", errors.Join(store.ErrDatabaseWriteBusy, store.ErrAuthForbidden), http.StatusServiceUnavailable, "2"},
 		{"forbidden stays 403", store.ErrAuthForbidden, http.StatusForbidden, ""},
 	}
 	for _, tc := range cases {
@@ -110,6 +111,63 @@ func TestMutationWorkRefusalCarriesRetryAfterAndCause(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "metadata work refused") || !strings.Contains(logs.String(), "cause=work_budget") {
 		t.Fatal("expected the metadata refusal and its cause in the log")
+	}
+}
+
+func TestWriterCatchUpAuthorizationBusy(t *testing.T) {
+	// No business write was attempted. Both authorization callers must
+	// report the exhausted install race as retryable.
+	err := errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite)
+	for _, path := range []string{"/api/issue-records/ISS-1", "/api/recent"} {
+		t.Run(path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			if path == "/api/recent" {
+				issueRecordsErrorFor(w, httptest.NewRequest(http.MethodPost, path, nil), err)
+			} else if !writeAuthorizationReadFailure(w, httptest.NewRequest(http.MethodPatch, path, nil), err) {
+				t.Fatal("authorization error not handled")
+			}
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("status=%d retry=%q", w.Code, w.Header().Get("Retry-After"))
+			}
+		})
+	}
+}
+
+func TestDocumentSaveReadDeadlineResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		retry  string
+	}{
+		{"before write", store.PreWriteDatabaseError(context.DeadlineExceeded), http.StatusServiceUnavailable, "2"},
+		{"bare deadline", context.DeadlineExceeded, http.StatusInternalServerError, ""},
+		{"unknown outcome", errors.Join(store.ErrCommitOutcomeUnknown, context.DeadlineExceeded), http.StatusServiceUnavailable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				respondMutation(w, tc.err, http.StatusOK, nil)
+			}))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/api/documents/doc", nil))
+			if w.Code != tc.status || w.Header().Get("Retry-After") != tc.retry || strings.Contains(w.Body.String(), context.DeadlineExceeded.Error()) {
+				t.Fatalf("status %d retry=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+			}
+		})
+	}
+}
+
+// A reload that lost every race and a journal that could not be repaired need
+// different action, so the logs must tell them apart.
+func TestReloadFailureCodes(t *testing.T) {
+	for want, err := range map[string]error{
+		"reload_race":      errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite, store.ErrWorkspaceReloadRace),
+		"journal_coverage": fmt.Errorf("reload: %w", store.ErrRecordJournalCoverage),
+		"work_budget":      errors.Join(store.ErrWorkspaceReloadRace, store.ErrMetadataWorkBudget),
+	} {
+		if got := requestErrorCode(err); got != want {
+			t.Errorf("code of %q is %q, want %q", err, got, want)
+		}
 	}
 }
 
@@ -199,27 +257,26 @@ func TestOAuthTokenWriteConflict(t *testing.T) {
 	}
 	handler := uncached((&server{store: view}).exchangeMCPToken)
 	// Force a reload, then move the revision while each reload still holds
-	// its snapshot. The token transaction must check it again before exchange.
+	// its snapshot. Such an exchange ends before the workspace lock and must
+	// leave the code unused. Only a server with a workspace lock refreshes.
 	advance := func() {
 		metadataReloadSourceExec(t, db, `UPDATE workspace_cache_revisions SET revision=revision+1 WHERE workspace_key=? AND kind='metadata'`, db.key)
 	}
 	advance()
-	attempts := 0
-	view.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
-		attempts++
-		return apply()
-	}))
+	view.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error { return apply() }))
+	races := 0
 	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 		if strings.Contains(query, "MAX(head),0) FROM workspace_record_journal_heads") {
+			races++
 			advance()
 		}
 	})
 	w := request.serve(ctx, handler)
-	if attempts < 2 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
-		t.Fatalf("exchange attempts %d, status %d, Retry-After %q", attempts, w.Code, w.Header().Get("Retry-After"))
+	if races == 0 || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("lost races %d, status %d, Retry-After %q", races, w.Code, w.Header().Get("Retry-After"))
 	}
 	var body map[string]string
-	if json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != "temporarily_unavailable" || body["error_description"] != store.ErrConcurrentWrite.Error() {
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil || body["error"] != "temporarily_unavailable" || body["error_description"] != databaseUnavailableMessage {
 		t.Fatal("expected a retryable OAuth conflict")
 	}
 	if pair := outageResponse[oauthTokenPair](t, handler, request, http.StatusOK); pair.AccessToken == "" {
@@ -270,6 +327,46 @@ func TestProtocolWriteErrors(t *testing.T) {
 	}
 }
 
+func TestUnknownCommitDoesNotRestartWrite(t *testing.T) {
+	restart, retry := &writeRestart{}, &authorizationRetry{}
+	ctx := context.WithValue(t.Context(), writeRestartKey{}, restart)
+	ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: &routeWriteRule{restarts: 1}})
+	ctx = context.WithValue(ctx, authorizationRetryKey{}, retry)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issues", nil)
+	err := errors.Join(store.ErrCommitOutcomeUnknown, store.ErrResourceAccessChanged, sql.ErrConnDone)
+	if (&server{}).restartWrite(r, err) || deferAuthorizationRetry(r, err) || restart.rolledBack || storeBusyRetryAfter(err) != 0 {
+		t.Fatal("unknown commit invited another write")
+	}
+	for _, respond := range []func(http.ResponseWriter, error){
+		func(w http.ResponseWriter, err error) { writeStoreFailure(w, err, "failure") },
+		func(w http.ResponseWriter, err error) { writeAdmissionDenied(w, r, err) },
+		issueRecordsError, writeDocumentCheckpointError,
+	} {
+		w := httptest.NewRecorder()
+		respond(w, err)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "write_unconfirmed") {
+			t.Errorf("commit response: %d %v %s", w.Code, w.Header(), w.Body)
+		}
+	}
+}
+
+func TestBusyWriteKeepsRetryAfter(t *testing.T) {
+	restart, retry := &writeRestart{}, &authorizationRetry{}
+	ctx := context.WithValue(t.Context(), writeRestartKey{}, restart)
+	ctx = context.WithValue(ctx, writeAdmissionKey{}, &writeAdmission{rule: &routeWriteRule{restarts: 1}})
+	ctx = context.WithValue(ctx, authorizationRetryKey{}, retry)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/issues", nil)
+	err := errors.Join(store.ErrDatabaseWriteBusy, store.ErrResourceAccessChanged, store.ErrConcurrentWrite)
+	if (&server{}).restartWrite(r, err) || deferAuthorizationRetry(r, err) || !restart.rolledBack {
+		t.Fatal("expected a rolled back write without an automatic restart")
+	}
+	w := httptest.NewRecorder()
+	writeAdmissionDenied(w, r, err)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || retry.requested {
+		t.Fatalf("status %d, retry %q, deferred %t", w.Code, w.Header().Get("Retry-After"), retry.requested)
+	}
+}
+
 func TestMutationConflictResponses(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/issues", nil)
 	for name, respond := range map[string]func(http.ResponseWriter, error){
@@ -291,6 +388,7 @@ func TestMutationConflictResponses(t *testing.T) {
 		}{
 			{store.ErrConcurrentWrite, http.StatusConflict, ""},
 			{store.ErrResourceAccessChanged, http.StatusServiceUnavailable, "2"},
+			{errors.Join(store.ErrDatabaseWriteBusy, store.ErrResourceAccessChanged), http.StatusServiceUnavailable, "2"},
 			{store.ErrMetadataWorkBudget, http.StatusServiceUnavailable, "2"},
 			{errors.Join(store.ErrDatabaseWriteBusy, store.ErrConcurrentWrite), http.StatusServiceUnavailable, "2"},
 		} {
@@ -300,5 +398,13 @@ func TestMutationConflictResponses(t *testing.T) {
 				t.Errorf("%s: %v returned %d, Retry-After %q", name, tc.err, w.Code, w.Header().Get("Retry-After"))
 			}
 		}
+	}
+}
+
+func TestDirectoryReloadRaceRetry(t *testing.T) {
+	w := httptest.NewRecorder()
+	publicDirectoryError(w, httptest.NewRequest(http.MethodGet, "/", nil), fmt.Errorf("workspace read: %w", store.ErrWorkspaceReloadRace))
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("reload race returned %d, headers %v", w.Code, w.Header())
 	}
 }

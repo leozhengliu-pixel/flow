@@ -188,7 +188,11 @@ type issueRowsWriter struct {
 func issueRowsWriters() []issueRowsWriter {
 	mutate := func(event string, payload any, prepare func(context.Context, issueRowsFixture) context.Context, change func(*domain.Bootstrap, issueRowsFixture)) func(*testing.T, issueRowsFixture, context.Context, func(*domain.Bootstrap)) error {
 		return func(t *testing.T, f issueRowsFixture, ctx context.Context, during func(*domain.Bootstrap)) error {
-			return f.edit.MutateWorkspace(prepare(ctx, f), f.workspace, event, f.issue.ID, payload, func(data *domain.Bootstrap) error {
+			aggregate := f.issue.ID
+			if event == "issue.batch_updated" {
+				aggregate = "issue_batch_rows" // A batch names itself, not an issue.
+			}
+			return f.edit.MutateWorkspace(prepare(ctx, f), f.workspace, event, aggregate, payload, func(data *domain.Bootstrap) error {
 				during(data)
 				change(data, f)
 				return nil

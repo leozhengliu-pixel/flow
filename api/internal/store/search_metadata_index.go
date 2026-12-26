@@ -118,9 +118,14 @@ func (s *SQLiteStore) ensureMetadataSearchIndex(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS metadata_search_index_rules(workspace_key VARCHAR(191) NOT NULL,field VARCHAR(191) NOT NULL,rules VARCHAR(64) NOT NULL,PRIMARY KEY(workspace_key,field))`); err != nil {
 		return err
 	}
+	return s.installSearchTriggers(ctx)
+}
+
+func (s *SQLiteStore) installSearchTriggers(ctx context.Context) error {
 	fields := `('projects','documents','initiatives','users','customers','releases','savedViews')`
 	insert := `INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) SELECT NEW.workspace_key,NEW.field,NEW.record_key,` + s.metadataSearchContent("NEW.data") + ` WHERE NEW.field IN ` + fields
 	remove := `DELETE FROM metadata_search_documents WHERE workspace_key=OLD.workspace_key AND field=OLD.field AND record_key=OLD.record_key`
+	mysqlUpdate := " ON DUPLICATE KEY UPDATE content=IF(content<>VALUES(content),VALUES(content),content)"
 	statements := []string{}
 	switch s.dialect {
 	case "sqlite":
@@ -145,7 +150,7 @@ func (s *SQLiteStore) ensureMetadataSearchIndex(ctx context.Context) error {
 		}
 		if !denied {
 			for _, event := range []string{"INSERT", "UPDATE"} {
-				statements = append(statements, `CREATE TRIGGER metadata_records_search_`+strings.ToLower(event)+` AFTER `+event+` ON workspace_metadata_records FOR EACH ROW `+insert+` ON DUPLICATE KEY UPDATE content=IF(content<>VALUES(content),VALUES(content),content)`)
+				statements = append(statements, `CREATE TRIGGER metadata_records_search_`+strings.ToLower(event)+` AFTER `+event+` ON workspace_metadata_records FOR EACH ROW `+insert+mysqlUpdate)
 			}
 			statements = append(statements, `CREATE TRIGGER metadata_records_search_delete AFTER DELETE ON workspace_metadata_records FOR EACH ROW `+remove)
 		}
@@ -518,12 +523,74 @@ func (s *SQLiteStore) migrateMetadataSearchIndex(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) pruneMetadataSearchDocuments(ctx context.Context, workspace, field string) error {
-	recordKey := "metadata_search_documents.record_key"
 	if s.dialect == "mysql" {
-		recordKey = "CAST(" + recordKey + " AS BINARY)"
+		return s.pruneMySQLMetadataSearchDocuments(ctx, workspace, field)
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field=?
-		AND NOT EXISTS (SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=? AND m.field=? AND m.record_key=`+
-		recordKey+`)`, workspace, field, workspace, field)
-	return err
+	return mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+		tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		_, err = tx.ExecContext(ctx, `DELETE FROM metadata_search_documents WHERE workspace_key=? AND field=?
+		AND NOT EXISTS (SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=? AND m.field=? AND m.record_key=metadata_search_documents.record_key)`, workspace, field, workspace, field)
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}, nil)
+}
+
+// A MySQL DELETE with a subquery can take shared locks on canonical rows.
+// Use consistent reads for both checks. Once the search rows are locked,
+// a writer committing later must update the index after this deletion.
+func (s *SQLiteStore) pruneMySQLMetadataSearchDocuments(ctx context.Context, workspace, field string) error {
+	// Three pages of at most 128 VARCHAR(191) keys, bindings and cursor.
+	ctx, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 1<<20)
+	if err != nil {
+		return err
+	}
+	defer release()
+	const scope = " FROM metadata_search_documents WHERE workspace_key=? AND field=?"
+	const keys = "SELECT record_key" + scope
+	const orphan = ` AND NOT EXISTS (SELECT 1 FROM workspace_metadata_records m
+		WHERE m.workspace_key=? AND m.field=? AND m.record_key=CAST(metadata_search_documents.record_key AS BINARY))`
+	var last string
+	for {
+		query, args := keys+orphan, []any{workspace, field, workspace, field}
+		if last != "" {
+			query += " AND record_key>?"
+			args = append(args, last)
+		}
+		page, err := queryStrings(ctx, s.db, query+" ORDER BY record_key LIMIT 128", args...)
+		if err != nil || len(page) == 0 {
+			return err
+		}
+		err = mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
+			tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			where, ids := bindList("record_key", page)
+			held, err := queryStrings(ctx, tx, keys+" AND "+where+" ORDER BY record_key FOR UPDATE", append([]any{workspace, field}, ids...)...)
+			if err != nil || len(held) == 0 {
+				return err
+			}
+			where, ids = bindList("record_key", held)
+			stale, err := queryStrings(ctx, tx, keys+orphan+" AND "+where, append([]any{workspace, field, workspace, field}, ids...)...)
+			if err != nil || len(stale) == 0 {
+				return err
+			}
+			where, ids = bindList("record_key", stale)
+			if err := writeSearchIndexRepair(ctx, tx, workspace, "DELETE"+scope+" AND "+where, append([]any{workspace, field}, ids...)...); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}, nil)
+		if err != nil || len(page) < 128 {
+			return err
+		}
+		last = page[len(page)-1]
+	}
 }

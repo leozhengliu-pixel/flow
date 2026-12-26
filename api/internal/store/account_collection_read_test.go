@@ -295,3 +295,34 @@ func TestAccountCollectionWarmReloadBodyBound(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedSettingsReadReleasesBudget(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, user := f.data.Workspace.URLKey, f.data.Viewer.ID
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "scale_p21.settings_seed", "", nil, func(data *domain.Bootstrap) error {
+		data.UserSettings[user] = domain.UserSettings{UserID: user, AgentInstructions: strings.Repeat("x", 768<<10)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view := scaleIssuePersistenceView(t, f, true, false)
+	source, err := view.retainMetadataLogicalSource(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	refs, work := sourceRefs(source), view.MetadataWorkUsedForTesting()
+	disk, descriptors := metadataLogicalDiskUsed.Load(), metadataLogicalDescriptorsUsed.Load()
+	// Allow the point lookup but refuse the larger decoded settings node.
+	view.metadataResidency.work.limit = 4 << 20
+	read, found, err := view.BeginSavedSettingsRead(t.Context(), ws, user)
+	defer read.Close()
+	if read != nil || !found || !errors.Is(err, ErrMetadataWorkBudget) {
+		t.Fatalf("settings selection: found=%v err=%v", found, err)
+	}
+	if sourceRefs(source) != refs || view.MetadataWorkUsedForTesting() != work ||
+		metadataLogicalDiskUsed.Load() != disk || metadataLogicalDescriptorsUsed.Load() != descriptors {
+		t.Fatalf("retained refs=%d work=%d disk=%d descriptors=%d", sourceRefs(source)-refs, view.MetadataWorkUsedForTesting()-work,
+			metadataLogicalDiskUsed.Load()-disk, metadataLogicalDescriptorsUsed.Load()-descriptors)
+	}
+}

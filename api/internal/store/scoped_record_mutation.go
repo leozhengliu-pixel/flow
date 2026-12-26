@@ -133,15 +133,22 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		}
 		event = domain.DomainEvent{ID: idgen.New("evt_"), Type: eventType, AggregateID: aggregate, Payload: raw, CreatedAt: time.Now().UTC()}
 		if webhookEnabled {
-			event.PreviousValues = aggregatePreviousValues(before, next, aggregate)
+			event.PreviousValues = aggregatePreviousValuesRef(before, next, eventAggregateRef(eventType, aggregate))
 		}
-		realtimePayload = enrichRealtimePayload(raw, aggregateJSONValue(next, aggregate), eventType)
+		realtimePayload = enrichRealtimePayload(raw, aggregateJSONValueRef(next, eventAggregateRef(eventType, aggregate)), eventType)
 		if err := checkExpectedAuthzEpoch(ctx, tx, next.Workspace.ID); err != nil {
 			return err
 		}
 		var cascades []ProjectRecordCascade
 		if plan, ok := ctx.Value(projectRecordCascadesKey{}).(ProjectRecordCascadePlan); ok {
 			cascades = plan(&stored, &before, &next)
+		}
+		var retired []RecordKey
+		if eventType == "project.deleted" {
+			retired = append(retired, RecordKey{Kind: "projects", ID: aggregate})
+		}
+		if err := lockCascadeRecords(ctx, tx, workspace, &stored, cascades, retired); err != nil {
+			return err
 		}
 		for _, cascade := range cascades {
 			if err := s.scaleRunCascade(ctx, tx, workspace, &stored, cascade); err != nil {
@@ -155,6 +162,9 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 			}
 		}
 		if _, _, err := s.rebaseMetadata(ctx, tx, workspace, &before, &next, changedMetadataFields(before, next), nil); err != nil {
+			return err
+		}
+		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
 			return err
 		}
 		if scopedContent && eventType == "project.updated" {
@@ -181,6 +191,9 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 			if err := scaleWriteRoot(ctx, tx, workspace, root); err != nil {
 				return err
 			}
+		}
+		if err := checkDeletedProjectIssues(ctx, tx, workspace, &event, &before, &next); err != nil {
+			return err
 		}
 		previous, err := storedEventPreviousValues(ctx, tx, workspace, eventType, aggregate, event.PreviousValues)
 		if err != nil {

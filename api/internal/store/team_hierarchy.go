@@ -45,7 +45,7 @@ func lockTeamAccounts(ctx context.Context, tx *sqlTx, ids []string) ([]string, e
 	var accounts []string
 	for batch := range slices.Chunk(ids, 500) {
 		filter, params := bindList("id", batch)
-		rows, err := queryStrings(ctx, tx, `SELECT id FROM auth_users`+hint+` WHERE `+filter+` ORDER BY id FOR SHARE`, params...)
+		rows, err := queryStrings(ctx, tx, `SELECT id FROM auth_users`+hint+` WHERE `+filter+` ORDER BY `+rowLockOrder(tx.dialect, "id")+` FOR SHARE`, params...)
 		if err != nil {
 			return nil, err
 		}
@@ -60,7 +60,7 @@ func lockTeamMoveMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstr
 	locked := make(map[string]bool, len(accounts))
 	for batch := range slices.Chunk(accounts, 500) {
 		clause, args := bindList("user_id", batch)
-		ids, err := queryStrings(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id FOR UPDATE`, append([]any{data.Workspace.ID}, args...)...)
+		ids, err := queryStrings(ctx, tx, `SELECT user_id FROM workspace_memberships WHERE workspace_id=? AND `+clause+` ORDER BY `+rowLockOrder(tx.dialect, "user_id")+` FOR UPDATE`, append([]any{data.Workspace.ID}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -77,7 +77,7 @@ func lockTeamMoveMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstr
 		teams += " AND " + filter
 		args = append(args, values...)
 	}
-	if err := lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE `+teams+` ORDER BY team_id,user_id FOR UPDATE`, args...); err != nil {
+	if err := lockRows(ctx, tx, `SELECT user_id FROM team_memberships WHERE `+teams+` ORDER BY `+rowLockOrder(tx.dialect, "team_id,user_id")+` FOR UPDATE`, args...); err != nil {
 		return nil, err
 	}
 	// A checked join reads this row before committing. Once the move
@@ -126,7 +126,7 @@ func syncTeamAncestorMembers(ctx context.Context, tx *sqlTx, data domain.Bootstr
 	// and restrict every insert to the exact set we checked.
 	batches := [][]string{nil}
 	if tx.dialect != "sqlite" {
-		members, err := queryStrings(ctx, tx, `SELECT DISTINCT user_id FROM team_memberships WHERE workspace_id=? AND `+clause+` ORDER BY user_id`, append([]any{data.Workspace.ID}, values...)...)
+		members, err := queryStrings(ctx, tx, `SELECT DISTINCT `+rowLockOrder(tx.dialect, "user_id")+` FROM team_memberships WHERE workspace_id=? AND `+clause+` ORDER BY 1`, append([]any{data.Workspace.ID}, values...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -148,7 +148,7 @@ func syncTeamAncestorMembers(ctx context.Context, tx *sqlTx, data domain.Bootstr
 				where += " AND " + filter
 				args = append(args, ids...)
 			}
-			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) SELECT workspace_id,?,user_id,'member',MIN(joined_at) FROM team_memberships WHERE workspace_id=? AND `+where+` GROUP BY workspace_id,user_id ORDER BY user_id ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, args...)
+			added, err := tx.ExecContext(ctx, `INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) SELECT workspace_id,?,user_id,'member',MIN(joined_at) FROM team_memberships WHERE workspace_id=? AND `+where+` GROUP BY workspace_id,user_id ORDER BY `+rowLockOrder(tx.dialect, "user_id")+` ON CONFLICT(workspace_id,team_id,user_id) DO NOTHING`, args...)
 			if err != nil {
 				return nil, err
 			}

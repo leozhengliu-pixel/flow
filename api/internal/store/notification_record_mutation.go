@@ -15,7 +15,8 @@ import (
 func (s *SQLiteStore) NotificationRecord(ctx context.Context, workspace, userID, id string) (domain.Notification, error) {
 	var raw []byte
 	var result domain.Notification
-	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=? AND owner_id=?`, workspace, id, userID).Scan(&raw)
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id, userID})
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=? AND owner_id=?`+filter, args...).Scan(&raw)
 	if err != nil {
 		return result, err
 	}
@@ -57,37 +58,6 @@ func NotificationStateChanges(workspace string, before, after *domain.Notificati
 	return changes
 }
 
-// A new group changes created_at. Aggregating in place changes the
-// activity or count, independently of recipient timestamps.
-type notificationOccurrence struct {
-	created, activity, count string
-}
-
-func (s *SQLiteStore) notificationGeneration() string {
-	return "n.created_at,COALESCE(" + s.jsonText("n.data", "activityId") + ",''),COALESCE(" + s.jsonText("n.data", "occurrenceCount") + ",'0')"
-}
-
-func (s *SQLiteStore) notificationPoint(columns string) string {
-	table, lock := "workspace_content_records n", " FOR UPDATE"
-	if s.dialect == "mysql" {
-		table += " FORCE INDEX (PRIMARY)"
-	}
-	if s.dialect == "sqlite" {
-		lock = ""
-	}
-	return "SELECT " + columns + " FROM " + table + " WHERE n.workspace_key=? AND n.kind='notification' AND n.resource_id=? AND n.id=? AND n.owner_id=?" + lock
-}
-
-func (s *SQLiteStore) notificationResourceOrder() string {
-	switch s.dialect {
-	case "mysql":
-		return "BINARY n.resource_id"
-	case "postgres":
-		return `n.resource_id COLLATE "C"`
-	}
-	return "n.resource_id"
-}
-
 func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, userID, id, eventType string, input any, mutate func(*domain.Notification)) (domain.Notification, error) {
 	var result domain.Notification
 	var event domain.DomainEvent
@@ -103,7 +73,7 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 	selected := false
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		result = domain.Notification{}
-		tx, err := s.lockWorkspaceWritesWithOptions(ctx, s.recordTxOptions())
+		tx, err := s.lockWorkspaceWritesTx(ctx)
 		if err != nil {
 			return err
 		}
@@ -114,7 +84,7 @@ func (s *SQLiteStore) UpdateNotificationRecord(ctx context.Context, workspace, u
 		}
 		generation := s.notificationGeneration()
 		if !selected {
-			order := s.notificationResourceOrder()
+			order, _ := s.notificationOrder()
 			if err := tx.QueryRowContext(ctx, "SELECT n.resource_id,"+generation+" FROM workspace_content_records n WHERE n.workspace_key=? AND n.kind='notification' AND n.id=? AND n.owner_id=? ORDER BY "+order+" LIMIT 1", workspace, id, userID).Scan(&resource, &first.created, &first.activity, &first.count); err != nil {
 				return err
 			}

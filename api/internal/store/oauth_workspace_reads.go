@@ -182,7 +182,7 @@ func (s *SQLiteStore) WorkspaceIDForKey(ctx context.Context, workspace string) (
 		s.mu.RUnlock()
 	}
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE workspace_key=?`, workspace).Scan(&id)
+	err := s.db.QueryRowContext(ctx, `SELECT workspace_id FROM workspace_states WHERE `+s.metadataRecordKeyEquals("workspace_key", "?"), workspace).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrAuthForbidden
 	}

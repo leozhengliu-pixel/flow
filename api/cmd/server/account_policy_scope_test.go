@@ -388,3 +388,55 @@ func TestMFAPolicyPasskeyRegistrationIsolationAndNoElevation(t *testing.T) {
 	authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.baseURL+"/api/bootstrap", nil, "test-workspace", http.StatusOK)
 	f.factorRequest(t, http.MethodPost, "/api/account/passkeys/register/start", plain.Workspace.URLKey, http.StatusOK)
 }
+
+func TestStandaloneSessionPolicyStatements(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		ws := f.data.Workspace.URLKey
+		if err := repo.ReloadWorkspace(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+		settings, providers := 0, 0
+		ctx := context.WithValue(t.Context(), authUserContextKey{}, f.data.Viewer)
+		ctx = withChatIdentityAuthentication(ctx, domain.ChatIdentity{UserID: f.data.Viewer.ID, AuthProvider: "password"})
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "r.field='workspaceSettings'") {
+				settings++
+			}
+			if strings.Contains(q, "r.field='identityProviders'") {
+				providers++
+			}
+		})
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/uploads/file", nil)
+		service := &server{store: repo}
+		if !service.sessionSatisfiesWorkspacePolicy(r, ws, "member") || settings != 0 || providers != 1 {
+			t.Errorf("settings=%d providers=%d", settings, providers)
+		}
+		// Check a tightened policy while the installed settings still
+		// describe the previous revision.
+		changed, checked := false, false
+		restore := repo.SetObservedCommitAnswerForTesting(func() error {
+			if !changed || checked {
+				return nil
+			}
+			checked = true
+			settings, providers = 0, 0
+			if service.sessionSatisfiesWorkspacePolicy(r, ws, "member") || settings != 1 || providers != 1 {
+				t.Errorf("policy at commit: settings=%d providers=%d", settings, providers)
+			}
+			return nil
+		})
+		defer restore()
+		writer := store.WithSQLStatementObserver(workspaceFixtureContext(t.Context()), func(string) {})
+		if err := repo.MutateWorkspace(writer, ws, "test.policy", "", nil, func(data *domain.Bootstrap) error {
+			changed = true
+			data.WorkspaceSettings.RequireTwoFactor = true
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !checked || service.sessionSatisfiesWorkspacePolicy(r, ws, "member") {
+			t.Fatal("expected the second factor requirement at commit and after installation")
+		}
+	}
+}

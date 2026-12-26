@@ -105,6 +105,9 @@ func issueAttributes(issue domain.Issue) map[string]string {
 	}
 	for _, relation := range issue.Relations {
 		values["relation:"+relation.Type] = "true"
+		if field := issueRelationTargetField(relation.RelatedIssueID); field != "" {
+			values[field] = "true"
+		}
 	}
 	if issue.State.Type == "backlog" && issue.TriagedAt == nil && issue.ArchivedAt == nil && issue.Creator.ID != "" {
 		if issue.SuggestionsGeneratedAt == nil {
@@ -125,6 +128,10 @@ func issueAttributes(issue domain.Issue) map[string]string {
 }
 
 func writeIssueAttributes(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue) error {
+	return syncIssueAttributes(ctx, tx, workspace, issues, issueIndexGuard{})
+}
+
+func syncIssueAttributes(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, guard issueIndexGuard) error {
 	ids := make([]string, len(issues))
 	desired := [][]string{}
 	var suggestedLabels map[string]string
@@ -140,11 +147,10 @@ func writeIssueAttributes(ctx context.Context, tx *sqlTx, workspace string, issu
 			desired = append(desired, []string{issue.ID, indexKey(field), indexKey(value)})
 		}
 	}
-	var labelID func(string) string
 	if len(suggestedLabels) > 0 {
-		labelID = func(field string) string { return suggestedLabels[field] }
+		guard.labelID = func(field string) string { return suggestedLabels[field] }
 	}
-	return syncIssueIndexRowsGuarded(ctx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, ids, desired, labelID)
+	return syncIssueIndexRowsGuarded(ctx, tx, workspace, "issue_attribute_records", []string{"issue_id", "field", "value"}, 2, ids, desired, guard)
 }
 
 func (s *SQLiteStore) migrateIssueAttributes(ctx context.Context) error {

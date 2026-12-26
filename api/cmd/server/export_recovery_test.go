@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/http"
@@ -95,6 +96,38 @@ func TestExportRecoveryWriteFailures(t *testing.T) {
 			f.service.completeExport(key, id)
 			if got := storedExport(t, f, id); got.Status != "completed" || got.Filename == "" {
 				t.Fatalf("retried export: %s", got.Status)
+			}
+		})
+	}
+}
+
+func TestExportRecoveryUnconfirmedCommit(t *testing.T) {
+	for _, recovery := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovery=%t", recovery), func(t *testing.T) {
+			repo := scaleServerStore(t)
+			f := resourceAccessScaleFixture(t, repo)
+			item := store.QueuedExport{Workspace: f.data.Workspace.URLKey, ID: idgen.New("export_")}
+			seedQueuedExports(t, f, f.data.Viewer.ID, domain.ExportJob{ID: item.ID, CreatedAt: time.Now().UTC()})
+			completion := 1
+			if recovery {
+				completion++ // Reserve the recovery attempt first.
+			}
+			writes, unknown := 0, false
+			repo.SetWorkspaceCoordinator(integrationOwnershipCoordinator(func(_ context.Context, _ string, apply func() error) error {
+				writes++
+				if writes != completion {
+					return apply()
+				}
+				defer repo.SetObservedCommitAnswerForTesting(func() error { return driver.ErrBadConn })()
+				err := apply()
+				unknown = errors.Is(err, store.ErrCommitOutcomeUnknown)
+				return err
+			}))
+			defer repo.SetWorkspaceCoordinator(nil)
+			ctx := store.WithSQLStatementObserver(t.Context(), func(string) {})
+			f.service.runExport(f.service.coldWorkerContext(ctx), item, recovery)
+			if got := storedExport(t, f, item.ID); !unknown || writes != completion || got.Status != "completed" {
+				t.Fatalf("unconfirmed=%t writes=%d want=%d status=%s", unknown, writes, completion, got.Status)
 			}
 		})
 	}

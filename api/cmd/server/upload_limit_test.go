@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -278,4 +279,112 @@ func TestAttachmentUploadFormErrors(t *testing.T) {
 	if objects := storedObjects(t, uploads); len(objects) != 0 {
 		t.Fatalf("failed uploads left objects %v", objects)
 	}
+}
+
+func TestUploadAdmissionCountsOnlyTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, admission := store.WithInteractiveWrite(t.Context(), time.Time{})
+		start := admission.Deadline()
+		body, send := io.Pipe()
+		defer body.Close()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/attachments", body)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=part")
+		form, err := openUploadForm(httptest.NewRecorder(), req, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		transfer := 2 * store.InteractiveWriteAdmissionBudget()
+		go func() {
+			defer send.Close()
+			time.Sleep(transfer)
+			io.WriteString(send, "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\nx\r\n--part--\r\n")
+		}()
+		if _, err := form.File(); err != nil {
+			t.Fatal(err)
+		}
+		if got := admission.Deadline().Sub(start); got != transfer {
+			t.Fatalf("deadline advanced by %v, want %v", got, transfer)
+		}
+	})
+}
+
+func TestSQLiteUploadQueueBudget(t *testing.T) {
+	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "transfer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, admission := store.WithInteractiveWrite(t.Context(), time.Time{}, repo)
+		start := admission.Deadline()
+		body, send := io.Pipe()
+		defer body.Close()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/attachments", body)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=part")
+		form, err := openUploadForm(httptest.NewRecorder(), req, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		transfer := 2 * store.InteractiveWriteAdmissionBudget()
+		go func() {
+			defer send.Close()
+			time.Sleep(transfer)
+			io.WriteString(send, "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\nx\r\n--part--\r\n")
+		}()
+		if _, err := form.File(); err != nil {
+			t.Fatal(err)
+		}
+		if got := admission.Deadline().Sub(start); got != transfer+time.Second {
+			t.Fatalf("deadline advanced by %v, want %v", got, transfer+time.Second)
+		}
+		// The storage transfer and parsing also run outside the queues.
+		time.Sleep(time.Minute)
+		if got := time.Until(admission.Deadline()); got != store.InteractiveWriteAdmissionBudget() {
+			t.Fatalf("after processing: %v left", got)
+		}
+	})
+}
+
+func TestSQLiteProjectionWaitBudget(t *testing.T) {
+	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "queues.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	synctest.Test(t, func(t *testing.T) {
+		gate := newMetadataReadGate(1, 1, time.Minute, 0)
+		gate.projectionBudget = newLegacyProjectionBudget(func(*http.Request) int64 {
+			time.Sleep(time.Minute)
+			return 1
+		}, 1)
+		gate.slots <- struct{}{}
+		if !gate.projectionBudget.used.TryAcquire(1) {
+			t.Fatal("reserve projection")
+		}
+		handler := markInteractiveWrites(gate.holdProjections(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			time.Sleep(time.Minute)
+			time.AfterFunc(time.Second, func() { <-gate.slots })
+			time.AfterFunc(time.Minute+3*time.Second, func() { gate.projectionBudget.used.Release(1) })
+			if !acquireProjection(req) {
+				t.Fatal("first projection")
+			}
+			releaseProjection(req)
+			admission := store.WriteAdmissionFrom(req.Context())
+			left := store.InteractiveWriteAdmissionBudget() - 3*time.Second
+			if got := time.Until(admission.Deadline()); got != left {
+				t.Fatalf("remaining %v, want %v", got, left)
+			}
+			if !gate.projectionBudget.used.TryAcquire(1) {
+				t.Fatal("hold projection")
+			}
+			defer gate.projectionBudget.used.Release(1)
+			start := time.Now()
+			if acquireProjection(req) || time.Since(start) != time.Minute+left {
+				t.Fatalf("second projection waited %v", time.Since(start))
+			}
+		})), repo)
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/attachments", nil))
+	})
 }

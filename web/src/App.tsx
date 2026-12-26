@@ -186,7 +186,7 @@ import {
   withoutSnapshotIssues,
 } from "@/lib/navigation-cache";
 import { holdSnapshotWrites, rejectSnapshotWrites, releaseSnapshotWrites, setSnapshotConfirmationRetry, setSnapshotWriteAuthorityCheck } from '@/lib/snapshot-write-gate';
-import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from '@/lib/confirmed-write';
+import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, updatedProject } from '@/lib/confirmed-write';
 import { DocumentPagePlaceholder } from '@/components/documents/document-page-placeholder';
 import { ReviewsLoading } from '@/components/reviews/reviews-topbar';
 import type { DocumentBreadcrumbRecord } from '@/components/documents/document-breadcrumb';
@@ -371,6 +371,7 @@ import { useRouteDocument } from "@/hooks/use-route-document";
 import { applyProjectBody, documentContentPending, loadProjectBody, projectDescriptionPending, retainLoadedBodies } from '@/lib/resource-bodies';
 import { useProjectBody } from '@/hooks/use-project-body';
 import { isPulseRealtimeEvent, pulseSidebarPath, pulseUnread } from "@/components/pulse/pulse-unread";
+import { beginProjectEdit, confirmProjectReads, retiredProjectRead } from "@/lib/project-journal";
 import { projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
 import { applyFavoriteDelta, FAVORITES_CHANGED, overlayPendingFavoriteIntents, toggleFavoriteFor } from '@/lib/favorites';
 import { applyTeamResourcesChange, onTeamResourcesChange, refreshTeamResourcesForEvent } from '@/lib/team-resource-sync';
@@ -398,8 +399,8 @@ import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVi
 import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
-import { retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { cancelPendingReads, isConnectivityError, realtimeClientId } from '@/lib/api-client'
+import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
+import { cancelPendingReads, currentReadSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
@@ -516,6 +517,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   sessionViewerRef.current=session?.user.id;
   const dataRef=useRef(baseData);
   dataRef.current=baseData;
+  const projectRows = baseData?.projects;
+  const projectWorkspaceId = baseData?.workspace.id;
+  const projectWorkspaceKey = baseData?.workspace.urlKey;
+  const projectViewerId = baseData?.viewer.id;
+  const projectPaged = baseData?.issueCollectionPaged;
+  const projectSync = baseData?.sync;
+  useLayoutEffect(() => {
+    if (!projectRows || !projectWorkspaceId || !projectWorkspaceKey || !projectViewerId || projectViewerId !== session?.user.id) return;
+    confirmProjectReads({
+      projects: projectRows, workspace: { id: projectWorkspaceId, urlKey: projectWorkspaceKey },
+      viewer: { id: projectViewerId }, issueCollectionPaged: projectPaged, sync: projectSync,
+    });
+  }, [projectRows, projectWorkspaceId, projectWorkspaceKey, projectViewerId, session?.user.id, projectPaged, projectSync]);
   const locationKey = useLatestRef(location.key);
   const [projectDocumentDraft, setProjectDocumentDraft] = useState<{
     locationKey: string; workspaceId: string; viewerId: string; document: DocumentBreadcrumbRecord; dismiss: () => void;
@@ -686,8 +700,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // release completion automation may have moved are refetched.
   const reloadWorkspaceMetadata = useCallback(async (workspaceKey: string, load: (workspaceKey: string) => Promise<BootstrapData> = fetchBootstrap): Promise<BootstrapData> => {
     const before = projectUpdatesSnapshot(dataRef.current);
-    const next = await load(workspaceKey);
+    let next = await load(workspaceKey);
+    if (next.viewer.id === sessionViewerRef.current && retiredProjectRead(next)) next = await load(workspaceKey);
     if (next.viewer.id !== sessionViewerRef.current) return next;
+    if (retiredProjectRead(next)) {
+      if (load === realtimeMetadataBootstrap) throw new Error('Workspace read was superseded');
+      return next;
+    }
     const loaded = dataRef.current;
     const releasedIssueIds = loaded?.workspace.urlKey === workspaceKey && !loaded.issueCollectionPaged ? newlyReleasedIssueIds(loaded, next) : [];
     setData(current => {
@@ -1466,7 +1485,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           retryWorkspace.current = undefined;
           return;
         }
-        if (refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) {
+        if (retiredProjectRead(next) || refreshIdentifier && (openIssueIdentifier.current !== refreshIdentifier || localCheckpointRef.current !== invalidatedBaseline)) {
           syncClientFor(next)?.dispose();
           retryWorkspace.current = undefined;
           setBootstrapRetry(value => value + 1);
@@ -2258,6 +2277,40 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const localCheckpoint = localCheckpointRef.current;
   const localBaselineCursor = localCheckpoint && !localCheckpoint.invalidated && localCheckpoint.workspaceId === data?.workspace.id && localCheckpoint.workspaceKey === data?.workspace.urlKey && localCheckpoint.viewerId === data?.viewer.id ? localCheckpoint.cursor : undefined;
   const localRealtimeScope = !snapshotUnconfirmed && renderedStartup ? localSliceScope(data) : undefined;
+  const settingsRead = useRef<{ client: SyncClient; controller: AbortController } | null>(null);
+  const refreshViewerSettings = useCallback((client: SyncClient, live = false) => {
+    const { viewerId, core } = client.manifest;
+    const workspace = core.workspace.urlKey;
+    settingsRead.current?.controller.abort();
+    const controller = new AbortController();
+    settingsRead.current = { client, controller };
+    const clear = () => { if (settingsRead.current?.controller === controller) settingsRead.current = null; };
+    const signal = client.requestSignal(AbortSignal.any([controller.signal, currentReadSession()]));
+    const read = async (attempt: number) => {
+      try {
+        const settings = await singleReadAttempt(signal, () => fetchUserSettings(workspace, signal));
+        setData(current => !signal.aborted && current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, client)
+          ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
+          : current);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (readRefused(error) || readRefused(signal.reason)) {
+          // The stream recovers a refused delivery without acknowledging it.
+          if (live && attempt === 0) { clear(); throw error; }
+          if (!client.disposed && sessionViewerRef.current === viewerId) client.requestReset();
+        } else if (!signal.aborted && (transientReadFailure(error) || error instanceof ApiError && error.status === 500)) {
+          void waitToRetry(signal, attempt, error).then(() => read(attempt + 1), clear);
+          return;
+        }
+      }
+      clear();
+    };
+    return read(0);
+  }, []);
+  const settingsRevision = syncClient?.viewerSettingsRevision;
+  useEffect(() => {
+    if (syncClient && settingsRevision) void refreshViewerSettings(syncClient);
+  }, [syncClient, settingsRevision, refreshViewerSettings]);
   // Resource-window manifests carry the domain-event head for legacy wakeups.
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;
   const journalRealtime = Boolean(syncClient) && resourceWindowCursor === undefined;
@@ -2272,6 +2325,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, removeLabels);
   }, []);
+  const settingsAnswer = useRef(0);
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
@@ -2295,9 +2349,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const workspace = data?.workspace.urlKey;
       if (!workspace) return;
       const viewerId=data.viewer.id;
-      const cacheGeneration = navigationCacheGeneration();
       if (inboxUnread.receive(workspace, viewerId, event)) return;
-      if (event.type === 'workspace_preferences.updated' || event.type === 'user_settings.updated' && event.aggregateId === viewerId || /^(workspace_member|team_member|membership)\./.test(event.type)) {
+      // An earlier settings refresh can finish after the local PATCH.
+      const personalEdit = event.type === 'user_settings.updated' && event.aggregateId === viewerId;
+      const answerAtStart = settingsAnswer.current;
+      // A save can be timestamped before it takes the row lock. If its
+      // answer crossed our read, start a new read after that answer.
+      const settledSettings = async () => {
+        for (;;) {
+          const answer = settingsAnswer.current;
+          const settings = await fetchUserSettings(workspace);
+          if (answer === settingsAnswer.current) return settings;
+        }
+      };
+      if (event.type === 'workspace_preferences.updated' || personalEdit || /^(workspace_member|team_member|membership)\./.test(event.type)) {
         window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED));
       }
       if (event.type === 'issue.permissions_updated') window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED, { detail: event.aggregateId }));
@@ -2368,11 +2433,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             catch (error) { if (!(error instanceof SyncResetRequired) && !activeSync.disposed) throw error; }
             return;
           }
-          if (event.type === 'user_settings.updated' && event.aggregateId === viewerId) {
-            const settings = await fetchUserSettings(workspace);
-            setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId && syncScopeMatches(current, activeSync)
-              ? { ...current, userSettings: { ...current.userSettings, [viewerId]: settings } }
-              : current);
+          if (personalEdit) {
+            await refreshViewerSettings(activeSync, true);
             return;
           }
           // The feed and unread counts already handled this event. A summary
@@ -2509,16 +2571,26 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if(checkVisibility && /resync|member|permission|shared|unshared/.test(event.type))setDetailAccessPending(workspace);
       const projectUpdatesBefore = projectUpdatesSnapshot(dataRef.current);
       let next:BootstrapData, visibility:{ids:string[]}|undefined;
-      let changeCursor: string | undefined;
-      try {
-        [visibility,next]=await Promise.all([
-          checkVisibility ? fetchVisibleIssueIds(workspace,checkedIds) : Promise.resolve(undefined),
+      let changeCursor: string | undefined, cacheGeneration: number;
+      const load = async () => {
+        const generation = navigationCacheGeneration();
+        let cursor: string | undefined;
+        const [visible, snapshot] = await Promise.all([
+          checkVisibility ? fetchVisibleIssueIds(workspace, checkedIds) : undefined,
           slim ? realtimeMetadataBootstrap(workspace) : fetchBootstrap(workspace, bootstrapRefreshProjection({
             routeProjection: bootstrapProjection, loadedRequestKey: loadedBootstrapRequestKey.current, viewerId, workspaceKey: workspace,
-          }), undefined, undefined, cursor => { changeCursor = cursor; }),
+          }), undefined, undefined, value => { cursor = value; }),
         ]);
+        return [visible, snapshot, cursor, generation] as const;
+      };
+      try {
+        [visibility, next, changeCursor, cacheGeneration] = await load();
+        // A permission change cleared the caches meanwhile. Read again. The
+        // event queue repeats the event if another change overtakes that read.
+        if (sessionViewerRef.current === viewerId && retiredProjectRead(next)) [visibility, next, changeCursor, cacheGeneration] = await load();
         if (openedDocument()) return;
         if (route.kind === 'document') next = await loadOpenResourceDocument(next, () => openDocumentFor(workspace));
+        if (sessionViewerRef.current===viewerId && retiredProjectRead(next)) throw new Error('Workspace read was superseded');
       } catch(error) {
         if(checkVisibility && sessionViewerRef.current===viewerId)setDetailAccessPending(workspace);
         throw error;
@@ -2533,12 +2605,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const payload=event.payload as Record<string,unknown> | undefined;
       const deletedLabelIds = Array.isArray(payload?.labelIds) ? new Set(payload.labelIds as string[]) : undefined;
       const deletedWorkflowState=event.type==='workflow_state.deleted' ? payload : undefined;
+      const crossed = personalEdit && answerAtStart !== settingsAnswer.current;
+      const saved = crossed ? await settledSettings() : undefined;
       const applies = (current: BootstrapData | null): current is BootstrapData =>
-        current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument();
+        current?.workspace.urlKey === workspace && current.viewer.id === viewerId && !syncClientFor(current) && !openedDocument() && !retiredProjectRead(next);
       setData(current=>{
         if (!applies(current)) return current;
         const authorized=visible?new Set([...visible,...current.issues.filter(issue=>!checked.has(issue.id)).map(issue=>issue.id)]):undefined;
-        const merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
+        let merged=mergeWorkspaceDirectory(current,rebaseBootstrapProjectUpdates(projectUpdatesBefore,current,next),authorized);
+        if (crossed) {
+          merged = { ...merged, userSettings: { ...merged.userSettings, [viewerId]: saved?.userId === viewerId ? saved : current.userSettings[viewerId] } };
+        }
         if(deletedLabelIds)merged.issues=merged.issues.map(issue=>issue.labels.some(label=>deletedLabelIds.has(label.id))?{...issue,labels:issue.labels.filter(label=>!deletedLabelIds.has(label.id))}:issue);
         if(deletedWorkflowState){
           const replacement=next.states.find(state=>state.id===deletedWorkflowState.replacementStateId);
@@ -3612,6 +3689,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     refreshAfterConfirmedWrite(() => refreshActivity(issue.id));
   };
   const refreshProjectRelations = (id: string) => refreshAfterConfirmedWrite(async () => {
+    if (!data || sessionViewerRef.current !== data.viewer.id || dataRef.current?.workspace.id !== data.workspace.id) return;
     const { nodes } = await listProjectRelations(id);
     setData(current => current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
       ? { ...current, projectRelations: mergeProjectRelations(current, id, nodes) }
@@ -3633,18 +3711,28 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return project;
   };
   const changeProject = async (id: string, input: ProjectMutationInput) => {
+    if (!data || sessionViewerRef.current !== data.viewer.id || dataRef.current?.workspace.id !== data.workspace.id ||
+        dataRef.current.viewer.id !== data.viewer.id || dataRef.current.workspace.urlKey !== data.workspace.urlKey) {
+      throw new DOMException("Project scope changed", "AbortError");
+    }
+    const edit = beginProjectEdit(data, id, input);
     const project = await run(
-      () => updateProject(id, input),
+      () => updateProject(id, input, edit),
       "Could not update project",
     );
-    setData((current) =>
-      current
-        ? {
-            ...withUpdatedProject(current, project, input),
-            issues: syncIssueProjectSummaries(current.issues, project),
-          }
-        : current,
-    );
+    if (!edit.active(dataRef.current) || sessionViewerRef.current !== data.viewer.id) return project;
+    edit.complete(project);
+    if (!edit.current(dataRef.current)) return project;
+    setData((current) => {
+      if (!current || sessionViewerRef.current !== current.viewer.id || !edit.current(current)) return current;
+      const previous = current.projects.find(item => item.id === id);
+      const next = previous ? edit.merge(previous, updatedProject(previous, project, input)) : project;
+      return {
+        ...current,
+        projects: current.projects.map(item => item.id === id ? next : item),
+        issues: syncIssueProjectSummaries(current.issues, next),
+      };
+    });
     if (input.dependencyIds !== undefined || input.dependencyRelations !== undefined) refreshProjectRelations(id);
     return project;
   };
@@ -5022,6 +5110,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     const sync = (event: Event) => {
       const {workspaceKey,settings} = (event as CustomEvent<{workspaceKey:string;settings:UserSettings}>).detail;
+      const shown = dataRef.current;
+      if (shown?.workspace.urlKey === workspaceKey && shown.viewer.id === settings.userId) settingsAnswer.current++;
+      const pending = settingsRead.current?.client;
+      if (pending && syncScopeMatches(dataRef.current, pending) && pending.manifest.viewerId === settings.userId &&
+          pending.manifest.core.workspace.urlKey === workspaceKey) void refreshViewerSettings(pending);
       setData(current => current && current.workspace.urlKey === workspaceKey && current.viewer.id === settings.userId ? {...current,userSettings:{...current.userSettings,[settings.userId]:settings}} : current);
     };
     window.addEventListener('flow:user-settings-updated',sync);
@@ -5031,7 +5124,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     window.addEventListener('flow:workspace-preferences-updated',syncWorkspace);
     return () => { window.removeEventListener('flow:user-settings-updated',sync); window.removeEventListener('flow:workspace-preferences-updated',syncWorkspace); };
-  }, []);
+  }, [refreshViewerSettings]);
   useSaveBrowserTimeZone(data?.workspace.urlKey, data?.viewer.id, data ? data.userSettings[data.viewer.id]?.timezone : undefined);
   useAccountLanguage(data ? data.userSettings[data.viewer.id]?.language : undefined);
   const changeCurrentUserSettings = async (input: UserSettings) => {

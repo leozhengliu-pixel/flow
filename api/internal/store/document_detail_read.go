@@ -18,6 +18,32 @@ func (s *SQLiteStore) BeginDocumentDetailRead(ctx context.Context, workspace, us
 	if !s.RecordJournalReady() {
 		return nil, ErrRecordJournalUnavailable
 	}
+	if issueRecordSQLSnapshot(ctx) {
+		// Validate the binding before even the first SQL query. In particular,
+		// never recover through a different transaction on the same database.
+		binding, epoch, err := s.directorySnapshot(ctx, workspace, userID)
+		if err != nil {
+			return nil, err
+		}
+		owner := &ResourceRead{store: s}
+		read := &DocumentRead{owner: owner, workspace: workspace, stamp: binding.stamp, epoch: epoch, origin: DocumentReadCaller}
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				read.Close()
+			}
+		}()
+		ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
+		if err = owner.reserve(ctx, 64<<10); err == nil {
+			err = read.selectDocumentSnapshot(ctx, binding.reader, workspace, userID, key, request)
+		}
+		if err != nil {
+			return nil, err
+		}
+		handedOff = true
+		// The HTTP caller owns the transaction and live delivery check.
+		return read, nil
+	}
 	if workspace == "" {
 		s.mu.RLock()
 		workspace = s.lastWorkspaceKey
@@ -127,6 +153,24 @@ func (s *SQLiteStore) beginDocumentDetailRead(ctx context.Context, workspace, us
 	return read, nil
 }
 
+// ReleaseDetailSource drops the generation after a pinned detail or summary
+// has materialized its fields. The handler loads offloaded bodies separately.
+// Close still owns the response budget through encoding, and live validation
+// still uses the original workspace, stamp and epoch.
+func (r *DocumentRead) ReleaseDetailSource() {
+	if r.origin != DocumentReadCaller {
+		return
+	}
+	owner := r.owner
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	owner.image = nil
+	if owner.source != nil {
+		owner.source.Release()
+		owner.source = nil
+	}
+}
+
 // ValidateDetail also guards summary bodies read after selecting the document.
 func (r *DocumentRead) ValidateDetail(ctx context.Context) error {
 	stamp, epoch, err := r.owner.store.accessStampAndEpoch(ctx, r.workspace)
@@ -174,6 +218,40 @@ func (r *DocumentRead) documentDetailFromSnapshot(ctx context.Context, workspace
 		return ErrResourceAccessChanged
 	}
 	r.stamp = stamp
+	return r.selectDocumentSnapshot(ctx, tx, workspace, userID, key, request)
+}
+
+// A checkpoint read and a detail read can borrow independently. Only the
+// original transaction may lend its source, while the snapshot is open.
+func (r *DocumentRead) borrowDocument(ctx context.Context, tx *sqlTx, workspace string) *keptDocument {
+	s := r.owner.store
+	st := s.pinnedSnapshotState(ctx, workspace, r.stamp.workspaceID)
+	if st == nil || st.tx != tx || st.kept == nil {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	k := st.kept
+	if !st.open.Load() || ctx.Err() != nil || k.store != s || k.epoch != r.epoch || k.policy.Workspace.URLKey != workspace ||
+		k.source == nil || k.source.Stamp() != r.stamp || k.source.Retain() != nil {
+		return nil
+	}
+	if k.source.behind.Load() {
+		k.source.Release()
+		return nil
+	}
+	r.owner.source = k.source
+	return k
+}
+
+func (r *DocumentRead) selectDocumentSnapshot(ctx context.Context, tx *sqlTx, workspace, userID string, key *domain.APIKey, request DocumentReadRequest) error {
+	if r.origin == DocumentReadCaller {
+		if kept := r.borrowDocument(ctx, tx, workspace); kept != nil {
+			// residentField checks each cached frame against the borrowed source.
+			r.owner.image = r.owner.store.metadataResidency.cachedResidentImage(workspace)
+			return r.selectInstalledDocumentDetail(ctx, userID, key, request, kept.policy)
+		}
+	}
 	policyFields := append([]string{"workspace", "viewer"}, documentReadPolicyFields...)
 	fields := append(slices.Clone(policyFields), "documents")
 	if request.Trash {
@@ -185,8 +263,29 @@ func (r *DocumentRead) documentDetailFromSnapshot(ctx context.Context, workspace
 	if (&resourceAccessPolicy{key: key}).selected() {
 		fields = append(fields, "projects")
 	}
-	if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
+	if err := r.owner.recoverSnapshotSource(ctx, tx, workspace, r.stamp, fields); err != nil {
 		return err
+	}
+	if r.origin == DocumentReadCaller {
+		if r.owner.source.Stamp() != r.stamp {
+			return ErrPeerSnapshotRequired
+		}
+		// residentField verifies the field's identity against this source.
+		r.owner.image = r.owner.store.metadataResidency.cachedResidentImage(workspace)
+		s := r.owner.store
+		residency := s.metadataResidency
+		s.mu.RLock()
+		residency.mu.Lock()
+		policyData, found := s.workspaces[workspace]
+		matches := found && residency.logical[workspace] == r.owner.source &&
+			residency.stamps[workspace] == r.stamp &&
+			!r.owner.source.behind.Load() &&
+			policyData.Workspace.ID == r.stamp.workspaceID
+		residency.mu.Unlock()
+		s.mu.RUnlock()
+		if matches {
+			return r.selectInstalledDocumentDetail(ctx, userID, key, request, policyData)
+		}
 	}
 	for _, field := range policyFields {
 		if err := r.documentNativeField(ctx, field, true); err != nil {
@@ -221,7 +320,7 @@ func (r *DocumentRead) installedDocumentDetail(ctx context.Context, workspace, u
 func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID string, key *domain.APIKey, request DocumentReadRequest, data domain.Bootstrap) error {
 	r.Data = resourcePolicyMetadata(data)
 	r.Data.Viewer = data.Viewer
-	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID); err != nil {
+	if err := r.documentDetailViewer(r.owner.metadataOutputContext(ctx), userID, key); err != nil {
 		return err
 	}
 	scope, visible := r.documentDetailVisibility(userID, key)
@@ -254,12 +353,12 @@ func (r *DocumentRead) selectInstalledDocumentDetail(ctx context.Context, userID
 	return r.finishDocumentDetail(ctx, userID, request.AuthorizationOnly)
 }
 
-func (r *DocumentRead) documentDetailViewer(ctx context.Context, userID string) error {
+func (r *DocumentRead) documentDetailViewer(ctx context.Context, userID string, key *domain.APIKey) error {
 	if userID == "" {
 		r.Data.ViewerRole = "admin"
 		return nil
 	}
-	user, role, teams, err := r.owner.store.resourceAccessPrincipal(ctx, r.Data.Workspace.ID, userID)
+	user, role, teams, err := r.owner.store.snapshotPrincipal(ctx, r.workspace, r.Data.Workspace.ID, userID, key)
 	r.Data.Viewer, r.Data.ViewerRole, r.Data.TeamMembers = user, role, teams
 	return err
 }
@@ -332,6 +431,24 @@ func (r *DocumentRead) documentDetailChoice(ctx context.Context, request Documen
 			return nil
 		})
 		return choice, err
+	}
+	if request.Ref != "" && !request.Suffix {
+		field, _, _ := metadataLogicalField("documents")
+		if lookup := r.owner.source.fields[field].documentPointIndex(); lookup != nil {
+			ordinal, _ := lookup.resolve(request.Ref)
+			if ordinal < 0 {
+				return choice, ctx.Err()
+			}
+			row := lookup.rows[ordinal]
+			header, err := collaborationNativeDocument(ctx, r.owner, row.node)
+			if err != nil {
+				return choice, err
+			}
+			if visible(header) {
+				return documentNativeChoice{row.node, row.id, ordinal}, ctx.Err()
+			}
+			// An invisible match must not hide a visible duplicate or former slug.
+		}
 	}
 	rank := 0
 	err := r.owner.visitNative(ctx, "documents", func(i int, node metadataLogicalNode) error {

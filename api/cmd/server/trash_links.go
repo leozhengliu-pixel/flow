@@ -293,7 +293,7 @@ func restoreIssueReferences(data *domain.Bootstrap, issue *domain.Issue) {
 			issue.Project, issue.ProjectMilestoneID = nil, nil
 		} else {
 			issue.Project = &domain.ProjectSummary{ID: project.ID, Name: project.Name, Icon: project.Icon, Color: project.Color}
-			if issue.ProjectMilestoneID != nil && !slices.ContainsFunc(project.Milestones, func(item domain.ProjectMilestone) bool { return item.ID == *issue.ProjectMilestoneID }) {
+			if issue.ProjectMilestoneID != nil && store.ChildrenOf(project).Milestone(*issue.ProjectMilestoneID) == nil {
 				issue.ProjectMilestoneID = nil
 			}
 		}
@@ -502,7 +502,7 @@ func restoreProjectLinks(data *domain.Bootstrap, project domain.Project, links *
 		issue := &data.Issues[index]
 		issue.Project = &value
 		issue.ProjectMilestoneID = nil
-		if item.MilestoneID != "" && slices.ContainsFunc(project.Milestones, func(milestone domain.ProjectMilestone) bool { return milestone.ID == item.MilestoneID }) {
+		if item.MilestoneID != "" && store.ChildrenOf(&project).Milestone(item.MilestoneID) != nil {
 			milestone := item.MilestoneID
 			issue.ProjectMilestoneID = &milestone
 		}

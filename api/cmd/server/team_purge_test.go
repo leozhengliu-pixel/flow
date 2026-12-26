@@ -129,3 +129,126 @@ func TestPurgeExpiredTeamInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestPurgeRequiresSelectedArchive(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	repo := f.peers.stores[0]
+	path := "/api/workspaces/" + f.key
+	archive := func() {
+		t.Helper()
+		if w := f.serve(t.Context(), f.admin, "", "DELETE", path+"/teams/"+f.private, ""); w.Code != 204 {
+			t.Fatalf("archive: %d", w.Code)
+		}
+	}
+	archive()
+	now := time.Now().Add(teamRestoreWindow + time.Hour)
+	read, found, err := repo.BeginExpiredTeamPolicyRead(t.Context(), f.key, now, teamRestoreWindow)
+	if err != nil || !found || !slices.Contains(read.IDs(), f.private) {
+		t.Fatal("expected selected team", err)
+	}
+	defer read.Close()
+	if w := f.serve(t.Context(), f.admin, "", "POST", path+"/deleted-teams/"+f.private+"/restore", "{}"); w.Code != 200 {
+		t.Fatalf("restore: %d", w.Code)
+	}
+	db := rtSQL(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	defer db.Close()
+	for _, state := range []string{"restored", "archived again"} {
+		if state == "archived again" {
+			archive()
+		}
+		if err := f.peers.servers[0].purgeTeam(read.Context(), f.key, f.private); err != nil {
+			t.Fatal(err)
+		}
+		var teams int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key='"+f.key+"' AND field='teams' AND record_key='"+f.private+"'").Scan(&teams); err != nil || teams != 1 {
+			t.Fatalf("%s: stored teams %d, error %v", state, teams, err)
+		}
+	}
+}
+
+func TestPurgeContinuesAfterWorkRefusal(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	repo := f.repository
+	other, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Other", idgen.New("other-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
+	b := authRequest[domain.Team](t, f.admin, "POST", f.host.URL+"/api/workspaces/"+f.key+"/teams", map[string]any{"name": "Second", "key": "SCD"}, "", 201)
+	f.issueOf(t, f.private)
+	for _, id := range []string{f.private, b.ID} {
+		if w := f.serve(t.Context(), f.admin, "", "DELETE", "/api/workspaces/"+f.key+"/teams/"+id, ""); w.Code != 204 {
+			t.Fatal(w.Code)
+		}
+	}
+	now := time.Now().Add(teamRestoreWindow + time.Minute)
+	read, found, err := repo.BeginExpiredTeamPolicyRead(t.Context(), f.key, now, teamRestoreWindow)
+	if err != nil || !found || len(read.IDs()) != 2 {
+		t.Fatal("due teams", found, err)
+	}
+	defer read.Close()
+	s := f.peers.servers[0]
+	var served, refused bool
+	err = purgeExpiredTeamIDs([]string{f.private, b.ID}, func(id string) error {
+		if id != f.private {
+			return s.purgeTeam(read.Context(), f.key, id)
+		}
+		var release func()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		ctx := store.WithSQLStatementObserver(read.Context(), func(q string) {
+			if served || !strings.Contains(q, "SELECT id,project_id,assignee_id,state_id,state_type,priority,archived FROM issue_records") {
+				return
+			}
+			served = true
+			// Keep the reserve untouched and leave a small read enough
+			// space in the bulk share, but less than a purge page.
+			hold, holdErr := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting() - (256 << 10))
+			if holdErr != nil {
+				t.Fatal(holdErr)
+			}
+			release = hold
+			otherRead, ok, readErr := repo.BeginInstalledWorkspaceIdentityRead(t.Context(), other.Workspace.URLKey)
+			if readErr != nil || !ok {
+				t.Fatal("other workspace read", readErr)
+			}
+			defer otherRead.Close()
+			if otherRead.Identity.ID != other.Workspace.ID {
+				t.Fatal("wrong workspace")
+			}
+		})
+		err := s.purgeTeam(ctx, f.key, id)
+		refused = errors.Is(err, store.ErrMetadataWorkBudget)
+		return err
+	})
+	if err != nil || !served || !refused {
+		t.Fatalf("read %t, refusal %t, sweep %v", served, refused, err)
+	}
+	check := func(want []string) {
+		t.Helper()
+		current, ok, err := repo.BeginExpiredTeamPolicyRead(t.Context(), f.key, now, teamRestoreWindow)
+		if err != nil || !ok {
+			t.Fatal(err)
+		}
+		defer current.Close()
+		if !slices.Equal(current.IDs(), want) {
+			t.Fatalf("due %v, want %v", current.IDs(), want)
+		}
+	}
+	read.Close()
+	check([]string{f.private})
+	// Five minutes later even selection must progress under continuous reads.
+	hold, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.purgeExpiredTeams(t.Context(), f.key, now.Add(5*time.Minute))
+	hold()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+}

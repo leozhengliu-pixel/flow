@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -26,10 +27,10 @@ import (
 // After a COLD legacy write committed, the parent's installed image of the
 // workspace used to be reloaded from SQL in full while the shared write lock
 // was held (seconds at scale; HOT writers queued behind it). The image is a
-// pure function of two SQL inputs: the workspace_states root (its inline
+// pure function of the workspace_states root (its inline
 // fields and the collection manifest) and the workspace's canonical
-// workspace_metadata_records rows. The record journal's triggers bump
-// record_versions for every row they change, whoever writes it (this server,
+// workspace_metadata_records rows. Journal triggers
+// bump record_versions for every row they change, whoever writes it (this server,
 // a peer, an untracked writer), and bounded metadata requires the journal.
 //
 // So the publication compares two states of those inputs, read under the
@@ -76,12 +77,17 @@ type coldPublishRecord struct {
 
 // coldPublishState is one snapshot of a workspace's metadata inputs.
 type coldPublishState struct {
-	stamp        copyStamp
-	generation   string
-	records      map[string]map[string]coldPublishRecord
-	occurrences  map[string][]byte
-	manifest     map[string]string
-	manifestRows bool
+	workspace     string
+	fieldVersions map[string]int64
+	journal       *recordFenceJournal
+	observedHead  int64
+	stamp         copyStamp
+	generation    string
+	records       map[string]map[string]coldPublishRecord
+	occurrences   map[string][]byte
+	manifest      map[string]string
+	manifestRows  bool
+	splitSave     bool
 }
 
 // coldPublishBase is the state the installed generation (source) is exact at.
@@ -90,6 +96,10 @@ type coldPublishBase struct {
 	source       *metadataLogicalSource
 	state        *coldPublishState
 	projectLinks initiativeProjectLinks
+
+	// Set only for an optimistic reload. An independent snapshot can still
+	// use its retained base after the live installation changes.
+	stillInstalled func() bool
 }
 
 func (b *coldPublishBase) release() {
@@ -100,6 +110,7 @@ func (b *coldPublishBase) release() {
 }
 
 var errColdPublishInexact = errors.New("cold publication cannot be shown exact")
+var errColdJournalChanged = coldPublishInexact("journal generation changed")
 
 func coldPublishInexact(reason string) error {
 	return fmt.Errorf("%w: %s", errColdPublishInexact, reason)
@@ -299,12 +310,19 @@ func (s *SQLiteStore) captureColdPublishBase(ctx context.Context, workspace stri
 // from, the state source is exact at (nil when it cannot be compared: the
 // incremental path is off, the journal is not capturing, a large root).
 func (s *SQLiteStore) coldPublishReloadState(ctx context.Context, tx *sqlTx, workspace string, source *metadataLogicalSource) *coldPublishState {
-	if coldIncrementalDisabled.Load() || s.metadataResidency == nil || source == nil {
+	if s.metadataResidency == nil || source == nil {
+		return nil
+	}
+	if coldIncrementalDisabled.Load() {
 		return nil
 	}
 	started := time.Now()
 	defer func() { coldPublishBaseNanos.Add(int64(time.Since(started))) }()
-	state, err := s.readColdPublishState(ctx, tx, workspace)
+	stamp, err := readMetadataStamp(ctx, tx, workspace)
+	if err != nil || source.Stamp() != stamp {
+		return nil
+	}
+	state, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil)
 	if err != nil || state.stamp != source.Stamp() {
 		if err != nil && !errors.Is(err, errColdPublishInexact) {
 			slog.Info("bounded metadata: reloaded generation not kept as the COLD publication base", "workspace", workspace, "error", err)
@@ -347,70 +365,123 @@ type refreshWithoutWaitKey struct{}
 // writer and no other refresh holds the lock, and installs only if the write
 // lock is still free when its delta is ready. It never queues, so it does not
 // change the order in which queued writers and reloads take the lock.
-func (s *SQLiteStore) tryRefreshKnownMetadataSourceNow(ctx context.Context, workspace string) bool {
+func (s *SQLiteStore) tryRefreshKnownMetadataSourceNow(ctx context.Context, workspace string) error {
 	if s.metadataResidency == nil || !s.metadataResidency.requireCoverage {
-		return false
+		return errMutationCopyStale
 	}
 	// Writers hold the lock: the delta could not be installed now.
 	if !s.writeMu.TryLock() {
-		return false
+		return errMutationCopyStale
 	}
 	s.writeMu.Unlock()
-	installed, _ := s.reloadKnownPublication(context.WithValue(ctx, refreshWithoutWaitKey{}, true), workspace)
-	return installed
+	return s.reloadPublication(context.WithValue(ctx, refreshWithoutWaitKey{}, true), workspace, false)
 }
 
 // reloadKnownPublication prepares the peer's delta without holding writeMu.
 // Concurrent local installs or a newer peer stamp invalidate the result.
 func (s *SQLiteStore) reloadKnownPublication(ctx context.Context, workspace string) (installed, raced bool) {
+	err := s.reloadPublication(ctx, workspace, false)
+	return err == nil, errors.Is(err, errResidentReloadRace)
+}
+
+// Keep the reason a preparation failed. A writer must propagate SQL, budget
+// and admission errors and cannot turn an install race into a full recovery.
+func (s *SQLiteStore) reloadPublication(ctx context.Context, workspace string, writer bool) error {
 	r := s.metadataResidency
 	if coldIncrementalDisabled.Load() || ctx.Value(coldReloadFullKey{}) != nil {
-		return false, false
+		return errMutationCopyStale
 	}
-	attempts := 2
+	role := "incremental"
+	if writer {
+		role = reloadBuildRole(ctx, "writer")
+	} else if ctx.Value(documentSaveCatchUpKey{}) == workspace {
+		role = "document"
+	}
 	var unlock func()
 	if ctx.Value(refreshWithoutWaitKey{}) != nil {
-		attempts = 1
 		var free bool
-		if unlock, free = r.reloadBuilds.tryLock(workspace); !free {
-			return false, false
+		if ctx, unlock, free = r.reloadBuilds.tryReload(ctx, workspace, role); !free {
+			return errMutationCopyStale
 		}
 	} else {
 		var err error
-		if unlock, err = r.reloadBuilds.lockContext(ctx, workspace); err != nil {
-			return false, false
+		trace := workspaceReloadTrace(ctx)
+		var queued time.Time
+		if trace != nil {
+			queued = time.Now()
+		}
+		ctx, unlock, err = r.reloadBuilds.acquireReload(ctx, workspace, role)
+		if trace != nil {
+			trace.BuildWait += time.Since(queued)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	defer unlock()
-	// A writer can invalidate a prepared delta while it waits to install.
-	// Try once more outside writeMu before falling back to a locked reload.
-	trace := workspaceReloadTrace(ctx)
-	for range attempts {
-		installed, raced := s.tryReloadKnownPublication(ctx, workspace)
-		if raced && trace != nil {
-			trace.DeltaRaces++
-		}
-		if !raced || ctx.Err() != nil {
-			return installed, raced
-		}
-	}
-	return false, true
+	return s.reloadPublicationInSlot(ctx, workspace, writer, false)
 }
 
-func (s *SQLiteStore) tryReloadKnownPublication(ctx context.Context, workspace string) (installed, raced bool) {
+// The caller owns the workspace's build slot, not writeMu.
+func (s *SQLiteStore) reloadPublicationInSlot(ctx context.Context, workspace string, writer, peer bool) error {
+	attempts := 2
+	if peer {
+		// Use the third attempt here, still in the same build slot, so no
+		// directory scan needs the writer lock.
+		attempts++
+	}
+	if ctx.Value(refreshWithoutWaitKey{}) != nil {
+		attempts = 1
+	}
+	// A writer can invalidate a prepared delta while it waits to install.
+	// Writer refreshes never fall through to the locked reload.
+	trace := workspaceReloadTrace(ctx)
+	for attempt := range attempts {
+		if peer && attempt == attempts-1 {
+			ctx = s.withLastPeerBuild(ctx, workspace, false)
+		}
+		err := s.prepareAndInstallKnown(ctx, workspace, peer, writer)
+		if writer && errors.Is(err, errColdPublishInexact) {
+			// A layout or journal change can invalidate the comparison.
+			// Rebuild from a validated snapshot in the same build slot.
+			if handled, fullErr := s.reloadResidentWorkspaceOptimistic(ctx, workspace); handled {
+				err = fullErr
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !errors.Is(err, errResidentReloadRace) {
+			return err
+		}
+		if trace != nil {
+			trace.DeltaRaces++
+		}
+	}
+	return errResidentReloadRace
+}
+
+func (s *SQLiteStore) tryReloadKnownPublication(ctx context.Context, workspace string, peer bool) error {
+	return s.prepareAndInstallKnown(ctx, workspace, peer, false)
+}
+
+// Set only at initialization in load-test builds.
+var observeDeltaRefusal func(err error, peer, writer bool)
+
+func (s *SQLiteStore) prepareAndInstallKnown(ctx context.Context, workspace string, peer, writer bool) error {
 	r := s.metadataResidency
 	known, ok := knownColdPublication(coldLabelCacheKey{r, workspace})
 	if !ok {
-		return false, false
+		return errMutationCopyStale
 	}
 	defer known.source.Release()
 	r.mu.Lock()
 	base := r.logical[workspace]
 	if base == nil || base.Retain() != nil {
 		r.mu.Unlock()
-		return false, false
+		return errMutationCopyStale
 	}
-	baseStamp, baseHead := r.stamps[workspace], r.applied[workspace]
+	baseStamp, baseHead, baseBehind := r.stamps[workspace], r.applied[workspace], base.behind.Load()
 	r.mu.Unlock()
 	defer base.Release()
 	stillInstalled := func() bool {
@@ -420,51 +491,119 @@ func (s *SQLiteStore) tryReloadKnownPublication(ctx context.Context, workspace s
 	}
 	trace := workspaceReloadTrace(ctx)
 	started := time.Now()
-	prepared, err := s.prepareColdPublication(ctx, &coldPublishBase{workspace: workspace, source: known.source, state: known.state})
+	repair := ctx.Value(documentSaveCatchUpKey{}) == workspace && ctx.Value(refreshWithoutWaitKey{}) != nil
+	b := &coldPublishBase{
+		workspace: workspace, source: known.source, state: known.state, stillInstalled: stillInstalled,
+	}
+	markBuildPhase(ctx, "delta.prepare")
+	prepared, err := s.prepareColdPublication(ctx, b)
 	if trace != nil {
 		trace.DeltaAttempts++
 		trace.DeltaBuild += time.Since(started)
 	}
 	if err != nil || prepared == nil {
-		return err == nil, false
+		if repair && errors.Is(err, errColdPublishInexact) && !stillInstalled() {
+			return errResidentReloadRace
+		}
+		if err != nil && observeDeltaRefusal != nil {
+			observeDeltaRefusal(err, peer, writer)
+		}
+		return err
 	}
 	defer prepared.close()
+	if repair && trace != nil && !trace.RepairAdvanced {
+		// A successful swap can also discard a displaced candidate. Count
+		// only this build becoming the installed or private derivation base.
+		defer func() {
+			coldPublishKnownMu.Lock()
+			now := coldPublishKnownStates[coldLabelCacheKey{r, workspace}]
+			trace.RepairAdvanced = now != known && now.state == prepared.state
+			coldPublishKnownMu.Unlock()
+		}()
+	}
 	if hook := residentReloadBeforeInstall.Load(); hook != nil {
 		(*hook)()
 	}
+	var stamp copyStamp
+	var head int64
+	var generation string
+	// A repair probes off lock. A local handoff during the probe also
+	// limits it to private progress, even if the lock is free again.
+	releases := s.writeMu.releases.Load()
+	if repair {
+		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID, prepared.state.stamp)
+		if err != nil {
+			return err
+		}
+	}
+	markBuildPhase(ctx, "delta.install-wait")
 	started = time.Now()
 	if ctx.Value(refreshWithoutWaitKey{}) != nil {
-		if !s.writeMu.TryLock() {
-			return false, false
+		locked := s.writeMu.TryLock()
+		if !locked || repair && releases != s.writeMu.releases.Load() {
+			if locked {
+				s.writeMu.Unlock()
+			}
+			state := prepared.state
+			if repair && ctx.Err() == nil && generation != "" && generation == state.generation && head >= prepared.head &&
+				stamp.workspaceID == state.stamp.workspaceID && stamp.revision >= state.stamp.revision {
+				advanceColdBuildBase(coldLabelCacheKey{r, workspace}, known, prepared)
+			}
+			return errMutationCopyStale
 		}
-	} else if s.writeMu.LockContext(ctx) != nil {
-		// A person's write past its admission deadline: its locked reload
-		// fallback answers the refusal.
-		return false, false
+	} else if err := s.writeMu.LockInstall(ctx, reloadInstallKey{workspace, prepared.state.stamp}); err != nil {
+		return err
 	}
+	markBuildPhase(ctx, "delta.install")
 	defer s.writeMu.Unlock()
 	if trace != nil {
 		trace.InstallWait += time.Since(started)
 	}
 	if !stillInstalled() {
-		return false, true
+		if trace != nil {
+			trace.RaceInstall++
+		}
+		return errResidentReloadRace
 	}
-	stamp, head, generation, err := s.readResidentPublicationStamp(ctx, workspace, prepared.state.stamp.workspaceID)
-	if err != nil {
-		return false, false
+	if !repair {
+		stamp, head, generation, err = s.readResidentPublicationStamp(s.db.withCriticalReads(ctx), workspace, prepared.state.stamp.workspaceID, prepared.state.stamp)
+		if err != nil {
+			return err
+		}
 	}
-	if stamp != prepared.state.stamp || generation == "" || generation != prepared.state.generation || head < prepared.head {
-		return false, true
+	if generation == "" || generation != prepared.state.generation || head < prepared.head {
+		if trace != nil {
+			trace.RaceBoundary++
+		}
+		return errResidentReloadRace
+	}
+	if stamp != prepared.state.stamp {
+		prepared.older = olderPeerBuild(ctx, base, baseBehind, prepared.state.stamp, stamp)
+	}
+	if stamp != prepared.state.stamp && prepared.older == nil {
+		if trace != nil {
+			trace.RaceRevision++
+		}
+		if ctx.Err() == nil && stamp.workspaceID == prepared.state.stamp.workspaceID && stamp.revision > prepared.state.stamp.revision {
+			key := coldLabelCacheKey{r, workspace}
+			if peer || repair {
+				advanceColdBuildBase(key, known, prepared)
+			}
+		}
+		return errResidentReloadRace
 	}
 	// The SQL stamp certifies the prepared metadata. The journal may have
 	// sequenced other records meanwhile. Keep the head we actually captured.
 	prepared.journalAdvanced = head > prepared.head
-	if err := prepared.install(s, workspace); err != nil {
-		return false, false
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := prepared.install(s, workspace, base); err != nil {
+		return err
 	}
 	residentReloadIncrementals.Add(1)
 	residentReloadIncrementalNanos.Add(int64(time.Since(prepared.started)))
-	return true, false
+	return nil
 }
 
 var residentReloadBeforeInstall atomic.Pointer[func()]
@@ -505,11 +644,31 @@ func (s *SQLiteStore) reloadResidentWorkspaceFromKnown(ctx context.Context, work
 	return true
 }
 
-// coldPublishKnown is the generation (source, retained) an incremental
-// publication installed and the state it is exact at.
+// coldPublishKnown retains an exact snapshot for incremental derivations.
+// It need not be the installed generation.
 type coldPublishKnown struct {
-	source *metadataLogicalSource
-	state  *coldPublishState
+	source    *metadataLogicalSource
+	state     *coldPublishState
+	buildOnly bool
+}
+
+// A newer peer commit invalidates installation without invalidating the
+// repeatable snapshot we just derived. Reuse its directory on the next
+// attempt. Never change the visible source, policy or journal head here.
+func advanceColdBuildBase(key coldLabelCacheKey, previous coldPublishKnown, p *preparedColdPublication) {
+	if p.state.stamp.revision <= previous.state.stamp.revision {
+		return
+	}
+	coldPublishKnownMu.Lock()
+	if coldPublishKnownStates[key] != previous || p.source.Retain() != nil {
+		coldPublishKnownMu.Unlock()
+		return
+	}
+	coldPublishKnownStates[key] = coldPublishKnown{source: p.source, state: p.state, buildOnly: true}
+	coldPublishKnownMu.Unlock()
+	// Drop the map reference. The caller still owns its own reference
+	// through the end of installation, after writeMu is released.
+	previous.source.Release()
 }
 
 var (
@@ -517,20 +676,35 @@ var (
 	coldPublishKnownStates = map[coldLabelCacheKey]coldPublishKnown{}
 )
 
-// rememberColdPublication keeps source (retained) and the state it is exact
-// at as workspace's known publication, replacing the previous one.
-func rememberColdPublication(key coldLabelCacheKey, source *metadataLogicalSource, state *coldPublishState) {
-	if source.Retain() != nil {
-		forgetColdPublications(key.residency, key.workspace)
+// A successful SQL commit can finish installation after a newer local
+// writer. A rejected candidate is consumed too, so neither its lifetime
+// nor its ownership of the installed slot can be inferred from a nil error.
+func rememberInstalledPublication(key coldLabelCacheKey, source *metadataLogicalSource, state *coldPublishState) {
+	r := key.residency
+	r.mu.Lock()
+	if r.logical[key.workspace] != source {
+		r.mu.Unlock()
 		return
 	}
+	previous := replaceKnownPublication(key, source, state)
+	r.mu.Unlock()
+	if previous != nil {
+		previous.Release()
+	}
+}
+
+// The caller releases the displaced reference outside the install locks.
+// Retention failure never invalidates another publisher's known snapshot.
+func replaceKnownPublication(key coldLabelCacheKey, source *metadataLogicalSource, state *coldPublishState) *metadataLogicalSource {
+	if source.Retain() != nil {
+		return nil
+	}
+	source.pinFenceState(key.workspace, state)
 	coldPublishKnownMu.Lock()
 	previous := coldPublishKnownStates[key]
 	coldPublishKnownStates[key] = coldPublishKnown{source: source, state: state}
 	coldPublishKnownMu.Unlock()
-	if previous.source != nil {
-		previous.source.Release()
-	}
+	return previous.source
 }
 
 // knownColdPublication returns workspace's known publication with its
@@ -590,11 +764,11 @@ func (s *SQLiteStore) readColdPublishState(ctx context.Context, tx *sqlTx, works
 	if err != nil {
 		return nil, err
 	}
-	return s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil)
+	return s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil)
 }
 
 // readColdPublishStateWithStamp requires a stamp read for workspace in tx's snapshot.
-func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte) (*coldPublishState, error) {
+func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, base *coldPublishBase) (*coldPublishState, error) {
 	state := &coldPublishState{stamp: stamp, records: map[string]map[string]coldPublishRecord{}, occurrences: map[string][]byte{}, manifest: map[string]string{}}
 	var enabled, capturing int
 	if err := tx.QueryRowContext(ctx, `SELECT enabled,capturing,generation FROM record_journal_mode WHERE id=1`).Scan(&enabled, &capturing, &state.generation); err != nil {
@@ -602,6 +776,9 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	}
 	if enabled != 1 || capturing != 1 {
 		return nil, coldPublishInexact("record journal not capturing")
+	}
+	if err := state.readFieldVersions(ctx, tx, workspace); err != nil {
+		return nil, err
 	}
 	rootLength := "LENGTH(data)"
 	if s.dialect == "sqlite" {
@@ -622,6 +799,16 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	// Keep them only for the publication build in this same SQL snapshot.
 	if reuseRoot != nil && len(root) <= 256<<10 {
 		*reuseRoot = root
+	}
+	// Skip the directory scan if we already lost this installation.
+	// Preserve the usual generation, identity and layout errors below.
+	if base != nil && base.stillInstalled != nil && state.generation == base.state.generation &&
+		stamp.workspaceID == base.state.stamp.workspaceID && state.manifestRows == base.state.manifestRows &&
+		!base.stillInstalled() {
+		if trace := workspaceReloadTrace(ctx); trace != nil {
+			trace.RaceScan++
+		}
+		return nil, errResidentReloadRace
 	}
 	physical := "0"
 	if s.dialect == "sqlite" {
@@ -671,6 +858,9 @@ func (state *coldPublishState) readRoot(root []byte) error {
 		return errors.New("root is not an object")
 	}
 	names := coldPublishFieldNames()
+	// A repeated or differently spelled manifest can resolve differently
+	// in the database. Only certify one canonical documents marker.
+	manifestSeen := false
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -685,6 +875,8 @@ func (state *coldPublishState) readRoot(root []byte) error {
 			return err
 		}
 		if strings.EqualFold(key, metadataCollectionsKey) {
+			state.splitSave = !manifestSeen && key == metadataCollectionsKey
+			manifestSeen = true
 			if err := state.readManifest(raw); err != nil {
 				return err
 			}
@@ -698,6 +890,9 @@ func (state *coldPublishState) readRoot(root []byte) error {
 		}
 	}
 	_, err = decoder.Token()
+	state.splitSave = state.splitSave && state.manifest["documents"] == "array" &&
+		coldPublishRootEmpty(state.occurrences["documents"], "[]") && coldPublishRootEmpty(state.occurrences["projects"], "[]") &&
+		err == nil && len(bytes.TrimSpace(root[decoder.InputOffset():])) == 0 && utf8.Valid(root)
 	return err
 }
 
@@ -727,6 +922,9 @@ func (state *coldPublishState) readManifest(raw json.RawMessage) error {
 		var shape string
 		if err := decoder.Decode(&shape); err != nil {
 			return err
+		}
+		if _, seen := state.manifest[name]; name == "documents" && seen {
+			state.splitSave = false
 		}
 		state.manifestRows = true
 		if _, _, recognized := metadataLogicalField(name); recognized {
@@ -793,10 +991,11 @@ func (s *SQLiteStore) publishColdIncrementalLocked(ctx context.Context, base *co
 		return err == nil, err
 	}
 	defer prepared.close()
-	return false, prepared.install(s, base.workspace)
+	return false, prepared.install(s, base.workspace, nil)
 }
 
 type preparedColdPublication struct {
+	older           *RefreshProgress
 	source          *metadataLogicalSource
 	owner           *ResourceRead
 	state           *coldPublishState
@@ -816,13 +1015,13 @@ func (p *preparedColdPublication) close() {
 	}
 }
 
-// install is called under the workspace writer's lock after the caller has
-// established that this publication can replace the installed source.
-func (p *preparedColdPublication) install(s *SQLiteStore, workspace string) error {
-	if err := s.installResidentPolicy(workspace, p.policy, p.state.stamp, p.head, p.cost, p.source); err != nil {
+// An optimistic refresh must still own its base when the swap runs.
+// Record writers can publish while the refresh holds writeMu.
+func (p *preparedColdPublication) install(s *SQLiteStore, workspace string, expected *metadataLogicalSource) error {
+	if err := s.swapResidentPolicyWithMark(workspace, p.policy, p.state.stamp, p.head, p.cost, false, true, expected, p.older, p.source); err != nil {
 		return err
 	}
-	rememberColdPublication(coldLabelCacheKey{s.metadataResidency, workspace}, p.source, p.state)
+	rememberInstalledPublication(coldLabelCacheKey{s.metadataResidency, workspace}, p.source, p.state)
 	p.source = nil
 	noteColdPublishPlan(p.plan)
 	slog.Info("bounded metadata: COLD publication", "workspace", workspace, "patched", slices.Sorted(maps.Keys(p.plan.patch)),
@@ -845,16 +1044,19 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 	r := s.metadataResidency
 	ctx = metadataLogicalUnpinnedContext(ctx)
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
-	ctx, releaseParser, err := r.work.acquire(ctx, 2<<20)
+	markBuildPhase(ctx, "delta.admit")
+	ctx, releaseParser, err := s.admitPublicationWork(ctx, 2<<20)
 	if err != nil {
 		return nil, err
 	}
 	defer releaseParser()
+	markBuildPhase(ctx, "delta.begin")
 	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	markBuildPhase(ctx, "delta.check")
 	stamp, err := readMetadataStamp(ctx, tx, workspace)
 	if err != nil {
 		return nil, err
@@ -869,25 +1071,28 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 		// (reloadResidentWorkspace keeps it the same way).
 		return nil, tx.Commit()
 	}
-	source, after, plan, changes, err := s.deriveColdPublication(ctx, tx, base, stamp, prepared.owner)
+	// Once the last frame has been copied, normalization only touches
+	// private storage. Release the connection before waiting for its work
+	// allowance: a holder of that allowance may need the same pool.
+	finishRead := func(after *coldPublishState) error {
+		// The field counter query also observes the head in this snapshot.
+		prepared.head = after.observedHead
+		return tx.Commit()
+	}
+	markBuildPhase(ctx, "delta.derive")
+	source, after, plan, changes, err := s.deriveColdPublicationWithFinish(ctx, tx, base, stamp, prepared.owner, finishRead)
 	if err != nil {
 		return nil, err
 	}
 	prepared.source = source
-	head, err := residentJournalHead(ctx, tx, after.stamp.workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	data, cost, err := s.metadataLogicalPolicyAdmitted(ctx, source, func(size uint64) error {
+	markBuildPhase(ctx, "delta.policy")
+	data, cost, err := s.metadataLogicalPolicyFromBase(ctx, source, base.source, func(size uint64) error {
 		return prepared.owner.reserve(ctx, size)
 	})
 	if err != nil {
 		return nil, err
 	}
-	prepared.state, prepared.head, prepared.policy, prepared.cost = after, head, data, cost
+	prepared.state, prepared.policy, prepared.cost = after, data, cost
 	plan.rows, plan.order, plan.before, plan.shared = nil, nil, nil, nil
 	// Keep only the counts and timings needed for publication reporting.
 	for field := range plan.supplied {
@@ -903,18 +1108,25 @@ func (s *SQLiteStore) prepareColdPublication(ctx context.Context, base *coldPubl
 // change since base.state keep base's nodes, and only the changed rows are
 // read. The caller owns the returned source.
 func (s *SQLiteStore) deriveColdPublication(ctx context.Context, tx *sqlTx, base *coldPublishBase, stamp copyStamp, owner *ResourceRead) (*metadataLogicalSource, *coldPublishState, *coldPublishPlan, map[string]*coldPublishChange, error) {
+	// A borrowed transaction must remain open for subsequent reads.
+	return s.deriveColdPublicationWithFinish(ctx, tx, base, stamp, owner, nil)
+}
+
+func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *sqlTx, base *coldPublishBase, stamp copyStamp, owner *ResourceRead, finishRead func(*coldPublishState) error) (*metadataLogicalSource, *coldPublishState, *coldPublishPlan, map[string]*coldPublishChange, error) {
 	workspace := base.workspace
 	// The retained base is exact at before. The derived source is exact at
 	// after, even when another writer installs a generation during this read.
 	installed := base.source
 	var root []byte
-	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root)
+	markBuildPhase(ctx, "delta.scan")
+	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root, base)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	markBuildPhase(ctx, "delta.derive")
 	before := base.state
 	if after.generation != before.generation {
-		return nil, nil, nil, nil, coldPublishInexact("journal generation changed")
+		return nil, nil, nil, nil, errColdJournalChanged
 	}
 	if after.stamp.workspaceID != before.stamp.workspaceID {
 		return nil, nil, nil, nil, coldPublishInexact("workspace replaced")
@@ -922,15 +1134,40 @@ func (s *SQLiteStore) deriveColdPublication(ctx context.Context, tx *sqlTx, base
 	if after.manifestRows != before.manifestRows {
 		return nil, nil, nil, nil, coldPublishInexact("manifest presence changed")
 	}
+	// A local publisher may also have won during the scan. Retry from a
+	// fresh snapshot before loading bodies. This cannot certify a winner.
+	if base.stillInstalled != nil && !base.stillInstalled() {
+		if trace := workspaceReloadTrace(ctx); trace != nil {
+			trace.RaceScan++
+		}
+		return nil, nil, nil, nil, errResidentReloadRace
+	}
 	changes := diffColdPublishStates(before, after)
+	markBuildPhase(ctx, "delta.plan")
 	plan, err := s.planColdPublish(ctx, tx, workspace, installed, before, after, changes, base.projectLinks, owner)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	source, err := s.buildColdPublication(ctx, tx, workspace, installed, after, plan, root)
+	if trace := workspaceReloadTrace(ctx); trace != nil && plan.part["projects"] {
+		// Record before recovery: races and cancellations also occupy the pool.
+		trace.ProjectRecoveries++
+		for i, present := range [...]bool{
+			plan.rebuild["projects"], changes["users"] != nil, changes["issues"] != nil,
+			changes["projectStatuses"] != nil, changes["projects"] != nil,
+			len(plan.keys["projects"])*2 > len(after.records["projects"])+1,
+			!coldPublishPatchShape("projects", installed, before),
+		} {
+			if present {
+				trace.ProjectReasons |= 1 << i
+			}
+		}
+	}
+	markBuildPhase(ctx, "delta.raw")
+	source, err := s.buildColdPublication(ctx, tx, workspace, installed, after, plan, root, finishRead)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	source.pinFenceState(workspace, after)
 	return source, after, plan, changes, nil
 }
 
@@ -975,6 +1212,10 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, ke
 		return nil, false, nil
 	}
 	if known.state.stamp == stamp {
+		// Never lend an uninstalled build directly to a reader.
+		if known.buildOnly {
+			return nil, false, nil
+		}
 		if err := known.source.Retain(); err != nil {
 			return nil, false, nil
 		}
@@ -1074,7 +1315,16 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 			plan.projectLinks = links
 		}
 	} else if change := changes["projects"]; change != nil && !change.root && !change.manifest {
-		neutral, err := labels.unchanged(ctx, tx, installed, before, after, change.keys)
+		// With no other input changes, the label decision cannot alter the
+		// project patch or its keys. Only keep rows this plan already needs.
+		var patch *coldProjectPatch
+		// The physical compact row is sufficient for label counts. It
+		// cannot supply the independent children of a logical patch.
+		if len(changes) == 1 && s.coldPublishPatchable("projects", installed, before, after, changes, "", len(change.keys)) {
+			patch = &coldProjectPatch{plan: plan, budget: newMetadataHydrationBudget()}
+			defer patch.close()
+		}
+		neutral, err := labels.unchanged(ctx, tx, installed, before, after, change.keys, patch, plan)
 		if err != nil {
 			return nil, err
 		}
@@ -1082,7 +1332,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 	}
 	// A change of user rows alone reaches the fields that look users up only
 	// in the items that hold a changed user's ID (users below).
-	users, err := s.coldPublishUserChange(ctx, tx, workspace, installed, before, after, changes)
+	users, err := s.coldPublishUserChange(ctx, tx, workspace, installed, before, after, changes, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -1215,12 +1465,17 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 	}
 	for name := range plan.patch {
 		if name == "projects" && plan.projectLinks != nil {
-			plan.before[name] = coldPublishRecoveryOrder(before.records[name], false)
-			plan.order[name] = plan.before[name]
+			plan.order[name] = plan.arrayOrder(before, name)
 			continue
 		}
 		if err := s.readColdPublishRows(ctx, tx, workspace, name, before, after, plan.keys[name], plan, owner); err != nil {
 			return nil, err
+		}
+	}
+	// The preliminary label and user checks can inspect unpatched fields.
+	for _, name := range []string{"users", "projects"} {
+		if !plan.patch[name] {
+			delete(plan.before, name)
 		}
 	}
 	return plan, nil
@@ -1315,7 +1570,7 @@ func coldPublishOnlyUsersChanged(name string, changes map[string]*coldPublishCha
 // entirely canonical, each changed row's key is the ID of its user before (the
 // installed item) and after (the stored row), and each ID is plain enough to
 // be found in a stored row's bytes (coldPublishUsers.referenced).
-func (s *SQLiteStore) coldPublishUserChange(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, before, after *coldPublishState, changes map[string]*coldPublishChange) (*coldPublishUsers, error) {
+func (s *SQLiteStore) coldPublishUserChange(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, before, after *coldPublishState, changes map[string]*coldPublishChange, plan *coldPublishPlan) (*coldPublishUsers, error) {
 	change := changes["users"]
 	oldRows, newRows := before.records["users"], after.records["users"]
 	if change == nil || change.root || change.manifest || len(change.keys) == 0 ||
@@ -1357,7 +1612,7 @@ func (s *SQLiteStore) coldPublishUserChange(ctx context.Context, tx *sqlTx, work
 	}); err != nil {
 		return nil, err
 	}
-	order := coldPublishRecoveryOrder(oldRows, false)
+	order := plan.arrayOrder(before, "users")
 	if len(items) != len(order) {
 		return nil, nil
 	}
@@ -1484,13 +1739,15 @@ func coldPublishRootEmpty(occurrences []byte, empty string) bool {
 // recovery decodes them, and records the rows' recovery order.
 func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, workspace, name string, before, after *coldPublishState, keys []string, plan *coldPublishPlan, owner *ResourceRead) error {
 	_, field, _ := metadataLogicalField(name)
-	plan.order[name] = coldPublishRecoveryOrder(after.records[name], field.Type.Kind() == reflect.Map)
-	plan.before[name] = coldPublishRecoveryOrder(before.records[name], field.Type.Kind() == reflect.Map)
+	plan.before[name], plan.order[name] = coldPublishOrdersFrom(plan.before[name], before.records[name], after.records[name], field.Type.Kind() == reflect.Map)
 	records := after.records[name]
-	decoded := map[string]reflect.Value{}
+	decoded := plan.rows[name]
+	if decoded == nil {
+		decoded = map[string]reflect.Value{}
+	}
 	for _, key := range keys {
 		record, present := records[key]
-		if !present {
+		if !present || decoded[key].IsValid() {
 			continue
 		}
 		raw, err := s.readColdPublishRow(ctx, tx, workspace, name, key, record, owner)
@@ -1505,6 +1762,41 @@ func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, worksp
 	}
 	plan.rows[name] = decoded
 	return nil
+}
+
+// arrayOrder is local to one plan and its immutable before snapshot. Only
+// the users and projects arrays are inspected before the patch decision.
+func (plan *coldPublishPlan) arrayOrder(before *coldPublishState, name string) []string {
+	if plan == nil {
+		return coldPublishRecoveryOrder(before.records[name], false)
+	}
+	if order, ok := plan.before[name]; ok {
+		return order
+	}
+	order := coldPublishRecoveryOrder(before.records[name], false)
+	plan.before[name] = order
+	return order
+}
+
+// Point updates preserve recovery order when every key survives and the
+// array ordering inputs match. Both slices are read-only after planning.
+func coldPublishOrdersFrom(old []string, before, after map[string]coldPublishRecord, isMap bool) ([]string, []string) {
+	if old == nil {
+		old = coldPublishRecoveryOrder(before, isMap)
+	}
+	if len(before) == len(after) {
+		same := true
+		for key, record := range before {
+			if next, ok := after[key]; !ok || !isMap && next.order != record.order {
+				same = false
+				break
+			}
+		}
+		if same {
+			return old, old
+		}
+	}
+	return old, coldPublishRecoveryOrder(after, isMap)
 }
 
 // coldPublishRecoveryOrder orders a field's rows as recovery appends them:
@@ -1570,10 +1862,13 @@ func decodeColdPublishRow(raw []byte, typ reflect.Type) (reflect.Value, error) {
 	return value, nil
 }
 
+// Test barrier between the last input and local normalization.
+var coldBeforeNormalize atomic.Pointer[func()]
+
 // buildColdPublication produces the new generation: unchanged fields share
 // the installed nodes, rebuilt fields are recovered and normalized from tx,
 // patched fields copy their unchanged items.
-func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, after *coldPublishState, plan *coldPublishPlan, root []byte) (_ *metadataLogicalSource, err error) {
+func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, workspace string, installed *metadataLogicalSource, after *coldPublishState, plan *coldPublishPlan, root []byte, finishRead func(*coldPublishState) error) (_ *metadataLogicalSource, err error) {
 	if err := installed.Retain(); err != nil {
 		return nil, err
 	}
@@ -1597,8 +1892,19 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 	if err := validateMetadataLogicalRootIdentity(scratch, raw); err != nil {
 		return nil, err
 	}
+	if finishRead != nil {
+		if err := finishRead(after); err != nil {
+			return nil, err
+		}
+	}
+	markBuildPhase(ctx, "delta.normalize")
 	normalizeCtx := context.WithValue(scratch, metadataWorkLeaseKey{}, nil)
-	n, normalizeCtx, done, err := s.newMetadataLogicalNormalizer(normalizeCtx, raw)
+	if testing.Testing() {
+		if hook := coldBeforeNormalize.Load(); hook != nil {
+			(*hook)()
+		}
+	}
+	n, normalizeCtx, done, err := s.newMetadataLogicalNormalizer(normalizeCtx, raw, tx.preparation)
 	if err != nil {
 		return nil, err
 	}
@@ -1615,6 +1921,7 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 		}
 		patched[name] = values
 	}
+	markBuildPhase(ctx, "delta.encode")
 	b, err := newMetadataLogicalBuilderIn(normalizeCtx, installed.spoolGroup())
 	if err != nil {
 		return nil, err
@@ -1665,15 +1972,16 @@ func (s *SQLiteStore) normalizeColdPublishRows(ctx context.Context, n *metadataL
 	if len(rows) == 0 {
 		return result, nil
 	}
-	_, field, _ := metadataLogicalField(name)
+	index, field, _ := metadataLogicalField(name)
 	keys := make([]string, 0, len(rows))
-	for _, key := range plan.order[name] {
+	ordinals := make([]int, 0, len(rows))
+	for ordinal, key := range plan.order[name] {
 		if _, ok := rows[key]; ok {
 			keys = append(keys, key)
+			ordinals = append(ordinals, ordinal)
 		}
 	}
 	isMap := field.Type.Kind() == reflect.Map
-	index, _, _ := metadataLogicalField(name)
 	builder, err := newMetadataLogicalBuilder(ctx)
 	if err != nil {
 		return nil, err
@@ -1699,17 +2007,13 @@ func (s *SQLiteStore) normalizeColdPublishRows(ctx context.Context, n *metadataL
 		return nil, err
 	}
 	position := 0
-	ordinals := map[string]int{}
-	for index, key := range plan.order[name] {
-		ordinals[key] = index
-	}
 	err = builder.source.fields[index].Children(ctx, func(key reflect.Value, item metadataLogicalNode) error {
-		id := keys[position]
+		id, ordinal := keys[position], ordinals[position]
 		position++
 		if !isMap {
 			key = reflect.Value{}
 		}
-		normalized, done, err := n.item(ctx, name, key, item, ordinals[id])
+		normalized, done, err := n.item(ctx, name, key, item, ordinal)
 		if err != nil {
 			return err
 		}
@@ -1749,14 +2053,31 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 		if len(items) != len(before) {
 			return coldPublishInexact("installed items")
 		}
-		position := make(map[string]int, len(before))
-		for index, key := range before {
-			position[key] = index
+		order := plan.order[name]
+		var position map[string]int
+		if len(before) != len(order) || len(order) > 0 && &before[0] != &order[0] {
+			position = make(map[string]int, len(before))
+			for index, key := range before {
+				position[key] = index
+			}
+		}
+		// A successful display check has walked the entire project row.
+		// Use its key only on the same immutable frame and exact child.
+		var verified *documentProjectIndex
+		if name == "projects" {
+			if prior := node.documentProjectIndex(); prior != nil && prior.recordIDs && len(prior.rows) == len(items) {
+				if display := prior.display.Load(); display != nil && display.current {
+					verified = prior
+				}
+			}
 		}
 		run := metadataLogicalCopyRun{b: b}
 		defer run.abandon()
-		for _, key := range plan.order[name] {
-			index, ok := position[key]
+		for ordinal, key := range order {
+			index, ok := ordinal, true
+			if position != nil {
+				index, ok = position[key]
+			}
 			if link, patched := plan.projectLinks[key]; name == "projects" && patched {
 				if !ok {
 					return coldPublishInexact("installed items")
@@ -1789,10 +2110,15 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 				return coldPublishInexact("installed items")
 			}
 			item := items[index]
-			if match, err := coldPublishItemID(ctx, item, key); err != nil {
+			if err := ctx.Err(); err != nil {
 				return err
-			} else if !match {
-				return coldPublishInexact("installed item key")
+			}
+			if verified == nil || verified.rows[index].id != key || verified.rows[index].node != item {
+				if match, err := coldPublishItemID(ctx, item, key); err != nil {
+					return err
+				} else if !match {
+					return coldPublishInexact("installed item key")
+				}
 			}
 			copied, batched, err := run.add(item)
 			if err != nil {
@@ -1941,8 +2267,46 @@ func coldLabelUseOf(project domain.Project) []string {
 	return ids
 }
 
+// A label miss already decoded this patch row in the same read snapshot.
+// Bound the earlier lifetime to one optional page. A rejected or oversized
+// value follows the ordinary patch read, without changing writer admission.
+type coldProjectPatch struct {
+	plan    *coldPublishPlan
+	budget  metadataHydrationBudget
+	release func()
+}
+
+func (p *coldProjectPatch) close() {
+	if p.release != nil {
+		p.release()
+	}
+}
+
+func (p *coldProjectPatch) keep(ctx context.Context, s *SQLiteStore, key string, raw []byte, value reflect.Value) bool {
+	if p == nil || p.budget.work < 4096 {
+		return false
+	}
+	next := p.budget
+	next.work -= 4096
+	if next.consume(raw) != nil {
+		return false
+	}
+	if p.release == nil {
+		_, release, err := s.tryMetadataWork(ctx, 2<<20, true)
+		if err != nil {
+			p.budget.work = 0
+			return false
+		}
+		p.release = release
+		p.plan.rows["projects"] = make(map[string]reflect.Value)
+	}
+	p.budget = next
+	p.plan.rows["projects"][key] = value
+	return true
+}
+
 // use returns the label use of project row key at its after version.
-func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishState, key string) (domain.Project, error) {
+func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishState, key string, patch *coldProjectPatch) (domain.Project, error) {
 	record := after.records["projects"][key]
 	u.cache.mu.Lock()
 	cached, ok := u.cache.uses[key]
@@ -1960,6 +2324,14 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	}
 	project := value.Interface().(domain.Project)
 	project = domain.Project{ID: project.ID, LabelIDs: project.LabelIDs, ArchivedAt: project.ArchivedAt}
+	if patch.keep(ctx, u.store, key, raw, value) {
+		// Do not give the shared cache mutable aliases into patch input.
+		project.LabelIDs = slices.Clone(project.LabelIDs)
+		if project.ArchivedAt != nil {
+			at := *project.ArchivedAt
+			project.ArchivedAt = &at
+		}
+	}
 	u.cache.mu.Lock()
 	u.cache.uses[key] = coldLabelUse{version: record.version, project: project}
 	u.cache.mu.Unlock()
@@ -1969,7 +2341,7 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 // unchanged reports whether the changed project rows use the same labels
 // before and after. Use the exact installed collection for a cache miss if
 // its rows can be matched to the old canonical records.
-func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *metadataLogicalSource, before, after *coldPublishState, keys []string) (bool, error) {
+func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *metadataLogicalSource, before, after *coldPublishState, keys []string, patch *coldProjectPatch, plan *coldPublishPlan) (bool, error) {
 	previousUses := map[string][]string{}
 	var missing int
 	for _, key := range keys {
@@ -1989,7 +2361,7 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 	}
 	if missing != 0 && coldPublishPatchShape("projects", installed, before) {
 		index, _, _ := metadataLogicalField("projects")
-		order := coldPublishRecoveryOrder(before.records["projects"], false)
+		order := plan.arrayOrder(before, "projects")
 		owner := &ResourceRead{store: u.store}
 		defer owner.Close()
 		// Recovery preserves project IDs, label IDs and archive state through
@@ -2034,7 +2406,7 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 		}
 		var current []string
 		if _, ok := after.records["projects"][key]; ok {
-			project, err := u.use(ctx, tx, after, key)
+			project, err := u.use(ctx, tx, after, key, patch)
 			if err != nil {
 				return false, err
 			}
@@ -2057,7 +2429,7 @@ func (u *coldLabelUses) all(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	slices.Sort(keys)
 	projects := make([]domain.Project, 0, len(keys))
 	for _, key := range keys {
-		project, err := u.use(ctx, tx, after, key)
+		project, err := u.use(ctx, tx, after, key, nil)
 		if err != nil {
 			return reflect.Value{}, err
 		}

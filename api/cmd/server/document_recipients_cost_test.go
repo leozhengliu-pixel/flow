@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,19 +17,12 @@ import (
 
 type documentCostStep struct{ name, method, path, body, kind string }
 
-// Exercise fresh documents so each edit starts a revision. Check all 200
-// notifications after every timed write, before moving to the next sample.
-// One notice at a time, 200 can outlast the save's own deadline on a busy
-// machine, so this stays out of ordinary runs.
-func TestDocumentRecipientsCostMeasured(t *testing.T) {
-	if os.Getenv("FLOW_DOCUMENT_RECIPIENTS_MEASURE") != "1" {
-		t.Skip("set FLOW_DOCUMENT_RECIPIENTS_MEASURE=1 to measure edits with 200 subscribers")
-	}
-	t.Run("one team", func(t *testing.T) { measureDocumentRecipients(t, false) })
-	t.Run("many teams", func(t *testing.T) { measureDocumentRecipients(t, true) })
+// One fresh edit checks the statement bound without running the timing suite.
+func TestDocumentNoticeStatementBound(t *testing.T) {
+	measureDocumentRecipients(t, true, 0)
 }
 
-func measureDocumentRecipients(t *testing.T, manyTeams bool) {
+func measureDocumentRecipients(t *testing.T, manyTeams bool, samples int) {
 	f := newInitiativeLinkFixture(t)
 	teams := []string{f.public}
 	if manyTeams {
@@ -76,7 +68,7 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool) {
 		t.Fatal(err)
 	}
 	var eventDocument string
-	for sample := 0; sample <= 5; sample++ {
+	for sample := 0; sample <= samples; sample++ {
 		var doc domain.Document
 		if !t.Run(fmt.Sprintf("create-%d", sample), func(t *testing.T) {
 			logs := captureServerLogs(t)
@@ -165,12 +157,15 @@ func measureDocumentRecipients(t *testing.T, manyTeams bool) {
 			if len(recipients) != people {
 				t.Fatalf("%s recipients = %d, want %d", step.name, len(recipients), people)
 			}
+			if samples == 0 && reader.config.Driver == "mysql" && statements > 110 {
+				t.Fatalf("edit with 200 subscribers used %d statements, want at most 110 (capture %s)", statements, f.repository.RecordJournalCapture())
+			}
 			if sample > 0 {
 				t.Logf("SAMPLE %s %d %d", step.name, elapsed.Microseconds(), statements)
 			}
 		}
 	}
-	if manyTeams {
+	if manyTeams && samples > 0 {
 		measureDocumentEvents(t, f, eventDocument, ids)
 	}
 }

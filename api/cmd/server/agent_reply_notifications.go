@@ -260,7 +260,7 @@ func agentReplyThreadFor(s *server, data *domain.Bootstrap, directory memberDire
 			return thread, err
 		}
 		thread.sourceType, thread.sourceID, thread.projectID, thread.title = "project", project.ID, project.ID, project.Name
-		if rootID, ok := threadRootID(project.Comments, commentID); ok && commentID != "" {
+		if rootID, ok := threadRootID(store.ChildrenOf(project).Comments(), commentID); ok && commentID != "" {
 			thread.watchers, thread.muted = projectThreadAudience(data, *project, rootID)
 		}
 	default:
@@ -288,8 +288,9 @@ func projectThreadAudience(data *domain.Bootstrap, project domain.Project, rootI
 			muted[item.UserID] = true
 		}
 	}
-	for _, comment := range project.Comments {
-		if root, ok := threadRootID(project.Comments, comment.ID); ok && root == rootID && !muted[comment.User.ID] {
+	comments := store.ChildrenOf(&project).Comments()
+	for _, comment := range comments {
+		if root, ok := threadRootID(comments, comment.ID); ok && root == rootID && !muted[comment.User.ID] {
 			watchers = appendUnique(watchers, comment.User.ID)
 		}
 	}

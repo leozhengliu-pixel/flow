@@ -180,7 +180,7 @@ func (s *SQLiteStore) refreshMetadataLifecycleConflict(ctx context.Context, work
 		if err != nil {
 			return err
 		}
-		if err := s.installResidentPolicy(workspace, policy, stamp, 0, cost, candidate); err != nil {
+		if err := s.installConflictRefresh(workspace, policy, stamp, cost, source, candidate); err != nil {
 			return err
 		}
 		candidate = nil

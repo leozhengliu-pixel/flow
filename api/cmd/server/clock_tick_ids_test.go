@@ -27,16 +27,18 @@ func TestClockTickIDsStayDistinct(t *testing.T) {
 
 	t.Run("webhook disabled twice in one second", func(t *testing.T) {
 		const webhookID = "webhook-twice-disabled"
+		now := time.Now().UTC().Truncate(time.Second)
+		since := now.Add(-webhookDisableAfter)
+		sent := domain.Webhook{ID: webhookID, Name: "Flaky", URL: "https://hooks.example.test/flaky", Enabled: true, CreatorID: data.Viewer.ID, FailingSince: &since}
 		if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.webhook", webhookID, nil, func(next *domain.Bootstrap) error {
-			next.Webhooks = append(next.Webhooks, domain.Webhook{ID: webhookID, Name: "Flaky", URL: "https://hooks.example.test/flaky", Enabled: true, CreatorID: next.Viewer.ID})
+			next.Webhooks = append(next.Webhooks, sent)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		now := time.Now().UTC().Truncate(time.Second)
-		service.disableFailingWebhook(workspace, webhookID, now)
+		service.disableFailingWebhook(service.store.MustWorkspaceID(workspace), workspace, sent, now)
 		// Disabling an already disabled webhook notifies nobody.
-		service.disableFailingWebhook(workspace, webhookID, now)
+		service.disableFailingWebhook(service.store.MustWorkspaceID(workspace), workspace, sent, now)
 		if err := repository.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.webhook", webhookID, nil, func(next *domain.Bootstrap) error {
 			index := slices.IndexFunc(next.Webhooks, func(item domain.Webhook) bool { return item.ID == webhookID })
 			next.Webhooks[index].Enabled = true
@@ -44,7 +46,7 @@ func TestClockTickIDsStayDistinct(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		service.disableFailingWebhook(workspace, webhookID, now.Add(300*time.Millisecond))
+		service.disableFailingWebhook(service.store.MustWorkspaceID(workspace), workspace, sent, now.Add(300*time.Millisecond))
 		ids := []string{}
 		for _, item := range repository.Bootstrap().Notifications {
 			if item.SourceType == "webhook" && item.SourceID == webhookID {

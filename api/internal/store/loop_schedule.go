@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -12,15 +13,20 @@ import (
 	"flow/api/internal/domain"
 )
 
+var loopRoutingFields = []string{"loops", "workspaceSettings", "teams", "teamSettings", "states"}
+
 // LoopScheduleRead owns the installed scalar inputs used before run dispatch.
 // It does not load instructions, versions, or execute the separate run boundary.
 type LoopScheduleRead struct {
 	Data     domain.Bootstrap
 	HasLoops bool
 	source   *metadataLogicalSource
+	routing  *metadataLogicalSource // Loops and the policies that match an event to them.
 	store    *SQLiteStore
 	release  []func()
 	once     sync.Once
+
+	workspace string
 }
 
 func (r *LoopScheduleRead) Close() {
@@ -30,6 +36,10 @@ func (r *LoopScheduleRead) Close() {
 			if r.source != nil {
 				r.source.Release()
 				r.source = nil
+			}
+			if r.routing != nil {
+				r.routing.Release()
+				r.routing = nil
 			}
 			for _, release := range r.release {
 				release()
@@ -58,12 +68,21 @@ func (s *SQLiteStore) BeginLoopScheduleRead(ctx context.Context, workspace, mode
 	if err != nil {
 		return nil, true, err
 	}
-	r := &LoopScheduleRead{source: source, store: s}
+	r := &LoopScheduleRead{source: source, store: s, workspace: owner.workspace}
 	defer func() {
 		if err != nil {
 			r.Close()
 		}
 	}()
+	switch mode {
+	case "event-probe":
+		r.routing, err = s.eventReceivers(ctx, owner, "loops")
+	case "event":
+		r.routing, err = s.eventReceivers(ctx, owner, loopRoutingFields...)
+	}
+	if err != nil {
+		return nil, true, err
+	}
 	if err := r.reserve(ctx, 64<<10); err != nil {
 		return nil, true, err
 	}
@@ -168,6 +187,9 @@ func (r *LoopScheduleRead) reserveNode(ctx context.Context, node metadataLogical
 
 func (r *LoopScheduleRead) field(name string) metadataLogicalNode {
 	index, _, _ := metadataLogicalField(name)
+	if r.routing != nil && slices.Contains(loopRoutingFields, name) {
+		return r.routing.fields[index]
+	}
 	return r.source.fields[index]
 }
 
@@ -218,6 +240,7 @@ func (r *LoopScheduleRead) project(ctx context.Context, record metadataLogicalNo
 
 // LoadTriggerEntity selects only the event's entity references before the
 // server resolves an issue/customer request and applies the original matchers.
+// A missing SQL record returns sql.ErrNoRows, distinct from an empty team list.
 func (r *LoopScheduleRead) LoadTriggerEntity(ctx context.Context, event domain.DomainEvent) error {
 	entity, _, _ := strings.Cut(event.Type, ".")
 	field, fields := "", ""
@@ -238,7 +261,11 @@ func (r *LoopScheduleRead) LoadTriggerEntity(ctx context.Context, event domain.D
 	}
 	index, _, _ := metadataLogicalField(field)
 	target := reflect.ValueOf(&r.Data).Elem().Field(index)
-	return r.field(field).Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
+	if r.routing != nil && r.routing != r.source {
+		return r.loadTriggerRecord(ctx, field, event.AggregateID, target, strings.Fields(fields))
+	}
+	before := target.Len()
+	err := r.field(field).Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
 		id, err := loopScheduleChild(ctx, record, "ID")
 		if err != nil {
 			return err
@@ -254,13 +281,71 @@ func (r *LoopScheduleRead) LoadTriggerEntity(ctx context.Context, event domain.D
 		target.Set(reflect.Append(target, value))
 		return nil
 	})
+	if err != nil || target.Len() != before || r.store.db == nil {
+		return err
+	}
+	return r.loadTriggerRecord(ctx, field, event.AggregateID, target, strings.Fields(fields))
 }
 
-// LoadTriggerContext retains only team policy and matching source references.
-// It keeps native order/keys, including duplicate asks and member entries.
+// Select the same fields by ID from the stored collection. Check its
+// layout and read the record in one snapshot.
+func (r *LoopScheduleRead) loadTriggerRecord(ctx context.Context, field, id string, target reflect.Value, names []string) error {
+	s := r.store
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ctx = WithDeliveryWorkspace(ctx, r.source.Stamp().workspaceID)
+	inline, err := metadataFieldStoredInline(ctx, tx, s.dialect, r.workspace, field)
+	if err != nil {
+		return err
+	}
+	key, values := s.authorizationRecordKey("record_key", id)
+	from := " FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND " + key + " ORDER BY collection_order,record_key"
+	args := append([]any{r.workspace, field}, values...)
+	if inline {
+		from, args = s.inlineAuthorizationRecords(r.workspace, field, id)
+	}
+	typ := target.Type().Elem()
+	for i, name := range names {
+		member, _ := typ.FieldByName(name)
+		names[i] = jsonFieldName(member)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+s.projectDetailHeader(names...)+from, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	before := target.Len()
+	for rows.Next() {
+		var raw sql.RawBytes
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		if err := r.reserve(ctx, uint64(len(raw))*8+4096); err != nil {
+			return err
+		}
+		value := reflect.New(typ)
+		if err := json.Unmarshal(raw, value.Interface()); err != nil {
+			return err
+		}
+		if value.Elem().FieldByName("ID").String() == id {
+			target.Set(reflect.Append(target, value.Elem()))
+		}
+	}
+	if err := rows.Err(); err != nil || target.Len() != before {
+		return err
+	}
+	return sql.ErrNoRows
+}
+
+// LoadTriggerContext retains only team policy, the feature flags and matching
+// source references. It keeps native order/keys, including duplicate asks and
+// member entries.
 func (r *LoopScheduleRead) LoadTriggerContext(ctx context.Context, issue *domain.Issue, action string, previous map[string]json.RawMessage) error {
 	if err := r.project(ctx, r.field("workspaceSettings"), reflect.ValueOf(&r.Data.WorkspaceSettings).Elem(),
-		strings.Fields("ExternalLoopTriggers TrustedSourcesMode TrustedSourcesAllowlist")); err != nil {
+		strings.Fields("ExternalLoopTriggers TrustedSourcesMode TrustedSourcesAllowlist FeatureFlags")); err != nil {
 		return err
 	}
 	needed := map[string]bool{}

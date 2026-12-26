@@ -47,6 +47,7 @@ func chatEventBindingScopeBlock(data domain.Bootstrap, binding domain.ChatBindin
 }
 
 type chatNotificationJob struct {
+	WorkspaceID     string `json:"workspaceId,omitempty"`
 	BindingID       string `json:"bindingId"`
 	BindingScope    string `json:"bindingScope"`
 	IssueID         string `json:"issueId,omitempty"`
@@ -298,7 +299,7 @@ func (s *server) queueChatDomainEvent(ctx context.Context, workspace string, eve
 				if kind == "refresh" && !binding.AllowUpdate {
 					continue
 				}
-				payload := chatNotificationJob{BindingID: binding.ID, BindingScope: chatBindingFingerprint(binding), IssueID: event.AggregateID, Kind: kind, Request: requested}
+				payload := chatNotificationJob{WorkspaceID: store.DeliveryWorkspaceID(ctx), BindingID: binding.ID, BindingScope: chatBindingFingerprint(binding), IssueID: event.AggregateID, Kind: kind, Request: requested}
 				if kind == "comment.created" {
 					payload.Event, payload.EventAt = event.Type, event.CreatedAt
 				}
