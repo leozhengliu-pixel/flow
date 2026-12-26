@@ -458,14 +458,9 @@ type sessionPatchRefusal struct {
 // (including rebuilt containers) for session patches.
 const residentImageIncrementalBytes = 1 << 20
 
-// residentImageFrom is the image of request.source for a reader that holds a
-// SQL snapshot and so must not wait for a shared build: the cached image when
-// it matches, else previous (an image of an earlier generation, typically the
-// installed one the reader found before its snapshot) when its fields still
-// match, else previous with the fields that differ decoded again in the
-// caller up to residentImageIncrementalBytes. Unchanged fields and
-// memoized records are shared. nil means the reader
-// projects its source itself.
+// residentImageFrom reuses matching frames without waiting inside SQL.
+// A patch can serve this snapshot even if it cannot be shared. On a nil
+// result the caller projects its pinned source.
 func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace string, request residentImageRequest, previous *coldDecodedImage, session bool) (*coldDecodedImage, error) {
 	budget := coldDecodeCacheBudget()
 	if budget <= 0 || request.source == nil || previous == nil || session && len(previous.fields) != len(request.source.fields) {
@@ -491,12 +486,14 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 	limit := budget
 	var key coldDecodeCacheKey
 	var share int64
+	var patch coldPatchBytes
+	var refusal sessionPatchRefusal
 	if session {
-		// A busy slot or a retired base still allows a request-local patch.
+		stamp := request.source.Stamp()
+		// Only the slot holder can share a patch or a refusal verdict.
 		if unlock, ok := r.residentBuilds.tryLock(workspace); ok {
 			defer unlock()
 			key = coldDecodeCacheKey{workspace: workspace, stripped: request.stripped, session: true}
-			stamp := request.source.Stamp()
 			cache := &r.coldImages
 			cache.mu.Lock()
 			cached := cache.images[key]
@@ -506,26 +503,21 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 				return cached, nil
 			}
 		}
-		session = share > 0
-	}
-	var patch coldPatchBytes
-	var refusal sessionPatchRefusal
-	if session {
 		limit = min(limit, int64(metadataWorkBytes()))
 		if r.work != nil {
 			r.work.mu.Lock()
 			limit = min(limit, int64(r.work.limit))
 			r.work.mu.Unlock()
 		}
-		refusal = sessionPatchRefusal{request.source.Stamp(), limit, request.stripped}
-		if previous.refused == refusal {
+		refusal = sessionPatchRefusal{stamp, limit, request.stripped}
+		if share > 0 && previous.refused == refusal {
 			residentImageOversizeSkips.Add(1)
 			return nil, nil
 		}
 		patch = coldPatchBytes{work: residentImageIncrementalBytes, space: limit}
 	}
 	refuse := func() (*coldDecodedImage, error) {
-		if session {
+		if share > 0 {
 			previous.refused = refusal
 		}
 		residentImageRefusals.Add(1)
@@ -547,25 +539,25 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 		if fields != nil && name != "workspace" && !slices.Contains(fields, name) {
 			return nil
 		}
-		if index >= len(previous.fields) || !previous.fields[index].value.IsValid() {
+		strip := coldDecodeStripsBodies(buildCtx, name)
+		if index >= len(previous.fields) || !previous.fields[index].value.IsValid() ||
+			previous.fields[index].stripped != strip && !(session && strip) {
 			changed = residentImageIncrementalBytes + 1
 			return nil
 		}
 		field := previous.fields[index]
-		strip := coldDecodeStripsBodies(buildCtx, name)
-		if field.stripped != strip && !(session && strip) {
-			changed = residentImageIncrementalBytes + 1
-			return nil
-		}
 		if key, keyed := coldFrameKeyOf(node); keyed && field.keyed && field.key == key {
 			shared = shared || field.bytes > 0
 			if session {
 				return patch.reuse(field.withoutOrdinals().bytes)
 			}
-		} else if session {
-			check = append(check, change{index, strip})
 		} else {
-			changed = min(changed+field.bytes, residentImageIncrementalBytes+1)
+			if share == 0 {
+				changed = min(changed+field.bytes, residentImageIncrementalBytes+1)
+			}
+			if session {
+				check = append(check, change{index, strip})
+			}
 		}
 		return nil
 	})
@@ -576,11 +568,10 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 		return nil, err
 	}
 	for _, c := range check {
-		err = patch.field(ctx, request.source.fields[c.index], previous.fields[c.index], c.strip)
-		if errors.Is(err, errColdImageOverLimit) {
-			return refuse()
-		}
-		if err != nil {
+		if err := patch.field(ctx, request.source.fields[c.index], previous.fields[c.index], c.strip); err != nil {
+			if errors.Is(err, errColdImageOverLimit) {
+				return refuse()
+			}
 			return nil, err
 		}
 	}
