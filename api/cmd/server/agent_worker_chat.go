@@ -1035,10 +1035,22 @@ func (d *workerChatDraft) interrupt(durationMS int64) {
 	d.finish(message, *message.Outcome)
 }
 
+// A declined call keeps its approval ID when the next run reports its result.
+func (info workerChatRunInfo) ownsApproval(runID string, call *domain.AgentToolCall) bool {
+	if call == nil || call.ApprovalID == "" {
+		return false
+	}
+	if _, owner, tagged := strings.Cut(call.ApprovalID, "."); tagged {
+		return owner == runID
+	}
+	// Older replies identify consumed calls by the decisions in the resume.
+	return info.Resume == nil || info.Resume.Decisions[call.ID] == ""
+}
+
 // A decision can be saved before the worker finishes suspending the run.
 func (d *workerChatDraft) hasApprovals() bool {
 	return slices.ContainsFunc(d.message.Parts, func(part domain.AgentMessagePart) bool {
-		return part.ToolCall != nil && part.ToolCall.ApprovalID != ""
+		return d.c.info.ownsApproval(d.c.run.ID, part.ToolCall)
 	})
 }
 
@@ -1283,7 +1295,7 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 				if err != nil {
 					return stored, err
 				}
-				approval := workerChatApproval{ID: approvalID}
+				approval := workerChatApproval{ID: approvalID + "." + c.run.ID}
 				approval.Connector, approval.RemoteTool = c.connectorOf(ctx, held.Name)
 				stored.Approvals[held.CallID] = approval
 			}
@@ -1531,6 +1543,12 @@ func (d *workerChatDraft) ask(elicitation workerChatElicitation, durationMS int6
 func (d *workerChatDraft) hold(elicitation workerChatElicitation, approvals map[string]workerChatApproval) {
 	messageID := d.c.info.MessageID
 	d.foldNarration()
+	// Retire consumed IDs before the next resume replaces its decisions.
+	for _, part := range d.message.Parts {
+		if call := part.ToolCall; call != nil && !d.c.info.ownsApproval(d.c.run.ID, call) {
+			call.ApprovalID = ""
+		}
+	}
 	for _, held := range elicitation.Calls {
 		approval := approvals[held.CallID]
 		if approval.ID == "" {
@@ -1677,7 +1695,7 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	decisions := map[string]string{}
 	for _, part := range message.Parts {
 		call := part.ToolCall
-		if call == nil || call.ApprovalID == "" {
+		if !info.ownsApproval(current.ID, call) {
 			continue
 		}
 		switch {

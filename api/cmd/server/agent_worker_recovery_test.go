@@ -181,6 +181,68 @@ func TestWorkerPayloadAfterTeamAccessEnds(t *testing.T) {
 	}
 }
 
+func saveWorkerChatDecision(t *testing.T, h workerLoopHarness, run store.AgentRun, owner, decision string) (store.AgentRun, workerChatRunInfo) {
+	t.Helper()
+	ctx, repo := t.Context(), h.s.store
+	h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+		"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
+	}}, 200)
+	// Pause completion between the run commit and the reply update.
+	waiting, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunAwaiting, Attempt: run.Attempts}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, ok := workerChatInfo(waiting)
+	read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, owner, run.SessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := toolPart(lastAgentMessage(read.Session).Parts, "c1")
+	if !ok || part == nil || part.ToolCall.ApprovalID == "" {
+		read.Close()
+		t.Fatal("missing held call")
+	}
+	approval := strings.Clone(part.ToolCall.ApprovalID)
+	read.Close()
+	reply, err := h.s.workerChatReplyFor(ctx, waiting, info)
+	if err != nil || !reply.decide(ctx, approval, decision) {
+		t.Fatalf("decide: %v", err)
+	}
+	return waiting, info
+}
+
+func TestWorkerChatDeniedCallEndsEmptyWait(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key, owner := data.Workspace.URLKey, data.Viewer.ID
+		run := claimedWorkerChat(t, h, key, owner)
+		waiting, info := saveWorkerChatDecision(t, h, run, owner, "rejected")
+		h.s.resumeWorkerChat(ctx, waiting, info)
+		claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}})
+		if err != nil || len(claims) != 1 {
+			t.Fatalf("resume: %d runs, %v", len(claims), err)
+		}
+		resumed := claims[0]
+		h.call(t, resumed, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "c1", "content": map[string]string{"action": "external_deploy", "result": "declined"}}, 200)
+		// This run did not ask for another decision.
+		h.call(t, resumed, "/complete", map[string]string{"status": "awaiting"}, 200)
+		runs, err := repo.SessionAgentRuns(ctx, key, run.SessionID, 10)
+		if err != nil || len(runs) != 2 {
+			t.Errorf("got %d runs, want original and one resume: %v", len(runs), err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, key, owner, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		if msg.Status == agentMessageStreaming || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeFailed || msg.Parts[len(msg.Parts)-1].Text != "The reply stopped waiting for an answer it never asked for." {
+			t.Fatalf("status %q, outcome %+v", msg.Status, msg.Outcome)
+		}
+	}
+}
+
 func TestWorkerChatApprovalDuringCompletion(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
@@ -189,30 +251,7 @@ func TestWorkerChatApprovalDuringCompletion(t *testing.T) {
 		for _, stage := range []string{"approved", "result posted"} {
 			t.Run(stage, func(t *testing.T) {
 				run := claimedWorkerChat(t, h, key, owner)
-				h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
-					"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
-				}}, 200)
-				// Pause completion between the run commit and the reply update.
-				waiting, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunAwaiting, Attempt: run.Attempts}, time.Now())
-				if err != nil {
-					t.Fatal(err)
-				}
-				info, ok := workerChatInfo(waiting)
-				read, err := repo.ReadAgentConversation(ctx, key, owner, run.SessionID, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				part := toolPart(lastAgentMessage(read.Session).Parts, "c1")
-				if !ok || part == nil || part.ToolCall.ApprovalID == "" {
-					read.Close()
-					t.Fatal("missing held call")
-				}
-				approval := strings.Clone(part.ToolCall.ApprovalID)
-				read.Close()
-				reply, err := h.s.workerChatReplyFor(ctx, waiting, info)
-				if err != nil || !reply.decide(ctx, approval, "approved") {
-					t.Fatalf("approve: %v", err)
-				}
+				waiting, info := saveWorkerChatDecision(t, h, run, owner, "approved")
 				h.s.resumeWorkerChat(ctx, waiting, info)
 				claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}})
 				if err != nil || len(claims) != 1 || claims[0].ID == run.ID {
