@@ -894,3 +894,54 @@ func TestEventReceiverRetryWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestEventRoutingTurnLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &server{}
+		b := s.backgroundWork()
+		q := &s.waitingEvents
+		q.running = true
+		if !s.waitForRoom(&routedEvent{}) {
+			t.Fatal("event was not queued")
+		}
+		s.drainEvents(b.ctx, &q.eventQueue, func(ctx context.Context, e *routedEvent, last bool) error {
+			// Work after the receiver read may outlast its deadline.
+			<-time.After(2 * store.MetadataReadWait())
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("active routing ended before shutdown: %v", err)
+			}
+			start := time.Now()
+			b.stop()
+			<-ctx.Done()
+			if elapsed := time.Since(start); elapsed != waitingEventsDrain {
+				t.Fatalf("drain took %v", elapsed)
+			}
+			return nil
+		})
+	})
+}
+
+func TestLoopRefreshDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &server{}
+		b := s.backgroundWork()
+		q := &s.waitingEvents
+		q.starts.events = make([]*routedEvent, 3)
+		start := time.Now()
+		refresh, stop := s.loopRefreshContext(t.Context())
+		defer stop()
+		b.stop()
+		<-refresh.Done()
+		if elapsed := time.Since(start); elapsed != waitingEventsDrain/3 {
+			t.Fatalf("active refresh took %v", elapsed)
+		}
+		<-time.After(500 * time.Millisecond)
+		q.starts.events = q.starts.events[1:]
+		next, cancel := s.loopRefreshContext(t.Context())
+		defer cancel()
+		<-next.Done()
+		if elapsed := time.Since(start); elapsed != 2250*time.Millisecond {
+			t.Fatalf("second refresh ended at %v", elapsed)
+		}
+	})
+}

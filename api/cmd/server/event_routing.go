@@ -243,11 +243,10 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 			e.retryUntil = time.Now().Add(store.MetadataReadWait())
 		}
 		e.finalRead = lifetime.Err() != nil || e.failures >= 5 || !time.Now().Before(e.retryUntil)
-		// Bound an active turn separately from time parked for work room.
-		turn, cancel := context.WithTimeout(waiting, store.MetadataReadWait())
-		ctx, demand := s.store.WithMetadataReadDemand(turn)
+		// The receiver read has its own deadline. Only shutdown limits
+		// work already in progress, including writes for later receivers.
+		ctx, demand := s.store.WithMetadataReadDemand(waiting)
 		err := route(ctx, e, last)
-		cancel()
 		if !last && store.MetadataWorkContended(err) {
 			e.demand = demand
 			e.readyAt = time.Now().Add(10 * time.Millisecond)
