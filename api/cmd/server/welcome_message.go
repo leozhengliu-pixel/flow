@@ -10,6 +10,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 // appendWelcomeNotification puts the workspace welcome message in a member's
@@ -43,7 +44,15 @@ func appendWelcomeNotification(data *domain.Bootstrap, recipientID string, now t
 // sendWelcomeMessage delivers the enabled welcome message to a member who just
 // joined. Failures are logged; joining never fails because of it.
 func (s *server) sendWelcomeMessage(ctx context.Context, workspaceKey, userID string) {
-	data, ok := s.store.WorkspaceMetadata(workspaceKey)
+	data, ok, err := s.store.WorkspaceMetadataScoped(ctx, workspaceKey, store.MetadataRecordScope{Read: []store.RecordKey{
+		{Kind: "workspaceSettings", ID: "welcomeMessageEnabled"},
+		{Kind: "workspaceSettings", ID: "welcomeMessage"},
+		{Kind: "settings", ID: "onboardingAnnouncement"},
+	}})
+	if err != nil {
+		log.Printf("Flow welcome message workspace=%s user=%s: %v", workspaceKey, userID, err)
+		return
+	}
 	if !ok {
 		return
 	}
@@ -52,7 +61,7 @@ func (s *server) sendWelcomeMessage(ctx context.Context, workspaceKey, userID st
 	if !welcomeEnabled && !announcementEnabled {
 		return
 	}
-	err := s.store.MutateWorkspace(ctx, workspaceKey, "notification.welcome_sent", userID, nil, func(data *domain.Bootstrap) error {
+	err = s.store.MutateWorkspace(store.WithMutationScope(ctx, store.MutationScope{}), workspaceKey, "notification.welcome_sent", userID, nil, func(data *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		if data.WorkspaceSettings.WelcomeMessageEnabled {
 			appendWelcomeNotification(data, userID, now)

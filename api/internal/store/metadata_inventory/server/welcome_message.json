@@ -8,10 +8,11 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
-        "WorkspaceMetadata"
+        "WorkspaceMetadataScoped",
+        "WithMutationScope"
       ],
       "temperature": "cold",
-      "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
+      "temperatureReason": "Onboarding reads welcome and announcement settings and appends enabled notifications in a separate scoped mutation.",
       "callers": [
         "acceptInvitation (api/cmd/server/auth.go:2289)",
         "joinOrganization (api/cmd/server/invite_links.go:170)"

@@ -21,7 +21,7 @@ import (
 	"flow/api/internal/telemetry"
 )
 
-func inviteCostFixture(t *testing.T) (context.Context, scalePlatformFixture, *telemetry.Recorder, bool) {
+func inviteCostFixture(t *testing.T) (context.Context, scalePlatformFixture, *telemetry.Recorder) {
 	t.Helper()
 	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
 		t.Skip("opt in by exact name")
@@ -40,7 +40,7 @@ func inviteCostFixture(t *testing.T) (context.Context, scalePlatformFixture, *te
 	}
 	rec.Start()
 	t.Cleanup(func() { rec.Close(context.Background()) })
-	return ctx, f, rec, config.Driver != "sqlite"
+	return ctx, f, rec
 }
 
 func seedInviteCost(t *testing.T, ctx context.Context, f scalePlatformFixture, size, comments int, link string) {
@@ -127,7 +127,7 @@ func inviteCostPatch(t *testing.T, ctx context.Context, f scalePlatformFixture, 
 }
 
 func TestInviteJoinCost(t *testing.T) {
-	ctx, f, rec, rowLocks := inviteCostFixture(t)
+	ctx, f, rec := inviteCostFixture(t)
 	ws, link := f.data.Workspace, idgen.New("link_")
 	const path = "/api/invite-links/join"
 	// The owner changes the same issue first alone, then during the join.
@@ -141,20 +141,15 @@ func TestInviteJoinCost(t *testing.T) {
 		people[i] = f
 		people[i].admin, users[i] = platformDatabaseFixtureScaleRegisteredClient(t, f.resources, f.host.URL, "Joiner", idgen.New("join-")+"@example.test")
 	}
+	var small time.Duration
 	for _, n := range []int{300, 5000} {
 		seedInviteCost(t, ctx, f, n, 2, link)
-		var walls, holds, waits, excess []time.Duration
+		var walls, holds, waits, excess, waitDelta []time.Duration
 		var statements []int
-		expected := [4]int{n, 2 * n}
-		if rowLocks {
-			expected[2], expected[3] = n, 2*n
-		}
+		var expected [4]int
 		for i, who := range people {
 			user := users[i]
-			r := httptest.NewRequest("POST", path, strings.NewReader(fmt.Sprintf(`{"token":%q}`, link)))
-			r.Header = scaleSmallReadRequest(who, path).Header
-			r.Header.Set("Content-Type", "application/json")
-			r.Header.Del("X-Workspace-Key")
+			r := inviteJoinRequest(ctx, who, link)
 			alone, baseWait := edit(1, func() {})
 			var during, wait time.Duration
 			var group sync.WaitGroup
@@ -208,7 +203,7 @@ func TestInviteJoinCost(t *testing.T) {
 					}
 				}
 				// The sequence query immediately follows draining the issue lock scan.
-				if acquired.IsZero() && (rows[2] > 0 && strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences") || !rowLocks && event) {
+				if acquired.IsZero() && (rows[2] > 0 && strings.HasPrefix(q, "SELECT last_number FROM issue_number_sequences") || event) {
 					acquired = time.Now()
 					started := make(chan struct{})
 					group.Go(func() { during, wait = edit(2, func() { close(started) }) })
@@ -229,11 +224,12 @@ func TestInviteJoinCost(t *testing.T) {
 				t.Fatalf("n=%d join #%d HTTP=%d events=%d rows=%v edit=%s commit=%t", n, i+1, w.Code, events, rows, during, !committed.IsZero())
 			}
 			hold := committed.Sub(acquired)
-			if !rowLocks {
+			if rows[2] == 0 {
 				hold = 0
 			}
 			walls, holds, statements = append(walls, wall), append(holds, hold), append(statements, count)
 			waits, excess = append(waits, wait), append(excess, during-alone)
+			waitDelta = append(waitDelta, wait-baseWait)
 			t.Logf("n=%d join #%d total=%s statements=%d read/locked[issues comments]=%v issueLockHold=%s edit=%s editWaitInclLockSQL=%s alone=%s aloneWaitInclLockSQL=%s excess=%s", n, i+1, wall, count, rows, hold, during, wait, alone, baseWait, during-alone)
 			// The complete directory exceeds MetadataRecordBatchMaxKeys. Verify outside the timer.
 			saved, ok, err := f.repository.WorkspaceMetadataFieldsContext(workspaceFixtureContext(ctx), ws.URLKey, "users", "members")
@@ -249,6 +245,14 @@ func TestInviteJoinCost(t *testing.T) {
 			}
 		}
 		slices.Sort(statements)
-		inviteCostSummary(t, fmt.Sprintf("join n=%d read/locked[issues comments]=%v statements p50/p95=%d/%d total/issueLockHold/editWaitInclLockSQL/excess", n, expected, statements[2], statements[4]), walls, holds, waits, excess)
+		inviteCostSummary(t, fmt.Sprintf("join n=%d read/locked[issues comments]=%v statements p50/p95=%d/%d total/issueLockHold/editWaitInclLockSQL/excess/waitDelta", n, expected, statements[2], statements[4]), walls, holds, waits, excess, waitDelta)
+		if n == 300 {
+			small = walls[2]
+		} else if walls[2] > max(small+5*time.Millisecond, small*6/5) {
+			t.Errorf("median join grew from %s to %s", small, walls[2])
+		}
+		if waitDelta[2] > 10*time.Millisecond {
+			t.Errorf("n=%d median additional edit wait %s", n, waitDelta[2])
+		}
 	}
 }
