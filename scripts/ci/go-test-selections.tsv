@@ -4455,6 +4455,7 @@ dialect	./internal/store	TestWorkspaceAuthorizationEpochScope
 dialect	./internal/store	TestWorkspaceByIDActualInstalledSource
 dialect	./internal/store	TestWorkspaceByIDAuthorizationCallers
 dialect	./internal/store	TestWorkspaceCacheRetirement
+dialect	./internal/store	TestWorkspaceErasureStartedPlan
 dialect	./internal/store	TestWorkspaceKeyFieldCounters
 dialect	./internal/store	TestWorkspaceKeyPlan
 dialect	./internal/store	TestWorkspaceLockCommitAndRelease
