@@ -169,6 +169,62 @@ func (r *IssueBootstrapRead) useResidentImage(ctx context.Context, image *coldDe
 	return nil
 }
 
+// A session may have already patched a generation ahead of this replica.
+// Keep it as a candidate until SQL identifies the snapshot. Only a cache hit
+// leaves room for a patch: a cold build followed by a racing commit falls
+// back to the bounded projection instead of building twice.
+func (r *IssueBootstrapRead) sessionImageCandidate(ctx context.Context, workspace string) (*coldDecodedImage, bool) {
+	budget := coldDecodeCacheBudget()
+	if budget <= 0 {
+		return nil, false
+	}
+	key := coldDecodeCacheKey{workspace: workspace, stripped: pagedBootstrapBodiesOmitted(ctx)}
+	cached := r.owner.store.metadataResidency.cachedImage(key)
+	installed := r.owner.source.Stamp()
+	if cached != nil && cached.bytes <= budget && cached.sessionStamp.workspaceID != "" &&
+		cached.sessionStamp.workspaceID == installed.workspaceID && cached.sessionStamp.revision >= installed.revision {
+		return cached, true
+	}
+	image, err := r.findResidentImage(ctx, workspace)
+	if err != nil || image == nil || image.bytes > budget {
+		return nil, false
+	}
+	return image, image == cached
+}
+
+// sessionSnapshotImage runs only against the exact source of this SQL
+// snapshot. Nothing here waits for a build or publishes a workspace.
+func (r *IssueBootstrapRead) sessionSnapshotImage(ctx context.Context, workspace string, stamp copyStamp, image *coldDecodedImage, patch bool) *coldDecodedImage {
+	budget := coldDecodeCacheBudget()
+	if budget <= 0 || stamp.workspaceID == "" || stamp.revision < 0 || r.owner.source.Stamp() != stamp || r.owner.source.behind.Load() {
+		return nil
+	}
+	residency := r.owner.store.metadataResidency
+	request := r.residentImageRequest()
+	request.stripped = pagedBootstrapBodiesOmitted(ctx)
+	if patch && ctx.Value(authorizationSnapshotKey{}) == nil {
+		if image.sessionStamp == stamp {
+			return image
+		}
+		if unlock, ok := residency.residentBuilds.tryLock(workspace); ok {
+			defer unlock()
+			// Another request may have patched this exact revision while
+			// we recovered the source, with different frame origins.
+			key := coldDecodeCacheKey{workspace: workspace, stripped: request.stripped}
+			if cached := residency.cachedImage(key); cached != nil && cached.sessionStamp == stamp && cached.bytes <= budget {
+				return cached
+			}
+			current, _ := residency.residentImageFrom(ctx, workspace, request, image, true)
+			return current
+		}
+	}
+	current, _ := residency.currentResidentImage(ctx, workspace, request)
+	if current != nil && current.bytes <= budget {
+		return current
+	}
+	return nil
+}
+
 // beginPolicySnapshot opens the read's SQL snapshot and binds the generation
 // exact at it, with a bounded amount of work however many writers commit
 // meanwhile. Under twenty concurrent OAuth flows the read used to open its
@@ -199,7 +255,10 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 		}
 	}()
 	var image *coldDecodedImage
-	if resident && !r.sessionSQL {
+	var patch bool
+	if resident && r.sessionSQL {
+		image, patch = r.sessionImageCandidate(ctx, workspace)
+	} else if resident {
 		if image, err = r.findResidentImage(ctx, workspace); err != nil {
 			return nil, err
 		}
@@ -231,7 +290,8 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			if r.epoch == "" {
 				return nil, ErrRecordJournalUnavailable
 			}
-			if found.Stamp() != stamp || found.behind.Load() {
+			recoverSource := found.Stamp() != stamp || found.behind.Load()
+			if recoverSource {
 				recovery := telemetry.Begin(ctx, telemetry.BootstrapSnapshotRecover)
 				err = r.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, residentBootstrapFields)
 				recovery.End()
@@ -239,16 +299,8 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 					return nil, err
 				}
 			}
-			// A cached image can still save work. Do not wait for an image
-			// build (possibly for an old generation) inside the transaction.
-			if resident {
-				request := r.residentImageRequest()
-				request.stripped = pagedBootstrapBodiesOmitted(ctx)
-				image, err = s.metadataResidency.currentResidentImage(ctx, workspace, request)
-				if err != nil {
-					return nil, err
-				}
-				found = r.owner.source
+			if resident && (recoverSource || image != nil && image.sessionStamp.workspaceID != "") {
+				image = r.sessionSnapshotImage(ctx, workspace, stamp, image, patch)
 			}
 			break
 		}
@@ -311,15 +363,24 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 		}
 		break
 	}
-	if image != nil && r.owner.source != found {
+	if !r.sessionSQL && image != nil && r.owner.source != found {
 		// The snapshot's generation is not the one the image decodes.
-		if image, err = s.metadataResidency.residentImageFrom(ctx, workspace, r.residentImageRequest(), image); err != nil {
+		if image, err = s.metadataResidency.residentImageFrom(ctx, workspace, r.residentImageRequest(), image, false); err != nil {
 			return nil, err
 		}
 	}
 	if image != nil {
+		held := len(r.owner.release)
 		if err := r.useResidentImage(ctx, image); err != nil {
-			return nil, err
+			if !r.sessionSQL || !errors.Is(err, ErrMetadataWorkBudget) {
+				return nil, err
+			}
+			// View admission can reserve the containers before declining
+			// the strings. Return both before trying the bounded projection.
+			for _, release := range r.owner.release[held:] {
+				release()
+			}
+			r.owner.release = r.owner.release[:held]
 		}
 	}
 	return tx, nil

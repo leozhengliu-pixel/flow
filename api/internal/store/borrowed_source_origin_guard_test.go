@@ -283,8 +283,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// only when its frames match the snapshot's generation, or after
 		// residentImageFrom decodes the changed fields of that generation.
 		// Session reads require an exact source or recover within the SQL
-		// transaction. Decoration uses its existing owned projection.
-		"bootstrap_projection_read.go": "9ed480f731e22093499771fbef45646591d8e4ce6d57b3c9020ab6d4d59a8241",
+		// transaction. Only the unscoped, undecorated patch can be reused by
+		// exact workspace stamp. Decoration uses the owned projection.
+		"bootstrap_projection_read.go": "7d9303ad19fd276bca4baffb2bc7fcf3ed6b0bdd2fa7d7e01fa9369ac444aaff",
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",

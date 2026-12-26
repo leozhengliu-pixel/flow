@@ -455,7 +455,7 @@ const residentImageIncrementalBytes = 1 << 20
 // caller, when those fields held at most residentImageIncrementalBytes in
 // previous. Unchanged fields are shared, not decoded. nil means the reader
 // projects its source itself.
-func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace string, request residentImageRequest, previous *coldDecodedImage) (*coldDecodedImage, error) {
+func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace string, request residentImageRequest, previous *coldDecodedImage, session bool) (*coldDecodedImage, error) {
 	budget := coldDecodeCacheBudget()
 	if budget <= 0 || request.source == nil || previous == nil {
 		return nil, ctx.Err()
@@ -519,9 +519,15 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 		residentImageRefusals.Add(1)
 		return nil, nil
 	}
-	// It is the shared image too when the snapshot's generation is the
-	// installed one (storeColdImage checks).
-	r.storeColdImage(ctx, workspace, image, request.matchFields(), request.stripped, budget)
+	if session {
+		// Recovery can give the same revision fresh frame origins on every
+		// request. Keep only the undecorated decode in the usual budgeted
+		// slot. Other readers still require matching frames.
+		image.sessionStamp = request.source.Stamp()
+		r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: request.stripped}, image, budget)
+	} else {
+		r.storeColdImage(ctx, workspace, image, request.matchFields(), request.stripped, budget)
+	}
 	return image, nil
 }
 

@@ -167,11 +167,14 @@ type coldDecodedElement struct {
 }
 
 type coldDecodedImage struct {
-	source *metadataLogicalSource
-	fields []coldDecodedField
-	data   domain.Bootstrap
-	bytes  int64
-	used   time.Time
+	// Only a patch of an unscoped session snapshot carries this exact stamp.
+	// The source may be released or edited after the read.
+	sessionStamp copyStamp
+	source       *metadataLogicalSource
+	fields       []coldDecodedField
+	data         domain.Bootstrap
+	bytes        int64
+	used         time.Time
 	// Bootstrap readers can outlive eviction. Keep their shared work lease
 	// separate so a reader's release callback does not retain the entire image.
 	bootstrapWork *residentBootstrapWork
@@ -603,16 +606,19 @@ func (r *metadataResidency) storeColdImage(ctx context.Context, workspace string
 			return
 		}
 	}
+	r.cacheColdImage(coldDecodeCacheKey{workspace: workspace, stripped: stripped}, image, budget)
+}
+
+func (r *metadataResidency) cacheColdImage(key coldDecodeCacheKey, image *coldDecodedImage, budget int64) {
 	cache := &r.coldImages
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if cache.closed {
+	if cache.closed || image.bytes > budget {
 		return
 	}
 	if cache.images == nil {
 		cache.images = map[coldDecodeCacheKey]*coldDecodedImage{}
 	}
-	key := coldDecodeCacheKey{workspace: workspace, stripped: stripped}
 	if old := cache.images[key]; old != nil {
 		cache.bytes -= old.bytes
 	}
