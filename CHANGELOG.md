@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Queued chat replies use the latest comment text and skip deleted comments or issues the group can no longer see.
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
 - Invitation preview, acceptance and resend report temporary database lookup failures.
 - Provider linking distinguishes unavailable account checks and unconfirmed writes from invalid sessions.

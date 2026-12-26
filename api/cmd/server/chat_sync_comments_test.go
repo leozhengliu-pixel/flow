@@ -638,7 +638,7 @@ func TestChatReplacementWhileWaiting(t *testing.T) {
 }
 
 func TestChatReplacementHandledOnce(t *testing.T) {
-	for _, mode := range []string{"current", "expired", "new-binding"} {
+	for _, mode := range []string{"current", "expired", "new-binding", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			f, db, issue, platform := pendingThreadFixture(t, 1)
 			platform.gone["root"] = false
@@ -647,7 +647,13 @@ func TestChatReplacementHandledOnce(t *testing.T) {
 				at = at.Add(-time.Hour)
 			}
 			seedWaitingComment(t, f, issue, "waiting-00", at)
-			if mode == "new-binding" {
+			if mode == "disabled" {
+				blocked := f.binding
+				blocked.Enabled = false
+				if err := db.repo.PutChatBinding(t.Context(), db.key, blocked); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode == "new-binding" {
 				if err := db.repo.DeleteChatBinding(t.Context(), db.key, f.record.ConnectionID, f.binding.ID); err != nil {
 					t.Fatal(err)
 				}
@@ -661,6 +667,11 @@ func TestChatReplacementHandledOnce(t *testing.T) {
 				var failure *chatPlatformError
 				if !errors.As(err, &failure) || !failure.WindowExpired || len(platform.calls) != 0 {
 					t.Fatalf("expired replies=%d err=%v", len(platform.calls), err)
+				}
+			} else if mode == "new-binding" || mode == "disabled" {
+				items, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, f.thread(t, issue.ID).ID)
+				if (err != nil) != (mode == "disabled") || readErr != nil || len(platform.calls) != 0 || len(items) != 0 {
+					t.Fatalf("inactive binding replies=%d items=%v err=%v read=%v", len(platform.calls), items, err, readErr)
 				}
 			} else if err != nil || len(platform.calls) != 1 || chatThreadReplyTo(platform.calls[0]) != "root" {
 				t.Fatalf("replies=%d err=%v", len(platform.calls), err)
@@ -715,6 +726,12 @@ func TestChatThreadLastSendCheck(t *testing.T) {
 			err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: mode}, chatNotificationJob{})
 			if slots == 0 || mode == "replacement" && slots != 2 || len(platform.calls) != 0 || err == nil {
 				t.Fatalf("slots=%d posts=%d err=%v", slots, len(platform.calls), err)
+			}
+			if mode != "replacement" {
+				items, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, f.thread(t, issue.ID).ID)
+				if readErr != nil || len(items) != 0 {
+					t.Fatalf("refused items=%v err=%v", items, readErr)
+				}
 			}
 		})
 	}
@@ -829,5 +846,102 @@ func TestChatThreadIssueUpdateKeepsWaitingComments(t *testing.T) {
 		if chatThreadReplyTo(call) != next.RootMessageID || !strings.Contains(fmt.Sprint(call.body["content"]), fmt.Sprintf("waiting-%02d", i+1)) {
 			t.Fatal("unexpected reply", i)
 		}
+	}
+}
+
+func TestChatWaitingCommentAtSend(t *testing.T) {
+	for _, mode := range []string{"deleted", "edited", "moved", "archived", "rebound", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			platform.gone["root"] = false
+			thread := f.thread(t, issue.ID)
+			seedWaitingComment(t, f, issue, "waiting-00", time.Now().UTC())
+			original, err := db.repo.ResourceComment(t.Context(), db.key, issue.ID, "waiting-00")
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(raw []byte) {
+				t.Helper()
+				reader := replayLimitDB(t, db)
+				if _, err := reader.Exec("UPDATE workspace_content_records SET data=? WHERE workspace_key=? AND kind='comment' AND resource_id=? AND id=?", raw, db.key, issue.ID, original.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if changed || !strings.HasPrefix(q, "INSERT INTO chat_request_limits") {
+					return
+				}
+				changed = true
+				switch mode {
+				case "rebound":
+					next := thread
+					next.BindingID += "-new"
+					if _, err := db.repo.PutChatThread(t.Context(), db.key, next); err != nil {
+						t.Fatal(err)
+					}
+				case "unreadable":
+					write([]byte(`{"version":"invalid"}`))
+				default:
+					if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.comment", issue.ID, nil, func(data *domain.Bootstrap) error {
+						switch mode {
+						case "deleted", "moved":
+							if mode == "moved" {
+								data.Comments["other-issue"] = data.Comments[issue.ID]
+							}
+							data.Comments[issue.ID] = nil
+						case "edited":
+							data.Comments[issue.ID][0].Body = "Revised comment"
+							data.Comments[issue.ID][0].Version++
+						case "archived":
+							now := time.Now().UTC()
+							for i := range data.Issues {
+								if data.Issues[i].ID == issue.ID {
+									data.Issues[i].ArchivedAt = &now
+									data.Issues[i].Version++
+								}
+							}
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			run := func(ctx context.Context) error {
+				return f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: mode}, chatNotificationJob{})
+			}
+			err = run(ctx)
+			items, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, thread.ID)
+			if !changed || readErr != nil {
+				t.Fatal("request slot", changed, readErr)
+			}
+			switch mode {
+			case "edited":
+				if err != nil || len(items) != 1 || items[0].ItemType != chatThreadItemComment || items[0].Version != original.Version+1 {
+					t.Fatal("edited mirror", items, err)
+				}
+				if err := run(t.Context()); err != nil || len(platform.calls) != 1 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "Revised comment") {
+					t.Fatalf("edited replies=%d err=%v", len(platform.calls), err)
+				}
+			case "unreadable":
+				raw, marshalErr := json.Marshal(original)
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				write(raw)
+				var decode *json.UnmarshalTypeError
+				if !errors.As(err, &decode) || chatJobFinal(err, domain.ChatJob{Attempts: 1}) || len(platform.calls) != 0 || len(items) != 1 || items[0].ItemType != "waiting_comment" {
+					t.Fatalf("retry replies=%d items=%v err=%v", len(platform.calls), items, err)
+				}
+				if err := run(t.Context()); err != nil || len(platform.calls) != 1 {
+					t.Fatalf("resumed replies=%d err=%v", len(platform.calls), err)
+				}
+			default:
+				if len(platform.calls) != 0 || len(items) != 0 {
+					t.Fatalf("replies=%d items=%v err=%v", len(platform.calls), items, err)
+				}
+			}
+		})
 	}
 }
