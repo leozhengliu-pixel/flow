@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -83,6 +84,114 @@ func TestIssueMoveFindsUncataloguedDocument(t *testing.T) {
 	if !errors.Is(err, stop) || !found {
 		t.Fatalf("move found the attached document %t: %v", found, err)
 	}
+}
+
+func TestIssueNoticeInputsDuringJournalGap(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "notice-inputs", 9462, func(item *domain.Issue) {
+		item.SubscriberIDs = []string{f.mentionUser.ID}
+	})
+	f.reloadView(t)
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "peer notice inputs"), f.workspace, "test.sla", "", nil, func(data *domain.Bootstrap) error {
+		data.PushSubscriptions = []domain.PushSubscription{
+			{ID: "push-other", UserID: "other", Enabled: true},
+			{ID: "push-test", UserID: f.mentionUser.ID, Enabled: true},
+		}
+		data.IssueSLAs = []domain.IssueSLA{
+			{ID: "sla-other", IssueID: "other", Status: "active"},
+			{ID: "sla-test", IssueID: issue.ID, Status: "breached"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scaleCompleteWorkspaceCatalog(t, f.scaleFixture, f.workspace)
+	ctx := f.authCtxLiveEpoch(t)
+	for field, relation := range map[string]string{"pushSubscriptions": "userId", "issueSlas": "issueId"} {
+		result, err := f.db.ExecContext(ctx, "DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field=? AND relation=?", f.workspace, field, relation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 2 {
+			t.Fatalf("%s relations=%d err=%v", field, n, err)
+		}
+	}
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO record_journal_coverage(workspace_key,phase,last_field,last_key) VALUES(?,0,'','')", f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	// Include more recipients than one key batch. Each field needs one filtered read.
+	ids := []string{f.mentionUser.ID}
+	for i := range recordFenceBatch {
+		ids = append(ids, fmt.Sprintf("recipient-%d", i))
+	}
+	check := func() {
+		t.Helper()
+		reads := 0
+		observed := WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "FROM workspace_metadata_records") && (strings.Contains(q, "userId") || strings.Contains(q, "issueId")) {
+				reads++
+			}
+		})
+		stop := errors.New("checked notice inputs")
+		scope := IssueMutationScope{Payload: domain.IssueUpdateInput{SubscriberIDs: &ids}}
+		_, err := f.view.UpdateIssueRecord(observed, f.workspace, issue.ID, nil, scope, func(data *domain.Bootstrap, _ *domain.Issue) error {
+			if len(data.PushSubscriptions) != 1 || data.PushSubscriptions[0].UserID != f.mentionUser.ID || !data.PushSubscriptions[0].Enabled {
+				t.Errorf("expected the subscriber's enabled push subscription, got %d subscriptions", len(data.PushSubscriptions))
+			}
+			if len(data.IssueSLAs) != 1 || data.IssueSLAs[0].ID != "sla-test" || data.IssueSLAs[0].IssueID != issue.ID || data.IssueSLAs[0].Status != "breached" {
+				t.Errorf("expected the issue's breached SLA, got %d SLAs", len(data.IssueSLAs))
+			}
+			return stop
+		})
+		if !errors.Is(err, stop) || reads != 2 {
+			t.Fatalf("filtered notice reads=%d, want 2: %v", reads, err)
+		}
+	}
+	check()
+	if err := f.view.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestIssueNoticeInputStatementCount(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "notice-count", 9463, func(item *domain.Issue) { item.CycleID = &f.cycle.ID })
+	f.reloadView(t)
+	ctx := f.authCtx(t)
+	stop := errors.New("checked input count")
+	check := func(want int) {
+		t.Helper()
+		count, reading := 0, false
+		observed := WithSQLStatementObserver(ctx, func(q string) {
+			switch {
+			case strings.HasPrefix(q, "SELECT id,data FROM issue_records"):
+				reading = true
+			case strings.Contains(q, "FROM workspace_content_records"):
+				reading = false
+			case reading:
+				count++
+			}
+		})
+		title := "Edited"
+		_, err := f.view.UpdateIssueRecord(observed, f.workspace, issue.ID, nil, IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &title}},
+			func(*domain.Bootstrap, *domain.Issue) error { return stop })
+		if !errors.Is(err, stop) || count != want {
+			t.Fatalf("statements between issue lock and inbox=%d, want %d: %v", count, want, err)
+		}
+	}
+	check(1) // Installed copy: stamp with coverage.
+	src, err := f.view.retainMetadataLogicalSource(ctx, f.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.behind.Store(true)
+	src.Release()
+	check(8) // Stamp, root, policy, two catalog checks, two relation reads and one key refresh.
+	if err := f.view.WithdrawInstalledWorkspaceForTesting(f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	check(7) // Without an installed copy the stamp read is unnecessary.
 }
 
 func TestIssueCreateSelectedReferences(t *testing.T) {
