@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // This declaration belongs exclusively to the native HTTP callback. A generic
@@ -53,10 +55,66 @@ func commentIssueVersion(ctx context.Context, tx *sqlTx, workspace, issue string
 	return version, err
 }
 
+// Read the version with the stamp in both SQLite snapshots. At commit
+// compare the admitted bytes in SQL so a larger replacement never crosses
+// the driver boundary. The version also detects a changed and restored row.
+func (s *SQLiteStore) sqliteCommentBase(ctx context.Context, tx *sqlTx, workspace, issue string, raw []byte) (copyStamp, string, int64, error) {
+	coverage, values := recordJournalCoverageSQL(tx, workspace)
+	query := `SELECT ` + metadataStampColumns + `,(` + coverage + `),m.generation,
+ COALESCE((SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=w.workspace_id),0),
+ COALESCE((SELECT version FROM record_versions WHERE workspace_key=? AND field='issues' AND record_key=? AND deleted=0),0)`
+	args := append([]any{workspace, cacheKindMetadata}, values...)
+	args = append(args, workspace, issue)
+	var stamp copyStamp
+	var generation string
+	var epoch, version int64
+	var gaps int
+	dest := []any{&stamp.workspaceID, &stamp.revision, &gaps, &generation, &epoch, &version}
+	matches := true
+	if raw != nil {
+		owner := &ResourceRead{store: s}
+		defer owner.Close()
+		if err := owner.reserve(ctx, 3*uint64(len(raw))+64<<10); err != nil {
+			return stamp, "", 0, err
+		}
+		query += `,EXISTS(SELECT 1 FROM issue_records WHERE workspace_key=? AND id=? AND CAST(data AS BLOB)=?)`
+		args = append(args, workspace, issue, raw)
+		dest = append(dest, &matches)
+	}
+	query += ` FROM workspace_states w CROSS JOIN record_journal_mode m WHERE w.workspace_key=? AND m.id=1`
+	err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationEpoch, telemetry.PresenceAccessStamp, query, append(args, workspace), dest...)
+	if err != nil {
+		return stamp, "", 0, beforeCommitReadError(ctx, err)
+	}
+	if !matches {
+		return stamp, "", 0, ErrConcurrentWrite
+	}
+	if gaps != 0 {
+		return stamp, "", 0, ErrRecordJournalCoverage
+	}
+	return stamp, generation + ":" + strconv.FormatInt(epoch, 10), version, nil
+}
+
 // Match the full preimage under the same physical row lock as the other issue
 // writers. Keep both checks: the journal catches ABA, raw bytes catch changes
 // not reflected in the issue's domain version.
 func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy commentCreationPolicy, stamp copyStamp, version int64, raw []byte) error {
+	if s.standaloneSQLite() && raw != nil {
+		live, epoch, actual, err := s.sqliteCommentBase(ctx, tx, policy.workspace, policy.issue, raw)
+		if err != nil {
+			return err
+		}
+		if actual <= 0 {
+			return ErrRecordJournalCoverage
+		}
+		if actual != version {
+			return ErrConcurrentWrite
+		}
+		if err := s.compareCommentEpoch(ctx, tx, policy.workspaceID, policy.epoch, epoch, false, !policy.credential); err != nil {
+			return err
+		}
+		return checkCommentStamp(live, stamp, policy)
+	}
 	rows := s.newIssueMutationRows(tx, policy.workspace)
 	defer rows.Close()
 	rows.rawOnly = true
@@ -81,6 +139,10 @@ func (s *SQLiteStore) lockCommentIssue(ctx context.Context, tx *sqlTx, policy co
 	if err != nil {
 		return err
 	}
+	return checkCommentStamp(live, stamp, policy)
+}
+
+func checkCommentStamp(live, stamp copyStamp, policy commentCreationPolicy) error {
 	if live.workspaceID != policy.workspaceID {
 		countCommentRefusal("workspace")
 		return issuePointPolicyChanged(false)
@@ -126,6 +188,10 @@ func (s *SQLiteStore) checkCommentEpoch(ctx context.Context, tx *sqlTx, workspac
 	if err != nil {
 		return beforeCommitReadError(ctx, err)
 	}
+	return s.compareCommentEpoch(ctx, tx, workspaceID, expected, epoch, lock, session)
+}
+
+func (s *SQLiteStore) compareCommentEpoch(ctx context.Context, tx *sqlTx, workspaceID, expected, epoch string, lock, session bool) error {
 	if epoch != expected && !(session && s.dialect == "sqlite" && readSQLiteSessionPolicyEpoch(ctx, tx, workspaceID, expected) == epoch) {
 		if lock {
 			countCommentRefusal("epochLocked")

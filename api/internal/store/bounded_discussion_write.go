@@ -254,7 +254,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		traceLoadMark(ctx, "actor")
 		options := s.recordTxOptions()
 		if snapshot {
-			options = s.writeSnapshotOptions()
+			options = s.preparationOptions()
 		}
 		tx, err := s.db.BeginTx(ctx, options)
 		if err != nil {
@@ -266,7 +266,14 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		}
-		baseStamp, err := tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		var baseStamp copyStamp
+		var version int64
+		var epoch string
+		if options == sqlitePreparation {
+			baseStamp, epoch, version, err = s.sqliteCommentBase(ctx, tx, workspace, ids[0], nil)
+		} else {
+			baseStamp, err = tx.smallRecordBase(ctx, workspace, s.metadataResidency.requireCoverage)
+		}
 		if err != nil {
 			return err
 		}
@@ -343,11 +350,15 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			expectedEpoch = policy.epoch
 		}
 		if expectedEpoch != "" {
-			if err := s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, false, guarded && !policy.credential); err != nil {
+			if options == sqlitePreparation {
+				err = s.compareCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, epoch, false, !policy.credential)
+			} else {
+				err = s.checkCommentEpoch(ctx, tx, creationWorkspaceID, expectedEpoch, false, guarded && !policy.credential)
+			}
+			if err != nil {
 				return err
 			}
 		}
-		var version int64
 		if snapshot {
 			record, ok := records[ids[0]]
 			if !ok {
@@ -362,9 +373,14 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if merge == nil && !commentOnlyActor(record.issue, data.Viewer.ID) {
 				return errCommentAudienceChanged
 			}
-			version, err = commentIssueVersion(ctx, tx, workspace, ids[0])
-			if err != nil {
-				return err
+			if options != sqlitePreparation {
+				version, err = commentIssueVersion(ctx, tx, workspace, ids[0])
+				if err != nil {
+					return err
+				}
+			}
+			if version <= 0 {
+				return ErrRecordJournalCoverage
 			}
 		}
 		if err := attempt.owner.reserve(ctx, uint64(len(records))*4096+64<<10); err != nil {
