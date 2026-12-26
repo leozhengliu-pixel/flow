@@ -333,6 +333,29 @@ func TestChatCleanupUsesSessionKeys(t *testing.T) {
 			}
 		}
 		states("orphan", "shared")
+
+		// Stop after the first batch statement. Erasure must still be able to
+		// finish the run cleanup without the purged session ID.
+		purged := enqueue("purged", "owner")
+		suspend(purged)
+		interrupted, cancel := context.WithCancel(ctx)
+		statements := 0
+		interrupted = WithSQLStatementObserver(interrupted, func(string) {
+			statements++
+			if statements == 2 {
+				cancel()
+			}
+		})
+		err := repo.DeleteAgentSessionRuns(interrupted, ws, []string{purged.SessionID})
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted purge: %v", err)
+		}
+		states("orphan", "shared")
+		if _, err := repo.AgentRun(ctx, purged.ID); err != nil {
+			t.Fatalf("run before erasure: %v", err)
+		}
+
 		deletes, pages = nil, 0
 		if err := repo.DeleteUserChatRuns(observed, ws, "owner"); err != nil {
 			t.Fatal(err)
