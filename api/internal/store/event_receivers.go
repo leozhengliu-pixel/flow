@@ -45,6 +45,7 @@ type sharedEventReceivers struct {
 	workspace string
 	checked   bool
 	current   bool
+	readErr   error
 	stamp     copyStamp
 	source    *metadataLogicalSource
 	names     map[string]bool
@@ -128,7 +129,8 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 	}
 	if err != nil {
 		source.Release()
-		if errors.Is(err, ErrResourceAccessChanged) || MetadataWorkContended(err) {
+		if errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrBoundedMetadataCoverage) ||
+			errors.Is(err, ErrMetadataWorkBudget) || errors.Is(err, ErrMetadataPageBudget) {
 			return nil, err
 		}
 		return nil, errors.Join(ErrEventReceiversUnavailable, err)
@@ -144,12 +146,18 @@ func (s *SQLiteStore) eventReceivers(ctx context.Context, installed *InstalledMe
 func (r *sharedEventReceivers) read(ctx context.Context, source *metadataLogicalSource, workspace string, names []string) (*metadataLogicalSource, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// The combined receiver read serves all steps of this attempt.
+	if r.readErr != nil {
+		return nil, r.readErr
+	}
 	if err := r.check(ctx, source, workspace); err != nil || r.current {
+		r.readErr = err
 		return nil, err
 	}
 	if r.source == nil {
 		var err error
 		if r.source, r.names, err = r.store.readEventReceivers(ctx, r.stamp, workspace, r.reach.fields(), r.reach, source); err != nil {
+			r.readErr = err
 			return nil, err
 		}
 	}

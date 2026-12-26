@@ -494,6 +494,7 @@ dialect	./cmd/server	TestEventAccessWaiters
 dialect	./cmd/server	TestEventRetriesReceiverRead
 dialect	./cmd/server	TestEventStartsLoopAddedOnAnotherServer
 dialect	./cmd/server	TestEventStartsNoLoopAfterLoopsSwitchedOffOnAnotherServer
+dialect	./cmd/server	TestEventWorkspaceWorkLimits
 dialect	./cmd/server	TestExpiredUploadAttachmentCommit
 dialect	./cmd/server	TestExpiredUploadLateCommit
 dialect	./cmd/server	TestExportCompletionSourceHold
@@ -905,6 +906,7 @@ dialect	./cmd/server	TestPulseSummaryPeerCommit
 dialect	./cmd/server	TestPurgeContinuesAfterWorkRefusal
 dialect	./cmd/server	TestPurgeExpiredTeamInputs
 dialect	./cmd/server	TestPurgeRequiresSelectedArchive
+dialect	./cmd/server	TestQueuedEventWorkWait
 dialect	./cmd/server	TestReadLeafRoutesDifferential
 dialect	./cmd/server	TestRealtimeDocumentOfArchivedTeam
 dialect	./cmd/server	TestRealtimeEventsNameOnlyReadableIssues

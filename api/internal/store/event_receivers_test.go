@@ -477,7 +477,7 @@ func TestEventReceiversInlineWebhooks(t *testing.T) {
 		putInlineRootFixture(t, f.scaleFixture, string(base[:len(base)-1])+","+extra+"}")
 		ctx, done := f.view.WithEventReceivers(t.Context(), EventReach{Webhooks: true}, false)
 		read, ok, err := f.view.BeginWebhookDeliveryRead(ctx, f.ws, true)
-		if !errors.Is(err, ErrBoundedMetadataCoverage) || read != nil || !ok {
+		if !errors.Is(err, ErrBoundedMetadataCoverage) || errors.Is(err, ErrEventReceiversUnavailable) || read != nil || !ok {
 			t.Fatalf("%s: expected a failed receiver read, got %v %v", extra, ok, err)
 		}
 		if err := done(); err != nil {

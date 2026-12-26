@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -576,6 +577,123 @@ func TestDocumentWebhookOnReplicaBehind(t *testing.T) {
 	save("Removed", false)
 }
 
+func TestQueuedEventWorkWait(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	hook := f.addWebhook(t)
+	q := &f.peer.waitingEvents
+	q.running = true
+	restore := sync.OnceFunc(store.SetMetadataWorkRetryWaitForTesting(80 * time.Millisecond))
+	defer restore()
+	release := f.holdWorkRoom(t)
+	events := []domain.DomainEvent{f.commentEvent(f.issue), f.commentEvent(f.issue), f.commentEvent(f.issue)}
+	for _, event := range events {
+		f.peer.dispatchDomainEvent(f.workspace, event)
+	}
+	if len(q.events) != len(events) {
+		t.Fatalf("queued %d events", len(q.events))
+	}
+	// The head waits longer than a read window. The next event meets
+	// fresh contention during its own receiver read.
+	time.AfterFunc(200*time.Millisecond, func() {
+		restore()
+		release()
+	})
+	blocked := false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if blocked || !strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+			return
+		}
+		q.mu.Lock()
+		second := len(q.events) == 2
+		q.mu.Unlock()
+		if second {
+			blocked = true
+			if !f.queued(t, hook, events[0].ID) || f.queued(t, hook, events[2].ID) {
+				t.Error("events routed out of order")
+			}
+			time.AfterFunc(40*time.Millisecond, f.holdWorkRoom(t))
+		}
+	})
+	f.peer.routeWaitingEvents(ctx)
+	if !blocked {
+		t.Fatal("second event missed contention")
+	}
+	for _, event := range events {
+		if !f.queued(t, hook, event.ID) {
+			t.Fatalf("missing delivery for %s", event.ID)
+		}
+	}
+}
+
+func TestEventWorkspaceWorkLimits(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	other, err := f.writer.CreateWorkspace(store.ContextWithActor(t.Context(), f.data.Viewer), "Event routing", idgen.New("routing-"), "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := other.Workspace.URLKey
+	f.resources.workspaces = append(f.resources.workspaces, ws)
+	if err := f.reader.ReloadWorkspace(t.Context(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.writer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.peer", "", nil, func(data *domain.Bootstrap) error {
+		data.Workspace.Name += " updated"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hook := f.addWebhook(t)
+	for _, mode := range []string{"too large", "contended"} {
+		t.Run(mode, func(t *testing.T) {
+			q := &f.peer.waitingEvents
+			q.running = true
+			first, healthy := f.commentEvent(f.issue), f.commentEvent(f.issue)
+			if !f.peer.waitForRoom(&routedEvent{workspace: ws, event: first}) ||
+				!f.peer.waitForRoom(&routedEvent{workspace: f.workspace, event: healthy}) {
+				t.Fatal("events were not queued")
+			}
+			var restore func()
+			if mode == "too large" {
+				restore = f.reader.SetMetadataWorkLimitForTesting(1 << 20)
+			} else {
+				var err error
+				restore, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (1 << 20))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			restore = sync.OnceFunc(restore)
+			defer restore()
+			attempts, passed := 0, false
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+				if !strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+					return
+				}
+				if args[0] == ws {
+					attempts++
+				} else if args[0] == f.workspace && !passed {
+					passed = true
+					if attempts != 1 {
+						t.Errorf("first workspace made %d attempts before healthy one", attempts)
+					}
+					restore()
+				}
+			})
+			logs := captureChatLogs(t)
+			f.peer.routeWaitingEvents(ctx)
+			if !passed || ctx.Err() != nil || !f.queued(t, hook, healthy.ID) {
+				t.Fatal("healthy workspace did not make progress")
+			}
+			drops := len(logs.records(t, "event routing incomplete"))
+			if mode == "too large" && (attempts != 1 || drops != 1) || mode == "contended" && (attempts < 2 || drops != 0) {
+				t.Fatalf("attempts=%d drops=%d", attempts, drops)
+			}
+		})
+	}
+}
+
 func TestEventRetriesReceiverRead(t *testing.T) {
 	f := newDiscussionLagFixture(t)
 	old := f.addWebhook(t)
@@ -592,27 +710,39 @@ func TestEventRetriesReceiverRead(t *testing.T) {
 	event := f.commentEvent(f.issue)
 	q := &f.peer.waitingEvents
 	q.running = true
-	// The installed read fits, but the SQL read cannot fit even in isolation.
-	restore := f.reader.SetMetadataWorkLimitForTesting(1 << 20)
-	defer restore()
+	// Cancel only the receiver SQL statement, leaving the event eligible
+	// for retry. The fifth queued attempt gets a working connection.
+	attempts := 0
+	route := func(ctx context.Context, e *routedEvent, last bool) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
+				attempts++
+				if attempts < 5 {
+					cancel()
+				}
+			}
+		})
+		return f.peer.routeEvent(ctx, e, last)
+	}
+	release, err := f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (1 << 20))
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.peer.dispatchDomainEvent(f.workspace, event)
+	release()
+	initial := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
+	if err := route(t.Context(), initial, false); !errors.Is(err, store.ErrEventReceiversUnavailable) {
+		t.Fatalf("receiver retry: %v", err)
+	}
 	last := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
-	err := f.peer.routeEvent(t.Context(), last, true)
+	err = route(t.Context(), last, true)
 	if err != nil || last.failed == nil || len(q.events) != 1 || q.events[0].step != 1 || q.events[0].event.ID != event.ID {
 		t.Fatalf("waiting=%d final=%v err=%v", len(q.events), last.failed, err)
 	}
-	// Each attempt checks the workspace stamp before reading receivers.
-	// Let the fifth attempt recover while the event is still queued.
-	attempts := 0
-	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-		if strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
-			attempts++
-			if attempts == 5 {
-				restore()
-			}
-		}
-	})
-	f.peer.routeWaitingEvents(ctx)
+	attempts = 0
+	f.peer.drainEvents(t.Context(), route)
 	if attempts < 5 {
 		t.Fatalf("receiver read stopped after %d attempts", attempts)
 	}
@@ -634,14 +764,18 @@ func TestEventReceiverRetryWindow(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := &server{}
-				window, cancel := context.WithTimeout(t.Context(), test.window)
-				defer cancel()
+				defer store.SetMetadataWorkRetryWaitForTesting(test.window)()
+				s.waitingEvents.running = true
+				if !s.waitForRoom(&routedEvent{}) {
+					t.Fatal("event was not queued")
+				}
 				if test.shutdown != 0 {
 					time.AfterFunc(test.shutdown, func() { s.backgroundWork().stop() })
 				}
 				start := time.Now()
 				var got []int64
-				err := s.retryForWorkRoom(window, func(ctx context.Context, last bool) error {
+				s.drainEvents(s.backgroundWork().ctx, func(ctx context.Context, e *routedEvent, last bool) error {
+					last = last || e.finalRead
 					got = append(got, time.Since(start).Milliseconds())
 					if ctx.Err() != nil || last != (len(got) == len(test.want)) {
 						t.Fatalf("attempts at %v ms, last=%v err=%v", got, last, ctx.Err())
@@ -651,8 +785,8 @@ func TestEventReceiverRetryWindow(t *testing.T) {
 					}
 					return store.ErrEventReceiversUnavailable
 				})
-				if err != nil || !slices.Equal(got, test.want) {
-					t.Fatalf("attempts at %v ms, want %v, err=%v", got, test.want, err)
+				if !slices.Equal(got, test.want) {
+					t.Fatalf("attempts at %v ms, want %v", got, test.want)
 				}
 			})
 		})

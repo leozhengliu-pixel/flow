@@ -170,7 +170,8 @@ func (s *server) dispatchTeamSlackEvent(ctx context.Context, e *routedEvent) err
 	}
 	if !s.goBackground(post) {
 		// The server is shutting down, and waits for this event.
-		post(context.WithoutCancel(ctx))
+		post(ctx)
+		return ctx.Err()
 	}
 	return nil
 }

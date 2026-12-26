@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,13 +31,18 @@ type routedEvent struct {
 	workspace   string
 	workspaceID string
 	event       domain.DomainEvent
-	retryUntil  time.Time
-	step        int               // The first unfinished step of routeEvent.
-	prepared    bool              // Application webhooks know of the event.
-	loops       map[string]bool   // Loops this event started or was refused by.
-	start       *waitingLoopStart // Only this matched start remains.
-	failed      error             // Steps that gave up on the event.
-	copied      error             // Why the installed copy stood in for SQL.
+	// Retry state belongs to the worker, starting at the first turn.
+	retryUntil time.Time
+	readyAt    time.Time
+	failures   int
+	finalRead  bool
+	demand     *store.MetadataReadDemand
+	step       int               // The first unfinished step of routeEvent.
+	prepared   bool              // Application webhooks know of the event.
+	loops      map[string]bool   // Loops this event started or was refused by.
+	start      *waitingLoopStart // Only this matched start remains.
+	failed     error             // Steps that gave up on the event.
+	copied     error             // Why the installed copy stood in for SQL.
 }
 
 func (e *routedEvent) size() int {
@@ -59,6 +65,7 @@ type waitingEvents struct {
 	bytes    int
 	entities map[string]int
 	running  bool
+	wake     chan struct{}
 }
 
 // dispatchDomainEvent fans a committed domain event out to every outbound
@@ -108,7 +115,7 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 	}()
 	for ; e.step < len(steps); e.step++ {
 		err := steps[e.step].run(ctx, e)
-		if !last && (store.MetadataWorkContended(err) || errors.Is(err, store.ErrEventReceiversUnavailable)) {
+		if !last && (store.MetadataWorkContended(err) || !e.finalRead && errors.Is(err, store.ErrEventReceiversUnavailable)) {
 			return err
 		}
 		if err != nil {
@@ -165,7 +172,13 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 	if q.entities == nil {
 		q.entities = map[string]int{}
 	}
-	e.retryUntil = time.Now().Add(store.MetadataReadWait())
+	if q.wake == nil {
+		q.wake = make(chan struct{}, 1)
+	}
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
 	q.events = append(q.events, e)
 	q.bytes += e.size()
 	// A deferred start has already been routed. Later events can still
@@ -177,6 +190,17 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 }
 
 func (s *server) routeWaitingEvents(lifetime context.Context) {
+	s.drainEvents(lifetime, func(ctx context.Context, e *routedEvent, last bool) error {
+		if e.start != nil {
+			return s.routeLoopStart(ctx, e, last)
+		}
+		return s.routeEvent(ctx, e, last)
+	})
+}
+
+// Only the first waiting event for each entity can run. While one waits
+// for room or a receiver retry, other entities can use the same worker.
+func (s *server) drainEvents(lifetime context.Context, route func(context.Context, *routedEvent, bool) error) {
 	waiting, stop := context.WithCancel(context.WithoutCancel(lifetime))
 	defer stop()
 	defer context.AfterFunc(lifetime, func() { time.AfterFunc(waitingEventsDrain, stop) })()
@@ -188,27 +212,55 @@ func (s *server) routeWaitingEvents(lifetime context.Context) {
 			q.mu.Unlock()
 			return
 		}
-		e := q.events[0]
-		q.mu.Unlock()
-		parent := waiting
-		if e.start != nil {
-			// Shutdown ends the retry wait immediately. All final starts
-			// share the worker's remaining drain time.
-			parent = lifetime
+		shutdown := lifetime.Done()
+		if lifetime.Err() != nil {
+			shutdown = nil
 		}
-		retry, cancel := context.WithDeadline(parent, e.retryUntil)
-		_ = s.retryForWorkRoom(retry, func(ctx context.Context, last bool) error {
-			if e.start != nil {
-				return s.routeLoopStart(ctx, e, last)
+		index, last, changed, next := s.nextEventLocked(lifetime.Err() != nil, waiting.Err() != nil)
+		if index < 0 {
+			wake := q.wake
+			q.mu.Unlock()
+			var ready <-chan time.Time
+			if !next.IsZero() {
+				ready = time.After(time.Until(next))
 			}
-			return s.routeEvent(ctx, e, last)
-		})
+			select {
+			case <-wake:
+			case <-changed:
+			case <-ready:
+			case <-shutdown:
+			case <-waiting.Done():
+			}
+			continue
+		}
+		e := q.events[index]
+		q.mu.Unlock()
+		if e.retryUntil.IsZero() {
+			e.retryUntil = time.Now().Add(store.MetadataReadWait())
+		}
+		e.finalRead = lifetime.Err() != nil || e.failures >= 5 || !time.Now().Before(e.retryUntil)
+		// Bound an active turn separately from time parked for work room.
+		turn, cancel := context.WithTimeout(waiting, store.MetadataReadWait())
+		ctx, demand := s.store.WithMetadataReadDemand(turn)
+		err := route(ctx, e, last)
 		cancel()
-		// The event leaves only now: until it is routed, later events of the
-		// entity must not overtake it.
+		if !last && store.MetadataWorkContended(err) {
+			e.demand = demand
+			e.readyAt = time.Now().Add(10 * time.Millisecond)
+			continue
+		}
+		if !last && !e.finalRead && errors.Is(err, store.ErrEventReceiversUnavailable) {
+			e.demand = nil
+			e.readyAt = time.Now().Add(100 * time.Millisecond << e.failures)
+			if e.readyAt.After(e.retryUntil) {
+				e.readyAt = e.retryUntil
+			}
+			e.failures++
+			continue
+		}
 		q.mu.Lock()
-		q.events[0] = nil
-		q.events, q.bytes = q.events[1:], q.bytes-e.size()
+		q.events = slices.Delete(q.events, index, index+1)
+		q.bytes -= e.size()
 		if e.start == nil {
 			if q.entities[e.entity()]--; q.entities[e.entity()] == 0 {
 				delete(q.entities, e.entity())
@@ -218,43 +270,42 @@ func (s *server) routeWaitingEvents(lifetime context.Context) {
 	}
 }
 
-// retryForWorkRoom retries work contention and unavailable receiver reads.
-// The final attempt can finish even after the wait expires.
-func (s *server) retryForWorkRoom(lifetime context.Context, attempt func(ctx context.Context, last bool) error) error {
-	ctx := context.WithoutCancel(lifetime)
-	for failures := 0; lifetime.Err() == nil; {
-		attemptCtx, demand := s.store.WithMetadataReadDemand(ctx)
-		err := attempt(attemptCtx, false)
-		if errors.Is(err, store.ErrEventReceiversUnavailable) {
-			// Only work contention gets the shutdown grace period.
-			select {
-			case <-lifetime.Done():
-				return attempt(ctx, true)
-			case <-s.backgroundWork().ctx.Done():
-				return attempt(ctx, true)
-			case <-time.After(100 * time.Millisecond << failures):
+func (s *server) nextEventLocked(stopping, expired bool) (int, bool, <-chan struct{}, time.Time) {
+	seen := make(map[string]bool)
+	var changed <-chan struct{}
+	var next time.Time
+	now := time.Now()
+	for i, e := range s.waitingEvents.events {
+		if e.start == nil {
+			key := e.entity()
+			if seen[key] {
+				continue
 			}
-			failures++
-			if failures == 5 {
-				break
+			seen[key] = true
+		}
+		if expired || stopping && e.start != nil {
+			return i, true, nil, time.Time{}
+		}
+		if e.demand != nil {
+			room, possible := s.store.MetadataReadRoom(e.demand)
+			if !possible {
+				return i, true, nil, time.Time{}
 			}
-			continue
-		}
-		if !store.MetadataWorkContended(err) {
-			return err
-		}
-		deadline := time.Now().Add(store.MetadataReadWait())
-		for !s.store.AwaitMetadataRead(lifetime, demand, deadline) {
-			if lifetime.Err() != nil || time.Now().Before(deadline) {
-				return attempt(ctx, true)
+			if room != nil {
+				// All demands share one budget. Keep its earliest
+				// notification so a release during this scan wakes us.
+				if changed == nil {
+					changed = room
+				}
+				continue
 			}
-			deadline = time.Now().Add(store.MetadataReadWait())
 		}
-		// Others can take the room first. Do not spin on their work.
-		select {
-		case <-lifetime.Done():
-		case <-time.After(10 * time.Millisecond):
+		if !e.readyAt.After(now) || stopping && e.demand == nil {
+			return i, false, nil, time.Time{}
+		}
+		if next.IsZero() || e.readyAt.Before(next) {
+			next = e.readyAt
 		}
 	}
-	return attempt(ctx, true)
+	return -1, false, changed, next
 }
