@@ -26,6 +26,41 @@ func TestColdPublicationLease(t *testing.T) {
 	defer pool.SetMaxOpenConns(pool.Stats().MaxOpenConnections)
 	pool.SetMaxOpenConns(1)
 	initial := view.MetadataWorkUsedForTesting()
+	checkDirectory := func(t *testing.T, installed bool) {
+		read, release, err := view.admitMetadataWork(ctx, 2<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		tx, err := view.db.BeginTx(read, metadataReadOptions(view.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		stamp, err := readMetadataStamp(read, tx, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		known, ok := knownColdPublication(coldLabelCacheKey{view.metadataResidency, ws})
+		if !ok {
+			t.Fatal("missing known publication")
+		}
+		defer known.source.Release()
+		owner := &ResourceRead{store: view}
+		defer owner.Close()
+		key := snapshotRecoveryKey{workspace: ws, stamp: stamp, normalize: true}
+		before := snapshotRecoveryDerived.Load()
+		if err := owner.recoverDirectorySourceAlone(read, tx, []string{"workspace"}, key); err != nil {
+			t.Fatal(err)
+		}
+		if snapshotRecoveryDerived.Load() == before || owner.source.Stamp() != stamp || (owner.source == known.source) != installed {
+			t.Fatalf("unexpected directory source, installed=%t", installed)
+		}
+		if (owner.source.fenceState.Load() != nil) != installed || known.source.fenceState.Load() == nil {
+			t.Fatalf("unexpected directory fence retention, installed=%t", installed)
+		}
+	}
+	t.Run("private directory", func(t *testing.T) { checkDirectory(t, false) })
 	t.Run("borrowed", func(t *testing.T) {
 		read, release, err := view.admitMetadataWork(ctx, 2<<20)
 		if err != nil {
@@ -133,6 +168,7 @@ func TestColdPublicationLease(t *testing.T) {
 			t.Fatalf("work after reload=%d want=%d", got, initial)
 		}
 	})
+	t.Run("installed directory", func(t *testing.T) { checkDirectory(t, true) })
 	if !t.Failed() {
 		coldIncrementalAssertExact(t, f, view, ws, "released read connection")
 	}
