@@ -366,7 +366,7 @@ func (f *documentDeleteFence) verifyDeleteGap(ctx context.Context, a *smallRecor
 	return len(latest) == 0, rows.Err()
 }
 
-func (f *documentDeleteFence) standalone(data domain.Bootstrap) bool {
+func (f *documentDeleteFence) standaloneDocument(data domain.Bootstrap) bool {
 	return len(data.Documents) == 1 && data.Documents[0].ID == f.key.ID && len(data.Projects) == 0 && len(data.Drafts) == 0 && len(data.Favorites) == 0 && len(data.Subscriptions) == 0
 }
 

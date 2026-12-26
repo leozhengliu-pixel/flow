@@ -696,7 +696,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			// A project can still reference a document whose trash entry
 			// names no projects. Only the exact writer persists those links.
 			if restoreFence != nil && len(attempt.data.Projects) != 0 ||
-				deleteFence != nil && restoreFence == nil && !deleteFence.standalone(attempt.data) {
+				deleteFence != nil && restoreFence == nil && !deleteFence.standaloneDocument(attempt.data) {
 				exactDelete = true
 				return errMutationCopyStale
 			}
