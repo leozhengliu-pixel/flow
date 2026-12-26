@@ -60,6 +60,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
 - Retrying a recorded workflow occurrence leaves the last and next regular run times unchanged.
 - Retry now tells you when a workflow run has already succeeded.
+- You can retry an older failed workflow run even after a newer run failed on a different issue.
 - When you sign out, Flow finishes any required account check before saving queued edits and drafts. If it can’t confirm your account, it shows “Could not log out”.
 - If the sign-out request times out, saves resume and you can retry or cancel.
 - Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.

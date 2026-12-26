@@ -51,7 +51,11 @@ func workflowRunReceipt(ctx context.Context, node metadataLogicalNode) (metadata
 	if err != nil {
 		return nil, err
 	}
-	return (metadataAggregateStoredNode{output}).mapValue(ctx, "occurrenceId")
+	receipt, err := (metadataAggregateStoredNode{output}).mapValue(ctx, "occurrenceId")
+	if empty, checkErr := metadataAggregateStringEqual(ctx, receipt, ""); err == nil && (empty || checkErr != nil) {
+		return nil, checkErr
+	}
+	return receipt, err
 }
 
 // loadWorkflowRunInputs selects the callback inputs from source. With numbers
@@ -128,7 +132,13 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 			if err != nil {
 				return err
 			}
-			if same, err := metadataAggregateStringEqual(ctx, receipt, requested); err != nil || !same {
+			// Older runs identify their first attempt by the run ID alone.
+			if receipt == nil {
+				match, err = issueHotMatches(ctx, node, "ID", map[string]bool{requested: true})
+			} else {
+				match, err = metadataAggregateStringEqual(ctx, receipt, requested)
+			}
+			if err != nil || !match {
 				return err
 			}
 		}
@@ -152,6 +162,8 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 				return err
 			} else if receipt != nil {
 				fields = append(fields, "Output", "ResourceType", "ResourceID")
+			} else if requested != "" {
+				fields = append(fields, "ID", "ResourceType", "ResourceID")
 			}
 		}
 		cost, err := issueHotProjectionCost(ctx, node, fields)

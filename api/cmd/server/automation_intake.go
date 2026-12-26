@@ -574,7 +574,7 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, workflowAlreadySucceededError{}.Error())
 		return
 	}
-	run, err := s.runWorkflow(r.Context(), workspaceKey(r), prior.WorkflowID, "retry", prior.ResourceType, prior.ResourceID, false, prior.Output["occurrenceId"])
+	run, err := s.runWorkflow(r.Context(), workspaceKey(r), prior.WorkflowID, "retry", prior.ResourceType, prior.ResourceID, false, firstNonEmpty(prior.Output["occurrenceId"], prior.ID))
 	respondMutation(w, err, http.StatusAccepted, run)
 }
 
@@ -623,7 +623,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		attempt, occurrenceAttempt := 1, 1 // History numbering spans independent runs.
 		var prior domain.WorkflowRun
 		for i := len(data.WorkflowRuns) - 1; i >= 0; i-- {
-			if requested != "" && data.WorkflowRuns[i].Output["occurrenceId"] != requested {
+			if requested != "" && firstNonEmpty(data.WorkflowRuns[i].Output["occurrenceId"], data.WorkflowRuns[i].ID) != requested {
 				continue
 			}
 			if data.WorkflowRuns[i].WorkflowID == id {
@@ -644,6 +644,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 				return errWorkflowNotDue
 			}
 			receipt := prior.Output["occurrenceId"]
+			if requested != "" {
+				receipt = firstNonEmpty(receipt, prior.ID)
+			}
 			if requested != "" && prior.Status == "succeeded" {
 				return workflowAlreadySucceededError{}
 			}
@@ -658,6 +661,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			occurrenceAttempt = used + 1
 			maps.Copy(run.Output, prior.Output)
 			delete(run.Output, "occurrenceAttempt")
+			if requested != "" {
+				run.Output["occurrenceId"] = requested
+			}
 		}
 		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)
 		done := time.Now().UTC()
