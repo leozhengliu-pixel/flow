@@ -109,6 +109,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// borrows the policy transaction, the handler validates it before delivery.
 	// server/settings_features.go passes the authorized workspace and actor
 	// to owned settings readers and closes the API key reader after encoding.
+	// The integration callback reads owned connection values and workspace
+	// identity before the provider call. No reader reaches the mutation.
 	// The personal key filter checks only fields on each selected row.
 	// The theme condition compares a request string with the actor's settings
 	// in the existing mutation and returns the same record as an unchanged edit.
@@ -252,7 +254,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "c847f8d8f9be13cbbdf7ae8ef797fb5c21171066f63372da836874d7320d7671",
-		"../../cmd/server/settings_features.go":               "ff7c505ae37a219ed2342141c28b363ae15c63751039de66e8778966c4723a0f",
+		"../../cmd/server/settings_features.go":               "2682d85dc081af2c9ace30aeafb047f037af1c0f2b64cc8db5528f66d292dcb5",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "04cac519c641c044e12647761650fbe6687190dc4e090c861ce71ddd2827f322",

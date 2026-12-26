@@ -2078,8 +2078,8 @@ func (s *server) finishIntegrationOAuth(w http.ResponseWriter, r *http.Request) 
 	var data domain.Bootstrap
 	index := -1
 	for _, key := range s.store.WorkspaceKeys() {
-		candidate, ok := s.store.WorkspaceMetadata(key)
-		if !ok {
+		candidate, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), key, "integrationConnections")
+		if err != nil || !ok {
 			continue
 		}
 		found := slices.IndexFunc(candidate.IntegrationConnections, func(item domain.IntegrationConnection) bool {

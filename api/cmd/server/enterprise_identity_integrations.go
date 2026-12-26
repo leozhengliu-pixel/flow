@@ -294,8 +294,8 @@ func (s *server) discoverWorkspaceSSO(w http.ResponseWriter, r *http.Request) {
 	items := []map[string]string{}
 	// Workspaces are deliberately scanned without returning issuer or client identifiers.
 	for _, key := range s.store.WorkspaceKeys() {
-		data, ok := s.store.WorkspaceMetadata(key)
-		if !ok {
+		data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), key, "identityProviders")
+		if err != nil || !ok {
 			continue
 		}
 		for _, p := range data.IdentityProviders {

@@ -544,6 +544,22 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+	} else {
+		var ok bool
+		access, ok, _ = s.store.WorkspaceMetadataFieldsContext(r.Context(), workspace, "settings")
+		if !ok {
+			writeSharedResourceNotFound(w)
+			return
+		}
+	}
+	matches := func(item domain.Dashboard) bool {
+		return item.ShareToken != "" && item.ShareToken == r.PathValue("token")
+	}
+	items := settingCollection[domain.Dashboard](access, dashboardsSettingsKey)
+	index := slices.IndexFunc(items, matches)
+	if index < 0 {
+		writeSharedResourceNotFound(w)
+		return
 	}
 	data, ok := s.store.BootstrapFor(workspace)
 	if !ok {
@@ -552,14 +568,14 @@ func (s *server) getSharedDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if bounded {
 		applySharedDashboardAccess(&data, access)
-	}
-	items := settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
-	index := slices.IndexFunc(items, func(item domain.Dashboard) bool {
-		return item.ShareToken != "" && item.ShareToken == r.PathValue("token")
-	})
-	if index < 0 {
-		writeSharedResourceNotFound(w)
-		return
+	} else {
+		// The installed settings can change between the two reads.
+		items = settingCollection[domain.Dashboard](data, dashboardsSettingsKey)
+		index = slices.IndexFunc(items, matches)
+		if index < 0 {
+			writeSharedResourceNotFound(w)
+			return
+		}
 	}
 	scope := store.NewDocumentLinkScope(data.Teams, data.TeamSettings)
 	publicTeams := map[string]bool{}
