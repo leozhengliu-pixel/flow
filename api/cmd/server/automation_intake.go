@@ -547,6 +547,12 @@ func (s *server) runWorkflowDefinition(w http.ResponseWriter, r *http.Request) {
 	run, err := s.executeWorkflow(r.Context(), workspaceKey(r), r.PathValue("id"), "manual", "", "")
 	respondMutation(w, err, http.StatusAccepted, run)
 }
+
+type workflowAlreadySucceededError struct{}
+
+func (workflowAlreadySucceededError) Error() string { return "This workflow run has already succeeded" }
+func (workflowAlreadySucceededError) Unwrap() error { return errConflict }
+
 func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 	data := s.workspaceData(r)
 	runID := r.PathValue("runId")
@@ -556,6 +562,10 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prior := data.WorkflowRuns[index]
+	if prior.Status == "succeeded" {
+		writeError(w, http.StatusConflict, workflowAlreadySucceededError{}.Error())
+		return
+	}
 	run, err := s.runWorkflow(r.Context(), workspaceKey(r), prior.WorkflowID, "retry", prior.ResourceType, prior.ResourceID, false, prior.Output["occurrenceId"])
 	respondMutation(w, err, http.StatusAccepted, run)
 }
@@ -619,6 +629,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 				return errWorkflowNotDue
 			}
 			receipt := prior.Output["occurrenceId"]
+			if requested != "" && prior.Status == "succeeded" {
+				return workflowAlreadySucceededError{}
+			}
 			if len(occurrence) != 0 && requested != receipt ||
 				receipt != "" && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
 				return errConflict
