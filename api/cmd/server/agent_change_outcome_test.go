@@ -29,6 +29,13 @@ type changeRefusal struct {
 }
 
 func TestAgentChangeSavedSteps(t *testing.T) {
+	var rename atomic.Pointer[func()]
+	agentChangeTargetsHook = func() {
+		if run := rename.Swap(nil); run != nil {
+			(*run)()
+		}
+	}
+	t.Cleanup(func() { agentChangeTargetsHook = nil })
 	repo, f := toolWaitDatabase(t)
 	workspace := f.data.Workspace.URLKey
 	view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views", map[string]string{"name": "Planning", "scope": "workspace", "resource": "issues"}, workspace, http.StatusCreated)
@@ -52,11 +59,7 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/views/"+missing.ID, nil, workspace, http.StatusNoContent)
 	chat := f.host.URL + "/api/agent/sessions/" + session.ID
 	action := chat + "/messages/" + reply.ID
-	var renamed atomic.Bool
-	agentChangeTargetsHook = func() {
-		if renamed.Swap(true) {
-			return
-		}
+	renameChat := func() {
 		if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), workspace, "agent.session_updated", session.ID, nil, func(data *domain.Bootstrap) error {
 			data.AgentSessions = slices.Clone(data.AgentSessions)
 			for i := range data.AgentSessions {
@@ -70,7 +73,7 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 			t.Errorf("rename chat: %v", err)
 		}
 	}
-	t.Cleanup(func() { agentChangeTargetsHook = nil })
+	rename.Store(&renameChat)
 	var writes, refusals atomic.Int32
 	var refuse, permanent atomic.Bool
 	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {

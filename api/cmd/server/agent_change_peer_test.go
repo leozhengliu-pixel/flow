@@ -18,6 +18,16 @@ import (
 // first and then finds nothing left to undo, instead of both reverting the
 // same change.
 func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
+	// The first Undo pauses after it chose what to revert.
+	paused, release := make(chan struct{}), make(chan struct{})
+	var entered atomic.Int32
+	agentChangeTargetsHook = func() {
+		if entered.Add(1) == 1 {
+			close(paused)
+			<-release
+		}
+	}
+	t.Cleanup(func() { agentChangeTargetsHook = nil })
 	peers := newPeerServers(t)
 	admin := peerAdmin(t, peers.first.URL)
 	repository := peers.stores[0]
@@ -49,16 +59,6 @@ func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The first Undo pauses after it chose what to revert.
-	paused, release := make(chan struct{}), make(chan struct{})
-	var entered atomic.Int32
-	agentChangeTargetsHook = func() {
-		if entered.Add(1) == 1 {
-			close(paused)
-			<-release
-		}
-	}
-	t.Cleanup(func() { agentChangeTargetsHook = nil })
 	undo := func(baseURL, ref string) <-chan int {
 		done := make(chan int, 1)
 		go func() {
