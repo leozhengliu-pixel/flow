@@ -25,9 +25,19 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, data *domain.Boo
 	for _, id := range projectIDs {
 		flags[id] = ProjectUpdateReminderFlags{Covered: make(map[[3]string]bool)}
 	}
+	const batchSize = 128
+	for ; len(projectIDs) > batchSize; projectIDs = projectIDs[batchSize:] {
+		if _, err := s.projectReminderBatch(ctx, data, projectIDs[:batchSize], pending, nil, flags); err != nil {
+			return nil, err
+		}
+	}
 	resources := make([]string, 0, len(projectIDs)+1)
 	resources = append(resources, projectIDs...)
 	resources = append(resources, "")
+	return s.projectReminderBatch(ctx, data, resources, pending, headers, flags)
+}
+
+func (s *SQLiteStore) projectReminderBatch(ctx context.Context, data *domain.Bootstrap, resources []string, pending map[[3]string]string, headers *AdvancedScheduleRead, flags map[string]ProjectUpdateReminderFlags) (map[string]ProjectUpdateReminderFlags, error) {
 	clause, ids := bindList("resource_id", resources)
 	status := map[bool]string{false: "status IN ('read','unread')", true: "status IN ('archived','deleted')"}[pending != nil]
 	rows, err := s.db.QueryContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND `+clause+" AND "+status, append([]any{data.Workspace.URLKey}, ids...)...)

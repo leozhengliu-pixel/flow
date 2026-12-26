@@ -65,6 +65,53 @@ func TestProjectReminderFlagsBatch(t *testing.T) {
 	}
 }
 
+func TestProjectReminderFlagsDismissalBatches(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ids := make([]string, 129)
+	pending := map[[3]string]string{}
+	for i := range ids {
+		ids[i] = fmt.Sprintf("project-%d", i)
+		pending[[3]string{ids[i], "member", "100"}] = "projectUpdateReminder"
+	}
+	now := time.Now().UTC()
+	for _, i := range []int{0, 127, 128} {
+		resource := ids[i]
+		if i == 0 {
+			resource = ""
+		}
+		raw, err := json.Marshal(domain.Notification{ProjectID: ids[i], RecipientID: "member", Type: "projectUpdateReminder", GroupKey: "reminder:100", ArchivedAt: &now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(t.Context(), `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data,status) VALUES(?,'notification',?,?,?,?,'archived')`,
+			f.data.Workspace.URLKey, resource, ids[i], now.Format(time.RFC3339Nano), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sizes []int
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(_ string, args []any) {
+		projects := 0
+		for _, id := range args[1:] {
+			if id != "" {
+				projects++
+			}
+		}
+		sizes = append(sizes, projects)
+	})
+	flags, err := f.ProjectReminderFlags(ctx, &f.data, ids, pending, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sizes, []int{128, 1}) || len(pending) != 126 {
+		t.Fatalf("got batches %v and %d pending recipients, want [128 1] and 126", sizes, len(pending))
+	}
+	for _, i := range []int{0, 127, 128} {
+		if !flags[ids[i]].Covered[[3]string{"member", "", "100"}] || pending[[3]string{ids[i], "member", "100"}] != "" {
+			t.Errorf("missing dismissal for %s", ids[i])
+		}
+	}
+}
+
 func TestProjectReminderFlagsRecipients(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, now := f.data.Workspace.URLKey, time.Now().UTC()
