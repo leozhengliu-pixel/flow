@@ -3131,6 +3131,7 @@ dialect	./internal/store	TestResidentBoundsRootTextBytes
 dialect	./internal/store	TestResidentCacheHits
 dialect	./internal/store	TestResidentCatalogInstallRace
 dialect	./internal/store	TestResidentCatalogRecoversBehindAndDropsDeleted
+dialect	./internal/store	TestResidentCatalogSingleAdmission
 dialect	./internal/store	TestResidentImageOversizeVerdict
 dialect	./internal/store	TestResidentImageProjectHistoryOversize
 dialect	./internal/store	TestResidentImageReaders
