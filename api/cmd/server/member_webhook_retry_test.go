@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,9 +14,28 @@ import (
 	"flow/api/internal/store"
 )
 
+// Release the work room at the first refusal, before the retry can start.
+type memberWebhookRetryLog struct {
+	lockedBuffer
+	held atomic.Pointer[func()]
+}
+
+func (l *memberWebhookRetryLog) release() {
+	if release := l.held.Swap(nil); release != nil {
+		(*release)()
+	}
+}
+
+func (l *memberWebhookRetryLog) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), store.ErrMetadataWorkBudget.Error()) {
+		l.release()
+	}
+	return l.lockedBuffer.Write(p)
+}
+
 func TestMemberWebhookReconcileRetry(t *testing.T) {
 	oldPause := applicationMemberPause
-	applicationMemberPause = 250 * time.Millisecond
+	applicationMemberPause = 100 * time.Millisecond
 	t.Cleanup(func() { applicationMemberPause = oldPause })
 	f := scaleTeamCreateSetup(t)
 	workspace, workspaceID := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -80,8 +100,10 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 				check(false)
 				return
 			}
-			logs := newWorkspaceCapture(t)
-			cause := store.ErrMetadataWorkBudget.Error()
+			logs := &memberWebhookRetryLog{}
+			defer log.SetOutput(log.Writer())
+			log.SetOutput(logs)
+			defer logs.release()
 			if step == "restart" {
 				previous := &server{store: s.store}
 				<-previous.backgroundWork().stop()
@@ -93,21 +115,14 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 				}
 			}
 			var reads atomic.Int32
-			var held atomic.Pointer[func()]
 			hold := func() {
 				release, err := s.store.HoldMetadataWorkForTesting(s.store.MetadataWorkLimitForTesting() - s.store.MetadataWorkUsedForTesting())
 				if err != nil {
 					t.Errorf("hold work room: %v", err)
 					return
 				}
-				held.Store(&release)
+				logs.held.Store(&release)
 			}
-			free := func() {
-				if release := held.Swap(nil); release != nil {
-					(*release)()
-				}
-			}
-			defer free()
 			if step == "installations" {
 				// Refuse the installation list's reservation on both attempts.
 				b.ctx = store.WithSQLStatementObserver(b.ctx, func(query string) {
@@ -129,11 +144,9 @@ func TestMemberWebhookReconcileRetry(t *testing.T) {
 			default:
 				s.queueApplicationWebhookReconcile(workspace, true)
 			}
-			streamWait(t, "first refusal", func() bool { return strings.Contains(logs.String(), cause) || idle() })
-			free()
 			streamWait(t, "webhook retry", idle)
-			free()
-			if count := strings.Count(logs.String(), cause); count != 1 {
+			logs.release()
+			if count := strings.Count(logs.String(), store.ErrMetadataWorkBudget.Error()); count != 1 {
 				t.Errorf("logged the work refusal %d times, want once", count)
 			}
 			if step == "installations" {
