@@ -737,7 +737,6 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	ctx = store.WithDeliveryWorkspace(ctx, organizationID)
 	for _, delivery := range plan.Revocations {
 		s.kickWebhookDelivery(delivery.ID)
-		_ = s.store.CancelWebhookDeliveries(ctx, workspace, delivery.WebhookID)
 	}
 	for _, change := range permissions {
 		if !change.hook.Enabled || !slices.Contains(change.hook.ResourceTypes, "permission_changes") {
