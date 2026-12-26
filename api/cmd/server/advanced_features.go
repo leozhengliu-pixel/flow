@@ -2986,9 +2986,6 @@ func (s *server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 		before := len(data.Drafts)
 		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool { return item.ID == id && item.UserID == data.Viewer.ID })
 		if before == len(data.Drafts) {
-			if r.URL.Query().Has("updatedAt") {
-				return errConflict
-			}
 			return errNotFound
 		}
 		return nil
@@ -3003,13 +3000,15 @@ func (s *server) deleteAllDrafts(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.store.MutateWorkspace(store.WithDraftRevisions(r.Context(), input.Revisions), workspaceKey(r), "drafts.deleted", "all", nil, func(data *domain.Bootstrap) error {
 		viewerID := data.Viewer.ID
-		before := len(data.Drafts)
-		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool {
-			return item.UserID == viewerID && (input.Revisions == nil || input.Revisions[item.ID] == item.UpdatedAt.Format(time.RFC3339Nano))
-		})
-		if input.Revisions != nil && before-len(data.Drafts) != len(input.Revisions) {
-			return errConflict
+		for _, item := range data.Drafts {
+			if revision, shown := input.Revisions[item.ID]; shown && item.UserID == viewerID && revision != item.UpdatedAt.Format(time.RFC3339Nano) {
+				return errConflict
+			}
 		}
+		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool {
+			_, shown := input.Revisions[item.ID]
+			return item.UserID == viewerID && (input.Revisions == nil || shown)
+		})
 		return nil
 	})
 	respondMutation(w, err, http.StatusNoContent, nil)

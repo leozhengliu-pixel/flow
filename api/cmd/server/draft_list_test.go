@@ -39,7 +39,7 @@ func TestDraftDiscardRevision(t *testing.T) {
 		t.Fatalf("drafts after conflict = %#v", listed)
 	}
 	discard(current, http.StatusNoContent)
-	discard(current, http.StatusConflict)
+	discard(current, http.StatusNotFound)
 	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, target, nil, workspace, http.StatusNotFound)
 }
 
@@ -56,18 +56,23 @@ func TestDraftDiscardAllRevisions(t *testing.T) {
 	current := authRequest[domain.Draft](t, f.admin, http.MethodPatch, drafts+"/"+first.ID, map[string]string{"body": "Edited"}, workspace, http.StatusOK)
 	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusConflict)
 	listed := authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK)
-	if len(listed) != 3 || !slices.ContainsFunc(listed, func(d domain.Draft) bool { return d.ID == first.ID && d.Body == current.Body }) {
+	if !slices.Equal(draftIDs(listed), draftIDs([]domain.Draft{current, second, later})) || !slices.ContainsFunc(listed, func(d domain.Draft) bool { return d.ID == first.ID && d.Body == current.Body }) {
 		t.Fatalf("drafts after conflict = %#v", listed)
 	}
 	shown["revisions"][first.ID] = current.UpdatedAt
 	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusNoContent)
-	shown["revisions"][later.ID] = later.UpdatedAt
-	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusConflict)
 	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, map[string]any{"revisions": map[string]string{}}, workspace, http.StatusNoContent)
 	listed = authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK)
 	if !slices.Equal(draftIDs(listed), []string{later.ID}) {
 		t.Fatalf("remaining drafts = %v", draftIDs(listed))
 	}
+	delete(shown["revisions"], second.ID)
+	shown["revisions"][later.ID] = later.UpdatedAt
+	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, shown, workspace, http.StatusNoContent)
+	if got := authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK); len(got) != 0 {
+		t.Fatalf("remaining drafts with one already gone = %v", draftIDs(got))
+	}
+	create("Unversioned")
 	authRequest[json.RawMessage](t, f.admin, http.MethodDelete, drafts, nil, workspace, http.StatusNoContent)
 	if got := authRequest[[]domain.Draft](t, f.admin, http.MethodGet, drafts, nil, workspace, http.StatusOK); len(got) != 0 {
 		t.Fatalf("remaining drafts after unversioned discard = %v", draftIDs(got))
