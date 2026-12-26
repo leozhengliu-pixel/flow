@@ -129,6 +129,14 @@ describe('agent result cards', () => {
     expect(screen.getByText('Step 2 · Undone')).toBeVisible()
   })
 
+  it('keeps the check-first warning when a chat is reopened', () => {
+    const note = 'This change may already be restored. Check it first.'
+    renderCards(reply({ ...updatedProject, state: 'undone', undoable: false, note }))
+    expect(screen.getByText(`Step 1 · ${note}`)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull()
+    expect(screen.queryByText(/Deleted permanently/)).toBeNull()
+  })
+
   it('reports a conflict and keeps the card as it was', async () => {
     api.undoAgentMessageChanges.mockRejectedValue(new Error('Project "Project one" changed after the agent\'s edit (description), so nothing was changed'))
     renderCards(reply(updatedProject))

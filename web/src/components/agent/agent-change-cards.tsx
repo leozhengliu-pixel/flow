@@ -39,14 +39,19 @@ type CardsProps = {
 export function AgentChangeCards({ data, message, sessionId, onSessionChange }: CardsProps) {
   // Changes returned by Undo / Restore, shown right away even where the surface does not take the updated chat.
   const [local, setLocal] = useState<Record<string, AgentChange>>({})
+  const [outcomes, setOutcomes] = useState<Record<string, string>>({})
   const merged = useMemo(() => ({
     parts: (message.parts ?? []).map(part => part.toolCall && local[part.id] ? { ...part, toolCall: { ...part.toolCall, change: local[part.id] } } : part),
   }), [message.parts, local])
-  const cards = useMemo(() => groupCreatedIssues(splitPartialChanges(merged)), [merged])
+  const cards = useMemo(() => groupCreatedIssues(agentChangeCards(merged, true)), [merged])
   if (!cards.length) return null
+  const steps = merged.parts.filter(part => part.toolCall?.change)
+  const partial = cards.some(card => card.undone) && cards.some(card => !card.undone)
   const persisted = Boolean(sessionId) && !message.id.startsWith('pending-') && !message.id.startsWith('awaiting-')
   const act = async (card: AgentChangeCard, undo: boolean) => {
     const session = await (undo ? undoAgentMessageChanges : restoreAgentMessageChanges)(sessionId!, message.id, card.partIds)
+      .catch(error => error.current?.outcomes ? error.current as AgentSession : Promise.reject(error))
+    setOutcomes(current => ({ ...current, ...session.outcomes }))
     const reply = session.messages.find(item => item.id === message.id)
     const next: Record<string, AgentChange> = {}
     for (const part of reply?.parts ?? []) if (part.toolCall?.change && card.partIds.includes(part.id)) next[part.id] = part.toolCall.change
@@ -56,27 +61,24 @@ export function AgentChangeCards({ data, message, sessionId, onSessionChange }: 
   }
   return (
     <div className={styles.changes} data-agent-changes="">
-      {cards.map(card => <AgentChangeCardView card={card} data={data} key={card.key} onAction={persisted ? undo => act(card, undo) : undefined}/>)}
+      {cards.map(card => {
+        const notes = steps.flatMap(({ id, toolCall }, index) => {
+          const note = toolCall?.change?.note
+          const state = partial ? (card.undone ? 'Undone' : 'Applied') : ''
+          const label = outcomes[id] ?? (note?.startsWith('This change may') ? note : state)
+          return label && card.partIds.includes(id) ? [{ number: index + 1, label }] : []
+        })
+        const available = persisted && !notes.some(note => note.label.startsWith('This change may'))
+        return <AgentChangeCardView card={{ ...card, notes }} data={data} key={card.key} onAction={available ? undo => act(card, undo) : undefined}/>
+      })}
     </div>
   )
 }
 
-type GroupedCard = AgentChangeCard & { issues?: AgentChangeCard[]; step?: number }
-
-/** Give each edit its own action when only some of an entity's edits were undone. */
-function splitPartialChanges(message: Pick<AgentMessage, 'parts'>): GroupedCard[] {
-  const parts = new Map(message.parts?.map(part => [part.id, part] as const))
-  return agentChangeCards(message).flatMap(card => {
-    if (card.undone || !card.partIds.some(id => parts.get(id)?.toolCall?.change?.state === 'undone')) return [card]
-    return card.partIds.flatMap((id, index) => {
-      const part = parts.get(id)
-      return part ? agentChangeCards({ parts: [part] }).map(edit => ({ ...edit, step: index + 1 })) : []
-    })
-  })
-}
+type GroupedCard = AgentChangeCard & { issues?: AgentChangeCard[]; notes?: { number: number; label: string }[] }
 
 /** Two or more issues created in one reply read as one list ("Created 3 issues")'s issue-list card. */
-function groupCreatedIssues(cards: GroupedCard[]): GroupedCard[] {
+function groupCreatedIssues(cards: AgentChangeCard[]): GroupedCard[] {
   const created = cards.filter(card => card.entityType === 'issue' && card.action === 'created')
   if (created.length < 2 || created.some(card => card.undone !== created[0].undone)) return cards
   const group: GroupedCard = {
@@ -123,7 +125,7 @@ function AgentChangeCardView({ card, data, onAction }: { card: GroupedCard; data
         {card.issues
           ? <ul aria-label={t('Created issues')} className={answerStyles.references} style={{ margin: 0 }}>{card.issues.map(issue => <CreatedIssueRow card={issue} data={data} key={issue.key}/>)}</ul>
           : <ChangeEntity card={card} data={data}/>}
-        {card.step && <p className={styles.note}>{(card.undone ? t('Step {number} · Undone') : t('Step {number} · Applied')).replace('{number}', String(card.step))}</p>}
+        {card.notes?.map(({ number, label }) => <p className={styles.note} key={number}>{t(`Step {number} · ${label}`).replace('{number}', String(number))}</p>)}
         {summary && <p className={styles.summary}>{summary}</p>}
         {card.skipped && <p className={styles.note}>{agentChangeSkippedNote(card.skipped, t, locale)}</p>}
         {card.finalNote && <p className={styles.note}>{t('Deleted permanently. It can’t be restored.')}</p>}

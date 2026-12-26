@@ -5,6 +5,12 @@
 export const agentChangesZhCN: Record<string, string> = {
   "Step {number} · Undone": "第 {number} 步 · 已撤销",
   "Step {number} · Applied": "第 {number} 步 · 已应用",
+  "Step {number} · Restored": "第 {number} 步 · 已恢复",
+  "Step {number} · Conflict": "第 {number} 步 · 有冲突",
+  "Step {number} · Not saved": "第 {number} 步 · 未保存",
+  "Step {number} · Not started": "第 {number} 步 · 未开始",
+  "Step {number} · This change may already be undone. Check it first.": "第 {number} 步 · 此更改可能已撤销，请先核对。",
+  "Step {number} · This change may already be restored. Check it first.": "第 {number} 步 · 此更改可能已恢复，请先核对。",
   "Created {label}": "已创建 {label}",
   "Updated {label}": "已更新 {label}",
   "Deleted {label}": "已删除 {label}",
