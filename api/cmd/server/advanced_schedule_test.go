@@ -280,6 +280,13 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 	}
 	for _, name := range scenarios {
 		test := scenario{name}
+		projectID := prefix + "project"
+		if name == "duplicate-large-inline" {
+			// 192 UTF-8 bytes keep the duplicate updates inline. The 64
+			// characters leave room in VARCHAR(191) for the reminder and
+			// delivery IDs that include the project ID.
+			projectID = strings.Repeat("界", 64)
+		}
 		for _, reload := range reloads {
 			type actorCase struct {
 				name string
@@ -334,12 +341,9 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 							for index := range data.Projects {
 								data.Projects[index].UpdateCadence, data.Projects[index].UpdateSchedule = "none", nil
 							}
-							project := domain.Project{ID: prefix + "project", Name: "Advanced schedule", Description: strings.Repeat("p", bodyBytes),
+							project := domain.Project{ID: projectID, Name: "Advanced schedule", Description: strings.Repeat("p", bodyBytes),
 								CreatedAt: anchor.Add(-72 * time.Hour), UpdateCadence: "default", Health: "onTrack",
 								Lead: &data.Viewer, MemberIDs: []string{data.Viewer.ID}, Status: domain.ProjectStatus{Type: "started"}}
-							if test.name == "duplicate-large-inline" {
-								project.ID = prefix + strings.Repeat("p", 192-len(prefix))
-							}
 							if test.name == "member-reminder-fanout" {
 								project.MemberIDs = nil
 								for _, recipient := range f.principals {
@@ -516,10 +520,6 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 						got.Rows = discussionWriteSql(t, f)
 						native := advancedScheduleNative(t, source, workspace)
 						if combinedGate {
-							projectID := prefix + "project"
-							if test.name == "duplicate-large-inline" {
-								projectID = prefix + strings.Repeat("p", 192-len(prefix))
-							}
 							var selected *domain.Project
 							for index := range native.Projects {
 								if native.Projects[index].ID == projectID {
@@ -548,7 +548,7 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 								t.Fatal("no-op ticker changed SQL rows or published")
 							}
 						} else {
-							checkAdvancedScheduleCommit(t, f, got, changes, native, test.name, prefix, anchor)
+							checkAdvancedScheduleCommit(t, f, got, changes, native, test.name, prefix, projectID, anchor)
 						}
 						if combinedGate {
 							installed := advancedScheduleProjectSpools(t, source, workspace)
@@ -575,7 +575,7 @@ func advancedScheduleTicker(t *testing.T, reloads []bool, scenarios ...string) {
 	}
 }
 
-func checkAdvancedScheduleCommit(t *testing.T, f notificationsFixture, got discussionWriteOutcome, changes store.ChangePage, native domain.Bootstrap, scenario, prefix string, at time.Time) {
+func checkAdvancedScheduleCommit(t *testing.T, f notificationsFixture, got discussionWriteOutcome, changes store.ChangePage, native domain.Bootstrap, scenario, prefix, projectID string, at time.Time) {
 	t.Helper()
 	wantCommits := 1
 	if scenario == "expired-document" {
@@ -616,10 +616,6 @@ func checkAdvancedScheduleCommit(t *testing.T, f notificationsFixture, got discu
 		}) {
 			t.Fatal("ticker published a notice without its notification row", event.Type, event.AggregateID)
 		}
-	}
-	projectID := prefix + "project"
-	if scenario == "duplicate-large-inline" {
-		projectID = prefix + strings.Repeat("p", 192-len(prefix))
 	}
 	index := slices.IndexFunc(native.Projects, func(project domain.Project) bool { return project.ID == projectID })
 	updates := native.ProjectUpdates[projectID]

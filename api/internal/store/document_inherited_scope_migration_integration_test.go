@@ -44,13 +44,11 @@ func TestExternalDatabaseDocumentInheritedScopeMigration(t *testing.T) {
 	public, creator := created.Teams[0], created.Viewer
 	private := domain.Team{ID: "team_scope_private", Key: "PRV", Name: "Private", Private: true}
 	at := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
-	if err := repository.MutateWorkspace(ctx, workspaceKey, "document.created", private.ID, nil, func(next *domain.Bootstrap) error {
+	metadataEdit(t, repository, workspaceKey, "document.created", private.ID, func(next *domain.Bootstrap) error {
 		next.Teams = append(next.Teams, private)
 		next.Projects = append(next.Projects, domain.Project{ID: "proj_scope", SlugID: "proj-scope-000000000000", Name: "Scope", TeamIDs: []string{private.ID}, MemberIDs: []string{}, LabelIDs: []string{}, CreatedAt: at, UpdatedAt: at})
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	issues := make([]domain.Issue, count)
 	teamOf := func(index int) domain.Team {
 		if index%2 == 0 {
@@ -71,7 +69,7 @@ func TestExternalDatabaseDocumentInheritedScopeMigration(t *testing.T) {
 			{ID: "document_permission_" + creator.ID, DocumentID: id, SubjectType: "user", SubjectID: creator.ID, Role: "owner", CreatedAt: at, UpdatedAt: at},
 		}
 	}
-	if err := repository.MutateWorkspace(ctx, workspaceKey, "document.created", "scope-doc-0000", nil, func(next *domain.Bootstrap) error {
+	metadataEdit(t, repository, workspaceKey, "document.created", "scope-doc-0000", func(next *domain.Bootstrap) error {
 		for index := range count {
 			id := fmt.Sprintf("scope-doc-%04d", index)
 			projects := []string{}
@@ -82,9 +80,7 @@ func TestExternalDatabaseDocumentInheritedScopeMigration(t *testing.T) {
 		}
 		next.Documents = append(next.Documents, domain.Document{ID: "scope-doc-project", SlugID: "scope-doc-project", Title: "project", Creator: creator, ProjectIDs: []string{"proj_scope"}, TeamIDs: []string{public.ID}, SubscriberIDs: []string{}, Revisions: []domain.DocumentRevision{}, CreatedAt: at, UpdatedAt: at, Version: 2, Permissions: grant("scope-doc-project")})
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if _, err := repository.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=?`, documentInheritedScopeMigrationVersion); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +132,16 @@ func TestExternalDatabaseDocumentInheritedScopeMigration(t *testing.T) {
 		t.Fatalf("migration not recorded: %v %v", applied, err)
 	}
 	// Idempotent: a second run finds nothing to change.
-	live, trashed, err := repository.migrateWorkspaceDocumentScope(ctx, workspaceKey)
+	var live, trashed int
+	err = repository.coldLegacyWrite(WithColdWork(ctx, "document scope migration fixture"), workspaceKey, func(ctx context.Context, facade *SQLiteStore) error {
+		data, ok := facade.storedWorkspace(workspaceKey)
+		if !ok || len(data.Documents) != count+1 {
+			return fmt.Errorf("second run received %d documents, want %d", len(data.Documents), count+1)
+		}
+		var err error
+		live, trashed, err = facade.migrateWorkspaceDocumentScope(ctx, workspaceKey)
+		return err
+	})
 	if err != nil || live+trashed != 0 {
 		t.Fatalf("second run changed %d+%d documents: %v", live, trashed, err)
 	}
