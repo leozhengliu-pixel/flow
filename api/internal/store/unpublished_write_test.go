@@ -352,8 +352,9 @@ type lostCommitAnswer struct {
 }
 
 func (c *lostCommitAnswer) Err() error {
+	// Row readers call Err from their own goroutine; only the committing one may look at tx.
 	caller, _, _, _ := runtime.Caller(1)
-	if c.tx == nil || !strings.HasSuffix(runtime.FuncForPC(caller).Name(), "(*sqlTx).commitChecked") {
+	if !strings.HasSuffix(runtime.FuncForPC(caller).Name(), "(*sqlTx).commitChecked") || c.tx == nil {
 		return c.Context.Err()
 	}
 	tx := c.tx
