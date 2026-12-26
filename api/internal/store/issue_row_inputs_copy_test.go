@@ -1319,3 +1319,37 @@ func TestIssueRowWriteSplitInvalidUTF8(t *testing.T) {
 		t.Fatalf("states=%t subscriptions=%t mentions=%t validated=%t err=%v", states, subscriptions, mentions, validated, err)
 	}
 }
+
+func TestIssueRowWritePeerLoop(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	issue := f.seedIssue(t, "loop-target", 9301, nil)
+	var event domain.DomainEvent
+	f.view.SetWebhookSink(func(_ string, e domain.DomainEvent) { event = e })
+	for _, trigger := range []string{"issue", "schedule"} {
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "peer loop"), f.workspace, "test.loop", "", nil, func(data *domain.Bootstrap) error {
+			data.Webhooks, data.IntegrationConnections = nil, nil
+			data.Loops = []domain.Loop{receiverLoop("only-loop", true)}
+			data.Loops[0].TriggerType = trigger
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		event = domain.DomainEvent{}
+		scope := IssueMutationScope{Payload: domain.IssueUpdateInput{Title: &trigger}}
+		_, err := f.view.UpdateIssueRecord(f.authCtxLiveEpoch(t), f.workspace, issue.ID, nil, scope, func(_ *domain.Bootstrap, item *domain.Issue) error {
+			item.Title = trigger
+			return nil
+		})
+		if err != nil || event.AggregateID != issue.ID {
+			t.Fatalf("%s: event=%q err=%v", trigger, event.AggregateID, err)
+		}
+		if trigger == "issue" {
+			var before struct{ Title string }
+			if err := json.Unmarshal(event.PreviousValues, &before); err != nil || before.Title != issue.Title {
+				t.Fatalf("previous title %q: %v", before.Title, err)
+			}
+		} else if len(event.PreviousValues) != 0 {
+			t.Fatal("scheduled loop requested previous values")
+		}
+	}
+}

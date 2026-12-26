@@ -2049,6 +2049,7 @@ dialect	./internal/store	TestEmptyIssueFrameEpoch
 dialect	./internal/store	TestEraseAccountRetriesInCatalogOrder
 dialect	./internal/store	TestEventPolicySourceOutcomes
 dialect	./internal/store	TestEventReceiversEmptyWebhooks
+dialect	./internal/store	TestEventReceiversFullSubject
 dialect	./internal/store	TestEventReceiversInlineWebhooks
 dialect	./internal/store	TestEventReceiversOnReplicaBehind
 dialect	./internal/store	TestEventReceiversRefusedWithoutWorkRoom
@@ -2366,6 +2367,7 @@ dialect	./internal/store	TestIssueRowWriteKeepsNotificationChange
 dialect	./internal/store	TestIssueRowWriteKeyExpiry
 dialect	./internal/store	TestIssueRowWriteMissingIssue
 dialect	./internal/store	TestIssueRowWriteNewProjectMilestone
+dialect	./internal/store	TestIssueRowWritePeerLoop
 dialect	./internal/store	TestIssueRowWriteProjectMilestones
 dialect	./internal/store	TestIssueRowWriteReleasesInstalledSource
 dialect	./internal/store	TestIssueRowWriteReplayVersion
@@ -3172,6 +3174,7 @@ dialect	./internal/store	TestRetainedUploadLargeAndFailures
 dialect	./internal/store	TestRetainedUploadNativeDifferential
 dialect	./internal/store	TestRetainedUploadWarmReloadBound
 dialect	./internal/store	TestRetiredEntityWaitsForNewReference
+dialect	./internal/store	TestRetiredLabelRechecksExistingIssue
 dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
