@@ -181,7 +181,10 @@ func TestInstalledCopyStampReads(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer cache.Close()
+				t.Cleanup(func() {
+					fixture.SetWorkspaceCoordinator(nil)
+					_ = cache.Close()
+				})
 				fixture.SetWorkspaceCoordinator(cache)
 				if writer.name == "OAuth" {
 					if err := fixture.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "test.stamp_seed", "", nil, func(data *domain.Bootstrap) error {

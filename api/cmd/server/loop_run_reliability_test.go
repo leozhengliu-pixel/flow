@@ -101,25 +101,14 @@ func TestLoopRunRestartAfterCommit(t *testing.T) {
 	committed, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	srv.store.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
-		select {
-		case <-committed:
-			return tx.Commit()
-		default:
-		}
+	srv.store.PauseAfterCommitForTesting(t, func(tx *sql.Tx) (bool, error) {
 		var count int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM loop_run_records WHERE loop_id=? AND status='completed'", loop.ID).Scan(&count); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		if count > 0 {
-			close(committed)
-			<-release
-		}
-		return nil
-	}, false)
+		err := tx.QueryRow("SELECT COUNT(*) FROM loop_run_records WHERE loop_id=? AND status='completed'", loop.ID).Scan(&count)
+		return count > 0, err
+	}, func() {
+		close(committed)
+		<-release
+	})
 	first := startNextRun(t, handler, loop.ID)
 	waitForShutdownPhase(t, committed, "terminal commit")
 	if got := waitForLoopRun(t, handler, loop.ID); got.ID != first.ID || got.Status != "completed" {
