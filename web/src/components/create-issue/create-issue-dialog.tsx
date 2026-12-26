@@ -188,7 +188,8 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   // What the last applied template filled in, so switching templates replaces it but never the user's own text.
   const appliedTemplateRef = useRef<{ title: string; body: string }>({ title: '', body: '' })
   const [recurrence, setRecurrence] = useState('')
-  const [serverDraftId, setServerDraftId] = useState('')
+  const [serverDraft, setServerDraft] = useState<Draft>()
+  const serverDraftId = serverDraft?.id
   const [createMore, setCreateMore] = useState(false)
   const [expanded, setExpanded] = useState(initialExpanded)
   const [saving, setSaving] = useState(false)
@@ -311,9 +312,9 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       setLabelIds(restored.labelIds ?? initialContext?.labelIds ?? [])
       setTemplateId(restored.templateId ?? '')
       setRecurrence(restored.recurrence ?? '')
-      setServerDraftId(remoteDraft?.id ?? '')
+      setServerDraft(remoteDraft)
     } else {
-      setTitle(initialContext?.title ?? ''); setDescription(initialContext?.description ? {markdown:initialContext.description,document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:initialContext.description}]}]},documentJSON:JSON.stringify({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:initialContext.description}]}]}),contentState:''} : null); setFiles([]); setError(undefined); setServerDraftId(''); setTeamId(requestedTeamId || fallbackTeamId)
+      setTitle(initialContext?.title ?? ''); setDescription(initialContext?.description ? {markdown:initialContext.description,document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:initialContext.description}]}]},documentJSON:JSON.stringify({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:initialContext.description}]}]}),contentState:''} : null); setFiles([]); setError(undefined); setServerDraft(undefined); setTeamId(requestedTeamId || fallbackTeamId)
       statusRequestRef.current = statusRequest(requestedStateId)
       setStateId(teamStateIdFor(workflow, requestedTeamId || fallbackTeamId, requestedStateId)); setPriority(initialContext?.priority ?? 0); setEstimate(initialContext?.estimate ?? NO_ESTIMATE); setAssigneeId(initialContext?.assigneeId ?? (autoAssignRef.current ? data.viewer.id : '')); setProjectId(initialContext?.projectId ?? ''); setProjectMilestoneId(initialContext?.projectMilestoneId ?? ''); setCycleId(initialContext?.cycleId ?? ''); setDueDate(initialContext?.dueDate ?? ''); setLabelIds(initialContext?.labelIds ?? []); setTemplateId(initialContext?.templateId ?? ''); setTemplateId(''); setRecurrence(''); setCreateMore(false); setExpanded(initialExpanded)
       const textDocument = (text: string) => ({type:'doc',content:[{type:'paragraph',...(text ? {content:[{type:'text',text}]} : {})}]})
@@ -489,7 +490,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
 
   const resetDraft = () => {
     resetBody(false)
-    setServerDraftId('')
+    setServerDraft(undefined)
     statusRequestRef.current = statusRequest()
     setStateId(defaultState?.id ?? '')
     setPriority(0)
@@ -522,7 +523,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       const input = { type: 'issue', title: title || 'Untitled issue', body: description?.markdown ?? '', contentData: description?.document as Record<string,unknown>|undefined, metadata }
       const saved = serverDraftId ? await updateDraft(serverDraftId, input) : await createDraft(input)
       if (!draftSession.current || draftSession.current.aborted) return
-      setServerDraftId(saved.id)
+      setServerDraft(saved)
       await onDraftSaved?.(saved)
       if (!draftSession.current || draftSession.current.aborted) return
       setConfirmOpen(false)
@@ -538,11 +539,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
 
   const discardDraft = async () => {
     scheduleDraft()
-    if (serverDraftId) {
+    if (serverDraft) {
       try {
-        await deleteDraft(serverDraftId)
+        await deleteDraft(serverDraft.id, undefined, serverDraft.updatedAt ?? '')
         if (!draftSession.current || draftSession.current.aborted) return
-        await onDraftDeleted?.(serverDraftId)
+        await onDraftDeleted?.(serverDraft.id)
         if (!draftSession.current || draftSession.current.aborted) return
       } catch (failure) {
         setDiscardConfirmOpen(false)
@@ -626,7 +627,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         if (session.aborted) return
       }
       if (!draftSession.current) return
-      setServerDraftId('')
+      setServerDraft(undefined)
       const added = latest.current.files.filter(file => !files.includes(file))
       if (!edited()) resetBody(createMore)
       if (uploadError) setError(uploadError)

@@ -12,6 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
+- Create Issue checks the saved draft revision on Discard and keeps your edits open if the draft has changed.
 - Discard and Discard all check that each loop is still a draft when the server deletes it.
 - Creating document, project or initiative reminders, attaching files to initiative comments and retrying notifications now skip unrelated issues.
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.
