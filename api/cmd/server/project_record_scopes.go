@@ -222,16 +222,14 @@ func projectRecordScope(ctx context.Context, kind, operation, id string, input a
 					projects := normalizedStrings(*value.ProjectIDs)
 					if initiative, err := initiativeByID(&data, id); err == nil {
 						// The edit keeps the stored projects its caller cannot see.
+						trashed := projectTrashLookup(data.Trash)
 						for _, projectID := range initiative.ProjectIDs {
 							if _, err := fullProjectByID(&data, projectID); err == nil {
 								projects = appendUnique(projects, projectID)
 								continue
 							}
-							for _, entry := range data.Trash {
-								if entry.ResourceType == "project" && entry.ResourceID == projectID {
-									scope.Read = append(scope.Read, store.RecordKey{Kind: "trash", ID: entry.ID})
-									break
-								}
+							if entry := trashed(projectID); entry != nil {
+								scope.Read = append(scope.Read, store.RecordKey{Kind: "trash", ID: entry.ID})
 							}
 						}
 					}

@@ -46,6 +46,19 @@ func linkProjectInitiatives(data *domain.Bootstrap, project *domain.Project, sto
 	}
 }
 
+// Trash is keyed by entry ID. Resume each project lookup where the last one stopped.
+func projectTrashLookup(trash []domain.TrashEntry) func(string) *domain.TrashEntry {
+	found := map[string]*domain.TrashEntry{}
+	return func(id string) *domain.TrashEntry {
+		for ; len(trash) > 0 && found[id] == nil; trash = trash[1:] {
+			if entry := &trash[0]; entry.ResourceType == "project" && found[entry.ResourceID] == nil {
+				found[entry.ResourceID] = entry
+			}
+		}
+		return found[id]
+	}
+}
+
 // Keep reciprocal links in the trash only alongside a live project. An
 // initiative with no live projects keeps its ordinary workspace visibility.
 func initiativeProjectLinks(data *domain.Bootstrap, initiative string, stored, sent []string, removable func(string) bool) []string {
@@ -56,19 +69,17 @@ func initiativeProjectLinks(data *domain.Bootstrap, initiative string, stored, s
 	if len(sent) == 0 && !slices.ContainsFunc(stored, func(id string) bool { return live(id) && !removable(id) }) {
 		return sent
 	}
+	trashed := projectTrashLookup(data.Trash)
 	return keepUnseenLinks(stored, sent, func(id string) bool {
 		return live(id) && removable(id)
 	}, func(id string) bool {
 		if live(id) {
 			return true
 		}
-		for _, entry := range data.Trash {
-			if entry.ResourceType == "project" && entry.ResourceID == id {
-				var deleted deletedProjectPayload
-				return json.Unmarshal(entry.Payload, &deleted) == nil && deleted.Project.ID == id && slices.Contains(deleted.Project.Initiatives, initiative)
-			}
-		}
-		return false
+		entry := trashed(id)
+		var deleted deletedProjectPayload
+		return entry != nil && json.Unmarshal(entry.Payload, &deleted) == nil &&
+			deleted.Project.ID == id && slices.Contains(deleted.Project.Initiatives, initiative)
 	})
 }
 

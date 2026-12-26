@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -427,4 +428,37 @@ func TestProjectEditClearsLastLiveLink(t *testing.T) {
 	f.patch(t, "/api/projects/"+last, map[string]any{"initiatives": []string{}})
 	check(f.storedLinks(t))
 	check(f.bootstrap(t))
+}
+
+func TestInitiativeProjectTrashLookupGuard(t *testing.T) {
+	entry := func(id string, links ...string) domain.TrashEntry {
+		payload, err := json.Marshal(deletedProjectPayload{Project: domain.Project{ID: id, Initiatives: links}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return domain.TrashEntry{ResourceType: "project", ResourceID: id, Payload: payload}
+	}
+	data := domain.Bootstrap{
+		Projects: []domain.Project{{ID: "live"}},
+		Trash:    []domain.TrashEntry{entry("b", "launch"), entry("removed"), entry("a", "launch"), entry("removed", "launch")},
+	}
+	stored := []string{"a", "b", "live", "removed", "missing"}
+	got := initiativeProjectLinks(&data, "launch", stored, []string{"live"}, func(string) bool { return true })
+	if !slices.Equal(got, stored[:3]) {
+		t.Fatalf("expected the newest reciprocal links in stored order, got %v", got)
+	}
+	pkg := parseBootstrapLeavesPackage(t)
+	for _, name := range []string{"projectRecordScope", "initiativeProjectLinks"} {
+		fn := pkg.function(t, name)
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			loop, ok := node.(*ast.RangeStmt)
+			if !ok {
+				return true
+			}
+			if collection, ok := loop.X.(*ast.SelectorExpr); ok && collection.Sel.Name == "Trash" {
+				t.Errorf("%s walks trash inside link selection at %s", name, pkg.fset.Position(loop.Pos()))
+			}
+			return true
+		})
+	}
 }
