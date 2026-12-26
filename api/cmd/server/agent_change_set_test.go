@@ -182,7 +182,12 @@ func TestAgentChangeSetRecordsWritesAndUndoesThem(t *testing.T) {
 	if state := findAgentChangePart(t, undone.Messages[len(undone.Messages)-1], "updated", "project").ToolCall.Change.State; state != "undone" {
 		t.Fatalf("change state after undo = %q", state)
 	}
-	requestJSON[map[string]any](t, handler, http.MethodPost, base+"/undo", map[string]any{"partIds": []string{updated.ID}}, http.StatusConflict)
+	again := requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"/undo", map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)
+	previous := findAgentChangePart(t, undone.Messages[len(undone.Messages)-1], "updated", "project").ToolCall.Change
+	replayed := findAgentChangePart(t, again.Messages[len(again.Messages)-1], "updated", "project").ToolCall.Change
+	if replayed.State != "undone" || replayed.UpdatedAt == nil || previous.UpdatedAt == nil || !replayed.UpdatedAt.Equal(*previous.UpdatedAt) {
+		t.Fatal("repeat did not return the original undo")
+	}
 
 	// Restore re-applies it.
 	requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"/restore", map[string]any{"partIds": []string{updated.ID}}, http.StatusOK)

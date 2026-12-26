@@ -94,8 +94,8 @@ func TestPeerAgentChangeUndoRunsOnceAcrossServers(t *testing.T) {
 	if status := <-first; status != http.StatusOK {
 		t.Fatalf("first undo status %d, want 200", status)
 	}
-	if status := <-second; status != http.StatusConflict {
-		t.Fatalf("second undo status %d, want 409 (nothing left to undo)", status)
+	if status := <-second; status != http.StatusOK {
+		t.Fatalf("second undo status %d, want 200 for the saved undo", status)
 	}
 	if entered.Load() != 1 {
 		t.Fatalf("%d undos chose changes to revert, want 1", entered.Load())

@@ -103,6 +103,8 @@ dialect	./cmd/server	TestAdvancedScheduleTickerSLAGolden
 dialect	./cmd/server	TestAgentActivitiesFollowTheirSession
 dialect	./cmd/server	TestAgentActivityDifferential
 dialect	./cmd/server	TestAgentAttachmentCopyRollback
+dialect	./cmd/server	TestAgentChangeSavedSteps
+dialect	./cmd/server	TestAgentChangeSharedWait
 dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
