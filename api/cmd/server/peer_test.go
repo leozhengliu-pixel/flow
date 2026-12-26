@@ -490,6 +490,61 @@ func TestScaleRoutineCredentialEventsStaySilent(t *testing.T) {
 	}
 }
 
+func TestCatalogRefreshContinuesAfterWorkspaceRemoval(t *testing.T) {
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	for _, path := range []string{"reconnect", "invite"} {
+		t.Run(path, func(t *testing.T) {
+			f := scaleNewFixture(t, 0)
+			f.peer.SetWorkspaceCoordinator(f.service.coordinator)
+			refresh := f.peer.RefreshWorkspaceCatalog
+			if path == "invite" {
+				refresh = f.peer.LoadMissingWorkspaces
+			}
+			keys := []string{idgen.New("offline-"), idgen.New("offline-")}
+			removed := ""
+			for _, key := range keys {
+				if _, err := f.writer.CreateWorkspace(store.ContextWithActor(t.Context(), f.owner), "New workspace", key, "us"); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if key != removed {
+						if err := f.writer.DeleteWorkspace(t.Context(), key); err != nil {
+							t.Error(err)
+						}
+					}
+				}()
+			}
+			// Remove whichever key is built first, after its snapshot closes
+			// and just before readResidentPublicationStamp checks the live row.
+			f.peer.MarkSubscriptionGap()
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+				if removed != "" || !strings.Contains(query, "COALESCE((SELECT MAX(head) FROM workspace_record_journal_heads ") {
+					return
+				}
+				key := args[0].(string)
+				if !slices.Contains(keys, key) {
+					return
+				}
+				if err := f.writer.DeleteWorkspace(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				removed = key
+			})
+			if err := refresh(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if removed == "" {
+				t.Fatal("no live publication check")
+			}
+			for _, key := range keys {
+				if f.peer.HasWorkspace(key) != (key != removed) {
+					t.Fatalf("catalog after one pass: key=%s removed=%s", key, removed)
+				}
+			}
+		})
+	}
+}
+
 func TestReconnectChecksResidentWorkspace(t *testing.T) {
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
 	f := scaleNewFixture(t, 1)
