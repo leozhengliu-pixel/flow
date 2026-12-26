@@ -602,6 +602,8 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 	var requested string
 	if len(occurrence) != 0 {
 		requested = occurrence[0]
+	}
+	if trigger == "retry" {
 		ctx = store.WithWorkflowRetryOccurrence(ctx, requested)
 	}
 	mutate := func(data *domain.Bootstrap) error {
@@ -663,6 +665,8 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			delete(run.Output, "occurrenceAttempt")
 			if requested != "" {
 				run.Output["occurrenceId"] = requested
+			} else if dueOnly && receipt == "" && prior.ID != "" {
+				run.Output["occurrenceId"] = prior.ID
 			}
 		}
 		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)

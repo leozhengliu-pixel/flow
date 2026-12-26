@@ -63,7 +63,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
 - Each new workflow run gets its own retry allowance. Automatic retries check the current attempt limit before starting.
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
-- Manual retries now recognize when an automatic retry of an older workflow run has already succeeded.
+- A run without an occurrence ID still retries automatically only if it is the workflow’s latest run. Manual retries now recognize when that automatic retry has succeeded.
 - Retrying a scheduled workflow leaves the last and next regular run times unchanged, even when the next run is already due.
 - Retry now tells you when a workflow run has already succeeded.
 - You can retry an older failed workflow run even after a newer run failed on a different issue.

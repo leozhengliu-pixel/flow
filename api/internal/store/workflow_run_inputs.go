@@ -42,6 +42,7 @@ type workflowRunIssueNumbers func(context.Context) (largest int, found bool, err
 type workflowRetryOccurrenceKey struct{}
 
 // WithWorkflowRetryOccurrence selects the latest attempt of a specific failed run.
+// An empty ID keeps the latest run for the workflow and reads its ID for the retry.
 func WithWorkflowRetryOccurrence(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, workflowRetryOccurrenceKey{}, id)
 }
@@ -119,7 +120,7 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 		return nil, err
 	}
 	runs, _, _ := metadataLogicalField("workflowRuns")
-	requested, _ := ctx.Value(workflowRetryOccurrenceKey{}).(string)
+	requested, retry := ctx.Value(workflowRetryOccurrenceKey{}).(string)
 	count, lastMatch := 0, -1
 	if err := source.fields[runs].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		count++
@@ -164,6 +165,8 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 				fields = append(fields, "Output", "ResourceType", "ResourceID")
 			} else if requested != "" {
 				fields = append(fields, "ID", "ResourceType", "ResourceID")
+			} else if retry {
+				fields = append(fields, "ID")
 			}
 		}
 		cost, err := issueHotProjectionCost(ctx, node, fields)
