@@ -324,3 +324,37 @@ func TestWorkflowRetryEarlierIssue(t *testing.T) {
 	}
 	requestJSON[any](t, mux, http.MethodPost, path(runs[0].ID), nil, http.StatusConflict)
 }
+
+func TestWorkflowRetryLegacyIssueByRunID(t *testing.T) {
+	for _, writer := range []string{"point", "full-image"} {
+		t.Run(writer, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			if writer == "full-image" {
+				env.workflowID = env.otherIssueID
+			}
+			first := env.priorRun("first", env.workflowID, "failed", 1, &env.past)
+			if writer == "full-image" {
+				first.Output["occurrenceId"] = ""
+			}
+			other := env.priorRun("other", env.workflowID, "failed", 4, &env.futureTime)
+			other.ResourceID = env.otherIssueID
+			env.reset(t, workflowCloseCase{actions: workflowCloseActions(workflowCloseAction("setIssuePriority", "priority", "1")),
+				seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
+					data.WorkflowRuns = []domain.WorkflowRun{first, other}
+				}}, nil)
+			s := &server{store: env.repo, authDisabled: true}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /api/workflow-runs/{runId}/retry", s.retryWorkflowRun)
+			path := "/api/workflow-runs/" + first.ID + "/retry?workspace=" + env.workspace
+			retry := requestJSON[domain.WorkflowRun](t, mux, http.MethodPost, path, nil, http.StatusAccepted)
+			if retry.Status != "succeeded" || retry.Attempt != 2 || retry.ResourceID != first.ResourceID || retry.Output["occurrenceId"] != first.ID {
+				t.Fatalf("retry = %+v", retry)
+			}
+			requestJSON[any](t, mux, http.MethodPost, path, nil, http.StatusConflict)
+			runs := env.workflowRuns(t)
+			if len(runs) != 3 || runs[0].NextRetryAt != nil || runs[1].NextRetryAt == nil || !runs[1].NextRetryAt.Equal(env.futureTime) {
+				t.Fatalf("retry history = %+v", runs)
+			}
+		})
+	}
+}

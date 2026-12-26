@@ -1806,6 +1806,7 @@ dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRetryAfterAnotherIssueSucceeds
 dialect	./cmd/server	TestWorkflowRetryEarlierIssue
 dialect	./cmd/server	TestWorkflowRetryKeepsScheduleTimes
+dialect	./cmd/server	TestWorkflowRetryLegacyIssueByRunID
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleBeyondWindow
