@@ -91,6 +91,17 @@ func workspaceRenameTables() []string {
 		if table.byID || workspaceRenameSkipped[table.table] != "" {
 			continue
 		}
+		// Rename holds every lock until commit. Match workers that lock
+		// the run before its children, leaving purge order unchanged.
+		if table.table == "agent_runs" {
+			first := slices.IndexFunc(tables, func(name string) bool {
+				return strings.HasPrefix(name, "agent_run_") || name == "agent_session_states"
+			})
+			if first >= 0 {
+				tables = slices.Insert(tables, first, table.table)
+				continue
+			}
+		}
 		tables = append(tables, table.table)
 	}
 	return tables

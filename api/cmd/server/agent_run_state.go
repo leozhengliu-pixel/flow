@@ -71,11 +71,6 @@ func agentRunStateBackoff(attempt int) {
 	time.Sleep(time.Duration(1+rand.IntN(min(attempt, 10)*2)) * time.Millisecond)
 }
 
-// resetAgentRunState restores the starting state of a queued attempt.
-func (s *server) resetAgentRunState(ctx context.Context, run store.AgentRun, keys ...string) {
-	_ = s.store.ResetAgentRunState(context.WithoutCancel(ctx), run, workerChatBudgetKey, keys...)
-}
-
 // copyAgentRunState gives run to the ledger and the states under keys of run from (a run that continues it).
 func (s *server) copyAgentRunState(ctx context.Context, from string, to store.AgentRun, keys ...string) {
 	ctx = context.WithoutCancel(ctx)

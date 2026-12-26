@@ -1847,6 +1847,7 @@ dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerLoopRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerLoopRequiresWriteMarker
+dialect	./cmd/server	TestWorkerLoopRetryClearsEmptyResponse
 dialect	./cmd/server	TestWorkerMCPChecksAttempt
 dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
 dialect	./cmd/server	TestWorkerReplyGolden
@@ -1936,9 +1937,11 @@ dialect	./internal/store	TestActorRoleReadUnderTheStoreLock
 dialect	./internal/store	TestActualDeliveryWriterWarmReload
 dialect	./internal/store	TestAgentConversationPointDifferential
 dialect	./internal/store	TestAgentPromptReadsStoredDocumentBodies
+dialect	./internal/store	TestAgentResumeSaveLocksRunBeforeBackup
 dialect	./internal/store	TestAgentSessionDraftLoop
 dialect	./internal/store	TestAgentSessionOwnedBy
 dialect	./internal/store	TestAgentSessionRefreshOutsideLocks
+dialect	./internal/store	TestAgentStateSaveReservesSQLiteWriter
 dialect	./internal/store	TestAgentWebAccessFreshPolicyAndCapacity
 dialect	./internal/store	TestAgentWebAccessMigrationDifferential
 dialect	./internal/store	TestAgentWebAccessMigrationRollback
@@ -2109,6 +2112,7 @@ dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskRefreshOutsideLocks
 dialect	./internal/store	TestChatAskStandaloneAfterMissedInstall
 dialect	./internal/store	TestChatAskWarmReload
+dialect	./internal/store	TestChatCleanupUsesSessionKeys
 dialect	./internal/store	TestChatSnapshotFlagPublication
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
 dialect	./internal/store	TestChatTeamPolicyEncodedIDs
@@ -2284,6 +2288,8 @@ dialect	./internal/store	TestDocumentCapturedConflictOwnership
 dialect	./internal/store	TestDocumentDeleteScopedReleaseFailure
 dialect	./internal/store	TestDocumentDetailPinnedReaderBinding
 dialect	./internal/store	TestDocumentDirectoryPinnedSnapshot
+dialect	./internal/store	TestDocumentDiscardAllowsAdjacentAppend
+dialect	./internal/store	TestDocumentDiscardBatchesPendingReceipts
 dialect	./internal/store	TestDocumentFoldEditorPrincipal
 dialect	./internal/store	TestDocumentNoticeApplicationCapture
 dialect	./internal/store	TestDocumentNoticeCollision
@@ -4422,6 +4428,7 @@ dialect	./internal/store	TestWorkspaceReloadQueueMissingBase
 dialect	./internal/store	TestWorkspaceRenameCleanupKeepsCurrentRevisions
 dialect	./internal/store	TestWorkspaceRenameLocksMetadataBeforeVersions
 dialect	./internal/store	TestWorkspaceRenameLocksRecordSources
+dialect	./internal/store	TestWorkspaceRenameLocksRunBeforeChildren
 dialect	./internal/store	TestWorkspaceRenameRetryDropsRetiredBlob
 dialect	./internal/store	TestWorkspaceRolePools
 dialect	./internal/store	TestWorkspaceSettingsAliasOrder

@@ -153,23 +153,17 @@ func (s *SQLiteStore) ReplaceAgentRunState(ctx context.Context, run AgentRun, ke
 	return err
 }
 
-// ResetAgentRunState locks the queued attempt in the state write until the ledger is restored.
-func (s *SQLiteStore) ResetAgentRunState(ctx context.Context, run AgentRun, budgetKey string, keys ...string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+func resetAgentRunStateAndCommit(ctx context.Context, tx *sqlTx, run AgentRun) error {
+	keys := []string{AgentChatBudgetKey, AgentRunGuardKey}
+	if run.Kind == AgentRunKindLoop {
+		keys = []string{AgentLoopStateKey}
 	}
-	defer tx.Rollback()
-	return resetAgentRunStateAndCommit(ctx, tx, run, budgetKey, keys...)
-}
-
-func resetAgentRunStateAndCommit(ctx context.Context, tx *sqlTx, run AgentRun, budgetKey string, keys ...string) error {
 	parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix)
 	resume = resume && parent != "" && run.Kind == AgentRunKindChat
 	owned := ` EXISTS(SELECT 1 FROM agent_runs WHERE id=? AND attempts=? AND status='queued' AND wrote=0` + fenceLock(tx, true) + `)`
 	for _, key := range keys {
 		value := []byte(`null`)
-		if resume && key == budgetKey {
+		if resume && key == AgentChatBudgetKey {
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?),
 				(SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`, parent, key, parent, key, value).Scan(&value); err != nil {
 				return err
@@ -188,7 +182,7 @@ func resetAgentRunStateAndCommit(ctx context.Context, tx *sqlTx, run AgentRun, b
 	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_run_tool_calls WHERE run_id=? AND`+owned, run.ID, run.ID, run.Attempts); err != nil {
 		return err
 	}
-	if resume && len(keys) > 0 {
+	if resume {
 		if _, err := tx.ExecContext(ctx, copyAgentRunToolCallsSQL, run.ID, parent); err != nil {
 			return err
 		}

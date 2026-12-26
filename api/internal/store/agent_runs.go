@@ -150,6 +150,7 @@ type AgentRunClaim struct {
 const AgentChatResumePrefix = "chat-resume:"
 const AgentChatBudgetKey = "chat:budget"
 const AgentRunGuardKey = "guard:state"
+const AgentLoopStateKey = "loop:state"
 
 // AgentRunResult ends a run.
 type AgentRunResult struct {
@@ -736,10 +737,10 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 		retry := !run.Wrote && run.Attempts < maxAttempts && !run.CancelRequested
 		var result sql.Result
 		if retry {
-			// Publish a chat retry and its starting budget and ledger together.
+			// Publish a chat or loop retry with its starting state and ledger.
 			exec := s.db.ExecContext
 			var tx *sqlTx
-			if run.Kind == AgentRunKindChat {
+			if run.Kind == AgentRunKindChat || run.Kind == AgentRunKindLoop {
 				tx, err = s.db.BeginTx(ctx, nil)
 				if err != nil {
 					return requeued, interrupted, err
@@ -749,7 +750,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 			result, err = exec(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts)
 			if tx != nil {
 				if err == nil && rowsAffected(result) == 1 {
-					err = resetAgentRunStateAndCommit(ctx, tx, run, AgentChatBudgetKey, AgentChatBudgetKey, AgentRunGuardKey)
+					err = resetAgentRunStateAndCommit(ctx, tx, run)
 				}
 				tx.Rollback()
 			}
@@ -971,15 +972,19 @@ func (s *SQLiteStore) ReplaceAgentRunKey(ctx context.Context, run AgentRun, key 
 // UpdateAgentSessionStateForRun saves the worker's state or deletes it when state is nil.
 // Lock the current worker attempt before touching session state.
 func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run AgentRun, state *AgentSessionState) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var held int
+	if s.dialect == "sqlite" && s.db.Stats().MaxOpenConnections != 1 {
+		if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+			return err
+		}
+	}
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=?
-		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, false),
-		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(&held)
+		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, true),
+		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(new(int))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAgentRunLeaseLost
 	}

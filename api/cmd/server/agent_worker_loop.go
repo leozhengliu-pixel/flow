@@ -73,7 +73,7 @@ func (s *server) loopRunsOnWorker() bool {
 func workerLoopLeaseOwner(agentRunID string) string { return "agent-run:" + agentRunID }
 
 // workerLoopStateKey keeps what a loop run's model loop decided so far (agent_run_states).
-const workerLoopStateKey = "loop:state"
+const workerLoopStateKey = store.AgentLoopStateKey
 
 // workerLoopState is a loop run's model-loop state between the worker's calls.
 type workerLoopState struct {
@@ -627,7 +627,6 @@ func (s *server) recoverWorkerLoopRun(ctx context.Context, run store.AgentRun, r
 		s.finishWorkerLoopRun(ctx, run, info, store.AgentRunInterrupted, "")
 		return true
 	}
-	s.resetAgentRunState(ctx, run, workerLoopStateKey)
 	now := time.Now().UTC()
 	_, err := s.store.UpdateLoopRun(ctx, run.WorkspaceKey, info.LoopRunID, []store.LoopRunEvent{loopRunEvent("restarted", map[string]any{"attempt": run.Attempts})}, func(record *domain.LoopRun) error {
 		if info.ReplyID != "" {

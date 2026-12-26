@@ -524,10 +524,16 @@ func TestWorkerChatRetryKeepsBatchBeforeApproval(t *testing.T) {
 		}
 		claim := func(now time.Time) store.AgentRun {
 			t.Helper()
-			claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}, Now: now})
-			if err != nil || len(claims) != 1 {
-				t.Fatalf("claim: %d runs, %v", len(claims), err)
-			}
+			// SKIP LOCKED can leave a due run for the next poll. Keep the claim time fixed.
+			var claims []store.AgentRun
+			waitForCondition(t, func() bool {
+				var err error
+				claims, err = repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: run.LeaseOwner, Free: map[int]int{run.Priority: 1}, Now: now})
+				if err != nil || len(claims) > 1 {
+					t.Fatalf("claim: %d runs, %v", len(claims), err)
+				}
+				return len(claims) == 1
+			})
 			return claims[0]
 		}
 		cards := func() []string {

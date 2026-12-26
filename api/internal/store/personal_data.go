@@ -660,7 +660,7 @@ func (s *SQLiteStore) ErasePersonFromWorkspace(ctx context.Context, workspaceKey
 func (s *SQLiteStore) DeleteAgentSessionRuns(ctx context.Context, workspaceKey string, sessionIDs []string) error {
 	for batch := range slices.Chunk(sessionIDs, 128) {
 		where, args := bindList("session_id", batch)
-		if err := s.deleteChatRuns(ctx, workspaceKey, where, args...); err != nil {
+		if err := s.deleteChatRuns(ctx, workspaceKey, where, false, args...); err != nil {
 			return err
 		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE `+where+` AND workspace_key=?`, append(args, workspaceKey)...); err != nil {
@@ -673,10 +673,10 @@ func (s *SQLiteStore) DeleteAgentSessionRuns(ctx context.Context, workspaceKey s
 // DeleteUserChatRuns includes chats purged before the current erasure.
 func (s *SQLiteStore) DeleteUserChatRuns(ctx context.Context, workspaceKey, userID string) error {
 	where := s.jsonText("principal", "mode") + `='user' AND ` + s.jsonText("principal", "userId") + `=?`
-	return s.deleteChatRuns(ctx, workspaceKey, where, userID)
+	return s.deleteChatRuns(ctx, workspaceKey, where, true, userID)
 }
 
-func (s *SQLiteStore) deleteChatRuns(ctx context.Context, workspaceKey, where string, args ...any) error {
+func (s *SQLiteStore) deleteChatRuns(ctx context.Context, workspaceKey, where string, orphaned bool, args ...any) error {
 	match := `SELECT id FROM agent_runs WHERE workspace_key=? AND kind='chat' AND ` + where
 	args = append([]any{workspaceKey}, args...)
 	for after := ""; ; {
@@ -684,23 +684,30 @@ func (s *SQLiteStore) deleteChatRuns(ctx context.Context, workspaceKey, where st
 		if err != nil || len(ids) == 0 {
 			return err
 		}
-		if err := s.deleteChatRunPage(ctx, workspaceKey, ids); err != nil {
+		if err := s.deleteChatRunPage(ctx, workspaceKey, ids, orphaned); err != nil {
 			return err
 		}
 		after = ids[len(ids)-1]
 	}
 }
 
-func (s *SQLiteStore) deleteChatRunPage(ctx context.Context, workspaceKey string, ids []string) error {
+func (s *SQLiteStore) deleteChatRunPage(ctx context.Context, workspaceKey string, ids []string, orphaned bool) error {
 	// Commit each child delete separately and keep runs until last so erasure can resume after interruption.
 	runs, args := bindList("run_id", ids)
 	args = append(args, workspaceKey)
-	for _, table := range []string{"agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_states", "agent_run_tokens", "agent_run_tool_calls", "agent_session_states"} {
+	for _, table := range []string{"agent_run_activities", "agent_run_changes", "agent_run_keys", "agent_run_states", "agent_run_tokens", "agent_run_tool_calls"} {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+runs+` AND workspace_key=?`, args...); err != nil {
 			return err
 		}
 	}
 	where, _ := bindList("id", ids)
+	if orphaned {
+		// Another run may now own the suspension for the same session.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_session_states WHERE workspace_key=? AND (session_id,run_id) IN
+			(SELECT session_id,id FROM agent_runs WHERE `+where+` AND workspace_key=?)`, append([]any{workspaceKey}, args...)...); err != nil {
+			return err
+		}
+	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_runs WHERE `+where+` AND workspace_key=?`, args...)
 	return err
 }
