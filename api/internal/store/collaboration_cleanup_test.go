@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -63,5 +64,55 @@ func TestDocumentDiscardAllowsAdjacentAppend(t *testing.T) {
 	var pending int
 	if err := f.writer.db.QueryRowContext(ctx, "SELECT pending FROM document_body_delta_receipts WHERE update_id=?", id).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("live receipt: pending=%d err=%v", pending, err)
+	}
+}
+
+func TestDocumentDiscardBatchesPendingReceipts(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range resourceAccessScaleStores(t) {
+		ws := repo.data.Workspace.URLKey
+		job := PostCommitJob{ID: ws + "-discard", Workspace: ws, Kind: PostCommitDiscard, Token: "claimed", Subject: "document"}
+		for i := range 200 {
+			id := fmt.Sprintf("%s-doc-%d", ws, i)
+			job.IDs = append(job.IDs, id, id+"-generation")
+		}
+		if _, err := repo.db.ExecContext(ctx, `INSERT INTO post_commit_jobs(id,workspace_key,kind,due_at,claim_token,data)
+			VALUES(?,?,?,0,?,?)`, job.ID, ws, job.Kind, job.Token, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+		live := ws + "-live"
+		receipts := []string{job.IDs[0], job.IDs[len(job.IDs)-1], live}
+		for i, id := range receipts {
+			if _, err := repo.db.ExecContext(ctx, `INSERT INTO document_body_delta_receipts
+				(update_id,workspace_key,record_id,collaboration_id,actor_id,digest,created_at,pending) VALUES(?,?,?,?,?,?,?,?)`,
+				id, ws, strings.TrimSuffix(id, "-generation"), id, repo.data.Viewer.ID, make([]byte, 32), formatStoredTime(time.Now()), 1+i%2); err != nil {
+				t.Fatal(err)
+			}
+		}
+		deletes, updates, beforeUpdate := 0, 0, 0
+		discard := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			switch {
+			case strings.HasPrefix(q, "DELETE FROM document_collaboration_updates "):
+				deletes++
+			case strings.HasPrefix(q, "UPDATE document_body_delta_receipts "):
+				updates++
+				beforeUpdate = deletes
+				if len(args) > 401 {
+					t.Fatalf("receipt update has %d parameters", len(args))
+				}
+			}
+		})
+		if err := repo.FinishCollaborationJob(discard, job); err != nil {
+			t.Fatal(err)
+		}
+		if deletes != len(job.IDs) || updates != 1 || beforeUpdate != deletes {
+			t.Errorf("got %d deletes and %d receipt updates, want one update after all %d deletes", deletes, updates, len(job.IDs))
+		}
+		for i, want := range []int{0, 0, 1} {
+			var pending int
+			if err := repo.db.QueryRowContext(ctx, "SELECT pending FROM document_body_delta_receipts WHERE update_id=?", receipts[i]).Scan(&pending); err != nil || pending != want {
+				t.Errorf("receipt %s: pending=%d, want %d, err=%v", receipts[i], pending, want, err)
+			}
+		}
 	}
 }
