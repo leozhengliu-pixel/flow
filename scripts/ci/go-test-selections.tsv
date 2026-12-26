@@ -2640,6 +2640,8 @@ dialect	./internal/store	TestIssueMoveRechecksAttachedDocuments
 dialect	./internal/store	TestIssueMutationRows
 dialect	./internal/store	TestIssueMutationRowsPeerDelete
 dialect	./internal/store	TestIssueMutationRowsUnlockedRetry
+dialect	./internal/store	TestIssueNoticeInputStatementCount
+dialect	./internal/store	TestIssueNoticeInputsDuringJournalGap
 dialect	./internal/store	TestIssueNoticesWaitForTheEdit
 dialect	./internal/store	TestIssueOccurrenceWaitsForTheEdit
 dialect	./internal/store	TestIssuePayloadCancellationAndRemainingQuota
