@@ -67,6 +67,24 @@ it('discovers an unsynced issue draft from local storage', () => {
   localStorage.removeItem('flow:issue-draft:user-1:workspace:workspace-1:team-1')
 })
 
+it('shows separate comment drafts on one issue and discards only the chosen one', async () => {
+  const user = userEvent.setup()
+  const { viewer, workspace, issues } = makeBootstrap()
+  const comment = { type: 'comment', userId: viewer.id, resourceId: issues[0].id, title: '', createdAt: '', updatedAt: '2026-09-01T00:00:00Z' } as const
+  const next = { ...comment, id: 'new', body: 'New words' }
+  const key = composerDraftKey('comment', comment.resourceId, viewer.id, workspace.id)
+  writeComposerDraft(next, workspace.id)
+  try {
+    renderDrafts([{ ...comment, id: 'earlier', body: 'Previous words' }, next])
+    expect(screen.getByText(next.body)).toBeVisible()
+    const earlier = screen.getByText('Previous words').closest('article')!
+    await user.click(within(earlier).getByRole('button', { name: 'Discard draft' }))
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith('earlier'))
+    expect(localStorage.getItem(key)).toContain(next.body)
+  } finally { localStorage.removeItem(key) }
+})
+
 it('discovers parent-scoped composer drafts from local storage', () => {
   const bootstrap = makeBootstrap()
   const project = bootstrap.projects[0]

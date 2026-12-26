@@ -71,7 +71,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const { t } = useI18n()
   const clearLocalDraft = (draft: Draft) => {
     if (draft.type === 'issue' && typeof draft.metadata?.teamId === 'string') clear(issueDraftPrefix(draft.userId, workspace.workspace.id) + draft.metadata.teamId)
-    if ((draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clear(composerDraftKey(draft.type, draft.resourceId, draft.userId, workspace.workspace.id))
+    if (draft.id.startsWith('local:') && (draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clear(composerDraftKey(draft.type, draft.resourceId, draft.userId, workspace.workspace.id))
     forgetDraft(serverDraftId(draft))
   }
   const user = workspace.viewer.id
@@ -89,9 +89,9 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const localDrafts = readLocalIssueDrafts(workspace)
   const localComposerDrafts = readLocalComposerDrafts(user, workspace.workspace.id, sources)
   const localTeamIds = new Set(localDrafts.map(item => typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''))
-  const localComposerKeys = new Set(localComposerDrafts.map(item => `${item.type}:${item.resourceId}`))
+  const mirroredIds = new Set(localComposerDrafts.map(serverDraftId))
   const loopDrafts = (workspace.loops ?? []).filter(loop => loop.status === 'draft' && loop.creator?.id === workspace.viewer.id).map(loopDraft)
-  const drafts = [...loopDrafts, ...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !localComposerKeys.has(`${item.type}:${item.resourceId ?? ''}`)), ...localDrafts, ...localComposerDrafts]
+  const drafts = [...loopDrafts, ...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
   const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && draft.metadata?.resourceType === 'issue').map(draft => draft.resourceId), workspace)
   const data = { ...workspace, issues: [...issues.values()] }
   const [confirm, setConfirm] = useState<{ kind: 'one'; draft: Draft } | { kind: 'all' }>()

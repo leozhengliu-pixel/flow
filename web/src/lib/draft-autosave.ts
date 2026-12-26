@@ -142,7 +142,9 @@ export class DraftAutosave {
   /** Adopts a draft the server already has (from the drafts list or the local copy) while this context has none. */
   seed(seed?: DraftSeed) {
     const generation = this.generation
-    if (!seed?.id || discardedDraftIds.has(seed.id) || !pristine(generation) || (this.pending !== undefined && !generation.waiting)) return
+    if (!seed?.id || discardedDraftIds.has(seed.id) || !pristine(generation)) return
+    // A late lookup can adopt matching words, but a different comment needs its own ID and client key.
+    if (this.pending !== undefined && (!generation.waiting || this.pending?.body !== seed.input?.body)) return
     generation.id = seed.id
     if (seed.clientKey) generation.clientKey = seed.clientKey
     if (seed.input) {
@@ -156,6 +158,7 @@ export class DraftAutosave {
   schedule(input: DraftSaveInput | null) {
     this.clearDebounce()
     const generation = this.generation
+    if (!input) generation.waiting = undefined
     if (input ? draftFingerprint(input) === (generation.wanted?.fingerprint ?? generation.confirmed) : pristine(generation)) {
       this.pending = undefined
       return

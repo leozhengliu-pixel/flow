@@ -614,33 +614,35 @@ async function openStoredComment() {
   return screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
 }
 
-it.each(['untouched', 'typed', 'cleared', 'retry'])('restores a late issue comment after local startup (%s)', async action => {
-  const create = vi.spyOn(api, 'createDraft').mockResolvedValue(saved)
+it.each(['untouched', 'typed', 'same', 'cleared', 'retry'])('restores a late issue comment after local startup (%s)', async action => {
+  const create = vi.spyOn(api, 'createDraft').mockResolvedValue({ ...saved, id: 'new' })
   const update = vi.spyOn(api, 'updateDraft').mockResolvedValue(saved)
   const { list, finish } = await openStoredIssues('prepared', action)
   expect(list).toHaveBeenCalledOnce()
   const box = await openStoredComment()
   expect(box).toHaveTextContent(/^$/)
   vi.useFakeTimers()
-  if (action === 'typed' || action === 'cleared') {
-    act(() => { box.editor.commands.insertContent('New words') })
+  if (action === 'typed' || action === 'same' || action === 'cleared') {
+    act(() => { box.editor.commands.insertContent(action === 'same' ? saved.body : 'New words') })
     await advance(500)
     if (action === 'cleared') act(() => { box.editor.commands.clearContent() })
   }
   await finish()
   expect(list).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1)
-  expect(create).not.toHaveBeenCalled()
+  await advance(500)
   expect(box.textContent).toBe(action === 'typed' ? 'New words' : action === 'cleared' ? '' : saved.body)
-  if (action !== 'typed') {
-    await advance(500)
+  if (action !== 'same') expect(update).not.toHaveBeenCalled()
+  if (action === 'typed') expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'New words' }), 'workspace')
+  else expect(create).not.toHaveBeenCalled()
+  act(() => { box.editor.commands.insertContent('!') })
+  await advance(500)
+  if (action === 'cleared') {
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: '!' }), 'workspace')
     expect(update).not.toHaveBeenCalled()
+  } else {
+    expect(update).toHaveBeenCalledWith(action === 'typed' ? 'new' : saved.id, expect.objectContaining({ body: box.textContent }), 'workspace')
+    expect(create).toHaveBeenCalledTimes(action === 'typed' ? 1 : 0)
   }
-  if (action !== 'cleared') {
-    act(() => { box.editor.commands.insertContent('!') })
-    await advance(500)
-    expect(update).toHaveBeenCalledWith(saved.id, expect.objectContaining({ body: box.textContent }), expect.any(String))
-  }
-  expect(create).not.toHaveBeenCalled()
 })
 
 it('creates one new comment only after the viewer draft list returns empty', async () => {
