@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Discard and Discard all in Drafts keep newer edits and drafts added after you opened the confirmation.
 - Reopening a comment from Drafts while it first saves keeps your latest edits.
 - The Team submenu keeps focus on a team you move to after the first row.
 - If you move to another field while Create Issue opens, focus stays there.

@@ -2979,10 +2979,16 @@ func validateDraftResource(data *domain.Bootstrap, item domain.Draft, exists fun
 
 func (s *server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if query := r.URL.Query(); query.Has("updatedAt") {
+		r = r.WithContext(store.WithDraftRevisions(r.Context(), map[string]string{id: query.Get("updatedAt")}))
+	}
 	err := s.store.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "draft.deleted", id, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "drafts", ID: id}}}, func(data *domain.Bootstrap) error {
 		before := len(data.Drafts)
 		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool { return item.ID == id && item.UserID == data.Viewer.ID })
 		if before == len(data.Drafts) {
+			if r.URL.Query().Has("updatedAt") {
+				return errConflict
+			}
 			return errNotFound
 		}
 		return nil
@@ -2991,9 +2997,19 @@ func (s *server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteAllDrafts(w http.ResponseWriter, r *http.Request) {
-	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "drafts.deleted", "all", nil, func(data *domain.Bootstrap) error {
+	var input struct{ Revisions map[string]string }
+	if r.ContentLength != 0 && !decodeJSON(w, r, &input) {
+		return
+	}
+	err := s.store.MutateWorkspace(store.WithDraftRevisions(r.Context(), input.Revisions), workspaceKey(r), "drafts.deleted", "all", nil, func(data *domain.Bootstrap) error {
 		viewerID := data.Viewer.ID
-		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool { return item.UserID == viewerID })
+		before := len(data.Drafts)
+		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool {
+			return item.UserID == viewerID && (input.Revisions == nil || input.Revisions[item.ID] == item.UpdatedAt.Format(time.RFC3339Nano))
+		})
+		if input.Revisions != nil && before-len(data.Drafts) != len(input.Revisions) {
+			return errConflict
+		}
 		return nil
 	})
 	respondMutation(w, err, http.StatusNoContent, nil)
