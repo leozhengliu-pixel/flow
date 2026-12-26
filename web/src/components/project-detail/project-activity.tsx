@@ -58,6 +58,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const latestBody = useLatestRef(body)
+  const latestDraftType = useLatestRef(draftType)
   const [commentData,setCommentData]=useState<Record<string,unknown>|undefined>(initialDraft?.metadata?.bodyData as Record<string,unknown>|undefined)
   const [health, setHealth] = useState<Project['health']>(typeof initialDraft?.metadata?.health === 'string' ? initialDraft.metadata.health as Project['health'] : project.health === 'noUpdate' ? 'onTrack' : project.health)
   const [saving, setSaving] = useState(false)
@@ -201,7 +202,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
       }
       if (owner.aborted) return
       setFiles([])
-      if (latestBody.current !== body) return
+      if (latestDraftType.current !== savedType || latestBody.current !== body) return
       setBody('')
       setCommentData(undefined)
       setEditorKey(key => key + 1)
