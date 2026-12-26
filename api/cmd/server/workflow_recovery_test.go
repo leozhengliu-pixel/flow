@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func TestWorkflowIssueReservedKeys(t *testing.T) {
@@ -16,7 +18,7 @@ func TestWorkflowIssueReservedKeys(t *testing.T) {
 	s := &server{store: env.repo}
 	team := env.issue.Team
 	candidate := nextIssueNumber(env.baseline.Issues) + 100
-	for _, key := range []string{"identifier", "id"} {
+	for _, key := range []string{"identifier", "id", "free"} {
 		t.Run(key, func(t *testing.T) {
 			existing := domain.Issue{ID: env.prefix + "external", Identifier: fmt.Sprintf("%s-%d", team.Key, candidate), Number: candidate,
 				Team: team, State: env.issue.State, Version: 1, Title: "Original", Creator: env.viewer, CreatedAt: env.fixtureClock, UpdatedAt: env.fixtureClock}
@@ -27,6 +29,12 @@ func TestWorkflowIssueReservedKeys(t *testing.T) {
 			highest := existing
 			highest.Number += 7
 			highest.ID, highest.Identifier = env.prefix+"highest", fmt.Sprintf("%s-%d", team.Key, highest.Number)
+			wantNumber := highest.Number + 1
+			if key == "free" {
+				existing.Number--
+				existing.Identifier = fmt.Sprintf("%s-%d", team.Key, existing.Number)
+				wantNumber = candidate
+			}
 			env.reset(t, workflowCloseCase{
 				actions: workflowCloseActions(workflowCloseAction("createIssue", "teamId", team.ID, "title", "Follow up")),
 				seed: func(_ *workflowCloseEnv, data *domain.Bootstrap) {
@@ -51,16 +59,27 @@ func TestWorkflowIssueReservedKeys(t *testing.T) {
 				return ""
 			}
 			before := original()
-			run, err := s.executeWorkflow(t.Context(), env.workspace, env.workflowID, "manual", "", "")
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if key != "free" {
+					return
+				}
+				if strings.HasPrefix(q, "SELECT MAX(") && strings.Contains(q, "FROM issue_records") {
+					t.Error("unused keys required a maximum scan")
+				}
+				if strings.HasPrefix(q, "INSERT INTO issue_records(") && strings.Contains(q, "UPDATE") {
+					t.Error("workflow creation must insert only")
+				}
+			})
+			run, err := s.executeWorkflow(ctx, env.workspace, env.workflowID, "manual", "", "")
 			if original() != before {
 				t.Error("original issue changed")
 			}
-			want := fmt.Sprintf("issue_%d", highest.Number+1)
+			want := fmt.Sprintf("issue_%d", wantNumber)
 			if err != nil || run.Status != "succeeded" || run.Output["issueId"] != want {
 				t.Fatalf("expected %s, got %+v, %v", want, run, err)
 			}
 			created, err := env.repo.IssueRecord(t.Context(), env.workspace, want)
-			if err != nil || created.Number != highest.Number+1 || created.Title != "Follow up" {
+			if err != nil || created.Number != wantNumber || created.Title != "Follow up" {
 				t.Fatalf("created issue number=%d title=%q, %v", created.Number, created.Title, err)
 			}
 		})
@@ -77,13 +96,18 @@ func TestWorkflowRetryReadFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		want int
-	}{{"busy", 503}, {"read", 500}, {"absent", 404}} {
+	}{{"busy", 503}, {"run-read", 503}, {"read", 500}, {"absent", 404}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.WithValue(t.Context(), authUserContextKey{}, env.viewer)
 			id := prior.ID
 			switch tc.name {
-			case "busy":
-				release, err := env.repo.HoldMetadataReadWorkForTesting(env.repo.MetadataWorkReadRoomForTesting())
+			case "busy", "run-read":
+				room := env.repo.MetadataWorkReadRoomForTesting()
+				if tc.name == "run-read" {
+					// Admit the installed read, then refuse its run projection.
+					room -= 96 << 10
+				}
+				release, err := env.repo.HoldMetadataReadWorkForTesting(room)
 				if err != nil {
 					t.Fatal(err)
 				}
