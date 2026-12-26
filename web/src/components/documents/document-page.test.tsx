@@ -123,8 +123,8 @@ describe('DocumentPage header', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('retries an offline title on the next blur after reconnecting', async () => {
-    api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
+  it.each([new TypeError('offline'), new ApiError('busy', 503)])('retries a title on the next blur after %s', async error => {
+    api.updateDocument.mockRejectedValueOnce(error)
     const { props, unmount } = renderPage()
     const title = screen.getByLabelText('Document title')
     fireEvent.focus(title)
@@ -160,8 +160,8 @@ describe('DocumentPage header', () => {
     expect(api.updateDocument).toHaveBeenCalledOnce()
   })
 
-  it('keeps a failed title visible after another editor renames and waits for new typing', async () => {
-    api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
+  it.each([new TypeError('offline'), new ApiError('busy', 503)])('keeps a failed title visible after another editor renames and waits for new typing after %s', async error => {
+    api.updateDocument.mockRejectedValueOnce(error)
     const { props, rerender } = renderPage()
     const title = screen.getByLabelText('Document title')
     fireEvent.focus(title)
@@ -178,6 +178,27 @@ describe('DocumentPage header', () => {
     await act(async () => { fireEvent.blur(title) })
     expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Revised' }, 'workspace')
     expect(await flushBeforeSessionEnd()).toBe(true)
+  })
+
+  it.each(['blur', 'autosave'])('keeps a teammate rename received before the title save fails on %s', async trigger => {
+    vi.useFakeTimers()
+    try {
+      let refuse!: (error: Error) => void
+      api.updateDocument.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+      const { props, rerender } = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.focus(title)
+      fireEvent.change(title, { target: { value: 'Draft' } })
+      if (trigger === 'autosave') await act(() => vi.advanceTimersByTimeAsync(600))
+      fireEvent.blur(title)
+      rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Final', updatedBy: teammate, version: 2 }}/></I18nProvider>)
+      await act(async () => { refuse(new ApiError('busy', 503)) })
+      await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      expect(title).toHaveValue('Draft')
+      expect(screen.getByText('Could not save')).toBeVisible()
+      expect(await flushBeforeSessionEnd()).toBe(false)
+    } finally { vi.useRealTimers() }
   })
 
   it.each([viewer, teammate])('handles a rename by $name while a failed title still has focus', async editor => {

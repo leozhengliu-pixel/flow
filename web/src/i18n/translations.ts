@@ -1681,6 +1681,7 @@ export const zhCN: Record<string, string> = {
   "Delete workflow": "删除工作流",
   Attempt: "尝试次数",
   "Workflow request failed": "工作流请求失败",
+  "This workflow run has already succeeded": "此工作流已成功运行",
   "Deleted workflow": "已删除的工作流",
   Next: "下次",
   "Every 2 weeks": "每 2 周",

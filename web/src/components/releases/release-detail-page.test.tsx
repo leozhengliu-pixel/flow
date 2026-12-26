@@ -144,6 +144,33 @@ it('creates one release note and sends the newest edit after both requests', asy
   } finally { send.mockRestore(); vi.useRealTimers() }
 })
 
+it('saves undo on leave after a lost update reply', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const note = { id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [note] } as unknown as Partial<BootstrapData>)))
+    const title = screen.getByLabelText('Release notes title')
+    let stored = note.title
+    send.mockClear()
+    send.mockImplementation(async (url, init) => {
+      if (url === '/api/releases/release-1/notes/note-1') {
+        stored = JSON.parse(String(init?.body)).title
+        if (stored === 'First') throw new TypeError('offline')
+      }
+      return Response.json({})
+    })
+    fireEvent.change(title, { target: { value: 'First' } })
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(stored).toBe('First')
+    fireEvent.change(title, { target: { value: note.title } })
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stored).toBe(note.title)
+    expect(send.mock.calls.map(([url]) => url)).toEqual(['/api/releases/release-1/notes/note-1', '/api/releases/release-1/notes/note-1', '/api/releases/release-1'])
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
 it('saves undo after the note succeeded and publication failed', async () => {
   vi.useFakeTimers()
   const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))

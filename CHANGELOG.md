@@ -9,7 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Admin settings now explain when an invitation or member status has changed, which provider, domain or team key field needs fixing, and why a webhook toggle failed.
 - [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
-- Check MySQL triggers first. Start one server, wait for `/api/health` to return 200 and verify the data. Start the remaining servers and matching workers before restoring traffic. With Helm, use `Recreate`.
+- Check MySQL triggers before startup. For application capture, [remove any old journal triggers](docs/bounded-metadata-activation.md#mysql-without-trigger-authority) first.
+- Start one server, wait for `/api/health` to return 200 and verify the data. Start the remaining servers and matching workers before restoring traffic.
+- With Helm, use `Recreate` for both upgrades and rollbacks.
+- On startup, Flow checks the PostgreSQL index for projects that link to documents. If Flow cannot create it, document saves still work and Flow logs a warning.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
 - Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
@@ -32,13 +35,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - Purging a chat removes its runs and change history. Personal data erasure also clears these records for previously purged chats.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
-- Chat keeps a separate Undo and Restore result for each issue in a batch, including batches run directly by the server.
+- Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
 - Cleanup continues through expired personal data archives and retries failed deletions on the next pass.
 - Chat retries the destination check for pending approval cards after a temporary lookup failure.
-- Labels inside issues no longer carry a workspace-wide count.
+- Labels inside issues omit workspace-wide counts. Shared issue links no longer read those counts.
+- Label previews use the label directory and show zero when the count is known.
 - Flow checks for workspace changes before caching chat settings, issue counts and workspace size estimates.
 - If verification fails to save, the same email link still works.
 - Triage retries recalculate suggestions from the original candidates.
@@ -54,16 +58,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions after edits. Older runs without action details may repeat actions.
 - Retrying a recorded workflow occurrence leaves the last and next regular run times unchanged.
 - Retry now tells you when a workflow run has already succeeded.
-- Signing out waits for a session check started by another tab’s activity. If Flow can’t confirm your account, it shows “Could not log out”. If the sign-out request times out, saves resume and you can retry or cancel.
+- When you sign out, Flow finishes any required account check before saving queued edits and drafts. If it can’t confirm your account, it shows “Could not log out”.
+- If the sign-out request times out, saves resume and you can retry or cancel.
 - Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
 - Signing out stops pending follow-up changes to team pins and release notes.
 - Create loop waits up to five seconds for a draft save. During that wait, Cancel saves the latest edits as a draft.
 - Leaving an untouched document title field shows the latest rename. If someone else renames the document after a failed save, your draft stays visible until you edit it again or leave the page.
-- After reconnecting, leaving the document title field retries an offline edit.
+- Your own later rename or version restore replaces a document title that failed to save. After reconnecting, leave the title field to retry an offline edit.
 - Leaving a page now saves the latest loop draft, pipeline changes and document title, retries release notes with the original creation key, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
-- Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
+- Retrying an interrupted connector registration keeps the same ID. After an explicit refusal, Flow can start a new registration.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces.
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
@@ -74,7 +79,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Batch deletion and the agent’s activity log count each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply. The first sign-in that creates an account through an identity provider lasts 30 days, later ones follow the setting.
 - Deleted project update reminders stay out of the inbox and email for that due date.
-- Queued chat replies now stop if the destination address no longer belongs to the original workspace.
+- Newly queued chat replies stop if the destination address no longer belongs to the original workspace. Older replies without a workspace ID keep their previous delivery behavior.
 - When a worker resumes a chat reply, the card shows the answer to the original message or says “Stopped” if an edit removed it.
 - After an interrupted round, personal messages, direct replies and other chat jobs take turns going first.
 - Personal chat notifications allow up to eight send attempts. If a temporary database error occurs before sending and Flow can save a new delivery time, the delay does not count as an attempt.
@@ -105,7 +110,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
 - Creating a coding environment now saves all its secrets in the same step. If a secret cannot be saved, you can retry with the same repository.
 - If a database lock timeout rolls back a coding environment and its initial secrets, you can retry immediately with the same key.
-- When adding a connector, Flow confirms that its authentication headers were saved before closing the dialog. If the reply is lost, you can retry the same registration.
+- Flow confirms that connector headers were saved before closing the dialog. If you remove the last custom header before retrying, Flow clears it.
 - Signing in again while a workspace is being renamed is less likely to stall.
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
 - On a single SQLite server, Flow can skip a second check for webhooks, team notifications and loops if none were set up when a comment was saved. In that case, any you add afterward won’t receive that comment.
@@ -219,7 +224,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
 - You can retry an interrupted erasure to finish removing personal data.
-- Account deletion now clears export archives and search history even when an export or search finishes during deletion.
+- Searches that finish after account deletion leave no new history. Storage maintenance removes archives from exports that finish during deletion.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.
@@ -283,7 +288,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Finish opening an issue in the Inbox when an update reaches the list before the issue details arrive.
 - Show the linked issue titles on a customer’s requests even when the list changes while the issues are loading.
 - Keep Issues and Projects up to date when they are open in separate tabs.
-- When you sign out, Flow tries to save issue titles and descriptions open in that tab and send queued issue edits from your workspaces in this browser. It also gives draft deletions time to finish and retries drafts that failed offline. Flow asks before discarding unsaved changes, including offline edits it cannot check. Signing out clears remaining edits and signs you out of other tabs too.
+- When you sign out, Flow tries to save open issue titles and descriptions and send queued issue edits from this browser. It waits for draft deletions and retries drafts that failed offline.
+- Flow asks before discarding unsaved changes, including offline edits it cannot check. Signing out also signs you out of other tabs and keeps recovered issue titles on this device.
 - Open project lists now show teammates’ new projects, edits, health updates, archives, restores and deletions. Lists that load more as you scroll keep your place when a teammate deletes a project off screen. Projects you lose access to disappear immediately.
 - Projects keeps updating counts when issues are deleted or their service targets or triage suggestions change. If edits interrupt a page change, Projects retries that page. Closing a list or picker cancels pending requests.
 - Changing a team's parent loads the workspace if the server hasn't seen it yet. If the workspace disappears during the change, the server asks the client to retry.
@@ -521,6 +527,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Every server requires bounded metadata, journal capture and a complete catalog. Startup repairs gaps automatically.
 - Workspace mutations always use their declared record inputs. The writer fixtures verify warm and reloaded state.
 - Scoped reads and writes always load their selected metadata records.
+- Remove [retired metadata and sync settings](docs/configuration.md#metadata-and-sync) before upgrading.
 - For a full check, follow the [upgrade steps](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) before running `/app/flow-api metadata-prepare` with the server configuration.
 - Existing databases always reopen through journal and catalog admission. Remove the retired overrides even from environments used for load and activation checks. Run the preparation and recovery commands with the same configuration as the server.
 - [Compare load reports](docs/bounded-metadata.md#pre-production-check-the-load-rig) on isolated copies of the same data.
