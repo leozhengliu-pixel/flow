@@ -239,7 +239,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const scheduleDraft = useLocalDraftSave(issueDraftSession)
   useEffect(() => {
     const previous = owned.current
-    if (!localDraft || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()
+    if (!localDraft || serverDraftId || !hasDraftContent) return scheduleDraft()
     const save = () => writeStoredDraft(draftKey, {
       title, description, stateId, priority, estimate, assigneeId, projectId,
       projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
@@ -249,7 +249,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     const moved = save()
     if (moved) owned.current = moved
     if (moved && JSON.stringify(issueDraft<StoredIssueDraft>(previous.key).value) === JSON.stringify(previous.draft)) issueDraft(previous.key).clear()
-  }, [scheduleDraft, assigneeId, cycleId, description, draftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+  }, [scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -599,6 +599,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         if (session.aborted) return
       }
       if (!draftSession.current) return
+      setServerDraftId('')
       resetBody(createMore)
       if (!createMore) {
         // The receipt ends the composer: remove it now, without the exit animation, and commit that on its own.

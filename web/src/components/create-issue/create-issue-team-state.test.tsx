@@ -918,3 +918,23 @@ it('keeps a reopened composer', async () => {
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Later')
   await waitFor(() => expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Later'))
 })
+
+it('saves the next issue locally', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  mount({ draftId: draft.id }, workspace({ drafts: [draft] }))
+  await settle()
+  await user.click(screen.getByRole('checkbox', { name: 'Create more' }))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+  expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+  await settle()
+  await user.keyboard('Next issue')
+  expect(screen.queryByLabelText('Discard draft')).toBeNull()
+  await waitFor(() => expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Next issue'))
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(api.updateDraft).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument()
+})
