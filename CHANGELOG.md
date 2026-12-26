@@ -14,7 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
 - A replacement worker’s reply keeps its progress while the previous attempt finishes recovery.
-- Chat replies continue when you answer the last approval as the worker pauses. Each run checks only its own approvals.
+- Chat replies continue when you answer the last approval as the worker pauses. Each run checks only its own approvals. If the server restarts after saving your decision, the reply resumes automatically.
 - Agent runs now report when access to the session ends while the worker is loading it.
 - The online list now removes people whose connections expired while someone was joining.
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.

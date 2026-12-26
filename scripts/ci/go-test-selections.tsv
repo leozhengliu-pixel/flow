@@ -1761,6 +1761,7 @@ dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
 dialect	./cmd/server	TestWorkerChatRetriesPromptRead
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
+dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential

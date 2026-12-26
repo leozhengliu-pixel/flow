@@ -1678,7 +1678,7 @@ func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, in
 }
 
 // resumeWorkerChat queues the run that continues an awaiting reply once the person answered every call it holds.
-func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) {
+func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (queued bool) {
 	current, err := s.store.AgentRun(ctx, run.ID)
 	if err != nil || current.Status != store.AgentRunAwaiting {
 		return
@@ -1717,7 +1717,9 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	}
 	if _, err := s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: current.WorkspaceKey, SessionID: current.SessionID, Principal: current.Principal}, next, current.ID); err != nil {
 		log.Printf("resume worker chat reply %s: %v", info.MessageID, err)
+		return false
 	}
+	return true
 }
 
 func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (domain.AgentMessage, bool) {
@@ -2052,7 +2054,7 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 			}
 			run, info, abandoned := s.workerChatReplyAbandoned(ctx, key, session.ID, message, now)
 			if !abandoned {
-				if run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
+				if run.Status == store.AgentRunAwaiting && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
 					swept++
 				}
 				continue

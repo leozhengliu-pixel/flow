@@ -344,3 +344,31 @@ func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerChatSweepResumesSavedDecisionOnce(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key, owner := data.Workspace.URLKey, data.Viewer.ID
+		run := claimedWorkerChat(t, h, key, owner)
+		waiting, info := saveWorkerChatDecision(t, h, run, owner, "approved")
+		// Stop after persisting the last decision, before queueing its resume.
+		now := time.Now()
+		if n := h.s.sweepWorkerChatWorkspace(ctx, key, now); n != 1 {
+			t.Fatalf("first sweep recovered %d replies", n)
+		}
+		if n := h.s.sweepWorkerChatWorkspace(ctx, key, now); n != 0 {
+			t.Fatalf("second sweep recovered %d replies", n)
+		}
+		// The original request may also finish after the sweep.
+		h.s.resumeWorkerChat(ctx, waiting, info)
+		runs, err := repo.SessionAgentRuns(ctx, key, run.SessionID, 10)
+		if err != nil || len(runs) != 2 || runs[0].Status != store.AgentRunQueued || runs[0].IdempotencyKey != "chat-resume:"+waiting.ID {
+			t.Fatalf("expected one queued resume, got %d runs: %v", len(runs), err)
+		}
+		next, ok := workerChatInfo(runs[0])
+		if !ok || next.MessageID != info.MessageID || next.Resume == nil || len(next.Resume.Decisions) != 1 || next.Resume.Decisions["c1"] != "approved" {
+			t.Fatal("resume did not carry the saved decision")
+		}
+	}
+}
