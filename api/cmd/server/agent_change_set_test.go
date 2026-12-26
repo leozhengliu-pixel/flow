@@ -388,3 +388,54 @@ func TestAgentChangeSetCustomerUndoIsPermanent(t *testing.T) {
 	}
 	requestJSON[any](t, handler, http.MethodPost, base+"/restore", map[string]any{"partIds": []string{created.ID}}, http.StatusConflict)
 }
+
+func TestAgentChangeBatchIssueUndo(t *testing.T) {
+	repo, owner, token := agentStreamMemoryFixture(t)
+	data := seedAgentFollowup(t, repo, owner)
+	var refs []string
+	provider := scriptedAgentProvider(t, func() []scriptedAgentCall {
+		return []scriptedAgentCall{{"delete_issue", map[string]any{"ids": refs}}}
+	})
+	t.Cleanup(provider.Close)
+	handler := agentStreamTestHandler(t, repo, provider, true)
+	request := func(method, path string, body any, status int, result any) {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(string(mustJSON(t, body))))
+		setAgentStreamTestHeaders(r, data.Workspace.URLKey, token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != status || result != nil && json.Unmarshal(w.Body.Bytes(), result) != nil {
+			t.Fatalf("%s %s returned %d", method, path, w.Code)
+		}
+	}
+	var ids []string
+	for _, title := range []string{"First", "Second"} {
+		var issue domain.Issue
+		request(http.MethodPost, "/api/issues", map[string]string{"title": title, "teamId": data.Teams[0].ID}, http.StatusCreated, &issue)
+		refs = append(refs, issue.Identifier)
+		ids = append(ids, issue.ID)
+	}
+	path := "/api/agent/sessions/" + data.AgentSessions[0].ID
+	request(http.MethodPost, path+"/messages/stream", map[string]string{"message": "Delete " + strings.Join(refs, " and ")}, http.StatusOK, nil)
+	var session domain.AgentSession
+	request(http.MethodGet, path, nil, http.StatusOK, &session)
+	reply := lastAgentMessage(session)
+	parts := agentChangeParts(reply)
+	var receipt struct{ Deleted int }
+	if len(parts) == 0 || json.Unmarshal(parts[0].ToolCall.Result, &receipt) != nil || receipt.Deleted != 2 {
+		t.Fatalf("expected two confirmed deletions, got %+v", reply.Parts)
+	}
+	if len(parts) != 2 || parts[0].ID == parts[1].ID || parts[1].Type != "change" || len(parts[1].ToolCall.Result) != 0 {
+		t.Fatalf("expected two cards for one tool result, got %+v", parts)
+	}
+	for i, part := range parts {
+		if change := part.ToolCall.Change; !change.Undoable || change.EntityID != ids[i] || change.Label != refs[i] {
+			t.Fatalf("card %d = %+v", i, change)
+		}
+		var answer changeAnswer
+		request(http.MethodPost, path+"/messages/"+reply.ID+"/undo", map[string][]string{"partIds": {part.ID}}, http.StatusOK, &answer)
+		if issue, err := repo.IssueRecord(t.Context(), data.Workspace.URLKey, ids[i]); err != nil || issue.ID != ids[i] || answer.Outcomes[part.ID] != "Undone" {
+			t.Fatalf("undo %s = %v, %v", ids[i], answer.Outcomes, err)
+		}
+	}
+}
