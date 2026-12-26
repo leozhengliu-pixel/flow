@@ -595,6 +595,7 @@ dialect	./cmd/server	TestHotAuthorizationClosureGolden
 dialect	./cmd/server	TestHotCollectionAuthorization
 dialect	./cmd/server	TestHotEntriesReachNoLegacyView
 dialect	./cmd/server	TestIconUploadDifferential
+dialect	./cmd/server	TestIdlePresenceRetirement
 dialect	./cmd/server	TestIdleStreamEndsWithItsCredential
 dialect	./cmd/server	TestIdleStreamFollowsSignInRules
 dialect	./cmd/server	TestImportHandoffSource

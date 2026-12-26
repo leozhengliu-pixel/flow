@@ -115,6 +115,16 @@ func (s *server) pruneWorkspaceState() {
 			h.clearReplayLocked(key)
 		}
 	}
+	// Active streams expire clients on heartbeat and publish the change.
+	now := time.Now()
+	for key, roster := range h.presence {
+		if len(h.subscribers[key]) == 0 {
+			maps.DeleteFunc(roster, func(_ string, p domain.Presence) bool { return now.Sub(p.LastSeenAt) > presenceTTL })
+			if len(roster) == 0 {
+				delete(h.presence, key)
+			}
+		}
+	}
 }
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {

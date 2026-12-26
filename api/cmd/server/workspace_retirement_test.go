@@ -221,3 +221,26 @@ func TestReplayIdentityAfterHistoryEviction(t *testing.T) {
 		t.Error("identity retained without replay or stream")
 	}
 }
+
+func TestIdlePresenceRetirement(t *testing.T) {
+	h := newRealtimeHub()
+	s := &server{store: selectedFixtureStore(t), realtime: h}
+	live := s.store.DefaultWorkspaceKey()
+	old := domain.Presence{LastSeenAt: time.Now().Add(-2 * presenceTTL)}
+	h.presence[live] = map[string]domain.Presence{"idle": old, "current": {LastSeenAt: time.Now()}}
+	h.presence["empty"] = map[string]domain.Presence{"idle": old}
+	_, stop := h.subscribe("stream")
+	h.presence["stream"] = map[string]domain.Presence{"idle": old}
+	tickLocalMaintenance(t, s)
+	if len(h.presence[live]) != 1 || h.presence[live]["current"].LastSeenAt.IsZero() || h.presence["empty"] != nil {
+		t.Error("idle roster did not retain just the current client")
+	}
+	if len(h.presence["stream"]) != 1 {
+		t.Error("stream heartbeat lost its pending roster change")
+	}
+	stop()
+	tickLocalMaintenance(t, s)
+	if h.presence["stream"] != nil {
+		t.Error("disconnected roster retained")
+	}
+}
