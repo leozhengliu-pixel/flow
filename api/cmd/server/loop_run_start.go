@@ -70,8 +70,8 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	limits := s.loopLimits()
 	registry := s.loopRunRegistry()
 	onWorker := s.loopRunsOnWorker()
-	// The stamp and run writes have their own admission, but a bounded
-	// refresh or shutdown also limits how long they can wait.
+	// Keep the start's cancellation without borrowing request values.
+	// MutationContext carries the input read's work demand to the stamp.
 	writeCtx := context.Background()
 	if ctx.Done() != nil {
 		var stop context.CancelFunc

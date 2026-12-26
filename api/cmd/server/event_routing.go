@@ -249,7 +249,10 @@ func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route 
 		ctx, demand := s.store.WithMetadataReadDemand(waiting)
 		err := route(ctx, e, last)
 		if !last && store.MetadataWorkContended(err) {
-			e.demand = demand
+			e.demand = nil
+			if demand.Contended() {
+				e.demand = demand
+			}
 			e.readyAt = time.Now().Add(10 * time.Millisecond)
 			continue
 		}

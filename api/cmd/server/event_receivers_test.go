@@ -961,3 +961,43 @@ func TestLoopRefreshDrain(t *testing.T) {
 		}
 	})
 }
+
+func TestLoopStartStampWait(t *testing.T) {
+	id := idgen.New("loop-stamp-")
+	f := newEventLoopFixture(t, false, id)
+	trigger := loopTrigger{Kind: "event", EntityType: "issue", EntityID: "stamp-target"}
+	q := &f.service.waitingEvents
+	q.starts.running = true
+	f.service.startLoopRunAfterRefresh(t.Context(), f.workspace, "event", id, trigger)
+	// The installed loop fits. Take the remaining room at the entity
+	// lookup, just before the start writes its timestamp.
+	var release func()
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		if release == nil && strings.HasPrefix(query, "SELECT data FROM issue_records") {
+			var err error
+			release, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		}
+	})
+	attempts := 0
+	f.service.drainEvents(ctx, &q.starts, func(ctx context.Context, e *routedEvent, last bool) error {
+		attempts++
+		if attempts == 2 && (last || !e.demand.Contended()) {
+			t.Fatal("stamp refusal did not keep the start's demand")
+		}
+		err := f.service.routeLoopStart(ctx, e, last)
+		if attempts == 1 {
+			if release == nil || !store.MetadataWorkContended(err) {
+				t.Fatalf("stamp contention: %v", err)
+			}
+			time.AfterFunc(100*time.Millisecond, release)
+		}
+		return err
+	})
+	if attempts != 2 || f.runs(t, id) != 1 {
+		t.Fatalf("expected one run in two attempts, got %d attempts", attempts)
+	}
+}
