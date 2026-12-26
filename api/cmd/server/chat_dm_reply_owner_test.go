@@ -329,7 +329,7 @@ func TestChatDMReplyTurnAfterExpiredAttempt(t *testing.T) {
 		}
 	}
 	ready := enqueue(time.Now().Add(-time.Minute))
-	f.s.chatInterrupted.Store(db.key, true)
+	f.s.chatInterrupted.Store(db.key, 3)
 	var order []string
 	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		if strings.HasPrefix(q, "UPDATE chat_jobs SET status='processing'") {

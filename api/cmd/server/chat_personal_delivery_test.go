@@ -1060,3 +1060,36 @@ func TestChatPersonalDeferredAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestChatReplyTurnAfterPersonalSend(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "slow", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	raw, _ := json.Marshal(chatDMReplyJob{
+		Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "request"},
+		UserID:  f.identity.UserID, Workspace: db.key, CardID: "reply", Started: true,
+		Final: &chatDMReplyView{Status: "done", Text: "Saved answer"},
+	})
+	id := store.ChatRecordID(f.record.ConnectionID, "reply")
+	if ok, err := db.repo.EnqueueChatJob(t.Context(), domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: id, Payload: raw}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	for i := range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		var kinds []string
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT id,connection_id,dedup_key,payload,status,attempts") {
+				kinds = append(kinds, args[1].(string))
+				if i == 0 && len(kinds) > 1 && kinds[len(kinds)-2] == chatPersonalJobKind {
+					cancel()
+				}
+			}
+		})
+		err := f.s.processChatJobs(ctx, db.key)
+		chatDMReplies.Wait()
+		cancel()
+		if i == 0 && (!errors.Is(err, context.Canceled) || len(f.sent) != 1) || i == 1 && (err != nil || len(kinds) == 0 || kinds[0] != chatDMReplyJobKind || len(f.patched) != 1) {
+			t.Fatalf("round %d kinds %v sends %d replies %d error %v", i, kinds, len(f.sent), len(f.patched), err)
+		}
+	}
+}

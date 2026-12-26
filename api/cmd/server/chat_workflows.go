@@ -500,17 +500,23 @@ func chatTickEnding(ctx context.Context) bool {
 }
 
 func (s *server) processChatJobs(ctx context.Context, workspace string) error {
-	kinds := []string{"inbound", "card", "notification", chatPersonalJobKind}
-	if _, interrupted := s.chatInterrupted.LoadOrStore(workspace, true); interrupted {
-		kinds = slices.Concat(kinds[3:], kinds[:3])
-	}
-	for _, kind := range kinds {
+	kinds := []string{"inbound", "card", "notification", chatPersonalJobKind, chatDMReplyJobKind}
+	next, _ := s.chatInterrupted.Load(workspace)
+	start, _ := next.(int)
+	for offset := range kinds {
+		i := (start + offset) % len(kinds)
+		kind := kinds[i]
 		for range 4 {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if chatTickEnding(ctx) {
 				return nil
+			}
+			// Keep inbound, cards and notifications together in that order.
+			s.chatInterrupted.Store(workspace, max(3, i+1)%len(kinds))
+			if kind == chatDMReplyJobKind {
+				break
 			}
 			jobs, err := s.store.ClaimChatJobs(ctx, workspace, kind, 1, time.Now().UTC())
 			if err != nil {
@@ -523,7 +529,7 @@ func (s *server) processChatJobs(ctx context.Context, workspace string) error {
 				return err
 			}
 		}
-		if kind == chatPersonalJobKind {
+		if kind == chatDMReplyJobKind {
 			if err := s.startChatDMReplyJobs(ctx, workspace); err != nil {
 				return err
 			}

@@ -292,6 +292,7 @@ dialect	./cmd/server	TestChatReplacementHandledOnce
 dialect	./cmd/server	TestChatReplacementRestart
 dialect	./cmd/server	TestChatReplacementWaitingComments
 dialect	./cmd/server	TestChatReplacementWhileWaiting
+dialect	./cmd/server	TestChatReplyTurnAfterPersonalSend
 dialect	./cmd/server	TestChatShortTickLeavesJobsPending
 dialect	./cmd/server	TestChatSyncCommentsContinuesAfterEditFailure
 dialect	./cmd/server	TestChatSyncCommentsDifferential
