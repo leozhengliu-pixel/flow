@@ -15,6 +15,8 @@ const sessionEndKey = `${indexPrefix}session-ended`
 const sessionViewerKey = `${indexPrefix}viewer`
 const sessionSource = crypto.randomUUID()
 export let localViewer: string | undefined
+const viewerListeners = new Set<() => void>()
+export const subscribeLocalViewer = (listener: () => void) => { viewerListeners.add(listener); return () => { viewerListeners.delete(listener) } }
 export let viewerConfirmation = 0
 export let verifyViewer: (() => Promise<void>) | undefined
 const disabledKey = `${indexPrefix}disabled`
@@ -376,6 +378,7 @@ export function announceSessionChange(viewerId?: string) {
   if (viewerId && viewerId !== localViewer) window.dispatchEvent(new Event(sessionViewerKey))
   localViewer = viewerId
   if (viewerId) viewerConfirmation++
+  for (const listener of viewerListeners) listener()
   try {
     if (viewerId) {
       // Repeated sign-ins must produce a storage event for tabs without a channel.
@@ -476,7 +479,6 @@ export function onLocalStoreSessionEnd(callback: (previousViewerId?: string) => 
 registerSessionCacheClearer((viewerId, workspaceKey) => {
   if (workspaceKey === undefined) {
     verifyViewer = undefined
-    try { for (const key of Object.keys(localStorage)) if (key.startsWith('flow:coding-sessions:queue:')) localStorage.removeItem(key) } catch { /* Storage can be unavailable. */ }
   }
   if (localStoreEnabled()) void clearLocalStores(workspaceKey ? 'authority-changed' : 'session-ended', viewerId, workspaceKey)
 })
