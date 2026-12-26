@@ -110,6 +110,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time. Retrying a scheduled workflow leaves the last and next regular run times unchanged, even if the next run is due.
+- After a workflow creates a follow-up issue, later steps still update the original issue’s priority, assignee and labels.
 - Each new workflow run gets its own retry allowance. Automatic retries check the current attempt limit before starting. For runs recorded before the upgrade, lowering the limit can cancel even the first retry.
 - Automatic and manual retries resume each failed workflow run separately. They skip matching completed actions even after you edit the workflow. Retry tells you if the run already succeeded, including on an automatic retry.
 - For runs without an occurrence ID, Flow automatically retries only the workflow’s latest run and checks that it targets the same issue.
