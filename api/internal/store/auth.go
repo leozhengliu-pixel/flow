@@ -1289,10 +1289,12 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 			if err := lockAccountRows(ctx, tx, user.ID); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID); err != nil {
+			// Match workspace rename before the session change advances policy.
+			if err := revokeChatIdentities(ctx, tx, user.ID); err != nil {
 				return err
 			}
-			return revokeChatIdentities(ctx, tx, user.ID)
+			_, err := tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, user.ID)
+			return err
 		}); err != nil {
 			return domain.AuthSession{}, "", err
 		}

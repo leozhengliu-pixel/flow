@@ -2132,6 +2132,7 @@ dialect	./internal/store	TestFailedRepairResumesAfterProgress
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
 dialect	./internal/store	TestFirstProjectLocksRootBeforeVersion
+dialect	./internal/store	TestForceReauthChatOrder
 dialect	./internal/store	TestForceReauthDeleteError
 dialect	./internal/store	TestForceReauthLockOrder
 dialect	./internal/store	TestFormerMemberDecodeAccounting
