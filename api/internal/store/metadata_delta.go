@@ -207,6 +207,91 @@ func metadataValueEqual(a, b reflect.Value) bool {
 	}
 }
 
+type releaseOrderEntry struct {
+	pipeline string
+	position float64
+	archived bool
+}
+
+// Capture the callback's order before the per-record merge can replace its
+// preimages. A new release can take a position even in an empty collection.
+func changedReleaseOrder(before, after *domain.Bootstrap, field string) map[string]releaseOrderEntry {
+	entries := func(data *domain.Bootstrap) map[string]releaseOrderEntry {
+		result := map[string]releaseOrderEntry{}
+		if field == "releases" {
+			for i := range data.Releases {
+				r := &data.Releases[i]
+				result[r.ID] = releaseOrderEntry{r.PipelineID, r.Position, r.ArchivedAt != nil}
+			}
+		} else {
+			for i := range data.ReleasePipelines {
+				p := &data.ReleasePipelines[i]
+				result[p.ID] = releaseOrderEntry{position: p.Position}
+			}
+		}
+		return result
+	}
+	previous := entries(before)
+	for id, entry := range entries(after) {
+		if old, ok := previous[id]; !ok || old != entry {
+			return previous
+		}
+	}
+	return nil
+}
+
+// Serialize allocations on the collection's own counter. Check the live
+// ordering columns after the wait, including rows added by another writer.
+func (s *SQLiteStore) checkReleaseOrder(ctx context.Context, tx *sqlTx, workspace, field string, previous map[string]releaseOrderEntry) error {
+	// Inline lists use the root comparison.
+	if len(previous) > 0 {
+		backed, err := metadataFieldRecordBacked(ctx, tx, workspace, field, reflect.TypeFor[[]string]())
+		if err != nil || !backed {
+			return err
+		}
+	}
+	if tx.dialect != "sqlite" {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata_field_versions(workspace_key,field,version) VALUES(?,?,0) ON CONFLICT(workspace_key,field) DO UPDATE SET version=metadata_field_versions.version", workspace, field); err != nil {
+			return err
+		}
+	}
+	columns := "COALESCE(" + s.jsonText("data", "position") + ",'0')"
+	if field == "releases" {
+		columns += ",COALESCE(" + s.jsonText("data", "pipelineId") + ",''),CASE WHEN " + s.jsonText("data", "archivedAt") + " IS NULL THEN 0 ELSE 1 END"
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT record_key,"+columns+" FROM workspace_metadata_records WHERE workspace_key=? AND field=?", workspace, field)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var conflicts []metadataRecordKey
+	for rows.Next() {
+		var id string
+		var live releaseOrderEntry
+		args := []any{&id, &live.position}
+		if field == "releases" {
+			args = append(args, &live.pipeline, &live.archived)
+		}
+		if err := rows.Scan(args...); err != nil {
+			return err
+		}
+		if old, ok := previous[id]; !ok || old != live {
+			conflicts = append(conflicts, metadataRecordKey{field, id})
+		}
+		delete(previous, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id := range previous {
+		conflicts = append(conflicts, metadataRecordKey{field, id})
+	}
+	if len(conflicts) > 0 {
+		return &metadataConflictError{keys: conflicts}
+	}
+	return nil
+}
+
 // writeWorkspaceMetadataDelta persists target as the workspace metadata when
 // before is the state it was changed from. It produces the same rows and
 // root document as writeWorkspaceMetadata(target) but only encodes, reads and
@@ -283,9 +368,24 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 		// The repair of initiative links adds to an initiative what a project
 		// says. That project's row is locked and read again here too.
 		basis := initiativeLinkBasisFrom(ctx)
+		var releases, pipelines map[string]releaseOrderEntry
+		for _, field := range changed {
+			switch field.name {
+			case "releases":
+				releases = changedReleaseOrder(&before, &after, field.name)
+			case "releasePipelines":
+				pipelines = changedReleaseOrder(&before, &after, field.name)
+			}
+		}
 		replaced, touched, err := s.rebaseMetadata(ctx, tx, workspace, &before, &after, changed, basis.records())
 		if err == nil {
 			err = basis.check(after.Projects)
+		}
+		if err == nil && pipelines != nil {
+			err = s.checkReleaseOrder(ctx, tx, workspace, "releasePipelines", pipelines)
+		}
+		if err == nil && releases != nil {
+			err = s.checkReleaseOrder(ctx, tx, workspace, "releases", releases)
 		}
 		if err == nil {
 			err = tx.holdExpectedAuthzEpoch(ctx)

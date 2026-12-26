@@ -529,3 +529,27 @@ func TestDeletedReleaseEditConflicts(t *testing.T) {
 		t.Fatalf("expected retry of the release edit, got %v (%v)", err, keys)
 	}
 }
+
+func TestReleaseOrderRechecksPositions(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	for _, field := range []string{"releases", "releasePipelines"} {
+		t.Run(field, func(t *testing.T) {
+			tx := beginFenceTx(t, f.SQLiteStore)
+			before := cloneCallbackInput(f.data)
+			after := cloneCallbackInput(before)
+			if field == "releases" {
+				journalScalePut(t, tx, workspace, field, "peer", domain.Release{ID: "peer", Position: 0})
+				after.Releases = append(after.Releases, domain.Release{ID: "local", Position: 0})
+			} else {
+				journalScalePut(t, tx, workspace, field, "peer", domain.ReleasePipeline{ID: "peer", Position: 0})
+				after.ReleasePipelines = append(after.ReleasePipelines, domain.ReleasePipeline{ID: "local", Position: 0})
+			}
+			_, err := f.writeWorkspaceMetadataDelta(t.Context(), tx, workspace, before, &after)
+			keys, ok := conflictedMetadataKeys(err)
+			if !ok || !slices.Contains(keys, metadataRecordKey{field, "peer"}) {
+				t.Fatalf("expected a retry with the peer position, got %v (%v)", err, keys)
+			}
+		})
+	}
+}

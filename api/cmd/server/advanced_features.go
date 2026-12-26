@@ -1916,19 +1916,20 @@ func (s *server) createRelease(w http.ResponseWriter, r *http.Request) {
 		data.Releases = append([]domain.Release{created}, data.Releases...)
 		data.ReleaseHistory = append(data.ReleaseHistory, domain.ReleaseHistory{ID: idgen.New("release_history_"), ReleaseID: created.ID, Actor: data.Viewer, Action: "created", Metadata: map[string]any{"name": created.Name}, CreatedAt: now})
 		appendAudit(data, "created", "release", created.ID, map[string]any{"name": created.Name})
+		// The scope already loaded every linked issue. Build the response
+		// before commit so a retry never depends on a second progress read.
+		if len(created.IssueIDs) > 0 {
+			projection := domain.Bootstrap{Workspace: data.Workspace, Issues: data.Issues, Releases: []domain.Release{created}}
+			if err := s.store.PopulateReleaseProgress(ctx, &projection); err != nil {
+				return "", err
+			}
+			created = projection.Releases[0]
+		}
 		return created.ID, nil
 	})
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "continuous pipelines create releases through CI/CD integrations")
 		return
-	}
-	if err == nil {
-		projection := domain.Bootstrap{Workspace: domain.Workspace{URLKey: workspaceKey(r)}, Releases: []domain.Release{created}}
-		if progressErr := s.store.PopulateReleaseProgress(r.Context(), &projection); progressErr != nil {
-			err = progressErr
-		} else {
-			created = projection.Releases[0]
-		}
 	}
 	respondMutation(w, err, http.StatusCreated, created)
 }

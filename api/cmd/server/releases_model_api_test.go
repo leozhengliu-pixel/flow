@@ -216,3 +216,32 @@ func TestReleasePipelineAndReleaseAPILifecycle(t *testing.T) {
 	}
 
 }
+
+func TestReleaseCreateUsesSelectedIssueStates(t *testing.T) {
+	f := scaleNewServerFixture(t, scaleServerStore(t))
+	workspace := f.data.Workspace.URLKey
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]string{"title": "Included", "teamId": f.data.Teams[0].ID}, workspace, http.StatusCreated)
+	committed, reread := false, false
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+		if strings.Contains(query, "INSERT INTO domain_events(") && len(args) > 1 && args[1] == "release.created" {
+			committed = true
+		}
+		if committed && strings.Contains(query, "SELECT i.id,i.state_type FROM issue_records") {
+			reread = true
+		}
+	})
+	raw, _ := json.Marshal(map[string]any{"name": "Selected", "issueIds": []string{issue.ID}})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, f.host.URL+"/api/releases", strings.NewReader(string(raw)))
+	r.Header.Set("X-Workspace-Key", workspace)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", f.host.URL)
+	for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	var got domain.Release
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.IssueCount != 1 || !committed || reread {
+		t.Fatalf("create status %d event=%v reread=%v: %s", w.Code, committed, reread, w.Body)
+	}
+}

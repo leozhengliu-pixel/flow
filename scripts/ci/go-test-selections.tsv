@@ -975,6 +975,7 @@ dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMember
 dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
+dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
 dialect	./cmd/server	TestReleaseSlugNormalization
@@ -3228,6 +3229,7 @@ dialect	./internal/store	TestRejectedPublicationKeepsBase
 dialect	./internal/store	TestRelationAdmissionRollbackAndRelease
 dialect	./internal/store	TestRelationProfileValidation
 dialect	./internal/store	TestReleaseKeyScalars
+dialect	./internal/store	TestReleaseOrderRechecksPositions
 dialect	./internal/store	TestReloadActualPolicyWarmStaleCancellation
 dialect	./internal/store	TestReloadInstallGoesAheadOfQueuedWriters
 dialect	./internal/store	TestReloadLargeNormalizationBase
