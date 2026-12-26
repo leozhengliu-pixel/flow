@@ -704,3 +704,31 @@ func TestBootstrapSessionImageFieldGrowth(t *testing.T) {
 		}
 	}
 }
+
+func TestBootstrapSessionImageContentDataPrefix(t *testing.T) {
+	builder, err := newMetadataLogicalBuilder(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer builder.Close()
+	for _, tc := range []struct {
+		raw  string
+		want error
+	}{
+		{"", io.ErrUnexpectedEOF}, {"{", io.ErrUnexpectedEOF}, {"{ ", io.ErrUnexpectedEOF},
+		{"nu", io.ErrUnexpectedEOF}, {"none", errMetadataCollectionJSON}, {"nullx", errMetadataCollectionJSON},
+		{`["a"]`, errMetadataCollectionJSON}, {` {"a":1}`, errMetadataCollectionJSON},
+		{"123", errMetadataCollectionJSON}, {`"a"`, errMetadataCollectionJSON},
+		{"{x}", errMetadataCollectionJSON}, {"{ 1}", errMetadataCollectionJSON},
+	} {
+		part := legacySessionJSONPart{strings.NewReader(tc.raw), 0, int64(len(tc.raw))}
+		node, err := builder.writeGenericJSONPart(reflect.TypeFor[map[string]any](), part, 512)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := omittedResourceBody{textField: "Content"}
+		if err := body.note(t.Context(), "ContentData", node); err != tc.want || body.present {
+			t.Errorf("input %q: present=%t err=%v, want %v", tc.raw, body.present, err, tc.want)
+		}
+	}
+}
