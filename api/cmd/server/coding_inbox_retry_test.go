@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,21 +36,24 @@ func (r *retryInboxStore) UndeliveredCodingInbox(ctx context.Context, id string)
 }
 
 func (r *retryInboxStore) UpdateCodingSession(ctx context.Context, workspace, id string, mutate func(*domain.CodingSession) error) (domain.CodingSession, error) {
-	if run := r.beforeSave; run != nil {
-		r.beforeSave = nil
-		run()
-	}
 	if r.saveErr != nil {
 		return domain.CodingSession{}, r.saveErr
 	}
 	return r.CoreStore.UpdateCodingSession(ctx, workspace, id, mutate)
 }
 
-func (r *retryInboxStore) EnqueueCodingInbox(ctx context.Context, workspace, id string, item coding.InboxItem) (int64, error) {
-	if r.enqueueErr != nil {
-		return 0, r.enqueueErr
+func (r *retryInboxStore) RestartCodingSession(ctx context.Context, session domain.CodingSession, item coding.InboxItem) (domain.CodingSession, error) {
+	if run := r.beforeSave; run != nil {
+		r.beforeSave = nil
+		run()
 	}
-	return r.CoreStore.EnqueueCodingInbox(ctx, workspace, id, item)
+	if r.saveErr != nil {
+		return session, r.saveErr
+	}
+	if r.enqueueErr != nil && item.Turn != nil {
+		return session, r.enqueueErr
+	}
+	return r.CoreStore.RestartCodingSession(ctx, session, item)
 }
 
 func (r *retryInboxStore) MarkCodingInboxDelivered(ctx context.Context, id string, seq int64, at time.Time) error {
@@ -89,6 +94,89 @@ func TestCodingInboxRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		return r, coding.NewService(coding.Options{Store: r, Workspaces: codingWorkspaces{f.service}}), id, seq
+	}
+	for _, action := range []string{"restart", "startOver", "rollback"} {
+		t.Run("atomic/"+action, func(t *testing.T) {
+			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
+			if err := r.MarkCodingInboxDelivered(ctx, id, seq, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			before, err := r.CodingSession(ctx, ws, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published atomic.Bool
+			repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type != "coding_session.updated" || event.AggregateID != id || published.Swap(true) {
+					return
+				}
+				items, err := r.UndeliveredCodingInbox(ctx, id)
+				if err != nil || len(items) == 0 || items[0].Turn == nil || items[0].Turn.Kind != coding.TurnRestart {
+					t.Errorf("first turn at publication: %+v %v", items, err)
+				}
+			})
+			defer repo.SetRealtimeSink(nil)
+			write, cancel := context.WithCancel(ctx)
+			defer cancel()
+			steps := 0
+			done := make(chan error, 1)
+			write = store.WithSQLStatementObserver(write, func(q string) {
+				if !strings.HasPrefix(q, "UPDATE coding_sessions SET") && !strings.HasPrefix(q, "INSERT INTO coding_session_inbox") {
+					return
+				}
+				steps++
+				if steps != 2 {
+					return
+				}
+				if action == "rollback" {
+					cancel()
+					return
+				}
+				// Submit a second tab's turn while the first write is still in progress.
+				inserting := make(chan struct{})
+				go func() {
+					follow := store.WithSQLStatementObserver(ctx, func(q string) {
+						if strings.HasPrefix(q, "INSERT INTO coding_session_inbox") {
+							select {
+							case <-inserting:
+							default:
+								close(inserting)
+							}
+						}
+					})
+					_, err := svc.Prompt(follow, ws, id, coding.PromptInput{ActivityID: "next", Prompt: "Follow up"})
+					done <- err
+				}()
+				select {
+				case <-inserting:
+				case err := <-done:
+					t.Fatalf("follow-up ended before insert: %v", err)
+				}
+			})
+			if action == "startOver" {
+				_, err = svc.StartOver(write, ws, id, f.data.Viewer.ID, "test-model")
+			} else {
+				_, err = svc.Restart(write, ws, id, f.data.Viewer.ID, false)
+			}
+			if steps < 2 {
+				t.Fatalf("expected both writes: %v", err)
+			}
+			if action == "rollback" {
+				after, readErr := r.CodingSession(ctx, ws, id)
+				n, countErr := r.PendingCodingTurns(ctx, id)
+				if err == nil || published.Load() || readErr != nil || countErr != nil || after.Version != before.Version || after.Phase != before.Phase || n != 0 {
+					t.Fatalf("rollback: save=%v published=%v read=%v count=%v phase=%s version=%d pending=%d", err, published.Load(), readErr, countErr, after.Phase, after.Version, n)
+				}
+				return
+			}
+			if followErr := <-done; err != nil || followErr != nil || !published.Load() {
+				t.Fatalf("restart=%v follow-up=%v published=%v", err, followErr, published.Load())
+			}
+			items, err := r.UndeliveredCodingInbox(ctx, id)
+			if err != nil || len(items) != 2 || items[0].Turn == nil || items[0].Turn.Kind != coding.TurnRestart || items[1].Turn == nil || items[1].Turn.ID != "next" {
+				t.Fatalf("turn order: %+v %v", items, err)
+			}
+		})
 	}
 	for _, phase := range []domain.CodingSessionPhase{domain.CodingPhaseStarting, domain.CodingPhaseIdle} {
 		t.Run(string(phase), func(t *testing.T) {
@@ -221,11 +309,22 @@ func TestCodingInboxRetry(t *testing.T) {
 			t.Fatalf("pending after changed turn: %d %v", n, err)
 		}
 	})
-	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure", "rejectedStartOver", "retryEmptyQueue", "legacyRestart", "restartAfterFirstPage"} {
+	for _, action := range []string{"restartAfterFailure", "startOverAfterFailure", "rejectedStartOver", "retryEmptyQueue", "legacyRestart", "restartAfterFirstPage", "latestAfterFirstPage"} {
 		t.Run(action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)
 			if err := r.MarkCodingInboxDelivered(ctx, id, seq, time.Now()); err != nil {
 				t.Fatal(err)
+			}
+			if action == "restartAfterFirstPage" || action == "latestAfterFirstPage" {
+				for range 199 {
+					signal, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxSignal, Signal: "continue"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := r.MarkCodingInboxDelivered(ctx, id, signal, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			latest := &coding.Turn{ID: "latest", Prompt: "Check the release"}
 			last, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxTurn, Turn: latest})
@@ -242,6 +341,15 @@ func TestCodingInboxRetry(t *testing.T) {
 					t.Fatalf("pending restart: %+v %v", items, err)
 				}
 				return *items[0].Turn
+			}
+			if action == "latestAfterFirstPage" {
+				if _, err := svc.Restart(ctx, ws, id, f.data.Viewer.ID, false); err != nil {
+					t.Fatal(err)
+				}
+				if got := pending(); got.Prompt != latest.Prompt {
+					t.Fatalf("latest turn: %+v", got)
+				}
+				return
 			}
 			if action == "retryEmptyQueue" {
 				r.saveErr = errors.New("session save failed")
@@ -275,17 +383,6 @@ func TestCodingInboxRetry(t *testing.T) {
 			if action == "legacyRestart" {
 				restart.ID = "turn_" + coding.NewID()
 			}
-			if action == "restartAfterFirstPage" {
-				for range 198 {
-					signal, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxSignal, Signal: "continue"})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := r.MarkCodingInboxDelivered(ctx, id, signal, time.Now()); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
 			if _, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxTurn, Turn: &restart}); err != nil {
 				t.Fatal(err)
 			}
@@ -302,6 +399,20 @@ func TestCodingInboxRetry(t *testing.T) {
 					t.Fatalf("failed save changed restart: %+v", got)
 				}
 				r.saveErr = nil
+				write, cancel := context.WithCancel(ctx)
+				defer cancel()
+				write = store.WithSQLStatementObserver(write, func(q string) {
+					if strings.HasPrefix(q, "UPDATE coding_sessions SET") {
+						cancel()
+					}
+				})
+				if _, err := svc.StartOver(write, ws, id, f.data.Viewer.ID, "test-model"); err == nil {
+					t.Fatal("expected canceled session write")
+				}
+				after, err := r.CodingSession(ctx, ws, id)
+				if got := pending(); err != nil || after.Version != session.Version || got.ID != before.ID || got.Prompt != before.Prompt {
+					t.Fatalf("replacement rollback: version=%d turn=%+v err=%v", after.Version, got, err)
+				}
 			}
 			if action == "rejectedStartOver" {
 				r.beforeSave = func() {

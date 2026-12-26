@@ -160,8 +160,8 @@ export class FlowRuntimeClient {
   }
 
   /** One operation of the run's delegated-run guard (run-guard.ts, api/cmd/server/agent_runtime_guard.go). */
-  guard(runId: string, request: GuardRequest) {
-    return this.call<GuardResponse>('POST', `/runs/${encodeURIComponent(runId)}/guard`, request)
+  guard(runId: string, request: GuardRequest, signal?: AbortSignal) {
+    return this.call<GuardResponse>('POST', `/runs/${encodeURIComponent(runId)}/guard`, request, signal)
   }
 
   complete(runId: string, status: RunStatus, extra: { error?: string; usage?: unknown } = {}, signal?: AbortSignal) {

@@ -91,6 +91,8 @@ type workerLoopState struct {
 	Output        string                  `json:"output,omitempty"`
 	Final         bool                    `json:"final,omitempty"`
 	Nudged        bool                    `json:"nudged,omitempty"`
+	FinishRound   int                     `json:"finishRound,omitempty"`
+	FinishNudge   string                  `json:"finishNudge,omitempty"`
 	Finished      bool                    `json:"finished,omitempty"`
 	// Ending is how the agent stopped without finishing (loopRunEnding).
 	EndReason  string `json:"endReason,omitempty"`
@@ -101,11 +103,17 @@ type workerLoopState struct {
 }
 
 func (s *server) workerLoopStateOf(ctx context.Context, runID string) workerLoopState {
-	var state workerLoopState
-	if raw, _, found, err := s.agentRunStateOf(ctx, runID, workerLoopStateKey); err == nil && found {
-		_ = json.Unmarshal(raw, &state)
-	}
+	state, _ := s.readWorkerLoopState(ctx, runID)
 	return state
+}
+
+func (s *server) readWorkerLoopState(ctx context.Context, runID string) (workerLoopState, error) {
+	var state workerLoopState
+	raw, _, found, err := s.agentRunStateOf(ctx, runID, workerLoopStateKey)
+	if err == nil && found {
+		err = json.Unmarshal(raw, &state)
+	}
+	return state, err
 }
 
 func (s *server) updateWorkerLoopState(ctx context.Context, run store.AgentRun, change func(*workerLoopState)) (workerLoopState, error) {
@@ -428,15 +436,30 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 	if err != nil {
 		return response, err
 	}
-	state := s.workerLoopStateOf(ctx, run.ID)
+	state, err := s.readWorkerLoopState(ctx, run.ID)
+	if err != nil {
+		return response, err
+	}
 	if state.FailReason != "" {
 		response.Error = state.FailMessage
 		return response, nil
 	}
+	// A repeated finish returns the saved answer without appending the text again.
+	if state.Finished {
+		response.Reply = state.Output
+		return response, nil
+	}
+	if input.Round > 0 && state.FinishRound == input.Round {
+		response.Nudge = state.FinishNudge
+		return response, nil
+	}
 	if state.RecoveryNudge != "" {
 		response.Nudge = state.RecoveryNudge
-		s.updateWorkerLoopState(ctx, run, func(state *workerLoopState) { state.RecoveryNudge = "" })
-		return response, nil
+		_, err = s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
+			stored.RecoveryNudge = ""
+			stored.FinishRound, stored.FinishNudge = input.Round, response.Nudge
+		})
+		return response, err
 	}
 	final := state.Final || input.Phase == "turnLimit"
 	text := strings.TrimSpace(input.Text)
@@ -474,12 +497,16 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 		state.EndReason, state.EndMessage = rec.ending.reason, rec.ending.message
 	}
 	state.Finished = nudge == ""
+	state.FinishRound, state.FinishNudge = input.Round, nudge
 	rec.save(true)
-	s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
+	_, err = s.updateWorkerLoopState(ctx, run, func(stored *workerLoopState) {
 		toolCalls := stored.ToolCalls
 		*stored = state
 		stored.ToolCalls = max(stored.ToolCalls, toolCalls)
 	})
+	if err != nil {
+		return response, err
+	}
 	if nudge != "" {
 		response.Nudge = nudge
 		return response, nil

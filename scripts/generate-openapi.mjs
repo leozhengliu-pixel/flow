@@ -137,7 +137,7 @@ for (const action of ['suspend', 'resume']) {
 }
 paths['/api/identity-providers/{id}/verify'].post.responses[409] = restError('The provider changed during verification. Verify it again.')
 const workflowRun = { type: 'object', properties: {
-  attempt: { type: 'integer', description: 'History number across runs.' },
+  attempt: { type: 'integer', description: 'A targeted retry increments the last attempt for its occurrence. Different occurrences can share the same attempt number.' },
   output: { type: 'object', additionalProperties: { type: 'string' }, properties: {
     occurrenceId: { type: 'string', description: 'Groups retries of the same occurrence. Older runs can omit this field.' },
     occurrenceAttempt: { type: 'string', description: 'Attempt number for this occurrence on failure, starting at 1.' },

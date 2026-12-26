@@ -152,6 +152,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
         onRejected: () => session?.stop(),
       })
       : loop ? new ChatActivityPoster(activity => client.activity(run.id, activity), { onError }) : undefined
+  let finishRound = 0
   session = worker.session({
     sessionId: run.sessionId,
     flowToken: token,
@@ -159,6 +160,11 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     attempt: run.attempts,
     heldCalls: chat?.heldCalls ?? thread?.heldCalls,
     guard: async request => {
+      if (loop && request.op === 'finish') {
+        const finish = { ...request, round: ++finishRound }
+        const saved = await retry(() => withinLease(signal => client.guard(run.id, finish, signal)), true)
+        return saved ?? { enabled: true, codingDue: false, decisionRound: -1, error: 'The loop result could not be confirmed.' }
+      }
       if (loop && request.op === 'model') await poster?.drain()
       return client.guard(run.id, request)
     },

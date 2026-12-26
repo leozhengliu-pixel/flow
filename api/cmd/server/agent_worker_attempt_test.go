@@ -277,6 +277,50 @@ func TestWorkerLoopActivityRetriesRecordRead(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopFinishRequiresSavedState(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, run := claimedWorkerLoop(t, repo)
+		info, _ := workerLoopInfo(run)
+		const text = "Checked the report."
+		failed := false
+		write := store.WithSQLStatementObserver(ctx, func(q string) {
+			if !failed && (strings.HasPrefix(q, "INSERT INTO agent_run_states") || strings.HasPrefix(q, "UPDATE agent_run_states") || strings.Contains(q, "STRAIGHT_JOIN agent_run_states")) {
+				failed = true
+				record, err := repo.LoopRun(ctx, run.WorkspaceKey, run.SessionID)
+				if err != nil || record.Output != text {
+					t.Fatalf("output before state save: %q %v", record.Output, err)
+				}
+				if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunCanceled}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		got, err := h.s.workerLoopGuardOp(write, run, info, workerRunGuardRequest{Op: "finish", Phase: "turnLimit", Text: text})
+		if !failed || !errors.Is(err, store.ErrAgentRunLeaseLost) || got.Reply != "" {
+			t.Fatalf("finish after loss: saved=%v response=%+v err=%v", failed, got, err)
+		}
+	}
+}
+
+func TestWorkerLoopFinishReplay(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, run := claimedWorkerLoop(t, repo)
+		for i, text := range []string{"Checked the report.", "Report ready."} {
+			request := map[string]any{"op": "finish", "phase": "reply", "round": i + 1, "text": text}
+			first := h.guard(t, run, request)
+			again := h.guard(t, run, request)
+			if first != again || i == 0 && first.Nudge == "" || i == 1 && first.Reply != "Checked the report.\n\nReport ready." {
+				t.Fatalf("finish %d: %+v then %+v", i, first, again)
+			}
+		}
+		state := h.s.workerLoopStateOf(t.Context(), run.ID)
+		if !state.Finished || state.Corrections != 1 || state.Output != "Checked the report.\n\nReport ready." {
+			t.Fatalf("saved finish: %+v", state)
+		}
+	}
+}
+
 func TestWorkerLoopToolBudgetChecksHeldAttempt(t *testing.T) {
 	for _, stage := range []string{"before count", "before cancel"} {
 		t.Run(stage, func(t *testing.T) {
