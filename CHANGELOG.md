@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After an interrupted round, personal chat messages and direct replies go first. Waiting to send keeps the original retry deadline.
 - Personal chat notifications check the account link before each send and leave disconnected accounts unlinked.
 - Issue filters and loop output analysis distinguish temporary role lookup failures from policy refusals.
 - Invitation preview, acceptance and resend report temporary database lookup failures.

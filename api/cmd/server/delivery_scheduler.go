@@ -215,6 +215,12 @@ func (s *server) runChatWorkerTick(ctx context.Context, tick func(context.Contex
 	if err != nil {
 		return err
 	}
+	s.chatInterrupted.Range(func(key, _ any) bool {
+		if !slices.Contains(keys, key.(string)) {
+			s.chatInterrupted.Delete(key)
+		}
+		return true
+	})
 	s.sweepChatIntegrations(ctx, keys, tick)
 	return nil
 }

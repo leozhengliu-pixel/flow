@@ -937,3 +937,126 @@ func TestChatPersonalLegacyIdentityState(t *testing.T) {
 		}
 	}
 }
+
+func TestChatPersonalTurnAcrossShortTicks(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	chatPersonalNotify(t, f, f.identity.UserID, "turn", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(t.Context(), db.key)
+	payload, _ := json.Marshal(chatNotificationJob{BindingID: f.binding.ID, BindingScope: "old"})
+	for i, kind := range []string{"card", "card", "card", "notification"} {
+		id := store.ChatRecordID(f.record.ConnectionID, fmt.Sprint(i))
+		if ok, err := db.repo.EnqueueChatJob(t.Context(), domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: kind, DedupKey: id, Payload: payload}); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	for i, want := range []string{"inbound card", "personal personal dm_reply inbound card card card notification notification", "inbound card notification personal dm_reply"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var kinds []string
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT id,connection_id,dedup_key,payload,status,attempts") {
+				kinds = append(kinds, args[1].(string))
+			}
+			if i == 0 && len(kinds) == 2 && strings.HasPrefix(q, "UPDATE chat_jobs SET status='failed'") {
+				cancel()
+			}
+		})
+		err := f.s.processChatJobs(ctx, db.key)
+		cancel()
+		if strings.Join(kinds, " ") != want || i == 0 && !errors.Is(err, context.Canceled) || i > 0 && err != nil {
+			t.Fatalf("round %d order %v error %v", i, kinds, err)
+		}
+		if d, _ := chatPersonalDelivery(t, f, "turn"); i == 1 && (d.Status != "delivered" || len(f.sent) != 1) {
+			t.Fatal("personal delivery", d.Status, len(f.sent))
+		}
+	}
+}
+
+func TestChatPersonalDeferredAttempt(t *testing.T) {
+	for _, mode := range []string{"rate", "memory", "canceled", "posted", "claim deadline", "send deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue := personalNoticeFixture(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			chatPersonalNotify(t, f, f.identity.UserID, "defer", "assignments", issue.ID)
+			d, _ := chatPersonalDelivery(t, f, "defer")
+			at := time.Now().UTC()
+			if mode == "claim deadline" {
+				at = at.Add(-21 * time.Minute)
+			}
+			id := store.PersonalChatJobID(d.ID, at)
+			raw, _ := json.Marshal(chatPersonalJob{WorkspaceID: db.workspaceID, DeliveryID: d.ID, NotificationID: d.NotificationID, UserID: d.RecipientID, OpenID: f.identity.OpenID})
+			personalCheck(t, db.repo.ClaimPersonalChatDelivery(ctx, d, domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatPersonalJobKind, DedupKey: id, Payload: raw, RunAt: at}))
+			job := personalClaim(t, db, time.Now().Add(time.Second))
+			for range 7 {
+				job = personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+			}
+			var release func()
+			var until time.Time
+			transport := http.DefaultTransport
+			switch mode {
+			case "rate", "claim deadline", "send deadline":
+				if mode == "send deadline" {
+					_, err := db.repo.ChatMessageRetryDeadline(ctx, id, chatKey(id, "personal")[:32], at.Add(-55*time.Minute+30*time.Second))
+					personalCheck(t, err)
+				}
+				scope := store.ChatRecordID("rate", f.record.Provider, f.record.AppID, f.record.TenantKey)
+				until = time.Now().Add(time.Minute).Truncate(time.Millisecond)
+				_, err := db.repo.ReserveChatRequest(ctx, scope, time.Minute, time.Now())
+				personalCheck(t, err)
+			case "canceled":
+				ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+					if strings.Contains(q, "FROM chat_jobs WHERE id=? AND workspace_key=? AND kind='personal'") {
+						cancel()
+					}
+				})
+			case "memory", "posted":
+				if mode == "memory" {
+					view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(ctx, db.key)
+					personalCheck(t, err)
+					f.s.store = view
+				}
+				mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+					res, err := transport.RoundTrip(r)
+					if mode == "memory" && strings.Contains(r.URL.Path, "tenant_access_token") {
+						var holdErr error
+						release, holdErr = f.s.store.HoldMetadataReadWorkForTesting(f.s.store.MetadataWorkReadRoomForTesting())
+						personalCheck(t, holdErr)
+					}
+					if mode == "posted" && err == nil && strings.HasSuffix(r.URL.Path, "/im/v1/messages") {
+						res.StatusCode = 503
+					}
+					return res, err
+				})
+			}
+			personalCheck(t, f.s.processChatClaimedJob(ctx, job))
+			if release != nil {
+				release()
+			}
+			f.s.store = db.repo
+			http.DefaultTransport = transport
+			d, _ = chatPersonalDelivery(t, f, "defer")
+			if mode == "posted" || strings.HasSuffix(mode, "deadline") {
+				if d.Status != "failed" || (mode == "posted") != (len(f.sent) == 1) || len(f.sent) > 1 {
+					t.Fatal("last post", d.Status, len(f.sent))
+				}
+				return
+			}
+			if mode == "memory" && release == nil || mode == "canceled" && ctx.Err() == nil {
+				t.Fatal("missing final send check")
+			}
+			if d.Status != "delivering" || d.Attempts != 0 || len(f.sent) != 0 {
+				t.Fatal("deferral", d.Status, d.Attempts, len(f.sent))
+			}
+			next := personalClaim(t, db, job.LeaseUntil.Add(time.Second))
+			if next.Attempts != 8 || next.RunAt.Before(until) {
+				t.Fatal("next attempt", next.Attempts, next.RunAt, until)
+			}
+			if mode != "rate" {
+				personalCheck(t, f.s.processChatClaimedJob(t.Context(), next))
+				if d, _ := chatPersonalDelivery(t, f, "defer"); d.Status != "delivered" || len(f.sent) != 1 {
+					t.Fatal("after deferral", d.Status, len(f.sent))
+				}
+			}
+		})
+	}
+}

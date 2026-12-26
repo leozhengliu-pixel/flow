@@ -634,7 +634,7 @@ func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string,
 	claimed := []domain.ChatJob{}
 	for _, item := range candidates {
 		lease := now.Add(time.Minute).UnixMilli()
-		result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='processing',attempts=attempts+1,lease_until=? WHERE id=? AND workspace_key=? AND attempts=? AND (status='pending' OR (status='processing' AND lease_until<=?))`, lease, item.ID, workspace, item.Attempts, now.UnixMilli())
+		result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status='processing',attempts=attempts+1,lease_until=? WHERE id=? AND workspace_key=? AND attempts=? AND run_at<=? AND (status='pending' OR (status='processing' AND lease_until<=?))`, lease, item.ID, workspace, item.Attempts, now.UnixMilli(), now.UnixMilli())
 		if err != nil {
 			return nil, err
 		}
@@ -649,11 +649,31 @@ func (s *SQLiteStore) ClaimChatJobs(ctx context.Context, workspace, kind string,
 	return claimed, nil
 }
 
-func (s *SQLiteStore) FinishChatJob(ctx context.Context, item domain.ChatJob, status string, runAt time.Time, lastError string) error {
-	if status != "pending" && status != "completed" && status != "failed" {
-		return ErrIssueQuery
+// Seven waits of 10, 20, …, 640 seconds plus the same jitter on each wait.
+func (s *SQLiteStore) PersonalChatDeadline(ctx context.Context, job domain.ChatJob, id, uuid string) (time.Time, error) {
+	var claimed string
+	var limit sql.NullInt64
+	filter, args := s.deliveryOwnerFilter(ctx, job.WorkspaceKey, []any{uuid + ":" + job.ID, job.WorkspaceKey, id})
+	err := s.db.QueryRowContext(ctx, `SELECT `+s.jsonText("data", "updatedAt")+`,(SELECT next_at FROM chat_request_limits WHERE scope_key=?)
+		FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND resource_id='' AND id=?`+filter, args...).Scan(&claimed, &limit)
+	if err != nil {
+		return time.Time{}, err
 	}
-	if item.Attempts >= 8 && status == "pending" && item.Kind != "dm_reply" {
+	at, err := time.Parse(time.RFC3339Nano, claimed)
+	until := at.Add((1270 + 7*time.Duration(job.ID[len(job.ID)-1]%5)) * time.Second)
+	if limit.Valid && time.UnixMilli(limit.Int64).Before(until) {
+		until = time.UnixMilli(limit.Int64)
+	}
+	return until, err
+}
+
+func (s *SQLiteStore) FinishChatJob(ctx context.Context, item domain.ChatJob, status string, runAt time.Time, lastError string) error {
+	attempt := ""
+	if status == "deferred" && item.Kind == "personal" && item.Attempts > 0 {
+		status, lastError, attempt = "pending", item.LastError, ",attempts=attempts-1"
+	} else if status != "pending" && status != "completed" && status != "failed" {
+		return ErrIssueQuery
+	} else if item.Attempts >= 8 && status == "pending" && item.Kind != "dm_reply" {
 		status = "failed"
 	}
 	if status != "pending" {
@@ -661,7 +681,7 @@ func (s *SQLiteStore) FinishChatJob(ctx context.Context, item domain.ChatJob, st
 	}
 	lastError = storableText(lastError, 1000) // VARCHAR(1000); bytes <= characters
 	filter, args := s.deliveryOwnerFilter(ctx, item.WorkspaceKey, []any{status, runAt.UnixMilli(), lastError, item.ID, item.WorkspaceKey, item.ConnectionID, item.LeaseUntil.UnixMilli(), item.Attempts})
-	result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status=?,run_at=?,lease_until=0,last_error=? WHERE id=? AND workspace_key=? AND connection_id=? AND status='processing' AND lease_until=? AND attempts=?`+filter, args...)
+	result, err := s.db.ExecContext(ctx, `UPDATE chat_jobs SET status=?,run_at=?,lease_until=0,last_error=?`+attempt+` WHERE id=? AND workspace_key=? AND connection_id=? AND status='processing' AND lease_until=? AND attempts=?`+filter, args...)
 	if err != nil {
 		return err
 	}

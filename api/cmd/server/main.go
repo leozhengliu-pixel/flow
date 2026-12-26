@@ -104,6 +104,7 @@ type server struct {
 	reviewImportLimits             *reviewImportLimits // per-run bounds of the pull/merge request import (nil: defaults; review_import.go)
 	workflowSchedulerStarted       atomic.Bool
 	deliverySchedulerStarted       atomic.Bool
+	chatInterrupted                sync.Map // workspace keys with an unfinished chat round
 	notificationEmailPending       atomic.Bool
 	notificationEmailQueue         []string // distinct workspace keys, guarded by deliverySchedulerMu
 	settingsLastSweep              atomic.Int64
