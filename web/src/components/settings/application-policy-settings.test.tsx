@@ -63,23 +63,22 @@ describe('application settings behavior', () => {
     fireEvent.submit(url.closest('form')!);
     await waitFor(() => expect(screen.queryByLabelText('Connector URL')).not.toBeInTheDocument());
     expect(paths).toEqual(['/api/application-policies', '/api/application-policies']);
-    const retry = request.mock.calls.filter(([, init]) => init?.method === 'PUT')[1][1];
-    const first = request.mock.calls.find(([, init]) => init?.method === 'PUT')![1];
-    expect(JSON.parse(retry.body).id).toMatch(/^mcp_.+/);
-    expect(JSON.parse(retry.body).id).not.toBe(JSON.parse(first.body).id);
-    expect(JSON.parse(retry.body)).not.toHaveProperty('headers');
+    const [refused, retry] = request.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([, init]) => JSON.parse(init.body));
+    expect(retry.id).toMatch(/^mcp_.+/);
+    expect(retry.id).not.toBe(refused.id);
+    expect(retry).not.toHaveProperty('headers');
   });
-  it('reuses the registration ID without headers', async () => {
+  it.each([Error, TypeError])('retries a headerless registration with the same ID after %s', async (Failure) => {
     const ids: string[] = [];
-    const close = vi.fn();
     request.mockImplementation(async (path: string, init: RequestInit) => {
       expect(path).toBe('/api/application-policies');
-      const { id, headers } = JSON.parse(String(init.body));
-      expect(headers).toBeUndefined();
-      ids.push(id);
-      if (ids.length === 1) throw new TypeError('Save interrupted');
-      return { id };
+      const body = JSON.parse(String(init.body));
+      expect(body).not.toHaveProperty('headers');
+      ids.push(body.id);
+      if (ids.length === 1) throw new Failure('Save interrupted');
+      return { id: body.id };
     });
+    const close = vi.fn();
     render(<ConnectorDialog initial={{ name: '', url: 'https://example.test/mcp' }} admin={false} onSaved={async () => {}} onClose={close} />);
     const form = screen.getByLabelText('Connector URL').closest('form')!;
     fireEvent.submit(form);

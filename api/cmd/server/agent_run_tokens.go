@@ -250,6 +250,7 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 	}
 	var batch batchDeleteResult
 	batchCtx := batch.withIssueReceipts(r.Context(), name, ids)
+	defer batch.recordAgentOutcomes(name)
 	refs := []agentRunChangeRef{}
 	for _, id := range ids {
 		if batch.alreadyDeleted(id) {
@@ -276,21 +277,27 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		}
 	}
 	receipt, err := batch.receipt()
-	if batch.record != nil {
-		for _, item := range batch.items {
-			raw, _ := json.Marshal(item)
-			batch.record(agentWriteOutcomeFor(name, domain.AgentToolCall{Result: raw}, agentWriteSucceeded, ""))
-		}
-		for _, failure := range batch.failures {
-			if !slices.Contains(batch.unconfirmed, failure["id"]) {
-				batch.record(agentWriteOutcome{Tool: name, Target: agentClip(failure["id"], 200), Status: agentWriteFailed, Reason: agentClip(failure["error"], 2000)})
-			}
-		}
-	}
 	if err != nil {
 		return nil, nil, err
 	}
 	return receipt, refs, nil
+}
+
+func (batch *batchDeleteResult) recordAgentOutcomes(name string) {
+	if batch.record == nil {
+		return
+	}
+	// An interrupted batch may not have built its receipt yet.
+	batch.resolveIssueRefusals()
+	for _, item := range batch.items {
+		raw, _ := json.Marshal(item)
+		batch.record(agentWriteOutcomeFor(name, domain.AgentToolCall{Result: raw}, agentWriteSucceeded, ""))
+	}
+	for _, failure := range batch.failures {
+		if !slices.Contains(batch.unconfirmed, failure["id"]) {
+			batch.record(agentWriteOutcome{Tool: name, Target: agentClip(failure["id"], 200), Status: agentWriteFailed, Reason: agentClip(failure["error"], 2000)})
+		}
+	}
 }
 
 func (s *server) markAgentRunWrite(ctx context.Context, run store.AgentRun) error {
