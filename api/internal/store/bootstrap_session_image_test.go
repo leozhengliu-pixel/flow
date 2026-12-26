@@ -177,7 +177,9 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				data.TeamSettings = make(map[string]domain.TeamSettings)
 				for i := range 78 {
 					id := strconv.Itoa(i)
-					data.TeamSettings[id] = domain.TeamSettings{TeamID: id, Timezone: "America/Los_Angeles"}
+					data.TeamSettings[id] = domain.TeamSettings{
+						TeamID: id, Timezone: "America/Los_Angeles", TriageActionUserIDs: []string{"owner", "member"},
+					}
 				}
 			case "importJobs":
 				rows := make([]map[string]string, 2300)
@@ -283,8 +285,8 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 					checkWork(0, 0, 0)
 					return
 				}
-				if node.size < coldDecodeElementMinBytes || prior.bytes > residentImageIncrementalBytes {
-					t.Fatal("expected a large settings frame with a small decoded value")
+				if node.size < coldDecodeElementMinBytes || node.cost <= residentImageIncrementalBytes || prior.bytes > residentImageIncrementalBytes {
+					t.Fatalf("expected small decoded settings, got frame %d, logical cost %d, decoded %d", node.size, node.cost, prior.bytes)
 				}
 				if got == nil || got.sessionStamp != newer.Stamp() || !reflect.DeepEqual(got.fields[i].value.Interface(), reflect.ValueOf(next).Field(i).Interface()) {
 					t.Fatal("expected the updated settings in a shared patch")
