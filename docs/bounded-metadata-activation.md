@@ -13,7 +13,8 @@ Use the same stop and start order for each version.
 
 1. Check [requirements](#prerequisites) and [settings](#upgrade-settings).
    Rehearse on an [isolated copy](#backup-and-recovery). Ask users to finish
-   saves and copy any [waiting coding messages](#what-users-notice).
+   saves and, if upgrading from the old shared queue, copy any
+   [waiting coding messages](#what-users-notice).
 2. Pause incoming traffic and scheduled jobs. [Drain the workers and stop every old server](#what-to-stop).
    Back up the database, uploads and offloaded content together.
 3. On MySQL, check [permissions and triggers](#mysql-without-trigger-authority) before migration.
@@ -54,10 +55,12 @@ Use the same stop and start order for each version.
 
 ### What users notice
 
-The new page keeps a separate [coding message queue](coding-sessions-operations.md#upgrades)
-for each viewer. It won't send messages left in the old browser queue.
-Copy waiting text before reloading or signing out. Check the conversation
-afterwards and resend only missing messages with their files.
+If your version shares a [coding message queue](coding-sessions-operations.md#upgrades)
+across viewers in the same browser, copy waiting text before reloading or
+signing out. Flow won't send messages from that older queue. Versions with
+a separate queue for each viewer keep sending waiting messages when the agent
+is idle. After upgrading, check both the conversation and the waiting queue.
+Resend a message with its files only if it appears in neither place.
 
 Sign in again if a workspace's session limit has expired. Longer limits
 (such as 90 days) apply to new sessions. A first sign-in that creates an account through an identity provider

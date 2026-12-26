@@ -13,7 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - With Helm, use `Recreate` for both upgrades and rollbacks.
 - On startup, Flow checks the PostgreSQL index for projects that link to documents. If Flow cannot create it, document saves still work and Flow logs a warning.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
-- Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
+- If you’re upgrading from the old coding queue shared by viewers, copy waiting messages first. Flow won’t send messages from that queue. Check both the conversation and the waiting queue before resending anything.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
 - Import recovery skips idle workspaces and waits longer between failed attempts. Scheduled webhook checks now retry on the next minute’s pass.
