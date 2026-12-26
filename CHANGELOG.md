@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
 - Chat keeps a separate Undo and Restore result for each deleted issue across successive batches.
+- Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
 - Cleanup continues through expired personal data archives and retries failed deletions on the next pass.
