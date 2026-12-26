@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -230,7 +231,7 @@ func TestDesktopAcknowledgementConflict(t *testing.T) {
 	ws := f.data.Workspace.URLKey
 	desktopAckSeed(t, f.scalePlatformFixture, f.data.Viewer.ID)
 	before := desktopAckRows(t, f.repository, ws)
-	var want string
+	var want map[string]any
 	for _, legacy := range []bool{true, false} {
 		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
 			var commits, selections atomic.Int32
@@ -247,10 +248,16 @@ func TestDesktopAcknowledgementConflict(t *testing.T) {
 			if commits.Load() < 2 || !legacy && selections.Load() < 2 || w.Code != http.StatusConflict || w.Header().Get("Retry-After") != "" {
 				t.Fatalf("commits=%d selections=%d status=%d retry=%q", commits.Load(), selections.Load(), w.Code, w.Header().Get("Retry-After"))
 			}
+			var answer map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			// Every request has its own ID.
+			delete(answer, "requestId")
 			if legacy {
-				want = w.Body.String()
-			} else if w.Body.String() != want {
-				t.Fatalf("conflict response = %q, installed writer = %q", w.Body.String(), want)
+				want = answer
+			} else if !reflect.DeepEqual(answer, want) {
+				t.Fatalf("conflict response = %v, installed writer = %v", answer, want)
 			}
 			if !reflect.DeepEqual(before, desktopAckRows(t, f.repository, ws)) {
 				t.Fatal("conflicting acknowledgement changed rows")
