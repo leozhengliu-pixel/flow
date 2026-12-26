@@ -307,6 +307,7 @@ func TestLoadRigBacklogSchedule(t *testing.T) {
 		run, stop := context.WithCancel(t.Context())
 		b.startMidpoint(run, start, duration)
 		time.Sleep(duration)
+		synctest.Wait() // Finish recording the midpoint before the next checkpoint.
 		stop()
 		time.Sleep(time.Second)
 		after := time.Now()

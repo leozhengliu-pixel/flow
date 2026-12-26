@@ -500,7 +500,10 @@ func TestChatDirectMessageAttachmentsBecomeChatAttachments(t *testing.T) {
 	if first.Content != "What is in this screenshot?" || len(first.Attachments) != 1 || first.Attachments[0].ContentType != "image/png" || !strings.HasPrefix(first.Attachments[0].URL, "/uploads/agent_attachment_") {
 		t.Fatalf("image attachment: %+v", first)
 	}
-	if !strings.Contains(strings.Join(f.inputs, ""), "data:image/png;base64") {
+	f.mu.Lock()
+	inputs := strings.Join(f.inputs, "")
+	f.mu.Unlock()
+	if !strings.Contains(inputs, "data:image/png;base64") {
 		t.Fatal("the image did not reach the model")
 	}
 	// A text file in the same thread.
