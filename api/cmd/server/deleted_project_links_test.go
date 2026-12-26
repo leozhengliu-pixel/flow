@@ -403,3 +403,28 @@ func TestReleaseLinksOnIssueAndTimestampEdits(t *testing.T) {
 		t.Error("expected both projects and both issues in storage")
 	}
 }
+
+func TestProjectEditClearsLastLiveLink(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	first, last := f.project(t, "First", f.public), f.project(t, "Last", f.public)
+	gone := f.project(t, "Deleted", f.public)
+	id := f.initiative(t, map[string]any{"name": "Launch", "projectIds": []string{first, gone, last}})
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/projects/"+gone, nil, f.key, http.StatusNoContent)
+	f.patch(t, "/api/initiatives/"+id, map[string]any{"projectIds": []string{first, last}})
+	check := func(data domain.Bootstrap, want ...string) {
+		t.Helper()
+		item, err := initiativeByID(&data, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(item.ProjectIDs, want) {
+			t.Fatalf("initiative projects %v, want %v", item.ProjectIDs, want)
+		}
+	}
+	check(f.storedLinks(t), first, gone, last)
+	f.patch(t, "/api/projects/"+first, map[string]any{"initiatives": []string{}})
+	check(f.storedLinks(t), gone, last)
+	f.patch(t, "/api/projects/"+last, map[string]any{"initiatives": []string{}})
+	check(f.storedLinks(t))
+	check(f.bootstrap(t))
+}

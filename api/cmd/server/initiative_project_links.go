@@ -39,6 +39,9 @@ func linkProjectInitiatives(data *domain.Bootstrap, project *domain.Project, sto
 			initiative.ProjectIDs = append(ids, project.ID)
 		} else {
 			initiative.ProjectIDs = removeString(ids, project.ID)
+			if len(initiative.ProjectIDs) > 0 && !slices.ContainsFunc(data.Projects, func(p domain.Project) bool { return slices.Contains(initiative.ProjectIDs, p.ID) }) {
+				initiative.ProjectIDs = []string{}
+			}
 		}
 	}
 }

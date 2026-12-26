@@ -73,6 +73,11 @@ func legacyPortfolioRecords(ctx context.Context, data domain.Bootstrap, event st
 			for _, initiative := range data.Initiatives {
 				if slices.Contains(linked, initiative.ID) {
 					write("initiatives", initiative.ID)
+					if slices.Contains(initiative.ProjectIDs, profile.ref) && !slices.Contains(input.Initiatives, initiative.ID) {
+						for _, id := range initiative.ProjectIDs {
+							read("projects", id)
+						}
+					}
 				}
 			}
 		}

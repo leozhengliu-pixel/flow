@@ -868,6 +868,7 @@ dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
 dialect	./cmd/server	TestProjectDirectoryRecoversPeerWrites
 dialect	./cmd/server	TestProjectEditAnswersWithShownLinks
 dialect	./cmd/server	TestProjectEditAnswersWithoutUnreadLinks
+dialect	./cmd/server	TestProjectEditClearsLastLiveLink
 dialect	./cmd/server	TestProjectEditFromAnswerKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditKeepsUnseenTeams
 dialect	./cmd/server	TestProjectEditTeamAccessChange

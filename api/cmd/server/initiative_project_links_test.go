@@ -46,7 +46,7 @@ func TestLinkProjectInitiatives(t *testing.T) {
 		{name: "unchanged", stored: []string{"a"}, sent: []string{"a"}, wantProject: []string{"a"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			data := domain.Bootstrap{}
+			data := domain.Bootstrap{Projects: []domain.Project{{ID: "other"}}}
 			for _, id := range []string{"a", "b", "c"} {
 				initiative := domain.Initiative{ID: id, ProjectIDs: []string{"other"}}
 				if slices.Contains(test.alreadyLinked, id) {
