@@ -174,6 +174,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// these values until it ends.
 	// Export recovery retains only the page position and the attempt timestamp.
 	// The scoped worker keeps its job inside the mutation callback.
+	// Update comment edits and deletions select metadata by event name only.
 	contracts := map[string]string{
 		// A pinned caller never joins another writer's live stamp query.
 		"writer_refresh.go": "5e7c2eed27b0fa84db007e43a8bb67a71cdd1723fd495a7b432cc8cff9eea10e",
@@ -263,7 +264,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
 		"account_collection_read.go":                          "ea5db540c9a70816bbcba8d4aa4d7069e0ced714078f7845f53e0e1cd4bc42c9",
 		"metadata_copy_revision.go":                           "b479e48a4344cf0ea40362a1f63622b82806732d31ff4d301b238bc29dedd652",
-		"metadata_mutation.go":                                "dda461ad57a96ed2b9a99bd7cc2d66f7d27cac5a0ea09ed208dcfee411d726d3",
+		"metadata_mutation.go":                                "553f3336b48a74cde134097a628c806b22c7f741717f808c73e36a5977218a55",
 		"metadata_record_scope.go":                            "95b5611960f281ee721253a890f9474e039101ce6ce93e5901571004f7afd59e",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
 		"resource_access.go":                                  "63b7cb57b3f4914f4b7b9a75f2861d864df7b64ecacb7fc2f4556f37930b2e2d",

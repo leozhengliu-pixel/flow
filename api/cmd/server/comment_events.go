@@ -162,7 +162,8 @@ func canModerateComment(data *domain.Bootstrap, comment domain.Comment) bool {
 // front of the REST route for it (authorizeCommentTool). The check of the
 // comment itself is made in the write.
 type commentToolWrite struct {
-	key domain.APIKey
+	key       domain.APIKey
+	milestone bool
 	// person, role and teams are set when an application acts for a person.
 	person *domain.User
 	role   string
@@ -194,6 +195,7 @@ func (s *server) authorizeCommentTool(ctx context.Context, actor mcpActor, data 
 		if project < 0 {
 			return write, errNotFound
 		}
+		write.milestone = true
 		kind, resource = "projects", data.Projects[project].ID
 	}
 	if actor.AuthorizationUserID != "" {

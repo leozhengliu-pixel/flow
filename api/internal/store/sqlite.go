@@ -1906,7 +1906,12 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 			return s.mutateBoundedIssueReaction(ctx, workspaceKey, eventType, payload, mutate)
 		}
 		if !UsesIssueRecordMutations(ctx) && boundedLegacyIssueEvent(eventType) && mutationAggregateID(ctx) != "" {
-			return s.mutateBoundedLegacyDiscussion(ctx, workspaceKey, eventType, payload, mutate)
+			// Milestone tools use comment events too. Their explicit resource
+			// scope selects the same content writer as document comments.
+			milestone, _ := ctx.Value(milestoneDiscussionKey{}).(string)
+			if milestone != mutationAggregateID(ctx) || (eventType != "comment.created" && eventType != "comment.updated" && eventType != "comment.deleted") {
+				return s.mutateBoundedLegacyDiscussion(ctx, workspaceKey, eventType, payload, mutate)
+			}
 		}
 		if coldCapable(ctx) && !residentRecordWriterReady(ctx, eventType) {
 			// No migrated writer serves this COLD write: run the literal
@@ -2011,7 +2016,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		}
 		// writeMu holds the copy (and its revision) until the install.
 		ctx, copyWrite := s.watchMetadataWrite(ctx, workspaceKey)
-		metadataOnly := metadataOnlyMutation(eventType, payload)
+		metadataOnly := metadataOnlyMutation(eventType, payload) && !(UnscopedCommentForTesting(ctx) && strings.Contains(eventType, ".update_comment_"))
 		if metadataOnly {
 			traceStart(ctx, "metadata")
 		} else {

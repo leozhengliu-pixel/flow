@@ -1218,15 +1218,36 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	if err != nil {
 		return nil, err
 	}
-	if (operation == "create" || operation == "reply") && store.IsIssueDiscussionMutation(ctx) {
-		ctx = store.WithIssueAncestorInputs(ctx)
+	adds := operation == "create" || operation == "reply"
+	requireIssue := false
+	switch {
+	case store.IsIssueDiscussionMutation(ctx):
+		if adds {
+			ctx = store.WithIssueAncestorInputs(ctx)
+		}
+	case store.UnscopedCommentForTesting(ctx):
+	case write.milestone:
+		requireIssue = s.store.BoundedMetadataEnabled()
+		ctx = store.WithMilestoneDiscussionMutation(ctx, aggregateID)
+	case strings.HasPrefix(eventType, "document."):
+		ctx = documentContentScope(ctx, aggregateID)
+	case updateID != "" && !adds:
+		kind, _, _ := strings.Cut(eventType, ".")
+		ctx = projectRecordScope(ctx, kind, "update", aggregateID, payload)
 	}
 	err = s.store.MutateWorkspace(ctx, actor.WorkspaceKey, eventType, aggregateID, payload, func(next *domain.Bootstrap) error {
-		if (operation == "create" || operation == "reply") && !toolAccess(ctx).comment(s, next, eventType, aggregateID) {
-			return store.ErrAuthForbidden
+		// The bounded discussion writer authorizes posts against an issue,
+		// and requires that issue's version after checking the stored author.
+		// A project grant alone cannot stand in for either check.
+		missingIssue := requireIssue && len(next.Issues) == 0
+		if adds {
+			access := toolAccess(ctx)
+			if (missingIssue && access != nil) || !access.comment(s, next, eventType, aggregateID) {
+				return store.ErrAuthForbidden
+			}
 		}
 		defer func() {
-			if operation == "create" || operation == "reply" {
+			if adds {
 				payload.CommentID, payload.ParentID = result.ID, result.ParentID
 			}
 		}()
@@ -1237,6 +1258,9 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 			}
 			if !write.allows(s, next, resource, *comment, operation) {
 				return false, store.ErrAuthForbidden
+			}
+			if missingIssue {
+				return true, errConflict
 			}
 			switch operation {
 			case "update":
@@ -1288,7 +1312,7 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 				}
 			}
 		}
-		if operation == "create" {
+		if operation == "create" && !missingIssue {
 			if issue, err := issueByID(next, targetID); err == nil {
 				result = newMCPComment(next.Viewer, body, bodyData, nil)
 				next.Comments[issue.ID] = append(next.Comments[issue.ID], result)
@@ -1346,6 +1370,11 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 		}
 		return errNotFound
 	})
+	// A missing discussion target is a conflict after the transaction,
+	// without retrying the callback against the same absent issue.
+	if requireIssue && errors.Is(err, errConflict) {
+		return nil, store.ErrConcurrentWrite
+	}
 	if errors.Is(err, store.ErrAuthForbidden) {
 		return nil, mcpForbidden()
 	}
