@@ -1,5 +1,5 @@
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
-import { invalidateLocalStoreResponse, viewerConfirmation } from '@/lib/local-store-db'
+import { invalidateLocalStoreResponse, localViewer, viewerConfirmation } from '@/lib/local-store-db'
 import { endsSession, issueWriteHolds, newWriteHold, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { activeBrowserTelemetry, configureBrowserTelemetry, stopBrowserTelemetry } from './browser-telemetry'
 import { refreshAfterConfirmedWrite } from './confirmed-write'
@@ -248,13 +248,21 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
     session.throwIfAborted()
     init.signal = AbortSignal.any([init.signal, session])
   }
-  const fetchResponse = async () => {
+  let renewed = false
+  const fetchResponse = async (): Promise<Response> => {
+    const viewer = localViewer
     const confirmation = viewerConfirmation
     const response = await send(url, init, headers, quiet, workspaceKey, onUploadProgress)
     if (session) init.signal?.throwIfAborted()
     onResponse?.(response)
     // A reply from before the latest sign-in cannot expire the renewed session.
-    if (response.status === 401 && confirmation !== viewerConfirmation) return response
+    if (response.status === 401 && confirmation !== viewerConfirmation) {
+      if (!renewed && owner && viewer && viewer === localViewer && /^\/api\/drafts(?:\/|$)/.test(url)) {
+        renewed = true
+        return sessionWrite(fetchResponse, owner, undefined, true)()
+      }
+      return response
+    }
     if (response.status === 401 && session && session === currentReadSession()) cancelPendingReads(new ApiError('Unauthorized', 401))
     const clearing = invalidateLocalStoreResponse(url, response, headers.get('X-Workspace-Key') ?? '')
     if (clearing) {

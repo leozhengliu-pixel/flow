@@ -398,3 +398,21 @@ it('checks for a viewer change that was already being verified at sign-out', asy
     expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/auth/session'])
   } finally { stop(); vi.useRealTimers() }
 })
+
+it.each(['renewed', 'changed', 'expired'])('retries an earlier draft once only for the same renewed viewer (%s)', async state => {
+  const { DraftAutosave } = await import('./draft-autosave')
+  const { confirmAuthSession: confirm } = await import('./api-startup')
+  const session = { user: viewer, memberships: [], expiresAt: '' }
+  await confirm(Promise.resolve(session))
+  let reply!: (value: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+    .mockImplementation(async () => Response.json({ id: 'saved' }))
+  const draft = new DraftAutosave()
+  draft.schedule({ type: 'comment', resourceId: 'i', body: 'edit' })
+  const saving = draft.settle()
+  if (state !== 'expired') await confirm(Promise.resolve(state === 'renewed' ? session : { ...session, user: { ...viewer, id: 'other' } }))
+  reply(new Response(null, { status: 401 }))
+  expect(await saving).toBe(state === 'renewed')
+  expect(fetch).toHaveBeenCalledTimes(state === 'renewed' ? 2 : 1)
+  if (state === 'renewed') expect(vi.mocked(fetch).mock.calls[1][1]?.body).toBe(vi.mocked(fetch).mock.calls[0][1]?.body)
+})

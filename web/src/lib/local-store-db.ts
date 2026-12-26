@@ -14,7 +14,7 @@ const headPrefix = `${indexPrefix}head:`
 const sessionEndKey = `${indexPrefix}session-ended`
 const sessionViewerKey = `${indexPrefix}viewer`
 const sessionSource = crypto.randomUUID()
-let localViewer: string | undefined
+export let localViewer: string | undefined
 export let viewerConfirmation = 0
 export let pendingViewerChecks = 0
 const disabledKey = `${indexPrefix}disabled`
