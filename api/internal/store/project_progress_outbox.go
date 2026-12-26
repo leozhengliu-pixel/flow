@@ -496,6 +496,13 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 	}
 	pruned := false
 	for _, item := range rows {
+		var source PostCommitJob
+		if err := json.Unmarshal(item.raw, &source); err != nil {
+			return err
+		}
+		if item.key != prefix+source.Subject || !slices.Equal(job.IDs, source.IDs) {
+			return ErrBoundedMetadataCoverage
+		}
 		if !item.seq.Valid {
 			if item.key == job.ID {
 				if !item.gone {
@@ -508,8 +515,8 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 		if item.key != job.ID {
 			p.jobs = append(p.jobs, item.key)
 		}
-		if item.enqueued > 0 {
-			p.enqueued = append(p.enqueued, item.enqueued)
+		if source.EnqueuedAtMS > 0 {
+			p.enqueued = append(p.enqueued, source.EnqueuedAtMS)
 		}
 		p.seq = max(p.seq, item.seq.Int64)
 	}
@@ -537,10 +544,10 @@ func (p *progressPage) collect(ctx context.Context, tx *sqlTx, job PostCommitJob
 }
 
 type progressSource struct {
-	key      string
-	seq      sql.NullInt64
-	gone     bool
-	enqueued int64
+	key  string
+	seq  sql.NullInt64
+	gone bool
+	raw  []byte
 }
 
 func (p *progressPage) progressSources(ctx context.Context, tx *sqlTx, job PostCommitJob, prefix string) ([]progressSource, error) {
@@ -582,39 +589,39 @@ func (p *progressPage) progressSources(ctx context.Context, tx *sqlTx, job PostC
 	defer rows.Close()
 	var items []progressSource
 	var ids []string
-	claimed := tx.dialect != "mysql"
+	claim := -1
 	for rows.Next() {
 		var item progressSource
-		var raw []byte
 		var owned bool
 		flag := &item.gone
 		if tx.dialect == "mysql" {
 			flag = &owned
 		}
-		if err := rows.Scan(&item.key, &item.seq, flag, &raw); err != nil {
+		if err := rows.Scan(&item.key, &item.seq, flag, &item.raw); err != nil {
 			return nil, err
 		}
-		var source PostCommitJob
-		if err := json.Unmarshal(raw, &source); err != nil {
-			return nil, err
+		if item.key == job.ID && (tx.dialect != "mysql" || owned) {
+			claim = len(items)
 		}
-		if !strings.HasPrefix(item.key, prefix) || item.key != prefix+source.Subject || !slices.Equal(job.IDs, source.IDs) {
-			return nil, ErrBoundedMetadataCoverage
-		}
-		item.enqueued = source.EnqueuedAtMS
-		if tx.dialect == "mysql" {
-			claimed = claimed || owned
-			ids = append(ids, source.Subject)
+		if tx.dialect == "mysql" && !item.seq.Valid {
+			ids = append(ids, strings.TrimPrefix(item.key, prefix))
 		}
 		items = append(items, item)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	if !claimed {
+	if claim < 0 {
 		return nil, ErrPostCommitLeaseLost
 	}
-	if tx.dialect != "mysql" {
+	// UNION ALL need not return the claim first. Resolve its cursor and
+	// validate it before decoding any peer, preserving peer order.
+	if claim != 0 {
+		first := items[claim]
+		copy(items[1:claim+1], items[:claim])
+		items[0] = first
+	}
+	if len(ids) == 0 {
 		return items, nil
 	}
 
@@ -637,12 +644,12 @@ func (p *progressPage) progressSources(ctx context.Context, tx *sqlTx, job PostC
 		}
 		sequences[id] = seq
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	for i, id := range ids {
+	for i := range items {
 		if !items[i].seq.Valid {
-			seq, found := sequences[id]
+			seq, found := sequences[strings.TrimPrefix(items[i].key, prefix)]
 			items[i].seq, items[i].gone = seq, !found
 		}
 	}

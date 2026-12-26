@@ -2946,6 +2946,7 @@ dialect	./internal/store	TestProjectProgressOutboxRecreatedProject
 dialect	./internal/store	TestProjectProgressOutboxRenameBusyJob
 dialect	./internal/store	TestProjectProgressOutboxRenewalAndTakeover
 dialect	./internal/store	TestProjectProgressOutboxRollback
+dialect	./internal/store	TestProjectProgressOutboxSourcePrecedence
 dialect	./internal/store	TestProjectProgressOutboxWorkerRecovery
 dialect	./internal/store	TestProjectProgressOutboxWorkspaceEdit
 dialect	./internal/store	TestProjectProgressOutboxWorkspaceRename

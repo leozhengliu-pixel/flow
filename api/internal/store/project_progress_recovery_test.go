@@ -305,3 +305,59 @@ func TestProjectProgressOutboxInlineRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectProgressOutboxSourcePrecedence(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prefix := "pg" + progressJobKey(workspace.ID, "project") + ":"
+	job := PostCommitJob{ID: prefix + "claimed", Workspace: workspace.URLKey, Kind: PostCommitProjectProgress, Token: "held", Subject: "claimed", IDs: []string{"project"}}
+	peer := prefix + "another"
+	journalID := progressJobKey(workspace.ID, "source")
+	const insert = "INSERT INTO post_commit_jobs(id,workspace_key,kind,due_at,claim_token,data) VALUES(?,?,?,1,?,?)"
+	exec(insert, job.ID, job.Workspace, job.Kind, job.Token, []byte(`{"subject":"claimed","ids":["project"]}`))
+	exec(insert, peer, job.Workspace, job.Kind, "", []byte("{"))
+	exec("INSERT INTO record_journal(id,workspace_id,seq,authz_epoch,payload,created_at) VALUES(?,?,NULL,'0',?,?)", journalID, workspace.ID, []byte("{}"), formatStoredTime(time.Now()))
+	exec("INSERT INTO record_journal_events(event_id,journal_id,workspace_id) VALUES(?,?,?)", job.Subject, journalID, workspace.ID)
+	collect := func(token string, want error) progressPage {
+		t.Helper()
+		page := progressPage{workspaceID: workspace.ID}
+		claim := job
+		claim.Token = token
+		reads := 0
+		path := WithSQLStatementObserver(ctx, func(string) { reads++ })
+		if err := page.collect(path, tx, claim, prefix); !errors.Is(err, want) {
+			t.Fatalf("collect: %v, want %v", err, want)
+		}
+		if f.dialect == "mysql" && (want == ErrPostCommitLeaseLost || want == nil) && reads != 1 {
+			t.Errorf("collect: %d statements, want only the claim page", reads)
+		}
+		return page
+	}
+	collect("lost", ErrPostCommitLeaseLost)
+	collect("held", ErrRecordJournalUnavailable)
+	exec("UPDATE post_commit_jobs SET source_seq=8,data=? WHERE id=?", []byte(`{"subject":"another","ids":["project"]}`), peer)
+	collect("held", ErrRecordJournalUnavailable)
+	exec("UPDATE record_journal SET seq=9 WHERE id=?", journalID)
+	mixed := progressPage{workspaceID: workspace.ID}
+	if err := mixed.collect(ctx, tx, job, prefix); err != nil || mixed.seq != 9 || len(mixed.jobs) != 1 || mixed.jobs[0] != peer {
+		t.Fatalf("mixed page: cursor %d, jobs %v: %v", mixed.seq, mixed.jobs, err)
+	}
+	exec("UPDATE post_commit_jobs SET source_seq=7 WHERE id=?", job.ID)
+	exec("DELETE FROM record_journal_events WHERE journal_id=?", journalID)
+	exec("DELETE FROM record_journal WHERE id=?", journalID)
+	page := collect("held", nil)
+	if page.seq != 8 || len(page.jobs) != 1 || page.jobs[0] != peer {
+		t.Fatalf("retained page: cursor %d, jobs %v", page.seq, page.jobs)
+	}
+}
