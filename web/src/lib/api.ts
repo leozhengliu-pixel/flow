@@ -681,10 +681,11 @@ export function updateWorkspaceSettings(
 }
 export function fetchUserSettings(
   workspaceKey?: string,
+  signal?: AbortSignal,
 ): Promise<UserSettings> {
   return request(
     "/api/account/settings",
-    workspaceKey ? { headers: { "X-Workspace-Key": workspaceKey } } : undefined,
+    workspaceKey ? { headers: { "X-Workspace-Key": workspaceKey }, signal } : undefined,
   );
 }
 export type UserSettingsPatch = Partial<UserSettings> & { expectedInterfaceTheme?: string };

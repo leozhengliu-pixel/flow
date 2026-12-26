@@ -127,7 +127,10 @@ it.each(['bootstrap', 'account'].flatMap(source =>
     render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
   })
   if (source === 'account') {
-    const client = { manifest: { capabilities: ['resource-windows'] } } as sync.SyncClient
+    const client = {
+      manifest: { viewerId: viewer.id, core: data, capabilities: ['resource-windows'] },
+      requestSignal: (signal: AbortSignal) => signal,
+    } as unknown as sync.SyncClient
     const lookup = vi.spyOn(sync, 'syncClientFor').mockReturnValueOnce(client)
     const scope = vi.spyOn(sync, 'syncScopeMatches').mockImplementation((_, active) => active === client)
     onTestFinished(() => { lookup.mockRestore(); scope.mockRestore() })
@@ -140,9 +143,10 @@ it.each(['bootstrap', 'account'].flatMap(source =>
       detail: { workspaceKey: data.workspace.urlKey, settings: patch },
     }))
   })
-  expect(document.documentElement.dataset.theme).toBe('light')
+  // An account read starts again after the save, so its first answer is already outdated.
+  expect(document.documentElement.dataset.theme).toBe(source === 'account' ? 'dark' : 'light')
   await act(async () => {
-    answer!(Response.json(source === 'account' ? newer : { ...data, userSettings: { [viewer.id]: newer } }))
+    answer!(Response.json(source === 'account' ? settings : { ...data, userSettings: { [viewer.id]: newer } }))
     await pending
   })
   expect(document.documentElement.dataset.theme).toBe('dark')
