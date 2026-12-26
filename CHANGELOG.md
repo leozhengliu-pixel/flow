@@ -12,6 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
+- Labels inside issues no longer carry a workspace-wide count.
 - Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.

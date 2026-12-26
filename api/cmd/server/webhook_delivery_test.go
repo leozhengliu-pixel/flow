@@ -629,21 +629,26 @@ func TestIssueDeletedWebhookPayloadOmitsRealtimeOnlyFields(t *testing.T) {
 
 func TestWebhookIssueLabelProjection(t *testing.T) {
 	s, _, seed, _ := webhookTestServer(t)
-	delivery := domain.WebhookDelivery{
-		WorkspaceKey: seed.Workspace.URLKey, EventType: "Issue",
-		Payload: json.RawMessage(`{"data":{"labels":[{"id":"a","name":"After","issueCount":2}]},"updatedFrom":{"labels":[{"id":"a","name":"Before","issueCount":1}]}}`),
-	}
-	if err := s.projectWebhookDelivery(t.Context(), &delivery); err != nil {
-		t.Fatal(err)
-	}
-	var payload map[string]domain.Issue
-	if err := json.Unmarshal(delivery.Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
-	for key, name := range map[string]string{"data": "After", "updatedFrom": "Before"} {
-		labels := payload[key].Labels
-		if len(labels) != 1 || labels[0].ID != "a" || labels[0].Name != name || labels[0].IssueCount != 0 {
-			t.Errorf("%s labels = %+v", key, labels)
+	for _, tc := range []struct {
+		event, body string
+		names       map[string]string
+	}{
+		{"Issue", `{"data":{"labels":[{"id":"a","name":"After","issueCount":2}]},"updatedFrom":{"labels":[{"id":"a","name":"Before","issueCount":1}]}}`, map[string]string{"data": "After", "updatedFrom": "Before"}},
+		{"IssueSLA", `{"issueData":{"labels":[{"id":"a","name":"Current","issueCount":1}]}}`, map[string]string{"issueData": "Current"}},
+	} {
+		delivery := domain.WebhookDelivery{WorkspaceKey: seed.Workspace.URLKey, EventType: tc.event, Payload: json.RawMessage(tc.body)}
+		if err := s.projectWebhookDelivery(t.Context(), &delivery); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]domain.Issue
+		if err := json.Unmarshal(delivery.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, name := range tc.names {
+			labels := payload[key].Labels
+			if len(labels) != 1 || labels[0].ID != "a" || labels[0].Name != name || labels[0].IssueCount != 0 {
+				t.Errorf("%s labels = %+v", key, labels)
+			}
 		}
 	}
 }

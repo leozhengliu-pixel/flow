@@ -33,8 +33,16 @@ func TestRefreshResourceCountsUsesActiveRelationships(t *testing.T) {
 			t.Fatalf("label %s count = %d, want 1", label.ID, label.IssueCount)
 		}
 	}
-	if data.Issues[0].Labels[0].IssueCount != 1 {
-		t.Fatalf("embedded issue label count = %d, want 1", data.Issues[0].Labels[0].IssueCount)
+	for i, want := range []int{2, 1} {
+		issue := data.Issues[i]
+		if len(issue.Labels) != want {
+			t.Fatalf("unexpected labels on %s: %+v", issue.ID, issue.Labels)
+		}
+		for _, label := range issue.Labels {
+			if label.ID != issueLabel.ID || label.IssueCount != 0 {
+				t.Fatalf("embedded label on %s = %+v", issue.ID, label)
+			}
+		}
 	}
 	if data.Projects[0].IssueCount != 1 || data.Projects[1].IssueCount != 0 {
 		t.Fatalf("project issue counts = %d, %d, want 1, 0", data.Projects[0].IssueCount, data.Projects[1].IssueCount)

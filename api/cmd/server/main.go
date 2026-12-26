@@ -7717,6 +7717,7 @@ func labelsByIDForResource(data *domain.Bootstrap, ids []string, resourceType st
 	result := []domain.IssueLabel{}
 	for _, label := range data.Labels {
 		if slices.Contains(ids, label.ID) && labelAvailableForResource(data, label, resourceType) {
+			label.IssueCount = 0
 			result = append(result, label)
 		}
 	}

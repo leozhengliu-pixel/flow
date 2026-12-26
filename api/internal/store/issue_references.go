@@ -74,6 +74,7 @@ func (r issueReferences) resolve(issue domain.Issue) domain.Issue {
 		if current, ok := r.labels[v.ID]; ok {
 			issue.Labels[i] = current
 		}
+		issue.Labels[i].IssueCount = 0
 	}
 	return issue
 }

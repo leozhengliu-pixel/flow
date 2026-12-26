@@ -788,6 +788,18 @@ func TestIssueLabelProjection(t *testing.T) {
 	check("detail", detail, err)
 	record, err := f.IssueRecord(ctx, ws, issue.ID)
 	check("record", record, err)
+	pageQuery := query
+	pageQuery.Summary = true
+	pageQuery.Filter = IssueFilter{Field: "id", Values: []string{issue.ID}}
+	page, err := f.QueryIssueRecords(ctx, pageQuery)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list items = %d, error = %v", len(page.Items), err)
+	}
+	check("list", page.Items[0], nil)
+	counts, err := f.VisibleLabelIssueCounts(ctx, ws, query.Access, nil)
+	if err != nil || counts[label.ID] != 1 {
+		t.Fatalf("visible label count = %d, error = %v", counts[label.ID], err)
+	}
 	version, err := f.RealtimeSourceVersion(ctx, ws)
 	if err != nil {
 		t.Fatal(err)
