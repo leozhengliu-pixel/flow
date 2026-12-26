@@ -3794,6 +3794,8 @@ func (s *server) previewImport(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
+const importTimeout = 30 * time.Minute
+
 type importCommitInput struct {
 	Mapping map[string]string `json:"mapping"`
 	TeamID  string            `json:"teamId"`
@@ -3861,14 +3863,14 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.importSlots }()
 		parent, stop := s.detachedContext(r.Context())
 		defer stop()
-		ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+		ctx, cancel := context.WithDeadline(parent, job.UpdatedAt.Add(importTimeout))
 		defer cancel()
-		s.commitImportSync(ctx, workspace, id, input)
+		s.commitImportSync(ctx, workspace, id, input, job.UpdatedAt)
 	})
 	writeJSON(w, http.StatusAccepted, job)
 }
 
-func (s *server) commitImportSync(ctx context.Context, workspace, id string, input importCommitInput) {
+func (s *server) commitImportSync(ctx context.Context, workspace, id string, input importCommitInput, started time.Time) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "import")
 	defer timing.End()
 	err := s.store.MutateWorkspace(ctx, workspace, "import.committed", id, input, func(data *domain.Bootstrap) error {
@@ -3891,11 +3893,8 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 			}
 			state = &values[0]
 		}
-		// A commit is idempotent at the job level: completed jobs must be
-		// explicitly reset through /retry before they can be replayed. This
-		// prevents an accidental double-click from creating duplicate issues.
-		if job.Status == "completed" {
-			return errInvalid
+		if job.Status != "running" || !job.UpdatedAt.Equal(started) {
+			return store.ErrNoMutation
 		}
 		job.Status, job.Mapping, job.Errors, job.RowErrors, job.TeamID = "running", input.Mapping, []string{}, []domain.ImportRowError{}, input.TeamID
 		job.Imported, job.Progress, job.Error = 0, 0, ""
@@ -4091,9 +4090,14 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 	})
 	if err != nil {
 		failure := err.Error()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+		}
 		_ = s.store.MutateWorkspace(ctx, workspace, "import.failed", id, nil, func(data *domain.Bootstrap) error {
 			index := slices.IndexFunc(data.ImportJobs, func(job domain.ImportJob) bool {
-				return job.ID == id && job.UserID == data.Viewer.ID && job.Status == "running"
+				return job.ID == id && job.UserID == data.Viewer.ID && job.Status == "running" && job.UpdatedAt.Equal(started)
 			})
 			if index < 0 {
 				return errNotFound

@@ -427,8 +427,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 	}
 }
 
-// finishNotificationEmail retries failures except for an unconfirmed
-// handoff or a final access check failure.
+// Permanent rejections, uncertain handoffs and exhausted access checks need manual retry.
 func (s *server) finishNotificationEmail(key string, claim domain.NotificationDelivery, status, message string, deliveryErr error) {
 	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -442,7 +441,7 @@ func (s *server) finishNotificationEmail(key string, claim domain.NotificationDe
 		if status == "delivered" {
 			item.DeliveredAt = &now
 		} else if status == "failed" {
-			if !errors.Is(deliveryErr, errMailUnconfirmed) && !notificationAccessExhausted(deliveryErr, item.Attempts) {
+			if !mailNeedsManualRetry(deliveryErr) && !notificationAccessExhausted(deliveryErr, item.Attempts) {
 				retry := now.Add(time.Duration(1<<min(item.Attempts, 6)) * time.Minute)
 				item.NextAttemptAt = &retry
 			}

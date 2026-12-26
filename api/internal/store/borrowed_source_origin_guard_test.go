@@ -159,13 +159,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// live compatibility validation. The handoff carries the owned detail
 		// and scalar proof. Snapshot policy callbacks are cleared before return.
 		"project_detail_read.go":                 "a03706a760b419a0e3a3777c2ecfe328d1f4a4708f84c0872b78d6367d7831a0",
-		"auth.go":                                "765ad57c33a8b0b7baf629a94881a6a36677f3d7aac4348915733fb72d5e5130",
+		"auth.go":                                "2268e8d7e746cea149e6c1be81ab356250566055eaca3317466de2d73f149c7f",
 		"team_default_favorites.go":              "b95d2818c14457c3c357a77ccf88116567263cd4b55a54a11b2755fbe9acf695",
 		"snapshot_buffers.go":                    "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                      "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go":  "5f376e287735c451a7b41a4d0d9cf284a1d2756416f93b552cf31a62ab963f3b",
+		"../../cmd/server/advanced_features.go":  "b87111fedbb8d93f0227f6f0ad0bea3155f945159543be58bfe57012036875a6",
 		"../../cmd/server/loop_settings.go":      "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
-		"../../cmd/server/main.go":               "c038c91e3e5edf04dc2c263b95bf591a4781c8e6af6df563096e0367d11663bb",
+		"../../cmd/server/main.go":               "866cf0ee3dbca593d192c407bb750056130dc17ba1d8d5bdd339125210a5c4e1",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "c41b46fb61aef910f311b9c2a64fd28d4d46fe0adb7f7fc4dad48f6be4bb996a",
 		"../../cmd/server/cold_dispatch.go":      "de00d735cbaf6591548901dcd880ffc7c1a0b41de10ea5103fe532675220fb8a",

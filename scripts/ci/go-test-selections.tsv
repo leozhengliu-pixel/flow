@@ -323,6 +323,7 @@ dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliveryRetryOutcomes
+dialect	./cmd/server	TestDeliverySchedulerContinuesAfterImportError
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryTeamsAreNotDecidedByAFailedRead
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
@@ -425,6 +426,7 @@ dialect	./cmd/server	TestGuardDetectsFlagOnReach
 dialect	./cmd/server	TestGuardRejectsFlagOnReachCompatWrapperBoundary
 dialect	./cmd/server	TestGuardRejectsFlagOnReachDocumentAuthBoundary
 dialect	./cmd/server	TestGuidanceProperties
+dialect	./cmd/server	TestHTTPCreateRetryAfterPreflight
 dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHotAuthorizationClosureGolden
 dialect	./cmd/server	TestHotCollectionAuthorization
@@ -434,6 +436,8 @@ dialect	./cmd/server	TestIdleStreamEndsWithItsCredential
 dialect	./cmd/server	TestIdleStreamFollowsSignInRules
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
+dialect	./cmd/server	TestImportRecoveryAfterRestart
+dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
@@ -602,6 +606,7 @@ dialect	./cmd/server	TestNotificationMailRecoveryDuringWrite
 dialect	./cmd/server	TestNotificationMailRecoveryPage
 dialect	./cmd/server	TestNotificationMailRefreshIsDue
 dialect	./cmd/server	TestNotificationMailRefreshKeepsRetrying
+dialect	./cmd/server	TestNotificationMailSMTPRejection
 dialect	./cmd/server	TestNotificationMailSilentServer
 dialect	./cmd/server	TestNotificationMailUnconfirmedHandoff
 dialect	./cmd/server	TestNotificationMailWakesAnotherWorkspace
@@ -1465,6 +1470,7 @@ dialect	./internal/store	TestCatalogScalarEOF
 dialect	./internal/store	TestCatalogScalarInvalidEOF
 dialect	./internal/store	TestCatalogScalarOtherBranches
 dialect	./internal/store	TestCatalogWorkspaceSettingsLifecycle
+dialect	./internal/store	TestChangePasswordRequiresLiveAccount
 dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskWarmReload
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
@@ -1517,6 +1523,7 @@ dialect	./internal/store	TestCommentActionsWarmReload
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous
 dialect	./internal/store	TestCommitRolledBack
 dialect	./internal/store	TestComparisonCloneReleasedAfterMerge
+dialect	./internal/store	TestConcurrentPasswordChanges
 dialect	./internal/store	TestConflictRefreshDifferential
 dialect	./internal/store	TestContentRowOwnership
 dialect	./internal/store	TestCoreManifestGuardCanonicalRows
@@ -1601,6 +1608,7 @@ dialect	./internal/store	TestFacetNativeFirstParentPermissions
 dialect	./internal/store	TestFacetVisitorCancellationAndRelease
 dialect	./internal/store	TestFingerprintCancellationAndRelease
 dialect	./internal/store	TestFingerprintDecision
+dialect	./internal/store	TestForcedLoginRequiresSessionRevocation
 dialect	./internal/store	TestFormerMemberDecodeAccounting
 dialect	./internal/store	TestFormerMembersHandleLifetime
 dialect	./internal/store	TestFormerMembersInstalledLogicalOutcomes
@@ -1629,6 +1637,8 @@ dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
+dialect	./internal/store	TestImportRecoveryCursor
+dialect	./internal/store	TestImportRecoveryIdleReads
 dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
 dialect	./internal/store	TestInlineCancellationAndRelease
@@ -2017,8 +2027,10 @@ dialect	./internal/store	TestParentMapCancellationAndRelease
 dialect	./internal/store	TestParentMapClosedEligibility
 dialect	./internal/store	TestParentNativeNULDifferential
 dialect	./internal/store	TestParentSQLStageDeclaration
+dialect	./internal/store	TestPasswordLoginRechecksPassword
 dialect	./internal/store	TestPasswordResetCommitsWithChatRevocation
 dialect	./internal/store	TestPasswordResetCommitsWithToken
+dialect	./internal/store	TestPasswordSessionOrder
 dialect	./internal/store	TestPayloadWorkDenseJSON
 dialect	./internal/store	TestPayloadWorkEncodingBounds
 dialect	./internal/store	TestPayloadWorkPreflight
@@ -2693,6 +2705,8 @@ dialect	./internal/store	TestSessionLifecycleNativeClosure
 dialect	./internal/store	TestSessionLifecycleSkippedTranscriptBound
 dialect	./internal/store	TestSessionMessageMerge
 dialect	./internal/store	TestSessionRawAndLoadedEquality
+dialect	./internal/store	TestSessionRequiresActiveAccount
+dialect	./internal/store	TestSessionRevocationLockOrder
 dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
 dialect	./internal/store	TestSettingsPropertiesDifferential

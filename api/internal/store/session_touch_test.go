@@ -23,6 +23,7 @@ import (
 type scaleSQL struct {
 	selects, updates, affected               atomic.Int64
 	failTouch, failSessionRead, failUserRead atomic.Bool
+	failSessionDelete                        atomic.Bool
 	beforeTouch                              func()
 }
 
@@ -49,7 +50,14 @@ type sessionTouchScaleConn struct {
 
 var errScaleAuthRead = errors.New("injected authentication read failure")
 
+type beforeSessionBeginKey struct{}
+
 func (c *sessionTouchScaleConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if before, ok := ctx.Value(beforeSessionBeginKey{}).(func() error); ok {
+		if err := before(); err != nil {
+			return nil, err
+		}
+	}
 	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 }
 
@@ -64,6 +72,9 @@ func (c *sessionTouchScaleConn) QueryContext(ctx context.Context, query string, 
 }
 
 func (c *sessionTouchScaleConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.stats.failSessionDelete.Load() && strings.HasPrefix(query, "DELETE FROM auth_sessions WHERE user_id=") {
+		return nil, errSessionDelete
+	}
 	touch := strings.HasPrefix(query, "UPDATE auth_sessions SET last_seen_at=")
 	if touch {
 		c.stats.updates.Add(1)
@@ -578,4 +589,96 @@ func TestScaleSessionTouchSustainedWriteRate(t *testing.T) {
 		}
 	}
 	t.Logf("sessions=%d simulated_seconds=%d requests=%d touch_UPDATE=%d affected=%d writes/second=%.3f peak_writes/second=%d", sessions, seconds, sessions*seconds, stats.updates.Load(), stats.affected.Load(), float64(stats.updates.Load())/seconds, maxWrites)
+}
+
+func TestPasswordLoginRechecksPassword(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	user := scaleUser(t, repo)
+	// Commit the change after verification and before the session transaction.
+	changed := false
+	ctx := context.WithValue(t.Context(), beforeSessionBeginKey{}, func() error {
+		if changed {
+			return nil
+		}
+		changed = true
+		return peer.ChangePassword(t.Context(), user.ID, "", "test-password", "replacement-password")
+	})
+	_, token, err := repo.Login(ctx, user.Email, "test-password")
+	if !changed || !errors.Is(err, ErrAuthInvalid) || token != "" {
+		t.Fatalf("password changed=%v, login error=%v", changed, err)
+	}
+	if _, _, err := repo.Login(t.Context(), user.Email, "replacement-password"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var errSessionDelete = errors.New("injected session deletion failure")
+
+func TestForcedLoginRequiresSessionRevocation(t *testing.T) {
+	repo, stats := sessionTouchScaleStore(t)
+	ctx := t.Context()
+	user := scaleUser(t, repo)
+	old := scaleSessionFor(t, repo, user)
+	link, err := repo.RequestLoginToken(ctx, user.Email)
+	if err != nil || link == "" {
+		t.Fatal("request login link", err)
+	}
+	stats.failSessionDelete.Store(true)
+	_, token, err := repo.LoginWithAuthToken(ctx, user.Email, link, true)
+	stats.failSessionDelete.Store(false)
+	if !errors.Is(err, errSessionDelete) || token != "" {
+		t.Fatalf("forced sign-in error=%v", err)
+	}
+	if valid, err := repo.SessionValid(ctx, old, user.ID); err != nil || !valid {
+		t.Fatal("existing session changed", err)
+	}
+	_, token, err = repo.LoginWithAuthToken(ctx, user.Email, link, true)
+	if err != nil || token == "" {
+		t.Fatal("retry with the same link", err)
+	}
+	if valid, err := repo.SessionValid(ctx, old, user.ID); err != nil || valid {
+		t.Fatal("previous session still active", err)
+	}
+	if valid, err := repo.SessionValid(ctx, token, user.ID); err != nil || !valid {
+		t.Fatal("replacement session unavailable", err)
+	}
+
+	t.Run("wrong email", func(t *testing.T) {
+		other := scaleUser(t, repo)
+		link, err := repo.RequestLoginToken(ctx, user.Email)
+		if err != nil || link == "" {
+			t.Fatal("request login link", err)
+		}
+		if _, _, err := repo.LoginWithAuthToken(ctx, other.Email, link, true); !errors.Is(err, ErrAuthInvalid) {
+			t.Fatal("wrong email", err)
+		}
+		if _, _, err := repo.LoginWithAuthToken(ctx, user.Email, link, true); !errors.Is(err, ErrAuthExpired) {
+			t.Fatal("expected a spent link", err)
+		}
+	})
+
+	t.Run("unconfirmed commit", func(t *testing.T) {
+		link, err := repo.RequestLoginToken(ctx, user.Email)
+		if err != nil || link == "" {
+			t.Fatal("request login link", err)
+		}
+		repo.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			return driver.ErrBadConn
+		}, false)
+		if _, issued, err := repo.LoginWithAuthToken(ctx, user.Email, link, true); !errors.Is(err, ErrCommitOutcomeUnknown) || issued != "" {
+			t.Fatal("expected an unconfirmed sign-in", err)
+		}
+		if _, _, err := repo.LoginWithAuthToken(ctx, user.Email, link, false); !errors.Is(err, ErrAuthExpired) {
+			t.Fatal("expected a spent link", err)
+		}
+		sessions, err := repo.ListSessions(ctx, user.ID, token)
+		if err != nil || len(sessions) != 1 || sessions[0].Current {
+			t.Fatal("expected exactly one replacement session", err)
+		}
+	})
 }

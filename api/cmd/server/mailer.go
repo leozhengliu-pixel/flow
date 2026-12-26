@@ -438,6 +438,35 @@ const smtpTimeout = 45 * time.Second
 
 var errMailUnconfirmed = errors.New(store.InterruptedDeliveryMessage)
 
+type mailRejection struct{ error }
+
+func (e *mailRejection) Unwrap() error { return e.error }
+
+func mailNeedsManualRetry(err error) bool {
+	var rejection *mailRejection
+	return errors.Is(err, errMailUnconfirmed) || errors.As(err, &rejection)
+}
+
+// Only an explicit permanent recipient or content status at RCPT or DATA
+// requires manual retry. textproto joins the reply lines with newlines.
+func messageReply(err error) error {
+	var reply *textproto.Error
+	if !errors.As(err, &reply) || reply.Code < 500 || reply.Code >= 600 {
+		return err
+	}
+	for field := range strings.FieldsSeq(reply.Msg) {
+		status := strings.Trim(field, "[]()<>")
+		switch status {
+		case "5.1.1", "5.1.2", "5.1.3", "5.1.4", "5.1.6", "5.1.10", "5.2.1", "5.2.3", "5.3.4":
+			return &mailRejection{err}
+		}
+		if detail, ok := strings.CutPrefix(status, "5.6."); ok && len(detail) > 0 && len(detail) <= 3 && strings.Trim(detail, "0123456789") == "" {
+			return &mailRejection{err}
+		}
+	}
+	return err
+}
+
 func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.Config, envelope, to string, data []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
 	defer cancel()
@@ -483,22 +512,22 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	if err := client.Rcpt(to); err != nil {
-		return err
+		return messageReply(err)
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return err
+		return messageReply(err)
 	}
 	if _, err := writer.Write(data); err != nil {
 		return err
 	}
 	if err := writer.Close(); err != nil {
-		// An explicit rejection permits retry. A lost reply after DATA does not.
+		// Keep the SMTP status for retry decisions. A lost reply leaves delivery uncertain.
 		var reply *textproto.Error
 		if !errors.As(err, &reply) {
 			return errMailUnconfirmed
 		}
-		return err
+		return messageReply(err)
 	}
 	// The server already accepted the message before QUIT.
 	if quitBy := time.Now().Add(2 * time.Second); quitBy.Before(deadline) {

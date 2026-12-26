@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -295,6 +296,84 @@ func TestDeliverySchedulerProcessesDueEmailAndHonorsBackoff(t *testing.T) {
 	}
 	if status["delivery_future"].Status != "failed" || status["delivery_future"].Attempts != 0 {
 		t.Fatalf("future delivery = %#v", status["delivery_future"])
+	}
+}
+
+func TestDeliverySchedulerContinuesAfterImportError(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	f := resourceAccessScaleFixture(t, repo)
+	ctx := workspaceFixtureContext(t.Context())
+	first := f.data.Workspace.URLKey
+	other, err := repo.CreateWorkspace(store.ContextWithActor(ctx, f.data.Viewer), "Other", first+"-other", "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.workspaces = append(f.resources.workspaces, other.Workspace.URLKey)
+	keys := []string{first, other.Workspace.URLKey}
+	now := time.Now().UTC()
+	old := now.Add(-time.Hour)
+	for _, key := range keys {
+		if err := repo.MutateWorkspace(ctx, key, "test.delivery_scheduler", "", nil, func(data *domain.Bootstrap) error {
+			if key == first {
+				for _, id := range []string{"import_old", "import_second"} {
+					data.ImportJobs = append(data.ImportJobs, domain.ImportJob{ID: id, UserID: f.data.Viewer.ID, Status: "running", CreatedAt: old, UpdatedAt: old})
+				}
+			}
+			for i, at := range []time.Time{old, now} {
+				data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{
+					ID: fmt.Sprintf("delivery_%d", i), RecipientID: f.data.Viewer.ID, Channel: "email", Status: "delivering", CreatedAt: at, UpdatedAt: at,
+				})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), keys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view, authDisabled: true}
+	cleanupTestServer(t, s)
+	injected := errors.New("import commit failed")
+	var fail atomic.Bool
+	view.SetWriteCommitForTesting(t, true, func() error {
+		if fail.Swap(false) {
+			return injected
+		}
+		return nil
+	}, nil, false)
+	for pass, want := range [][2]string{{"running", "running"}, {"running", "failed"}, {"failed", "failed"}} {
+		tick := store.WithColdWork(t.Context(), "delivery-scheduler")
+		if pass == 0 {
+			tick = store.WithSQLStatementObserver(tick, func(query string) {
+				if strings.Contains(query, "field='importJobs' AND record_key=?") {
+					fail.Store(true)
+				}
+			})
+		}
+		at := now.Add(time.Duration(pass) * 2 * time.Minute)
+		err := s.processDueDeliveries(tick, at)
+		if (pass == 0 && !errors.Is(err, injected)) || (pass > 0 && err != nil) {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+		for i, id := range []string{"import_old", "import_second"} {
+			job, err := view.HydrateWorkspaceMetadata(ctx, first, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "importJobs", ID: id}}})
+			if err != nil || len(job.Data.ImportJobs) != 1 || job.Data.ImportJobs[0].Status != want[i] {
+				t.Fatalf("pass %d: expected %s %s, got %v, %v", pass, id, want[i], job.Data.ImportJobs, err)
+			}
+		}
+		for _, key := range keys {
+			read, err := view.BeginDueNotificationDeliveryRead(ctx, key, store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"failed"}}, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := len(read.Deliveries)
+			read.Close()
+			if count != min(pass+1, 2) {
+				t.Fatalf("pass %d: %s recovered %d mail deliveries, want %d", pass, key, count, min(pass+1, 2))
+			}
+		}
 	}
 }
 
