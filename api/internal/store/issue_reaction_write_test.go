@@ -477,9 +477,11 @@ func TestIssueReactionWriterGolden(t *testing.T) {
 						if repo.MetadataWorkUsedForTesting() <= outerWork {
 							t.Fatal("reaction callback output lost owner before caller last use")
 						}
-						for _, data := range captured {
-							if reflect.DeepEqual(*data, domain.Bootstrap{}) {
-								t.Fatal("reaction callback cleared before response encoding")
+						for index, data := range captured {
+							// The ordinary writer drops a lost attempt before its retry.
+							lost := !scoped && index < len(captured)-1
+							if reflect.DeepEqual(*data, domain.Bootstrap{}) != lost {
+								t.Fatal("reaction callback released at the wrong time", index, lost)
 							}
 						}
 						if err := owner.ReserveEncoding(t.Context(), []any{got.Updated, got.Callback}); err != nil {

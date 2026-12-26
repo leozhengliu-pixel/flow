@@ -264,7 +264,12 @@ func (s *server) callAgentRunTool(r *http.Request, grant *agentRunGrant, name st
 		delete(single, "ids")
 		single["id"] = id
 		item := store.WithBatchItemWriteOutcome(batchCtx)
-		result, ref, err := s.callAgentRunToolOnce(r.WithContext(item), grant, name, single)
+		result, ref, err := func() (any, *agentRunChangeRef, error) {
+			// Give this item's reads back before the next one needs room.
+			item, finish := beginIndependentMetadataOutputReads(item)
+			defer finish()
+			return s.callAgentRunToolOnce(r.WithContext(item), grant, name, single)
+		}()
 		// The tool classified its own write before recording the run audit.
 		// Only failures before the tool ran still need classification.
 		if _, classified := err.(*toolBusyError); err != nil && !classified {

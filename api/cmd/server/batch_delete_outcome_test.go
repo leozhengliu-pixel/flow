@@ -103,6 +103,68 @@ func checkBatchDeleteOutcomes(t *testing.T, tool string, agent bool) {
 	}
 }
 
+// A request keeps its reads until it has answered. Each item of a batch must
+// give its own back earlier, or fifty deletes hold fifty shares at once.
+func TestMCPBatchDeleteReleasesEachItem(t *testing.T) {
+	for _, test := range []struct {
+		name, tool string
+		agent      bool
+	}{{"issues", "delete_issue", false}, {"documents", "delete_document", false}, {"agent run", "delete_issue", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			s, actor, ids := batchDeleteFixture(t, test.tool, 3)
+			if !s.store.BoundedMetadataEnabled() {
+				t.Fatal("fixture has no work budget")
+			}
+			grant := &agentRunGrant{}
+			if test.agent {
+				grant = batchDeleteGrant(t, s, actor)
+			}
+			ctx, finish := beginMetadataOutputReads(mcpRouteContext(t.Context(), actor))
+			defer finish()
+			request := ctx.Value(requestResourceReadsKey{}).(*requestResourceReads)
+			before := s.store.MetadataWorkUsedForTesting()
+			var result any
+			var refs []agentRunChangeRef
+			var err error
+			args := map[string]any{"ids": ids}
+			if test.agent {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+				result, refs, err = s.callAgentRunTool(r, grant, test.tool, args)
+			} else {
+				result, err = s.callFlowTool(ctx, actor, test.tool, args)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Work that follows a commit may still be giving its share back.
+			used := s.store.MetadataWorkUsedForTesting()
+			for deadline := time.Now().Add(3 * time.Second); used > before && time.Now().Before(deadline); used = s.store.MetadataWorkUsedForTesting() {
+				time.Sleep(10 * time.Millisecond)
+			}
+			request.mu.Lock()
+			kept := len(request.reads) + len(request.closers)
+			request.mu.Unlock()
+			if kept != 0 || used > before {
+				t.Errorf("finished deletes left %d reads and %d bytes of work with the request", kept, used-before)
+			}
+			// The receipt must not depend on what was given back.
+			receipt := result.(map[string]any)
+			items := receipt["items"].([]any)
+			if receipt["deleted"] != len(ids) || receipt["errors"] != nil || len(items) != len(ids) || test.agent && len(refs) != len(ids) {
+				t.Fatalf("changes=%d receipt=%v", len(refs), receipt)
+			}
+			for i, title := range []string{"First", "Second", "Third"} {
+				if item := items[i].(map[string]any); item["id"] != ids[i] || item["title"] != title {
+					t.Errorf("item %d: %v", i, item)
+				}
+				if test.agent && (refs[i].EntityID != ids[i] || !refs[i].Undoable) {
+					t.Errorf("change %d: %+v", i, refs[i])
+				}
+			}
+		})
+	}
+}
+
 func TestMCPBatchDeleteUnconfirmed(t *testing.T) {
 	s, actor, ids := batchDeleteFixture(t, "delete_issue", 1)
 	request, admission := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{}, s.store)

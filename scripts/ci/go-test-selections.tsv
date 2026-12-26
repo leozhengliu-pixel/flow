@@ -829,6 +829,7 @@ dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
 dialect	./cmd/server	TestMCPBatchDeleteCheckpoint
 dialect	./cmd/server	TestMCPBatchDeleteIssueMissedInstall
 dialect	./cmd/server	TestMCPBatchDeleteOutcomes
+dialect	./cmd/server	TestMCPBatchDeleteReleasesEachItem
 dialect	./cmd/server	TestMCPBatchDeleteUnconfirmed
 dialect	./cmd/server	TestMCPDeleteDocumentByIDTwice
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
@@ -2860,6 +2861,8 @@ dialect	./internal/store	TestLoopStampWriterBehindPeerReloadsOffLock
 dialect	./internal/store	TestLoopStampWriterCommitsOnceAfterCatchUp
 dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
+dialect	./internal/store	TestLostAttemptLeavesRoomForRetry
+dialect	./internal/store	TestLostAttemptReturnsWork
 dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
@@ -4198,6 +4201,8 @@ dialect	./internal/store	TestUnpublishedWriteStaysMarkedUntilRefreshed
 dialect	./internal/store	TestUploadRecordCommit
 dialect	./internal/store	TestUploadSQLiteBusy
 dialect	./internal/store	TestUploadUnmatchedTransitionsRollBack
+dialect	./internal/store	TestUserDraftsPolicyMovedDuringRead
+dialect	./internal/store	TestUserDraftsSingleConnection
 dialect	./internal/store	TestUserSettingsRefreshOffLock
 dialect	./internal/store	TestUserSettingsRefreshRefusal
 dialect	./internal/store	TestUserSettingsWithLostCommitAnswer
@@ -4211,6 +4216,7 @@ dialect	./internal/store	TestWebhookDeletionWaitsForFailure
 dialect	./internal/store	TestWebhookDeliveryLeaseTakeover
 dialect	./internal/store	TestWebhookDisableUnpublished
 dialect	./internal/store	TestWebhookEnqueueErrorPrefix
+dialect	./internal/store	TestWebhookFailureChatLookupSingleConnection
 dialect	./internal/store	TestWebhookFailureIgnoresOtherWriters
 dialect	./internal/store	TestWebhookFailuresShareRetention
 dialect	./internal/store	TestWebhookFallbackAfterRollback

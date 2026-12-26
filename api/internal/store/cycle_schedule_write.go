@@ -402,7 +402,8 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		attempt := &scopedImageAttempt{owner: &ResourceRead{store: s}}
 		transferred := false
 		defer func() {
-			if !transferred || (pointDocument || sessionDelete) && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err)) {
+			// The next attempt must not wait for room this lost one still holds.
+			if !transferred || !written && (errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err) || MetadataWorkContended(err)) {
 				attempt.Close()
 			}
 		}()
