@@ -140,3 +140,43 @@ func TestWorkerChatRetriesPromptRead(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerPayloadAfterTeamAccessEnds(t *testing.T) {
+	ctx := t.Context()
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, uploadPath: t.TempDir(), authDisabled: true}
+	s.agent.Enabled, s.agent.ToolsEnabled, s.agent.WriteTools = true, true, true
+	s.agent.WorkerSecret = testWorkerSecret
+	data := repo.Bootstrap()
+	key, team := data.Workspace.URLKey, data.Teams[0].ID
+	s.ensureBuiltinApplication(ctx, key)
+	handler := newTestHandler(t, s)
+	other := requestJSON[domain.Team](t, handler, "POST", "/api/workspaces/"+key+"/teams", map[string]string{"name": "Second team", "key": "SEC"}, 201)
+	appID := s.builtinAgentUserID(ctx, key)
+	issue := requestJSON[domain.Issue](t, handler, "POST", "/api/issues", map[string]string{"title": "Review this issue", "teamId": team, "delegateId": appID}, 201)
+	principal := agentRunPrincipal{Mode: agentRunModeApp, UserID: data.Viewer.ID, AppUserID: appID, TeamID: team}
+	run, _ := startWorkerTestRun(t, s, handler, store.AgentRunInput{WorkspaceKey: key, SessionID: issue.AgentSessionID, Kind: store.AgentRunKindDelegation}, principal)
+	base := "/internal/agent-runtime/runs/" + run.ID
+	payload := runtimeCall{method: "GET", path: base + "/payload", worker: run.LeaseOwner}
+	if before := runtimeJSON[workerThreadPayload](t, handler, payload, 200); len(before.Context.Messages) == 0 {
+		t.Fatal("missing initial prompt")
+	}
+	owned, closeRead := beginIndependentMetadataOutputReads(ctx)
+	defer closeRead()
+	app, err := repo.ApplicationByUser(owned, appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.AllTeams, app.AllPublicTeams, app.TeamIDs = false, false, []string{other.ID}
+	if _, err := repo.InstallApplication(ctx, key, app, ""); err != nil {
+		t.Fatal(err)
+	}
+	refused := runtimeJSON[map[string]any](t, handler, payload, 403)
+	if refused["context"] != nil || refused["session"] != nil {
+		t.Fatal("expected only a refusal")
+	}
+	finished := runtimeJSON[store.AgentRun](t, handler, runtimeCall{method: "POST", path: base + "/complete", worker: run.LeaseOwner, body: map[string]string{"status": "failed", "error": "The agent no longer has access to this session."}}, 200)
+	if finished.Status != store.AgentRunFailed || finished.Error != "The agent no longer has access to this session." || finished.LeaseOwner != "" {
+		t.Fatalf("status %s, error %q", finished.Status, finished.Error)
+	}
+}

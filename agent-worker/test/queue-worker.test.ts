@@ -231,6 +231,13 @@ test('queue returns loop failure without logging it', async t => {
   assert.deepEqual(failures(result.logs), [])
 })
 
+test('queue finishes a run when session access ends', async t => {
+  const result = await startup(t, { kind: 'delegation', payloadErrors: [403] })
+  assert.equal(result.sessions, 0)
+  assert.deepEqual(result.completions, ['failed'])
+  assert.deepEqual(result.errors, ['The agent no longer has access to this session.'])
+})
+
 test('queue drops lost claims', async t => {
   const result = await startup(t, { kind: 'thread', payloadErrors: [409] })
   assert.equal(result.sessions, 0)

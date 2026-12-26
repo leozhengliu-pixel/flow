@@ -121,7 +121,9 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   if (details?.failure || !token || !ready || performance.now() >= deadline) {
     if (requestError) log(`${run.id} ${token ? 'payload' : 'token'} failed${errorDetail(requestError).replace(/[\r\n]+/g, ' ')}`)
     const fallback = token ? 'The agent could not read the run instructions. Please try again.' : 'The agent could not start the run. Please try again.'
-    const error = details?.failure?.slice(0, 2000) || fallback
+    const error = token && refusal === 403
+      ? 'The agent no longer has access to this session.'
+      : details?.failure?.slice(0, 2000) || fallback
     await complete('failed', { error })
     return
   }
