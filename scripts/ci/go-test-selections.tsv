@@ -807,6 +807,7 @@ dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
 dialect	./cmd/server	TestMCPBatchDeleteCheckpoint
 dialect	./cmd/server	TestMCPBatchDeleteIssueMissedInstall
 dialect	./cmd/server	TestMCPBatchDeleteOutcomes
+dialect	./cmd/server	TestMCPBatchDeleteReleasesEachItem
 dialect	./cmd/server	TestMCPBatchDeleteUnconfirmed
 dialect	./cmd/server	TestMCPDeleteDocumentByIDTwice
 dialect	./cmd/server	TestMCPDocumentAttachmentCredentialChange
