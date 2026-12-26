@@ -86,6 +86,7 @@ browser outcome, or fixed failure reason, depending on the instrument.
 | `flow.db.pool.{open,in_use,idle,max_open,waits,wait_ns}` | Connection counts, cumulative wait count and wait time by pool (`main`, `snapshots`, `reads`). |
 | `flow.mcp.tool.duration`, `flow.background.job.duration`, `flow.external.call.duration` | Tool, job, and external call duration and count. Job kinds cover webhook, import, triage, recurring, and agent runs. |
 | `flow.background.post_commit.attempts` | Durable work attempts by job kind and outcome (`completed`, `deferred`, `retry`, `lease_lost`). `flow.background.job.duration` times these attempts with `flow.kind=post_commit`. |
+| `flow.project.progress.enqueue_to_publish.duration` | Seconds from queuing a project progress update until the database commits it, recorded as a histogram. Excludes replication and the time until a client displays the change. |
 | `flow.events.routing.incomplete` | Committed events that a webhook, Slack channel or loop may have missed, by outcome (`dropped`, `installed_copy`). The log line `event routing incomplete` names each event. |
 | `flow.realtime.frame.size`, `flow.document.save.size`, `flow.document.request.limit_bytes` | Frame count and size by transport and safe message kind, save size by route, and document body limit. |
 | `flow.document.point_write.fallbacks` | Point-write attempts by fixed reason (`flow.kind`) and disposition (`flow.status`), such as `retry`, `scoped`, or `refused`. The last reason also appears as `point_fallback_reason` in slow mutation logs. |
