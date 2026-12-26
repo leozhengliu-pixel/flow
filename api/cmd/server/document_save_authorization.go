@@ -65,8 +65,8 @@ func (s *server) browserTextSession(r *http.Request, a *writeAdmission) (domain.
 	if !documentTextSave(input) || input.DocumentUpdateIDs != nil || restart != nil && restart.admitted != nil {
 		return domain.Bootstrap{}, false
 	}
-	policy, epoch, ok := s.store.DocumentSaveSession(r.Context(), a.workspace, a.target, a.actor, a.session)
-	a.epoch = epoch
+	policy, check, ok := s.store.DocumentSaveSession(r.Context(), a.workspace, a.target, a.actor, a.session)
+	a.epoch, a.durationEnd = check.Epoch, check.DurationEnd
 	return policy, ok
 }
 
@@ -259,6 +259,10 @@ func (s *server) documentSQLRequest(r *http.Request, input documentInput, ref st
 				}
 			} else if editor.session != credential.sessionToken || editor.actor != credential.userID {
 				return store.ErrAuthForbidden
+			} else if time.Now().After(editor.durationEnd) {
+				// Confirm against live settings and let EnforceSessionDuration
+				// end an expired session after releasing the reader.
+				return store.ErrBoundedMetadataCoverage
 			}
 		}
 		if err := s.checkDocumentDestinations(data, input); err != nil {

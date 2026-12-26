@@ -20,6 +20,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -66,6 +67,7 @@ type writeAdmission struct {
 	documentReadOnly       bool
 	documentID             string         // Canonical identity behind a document alias.
 	epoch                  string         // Policy epoch of the snapshot.
+	durationEnd            time.Time      // Maximum age of the checked browser session.
 	session                string         // Session token, empty for a key.
 	key                    *domain.APIKey // Nil for a browser session.
 	installed              bool           // The handler fell back to the installed workspace.

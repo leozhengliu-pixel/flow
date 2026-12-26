@@ -660,9 +660,18 @@ func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, ac
 	return user, expires, nil
 }
 
-func sessionWithinDuration(createdRaw string, days int) bool {
+func sessionDurationEnd(createdRaw string, days int) time.Time {
 	created, err := time.Parse(time.RFC3339Nano, createdRaw)
-	return err == nil && !time.Now().UTC().After(created.Add(time.Duration(days)*24*time.Hour))
+	if err != nil {
+		return time.Time{}
+	}
+	return created.Add(time.Duration(days) * 24 * time.Hour)
+}
+
+// DocumentSaveCheck bounds reuse of the browser check by policy and time.
+type DocumentSaveCheck struct {
+	Epoch       string
+	DurationEnd time.Time
 }
 
 // DocumentSaveSession checks the browser's age and the installed policy in
@@ -670,9 +679,9 @@ func sessionWithinDuration(createdRaw string, days int) bool {
 // ordinary admission before EnforceSessionDuration can end the session.
 // On network databases with trigger capture, return the epoch before
 // the browser's role and sign-in checks. The writer must match and lock it.
-func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, actor, token string) (domain.Bootstrap, string, bool) {
+func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, actor, token string) (domain.Bootstrap, DocumentSaveCheck, bool) {
 	if !s.DocumentPointSaveEnabled() || workspaceReadPinned(ctx) || issueRecordSQLSnapshot(ctx) || workspace == "" || actor == "" || token == "" || id == "" {
-		return domain.Bootstrap{}, "", false
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
 	}
 	coverage, args := recordJournalCoverageSQL(s.db, workspace)
 	// A current slug may compete with an ID. Leave that resolution and
@@ -707,7 +716,7 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	args = append([]any{workspace, cacheKindMetadata, tokenHash(token), actor, workspace}, args...)
 	args = append(args, values...)
 	if err := scanPresenceRow(s.db.withCriticalReads(ctx), s.db, telemetry.PresenceSessionDuration, query, append(args, workspace, id), dest...); err != nil {
-		return domain.Bootstrap{}, "", false
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -722,20 +731,21 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 	r.mu.Unlock()
 	if !ok || !current ||
 		stamp.workspaceID == "" || data.Workspace.ID != stamp.workspaceID || data.Workspace.URLKey != workspace {
-		return domain.Bootstrap{}, "", false
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
 	}
 	days := data.WorkspaceSettings.SessionDurationDays
 	if days < 1 {
 		days = 30
 	}
-	if !sessionWithinDuration(created, days) {
-		return domain.Bootstrap{}, "", false
+	end := sessionDurationEnd(created, days)
+	if time.Now().After(end) {
+		return domain.Bootstrap{}, DocumentSaveCheck{}, false
 	}
 	epoch := ""
 	if generation != "" {
 		epoch = generation + ":" + strconv.FormatInt(number, 10)
 	}
-	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), epoch, true
+	return cloneBootstrap(domain.Bootstrap{Workspace: data.Workspace, WorkspaceSettings: data.WorkspaceSettings}), DocumentSaveCheck{Epoch: epoch, DurationEnd: end}, true
 }
 
 // EnforceSessionDuration ends a session that is older than days.
@@ -769,7 +779,7 @@ func (s *SQLiteStore) CheckSessionDuration(ctx context.Context, token string, da
 		}
 		return err
 	}
-	if !sessionWithinDuration(createdRaw, days) {
+	if time.Now().After(sessionDurationEnd(createdRaw, days)) {
 		return ErrAuthExpired
 	}
 	if userID != "" {
