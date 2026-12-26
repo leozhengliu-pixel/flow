@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, request } from '@/lib/api-client'
 import { beginSessionFlush, clearSessionCaches } from './session-cache-registry'
 import { draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
 
@@ -49,7 +49,12 @@ describe('draft autosave', () => {
     expect(kinds()).toEqual(['update', 'update'])
     autosave.schedule(input('kept, edited again'))
     await vi.advanceTimersByTimeAsync(350)
-    api.calls[2].reject(new ApiError('not found', 404, 'not found'))
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ error: 'resource not found' }, { status: 404 }))
+    try {
+      const missing = await request('/api/drafts/draft_old', { method: 'PATCH' }).catch(error => error)
+      expect(missing).toMatchObject({ status: 404, code: 'resource not found' })
+      api.calls[2].reject(missing)
+    } finally { fetch.mockRestore() }
     await flush()
     expect(kinds()).toEqual(['update', 'update', 'update', 'create'])
     expect(api.calls[3].input).toMatchObject({ body: 'kept, edited again' })
@@ -120,7 +125,10 @@ describe('draft autosave', () => {
     const cleared = vi.fn()
     draft.hooks = { cleared }
     const done = draft.discard()
-    api.calls[0].reject(new ApiError('failed', status, status === 404 ? 'not found' : 'forbidden'))
+    const message = status === 404 ? 'resource not found' : 'forbidden'
+    api.calls[0].reject(new ApiError(message, status, message))
+    await flush()
+    expect(kinds()).toEqual(['delete'])
     expect(await done).toBe(status === 404)
     expect(cleared).toHaveBeenCalledTimes(status === 404 ? 1 : 0)
   })

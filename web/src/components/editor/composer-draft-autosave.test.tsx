@@ -51,7 +51,7 @@ vi.mock('@/lib/api', async importOriginal => ({
   deleteDraft: vi.fn(net.remove),
 }))
 
-const notFound = () => new ApiError('not found', 404, 'not found')
+const notFound = () => new ApiError('resource not found', 404, 'resource not found')
 const networkDown = () => new TypeError('Failed to fetch')
 const outcomes: Record<string, () => unknown> = {
   timeout: () => new DOMException('The operation timed out.', 'TimeoutError'),
@@ -162,6 +162,31 @@ describe('comment draft autosave', () => {
     expect(requests('update').every(request => request.id === draft.id)).toBe(true)
     expect(recordsFor(issueId)).toHaveLength(1)
     expect(recordsFor(issueId)[0].body).toBe('first words and more')
+  })
+
+  it('saves an edit as a new comment when the draft was deleted elsewhere', async () => {
+    const draft = seeded(issueId, 'Saved')
+    await mount(issueProps({ drafts: [draft] }))
+    net.state.records.delete(draft.id)
+    await typeText(' again')
+    await settle()
+    expect(requests('update')).toHaveLength(1)
+    expect(requests('create')).toHaveLength(1)
+    expect(recordsFor(issueId).map(record => record.body)).toEqual(['Saved again'])
+    expect(recordsFor(issueId)[0].id).not.toBe(draft.id)
+  })
+
+  it('clears the local comment after the first deletion reply is lost', async () => {
+    await mount(issueProps())
+    await typeText('Remove me')
+    await settle()
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe('Remove me')
+    act(() => { editor().commands.clearContent() })
+    await tick(350)
+    await answer(unsettled('delete')[0], 'lose-response')
+    await settle()
+    expect(requests('delete')).toHaveLength(2)
+    expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)).toBeUndefined()
   })
 
   it('3. an update the server applied but whose response was lost is retried as the same draft, never copied', async () => {

@@ -14,7 +14,7 @@ import { composerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib
  *   content waiting to go, so the latest content is what ends up on the server and a second create can never start while
  *   the first one is pending.
  * - A failed update whose outcome is unknown (network error, timeout, 408/425/429, 5xx, a 404 that is not the API's own)
- *   is retried on the same draft. Only the API's "not found" answer for the draft makes it create a new one, and only
+ *   is retried on the same draft. Only the API's "resource not found" answer for the draft makes it create a new one, and only
  *   while the context is still being edited.
  * - Every create carries a key generated for this draft, so a create that is retried after a lost response gets the
  *   draft the server already made back instead of a copy.
@@ -79,9 +79,9 @@ type Failure = 'missing' | 'retry' | 'final'
 
 function failureOf(error: unknown): Failure {
   if (error instanceof ApiError) {
-    // The API answers a draft the user does not have with its own JSON "not found"; any other 404 (a proxy, a route
+    // The API answers a draft the user does not have with its own JSON "resource not found"; any other 404 (a proxy, a route
     // being deployed) says nothing about the draft.
-    if (error.status === 404) return error.code === 'not found' ? 'missing' : 'retry'
+    if (error.status === 404) return error.code === 'resource not found' ? 'missing' : 'retry'
     if (error.status === 0 || error.status === 408 || error.status === 425 || error.status === 429 || error.status >= 500) return 'retry'
     return 'final'
   }
