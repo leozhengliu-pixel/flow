@@ -372,6 +372,9 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 		if keyed && before != nil && before.keyed && before.key == key && before.value.IsValid() {
 			coldDecodeFieldReuses.Add(1)
 			field = *before
+			if session {
+				field = field.withoutOrdinals()
+			}
 		} else {
 			fieldCtx := ctx
 			if observe != nil && observe.limit > 0 {
@@ -392,9 +395,10 @@ func buildColdDecodedImageObserved(ctx context.Context, source *metadataLogicalS
 			if memo && keyed && slices.Contains(bootstrapEncodingFields[:], name) {
 				field.encodingID = IssueBootstrapGeneration(bootstrapEncodingSequence.Add(1))
 			}
-			if memo && decoded.Kind() == reflect.Slice && decoded.Len() > 0 {
+			if memo && !session && decoded.Kind() == reflect.Slice && decoded.Len() > 0 {
 				if _, ok := recordOrdinalField(decoded.Type().Elem()); ok {
 					field.ordinals = &recordOrdinalIndex{}
+					field.bytes += coldOrdinalBytes(decoded.Len())
 				}
 			}
 		}
@@ -522,7 +526,7 @@ func coldDecodeRecords(node metadataLogicalNode, memo, strip bool) bool {
 type coldPatchBytes struct{ work, space int64 }
 
 func (b *coldPatchBytes) take(cost uint64) error {
-	if cost > uint64(b.work) || cost > uint64(b.space) {
+	if b.work < 0 || cost > uint64(b.work) || cost > uint64(b.space) {
 		return errColdImageOverLimit
 	}
 	b.work -= int64(cost)
@@ -539,7 +543,12 @@ func (b *coldPatchBytes) reuse(bytes int64) error {
 }
 
 func (b *coldPatchBytes) field(ctx context.Context, node metadataLogicalNode, before coldDecodedField, strip bool) error {
-	if node.typ.Kind() != reflect.Slice {
+	if !coldDecodeRecords(node, true, strip) {
+		// Small typed collections decode whole. Their frames include the
+		// values read, without the logical traversal allowance per member.
+		if !node.generic && node.size < coldDecodeElementMinBytes && (node.typ.Kind() == reflect.Slice || node.typ.Kind() == reflect.Map) {
+			return b.take(uint64(node.size))
+		}
 		return b.take(node.cost)
 	}
 	count, present, err := metadataLogicalCollectionSize(ctx, node)
@@ -549,16 +558,12 @@ func (b *coldPatchBytes) field(ctx context.Context, node metadataLogicalNode, be
 	if int64(count) > b.work {
 		return errColdImageOverLimit
 	}
-	if err := b.take(uint64(coldOrdinalCost(node.typ.Elem(), count))); err != nil {
-		return err
-	}
-	if !present || !coldDecodeRecords(node, true, strip) {
+	if !present {
 		return b.take(node.cost)
 	}
-	// The typed slice, element memo and temporary reflect values all
-	// scale with collection length even for a single changed record.
+	// Only the typed slice and element memo survive the build.
+	b.work -= int64(bootstrapNativeAllocation(uint64(count) * uint64(reflect.TypeFor[reflect.Value]().Size())))
 	slots := bootstrapNativeAllocation(uint64(count) * uint64(node.typ.Elem().Size()))
-	slots += bootstrapNativeAllocation(uint64(count) * uint64(reflect.TypeFor[reflect.Value]().Size()))
 	slots += decodedMapBytes(count, reflect.TypeFor[coldFrameKey]().Size()+reflect.TypeFor[coldDecodedElement]().Size())
 	if err := b.take(slots + bootstrapNativeAllocation(uint64(node.typ.Size()))); err != nil {
 		return err
@@ -587,7 +592,7 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 		if err != nil || !memo {
 			return decoded, nil, 0, err
 		}
-		return decoded, nil, decodedValueBytes(decoded) + coldBoxedValueBytes(decoded) + coldOrdinalBytes(decoded), nil
+		return decoded, nil, decodedValueBytes(decoded) + coldBoxedValueBytes(decoded), nil
 	}
 	// A project's stored history must not decide how its header is charged.
 	projects := node.typ == reflect.TypeFor[[]domain.Project]()
@@ -678,7 +683,7 @@ func decodeColdField(ctx context.Context, node metadataLogicalNode, before *cold
 	}
 	bytes += int64(bootstrapNativeAllocation(uint64(result.Cap()) * uint64(node.typ.Elem().Size())))
 	bytes += int64(decodedMapBytes(len(elements), reflect.TypeFor[coldFrameKey]().Size()+reflect.TypeFor[coldDecodedElement]().Size()))
-	return result, elements, bytes + coldBoxedValueBytes(result) + coldOrdinalBytes(result), nil
+	return result, elements, bytes + coldBoxedValueBytes(result), nil
 }
 
 func coldBoxedValueBytes(value reflect.Value) int64 {
@@ -687,18 +692,17 @@ func coldBoxedValueBytes(value reflect.Value) int64 {
 
 // Reserve for the lazy ID index, including the backing arrays of duplicate
 // ID lists and map header values. The ID strings are already charged.
-func coldOrdinalBytes(value reflect.Value) int64 {
-	if value.Kind() != reflect.Slice || value.Len() == 0 {
-		return 0
-	}
-	return coldOrdinalCost(value.Type().Elem(), value.Len())
+func coldOrdinalBytes(count int) int64 {
+	return int64(decodedMapBytes(count, reflect.TypeFor[string]().Size()+reflect.TypeFor[[]int]().Size())) + int64(count)*32 + 128
 }
 
-func coldOrdinalCost(element reflect.Type, count int) int64 {
-	if _, ok := recordOrdinalField(element); !ok || count == 0 {
-		return 0
+// Session views never perform indexed point lookups.
+func (f coldDecodedField) withoutOrdinals() coldDecodedField {
+	if f.ordinals != nil {
+		f.ordinals = nil
+		f.bytes -= coldOrdinalBytes(f.value.Len())
 	}
-	return int64(decodedMapBytes(count, reflect.TypeFor[string]().Size()+reflect.TypeFor[[]int]().Size())) + int64(count)*32 + 128
+	return f
 }
 
 // A projected image can survive an install during its build. Publish it only

@@ -561,7 +561,7 @@ func (r *metadataResidency) residentImageFrom(ctx context.Context, workspace str
 		if key, keyed := coldFrameKeyOf(node); keyed && field.keyed && field.key == key {
 			shared = shared || field.bytes > 0
 			if session {
-				return patch.reuse(field.bytes)
+				return patch.reuse(field.withoutOrdinals().bytes)
 			}
 		} else if session {
 			check = append(check, change{index, strip})
