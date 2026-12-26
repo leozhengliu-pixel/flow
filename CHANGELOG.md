@@ -7,11 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Stop all old servers and writers, then back up the database, uploads and document history together.
-- Check MySQL triggers first. Start one server to migrate and verify the data before restoring traffic. With Helm, use `Recreate`.
+- [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
+- Check MySQL triggers first. Start one server, wait for `/api/health` to return 200 and verify the data. Start the remaining servers and matching workers before restoring traffic. With Helm, use `Recreate`.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
-- Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
-- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
+- Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
+- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
 - Cleanup continues through expired personal data archives and retries failed deletions on the next pass.
