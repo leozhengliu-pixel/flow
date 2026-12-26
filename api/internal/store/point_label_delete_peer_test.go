@@ -810,7 +810,7 @@ func TestLabelDeletionNewProject(t *testing.T) {
 func TestPointLabelDeleteOAuthScratch(t *testing.T) {
 	f, view, workspace := coldIncrementalFixture(t)
 	viewer := f.data.Viewer
-	key := &domain.APIKey{GrantType: "developer_token", OAuthClientID: "ci-client-1"}
+	key := &domain.APIKey{GrantType: "developer_token", OAuthClientID: "client-1"}
 	before := view.MetadataWorkUsedForTesting()
 	held := 0
 	request := WithLabelDeletionAuthorization(ContextWithActor(t.Context(), viewer), LabelDeletionAuthorization{
