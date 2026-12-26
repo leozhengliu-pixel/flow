@@ -75,6 +75,17 @@ func TestTriageRecoveryCursorRetirement(t *testing.T) {
 	check(false)
 	queue(teams)
 	check(true)
+	setTriage := func(enabled bool) {
+		applyAIPolicy(t, repo, workspace, func(settings *domain.WorkspaceSettings) {
+			settings.FeatureFlags["triage-intelligence"] = enabled
+		})
+	}
+	setTriage(false)
+	queue(teams)
+	check(false)
+	setTriage(true)
+	queue(teams)
+	check(true) // Start again with the first eight issues.
 	if err := repo.DeleteWorkspace(workspaceFixtureContext(t.Context()), workspace); err != nil {
 		t.Fatal(err)
 	}

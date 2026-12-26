@@ -14,7 +14,11 @@ func (s *server) queueTriageRecovery(ctx context.Context, workspace string, team
 		return nil
 	}
 	metadata, ok := s.store.WorkspaceSettingsMetadata(workspace)
-	if !ok || !triageIntelligenceEnabled(metadata.WorkspaceSettings) || agentWorkspacePolicy(metadata.WorkspaceSettings, "") != nil {
+	if ok && !triageIntelligenceEnabled(metadata.WorkspaceSettings) {
+		s.triageRecoveryCursor.Delete(workspace)
+		return nil
+	}
+	if !ok || agentWorkspacePolicy(metadata.WorkspaceSettings, "") != nil {
 		return nil
 	}
 	// Replace one workspace's pages together. Keep the last successful page
