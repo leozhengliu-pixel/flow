@@ -108,6 +108,13 @@ func (s *server) pruneWorkspaceState() {
 	h.rules.mu.Lock()
 	maps.DeleteFunc(h.rules.entries, func(key string, _ *pulseRulesEntry) bool { return !s.store.HasWorkspace(key) })
 	h.rules.mu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for key := range h.order {
+		if len(h.subscribers[key]) == 0 && len(h.sockets[key]) == 0 && !s.store.HasWorkspace(key) {
+			h.clearReplayLocked(key)
+		}
+	}
 }
 
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {

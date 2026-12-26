@@ -178,3 +178,31 @@ func TestRealtimeRulesRetirement(t *testing.T) {
 		t.Error("expected a fresh project index")
 	}
 }
+
+func TestRealtimeReplayRetirement(t *testing.T) {
+	h := newRealtimeHub()
+	h.ordered = true
+	s := &server{store: selectedFixtureStore(t), realtime: h}
+	live := s.store.DefaultWorkspaceKey()
+	_, stop := h.subscribeLockedMode("removed", "old-id", "", false, false, h.budget.acquire)
+	for _, key := range []string{live, "removed"} {
+		h.followPeerReplay(key, 1)
+		h.publish(key, domain.RealtimeEvent{ID: "second", Seq: 2, Type: "issue.updated"})
+		h.publish(key, domain.RealtimeEvent{ID: "fourth", Seq: 4, Type: "issue.updated"})
+	}
+	tickLocalMaintenance(t, s)
+	if h.order["removed"] == nil {
+		t.Fatal("active stream lost replay")
+	}
+	stop()
+	before := h.budget.used.Load()
+	pending := h.order["removed"].pendingBytes
+	tickLocalMaintenance(t, s)
+	if h.order["removed"] != nil || h.workspaceIDs["removed"] != "" || h.history["removed"] != nil || h.historyTotal != h.historyBytes[live] || pending == 0 || before-h.budget.used.Load() != pending {
+		t.Error("retired replay still holds state or budget")
+	}
+	h.publish(live, domain.RealtimeEvent{ID: "third", Seq: 3, Type: "issue.updated"})
+	if got := h.history[live]; len(got) != 3 || got[2].ID != "fourth" {
+		t.Fatalf("live replay lost ordering: %v", got)
+	}
+}
