@@ -1,3 +1,4 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -14,6 +15,48 @@ function propertyButtons() {
 }
 
 describe('ProjectsDisplayMenu', () => {
+  it('focuses the selected display option and returns to the trigger on Escape', async () => {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    render(<ProjectsDisplayMenu onChange={vi.fn()} settings={DEFAULT_PROJECTS_DISPLAY}/>)
+    const trigger = screen.getAllByRole('combobox')[0]
+    await user.click(trigger)
+    nextFrame()
+    expect(screen.getByRole('option', { selected: true })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    nextFrame()
+    expect(trigger).toHaveFocus()
+  })
+
+  it('keeps a newer focus choice while opening and leaving display options', async () => {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    render(<ProjectsDisplayMenu onChange={vi.fn()} settings={DEFAULT_PROJECTS_DISPLAY}/>)
+    const triggers = screen.getAllByRole('combobox')
+    await user.click(triggers[0])
+    const other = screen.getAllByRole('option').find(item => item.getAttribute('aria-selected') === 'false')!
+    other.focus()
+    nextFrame()
+    expect.soft(other).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    triggers[1].focus()
+    nextFrame()
+    expect(triggers[1]).toHaveFocus()
+  })
+
+  it('keeps a newer focus choice in the label group list', async () => {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    const labelGroups = [{ id: 'a', name: 'Stage' }, { id: 'b', name: 'Type' }]
+    render(<ProjectsDisplayMenu labelGroups={labelGroups} onChange={vi.fn()} settings={DEFAULT_PROJECTS_DISPLAY}/>)
+    await user.click(screen.getByRole('button', { name: 'Add label group…' }))
+    const second = screen.getByRole('option', { name: 'Type' })
+    second.focus()
+    nextFrame()
+    expect(second).toHaveFocus()
+  })
+
   it('matches the reference app project properties and adds a label-group column', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()
