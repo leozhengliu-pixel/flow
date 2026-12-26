@@ -442,12 +442,33 @@ func TestPostgresProjectLinkDamaged(t *testing.T) {
 				t.Fatalf("build: %v", err)
 			}
 		}
-		var marked int
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM workspace_metadata_records
-			WHERE flow_project_resource_keys_v1(workspace_key,data)=flow_project_resource_keys_v1('w',convert_to('{','UTF8'))
-			AND flow_project_resource_keys_v1(workspace_key,data)<>flow_project_resource_keys_v1('other',data)
-			AND cardinality(flow_project_resource_keys_v1(workspace_key,data))=1`).Scan(&marked); err != nil || marked != len(bodies)-2 {
-			t.Fatalf("marked %d, want %d, err=%v", marked, len(bodies)-2, err)
+		for i := range bodies {
+			var kind string
+			err := db.QueryRowContext(ctx, `SELECT CASE
+				WHEN keys=ARRAY[decode('00','hex') || sha256(convert_to('w','UTF8'))] THEN 'unreadable'
+				WHEN keys=ARRAY[decode('01','hex') || sha256(convert_to('w','UTF8'))] THEN 'broad'
+				WHEN keys=ARRAY[sha256(convert_to('1:wdoc','UTF8'))] THEN 'doc'
+				ELSE 'unexpected' END
+				FROM (SELECT flow_project_resource_keys_v1(workspace_key,data) AS keys, data
+					FROM workspace_metadata_records WHERE workspace_key='w' AND field='projects' AND record_key=$1 OFFSET 0) p
+				WHERE keys<>flow_project_resource_keys_v1('other',data)`, fmt.Sprint(i)).Scan(&kind)
+			want := "unreadable"
+			switch i {
+			case 2:
+				// Nesting may fit the server's parser stack. In that case
+				// the only key must be the document's ordinary key.
+				t.Logf("deep project indexed as %s", kind)
+				if kind == "doc" {
+					want = "doc"
+				}
+			case 3:
+				want = "broad"
+			case 4:
+				want = "doc"
+			}
+			if err != nil || kind != want {
+				t.Fatalf("body %d: got %q, want %q, err=%v", i, kind, want, err)
+			}
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
