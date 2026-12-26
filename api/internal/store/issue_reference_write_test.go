@@ -1,11 +1,13 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -135,6 +137,51 @@ func TestTriageMoveRefreshesDocumentsBeforePlanning(t *testing.T) {
 	}
 }
 
+func TestTriageMoveWhileUnrelatedDocumentLocked(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	other := f.seedIssue(t, "triage-other", 9458, nil)
+	issue := f.seedIssue(t, "triage-target", 9459, nil)
+	f.seedAttachedDoc(t, "a-unrelated", other.ID, "")
+	f.seedAttachedDoc(t, "z-attached", issue.ID, "")
+	f.reloadView(t)
+	if f.dialect != "sqlite" {
+		peer := beginFenceTx(t, f.SQLiteStore)
+		defer peer.Rollback()
+		row := pairMetadataRow(f.workspace, "documents", "a-unrelated")
+		var id string
+		if err := peer.QueryRowContext(t.Context(), row.query+" FOR UPDATE", row.args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(scaleResourceOutputContext(t), 10*time.Second)
+	defer cancel()
+	ctx = WithIssueRenumbering(WithIssueRecordMutations(ctx, issue.ID))
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Teams: []string{f.teamB.ID}})
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "metadata_catalog_relations") && strings.Contains(q, "FOR UPDATE") {
+			t.Error("attachment discovery must be a nonlocking read")
+		}
+	})
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
+		if len(data.Documents) != 1 || data.Documents[0].ID != "z-attached" {
+			return errors.New("expected only the target issue's document")
+		}
+		item := &data.Issues[0]
+		item.Team, item.State, item.Number = f.teamB, f.stateB1, data.NextIssueNumber
+		item.Identifier = fmt.Sprintf("%s-%d", item.Team.Key, item.Number)
+		data.Documents[0].IssueTeamID = f.teamB.ID
+		data.Documents[0].InheritedTeamIDs = []string{f.teamA.ID, f.teamB.ID}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var team string
+	if err := f.db.QueryRowContext(ctx, "SELECT team_id FROM issue_records WHERE workspace_key=? AND id=?", f.workspace, issue.ID).Scan(&team); err != nil || team != f.teamB.ID {
+		t.Fatalf("committed team %q: %v", team, err)
+	}
+}
+
 func TestTriageAttachmentStatementCount(t *testing.T) {
 	f := newIssueRowCopyFixture(t, false)
 	issue := f.seedIssue(t, "triage-count", 9457, nil)
@@ -155,15 +202,18 @@ func TestTriageAttachmentStatementCount(t *testing.T) {
 				count++
 			}
 		})
-		// Before reference locking, planning read journal coverage and the workspace stamp.
-		limit := 2
+		// Combined stamp and coverage, then root and two membership reads for moves.
+		want := 1
 		if move && f.dialect != "sqlite" {
-			limit += 2
+			want += 3
+			if documents > 0 {
+				want++ // One batch of document primary keys.
+			}
 		}
 		stop := errors.New("checked triage planning")
 		err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestion_accepted", issue.ID, nil, func(data *domain.Bootstrap) error {
-			if count == 0 || count > limit || len(data.Documents) != documents {
-				t.Errorf("move=%t: %d planning statements (limit %d), %d documents (want %d)", move, count, limit, len(data.Documents), documents)
+			if count != want || len(data.Documents) != documents {
+				t.Errorf("move=%t: %d planning statements (want %d), %d documents (want %d)", move, count, want, len(data.Documents), documents)
 			}
 			return stop
 		})
@@ -173,6 +223,7 @@ func TestTriageAttachmentStatementCount(t *testing.T) {
 	}
 	check(false, false, 0)
 	check(true, true, 0)
+	check(true, false, 0)
 	f.seedAttachedDoc(t, "triage-z", issue.ID, "")
 	f.seedAttachedDoc(t, "triage-a", issue.ID, "")
 	f.reloadView(t)

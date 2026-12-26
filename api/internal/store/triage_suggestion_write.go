@@ -583,9 +583,17 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		inlineDocuments := slices.Contains(root, "inline")
 		if moving {
-			tx.metadataRootNoWait = true
-			if attached, err = s.triageDocuments(ctx, tx, workspace, ids, " FOR UPDATE"); err != nil {
+			if attached, err = s.triageDocuments(ctx, tx, workspace, ids); err != nil {
 				return err
+			}
+			docs := make([]RecordKey, len(attached))
+			for i, id := range attached {
+				docs[i] = RecordKey{"documents", id}
+			}
+			if held, err := lockRecordRows(ctx, tx, workspace, docs, true); err != nil {
+				return err
+			} else if len(held) != len(docs) {
+				return errMutationCopyStale
 			}
 		}
 		if len(projects) > 0 {
@@ -604,7 +612,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			return err
 		}
 		if moving {
-			if current, err := s.triageDocuments(ctx, tx, workspace, ids, ""); err != nil {
+			if current, err := s.triageDocuments(ctx, tx, workspace, ids); err != nil {
 				return err
 			} else if !slices.Equal(current, attached) || inlineDocuments && stored.Stamp() != baseStamp {
 				return errMutationCopyStale
@@ -993,8 +1001,8 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 	return nil
 }
 
-// Each pass checks catalog coverage and membership together. Only the first locks document rows.
-func (s *SQLiteStore) triageDocuments(ctx context.Context, tx *sqlTx, workspace string, ids []string, lock string) ([]string, error) {
+// Both reads check catalog coverage and membership together without locking the scan.
+func (s *SQLiteStore) triageDocuments(ctx context.Context, tx *sqlTx, workspace string, ids []string) ([]string, error) {
 	hashes := make([]string, len(ids))
 	for i, id := range ids {
 		hashes[i] = metadataFingerprint([]byte(id))
@@ -1002,17 +1010,21 @@ func (s *SQLiteStore) triageDocuments(ctx context.Context, tx *sqlTx, workspace 
 	indexed, values := bindList("value_hash", hashes)
 	direct, issues := bindList(recordJournalIdentity(tx, s.jsonText("data", "issueId")), ids)
 	coverage, args := recordJournalCoverageSQL(tx, workspace)
-	table, order := metadataRowLockOrder(tx.dialect)
+	relations := "metadata_catalog_relations"
+	if tx.dialect == "mysql" {
+		relations += " FORCE INDEX (metadata_catalog_relation_idx)"
+	}
 	query := `WITH ready AS (SELECT 1 FROM workspace_states w JOIN metadata_catalog_collections c ON c.workspace_key=w.workspace_key
 		WHERE (` + coverage + `)=0 AND w.workspace_key=? AND c.field='documents' AND c.phase=2 AND c.omissions=0
 		AND ` + s.jsonText("w.data", metadataCollectionsKey+".documents") + `='array')
-		SELECT record_key FROM ` + table + ` WHERE workspace_key=? AND field='documents' AND record_key IN (
-			SELECT record_key FROM metadata_catalog_relations WHERE workspace_key=? AND field='documents'
-				AND relation='issueId' AND EXISTS (SELECT 1 FROM ready) AND ` + indexed + `
-			UNION ALL SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents'
-				AND NOT EXISTS (SELECT 1 FROM ready) AND ` + direct + `) ORDER BY ` + order + lock
-	args = append(append(args, workspace, workspace, workspace), values...)
-	return queryStrings(ctx, tx, query, append(append(args, workspace), issues...)...)
+		SELECT record_key FROM ` + relations + ` WHERE workspace_key=? AND field='documents'
+			AND relation='issueId' AND EXISTS (SELECT 1 FROM ready) AND ` + indexed + `
+		UNION ALL SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='documents'
+			AND NOT EXISTS (SELECT 1 FROM ready) AND ` + direct
+	args = append(append(args, workspace, workspace), values...)
+	keys, err := queryStrings(ctx, tx, query, append(append(args, workspace), issues...)...)
+	slices.Sort(keys)
+	return slices.Compact(keys), err
 }
 
 // validateIssueSuggestionCallback admits only the scoped writer's issue and

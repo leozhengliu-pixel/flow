@@ -4294,6 +4294,7 @@ dialect	./internal/store	TestTransformTimestampInputsScopeAndOpaqueGuards
 dialect	./internal/store	TestTriageAttachmentStatementCount
 dialect	./internal/store	TestTriageMoveRechecksAttachedDocuments
 dialect	./internal/store	TestTriageMoveRefreshesDocumentsBeforePlanning
+dialect	./internal/store	TestTriageMoveWhileUnrelatedDocumentLocked
 dialect	./internal/store	TestTriageProjectWaitsBeforeIssue
 dialect	./internal/store	TestTriageReplansAutomaticProjects
 dialect	./internal/store	TestTypedAggregateFieldDeletionFallsBackToNested
