@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -801,6 +802,34 @@ func TestDocumentSaveAccessPools(t *testing.T) {
 	cancel()
 	if _, _, err := edit.saveAccessStamp(canceled, nil); !errors.Is(err, context.Canceled) || errors.Is(err, ErrDatabaseUnavailable) {
 		t.Fatal("misclassified caller cancellation", err)
+	}
+	for _, want := range []error{context.Canceled, sql.ErrTxDone} {
+		t.Run("workspace confirmation/"+want.Error(), func(t *testing.T) {
+			missing := residentDocumentEdit{store: view, workspace: ws + "-missing"}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			tx, err := db.BeginTx(t.Context(), metadataReadOptions(db.dialect))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: db, workspace: missing.workspace, reader: tx})
+			reads := 0
+			ctx = WithSQLStatementObserver(ctx, func(string) {
+				reads++
+				if reads == 2 {
+					if want == context.Canceled {
+						cancel()
+					} else if err := tx.Rollback(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			_, _, err = missing.saveAccessStamp(ctx, nil)
+			if reads != 2 || !errors.Is(err, want) || errors.Is(err, ErrDatabaseUnavailable) {
+				t.Fatalf("after %d reads got %v, want %v", reads, err, want)
+			}
+		})
 	}
 }
 
