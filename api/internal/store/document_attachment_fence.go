@@ -71,9 +71,6 @@ func (f *documentAttachmentFence) prior(ctx context.Context, a *smallRecordAttem
 	if err != nil {
 		return nil, err
 	}
-	if f.reuseInputs {
-		return a.source, nil
-	}
 	if p := lookup.attachment; p != nil && *p == f.proof {
 		return a.source, nil
 	}
@@ -116,9 +113,26 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 		f.standalone, f.reuseInputs = true, base.reuseInputs
 		probe, args := documentIDProbe(a.workspace, ref)
 		var ok int
-		err = a.tx.QueryRowContext(ctx, "SELECT "+probe+",(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?)", append(args, a.base.workspaceID)...).Scan(&ok, &f.epoch)
+		where, keys := recordFencePredicate(a.workspace, []RecordKey{{"documents", ref}}, true)
+		var version, settings sql.NullInt64
+		var count int
+		args = append(args, a.base.workspaceID, a.workspace)
+		err = a.tx.QueryRowContext(ctx, "SELECT "+probe+`,
+   (SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?),
+   (SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings'),
+   COUNT(*),MAX(CASE WHEN deleted=0 THEN version END) FROM record_versions WHERE `+where, append(args, keys...)...).Scan(&ok, &f.epoch, &settings, &count, &version)
 		if err != nil || ok != 1 {
 			return nil, nil, err
+		}
+		if f.reuseInputs {
+			if count != 1 || !version.Valid || version.Int64 <= 0 {
+				return nil, nil, ErrRecordJournalCoverage
+			}
+			f.proof.version = version.Int64
+			if settings.Valid {
+				f.settings = map[string]int64{"workspaceSettings": settings.Int64}
+			}
+			return f, a.source, nil
 		}
 	} else {
 		if ok, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || !ok {
@@ -139,6 +153,22 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAttempt, data *domain.Bootstrap) error {
 	actor, _ := actorFromContext(ctx)
 	data.Viewer = mutationInputActor(actor)
+	if f.reuseInputs {
+		// Use the same reader as the identity and settings probes.
+		snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: a.store.db, workspace: a.workspace, reader: a.tx})
+		user, role, teams, err := a.store.readResourcePrincipal(snapshot, a.base.workspaceID, actor.ID, true, func(size uint64) error { return a.owner.reserve(ctx, size) })
+		if err != nil {
+			return err
+		}
+		if user.ID != actor.ID || !user.Active || user.Deleted {
+			return ErrAuthForbidden
+		}
+		data.ViewerRole = role
+		for _, member := range teams {
+			data.ViewerTeamIDs = append(data.ViewerTeamIDs, member.TeamID)
+		}
+		return portfolioReadFields(ctx, a.owner, a.source, data, "workspace", "workspaceSettings", "teams", "teamSettings")
+	}
 	// Sample the settings counter before reading policy. Feature switches
 	// can change independently of the authorization epoch.
 	var status string
@@ -161,9 +191,6 @@ func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAtte
 		return err
 	}
 	fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings"}
-	if f.reuseInputs {
-		return portfolioReadFields(ctx, a.owner, a.source, data, fields...)
-	}
 	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error { return a.owner.reserve(ctx, n) }, true, fields...)
 	if err != nil {
 		return err
