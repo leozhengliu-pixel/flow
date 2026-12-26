@@ -121,6 +121,22 @@ describe('DocumentPage header', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('retries an offline title on the next blur after reconnecting', async () => {
+    api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
+    const { props, unmount } = renderPage()
+    const title = screen.getByLabelText('Document title')
+    fireEvent.focus(title)
+    fireEvent.change(title, { target: { value: 'Pending' } })
+    await act(async () => { fireEvent.blur(title) })
+    expect(api.updateDocument).toHaveBeenCalledOnce()
+    await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
+    expect(api.updateDocument).toHaveBeenCalledTimes(2)
+    expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Pending' }, 'workspace')
+    expect(props.onReload).toHaveBeenCalledOnce()
+    unmount()
+    expect(api.updateDocument).toHaveBeenCalledTimes(2)
+  })
+
   it('limits a refused title to one blur retry before leaving', async () => {
     vi.useFakeTimers()
     try {
