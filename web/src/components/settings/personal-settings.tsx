@@ -1,3 +1,4 @@
+import { ClientStorage } from '@/lib/client-storage'
 import { clearTitleRecoveries } from '@/lib/issue-title-recovery'
 import { currentWorkspaceKey } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -1306,6 +1307,7 @@ function DeleteAccount({ data, p }: { data: PersonalProps["data"]; p: PersonalTr
     try {
       await deleteAccount(typed.trim());
       clearTitleRecoveries(data.viewer.id);
+      ClientStorage.clearCodingQueues(data.viewer.id);
       window.location.assign("/");
     } catch (error) {
       toast.error(
