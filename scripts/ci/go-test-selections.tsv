@@ -732,10 +732,15 @@ dialect	./cmd/server	TestInvitationLookupOutage
 dialect	./cmd/server	TestInvitationPersonalKeyScope
 dialect	./cmd/server	TestInvitationResendChecks
 dialect	./cmd/server	TestInvitationToTeamNotShown
+dialect	./cmd/server	TestInvitationWelcomeLockOrder
 dialect	./cmd/server	TestInvitationWriteResponses
 dialect	./cmd/server	TestInviteJoinCost
 dialect	./cmd/server	TestInviteJoinDifferential
+dialect	./cmd/server	TestInviteJoinLargeDirectory
+dialect	./cmd/server	TestInviteJoinPolicyWork
 dialect	./cmd/server	TestInviteJoinSkipsIssueAndCommentRows
+dialect	./cmd/server	TestInviteJoinWelcomeLargeAnnouncement
+dialect	./cmd/server	TestInviteJoinWorkspaceIssueCount
 dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
 dialect	./cmd/server	TestInviteLinkPreviewReadsNoRecords
 dialect	./cmd/server	TestIssueActivityLargeDescriptionReplacement
