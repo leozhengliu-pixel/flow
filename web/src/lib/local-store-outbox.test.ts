@@ -160,9 +160,31 @@ it.each(['offline', 'expired', 'unreadable', 'blocked'])('skips the viewer check
   const dialog = currentActionDialog()
   if (dialog) completeActionDialog(false)
   await logout
-  expect(dialog).toBeUndefined()
   expect(session).not.toHaveBeenCalled()
-  expect(events).toContain('logout')
+  if (failure === 'unreadable' || failure === 'blocked') {
+    expect(dialog).toMatchObject({ kind: 'confirm', confirmLabel: 'Log out' })
+    expect(events).toEqual([])
+  } else {
+    expect(dialog).toBeUndefined()
+    expect(events).toContain('logout')
+  }
+})
+
+it.each(['blocked', 'unavailable'])('keeps offline edits when the outbox read is %s', async failure => {
+  const { tab, enqueue, events, pending } = fixture()
+  try { await enqueue() } finally { tab.close() }
+  const db = await LocalStoreDB.openRetained(scope.viewerId, scope.workspaceId, scope.workspaceKey, 0, true)
+  vi.spyOn(db!, 'pendingEdits').mockReturnValue(failure === 'blocked' ? new Promise(() => {}) : Promise.resolve(undefined))
+  vi.mocked(LocalStoreDB.openRetained).mockResolvedValue(db)
+  const logout = logoutAccount()
+  await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+  const dialog = currentActionDialog()
+  if (dialog) completeActionDialog(false)
+  const result = await logout
+  expect(events).toEqual([])
+  expect(dialog).toMatchObject({ title: 'Discard changes?', confirmLabel: 'Log out', cancelLabel: 'Cancel' })
+  expect(result).toBe(false)
+  expect(pending).toHaveLength(1)
 })
 
 it('asks when a store with a known pending edit cannot be reopened', async () => {
