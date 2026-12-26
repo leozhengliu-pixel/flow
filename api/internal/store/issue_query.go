@@ -523,7 +523,9 @@ func bindBootstrapRecordKeys(column string, ids []string, blobKeys bool) (string
 		for _, id := range ids {
 			args = append(args, []byte(id))
 		}
-		clause = "(" + clause + " OR " + clause + ")"
+		// One list keeps the lookup on the key. Two joined by OR can read the
+		// whole collection in a database without statistics.
+		clause = column + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"
 	}
 	return clause, args
 }
