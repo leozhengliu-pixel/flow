@@ -1,6 +1,6 @@
 import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
-import { ApiError, currentWorkspaceKey } from '@/lib/api-client'
+import { ApiError, currentWorkspaceKey, currentWriteSession } from '@/lib/api-client'
 import { endsSession, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import { clearComposerDraft, writeComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
 
@@ -111,6 +111,7 @@ function freshGeneration(): Generation {
 const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 export class DraftAutosave {
+  private readonly session = currentWriteSession()
   hooks: DraftAutosaveHooks = {}
   private generation = freshGeneration()
   private debounce?: ReturnType<typeof setTimeout>
@@ -231,7 +232,7 @@ export class DraftAutosave {
   }
 
   private pump(generation: Generation) {
-    if (!generation.open || generation.inflight || generation.retryTimer !== undefined || !generation.wanted) return
+    if (this.session.aborted || !generation.open || generation.inflight || generation.retryTimer !== undefined || !generation.wanted) return
     const { input, fingerprint } = generation.wanted
     if (fingerprint === generation.confirmed || fingerprint === generation.parked) return
     generation.inflight = this.send(generation, input, fingerprint).finally(() => {
@@ -287,6 +288,7 @@ export class DraftAutosave {
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
     while (generation.inflight) await generation.inflight
+    if (this.session.aborted) return
     if (!generation.id && generation.uncertainCreate) {
       // A create whose answer was lost may have made the draft: ask again with the same key, then delete what it names.
       try { generation.id = (await createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey })).id } catch { /* nothing was made, or it cannot be found now */ }
@@ -298,13 +300,14 @@ export class DraftAutosave {
     if (id) {
       discardedDraftIds.add(id)
       for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt++) {
+        if (this.session.aborted) return
         try { await deleteDraft(id); break } catch (error) {
           if (failureOf(error) !== 'retry') break
           await later(Math.min(RETRY_LAST_MS, RETRY_FIRST_MS * 2 ** attempt))
         }
       }
     }
-    if (pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
+    if (!this.session.aborted && pristine(this.generation) && this.pending === undefined) this.hooks.cleared?.()
   }
 }
 
@@ -365,8 +368,6 @@ export function serverDraftId(draft?: { id?: string; metadata?: Record<string, u
   return typeof remote === 'string' && remote ? remote : undefined
 }
 
-// Logout flushes nothing, and its cookie is gone before this runs, so a save still waiting would be sent as the next
-// viewer (a draft they would then own). Waiting and retrying saves are dropped instead; saved drafts are untouched.
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return
   for (const autosave of autosaves.values()) autosave.abandon()
