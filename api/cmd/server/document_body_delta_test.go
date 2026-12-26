@@ -95,7 +95,7 @@ func TestDocumentBodySocketAppendFoldAndReplay(t *testing.T) {
 	if err != nil || len(receipts) != 1 || receipts[0].ActorID != doc.Creator.ID {
 		t.Fatalf("durable actor = %+v, %v; creator %s", receipts, err, doc.Creator.ID)
 	}
-	if err := service.foldDocumentBody(t.Context(), heads[0]); err != nil {
+	if err := service.foldDocumentBody(t.Context(), heads[0], nil); err != nil {
 		t.Fatal(err)
 	}
 	saved := requestJSON[domain.Document](t, handler, http.MethodGet, "/api/documents/"+doc.ID, nil, http.StatusOK)
@@ -167,7 +167,7 @@ func TestDocumentBodyFoldPreservesDevelopmentMember(t *testing.T) {
 	assertUser()
 
 	head := store.DocumentBodyDeltaHead{Workspace: workspace, RecordID: doc.ID, CollaborationID: doc.ID}
-	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+	if err := service.foldDocumentBody(t.Context(), head, nil); err != nil {
 		t.Fatal(err)
 	}
 	assertUser()
@@ -552,7 +552,7 @@ func TestDocumentBodyPatchMergesLiveGenerationBySlug(t *testing.T) {
 		t.Fatalf("PATCH replaced the active generation: %+v", patched)
 	}
 	head := store.DocumentBodyDeltaHead{Workspace: workspace, RecordID: doc.ID, CollaborationID: doc.ID}
-	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+	if err := service.foldDocumentBody(t.Context(), head, nil); err != nil {
 		t.Fatal(err)
 	}
 	saved := requestJSON[domain.Document](t, handler, http.MethodGet, "/api/documents/"+doc.ID, nil, http.StatusOK)
@@ -594,7 +594,7 @@ func TestDocumentBodyFoldAfterCheckpoint(t *testing.T) {
 	assertUpdateFrame(t, socket, doc.ID, updateID, update)
 	service := &server{store: f.db.repo, realtime: newRealtimeHub()}
 	head := store.DocumentBodyDeltaHead{Workspace: f.db.key, RecordID: doc.ID, CollaborationID: doc.ID}
-	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+	if err := service.foldDocumentBody(t.Context(), head, nil); err != nil {
 		t.Fatal(err)
 	}
 	saved := authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
@@ -611,7 +611,7 @@ func TestDocumentBodyFoldAfterCheckpoint(t *testing.T) {
 	writeSocket(t, socket, websocket.MessageBinary, encodeCollaborationFrame(collaborationUpdateFrame, doc.ID, laterID, later))
 	assertUpdateFrame(t, socket, doc.ID, laterID, later)
 	renamed := authRequest[domain.Document](t, f.owner, http.MethodPatch, f.path(doc.ID), map[string]string{"title": "New title"}, f.db.key, http.StatusOK)
-	if err := service.foldDocumentBody(t.Context(), head); err != nil {
+	if err := service.foldDocumentBody(t.Context(), head, nil); err != nil {
 		t.Fatal(err)
 	}
 	saved = authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK)
@@ -664,7 +664,7 @@ func TestDocumentBodyFoldWaitsForDurableDependencies(t *testing.T) {
 	}
 	appendDelta(0, second)
 	head := store.DocumentBodyDeltaHead{Workspace: workspace, RecordID: document.ID, CollaborationID: document.ID}
-	if err := service.foldDocumentBody(ctx, head); err != nil {
+	if err := service.foldDocumentBody(ctx, head, nil); err != nil {
 		t.Fatal(err)
 	}
 	if receipts, err := repo.DocumentBodyDeltaReceipts(ctx, head); err != nil || len(receipts) != 1 {
@@ -674,7 +674,7 @@ func TestDocumentBodyFoldWaitsForDurableDependencies(t *testing.T) {
 		appendDelta(index, []byte{0, 0})
 	}
 	appendDelta(documentBodyFoldBatch, first)
-	if err := service.foldDocumentBody(ctx, head); err != nil {
+	if err := service.foldDocumentBody(ctx, head, nil); err != nil {
 		t.Fatal(err)
 	}
 	saved := requestJSON[domain.Document](t, handler, http.MethodGet, "/api/documents/"+document.ID, nil, http.StatusOK)

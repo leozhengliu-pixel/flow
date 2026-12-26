@@ -287,7 +287,7 @@ func (s *server) restoreBoundedTrashDocument(w http.ResponseWriter, r *http.Requ
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errNotFound
 	}
-	respondMutation(w, err, http.StatusOK, restored)
+	s.respondRestore(w, r, err, restored)
 	return true
 }
 

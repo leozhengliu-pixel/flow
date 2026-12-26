@@ -378,9 +378,16 @@ func (s *SQLiteStore) DocumentBodyFoldSeed(ctx context.Context, head DocumentBod
 // DueDocumentBodyDeltas is a bounded sweep over the durable pending index.
 // The age limit makes a continuous stream eligible even without an idle gap.
 func (s *SQLiteStore) DueDocumentBodyDeltas(ctx context.Context, idle, oldest time.Time) ([]DocumentBodyDeltaHead, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT workspace_key,record_id,collaboration_id FROM document_body_delta_receipts
+	inline := map[string]string{
+		"sqlite":   "EXISTS (SELECT 1 FROM json_each(CAST(w.data AS TEXT),'$.documents') d WHERE json_extract(d.value,'$.id')=r.record_id)",
+		"mysql":    "JSON_CONTAINS(CONVERT(w.data USING utf8mb4),JSON_OBJECT('id',r.record_id),'$.documents')",
+		"postgres": "(flow_utf8(w.data)::jsonb->'documents') @> jsonb_build_array(jsonb_build_object('id',r.record_id))",
+	}[s.dialect]
+	rows, err := s.db.QueryContext(ctx, `SELECT workspace_key,record_id,collaboration_id FROM document_body_delta_receipts r
 		WHERE pending=1 GROUP BY workspace_key,record_id,collaboration_id
-		HAVING MAX(created_at)<=? OR MIN(created_at)<=? ORDER BY MIN(created_at) LIMIT 16`, formatStoredTime(idle), formatStoredTime(oldest))
+		HAVING (MAX(created_at)<=? OR MIN(created_at)<=?) AND (
+			EXISTS (SELECT 1 FROM workspace_metadata_records d WHERE `+s.metadataRecordKeyEquals("d.workspace_key", "r.workspace_key")+` AND d.field='documents' AND `+s.metadataRecordKeyEquals("d.record_key", "r.record_id")+`) OR
+			EXISTS (SELECT 1 FROM workspace_states w WHERE `+s.metadataRecordKeyEquals("w.workspace_key", "r.workspace_key")+` AND `+inline+`)) ORDER BY MIN(created_at) LIMIT 16`, formatStoredTime(idle), formatStoredTime(oldest))
 	if err != nil {
 		return nil, err
 	}

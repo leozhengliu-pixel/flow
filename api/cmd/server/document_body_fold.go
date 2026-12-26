@@ -46,7 +46,7 @@ func (s *server) foldDueDocumentBodies(ctx context.Context, now time.Time) error
 	}
 	for _, head := range heads {
 		fold, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := s.foldDocumentBody(fold, head)
+		err := s.foldDocumentBody(fold, head, nil)
 		cancel()
 		if err != nil && !errors.Is(err, errConflict) && ctx.Err() == nil {
 			slog.WarnContext(ctx, "compact document body updates", "document", head.RecordID, "error", err)
@@ -55,7 +55,21 @@ func (s *server) foldDueDocumentBodies(ctx context.Context, now time.Time) error
 	return ctx.Err()
 }
 
-func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDeltaHead) error {
+func (s *server) respondRestore(w http.ResponseWriter, r *http.Request, err error, restored any) {
+	if doc, ok := restored.(domain.Document); ok && err == nil {
+		ctx, cancel := context.WithTimeout(s.workerContext(), 15*time.Second)
+		defer cancel()
+		ctx, closeOutputs := beginMetadataOutputReads(ctx)
+		defer closeOutputs()
+		head := store.DocumentBodyDeltaHead{Workspace: firstNonEmpty(workspaceKey(r), s.store.DefaultWorkspaceKey()), RecordID: doc.ID, CollaborationID: firstNonEmpty(doc.CollaborationID, doc.ID)}
+		if s.foldDocumentBody(ctx, head, &doc) == nil {
+			restored = doc
+		}
+	}
+	respondMutation(w, err, http.StatusOK, restored)
+}
+
+func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDeltaHead, restored *domain.Document) error {
 	if s.store.DocumentCheckpointRecoveryEnabled() {
 		checkpoint, err := s.store.DocumentCheckpoint(ctx, head.Workspace, head.RecordID)
 		if err != nil {
@@ -72,7 +86,7 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 		return err
 	}
 	current, err := s.documentBodyHead(ctx, head.Workspace, head.RecordID, "", nil)
-	if err != nil {
+	if err != nil || current.collaboration == "" || restored != nil && current.version != restored.Version {
 		return err
 	}
 	if current.collaboration != head.CollaborationID {
@@ -201,14 +215,17 @@ func (s *server) foldDocumentBody(ctx context.Context, head store.DocumentBodyDe
 	}
 	request.SetPathValue("id", head.RecordID)
 	input := documentInput{Content: &content, ContentState: &state, ContentData: rich, ExpectedVersion: &version, ExpectedContentVersion: &contentVersion}
-	_, err = s.applyDocumentUpdate(nil, request, input, nil)
+	updated, err := s.applyDocumentUpdate(nil, request, input, nil)
 	if errors.Is(err, store.ErrDocumentSaveInline) && !store.MayHaveCommitted(err) {
 		fold.scoped = true
 		request = request.WithContext(context.WithValue(ctx, documentBodyFoldKey{}, fold))
-		_, err = s.applyDocumentUpdate(nil, request, input, nil)
+		updated, err = s.applyDocumentUpdate(nil, request, input, nil)
 	}
 	if err != nil {
 		return err
+	}
+	if restored != nil {
+		*restored = updated
 	}
 	return s.store.CompleteDocumentBodyDeltas(ctx, head, ids)
 }

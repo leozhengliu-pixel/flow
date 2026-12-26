@@ -38,7 +38,7 @@ func queueDocumentFold(t *testing.T, f initiativeLinkFixture, id, author string)
 
 func checkDocumentFold(t *testing.T, f initiativeLinkFixture, head store.DocumentBodyDeltaHead, author string) {
 	t.Helper()
-	if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
+	if err := f.service.foldDocumentBody(t.Context(), head, nil); err != nil {
 		t.Fatal(err)
 	}
 	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
@@ -133,7 +133,7 @@ func TestDocumentBodyFoldAfterRestore(t *testing.T) {
 				err = f.service.foldDueDocumentBodies(ctx, now)
 			} else {
 				// A worker can already have selected this head before deletion.
-				err = f.service.foldDocumentBody(ctx, head)
+				err = f.service.foldDocumentBody(ctx, head, nil)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -149,7 +149,10 @@ func TestDocumentBodyFoldAfterRestore(t *testing.T) {
 			if restored.Content != "Accepted text" {
 				t.Errorf("restore returned %q", restored.Content)
 			}
-			checkDocumentFold(t, f, head, before.Creator.ID)
+			if receipts, err := f.repository.DocumentBodyDeltaReceipts(ctx, head); err != nil || len(receipts) != 0 {
+				t.Fatalf("pending after restore: %d, %v", len(receipts), err)
+			}
+			checkFoldedDocument(t, f.storedDocument(t, id), before.Creator.ID)
 		})
 	}
 }
@@ -213,7 +216,7 @@ func TestDocumentBodyFoldAfterArchiveAndDeparture(t *testing.T) {
 			}
 			workspace := f.host.URL + "/api/workspaces/" + f.key
 			authRequest[any](t, f.admin, http.MethodDelete, workspace+"/teams/"+f.private, nil, "", http.StatusNoContent)
-			if err := f.service.foldDocumentBody(t.Context(), head); err != nil {
+			if err := f.service.foldDocumentBody(t.Context(), head, nil); err != nil {
 				t.Fatal(err)
 			}
 			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {

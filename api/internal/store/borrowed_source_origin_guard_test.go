@@ -192,7 +192,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The result cache only checks for a borrowed snapshot to bypass Redis.
 		"shared_result_cache.go": "a8b3776efb34fe28b10957fe5e9e29f064bf2965809262760d29bfa07351afb3",
 		// Registering a document body refuses a borrowed snapshot. It reads live rows.
-		"document_body_deltas.go": "2159ee8ed66a3e29c3cbd56e0ac8e6671ed6a7b13eb663b09b4626551254612e",
+		"document_body_deltas.go": "48bed6e795f8b8a83a801d14227e2131723dbf23569eef0122ac257a17077565",
 		// Document detail recovers stale selection from its SQL snapshot, borrowing when available.
 		// Each document owns a reference from the same open snapshot until
 		// selection finishes. Delivery keeps the response budget and stamps.
@@ -220,7 +220,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "c23c2d074ae6a0e93f32576bec037ad31bcdad22405a270a09653d8fad44549c",
+		"../../cmd/server/advanced_features.go": "052850f726783bd89dd40ff144686b7f3cea012eedd4fb2d96f43b3cca83377f",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
