@@ -8,7 +8,7 @@
       "accessors": ["Bootstrap", "WorkspaceMetadataFieldsContext"],
       "temperature": "cold",
       "temperatureReason": "Only document deletion tools and their previews need the ID check.",
-      "callers": ["server/server.runFlowTool", "server/server.agentEntitySnapshot", "server/server.flowDeletePreview", "server/server.deleteMCPDocument"]
+      "callers": ["server/server.runFlowTool", "server/server.agentEntitySnapshotFrom", "server/server.flowDeletePreview", "server/server.deleteMCPDocument"]
     },
     "mcpWorkspaceData": {
       "owner": "P18",

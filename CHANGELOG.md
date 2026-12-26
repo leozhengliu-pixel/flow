@@ -75,7 +75,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Personal chat notifications wait longer between retries when sending cannot start. They keep the shorter delay when only that retry fits before the deadline. Oversized notifications follow the usual retry limit.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device. If storage fills up during copying, that account can still read the originals. Flow retries the copy at the next startup for that account.
 - When you undo a creation in chat, later edits to that item in the same reply stay on one Restore card.
-- Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed.
+- Chat explains each Undo or Restore conflict beside the affected step, even when other steps succeed. If the workspace is temporarily unavailable, the step shows “Not saved” and you can retry.
 - Chat counts each batch as one tool step, including when you reopen the conversation.
 - Replacing a large issue description now leaves more memory for saving the previous text in issue history.
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.

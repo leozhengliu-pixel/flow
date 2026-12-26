@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -527,6 +528,38 @@ func agentViewChangeReply(t *testing.T) (scalePlatformFixture, *http.Request, do
 	}
 	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{part("saved", view.ID, ""), part("removed", "former-view", "undone")}}
 	return f, (&http.Request{}).WithContext(withAgentReplyFields(ctx)), session, reply
+}
+
+func TestAgentChangeWorkspaceBusy(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	change := reply.Parts[0].ToolCall.Change
+	change.Action, change.Fields = "updated", []string{"name"}
+	change.Before, change.After = json.RawMessage(`{"name":"Draft"}`), json.RawMessage(`{"name":"Planning"}`)
+	if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+		t.Fatal(err)
+	}
+	f.repository.SetLegacyViewQueueForTesting(0, time.Minute)
+	var release func()
+	agentChangeTargetsHook = func() { release = f.repository.HoldLegacyViewLaneForTesting() }
+	ctx, refused, end := store.WithLegacyViewBusyRecorder(r.Context())
+	defer end()
+	url := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+	w := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	f.service.applyAgentMessageChangesLocked(w, req, agentChangeActionInput{}, session.ID, reply.ID, true)
+	agentChangeTargetsHook = nil
+	if release != nil {
+		release()
+	}
+	var failed changeRefusal
+	if !refused() || w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &failed) != nil ||
+		failed.Current.Outcomes["saved"] != "Not saved" || len(failed.Current.ConflictReasons) != 0 {
+		t.Fatalf("busy undo: %d %v %v", w.Code, failed.Current.Outcomes, failed.Current.ConflictReasons)
+	}
+	retry := authRequest[changeAnswer](t, f.admin, http.MethodPost, url, map[string]any{}, f.data.Workspace.URLKey, http.StatusOK)
+	if retry.Outcomes["saved"] != "Undone" {
+		t.Fatalf("retry: %v", retry.Outcomes)
+	}
 }
 
 func TestAgentChangeStreamingReply(t *testing.T) {

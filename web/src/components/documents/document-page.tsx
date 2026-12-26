@@ -160,7 +160,8 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
   const collaborators = [...new Map(presence.filter(user => Boolean(user.id) && user.id !== data.viewer.id).map(user => [user.id, user])).values()]
 
   const [savedTitle, setSavedTitle] = useState<Pick<FlowDocument, 'id' | 'version' | 'title'>>()
-  const localTitle = savedTitle?.id === document.id && savedTitle.version === document.version && savedTitle.title === document.title
+  const localTitle = savedTitle?.id === document.id && savedTitle.title === document.title
+    && (document.version ?? 0) >= (savedTitle.version ?? 0)
   useResetOnChange([document.title], () => {
     if (savedTitle?.id === document.id && (document.version ?? 0) < (savedTitle.version ?? 0)) return
     if (saveState === 'error' || saveState === 'conflict') {
