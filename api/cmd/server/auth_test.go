@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 
@@ -484,6 +486,47 @@ func authStatus(t *testing.T, client *http.Client, method, url string, wantStatu
 	if response.StatusCode != wantStatus {
 		raw, _ := io.ReadAll(response.Body)
 		t.Fatalf("%s %s status %d, want %d: %s", method, url, response.StatusCode, wantStatus, raw)
+	}
+}
+
+// setupCreate is only for fixture data. A retry needs explicit confirmation that nothing was saved.
+func setupCreate[T any](t *testing.T, client *http.Client, url string, input any, workspace string) T {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	body := mustJSON(t, input)
+	for retries := 0; ; retries++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if workspace != "" {
+			req.Header.Set("X-Workspace-Key", workspace)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode == http.StatusCreated {
+			return decodeInto[T](t, raw)
+		}
+		var reply struct{ Error string }
+		seconds, err := strconv.ParseUint(res.Header.Get("Retry-After"), 10, 32)
+		delay := time.Duration(seconds) * time.Second
+		if res.StatusCode != http.StatusServiceUnavailable || err != nil || delay == 0 ||
+			json.Unmarshal(raw, &reply) != nil || reply.Error != writeLockBusyMessage ||
+			retries >= 5 || delay >= time.Until(deadline) {
+			t.Fatalf("POST %s status %d, want 201: %s", url, res.StatusCode, raw)
+		}
+		t.Logf("setup POST %s was not saved, retry %d in %v", req.URL.Path, retries+1, delay)
+		time.Sleep(delay)
 	}
 }
 

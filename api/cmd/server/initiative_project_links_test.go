@@ -108,7 +108,7 @@ func newInitiativeLinkFixture(t *testing.T) initiativeLinkFixture {
 	peers := newScalePeerServers(t)
 	f := scaleCreateFixture(t, peers.stores[0], peers.servers[0], peers.first)
 	key := f.data.Workspace.URLKey
-	private := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+key+"/teams", map[string]any{"name": "Private", "key": "PRV", "private": true}, "", http.StatusCreated)
+	private := setupCreate[domain.Team](t, f.admin, f.host.URL+"/api/workspaces/"+key+"/teams", map[string]any{"name": "Private", "key": "PRV", "private": true}, "")
 	return initiativeLinkFixture{f, peers, key, f.data.Teams[0].ID, private.ID}
 }
 
