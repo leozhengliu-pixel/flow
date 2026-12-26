@@ -1992,18 +1992,21 @@ func mcpSlugRef(query, kind string) string {
 	return rest
 }
 
-// Document IDs use a nanosecond timestamp, with a random suffix on newer records.
-var mcpDocumentID = regexp.MustCompile(`(?i)^document_[0-9]{19}(_[0-9a-hjkmnp-tv-z]{10})?$`)
+// Imported and generated document IDs share this prefix.
+var mcpDocumentIDPrefix = regexp.MustCompile(`(?i)^document_`)
 
 func mcpDocumentTarget(data domain.Bootstrap, query string, deleting bool) (domain.Document, error) {
 	if deleting {
-		ref := strings.TrimSpace(mcpSlugRef(query, "document"))
+		ref := strings.TrimSpace(query)
+		if !mcpDocumentIDPrefix.MatchString(ref) {
+			ref = strings.TrimSpace(mcpSlugRef(ref, "document"))
+		}
 		for _, item := range data.Documents {
 			if equalFoldAny(ref, item.ID) {
 				return item, nil
 			}
 		}
-		if mcpDocumentID.MatchString(ref) || slices.ContainsFunc(data.Trash, func(entry domain.TrashEntry) bool {
+		if mcpDocumentIDPrefix.MatchString(ref) || slices.ContainsFunc(data.Trash, func(entry domain.TrashEntry) bool {
 			return entry.ResourceType == "document" && strings.EqualFold(entry.ResourceID, ref)
 		}) {
 			return domain.Document{}, fmt.Errorf("document %q not found", query)

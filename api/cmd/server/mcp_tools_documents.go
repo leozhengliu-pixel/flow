@@ -45,7 +45,8 @@ func (s *server) deleteMCPDocument(ctx context.Context, actor mcpActor, data dom
 func mcpFindDeletedDocument(actor mcpActor, data domain.Bootstrap, query string) (domain.TrashEntry, domain.Document, bool) {
 	restricted := apiKeyTeamRestrictionSelected(actor.APIKey)
 	for _, pass := range []func(domain.Document) bool{
-		func(document domain.Document) bool { return equalFoldAny(query, document.ID, document.SlugID) },
+		func(document domain.Document) bool { return equalFoldAny(query, document.ID) },
+		func(document domain.Document) bool { return equalFoldAny(query, document.SlugID) },
 		func(document domain.Document) bool {
 			return equalFoldAny(query, document.PreviousSlugIDs...) || equalFoldAny(query, document.Title)
 		},
@@ -69,10 +70,12 @@ func mcpFindDeletedDocument(actor mcpActor, data domain.Bootstrap, query string)
 
 func (s *server) restoreMCPDocument(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	query := stringArg(args, "id")
-	if _, err := mcpFindDocument(data, query); err == nil {
-		return nil, fmt.Errorf("document %q is not deleted", query)
-	}
 	_, deleted, ok := mcpFindDeletedDocument(actor, data, query)
+	if !ok || !equalFoldAny(query, deleted.ID) {
+		if _, err := mcpFindDocument(data, query); err == nil {
+			return nil, fmt.Errorf("document %q is not deleted", query)
+		}
+	}
 	if !ok {
 		return nil, fmt.Errorf("deleted document %q not found", query)
 	}

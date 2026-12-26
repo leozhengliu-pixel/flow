@@ -309,7 +309,29 @@ func TestMCPDeleteDocumentByIDTwice(t *testing.T) {
 	if err != nil || result.(domain.Document).ID != second.ID {
 		t.Fatalf("read by title: %v", err)
 	}
+	restored, err := f.service.callFlowTool(ctx, actor, "restore_document", map[string]any{"id": first.ID})
+	if err != nil || restored.(map[string]any)["id"] != first.ID {
+		t.Errorf("restore by ID: %v, %v", restored, err)
+	}
 	remove(second.SlugID, second.ID)
-	ordinary := create("document_notes")
+
+	// Imported references must work independently of trash retention.
+	for _, title := range []string{"document_notes", "Document_42", "document_old/document/notes"} {
+		doc := create(title)
+		if _, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": title}); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("delete by reserved title %q: %v", title, err)
+		}
+		found, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": title})
+		if err != nil || found.(domain.Document).ID != doc.ID {
+			t.Fatalf("read %q by title: %v", title, err)
+		}
+		remove(doc.ID, doc.ID)
+	}
+	ordinary := create("Release notes")
+	args := map[string]any{"id": "document_import://host/document/Release%20notes"}
+	normalizeAgentToolArgs("delete_document", args)
+	if _, err := f.service.callFlowTool(ctx, actor, "delete_document", args); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected a missing imported ID, got %v", err)
+	}
 	remove(ordinary.Title, ordinary.ID)
 }
