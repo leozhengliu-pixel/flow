@@ -284,7 +284,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// residentImageFrom decodes the changed fields of that generation.
 		// Session reads require an exact source or recover within the SQL
 		// transaction. Decoration uses its existing owned projection.
-		"bootstrap_projection_read.go": "9fad09200c6858f47ff9f4b11101ea57313aef38b7b01a90091550424983b6eb",
+		"bootstrap_projection_read.go": "9ed480f731e22093499771fbef45646591d8e4ce6d57b3c9020ab6d4d59a8241",
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",

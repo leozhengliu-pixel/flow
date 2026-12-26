@@ -10,6 +10,23 @@ import (
 	"flow/api/internal/domain"
 )
 
+type bootstrapSnapshotObserverKey struct{}
+
+// WithBootstrapSnapshotObserverForTesting brackets successful session projections
+// so a request can distinguish builds before and inside its SQL snapshot.
+func WithBootstrapSnapshotObserverForTesting(ctx context.Context, observe func(context.Context, bool)) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, bootstrapSnapshotObserverKey{}, observe)
+}
+
+func observeBootstrapSnapshot(ctx context.Context, open bool) {
+	if observe, ok := ctx.Value(bootstrapSnapshotObserverKey{}).(func(context.Context, bool)); ok {
+		observe(ctx, open)
+	}
+}
+
 // SetResidentImageWaitCapForTesting changes the shared build wait for a non-parallel test.
 func SetResidentImageWaitCapForTesting(t testing.TB, wait time.Duration) {
 	if !testing.Testing() {

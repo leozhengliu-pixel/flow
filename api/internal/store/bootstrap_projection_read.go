@@ -217,6 +217,9 @@ func (r *IssueBootstrapRead) beginPolicySnapshot(ctx context.Context, workspace 
 			}
 			break
 		}
+		if r.sessionSQL {
+			observeBootstrapSnapshot(ctx, true)
+		}
 		var stamp copyStamp
 		stamp, r.epoch, err = s.accessStampAndEpochFrom(ctx, tx, workspace)
 		if err != nil {
@@ -637,6 +640,9 @@ func (s *SQLiteStore) beginIssueBootstrapRead(ctx context.Context, workspace, us
 	if !borrowed {
 		if err := tx.Rollback(); err != nil {
 			return nil, err
+		}
+		if read.sessionSQL {
+			observeBootstrapSnapshot(ctx, false)
 		}
 		if err := read.validateAccess(ctx); err != nil {
 			return nil, err

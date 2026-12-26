@@ -591,6 +591,7 @@ dialect	./cmd/server	TestIssueBootstrapLegacyBoundaries
 dialect	./cmd/server	TestIssueBootstrapOversizeResidentImage
 dialect	./cmd/server	TestIssueBootstrapRegisteredRoutes
 dialect	./cmd/server	TestIssueBootstrapSessionBatchSeal
+dialect	./cmd/server	TestIssueBootstrapSessionImage
 dialect	./cmd/server	TestIssueCallbackCycleRefresh
 dialect	./cmd/server	TestIssueCallbackProjectDeletion
 dialect	./cmd/server	TestIssueCheckpointFollowsWorkspaceRename
