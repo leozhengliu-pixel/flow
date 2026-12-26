@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, isConnectivityError, request, requestRetryingBusy } from './api-client'
-import { createDraft, deleteAllDrafts, deleteDraft } from './api'
+import { createDraft, deleteAllDrafts, deleteDraft, deleteLoop } from './api'
 import { holdSnapshotWrites, releaseSnapshotWrites } from './snapshot-write-gate'
 import { clearSessionCaches, holdIssueWrites } from './session-cache-registry'
 import { SnapshotUnconfirmedError } from './snapshot-write-gate'
@@ -311,6 +311,18 @@ it('accepts public writes without a known viewer after sign-out', async () => {
       await request(path, { method: 'POST', body: '{}' })
     }
     expect(send).toHaveBeenCalledTimes(4)
+  } finally { send.mockRestore() }
+})
+
+it('sends the draft expectation only for loop discard', async () => {
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 204 }))
+  try {
+    await deleteLoop('one', undefined, 'draft')
+    await deleteLoop('one')
+    expect(send.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/loops/one?expectedStatus=draft', 'DELETE'],
+      ['/api/loops/one', 'DELETE'],
+    ])
   } finally { send.mockRestore() }
 })
 

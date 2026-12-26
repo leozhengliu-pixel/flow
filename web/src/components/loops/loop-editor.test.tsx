@@ -58,6 +58,13 @@ describe('LoopEditor', () => {
     api.updateLoop.mockImplementation(async (id: string, input: Partial<Loop>) => ({ ...draft, ...input, id }))
   })
 
+  it('requires an untouched loop to still be a draft on cancel', async () => {
+    api.deleteLoop.mockResolvedValueOnce(undefined)
+    renderEditor({ ...draft, name: '', instructions: '', templateId: undefined })
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(api.deleteLoop).toHaveBeenCalledExactlyOnceWith(draft.id, 'workspace', 'draft')
+  })
+
   it('saves the last loop draft once on leave', async () => {
     vi.useFakeTimers()
     try {

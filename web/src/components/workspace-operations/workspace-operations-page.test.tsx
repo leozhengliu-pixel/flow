@@ -100,8 +100,9 @@ it('discards only the revisions shown when confirmation opened', async () => {
   expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ listed: draft.updatedAt })
 })
 
-it('discards only captured loops still in draft', async () => {
+it.each(['one', 'all'])('discards only captured loops still in draft (%s)', async mode => {
   const user = userEvent.setup()
+  api.deleteLoop.mockClear()
   const { viewer } = makeBootstrap()
   const loop: Loop = {
     id: 'still-draft', name: 'Weekly wrap', status: 'draft', level: 'workspace', triggerType: 'schedule',
@@ -110,10 +111,11 @@ it('discards only captured loops still in draft', async () => {
   }
   const other = { ...loop, id: 'published' }
   const page = render(draftsView([], viewer, undefined, [loop, other]))
-  await user.click(screen.getByRole('button', { name: 'Discard all' }))
+  if (mode === 'one') await user.click(screen.getAllByRole('button', { name: 'Discard draft' })[0])
+  else await user.click(screen.getByRole('button', { name: 'Discard all' }))
   page.rerender(draftsView([], viewer, undefined, [loop, { ...other, status: 'published' }, { ...loop, id: 'new' }]))
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
-  expect(api.deleteLoop.mock.calls).toEqual([[loop.id]])
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: mode === 'one' ? 'Discard' : 'Discard all' }))
+  expect(api.deleteLoop.mock.calls).toEqual([[loop.id, undefined, 'draft']])
 })
 
 it('omits the sent draft by ID after reload but still lists the next comment', async () => {

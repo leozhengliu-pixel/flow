@@ -3353,8 +3353,8 @@ export function updateLoopSettings(
 ): Promise<LoopConfig> {
   return request("/api/workspace/loop-settings", jsonRequest("PATCH", input));
 }
-export function deleteLoop(id: string, workspace?: string): Promise<void> {
-  return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function deleteLoop(id: string, workspace?: string, expectedStatus?: "draft"): Promise<void> {
+  return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}${expectedStatus ? "?expectedStatus=draft" : ""}`, { method: "DELETE" });
 }
 
 export function batchUpdateIssues(
