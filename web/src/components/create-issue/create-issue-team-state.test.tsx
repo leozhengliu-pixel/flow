@@ -96,6 +96,17 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('keeps focus on the status field chosen while Create Issue opens', async () => {
+  mount()
+  const status = statusTrigger()
+  act(() => status.focus())
+  expect(status).toHaveFocus()
+  await act(async () => {
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame)
+  })
+  expect(status).toHaveFocus()
+})
+
 it('checks the viewer before suggestions', async () => {
   const data = workspace()
   data.workspaceSettings.featureFlags = { 'triage-intelligence': true }
