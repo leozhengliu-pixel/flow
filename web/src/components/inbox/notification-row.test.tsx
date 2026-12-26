@@ -1,3 +1,4 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -18,6 +19,40 @@ const notification: InboxNotificationRowData = {
 }
 
 describe('inbox row hover actions', () => {
+  async function openKeyboardSnooze() {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    render(<><InboxNotificationRow notification={notification} onOpen={vi.fn()} onReadChange={vi.fn()} onDelete={vi.fn()} onSnooze={vi.fn()}/><button>Next row</button></>)
+    const row = screen.getByRole('link')
+    row.focus()
+    await user.keyboard('h')
+    return { user, nextFrame, row, next: screen.getByRole('button', { name: 'Next row' }) }
+  }
+
+  it('keeps a newer focus choice when opening and leaving keyboard snooze', async () => {
+    const { user, nextFrame, next } = await openKeyboardSnooze()
+    const field = screen.getByRole('textbox', { name: 'Snooze time' })
+    await user.type(field, 'in 2')
+    nextFrame()
+    expect.soft(field).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('menu')).toBeNull()
+    next.focus()
+    nextFrame()
+    expect(next).toHaveFocus()
+  })
+
+  it.each(['Escape', 'click'])('returns focus only when appropriate after dismissing keyboard snooze with %s', async method => {
+    const { user, nextFrame, row, next } = await openKeyboardSnooze()
+    nextFrame()
+    expect(screen.getByRole('menuitem', { name: 'An hour from now' })).toHaveFocus()
+    if (method === 'Escape') await user.keyboard('{Escape}')
+    else await user.click(next)
+    expect(screen.queryByRole('menu')).toBeNull()
+    nextFrame()
+    expect(method === 'Escape' ? row : next).toHaveFocus()
+  })
+
   it('opens the complete dated snooze menu with H and accepts a typed time', async () => {
     vi.setSystemTime(new Date(2026, 11, 10, 12))
     onTestFinished(() => { vi.useRealTimers() })

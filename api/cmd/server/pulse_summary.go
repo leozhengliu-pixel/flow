@@ -632,12 +632,14 @@ func (s *server) reportPulseSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	notification, err := s.pulseSummaryNotification(r)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		pulseSummaryError(w, err)
 		return
 	}
 	report := domain.PulseSummaryReport{UserID: notification.RecipientID, UpdateID: strings.TrimSpace(input.UpdateID), Reason: input.Reason, CreatedAt: time.Now().UTC()}
 	workspace, err := s.pulseSummaryWorkspaceKey(r)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		pulseSummaryError(w, err)
 		return
 	}

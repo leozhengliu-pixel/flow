@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
+import { IssueCollaborationProvider } from '@/lib/issue-collaboration'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { viewer } from '@/test/fixtures'
 import { IssueDescriptionEditor } from './issue-description-editor'
@@ -65,6 +67,89 @@ describe('real Tiptap description collaboration', () => {
     expect(persist).toHaveBeenCalledTimes(2)
     expect(persist.mock.calls[1][0].markdown).toContain('Second')
     expect(persist.mock.calls[1][2]).toBe(4)
+  })
+
+  it('reports a description edited after the initial logout flush', async () => {
+    const persist = vi.fn().mockResolvedValue(undefined)
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    vi.useFakeTimers()
+    await act(async () => {
+      const saving = flushBeforeSessionEnd()
+      editor!.commands.insertContent('Late edit ')
+      expect(await saving).toBe(false)
+      expect(persist).not.toHaveBeenCalled()
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(persist.mock.calls[0][0].markdown).toContain('Late edit')
+    })
+  })
+
+  it('skips an idle document while its recovery store is opening', async () => {
+    const flush = vi.spyOn(IssueCollaborationProvider.prototype, 'flushDocumentOutbox').mockReturnValue(new Promise(() => {}))
+    try {
+      const document = { ...collab, issueId: undefined, documentBody: vi.fn() }
+      render(<IssueDescriptionEditor value="Original" collaboration={document}/>)
+      await waitFor(() => expect(Socket.instances).toHaveLength(1))
+      vi.useFakeTimers()
+      const saving = flushBeforeSessionEnd(100)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await saving).toBe(true)
+      expect(flush).not.toHaveBeenCalled()
+    } finally { flush.mockRestore() }
+  })
+
+  it('includes unacknowledged document edits in the logout deadline', async () => {
+    let editor: Editor | null = null
+    const document = { ...collab, issueId: undefined, documentBody: vi.fn() }
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={document}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    vi.useFakeTimers()
+    await act(async () => {
+      editor!.commands.insertContent('Edit ')
+      const saving = flushBeforeSessionEnd(100)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await saving).toBe(false)
+    })
+  })
+
+  it('offers Retry for a refused description', async () => {
+    const persist = vi.fn().mockResolvedValue(undefined)
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+    const fetch = vi.fn(async () => new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', fetch)
+    try {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'other' }))
+      await act(async () => {
+        editor!.commands.insertContent('Edit ')
+        expect(await flushBeforeSessionEnd()).toBe(false)
+      })
+      expect(persist).not.toHaveBeenCalled()
+      fetch.mockResolvedValueOnce(Response.json({ user: viewer }))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry save' })) })
+      expect(persist).toHaveBeenCalledOnce()
+      expect(persist.mock.calls[0][0].markdown).toContain('Edit')
+    } finally { stop() }
+  })
+
+  it('reports a failed description save at logout', async () => {
+    const persist = vi.fn().mockRejectedValue(new Error('offline'))
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    await act(async () => {
+      editor!.commands.insertContent('Edit ')
+      const saved = await flushBeforeSessionEnd()
+      expect(persist).toHaveBeenCalledOnce()
+      expect(saved).toBe(false)
+    })
   })
 
   it('does not start the description timer save after a peer ends the session', async () => {

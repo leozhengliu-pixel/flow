@@ -749,7 +749,9 @@ func (s *server) socketMessageAccessError(client *realtimeSocketClient, message 
 		ctx, cancel := context.WithTimeout(client.lifetime, 3*time.Second)
 		defer cancel()
 		_, err := client.checkBodyAccess(ctx, message.documentID)
-		if errors.Is(err, store.ErrResourceAccessChanged) {
+		// A denied or replaced document already has a notice queued.
+		// Reconnect on other failed checks so the client can replay missing updates.
+		if err != nil && !databaseReadUnavailable(err) && !errors.Is(err, store.ErrAuthForbidden) && !errors.Is(err, store.ErrDocumentBodyGeneration) {
 			client.cancel()
 		}
 		return err

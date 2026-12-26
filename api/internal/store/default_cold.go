@@ -536,9 +536,9 @@ func LegacyViewAccessorsSnapshot() map[string][3]int64 {
 	return result
 }
 
-// ColdHydrationForTesting reports the COLD facade decodes, their total time
+// ColdHydrationStats reports the COLD facade decodes, their total time
 // and the total time of legacy-view decodes so far.
-func ColdHydrationForTesting() (facades int64, facadeTime, viewTime time.Duration) {
+func ColdHydrationStats() (facades int64, facadeTime, viewTime time.Duration) {
 	return coldFacadeDecodes.Load(), time.Duration(coldFacadeDecodeNanos.Load()), time.Duration(coldAccessorDecodeNanos.Load())
 }
 
@@ -552,9 +552,9 @@ var coldWriteSyncNanos, coldWritePublishNanos atomic.Int64
 // Facade refreshes done outside the shared lock (coldWriteMutex.Lock).
 var coldWriteRefreshes, coldWriteRefreshNanos atomic.Int64
 
-// ColdWriteLockHoldForTesting reports how many times COLD legacy writes held
+// ColdWriteLockHoldStats reports how many times COLD legacy writes held
 // the shared write lock, for how long in total and at most.
-func ColdWriteLockHoldForTesting() (holds int64, total, longest time.Duration) {
+func ColdWriteLockHoldStats() (holds int64, total, longest time.Duration) {
 	return coldWriteLocks.Load(), time.Duration(coldWriteLockNanos.Load()), time.Duration(coldWriteLockMax.Load())
 }
 
@@ -634,7 +634,7 @@ var coldWorkspaceLockRetries atomic.Int64
 func retryColdWorkspaceLock(ctx context.Context, run func() error) error {
 	for attempt := 1; ; attempt++ {
 		err := run()
-		if !errors.Is(err, coordination.ErrWorkspaceLockBusy) || attempt >= coldWorkspaceLockRetryAttempts {
+		if MayHaveCommitted(err) || !errors.Is(err, coordination.ErrWorkspaceLockBusy) || attempt >= coldWorkspaceLockRetryAttempts {
 			return err
 		}
 		coldWorkspaceLockRetries.Add(1)
@@ -1009,9 +1009,18 @@ func (s *SQLiteStore) dropResidentWorkspaceSelecting(workspace, replacement stri
 	if source != nil {
 		source.Release()
 	}
+	s.retireWorkspaceCaches(workspace)
+	return true
+}
+
+func (s *SQLiteStore) retireWorkspaceCaches(workspace string) {
 	s.forgetChatSnapshotFlag(workspace)
 	s.issueGroupCounts.drop(workspace)
-	return true
+	if r := s.metadataResidency; r != nil {
+		r.residentBuilds.clearVerdict(residentImageBudgetKey{workspace: workspace})
+		r.residentBuilds.clearVerdict(residentImageBudgetKey{workspace: workspace, bootstrap: true})
+		r.residentBuilds.clearVerdict(residentImageBudgetKey{workspace: workspace, bootstrap: true, stripped: true})
+	}
 }
 
 // setLastWorkspaceKey records the workspace the legacy writer last wrote, as

@@ -808,8 +808,8 @@ func (s *server) applyDocumentUpdate(w http.ResponseWriter, r *http.Request, inp
 		replace = store.DocumentBodyReplacement{}
 		compactCollaborationID, replacedCollaborationID = "", ""
 		document, err := documentByID(data, id)
-		if err != nil {
-			return err
+		if target := r.Context().Value(agentReplayKey{}); err != nil || target != nil && target != document.ID {
+			return errNotFound
 		}
 		if checkpoint == nil && !foldingBody && !canEditDocument(s.requestDocumentRole(r.Context(), *data, *document)) {
 			return store.ErrAuthForbidden
@@ -1165,7 +1165,7 @@ func (s *server) documentDeleteCallback(ctx context.Context, id string, director
 				index = slices.IndexFunc(data.Documents, func(item domain.Document) bool { return item.ID == document.ID })
 			}
 		}
-		if index < 0 {
+		if target := ctx.Value(agentReplayKey{}); index < 0 || target != nil && target != data.Documents[index].ID {
 			return errNotFound
 		}
 		policy := telemetry.Begin(ctx, telemetry.DocumentWritePolicy)
@@ -1677,6 +1677,7 @@ func (s *server) createCustomerRequestAttachment(w http.ResponseWriter, r *http.
 	safeName := attachmentID + "_" + filepath.Base(filename)
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "could not store attachment")
 		return
 	}
@@ -1734,6 +1735,10 @@ func (s *server) deleteCustomerRequestAttachment(w http.ResponseWriter, r *http.
 }
 
 func applyReleaseInput(data *domain.Bootstrap, release *domain.Release, input releaseInput) error {
+	return applyReleaseEdit(data, release, input, nil)
+}
+
+func applyReleaseEdit(data *domain.Bootstrap, release *domain.Release, input releaseInput, visible func(string) bool) error {
 	previousStatus := release.Status
 	if input.Name != nil {
 		if strings.TrimSpace(*input.Name) == "" {
@@ -1823,6 +1828,12 @@ func applyReleaseInput(data *domain.Bootstrap, release *domain.Release, input re
 		willRemainFrozen := release.StageFrozenAt != nil && (input.StageFrozen == nil || *input.StageFrozen)
 		if willRemainFrozen && slices.ContainsFunc(values, func(id string) bool { return !slices.Contains(release.IssueIDs, id) }) {
 			return errConflict
+		}
+		if visible != nil {
+			if undecidedLink(release.IssueIDs, values, visible) {
+				return store.ErrAuthForbidden
+			}
+			values = keepUnseenLinks(release.IssueIDs, values, visible, nil)
 		}
 		release.IssueIDs = values
 	}
@@ -1916,19 +1927,20 @@ func (s *server) createRelease(w http.ResponseWriter, r *http.Request) {
 		data.Releases = append([]domain.Release{created}, data.Releases...)
 		data.ReleaseHistory = append(data.ReleaseHistory, domain.ReleaseHistory{ID: idgen.New("release_history_"), ReleaseID: created.ID, Actor: data.Viewer, Action: "created", Metadata: map[string]any{"name": created.Name}, CreatedAt: now})
 		appendAudit(data, "created", "release", created.ID, map[string]any{"name": created.Name})
+		// The scope already loaded every linked issue. Build the response
+		// before commit so a retry never depends on a second progress read.
+		if len(created.IssueIDs) > 0 {
+			projection := domain.Bootstrap{Workspace: data.Workspace, Issues: data.Issues, Releases: []domain.Release{created}}
+			if err := s.store.PopulateReleaseProgress(ctx, &projection); err != nil {
+				return "", err
+			}
+			created = projection.Releases[0]
+		}
 		return created.ID, nil
 	})
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "continuous pipelines create releases through CI/CD integrations")
 		return
-	}
-	if err == nil {
-		projection := domain.Bootstrap{Workspace: domain.Workspace{URLKey: workspaceKey(r)}, Releases: []domain.Release{created}}
-		if progressErr := s.store.PopulateReleaseProgress(r.Context(), &projection); progressErr != nil {
-			err = progressErr
-		} else {
-			created = projection.Releases[0]
-		}
 	}
 	respondMutation(w, err, http.StatusCreated, created)
 }
@@ -1941,7 +1953,9 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var updated domain.Release
 	ctx := releaseMutationScope(r.Context(), input, func(release domain.Release) bool { return release.ID == id })
+	ctx, read := store.WithReleaseLinkRead(ctx)
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "release.updated", id, input, func(data *domain.Bootstrap) error {
+		updated = domain.Release{}
 		index := slices.IndexFunc(data.Releases, func(item domain.Release) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -1952,19 +1966,35 @@ func (s *server) updateRelease(w http.ResponseWriter, r *http.Request) {
 		if input.PipelineID != nil && stringValue(input.PipelineID) != previousPipelineID {
 			targetPosition = nextReleasePosition(data, stringValue(input.PipelineID))
 		}
-		if err := applyReleaseInput(data, &data.Releases[index], input); err != nil {
+		ids := before.IssueIDs
+		if input.IssueIDs != nil {
+			ids = slices.Concat(ids, normalizedStrings(*input.IssueIDs))
+		}
+		view, err := s.releaseLinks(r, read, data, ids)
+		if err != nil {
 			return err
+		}
+		if err := applyReleaseEdit(data, &data.Releases[index], input, view.issueVisible); err != nil {
+			return err
+		}
+		if input.ProjectIDs != nil {
+			// Replace only the links a read would show on this attempt.
+			sent := data.Releases[index].ProjectIDs
+			if undecidedLink(before.ProjectIDs, sent, view.projectVisible) {
+				return store.ErrAuthForbidden
+			}
+			data.Releases[index].ProjectIDs = keepUnseenLinks(before.ProjectIDs, sent, view.projectVisible, nil)
 		}
 		if data.Releases[index].PipelineID != previousPipelineID {
 			data.Releases[index].Position = targetPosition
 		}
 		if unchangedEdit(before, data.Releases[index]) {
-			updated = before
+			updated = view.reply(before)
 			return store.ErrNoMutation
 		}
 		now := time.Now().UTC()
 		data.Releases[index].UpdatedAt = now
-		updated = data.Releases[index]
+		updated = view.reply(data.Releases[index])
 		appendAudit(data, "updated", "release", id, nil)
 		data.ReleaseHistory = append(data.ReleaseHistory, domain.ReleaseHistory{ID: idgen.New("release_history_"), ReleaseID: id, Actor: data.Viewer, Action: "updated", Metadata: map[string]any{}, CreatedAt: now})
 		return nil
@@ -3493,7 +3523,9 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		ctx, accessErr = editors.bind(r)
 	}
 	var restored any
+	ctx, read := store.WithReleaseLinkRead(ctx)
 	err := s.store.MutateWorkspace(trashRestoreScope(ctx, id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
+		restored = nil
 		index := slices.IndexFunc(data.Trash, func(item domain.TrashEntry) bool { return item.ID == id })
 		if index < 0 {
 			return errNotFound
@@ -3525,7 +3557,11 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if entry.Links != nil {
 				restoreResourcePreferences(data, entry.Links)
 			}
-			restored = value
+			view, err := s.releaseLinks(r, read, data, value.IssueIDs)
+			if err != nil {
+				return err
+			}
+			restored = view.reply(value)
 		case "release_pipeline":
 			var value domain.ReleasePipeline
 			if json.Unmarshal(entry.Payload, &value) != nil {
@@ -3845,6 +3881,8 @@ func (s *server) previewImport(w http.ResponseWriter, r *http.Request) {
 	respondMutation(w, err, http.StatusCreated, created)
 }
 
+const importTimeout = 30 * time.Minute
+
 type importCommitInput struct {
 	Mapping map[string]string `json:"mapping"`
 	TeamID  string            `json:"teamId"`
@@ -3912,14 +3950,14 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.importSlots }()
 		parent, stop := s.detachedContext(r.Context())
 		defer stop()
-		ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
+		ctx, cancel := context.WithDeadline(parent, job.UpdatedAt.Add(importTimeout))
 		defer cancel()
-		s.commitImportSync(ctx, workspace, id, input)
+		s.commitImportSync(ctx, workspace, id, input, job.UpdatedAt)
 	})
 	writeJSON(w, http.StatusAccepted, job)
 }
 
-func (s *server) commitImportSync(ctx context.Context, workspace, id string, input importCommitInput) {
+func (s *server) commitImportSync(ctx context.Context, workspace, id string, input importCommitInput, started time.Time) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "import")
 	defer timing.End()
 	err := s.store.MutateWorkspace(ctx, workspace, "import.committed", id, input, func(data *domain.Bootstrap) error {
@@ -3942,11 +3980,8 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 			}
 			state = &values[0]
 		}
-		// A commit is idempotent at the job level: completed jobs must be
-		// explicitly reset through /retry before they can be replayed. This
-		// prevents an accidental double-click from creating duplicate issues.
-		if job.Status == "completed" {
-			return errInvalid
+		if job.Status != "running" || !job.UpdatedAt.Equal(started) {
+			return store.ErrNoMutation
 		}
 		job.Status, job.Mapping, job.Errors, job.RowErrors, job.TeamID = "running", input.Mapping, []string{}, []domain.ImportRowError{}, input.TeamID
 		job.Imported, job.Progress, job.Error = 0, 0, ""
@@ -4142,9 +4177,14 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 	})
 	if err != nil {
 		failure := err.Error()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+		}
 		_ = s.store.MutateWorkspace(ctx, workspace, "import.failed", id, nil, func(data *domain.Bootstrap) error {
 			index := slices.IndexFunc(data.ImportJobs, func(job domain.ImportJob) bool {
-				return job.ID == id && job.UserID == data.Viewer.ID && job.Status == "running"
+				return job.ID == id && job.UserID == data.Viewer.ID && job.Status == "running" && job.UpdatedAt.Equal(started)
 			})
 			if index < 0 {
 				return errNotFound
@@ -4214,6 +4254,7 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 	if input.IncludePrivate && !s.authDisabled {
 		data, err := s.workspaceDataWithError(r)
 		if writeAuthCheckFailure(w, err) {
+			markCreateReceiptRefused(w)
 			return
 		}
 		if err != nil || !workspaceAdminRole(data.ViewerRole) {
@@ -4696,7 +4737,15 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			kind, keyPart = "projectUpdateDueReminder", "update-due"
 		}
 		groupKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, keyPart, dueAt.Unix())
-		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool { return item.GroupKey == groupKey && item.DeletedAt == nil }) {
+		// Dismissing either reminder covers this recipient's entire due date.
+		otherPart := "update-due"
+		if leadOnly {
+			otherPart = "update-missing"
+		}
+		otherKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, otherPart, dueAt.Unix())
+		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
+			return item.GroupKey == groupKey || item.DeletedAt != nil && item.GroupKey == otherKey
+		}) {
 			continue
 		}
 		preferences, ok := data.NotificationPreferences[recipientID]

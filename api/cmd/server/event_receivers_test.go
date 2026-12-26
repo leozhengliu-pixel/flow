@@ -68,11 +68,16 @@ func newEventLoopFixture(t *testing.T, behind bool, loops ...string) *eventLoopF
 	if state, err := f.reader.WorkspacePeerState(t.Context(), workspace); err != nil || state.Current == behind {
 		t.Fatalf("replica: current=%t err=%v", state.Current, err)
 	}
-	f.service = &server{store: f.reader, agent: appconfig.AgentConfig{Enabled: true, Runtime: appconfig.AgentRuntimeWorker,
-		WorkerSecret: testWorkerSecret, Protocol: "openai-responses", BaseURL: "http://127.0.0.1:1", Model: "flow-test", MaxOutputTokens: 256}}
+	f.service = newEventLoopServer(f.reader)
 	cleanupTestServer(t, f.service)
-	f.service.loopRunLimits.Store(testLoopLimits())
 	return f
+}
+
+func newEventLoopServer(reader *store.SQLiteStore) *server {
+	s := &server{store: reader, agent: appconfig.AgentConfig{Enabled: true, Runtime: appconfig.AgentRuntimeWorker,
+		WorkerSecret: testWorkerSecret, Protocol: "openai-responses", BaseURL: "http://127.0.0.1:1", Model: "flow-test", MaxOutputTokens: 256}}
+	s.loopRunLimits.Store(testLoopLimits())
+	return s
 }
 
 func (f *eventLoopFixture) updateProject() {
@@ -550,6 +555,219 @@ func (f *discussionLagFixture) awaitQueued(t *testing.T, webhook, event string) 
 func (f *discussionLagFixture) commentEvent(issue string) domain.DomainEvent {
 	return domain.DomainEvent{ID: idgen.New("evt_"), Type: "comment.created", AggregateID: issue, ActorID: f.actor.ID,
 		Payload: json.RawMessage(`{"body":"Hello","teamId":"scope-public"}`), CreatedAt: time.Now().UTC()}
+}
+
+func TestCommentReceiverDeliveryAttempts(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{}) // Inspect the queue before any sends.
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	t.Run("empty", func(t *testing.T) { standaloneCommentDelivery(t, false) })
+	t.Run("existing", func(t *testing.T) { standaloneCommentDelivery(t, true) })
+	t.Run("coordinated", coordinatedCommentDelivery)
+}
+
+func standaloneCommentDelivery(t *testing.T, existing bool) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	if config.Driver == "sqlite" {
+		config.MaxOpenConns = 1
+		t.Setenv("FLOW_SQLITE_SNAPSHOT_CONNS", "2")
+	}
+	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
+	// Open before workspace creation so the reader has no local commit
+	// history that could independently let ordinary routing skip SQL.
+	f := &eventLoopFixture{writer: openScaleServerTestStore(t, config), reader: openScaleServerTestStore(t, config)}
+	f.platform = apiKeyScopeFixture(t, f.writer)
+	f.workspace = f.platform.data.Workspace.URLKey
+	issue := authRequest[domain.Issue](t, f.platform.admin, http.MethodPost, f.platform.host.URL+"/api/issue-records",
+		map[string]string{"title": "Discussed issue", "teamId": "scope-public"}, f.workspace, http.StatusCreated)
+	hook, loop := idgen.New("webhook-comment-"), idgen.New("loop-comment-")
+	var posts <-chan map[string]string
+	if existing {
+		posts = addCommentReceivers(t, f, issue.Team.ID, hook, loop)
+	}
+	if err := f.reader.ReloadWorkspaceFromSQLForTesting(t.Context(), f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	f.service = newEventLoopServer(f.reader)
+	request := discussionLagFixture{scalePlatformFixture: f.platform, workspace: f.workspace, member: f.platform.admin,
+		writer: f.writer, reader: f.reader, handler: newTestHandler(t, f.service)}
+	if err := f.service.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.reader.SetSaveCatchUpSink(nil, nil)
+	var events []domain.DomainEvent
+	f.reader.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "comment.created" {
+			events = append(events, event)
+		}
+	})
+	// Advance the metadata revision after the comment has read its journal
+	// snapshot, while it is still reading the issue on a WAL reader.
+	var prepared, edited atomic.Bool
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "workspace_record_journal_heads") && strings.Contains(q, "json_group_array") {
+			prepared.Store(true)
+		} else if prepared.Load() && strings.HasPrefix(q, "SELECT COUNT(*)") && strings.Contains(q, "FROM issue_records") && edited.CompareAndSwap(false, true) {
+			authRequest[domain.Project](t, f.platform.admin, http.MethodPatch, f.platform.host.URL+"/api/projects/scope-allowed-project",
+				map[string]string{"summary": "Unrelated edit"}, f.workspace, http.StatusOK)
+		}
+	})
+	w := request.send(ctx, http.MethodPost, "/api/issue-records/"+issue.ID+"/comments", `{"body":"Comment"}`)
+	if w.Code != http.StatusCreated || len(events) != 1 || events[0].AggregateID != issue.ID {
+		t.Fatalf("status=%d comment events=%d", w.Code, len(events))
+	}
+	event := events[0]
+	if config.Driver == "sqlite" {
+		proof := event.CommentRange
+		state, err := f.reader.WorkspacePeerState(t.Context(), f.workspace)
+		if err != nil || !edited.Load() || proof == nil || proof.EventID != event.ID || proof.WorkspaceID != state.WorkspaceID ||
+			proof.From != state.InstalledRevision || proof.Through != state.MetadataRevision || proof.From >= proof.Through {
+			t.Fatalf("comment range=%+v installed=%d committed=%d err=%v", proof, state.InstalledRevision, state.MetadataRevision, err)
+		}
+	} else if event.CommentRange != nil {
+		t.Fatal("unexpected comment range outside SQLite")
+	}
+	route := func(event domain.DomainEvent) int64 {
+		t.Helper()
+		var statements atomic.Int64
+		ctx := store.WithSQLStatementObserver(t.Context(), func(string) { statements.Add(1) })
+		e := &routedEvent{workspace: f.workspace, event: event}
+		if err := f.service.routeEvent(ctx, e, false); err != nil || e.failed != nil || e.copied != nil || e.step != 4 {
+			t.Fatalf("step=%d route=%v failed=%v copied=%v", e.step, err, e.failed, e.copied)
+		}
+		return statements.Load()
+	}
+	statements := route(event)
+	if !existing && config.Driver == "sqlite" {
+		ordinary := event
+		ordinary.CommentRange = nil
+		withoutRange := route(ordinary)
+		f.reader.SetWorkspaceCoordinator(&request.lock)
+		coordinated := route(event)
+		if statements != 0 || withoutRange == 0 || coordinated == 0 {
+			t.Fatalf("routing statements with range=%d without range=%d coordinated=%d", statements, withoutRange, coordinated)
+		}
+		return
+	}
+	if statements == 0 {
+		t.Fatal("expected ordinary receiver SQL")
+	}
+	if !existing {
+		return
+	}
+	if !request.queued(t, hook, event.ID) {
+		t.Fatal("missing comment webhook delivery")
+	}
+	select {
+	case post := <-posts:
+		if post["channel"] != "C-comments" || post["text"] != "New comment on "+slackIssueLink(f.workspace, issue) {
+			t.Fatal("unexpected team notification")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("missing team notification")
+	}
+	f.awaitRun(t, loop)
+	runs, err := f.writer.ListLoopRuns(t.Context(), f.workspace, loop, 2)
+	if err != nil || len(runs) != 1 || runs[0].EventType != event.Type || runs[0].EntityID != issue.ID || runs[0].Trigger != "event" {
+		t.Fatalf("comment loop runs=%d err=%v", len(runs), err)
+	}
+}
+
+func addCommentReceivers(t *testing.T, f *eventLoopFixture, team, hook, loop string) <-chan map[string]string {
+	t.Helper()
+	t.Setenv("FLOW_CONNECTOR_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	posts := make(chan map[string]string, 1)
+	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		select {
+		case posts <- body:
+		default:
+			t.Error("extra team notification")
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(chat.Close)
+	t.Setenv("FLOW_SLACK_API_URL", chat.URL)
+	connection := idgen.New("connection-")
+	if err := f.writer.PutIntegrationOAuthTokens(t.Context(), f.workspace, connection, store.IntegrationOAuthTokens{AccessToken: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.writer.DeleteIntegrationOAuthTokens(context.Background(), f.workspace, connection) })
+	editEventLoops(t, f, func(data *domain.Bootstrap) {
+		at := time.Now().UTC()
+		data.Loops = append(data.Loops, domain.Loop{ID: loop, Name: loop, Status: "published", Enabled: true, Level: "workspace",
+			OwnerID: data.Viewer.ID, Creator: data.Viewer, Instructions: "Summarize the issue.", TriggerType: "issue",
+			TriggerConfig: map[string]any{"event": "comment"}, CreatedAt: at, UpdatedAt: at, PublishedAt: &at})
+		data.Webhooks = append(data.Webhooks, domain.Webhook{ID: hook, URL: "http://127.0.0.1:1/" + hook, Enabled: true, ResourceTypes: []string{"comments"}})
+		data.IntegrationConnections = []domain.IntegrationConnection{{ID: connection, Provider: "slack", Status: "connected", OAuthAuthorized: true}}
+		settings := data.TeamSettings[team]
+		settings.SlackChannelID, settings.SlackNotifications = "C-comments", map[string]bool{slackTeamCommentCreated: true}
+		data.TeamSettings[team] = settings
+	})
+	return posts
+}
+
+func coordinatedCommentDelivery(t *testing.T) {
+	f := newDiscussionLagFixture(t)
+	f.reader.SetSaveCatchUpSink(nil, nil)
+	hook := f.addWebhook(t)
+	var late string
+	var events []domain.DomainEvent
+	f.reader.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "comment.created" {
+			events = append(events, event)
+		}
+	})
+	for i, attempt := range []string{"first", "retry", "last"} {
+		w := f.send(t.Context(), http.MethodPost, "/api/issue-records/"+f.issue+"/comments", `{"body":"`+attempt+`"}`)
+		if w.Code != http.StatusCreated || len(events) != i+1 {
+			t.Fatalf("%s: status=%d events=%d", attempt, w.Code, len(events))
+		}
+		f.checkBehind(t)
+		e := &routedEvent{workspace: f.workspace, event: events[i]}
+		if e.event.CommentRange != nil {
+			t.Fatal("coordinated comment supplied a standalone receiver range")
+		}
+		if attempt != "first" {
+			release := f.holdWorkRoom(t)
+			ctx, _ := f.reader.WithMetadataReadDemand(t.Context())
+			err := f.peer.routeEvent(ctx, e, false)
+			release()
+			if !store.MetadataWorkContended(err) || e.step != 1 || f.queued(t, hook, e.event.ID) {
+				t.Fatalf("%s: expected a busy webhook step, step=%d err=%v", attempt, e.step, err)
+			}
+			if attempt == "retry" {
+				late = f.addWebhook(t)
+			}
+		}
+		if err := f.peer.routeEvent(t.Context(), e, attempt == "last"); err != nil || e.failed != nil || e.copied != nil {
+			t.Fatalf("%s: route=%v failed=%v copied=%v", attempt, err, e.failed, e.copied)
+		}
+		if !f.queued(t, hook, e.event.ID) {
+			t.Fatalf("%s: missing comment delivery", attempt)
+		}
+		f.checkBehind(t)
+	}
+	page, err := f.writer.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook})
+	if err != nil || len(page.Items) != len(events) {
+		t.Fatalf("deliveries=%d comments=%d err=%v", len(page.Items), len(events), err)
+	}
+	// The late webhook may first appear on the retry. It must receive
+	// the next comment exactly once, even on the last attempt.
+	page, err = f.writer.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: late})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, delivery := range page.Items {
+		counts[delivery.EventID]++
+	}
+	if counts[events[0].ID] != 0 || counts[events[1].ID] > 1 || counts[events[2].ID] != 1 {
+		t.Fatalf("late webhook deliveries by event: %v", counts)
+	}
 }
 
 // A full work budget delays only the receivers: the comment is answered and
@@ -1210,4 +1428,194 @@ func TestLoopStartDrain(t *testing.T) {
 			t.Fatalf("drain context on finish=%t trim=%t", finish, trim)
 		}
 	})
+}
+
+// Refuse only the selected insert at database/sql's connection checkout.
+// Receiver reads and the other deliveries keep their live context.
+type webhookInsertRefusal struct {
+	context.Context
+	done   chan struct{}
+	err    error
+	active atomic.Bool
+}
+
+func (c *webhookInsertRefusal) Done() <-chan struct{} {
+	if c.active.Load() && calledFrom(".insertWebhookDelivery") {
+		return c.done
+	}
+	return c.Context.Done()
+}
+
+func (c *webhookInsertRefusal) Err() error {
+	if c.active.Load() && calledFrom(".insertWebhookDelivery") {
+		return c.err
+	}
+	return c.Context.Err()
+}
+
+func TestWebhookInsertRetry(t *testing.T) {
+	slots := webhookDeliverySlots
+	webhookDeliverySlots = make(chan struct{})
+	t.Cleanup(func() { webhookDeliverySlots = slots })
+	f := newDiscussionLagFixture(t)
+	hooks := []string{f.addWebhook(t)}
+	for _, test := range []struct {
+		name                   string
+		err                    error
+		retry, committed, pair bool
+	}{
+		{"refused", store.ErrDatabaseWriteBusy, true, false, false},
+		{"unconfirmed", store.ErrCommitOutcomeUnknown, true, true, false},
+		{"two hooks", context.DeadlineExceeded, true, false, true},
+		{"permanent", store.ErrIssueQuery, false, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.pair && len(hooks) == 1 {
+				hooks = append(hooks, f.addWebhook(t))
+			}
+			event := f.commentEvent(f.issue)
+			e := &routedEvent{workspace: f.workspace, event: event}
+			attempts := map[string]int{}
+			refusal := &webhookInsertRefusal{Context: t.Context(), done: make(chan struct{}), err: test.err}
+			close(refusal.done)
+			first := ""
+			observe := func(query string, args []any) {
+				if !strings.HasPrefix(query, "INSERT INTO webhook_deliveries") {
+					return
+				}
+				id, hook := args[0].(string), args[2].(string)
+				if id != webhookDeliveryID(hook, event.ID) {
+					t.Fatal("delivery ID changed")
+				}
+				attempts[hook]++
+				refusal.active.Store(first == "")
+				if first != "" {
+					return
+				}
+				first = hook
+				if test.committed {
+					// Commit the same delivery through the other pool before losing the reply.
+					inserted, err := f.writer.EnqueueWebhookDelivery(t.Context(), domain.WebhookDelivery{
+						ID: id, WorkspaceKey: f.workspace, WebhookID: hook, EventID: event.ID, Kind: domain.WebhookDeliveryKindEvent,
+						URL: args[8].(string), Payload: args[23].([]byte),
+					})
+					if err != nil || !inserted {
+						t.Fatalf("commit: %t %v", inserted, err)
+					}
+				}
+			}
+			err := f.peer.routeEvent(store.WithSQLStatementArgsObserverForTesting(refusal, observe), e, false)
+			if first == "" || f.queued(t, first, event.ID) != test.committed {
+				t.Fatal("unexpected first insert outcome")
+			}
+			for _, hook := range hooks {
+				if hook != first && !f.queued(t, hook, event.ID) {
+					t.Fatal("refused insert held up another hook")
+				}
+			}
+			if !test.retry {
+				if err != nil || e.step != 4 {
+					t.Fatalf("permanent refusal retried: step=%d err=%v", e.step, err)
+				}
+				return
+			}
+			if !errors.Is(err, store.ErrEventReceiversUnavailable) || e.step != 1 {
+				t.Fatalf("expected to retry only webhooks: step=%d err=%v", e.step, err)
+			}
+			q := &f.peer.waitingEvents
+			q.running = true
+			if !f.peer.waitForRoom(e) {
+				t.Fatal("retry refused")
+			}
+			f.peer.drainEvents(t.Context(), &q.eventQueue, func(ctx context.Context, next *routedEvent, last bool) error {
+				return f.peer.routeEvent(store.WithSQLStatementArgsObserverForTesting(ctx, observe), next, last)
+			})
+			if e.step != 4 || e.failed != nil || q.bytes != 0 || len(q.events) != 0 {
+				t.Fatalf("incomplete routing: step=%d failure=%v bytes=%d", e.step, e.failed, q.bytes)
+			}
+			for _, hook := range hooks {
+				want := 1
+				if hook == first {
+					want++
+				}
+				page, err := f.writer.WebhookDeliveries(t.Context(), store.WebhookDeliveryQuery{Workspace: f.workspace, WebhookID: hook, Limit: 10})
+				if err != nil {
+					t.Fatal(err)
+				}
+				count := 0
+				for _, row := range page.Items {
+					if row.EventID == event.ID && row.ID == webhookDeliveryID(hook, event.ID) {
+						count++
+					}
+				}
+				if count != 1 || attempts[hook] != want {
+					t.Errorf("hook %s rows=%d inserts=%d want %d", hook, count, attempts[hook], want)
+				}
+			}
+		})
+	}
+	t.Run("full queue", func(t *testing.T) {
+		q := &f.peer.waitingEvents
+		q.running = true
+		e := &routedEvent{workspace: f.workspace, event: f.commentEvent(f.issue)}
+		filler := &routedEvent{event: domain.DomainEvent{Payload: make(json.RawMessage, maxWaitingEventBytes-e.size())}}
+		if !f.peer.waitForRoom(e) || !f.peer.waitForRoom(filler) || q.bytes != maxWaitingEventBytes {
+			t.Fatal("could not fill the queue")
+		}
+		// An insert first refused inside the worker has no room to retain its ID.
+		refusal := &webhookInsertRefusal{Context: t.Context(), done: make(chan struct{}), err: store.ErrDatabaseWriteBusy}
+		close(refusal.done)
+		refusal.active.Store(true)
+		var attempts []bool
+		f.peer.drainEvents(t.Context(), &q.eventQueue, func(ctx context.Context, next *routedEvent, last bool) error {
+			if next == filler {
+				return nil
+			}
+			attempts = append(attempts, last)
+			if !last {
+				ctx = refusal
+			}
+			return f.peer.routeEvent(ctx, next, last)
+		})
+		if !slices.Equal(attempts, []bool{false, true}) || q.bytes != 0 || !f.queued(t, hooks[0], e.event.ID) {
+			t.Fatalf("attempts=%v bytes=%d", attempts, q.bytes)
+		}
+	})
+}
+
+func TestWebhookRetryPreservesAssignment(t *testing.T) {
+	f := newApplicationDeliveryFixture(t)
+	hook, ok := managedWebhook(f.s, f.app.ClientID)
+	if !ok {
+		t.Fatal("no managed hook")
+	}
+	issue := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace="+f.workspace, map[string]any{"title": "Assigned", "teamId": f.team.ID}, http.StatusCreated)
+	event := domain.DomainEvent{ID: idgen.New("evt_"), Type: "issue.updated", AggregateID: issue.ID, CreatedAt: time.Now().UTC(), PreviousValues: json.RawMessage(`{"assignee":null}`)}
+	event.Snapshot, _ = json.Marshal(map[string]any{"entity": map[string]any{"assignee": map[string]string{"id": f.installed.UserID}}})
+	e := &routedEvent{workspace: f.workspace, event: event}
+	assignment := "notification:" + event.ID + ":assignee:issueAssignedToYou"
+	counts := map[string]int{}
+	ctx := &webhookInsertRefusal{Context: t.Context(), done: make(chan struct{}), err: store.ErrDatabaseUnavailable}
+	close(ctx.done)
+	observed := store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		if strings.HasPrefix(query, "INSERT INTO webhook_deliveries") && args[2] == hook.ID {
+			key := args[5].(string)
+			counts[key]++
+			ctx.active.Store(counts[key] == 1)
+		}
+	})
+	// Each step is refused once. Recovering the second must not repeat the first.
+	for step := range 2 {
+		if err := f.s.routeEvent(observed, e, false); !errors.Is(err, store.ErrEventReceiversUnavailable) || e.step != step {
+			t.Fatalf("expected refusal at step %d, got step %d err=%v", step, e.step, err)
+		}
+	}
+	if err := f.s.routeEvent(observed, e, false); err != nil || e.step != 4 || e.failed != nil {
+		t.Fatalf("retry step=%d err=%v failure=%v", e.step, err, e.failed)
+	}
+	for _, key := range []string{assignment, event.ID} {
+		if _, found := f.delivery(t, hook, key); !found || counts[key] != 2 {
+			t.Errorf("event %s delivered=%t inserts=%d", key, found, counts[key])
+		}
+	}
 }

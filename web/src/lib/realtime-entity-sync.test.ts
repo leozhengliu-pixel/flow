@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/lib/api-client'
+import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
-import { makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test/fixtures'
+import { label, makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test/fixtures'
 import type { BootstrapData, Comment, DocumentContentDraft, FlowDocument, Initiative, Project, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
-import { applyEntityPlan, entityRealtimePlan, runEntityPlan, type EntityPlanContext, type EntityRealtimePlan } from './realtime-entity-sync'
+import { applyEntityPlan, entityRealtimePlan, removeProject, runEntityPlan, type EntityPlanContext, type EntityRealtimePlan } from './realtime-entity-sync'
 
 const event = (type: string, aggregateId: string, payload: Record<string, unknown> = {}, extra: Partial<RealtimeEvent> = {}): RealtimeEvent =>
   ({ id: `evt-${type}`, type, aggregateId, payload: payload as RealtimeEvent['payload'], createdAt: '2026-11-11T10:00:00.000Z', ...extra })
@@ -190,6 +191,75 @@ describe('entity patches', () => {
     const current = snapshot({ projectUpdates: { 'project-1': [mine, { id: 'u-old', createdAt: '2026-11-10T00:00:00.000Z' } as unknown as ProjectUpdate] } })
     const next = apply(current, event('project.update_deleted', 'project-1', { entity: project(), updates: [{ id: 'u-new', projectId: 'project-1', body: 'new', createdAt: '2026-11-11T09:59:00.000Z' }] }))
     expect(next.projectUpdates['project-1'].map(update => update.id)).toEqual(['u-new', 'u-mine'])
+  })
+
+  it('reloads on anonymous project deletion', () => {
+    const signal: RealtimeEvent = { id: 'evt', type: 'project.deleted', createdAt: '2026-11-11T10:00:00Z' }
+    const dependent = project({ id: 'dependent', dependencyIds: ['gone', 'keep'] })
+    for (const issueCollectionPaged of [true, false]) {
+      expect(classifyRealtimeEvent(signal, issueCollectionPaged)).toEqual({ kind: 'resync' })
+      const current = snapshot({ issueCollectionPaged, projects: [dependent, project({ id: 'gone' })] })
+      const refreshed = snapshot({ issueCollectionPaged, projects: [{ ...dependent, dependencyIds: ['keep'] }] })
+      expect(mergeWorkspaceDirectory(current, refreshed).projects.map(row => row.dependencyIds)).toEqual([['keep']])
+    }
+  })
+
+  const projectLabel = { ...label, id: 'plans', resourceType: 'project' as const, issueCount: 2 }
+  const survivor = project({ id: 'other', labelIds: ['plans'], dependencyIds: ['gone', 'keep'] })
+
+  it('recounts labels on local project deletion', () => {
+    const relation = { id: 'r', projectId: 'other', relatedProjectId: 'gone', type: 'blocked_by' as const, createdAt: '', updatedAt: '' }
+    const current = snapshot({
+      labels: [projectLabel], projects: [survivor, project({ id: 'gone', labelIds: ['plans'] })], projectRelations: [relation],
+    })
+    const next = removeProject(current, 'gone')
+    expect(next.labels[0].issueCount).toBe(1)
+    expect(next.projects.map(row => row.dependencyIds)).toEqual([['keep']])
+    expect(next.projectRelations).toEqual([])
+    expect(projectLabel.issueCount).toBe(2)
+    expect(removeProject(next, 'gone')).toBe(next)
+  })
+
+  it('repairs stale label counts on repeated project deletion', () => {
+    const stale = snapshot({ labels: [projectLabel], projects: [{ ...survivor, dependencyIds: ['keep'] }] })
+    const deleted = event('project.deleted', 'gone', { deleted: true })
+    expect(removeProject(stale, 'gone').labels[0].issueCount).toBe(1)
+    expect(apply(stale, deleted).labels[0].issueCount).toBe(1)
+  })
+
+  it('clears dependencies and relations on identified project deletion', () => {
+    const dependent = project({ id: 'dependent', dependencyIds: ['gone', 'keep'] })
+    const relation = { id: 'kept', projectId: 'dependent', relatedProjectId: 'keep', type: 'blocked_by' as const, createdAt: '', updatedAt: '' }
+    for (const projects of [[dependent, project({ id: 'gone' })], [dependent]]) {
+      const current = snapshot({
+        projects,
+        projectRelations: [relation, { ...relation, id: 'incoming', relatedProjectId: 'gone' }, { ...relation, id: 'outgoing', projectId: 'gone' }],
+      })
+      const deleted = event('project.deleted', 'gone', { deleted: true })
+      const next = apply(current, deleted)
+      expect(next.projects.map(row => row.dependencyIds)).toEqual([['keep']])
+      expect(next.projectRelations).toEqual([relation])
+      expect(dependent.dependencyIds).toEqual(['gone', 'keep'])
+      expect(apply(next, deleted)).toBe(next)
+    }
+  })
+
+  it.each(['local', 'realtime'])('clears cached initiative and release links after %s project deletion', source => {
+    const projectIds = ['keep', 'project-1']
+    const current = snapshot({
+      projects: source === 'local' ? [project()] : [],
+      initiatives: [initiative({ projectIds }), initiative({ id: 'unchanged' })],
+      releases: [{
+        id: 'release', slugId: 'release', name: 'Launch', version: '', description: '', status: 'planned', position: 0,
+        projectIds, issueIds: [], subscriberIds: [], resources: [], creator: viewer, createdAt: '', updatedAt: '',
+      }],
+    })
+    const next = source === 'local' ? removeProject(current, 'project-1') : apply(current, event('project.deleted', 'project-1', { deleted: true }))
+    expect(next.initiatives[0].projectIds).toEqual(['keep'])
+    expect(next.releases[0].projectIds).toEqual(['keep'])
+    expect(next.initiatives[1]).toBe(current.initiatives[1])
+    expect(projectIds).toEqual(['keep', 'project-1'])
+    expect(removeProject(next, 'project-1')).toBe(next)
   })
 
   it('removes a deleted project or initiative, and keeps the viewer\'s initiative flags', () => {

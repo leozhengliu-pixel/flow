@@ -19,6 +19,9 @@ type NotificationDeliverySelection struct {
 	Channel                 string
 	ExcludeTerminalFailures bool
 	Limit                   int
+	// When supplied, rendering reads record delivery IDs whose notification
+	// lookup returned no row. A read error leaves the delivery unmarked.
+	MissingNotifications map[string]bool
 }
 
 func (s *SQLiteStore) dueNotificationDeliveryQuery(workspace, workspaceID string, selection NotificationDeliverySelection, now time.Time) (string, []any) {
@@ -126,6 +129,9 @@ func (s *SQLiteStore) notificationDeliverySnapshot(ctx context.Context, workspac
 		var raw []byte
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, delivery.NotificationID})
 		if err := s.db.QueryRowContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=?`+filter, args...).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) && selection.MissingNotifications != nil {
+				selection.MissingNotifications[delivery.ID] = true
+			}
 			continue
 		}
 		var notification domain.Notification
@@ -276,6 +282,8 @@ func (s *SQLiteStore) mutateNotificationDelivery(ctx context.Context, workspace,
 	if err := mutate(tx, &delivery); err != nil || readOnly {
 		return err
 	}
+	// Keep even a fully JSON-escaped error small in a 1,000-row due read.
+	delivery.Error = storableText(delivery.Error, 192)
 	if owner != nil {
 		work, err := metadataAggregatePayloadEncodingWork(ctx, reflect.ValueOf(delivery), 0)
 		if err != nil {

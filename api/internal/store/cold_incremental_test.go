@@ -455,6 +455,9 @@ func coldIncrementalWrites(rng *rand.Rand, step int) []coldIncrementalWrite {
 	}
 }
 
+// ColdPublishUserReaderPatchesForTesting reports coldPublishUserReaderPatches.
+func ColdPublishUserReaderPatchesForTesting() int64 { return coldPublishUserReaderPatches.Load() }
+
 // Every COLD legacy writer's publication equals a fresh SQL reload: the
 // incremental one, and the full reload it falls back to. The sequence mixes
 // the writers at random (seeded), so later writes patch generations earlier
@@ -525,7 +528,7 @@ func TestColdIncrementalPublicationDifferential(t *testing.T) {
 	}
 	afterIncremental, afterFull, afterUnchanged := ColdPublishCountsForTesting()
 	t.Logf("publications: incremental %d, full %d, unchanged %d; fallbacks %v; writers %v",
-		afterIncremental-incremental, afterFull-full, afterUnchanged-unchanged, ColdPublishFallbacksForTesting(), ran)
+		afterIncremental-incremental, afterFull-full, afterUnchanged-unchanged, coldPublishFallbackCounts(), ran)
 	if afterIncremental-incremental < 60 {
 		t.Fatalf("only %d of 160 publications were incremental", afterIncremental-incremental)
 	}
@@ -558,7 +561,7 @@ func coldIncrementalRun(t *testing.T, view *SQLiteStore, workspace, event string
 }
 
 func coldIncrementalFallbackDelta(before map[string]int64, reason string) int64 {
-	return ColdPublishFallbacksForTesting()[reason] - before[reason]
+	return coldPublishFallbackCounts()[reason] - before[reason]
 }
 
 // Each case the comparison cannot show exact reloads in full (and still
@@ -590,16 +593,16 @@ func TestColdIncrementalPublicationFallbacks(t *testing.T) {
 	type outcome struct{ incremental, full int64 }
 	run := func(label, reason string, want outcome, write func()) {
 		t.Helper()
-		fallbacks := ColdPublishFallbacksForTesting()
+		fallbacks := coldPublishFallbackCounts()
 		incremental, full, _ := ColdPublishCountsForTesting()
 		write()
 		afterIncremental, afterFull, _ := ColdPublishCountsForTesting()
 		got := outcome{afterIncremental - incremental, afterFull - full}
 		if got != want {
-			t.Fatalf("%s: publications %+v, want %+v (fallbacks %v)", label, got, want, ColdPublishFallbacksForTesting())
+			t.Fatalf("%s: publications %+v, want %+v (fallbacks %v)", label, got, want, coldPublishFallbackCounts())
 		}
 		if reason != "" && coldIncrementalFallbackDelta(fallbacks, reason) < 1 {
-			t.Fatalf("%s: no %q fallback (fallbacks %v)", label, reason, ColdPublishFallbacksForTesting())
+			t.Fatalf("%s: no %q fallback (fallbacks %v)", label, reason, coldPublishFallbackCounts())
 		}
 		coldIncrementalAssertExact(t, f, view, workspace, label)
 	}
@@ -831,7 +834,7 @@ func TestColdIncrementalPublicationAfterHotWriters(t *testing.T) {
 		coldIncrementalAssertExact(t, f, view, workspace, fmt.Sprintf("after COLD write %d", i))
 	}
 	if after, _, _ := ColdPublishCountsForTesting(); after-incremental != 3 {
-		t.Fatalf("%d incremental publications, want 3 (fallbacks %v)", after-incremental, ColdPublishFallbacksForTesting())
+		t.Fatalf("%d incremental publications, want 3 (fallbacks %v)", after-incremental, coldPublishFallbackCounts())
 	}
 }
 
@@ -917,7 +920,7 @@ func TestColdIncrementalWorkflowStateDeletionPublishes(t *testing.T) {
 	}
 	afterIncremental, afterFull, _ := ColdPublishCountsForTesting()
 	if afterIncremental-incremental != 1 || afterFull != full {
-		t.Fatalf("publications: incremental %d, full %d (fallbacks %v)", afterIncremental-incremental, afterFull-full, ColdPublishFallbacksForTesting())
+		t.Fatalf("publications: incremental %d, full %d (fallbacks %v)", afterIncremental-incremental, afterFull-full, coldPublishFallbackCounts())
 	}
 }
 
@@ -954,7 +957,7 @@ func TestColdIncrementalReloadDerivesFromKnown(t *testing.T) {
 			t.Fatal(label, err)
 		}
 		if got := [2]int64{residentReloadIncrementals.Load() - beforeIncremental, residentReloadFulls.Load() - beforeFull}; got != [2]int64{incremental, full} {
-			t.Fatalf("%s: reloads (incremental, full) %v, want %v (fallbacks %v)", label, got, [2]int64{incremental, full}, ColdPublishFallbacksForTesting())
+			t.Fatalf("%s: reloads (incremental, full) %v, want %v (fallbacks %v)", label, got, [2]int64{incremental, full}, coldPublishFallbackCounts())
 		}
 		// Recovery reuses the small root and stamp from state capture.
 		// Installation still rechecks the stamp under writeMu.
@@ -1244,7 +1247,7 @@ func TestColdIncrementalStartupKeepsKnownPublication(t *testing.T) {
 		return nil
 	})
 	if afterIncremental, afterFull, _ := ColdPublishCountsForTesting(); afterIncremental-incremental != 1 || afterFull != full {
-		t.Fatalf("publications after startup: incremental %d, full %d (fallbacks %v)", afterIncremental-incremental, afterFull-full, ColdPublishFallbacksForTesting())
+		t.Fatalf("publications after startup: incremental %d, full %d (fallbacks %v)", afterIncremental-incremental, afterFull-full, coldPublishFallbackCounts())
 	}
 	coldIncrementalAssertExact(t, f, view, workspace, "after startup")
 }
@@ -1329,7 +1332,7 @@ func TestColdMetadataMutationPublishesIncrementally(t *testing.T) {
 			t.Fatal(event, err)
 		}
 		if afterIncremental, afterFull, _ := ColdPublishCountsForTesting(); afterIncremental-incremental != 1 || afterFull != full {
-			t.Fatalf("%s: publications incremental %d, full %d (fallbacks %v)", event, afterIncremental-incremental, afterFull-full, ColdPublishFallbacksForTesting())
+			t.Fatalf("%s: publications incremental %d, full %d (fallbacks %v)", event, afterIncremental-incremental, afterFull-full, coldPublishFallbackCounts())
 		}
 		got := coldIncrementalAssertExact(t, f, view, workspace, event)
 		if !slices.ContainsFunc(got.ProjectStatuses, func(status domain.ProjectStatus) bool { return status.ID == id && status.Name == operation.name }) {

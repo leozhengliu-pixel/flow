@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -552,7 +553,8 @@ func (s *server) retryWorkflowRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workflow run not found")
 		return
 	}
-	run, err := s.executeWorkflow(r.Context(), workspaceKey(r), data.WorkflowRuns[index].WorkflowID, "retry", data.WorkflowRuns[index].ResourceType, data.WorkflowRuns[index].ResourceID)
+	prior := data.WorkflowRuns[index]
+	run, err := s.runWorkflow(r.Context(), workspaceKey(r), prior.WorkflowID, "retry", prior.ResourceType, prior.ResourceID, false, prior.Output["occurrenceId"])
 	respondMutation(w, err, http.StatusAccepted, run)
 }
 
@@ -563,12 +565,18 @@ func (s *server) executeWorkflow(ctx context.Context, key, id, trigger, resource
 // errWorkflowNotDue: the scheduler found a definition or retry due in its
 // snapshot, but another replica already ran it.
 var errWorkflowNotDue = errors.New("workflow is no longer due")
+var errScheduleConsumed = errors.New("scheduled occurrence already completed")
 
 // runWorkflow runs a workflow definition. dueOnly (the scheduler) re-checks
 // inside the serialized workspace write that the scheduled run or retry is
 // still due, so replicas polling the same workspace run it once.
-func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType, resourceID string, dueOnly bool) (domain.WorkflowRun, error) {
+func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType, resourceID string, dueOnly bool, occurrence ...string) (domain.WorkflowRun, error) {
 	var run domain.WorkflowRun
+	var requested string
+	if len(occurrence) != 0 {
+		requested = occurrence[0]
+		ctx = store.WithWorkflowRetryOccurrence(ctx, requested)
+	}
 	mutate := func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.WorkflowDefinitions, func(item domain.WorkflowDefinition) bool { return item.ID == id })
 		if index < 0 {
@@ -582,13 +590,21 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		if dueOnly && trigger == "schedule" && (definition.NextRunAt == nil || definition.NextRunAt.After(now)) {
 			return errWorkflowNotDue
 		}
+		if dueOnly && trigger == "schedule" && definition.LastRunAt != nil && !definition.NextRunAt.After(*definition.LastRunAt) {
+			return errScheduleConsumed
+		}
 		attempt := 1
+		var prior domain.WorkflowRun
 		for i := len(data.WorkflowRuns) - 1; i >= 0; i-- {
+			if requested != "" && data.WorkflowRuns[i].Output["occurrenceId"] != requested {
+				continue
+			}
 			if data.WorkflowRuns[i].WorkflowID == id {
 				if dueOnly && trigger == "retry" && (data.WorkflowRuns[i].Status != "failed" || data.WorkflowRuns[i].NextRetryAt == nil || data.WorkflowRuns[i].NextRetryAt.After(now)) {
 					return errWorkflowNotDue
 				}
-				attempt = data.WorkflowRuns[i].Attempt + 1
+				prior = data.WorkflowRuns[i]
+				attempt = prior.Attempt + 1
 				if trigger == "retry" && data.WorkflowRuns[i].Status == "failed" && data.WorkflowRuns[i].NextRetryAt != nil {
 					data.WorkflowRuns[i].NextRetryAt = nil
 				}
@@ -596,15 +612,24 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			}
 		}
 		run = domain.WorkflowRun{ID: idgen.New("workflow_run_"), WorkflowID: id, Trigger: trigger, ResourceType: resourceType, ResourceID: resourceID, Status: "running", Attempt: attempt, Output: map[string]string{}, ScheduledAt: now, StartedAt: now}
+		if trigger == "retry" {
+			if dueOnly && prior.WorkflowID == "" {
+				return errWorkflowNotDue
+			}
+			receipt := prior.Output["occurrenceId"]
+			if len(occurrence) != 0 && requested != receipt ||
+				receipt != "" && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
+				return errConflict
+			}
+			maps.Copy(run.Output, prior.Output)
+		}
 		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
 		definition.LastRunAt = &done
 		definition.UpdatedAt = done
 		if definition.Trigger == "schedule" {
-			if next, e := nextWorkflowSchedule(definition.Schedule, done); e == nil {
-				definition.NextRunAt = &next
-			}
+			advanceWorkflowSchedule(definition, done)
 		}
 		if execErr != nil {
 			run.Status = "failed"
@@ -641,12 +666,28 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 
 // applyWorkflowActions runs a workflow's actions. started says that a person
 // caused the run; the scheduler has none, so nobody follows what it creates.
-func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun, started bool) error {
+func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun, started bool) (err error) {
 	var issue *domain.Issue
 	if run.ResourceType == "issue" && run.ResourceID != "" {
 		issue, _ = issueByID(data, run.ResourceID)
 	}
+	// Actions have no IDs. A step keeps its ordinal within its type across
+	// config edits and moves past other types. Only failures need receipts.
+	ordinal := map[string]int{}
+	completed := map[string]string{}
+	occurrence := firstNonEmpty(run.Output["occurrenceId"], run.ID)
+	defer func() {
+		if err != nil {
+			run.Output["occurrenceId"] = occurrence
+			maps.Copy(run.Output, completed)
+		}
+	}()
 	for _, action := range definition.Actions {
+		ordinal[action.Type]++
+		step := action.Type + ":" + strconv.Itoa(ordinal[action.Type])
+		if run.Output[step] == occurrence {
+			continue
+		}
 		switch action.Type {
 		case "notify":
 			recipient := action.Config["recipientId"]
@@ -715,6 +756,7 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 			data.Issues = append([]domain.Issue{created}, data.Issues...)
 			run.Output["issueId"] = created.ID
 		}
+		completed[step] = occurrence
 	}
 	return nil
 }
@@ -805,6 +847,15 @@ func workflowConditionsMatch(data *domain.Bootstrap, definition domain.WorkflowD
 	return true
 }
 
+func advanceWorkflowSchedule(d *domain.WorkflowDefinition, after time.Time) {
+	next, err := nextWorkflowSchedule(d.Schedule, after)
+	if err != nil {
+		d.Enabled, d.NextRunAt = false, nil
+		return
+	}
+	d.NextRunAt = &next
+}
+
 func nextWorkflowSchedule(schedule string, after time.Time) (time.Time, error) {
 	value := strings.TrimSpace(strings.ToLower(schedule))
 	switch value {
@@ -827,15 +878,76 @@ func nextWorkflowSchedule(schedule string, after time.Time) (time.Time, error) {
 	if len(parts) != 5 {
 		return time.Time{}, fmt.Errorf("%w: schedule must be a five-field cron expression", errInvalid)
 	}
-	candidate := after.Truncate(time.Minute).Add(time.Minute)
-	for i := 0; i < 366*24*60; i++ {
-		if cronField(parts[0], candidate.Minute(), 0, 59) && cronField(parts[1], candidate.Hour(), 0, 23) && cronField(parts[2], candidate.Day(), 1, 31) && cronField(parts[3], int(candidate.Month()), 1, 12) && cronField(parts[4], int(candidate.Weekday()), 0, 6) {
-			return candidate, nil
+	// Evaluate each field once per possible value, including the weekday
+	// constraint on a specific day of the month.
+	noDate := fmt.Errorf("%w: schedule has no occurrence", errInvalid)
+	var values [5][]int
+	for i, bounds := range [5][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 6}} {
+		for n := bounds[0]; n <= bounds[1]; n++ {
+			if cronField(parts[i], n, bounds[0], bounds[1]) {
+				values[i] = append(values[i], n)
+			}
 		}
-		candidate = candidate.Add(time.Minute)
+		if len(values[i]) == 0 {
+			return time.Time{}, noDate
+		}
 	}
-	return time.Time{}, fmt.Errorf("%w: schedule has no occurrence in the next year", errInvalid)
+	minutes, hours, days, months, weekdays := values[0], values[1], values[2], values[3], values[4]
+	// Even in a leap year, some months have no eligible day.
+	months = slices.DeleteFunc(months, func(m int) bool {
+		return days[0] > time.Date(2000, time.Month(m)+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	})
+	if len(months) == 0 {
+		return time.Time{}, noDate
+	}
+	first := after.Truncate(time.Minute).Add(time.Minute)
+	startYear, startMonth, startDay := first.Date()
+	// The Gregorian calendar repeats every 400 years. Visit only selected
+	// months and days, and check the clock only on a matching date.
+	for year := startYear; year <= startYear+400; year++ {
+		for _, month := range months {
+			if year == startYear && month < int(startMonth) {
+				continue
+			}
+			currentMonth := year == startYear && month == int(startMonth)
+			for _, day := range days {
+				if currentMonth && day < startDay {
+					continue
+				}
+				date := time.Date(year, time.Month(month), day, 0, 0, 0, 0, first.Location())
+				if date.Day() != day {
+					break
+				}
+				if !slices.Contains(weekdays, int(date.Weekday())) {
+					continue
+				}
+				if currentMonth && day == startDay {
+					date = first
+				}
+				if next, ok := workflowTimeOnDay(date, hours, minutes); ok {
+					return next, nil
+				}
+			}
+		}
+	}
+	return time.Time{}, noDate
 }
+
+// Start at the first eligible minute of the day. Each later hour starts
+// at minute zero, so only the first allowed minute in that hour can win.
+func workflowTimeOnDay(start time.Time, hours, minutes []int) (time.Time, bool) {
+	for t := start; t.Day() == start.Day(); t = t.Add(time.Duration(60-t.Minute()) * time.Minute) {
+		if !slices.Contains(hours, t.Hour()) {
+			continue
+		}
+		i, _ := slices.BinarySearch(minutes, t.Minute())
+		if i < len(minutes) {
+			return t.Add(time.Duration(minutes[i]-t.Minute()) * time.Minute), true
+		}
+	}
+	return time.Time{}, false
+}
+
 func cronField(expression string, value, minValue, maxValue int) bool {
 	for _, part := range strings.Split(expression, ",") {
 		step := 1

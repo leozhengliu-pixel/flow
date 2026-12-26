@@ -61,6 +61,16 @@ func (s *SQLiteStore) HasWorkspace(workspaceKey string) bool {
 	return ok
 }
 
+// WorkspaceAbsent lets maintenance defer retirement while a writer holds the catalog.
+func (s *SQLiteStore) WorkspaceAbsent(key string) bool {
+	if !s.mu.TryRLock() {
+		return false
+	}
+	defer s.mu.RUnlock()
+	_, found := s.workspaces[key]
+	return !found
+}
+
 // LoadMissingWorkspaces loads every workspace another server created that
 // this instance has not loaded yet.
 func (s *SQLiteStore) LoadMissingWorkspaces(ctx context.Context) error {
@@ -99,17 +109,24 @@ func (s *SQLiteStore) LoadMissingWorkspaces(ctx context.Context) error {
 // currentWorkspaceByID is workspaceByID read from the database when servers
 // share it, for flows that name a workspace only by id (an invitation token):
 // the workspace may be new, or its teams changed, on another server.
-func (s *SQLiteStore) currentWorkspaceByID(ctx context.Context, id string) (domain.Bootstrap, string, bool) {
+func (s *SQLiteStore) currentWorkspaceByID(ctx context.Context, id string) (domain.Bootstrap, string, bool, error) {
 	if s.coordinator != nil && id != "" {
 		var key string
-		if err := s.db.QueryRowContext(ctx, `SELECT workspace_key FROM workspace_states WHERE workspace_id=?`, id).Scan(&key); err == nil {
-			_ = s.ReloadWorkspace(ctx, key)
+		err := s.db.QueryRowContext(ctx, `SELECT workspace_key FROM workspace_states WHERE workspace_id=?`, id).Scan(&key)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return domain.Bootstrap{}, "", false, err
+		}
+		if err == nil {
+			if err := s.ReloadWorkspace(ctx, key); IsDatabaseError(err) || errors.Is(err, ErrDatabaseUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return domain.Bootstrap{}, "", false, err
+			}
 			if data, ok := s.storedWorkspace(key); ok && data.Workspace.ID == id {
-				return data, key, true
+				return data, key, true, nil
 			}
 		}
 	}
-	return s.workspaceByID(id)
+	data, key, ok := s.workspaceByID(id)
+	return data, key, ok, nil
 }
 
 // MarkSubscriptionGap makes the first reader of each resident workspace

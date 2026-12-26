@@ -181,9 +181,9 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 				}
 				data.ViewerTeamIDs = teams
 			} else {
-				role, status, err := s.WorkspaceRole(ctx, data.Workspace.ID, actor.ID)
-				if err != nil || status != "active" {
-					return ErrAuthForbidden
+				role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
+				if err != nil {
+					return err
 				}
 				data.ViewerRole = role
 			}
@@ -376,7 +376,7 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 		transferred = true
 		traceMark(ctx, "load")
 		callbackStarted = true
-		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, mutate)
+		aggregate, callbackErr := tx.mutateWithIssueInbox(&data, s.releaseLinkCallback(ctx, tx, mutate))
 		data.FormerMembers, data.IssueReaders, data.CollaborationUpdates = nil, nil, nil
 		if err := attempt.lookups.check(); err != nil {
 			return err

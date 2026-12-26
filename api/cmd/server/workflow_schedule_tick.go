@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
@@ -64,7 +65,25 @@ func (s *server) boundedWorkflowScheduleTick(ctx context.Context, now time.Time)
 			_ = read.VisitDue(ctx, now, func(item store.WorkflowScheduleItem) error {
 				runCtx, closeOutput := beginIndependentMetadataOutputReads(ctx)
 				defer closeOutput()
-				_, _ = s.runWorkflow(runCtx, key, item.WorkflowID, item.Trigger, item.ResourceType, item.ResourceID, true)
+				_, err := s.runWorkflow(runCtx, key, item.WorkflowID, item.Trigger, item.ResourceType, item.ResourceID, true)
+				if errors.Is(err, errScheduleConsumed) {
+					scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "workflowDefinitions", ID: item.WorkflowID}}}
+					_ = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(runCtx), key, "workflow_definition.updated", item.WorkflowID, nil, scope, func(data *domain.Bootstrap) error {
+						for i := range data.WorkflowDefinitions {
+							d := &data.WorkflowDefinitions[i]
+							if d.ID == item.WorkflowID && d.Enabled && d.Trigger == "schedule" && d.NextRunAt != nil && d.LastRunAt != nil && !d.NextRunAt.After(*d.LastRunAt) {
+								after := now
+								if d.LastRunAt.After(after) {
+									after = d.LastRunAt.UTC()
+								}
+								advanceWorkflowSchedule(d, after)
+								d.UpdatedAt = now
+								return nil
+							}
+						}
+						return store.ErrNoMutation
+					})
+				}
 				return nil
 			})
 		}()

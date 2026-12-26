@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
 import { confirmAuthSession } from './api-startup'
+import { toast } from './toast'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
-import { clearSessionCaches } from './session-cache-registry'
+import { completeActionDialog, confirmAction, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { clearSessionCaches, registerSessionEditor, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { readNavigationCache, writeNavigationCache } from './navigation-cache'
-import { queueIssueWrite } from './issue-mutation-queue'
+import { queueIssueUpdate, queueIssueWrite } from './issue-mutation-queue'
 
 const messages: unknown[] = []
 class Channel extends EventTarget {
@@ -31,6 +33,59 @@ afterEach(() => {
   messages.length = 0
   Channel.open.clear()
   clearSessionCaches()
+})
+
+it('shares one pending logout across callers and releases it after completion', async () => {
+  const first = logoutAccount()
+  const second = logoutAccount()
+  await Promise.all([first, second])
+  expect(second).toBe(first)
+  expect(fetch).toHaveBeenCalledOnce()
+  await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+  await logoutAccount()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it.each(['storage', 'channel', 'local', 'end', 'confirmed'])('cancels a stale logout on a session notice (%s)', async source => {
+  vi.useFakeTimers()
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  const confirmed = vi.fn()
+  try {
+    const logout = logoutAccount(confirmed)
+    await vi.advanceTimersByTimeAsync(0)
+    tellViewer(viewer.id)
+    expect(currentActionDialog()?.confirmLabel).toBe('Log out')
+    if (source === 'confirmed') completeActionDialog(true)
+    if (source === 'end') new Channel().postMessage({ type: 'session-ended' })
+    else if (source === 'channel') new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    else if (source === 'local') await confirmAuthSession(Promise.resolve({ user: { ...viewer, id: 'next' }, memberships: [], expiresAt: '' }))
+    else window.dispatchEvent(new StorageEvent('storage', { key: viewerKey, newValue: 'next' }))
+    const stale = currentActionDialog()
+    if (stale) completeActionDialog(true)
+    expect(await logout).toBe(false)
+    expect(stale).toBeUndefined()
+    expect(confirmed).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+  } finally { unregister(); vi.useRealTimers() }
+})
+
+it('withdraws only the queued logout on a session change', async () => {
+  vi.useFakeTimers()
+  const unregister = registerSessionEditor(async () => false, vi.fn())
+  try {
+    const other = confirmAction('Keep working?')
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    new Channel().postMessage({ type: 'session-ended' })
+    expect(currentActionDialog()?.title).toBe('Keep working?')
+    completeActionDialog(true)
+    expect(await other).toBe(true)
+    const stale = currentActionDialog()
+    if (stale) completeActionDialog(false)
+    await logout
+    expect(stale).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { unregister(); vi.useRealTimers() }
 })
 
 it('lets the page drop the session when the storage module cannot load after logout', async () => {
@@ -62,6 +117,45 @@ it('announces successful logout to peers over either transport and leaves this t
     new Channel().postMessage({ type: 'session-ended' })
     expect(local).toHaveBeenCalledTimes(2)
   } finally { stop() }
+})
+
+it.each(['cancel', 'retry', 'switch'])('bounds an unanswered logout (%s)', async choice => {
+  vi.useFakeTimers()
+  let reply!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+  const confirmed = vi.fn()
+  const send = vi.fn(async () => 'saved')
+  const logout = logoutAccount(confirmed)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+    const edit = queueIssueWrite('issue', send).catch(error => error)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(send).not.toHaveBeenCalled()
+    if (choice === 'switch') clearSessionCaches(viewer.id)
+    await vi.advanceTimersByTimeAsync(1)
+    if (choice !== 'switch') expect(send).toHaveBeenCalledOnce()
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+    if (choice !== 'switch') {
+      expect(currentActionDialog()).toMatchObject({ kind: 'confirm', title: 'Logging out took too long', confirmLabel: 'Try again', cancelLabel: 'Cancel' })
+      completeActionDialog(choice === 'retry')
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(currentActionDialog()).toBeUndefined()
+    expect(await logout).toBe(choice === 'retry' ? undefined : false)
+    reply(new Response(null, { status: 204 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(confirmed).toHaveBeenCalledTimes(choice === 'retry' ? 1 : 0)
+    expect(fetch).toHaveBeenCalledTimes(choice === 'retry' ? 2 : 1)
+    if (choice === 'switch') expect(await edit).toMatchObject({ status: 401 })
+    else expect(await edit).toBe('saved')
+    expect(send).toHaveBeenCalledTimes(choice === 'switch' ? 0 : 1)
+  } finally {
+    reply(new Response(null, { status: 204 }))
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    vi.useRealTimers()
+  }
 })
 
 it('keeps the current tab and its peers on a failed logout', async () => {
@@ -118,7 +212,7 @@ it.each([
   ['different', '503', 'end'],
   ['different', 'offline', 'end'],
   ['different', 'unreadable', 'end'],
-  ['same', '503', 'keep'],
+  ['same', '503', 'recheck'],
   ['different', 'same', 'keep'],
   ['503', 'different', 'end'],
 ] as const)('uses the last answered viewer check (%s then %s) to %s the session', async (first, second, verdict) => {
@@ -140,6 +234,7 @@ it.each([
     expect(end).toHaveBeenCalledTimes(verdict === 'end' ? 1 : 0)
     expect(send).toHaveBeenCalledTimes(verdict === 'keep' ? 1 : 0)
     if (verdict === 'end') expect(result).toMatchObject({ status: 401 })
+    if (verdict === 'recheck') expect(result).toMatchObject({ status: 503 })
   } finally { stop() }
 })
 
@@ -174,7 +269,8 @@ it.each(['C', '503', 'explicit end'])('holds writes through a later sign-in whil
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(end).toHaveBeenCalledTimes(outcome === '503' ? 0 : 1)
-    expect(send).toHaveBeenCalledTimes(outcome === '503' ? 1 : 0)
+    expect(send).not.toHaveBeenCalled()
+    if (outcome === '503') expect(result).toMatchObject({ status: 503 })
     if (outcome === 'C') expect(end).toHaveBeenCalledWith('B')
     if (outcome !== '503') expect(result).toMatchObject({ status: 401 })
   } finally { stop() }
@@ -224,8 +320,8 @@ it.each([
     expect(fetch).toHaveBeenCalledTimes(notices)
     const expired = status === 401 || status === 204
     expect(end).toHaveBeenCalledTimes(expired ? 1 : 0)
-    await pending
-    expect(send).toHaveBeenCalledTimes(expired ? 0 : 1)
+    expect(await pending).toMatchObject({ status: expired ? 401 : 503 })
+    expect(send).not.toHaveBeenCalled()
     expect(messages).toEqual([{ type: 'session-viewer', viewerId: 'next' }])
   } finally { stop() }
 })
@@ -258,4 +354,357 @@ it('changes storage even if it still names the same viewer and channels are unav
   })
   await fetchAuthSession()
   expect(changes).toEqual(['next'])
+})
+
+it('saves only this page before sign-out', async () => {
+  const set = vi.spyOn(Storage.prototype, 'setItem')
+  const save = vi.fn(async () => true)
+  const remove = registerSessionEditor(save, vi.fn())
+  try {
+    await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+    await logoutAccount()
+    expect(save).toHaveBeenCalledOnce()
+    expect(set.mock.calls.map(([key]) => key).filter(key => key.startsWith('flow:local-store:'))).toEqual([viewerKey, 'flow:local-store:session-ended'])
+  } finally { remove() }
+})
+
+it.each(['same', 'next'])('checks the viewer before releasing queued settings and documents (%s)', async id => {
+  const { persistUserSettings } = await import('./settings-persistence')
+  const { enqueueDocumentWrite } = await import('./serial-save')
+  const { clearSessionCaches: clear } = await import('./session-cache-registry')
+  const { onLocalStoreSessionEnd: listen } = await import('./local-store-db')
+  const stop = listen(clear, () => 'same')
+  vi.useFakeTimers()
+  try {
+    let answer!: (value: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const write = vi.fn(async () => 'saved')
+    const settings = persistUserSettings('workspace', 'same', { autoAssign: true }).catch(error => error)
+    const document = enqueueDocumentWrite('d', write).catch(error => error)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(write).not.toHaveBeenCalled()
+    answer(Response.json({ user: { id } }))
+    const results = await Promise.all([settings, document])
+    expect(write).toHaveBeenCalledTimes(id === 'same' ? 1 : 0)
+    expect(fetch).toHaveBeenCalledTimes(id === 'same' ? 2 : 1)
+    if (id !== 'same') for (const result of results) expect(result).toMatchObject({ status: 401 })
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it('keeps queued edits when an older request reports expiry after renewal', async () => {
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  try {
+    let respond!: (value: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+    const old = fetchAuthSession().catch(error => error)
+    let release!: () => void
+    const first = queueIssueWrite('issue', () => new Promise<void>(resolve => { release = resolve }))
+    const send = vi.fn(async () => 'saved')
+    const edit = queueIssueWrite('issue', send).catch(error => error)
+    await confirmAuthSession(Promise.resolve({ user: viewer, memberships: [], expiresAt: '' }))
+    respond(new Response(null, { status: 401 }))
+    await old
+    release()
+    await first
+    expect(await edit).toBe('saved')
+    expect(send).toHaveBeenCalledOnce()
+  } finally { stop() }
+})
+
+it('stops a pending logout when a peer has already signed out', async () => {
+  let finish!: () => void
+  const remove = registerSessionEditor(() => new Promise<void>(resolve => { finish = resolve }), vi.fn())
+  try {
+    const logout = logoutAccount()
+    new Channel().postMessage({ type: 'session-ended' })
+    finish()
+    await logout
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { remove() }
+})
+
+it.each(['same', 'other', 'unavailable', 'timeout'])('waits for the viewer check already running at sign-out (%s)', async outcome => {
+  let answer!: (value: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  const notice = vi.spyOn(toast, 'error')
+  vi.useFakeTimers()
+  try {
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const settled = vi.fn()
+    const logout = logoutAccount().then(settled)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect.soft(settled).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledOnce()
+    if (outcome === 'unavailable') answer(new Response(null, { status: 503 }))
+    else if (outcome !== 'timeout') answer(Response.json({ user: { id: outcome === 'same' ? viewer.id : 'next' } }))
+    await vi.advanceTimersByTimeAsync(1)
+    if (outcome === 'timeout') expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+    await logout
+    const paths = vi.mocked(fetch).mock.calls.map(([path]) => path)
+    expect(paths).toEqual(outcome === 'same' ? ['/api/auth/session', '/api/auth/logout'] : ['/api/auth/session'])
+    expect(settled).toHaveBeenCalledExactlyOnceWith(outcome === 'same' ? undefined : false)
+    if (outcome === 'timeout' || outcome === 'unavailable') expect(notice).toHaveBeenCalledExactlyOnceWith('Could not log out')
+    else expect(notice).not.toHaveBeenCalled()
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it.each(['before notice', 'checking', 'same viewer'])('checks the viewer before retrying an exhausted draft create at sign-out (%s)', async state => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  try {
+    const draft = draftAutosaveFor('team|comment|issue|i')
+    vi.mocked(fetch).mockRejectedValue(new TypeError('offline'))
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'offline' })
+    draft.flush()
+    await vi.advanceTimersByTimeAsync(130_000)
+    expect(fetch).toHaveBeenCalledTimes(27)
+    const settle = vi.spyOn(draft, 'settle')
+    let answer!: (response: Response) => void
+    vi.mocked(fetch).mockClear().mockImplementation(async path => path === '/api/auth/session'
+      ? new Promise<Response>(resolve => { answer = resolve })
+      : Response.json({ id: 'd' }))
+    if (state === 'checking') new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    const paths = () => vi.mocked(fetch).mock.calls.map(([path]) => path)
+    expect.soft(paths()).toEqual(['/api/auth/session'])
+    expect.soft(settle).not.toHaveBeenCalled()
+    const same = state === 'same viewer'
+    answer?.(Response.json({ user: { id: same ? viewer.id : 'next' } }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await logout).toBe(same ? undefined : false)
+    expect(paths()).toEqual(same ? ['/api/auth/session', '/api/drafts', '/api/auth/logout'] : ['/api/auth/session'])
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it.each(['saved', 'timeout'])('includes edits typed during viewer verification in the sign-out flush (%s)', async state => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  let answer!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    .mockImplementation(async path => path === '/api/drafts' && state === 'timeout' ? new Promise<Response>(() => {}) : Response.json({ id: 'd' }))
+  new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+  const logout = logoutAccount()
+  try {
+    await vi.advanceTimersByTimeAsync(2000)
+    const draft = draftAutosaveFor('team|comment|issue|i')
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'just typed' })
+    answer(Response.json({ user: viewer }))
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS - 1)
+    const paths = vi.mocked(fetch).mock.calls.map(([path]) => path)
+    expect(paths).toEqual(state === 'saved' ? ['/api/auth/session', '/api/drafts', '/api/auth/logout'] : ['/api/auth/session', '/api/drafts'])
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).body).toBe('just typed')
+    expect(currentActionDialog()).toBeUndefined()
+    if (state === 'timeout') {
+      await vi.advanceTimersByTimeAsync(1)
+      expect(currentActionDialog()?.title).toBe('Discard changes?')
+      completeActionDialog(false)
+      expect(await logout).toBe(false)
+      expect(draft.latest?.body).toBe('just typed')
+    } else expect(await logout).toBeUndefined()
+  } finally {
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    stop()
+    vi.useRealTimers()
+  }
+})
+
+it.each(['saved', 'lost', 'late'])('admits only draft cleanup started before sign-out (%s)', async state => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  let created!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { created = resolve }))
+    .mockImplementation(async () => Response.json({ id: 'd' }))
+  const draft = draftAutosaveFor('team|comment|issue|i')
+  draft.schedule({ type: 'comment', resourceId: 'i', body: 'posted' })
+  draft.flush()
+  const sent = draft.detach()
+  const early = state !== 'late' && sent.discard()
+  const logout = logoutAccount()
+  const cleanup = early || sent.discard()
+  try {
+    created(state === 'lost' ? new Response(null, { status: 425 }) : Response.json({ id: 'd' }))
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    const methods = () => vi.mocked(fetch).mock.calls.map(([path, init]) => [init?.method, path])
+    if (state === 'late') {
+      expect(methods()).toEqual([['POST', '/api/drafts']])
+      completeActionDialog(false)
+      expect(await logout).toBe(false)
+      await cleanup
+      expect(methods().at(-1)).toEqual(['DELETE', '/api/drafts/d'])
+    } else {
+      expect(currentActionDialog()).toBeUndefined()
+      await Promise.all([cleanup, logout])
+      const creates = state === 'lost' ? 2 : 1
+      expect(methods()).toEqual([...Array(creates).fill(['POST', '/api/drafts']), ['DELETE', '/api/drafts/d'], ['POST', '/api/auth/logout']])
+    }
+  } finally {
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    vi.useRealTimers()
+  }
+})
+
+it.each(['delayed', 'exhausted', 'refused', 'restored refusal'])('tries a retryable draft once at sign-out (%s)', async state => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  const draft = draftAutosaveFor('team|comment|issue|i', { id: 'd' })
+  vi.mocked(fetch).mockRejectedValue(new TypeError('offline'))
+  draft.schedule({ type: 'comment', resourceId: 'i', body: 'keep me' })
+  draft.flush()
+  const refused = state === 'refused' || state === 'restored refusal'
+  if (refused) vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 400 }))
+  await vi.advanceTimersByTimeAsync(state === 'delayed' ? 0 : 130_000)
+  expect(fetch).toHaveBeenCalledTimes(state === 'delayed' ? 1 : refused ? 2 : 9)
+  if (state === 'restored refusal') {
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'another edit' })
+    draft.flush()
+    await vi.advanceTimersByTimeAsync(0)
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'keep me' })
+  }
+  vi.mocked(fetch).mockClear().mockImplementation(async () => Response.json({ id: 'd' }))
+  const logout = logoutAccount()
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    if (refused) {
+      expect(currentActionDialog()?.title).toBe('Discard changes?')
+      completeActionDialog(false)
+      expect(await logout).toBe(false)
+      expect(fetch).not.toHaveBeenCalled()
+    } else {
+      expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/drafts/d', '/api/auth/logout'])
+      expect(currentActionDialog()).toBeUndefined()
+      await logout
+    }
+  } finally {
+    if (currentActionDialog()) completeActionDialog(false)
+    await logout
+    vi.useRealTimers()
+  }
+})
+
+it('sends the queued draft after creation and before sign-out', async () => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  try {
+    let created!: (response: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { created = resolve }))
+      .mockResolvedValueOnce(Response.json({ id: 'd' }))
+    const draft = draftAutosaveFor('team|comment|issue|i')
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'first' })
+    draft.flush()
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'second' })
+    const logout = logoutAccount()
+    expect(fetch).toHaveBeenCalledOnce()
+    created(Response.json({ id: 'd' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/drafts', '/api/drafts/d', '/api/auth/logout'])
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toMatchObject({ body: 'second' })
+    expect(currentActionDialog()).toBeUndefined()
+    await logout
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['renewed', 'changed', 'expired'])('retries an earlier draft once only for the same renewed viewer (%s)', async state => {
+  const { DraftAutosave } = await import('./draft-autosave')
+  const { confirmAuthSession: confirm } = await import('./api-startup')
+  const session = { user: viewer, memberships: [], expiresAt: '' }
+  await confirm(Promise.resolve(session))
+  let reply!: (value: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+    .mockImplementation(async () => Response.json({ id: 'saved' }))
+  const draft = new DraftAutosave()
+  draft.schedule({ type: 'comment', resourceId: 'i', body: 'edit' })
+  const saving = draft.settle()
+  if (state !== 'expired') await confirm(Promise.resolve(state === 'renewed' ? session : { ...session, user: { ...viewer, id: 'other' } }))
+  reply(new Response(null, { status: 401 }))
+  expect(await saving).toBe(state === 'renewed')
+  expect(fetch).toHaveBeenCalledTimes(state === 'renewed' ? 2 : 1)
+  if (state === 'renewed') expect(vi.mocked(fetch).mock.calls[1][1]?.body).toBe(vi.mocked(fetch).mock.calls[0][1]?.body)
+})
+
+it.each(['same', 'next'])('bounds an unanswered viewer check and checks again before a write (%s)', async id => {
+  vi.useFakeTimers()
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => 'same')
+  try {
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json({ user: { id } }))
+    const send = vi.fn(async () => 'saved')
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const first = queueIssueWrite('i', send).catch(error => error)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(await first).toMatchObject({ status: 503 })
+    expect(send).not.toHaveBeenCalled()
+    const result = await queueIssueWrite('i', send).catch(error => error)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenCalledTimes(id === 'same' ? 1 : 0)
+    if (id === 'next') expect(result).toMatchObject({ status: 401 })
+  } finally { stop(); vi.useRealTimers() }
+})
+
+it('keeps a presence heartbeat out of the discard question', async () => {
+  const { updatePresence } = await import('./api')
+  vi.useFakeTimers()
+  try {
+    const logout = logoutAccount()
+    const heartbeat = updatePresence('client', 'issue', '/team').catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    const question = currentActionDialog()
+    if (question) completeActionDialog(false)
+    await Promise.all([logout, heartbeat])
+    expect(question).toBeUndefined()
+    expect(vi.mocked(fetch).mock.calls.filter(([path]) => path === '/api/auth/logout')).toHaveLength(1)
+  } finally { vi.useRealTimers() }
+})
+
+it('requeues issue edits after a refused viewer check', async () => {
+  const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  try {
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 503 }))
+    new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
+    const send = vi.fn(async () => makeBootstrap().issues[0])
+    const edit = (title: string) => queueIssueUpdate('i', '/api/issues/i', { title, expectedVersion: 1 }, send)
+    const refused = await Promise.allSettled([edit('one'), edit('two')])
+    for (const result of refused) expect(result).toMatchObject({ status: 'rejected', reason: { status: 503 } })
+    expect(send).not.toHaveBeenCalled()
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ user: viewer }))
+    await edit('three')
+    expect(send).toHaveBeenCalledExactlyOnceWith({ title: 'three', expectedVersion: 1 })
+  } finally { stop() }
+})
+
+it('releases waiting writes after each logout timeout, including a retry', async () => {
+  vi.useFakeTimers()
+  const confirmed = vi.fn()
+  vi.mocked(fetch).mockImplementation(() => new Promise(() => {}))
+  const logout = logoutAccount(confirmed)
+  try {
+    for (const attempt of [0, 1]) {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenNthCalledWith(attempt + 1, '/api/auth/logout', expect.anything())
+      const send = vi.fn(async () => 'saved')
+      const edit = queueIssueWrite('i', send)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(send).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(send).toHaveBeenCalledOnce()
+      expect(vi.mocked(fetch).mock.calls[attempt][1]?.signal?.aborted).toBe(true)
+      expect(currentActionDialog()).toMatchObject({ title: 'Logging out took too long' })
+      expect(confirmed).not.toHaveBeenCalled()
+      expect(await edit).toBe('saved')
+      completeActionDialog(attempt === 0)
+    }
+    expect(await logout).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  } finally {
+    if (currentActionDialog()) completeActionDialog(false)
+    vi.useRealTimers()
+  }
 })

@@ -1,3 +1,6 @@
+import { toast } from '@/lib/toast'
+import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
+import { clearSessionCaches, flushBeforeSessionEnd, holdIssueWrites } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -53,6 +56,79 @@ describe('LoopEditor', () => {
     api.getLoopConfig.mockResolvedValue({ webSearchAvailable: true, webSearchProvider: 'tavily' })
     api.analyzeLoopOutputs.mockImplementation(async (id: string) => ({ ...draft, id, outputContract }))
     api.updateLoop.mockImplementation(async (id: string, input: Partial<Loop>) => ({ ...draft, ...input, id }))
+  })
+
+  it('offers Retry for a refused loop draft', async () => {
+    vi.useFakeTimers()
+    const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 503 }))
+    const error = vi.spyOn(toast, 'error').mockReturnValue('retry')
+    try {
+      renderEditor()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: 'other' }))
+      const title = screen.getByRole('textbox', { name: 'Loop name' })
+      fireEvent.change(title, { target: { value: 'Keep me' } })
+      await act(() => vi.advanceTimersByTimeAsync(500))
+      expect(api.updateLoop).not.toHaveBeenCalled()
+      expect(title).toHaveValue('Keep me')
+      const retry = error.mock.calls.at(-1)?.[1]?.button
+      expect(retry?.label).toBe('Retry')
+      fetch.mockResolvedValueOnce(Response.json({ user: viewer }))
+      await act(async () => { retry!.onClick!(); await vi.advanceTimersByTimeAsync(0) })
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Keep me' }))
+    } finally { stop(); fetch.mockRestore(); error.mockRestore(); vi.useRealTimers() }
+  })
+
+  it('keeps the latest loop edit through a write hold', async () => {
+    vi.useFakeTimers()
+    const release = holdIssueWrites()
+    try {
+      renderEditor()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const title = screen.getByRole('textbox', { name: 'Loop name' })
+      fireEvent.change(title, { target: { value: 'First' } })
+      await act(() => vi.advanceTimersByTimeAsync(500))
+      expect(api.updateLoop).not.toHaveBeenCalled()
+      fireEvent.change(title, { target: { value: 'Last' } })
+      await act(async () => { release() })
+      await act(() => vi.advanceTimersByTimeAsync(500))
+      expect(api.updateLoop).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ name: 'Last' }))
+    } finally { release(); vi.useRealTimers() }
+  })
+
+  it('flushes the scheduled loop draft once before sign-out', async () => {
+    vi.useFakeTimers()
+    try {
+      renderEditor()
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      fireEvent.change(screen.getByRole('textbox', { name: 'Loop name' }), { target: { value: 'Changed' } })
+      let finish!: () => void
+      api.updateLoop.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(draft) }))
+      await act(async () => {
+        let done = false
+        const saving = flushBeforeSessionEnd().then(saved => { done = true; return saved })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(api.updateLoop).toHaveBeenCalledOnce()
+        expect(done).toBe(false)
+        finish()
+        expect(await saving).toBe(true)
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(api.updateLoop).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('stops a scheduled loop draft save on session end', async () => {
+    vi.useFakeTimers()
+    try {
+      renderEditor()
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      fireEvent.change(screen.getByRole('textbox', { name: 'Loop name' }), { target: { value: 'Changed' } })
+      clearSessionCaches()
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(api.updateLoop).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
   })
 
   it('leads a new loop started from a team\'s Loops tab back to that tab', async () => {

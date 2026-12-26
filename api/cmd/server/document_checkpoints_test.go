@@ -341,6 +341,50 @@ func (f *checkpointHTTPFixture) seed(t *testing.T, title string) (domain.Documen
 	return doc, f.patch(t, f.owner, doc, f.first, http.StatusAccepted)
 }
 
+func TestMCPDocumentCheckpointBeforeWrite(t *testing.T) {
+	f := newCheckpointHTTPFixture(t)
+	s := &server{store: f.db.repo}
+	actor := mcpActor{WorkspaceKey: f.db.key, User: f.db.users[0], APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	for _, name := range []string{"save_document", "save_document_permissions", "restore_document_version"} {
+		t.Run(name, func(t *testing.T) {
+			doc, _ := f.seed(t, "Pending edit")
+			tool, ok := flowToolByName(name)
+			if !ok {
+				t.Fatal("missing tool")
+			}
+			call := func() map[string]any {
+				t.Helper()
+				ctx, _ := store.WithInteractiveWrite(mcpRouteContext(t.Context(), actor), time.Time{}, s.store)
+				ctx, _, end := store.WithLegacyViewBusyRecorder(ctx)
+				defer end()
+				args := map[string]any{"id": doc.ID, "title": "Requested title", "idempotencyKey": doc.ID}
+				w := httptest.NewRecorder()
+				s.callMCPPublicTool(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil), 1, ctx, actor, tool, args)
+				return decodeRecorder[map[string]any](t, w, http.StatusOK)
+			}
+			t.Run("lost reply", func(t *testing.T) {
+				s.store.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
+				message := mcpToolErrorText(t, call())
+				if !strings.Contains(message, "did not run") || strings.Contains(message, writeUnconfirmedMessage) {
+					t.Errorf("unexpected checkpoint answer: %s", message)
+				}
+			})
+			head, err := s.store.DocumentCheckpoint(t.Context(), f.db.key, doc.ID)
+			if err != nil || head.Receipt != "" {
+				t.Fatal("expected the checkpoint to have committed", err)
+			}
+			if name == "save_document" {
+				if current := authRequest[domain.Document](t, f.owner, http.MethodGet, f.path(doc.ID), nil, f.db.key, http.StatusOK); current.Title != doc.Title {
+					t.Fatal("title changed before retry")
+				}
+				if result := mcpSuccessfulReceipt(t, call()); result["title"] != "Requested title" || result["unchanged"] == true {
+					t.Fatal("same-key retry did not save the title")
+				}
+			}
+		})
+	}
+}
+
 func TestScaleDocumentCheckpointHTTP(t *testing.T) {
 
 	run := func(name string, test func(*testing.T, *checkpointHTTPFixture)) {

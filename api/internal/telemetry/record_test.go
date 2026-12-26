@@ -250,3 +250,45 @@ func TestDirectoryTelemetrySeparatesWaitAndRows(t *testing.T) {
 		t.Fatalf("missing stages=%v, rows=%d, passes=%d", want, rows, passes)
 	}
 }
+
+func TestMCPSlowRequestAttributes(t *testing.T) {
+	r, err := New(Options{Enabled: true, SlowRequest: time.Millisecond, Routes: []string{"/mcp"}, Tools: []string{"list_issues"},
+		Targets: [3]Target{traces: {URL: "http://127.0.0.1"}, logs: {URL: "http://127.0.0.1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedRecorders.Add(1)
+	t.Cleanup(func() { startedRecorders.Add(-1) })
+	for _, tc := range []struct{ name, category, wantName, wantCategory string }{
+		{"list_issues", "deadline", "list_issues", "deadline"},
+		{"private_name", "private_error", "other", "other"},
+	} {
+		ctx := r.BeginRequest(t.Context(), "/mcp", "POST")
+		req := fromContext(ctx)
+		req.start = time.Now().Add(-time.Second)
+		req.addStage(MCP, req.start, 200*time.Millisecond, tc.name, tc.category)
+		req.addStage(MCP, req.start.Add(200*time.Millisecond), time.Millisecond, "list_issues", "none")
+		r.EndRequest(ctx, 200, false, 0)
+		log := r.logData([]event{<-r.eventQueue}).(*logsservice.ExportLogsServiceRequest).ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+		spans := r.traceData([]traceRecord{<-r.traceQueue}).(*traceservice.ExportTraceServiceRequest).ResourceSpans[0].ScopeSpans[0].Spans
+		if len(spans) != 2 || spans[1].Name != "mcp.tool" {
+			t.Fatal("expected a request span and one tool span")
+		}
+		for where, attrs := range map[string][]*common.KeyValue{"event": log.Attributes, "root": spans[0].Attributes, "tool": spans[1].Attributes} {
+			values := map[string]*common.AnyValue{}
+			for _, a := range attrs {
+				if strings.Contains(a.Value.GetStringValue(), "private_") || values[a.Key] != nil {
+					t.Fatalf("%s has an unsafe value or duplicate key for %s", where, a.Key)
+				}
+				values[a.Key] = a.Value
+			}
+			if values["flow.kind"].GetStringValue() != tc.wantName || values["flow.mcp.error"].GetStringValue() != tc.wantCategory ||
+				values["flow.mcp.calls"].GetIntValue() != 2 {
+				t.Errorf("%s lost the longest call or total count: %v", where, values)
+			}
+			if where == "event" && values["flow.stage.mcp.tool_us"].GetIntValue() != 201000 {
+				t.Error("missing total tool duration")
+			}
+		}
+	}
+}

@@ -181,6 +181,8 @@ func WebhookDeliveryWorkspace(delivery domain.WebhookDelivery) string {
 }
 
 func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain.WebhookDelivery, next, completed int64, attempts []byte) (bool, error) {
+	delivery.Error = storableText(delivery.Error, 2048)
+	delivery.ResponseBody = storableText(delivery.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	var publicTeamIDs any
 	if delivery.PublicTeamIDs != nil {
 		encoded, err := json.Marshal(delivery.PublicTeamIDs)
@@ -202,6 +204,9 @@ func (s *SQLiteStore) insertWebhookDelivery(ctx context.Context, delivery domain
 		args = append(args, delivery.WorkspaceKey, owner)
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(`+webhookDeliveryColumns+`,payload,public_team_ids)`+source+` ON CONFLICT(id) DO NOTHING`, args...)
+	if sqliteBusy(err) {
+		return false, errors.Join(ErrDatabaseWriteBusy, err)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -353,7 +358,18 @@ func (s *SQLiteStore) finishWebhookDelivery(ctx context.Context, delivery domain
 	body := truncateText(outcome.ResponseBody, domain.WebhookDeliveryBodyLimit)
 	errorText := truncateText(outcome.Error, 2048)
 	if !insert {
-		filter, args := s.deliveryOwnerFilter(ctx, delivery.WorkspaceKey, []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt})
+		args := []any{status, attempt, next, outcome.ResponseStatus, body, errorText, outcome.Duration.Milliseconds(), encoded, millis(at), completed, delivery.ID, delivery.LeaseUntil, delivery.Attempt}
+		filter := ""
+		if owner := DeliveryWorkspaceID(ctx); owner != "" {
+			// A rename moves the claimed row while the request is in flight.
+			filter = " AND EXISTS (SELECT 1 FROM workspace_states WHERE workspace_key=webhook_deliveries.workspace_key AND " + s.metadataRecordKeyEquals("workspace_id", "?") + ")"
+			args = append(args, owner)
+		}
+		if outcome.Canceled {
+			// A cancellation applies only to the workspace key used for the routing checks.
+			filter += " AND " + s.metadataRecordKeyEquals("workspace_key", "?")
+			args = append(args, delivery.WorkspaceKey)
+		}
 		result, err := s.db.ExecContext(ctx, `UPDATE webhook_deliveries SET status=?,attempt=?,next_attempt_at=?,lease_until=0,response_status=?,response_body=?,error_text=?,duration_ms=?,attempts=?,updated_at=?,completed_at=? WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?`+filter, args...)
 		if err != nil {
 			return delivery, err

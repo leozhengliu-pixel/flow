@@ -82,12 +82,12 @@ export type RunPayload = {
 }
 
 export class FlowRuntimeClient {
-  constructor(private readonly baseUrl: string, private readonly secret: string, readonly workerId: string, private readonly protocol?: string) {}
+  constructor(private readonly baseUrl: string, private readonly secret: string, readonly workerId: string, private readonly protocol?: string, private readonly attempt?: number) {}
 
   private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/internal/agent-runtime${path}`, {
       method,
-      headers: { Authorization: `Bearer ${this.secret}`, 'Flow-Worker-Id': this.workerId, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      headers: { ...this.headers(), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     })
@@ -110,20 +110,20 @@ export class FlowRuntimeClient {
     return this.call<{ cancel: string[] }>('POST', '/cancels', { waitMs, ignore }, signal)
   }
 
-  heartbeat(runId: string) {
-    return this.call<{ leaseUntil: number; cancel: boolean }>('POST', `/runs/${encodeURIComponent(runId)}/heartbeat`, {})
+  heartbeat(runId: string, signal?: AbortSignal) {
+    return this.call<{ leaseUntil: number; cancel: boolean }>('POST', `/runs/${encodeURIComponent(runId)}/heartbeat`, {}, signal)
   }
 
-  token(runId: string) {
-    return this.call<{ token: string; expiresAt: number; mcpPath: string }>('POST', `/runs/${encodeURIComponent(runId)}/token`, {})
+  token(runId: string, signal?: AbortSignal) {
+    return this.call<{ token: string; expiresAt: number; mcpPath: string }>('POST', `/runs/${encodeURIComponent(runId)}/token`, {}, signal)
   }
 
   /**
    * The run's payload. Reading it discovers the run's connector tools; `notices` are what discovery noticed (a
    * selected connector that was skipped), as an in-process loop run records them.
    */
-  payload(runId: string) {
-    return this.call<RunPayload>('GET', `/runs/${encodeURIComponent(runId)}/payload${this.protocol ? `?protocol=${encodeURIComponent(this.protocol)}` : ''}`)
+  payload(runId: string, signal?: AbortSignal) {
+    return this.call<RunPayload>('GET', `/runs/${encodeURIComponent(runId)}/payload${this.protocol ? `?protocol=${encodeURIComponent(this.protocol)}` : ''}`, undefined, signal)
   }
 
   /** Posts one activity of the run (a chat run's reply part: chat-run.ts). */
@@ -151,7 +151,7 @@ export class FlowRuntimeClient {
   }
 
   private headers() {
-    return { Authorization: `Bearer ${this.secret}`, 'Flow-Worker-Id': this.workerId }
+    return { Authorization: `Bearer ${this.secret}`, 'Flow-Worker-Id': this.workerId, ...(this.attempt === undefined ? {} : { 'Flow-Run-Attempt': String(this.attempt) }) }
   }
 
   /** Long-polls up to `waitMs` (≤ 20 s) until the run's connector questions move past `after` (connector-elicitation.ts). */
@@ -164,8 +164,8 @@ export class FlowRuntimeClient {
     return this.call<GuardResponse>('POST', `/runs/${encodeURIComponent(runId)}/guard`, request)
   }
 
-  complete(runId: string, status: RunStatus, extra: { error?: string; usage?: unknown } = {}) {
-    return this.call<AgentRun>('POST', `/runs/${encodeURIComponent(runId)}/complete`, { status, ...extra })
+  complete(runId: string, status: RunStatus, extra: { error?: string; usage?: unknown } = {}, signal?: AbortSignal) {
+    return this.call<AgentRun>('POST', `/runs/${encodeURIComponent(runId)}/complete`, { status, ...extra }, signal)
   }
 }
 

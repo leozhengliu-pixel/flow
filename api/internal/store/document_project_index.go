@@ -436,14 +436,12 @@ func (n metadataLogicalNode) visitProjectIDs(ctx context.Context, ids map[string
 				}
 			}
 		} else {
-			for ordinal, row := range index.rows {
+			for _, ordinal := range index.selected(sortedKeys(ids), nil) {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if ids[row.id] {
-					if err := visit(ordinal, row.node); err != nil {
-						return err
-					}
+				if err := visit(ordinal, index.rows[ordinal].node); err != nil {
+					return err
 				}
 			}
 		}

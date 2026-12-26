@@ -36,6 +36,8 @@ type IssueMutationScope struct {
 // changes must be scheduled as batches rather than materialized in a request.
 // Its metadata changes other than to documents are discarded. Untyped
 // callbacks must treat Projects and Trash as read-only (issueUpdateMetadata).
+// The callback sees the target's Inbox. When a related issue changes
+// state, append its occurrences for the transaction to merge under lock.
 func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id string, expected *int64, scope IssueMutationScope, mutate func(*domain.Bootstrap, *domain.Issue) error) (domain.Issue, error) {
 	mutationKey := ChatMutationKey(ctx)
 	mutationActor := ""
@@ -554,34 +556,13 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 			return loadIssueHistoryHead(ctx, tx, workspace, issueID)
 		}
+		hasFamily := scope.hasFamily(original, metadata.Issues)
 		tx.beginIssueInbox()
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
+		inbox, err := loadIssueInbox(ctx, tx, workspace, id)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var encoded []byte
-			if err := rows.Scan(&encoded); err != nil {
-				rows.Close()
-				return err
-			}
-			var notification domain.Notification
-			if err := json.Unmarshal(encoded, &notification); err != nil {
-				rows.Close()
-				return err
-			}
-			tx.recordInboxRow("notification", id, notification.ID, encoded)
-			metadata.Notifications = append(metadata.Notifications, notification)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		metadata.NotificationDeliveries, err = issueNotificationDeliveries(ctx, tx, workspace, metadata.Notifications)
-		if err != nil {
-			return err
-		}
+		metadata.Notifications, metadata.NotificationDeliveries = inbox.notifications, inbox.deliveries
 		var readers *issueReadersLookup
 		if editor != nil {
 			editor.install(&metadata)
@@ -617,7 +598,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			priorityInputs = &issuePriorityInputs{source: source, data: &metadata, target: target}
 		}
 		var finishPolicy func() error
-		if read != nil && read.pointPolicyNeutral && tx.dialect != "sqlite" {
+		if read != nil && (read.pointPolicyNeutral || hasFamily) && tx.dialect != "sqlite" {
 			if read.owner.store != s || read.query.Workspace != workspace {
 				checked = true
 				result = domain.Issue{}
@@ -636,9 +617,13 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				checked = true
 				return err
 			}
+			mode := authzEpochShared
+			if !read.pointPolicyNeutral {
+				mode = authzEpochExclusive
+			}
 			finishPolicy = func() error {
 				checked = true
-				return verify(lockAuthzEpochRow(ctx, tx, read.pointStamp.workspaceID, authzEpochShared))
+				return verify(lockAuthzEpochRow(ctx, tx, read.pointStamp.workspaceID, mode))
 			}
 		} else if err := checkPolicy(); err != nil {
 			return err
@@ -729,6 +714,27 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if s.BoundedMetadataEnabled() {
 			writeCtx = withIssueRecordWriteAdmission(ctx, s)
 		}
+		familyInbox := hasFamily && familyStateChanged(id, previous, metadata.Issues)
+		// A move needs the exclusive epoch before the issue triggers run.
+		exclusive := finishPolicy != nil && !read.pointPolicyNeutral
+		if familyInbox || exclusive {
+			if err := writeIssueActivities(writeCtx, tx, workspace, metadata); err != nil {
+				return err
+			}
+			if familyInbox {
+				if err := s.writeFamilyInbox(writeCtx, tx, workspace, metadata); err != nil {
+					return err
+				}
+			} else if err := tx.writeIssueInbox(writeCtx, workspace, metadata); err != nil {
+				return err
+			}
+		}
+		if exclusive {
+			if err := finishPolicy(); err != nil {
+				return err
+			}
+			finishPolicy = nil
+		}
 		for _, issue := range metadata.Issues {
 			if !reflect.DeepEqual(previous[issue.ID], issue) {
 				if err := s.writeIssueRecord(writeCtx, tx, workspace, issue, metadata); err != nil {
@@ -745,33 +751,17 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 		}
-		for resource, items := range metadata.Activities {
-			for _, item := range items {
-				if head, exists := metadata.ActivityHistoryHeads[resource]; exists && item.ID == head.ID {
-					delete(metadata.ActivityHistoryHeads, resource)
-					if reflect.DeepEqual(head, item) {
-						continue
-					}
-				}
-				if err := writeContentRecord(writeCtx, tx, workspace, "activity", resource, item); err != nil {
-					return err
-				}
+		if !familyInbox && !exclusive {
+			if err := writeIssueActivities(writeCtx, tx, workspace, metadata); err != nil {
+				return err
 			}
-		}
-		for resource, head := range metadata.ActivityHistoryHeads {
-			if head.Type != "issue.updated" || !hasIssueActivityChanges(head.Metadata) {
-				continue
-			}
-			if err := deleteIssueActivity(ctx, tx, workspace, resource, head.ID); err != nil {
+			if err := tx.writeIssueInbox(writeCtx, workspace, metadata); err != nil {
 				return err
 			}
 		}
 		metadata.ActivityHistoryLoader = nil
 		metadata.ActivityHistoryError = nil
 		metadata.ActivityHistoryHeads = nil
-		if err := tx.writeIssueInbox(writeCtx, workspace, metadata); err != nil {
-			return err
-		}
 		// Issue edits only touch issue records, except the progress history
 		// of the projects whose scope or completion they changed and the
 		// scope documents attached to an issue inherit from its team

@@ -141,6 +141,7 @@ type chatDeliveryProgress struct {
 	beforeSend      func(context.Context) error
 	retryUntil      time.Time
 	finishBy        time.Time
+	messageStarted  bool
 	sent            bool
 	sentWithoutUUID bool
 }
@@ -157,11 +158,11 @@ func chatFinishContext(ctx context.Context) (context.Context, context.CancelFunc
 	return context.WithDeadline(context.WithoutCancel(ctx), until)
 }
 
-func (p *chatDeliveryProgress) nextAttempt(delay time.Duration, platform *chatPlatformError) (time.Time, bool) {
+func (p *chatDeliveryProgress) nextAttempt(now time.Time, delay time.Duration, platform *chatPlatformError) (time.Time, bool) {
 	if platform != nil {
 		delay = max(delay, platform.RetryAfter)
 	}
-	at := time.Now().UTC().Add(delay)
+	at := now.UTC().Add(delay)
 	return at, p.retryUntil.IsZero() || at.Before(p.retryUntil)
 }
 
@@ -499,13 +500,23 @@ func chatTickEnding(ctx context.Context) bool {
 }
 
 func (s *server) processChatJobs(ctx context.Context, workspace string) error {
-	for _, kind := range []string{"inbound", "card", "notification", chatPersonalJobKind} {
+	kinds := []string{"inbound", "card", "notification", chatPersonalJobKind, chatDMReplyJobKind}
+	next, _ := s.chatInterrupted.Load(workspace)
+	start, _ := next.(int)
+	for offset := range kinds {
+		i := (start + offset) % len(kinds)
+		kind := kinds[i]
 		for range 4 {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if chatTickEnding(ctx) {
 				return nil
+			}
+			// Keep inbound, cards and notifications together in that order.
+			s.chatInterrupted.Store(workspace, max(3, i+1)%len(kinds))
+			if kind == chatDMReplyJobKind {
+				break
 			}
 			jobs, err := s.store.ClaimChatJobs(ctx, workspace, kind, 1, time.Now().UTC())
 			if err != nil {
@@ -518,15 +529,25 @@ func (s *server) processChatJobs(ctx context.Context, workspace string) error {
 				return err
 			}
 		}
+		if kind == chatDMReplyJobKind {
+			if err := s.startChatDMReplyJobs(ctx, workspace); err != nil {
+				return err
+			}
+		}
 	}
-	return s.startChatDMReplyJobs(ctx, workspace)
+	if ctx.Err() == nil && !chatTickEnding(ctx) {
+		s.chatInterrupted.Delete(workspace)
+	}
+	return ctx.Err()
 }
 
 func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) error {
+	return s.processChatClaimedJobWithClock(ctx, job, time.Now)
+}
+
+func (s *server) processChatClaimedJobWithClock(ctx context.Context, job domain.ChatJob, now func() time.Time) error {
+	var header struct{ WorkspaceID, DeliveryID string }
 	if job.Kind == chatPersonalJobKind || job.Kind == "notification" {
-		var header struct {
-			WorkspaceID string `json:"workspaceId"`
-		}
 		if json.Unmarshal(job.Payload, &header) == nil && header.WorkspaceID != "" {
 			ctx = store.WithDeliveryWorkspace(ctx, header.WorkspaceID)
 		}
@@ -558,16 +579,32 @@ func (s *server) processChatClaimedJob(ctx context.Context, job domain.ChatJob) 
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			message = "Chat operation timed out."
 		}
-		if chatJobFinal(err, job) {
+		refused := job.Kind == chatPersonalJobKind && !progress.messageStarted && !store.MayHaveCommitted(err) &&
+			(chatMessagePointReadTransient(err) || databaseUnavailable(err) || platform != nil && platform.Retryable)
+		if !refused && chatJobFinal(err, job) {
 			status = "failed"
 		} else {
 			status = "pending"
 			delay := time.Duration(1<<min(job.Attempts, 8))*5*time.Second + time.Duration(job.ID[len(job.ID)-1]%5)*time.Second
+			if refused {
+				status, delay = "deferred", 5*time.Second
+			}
 			var withinWindow bool
-			runAt, withinWindow = progress.nextAttempt(delay, platform)
+			runAt, withinWindow = progress.nextAttempt(now(), delay, platform)
 			if !withinWindow {
 				platform = &chatPlatformError{WindowExpired: true}
 				err, status, message, runAt = platform, "failed", platform.Error(), time.Time{}
+			} else if refused {
+				finish, cancel := chatFinishContext(ctx)
+				defer cancel()
+				until, readErr := s.store.PersonalChatDeadline(finish, job, header.DeliveryID, chatKey(job.DedupKey, "personal")[:32])
+				if readErr != nil {
+					return readErr
+				}
+				if !runAt.Before(until) {
+					status, message, platform = "failed", "Personal chat postponement deadline reached.", nil
+					err = chatInvalid(message)
+				}
 			}
 		}
 	}

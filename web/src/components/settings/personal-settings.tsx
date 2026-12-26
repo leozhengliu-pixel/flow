@@ -1,3 +1,4 @@
+import { currentWorkspaceKey } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
@@ -116,6 +117,7 @@ import { CHAT_PERSONAL_STATE_COPY, chatChannelPreferences, chatPersonalState } f
 
 import "./personal-settings.css";
 import "./mobile-profile.css";
+import { EXPLICIT_SYSTEM_THEME } from "@/lib/theme";
 import {
   applyThemeTransfer,
   buildThemeTransferPayload,
@@ -413,7 +415,6 @@ const PERSONAL_ZH: Record<string, string> = {
   "No sessions": "没有会话",
   "Current session": "当前会话",
   "Log out": "退出登录",
-  "Could not log out": "退出登录失败",
   "Signed-in session": "已登录会话",
   "Last active": "上次活动时间",
   expires: "到期时间",
@@ -754,6 +755,9 @@ function Preferences({
 }: PersonalProps) {
   const { locale, setLocale, t } = useI18n();
   const desktop = useDesktopSettings();
+  const interfaceTheme = values.interfaceTheme === EXPLICIT_SYSTEM_THEME ? "System preference" : String(values.interfaceTheme);
+  const chooseTheme = (value: string) =>
+    setValue("interfaceTheme", value === "System preference" ? EXPLICIT_SYSTEM_THEME : value);
   const emoticonDescription = p("Strings like :) will be converted to 🙂");
   return (
     <>
@@ -894,16 +898,16 @@ function Preferences({
         >
           <PersonalSelect
             label={p("Interface theme")}
-            value={String(values.interfaceTheme)}
+            value={interfaceTheme}
             options={localizedOptions(p, [
               "System preference",
               "Light",
               "Dark",
             ])}
-            onChange={(v) => setValue("interfaceTheme", v)}
+            onChange={chooseTheme}
           />
         </PersonalRow>
-        {String(values.interfaceTheme) === "System preference" && <PersonalRow
+        {interfaceTheme === "System preference" && <PersonalRow
           title={p("Light")}
           description={p("Theme to use for light system appearance")}
         >
@@ -917,7 +921,7 @@ function Preferences({
             onChange={(v) => setValue("lightTheme", v)}
           />
         </PersonalRow>}
-        {String(values.interfaceTheme) === "System preference" && <PersonalRow
+        {interfaceTheme === "System preference" && <PersonalRow
           title={p("Dark")}
           description={p("Theme to use for dark system appearance")}
         >
@@ -939,7 +943,7 @@ function Preferences({
             <Action
               onClick={() => {
                 const payload = buildThemeTransferPayload({
-                  interfaceTheme: String(values.interfaceTheme ?? ""),
+                  interfaceTheme,
                   codeTheme: String(values.codeTheme ?? ""),
                   codeFont: String(values.codeFont ?? ""),
                   fontSize: String(values.fontSize ?? ""),
@@ -958,7 +962,7 @@ function Preferences({
                 if (!raw) return;
                 try {
                   const next = applyThemeTransfer(parseThemeTransfer(raw));
-                  if (next.interfaceTheme) setValue("interfaceTheme", next.interfaceTheme);
+                  if (next.interfaceTheme) chooseTheme(next.interfaceTheme);
                   if (next.codeTheme) setValue("codeTheme", next.codeTheme);
                   if (next.codeFont) setValue("codeFont", next.codeFont);
                   if (next.fontSize) setValue("fontSize", next.fontSize);
@@ -1409,7 +1413,9 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
   const removeDevice = (id: string) => deletePushSubscription(id).then(() => {
     ++pushRead.current;
     setPushSubscriptions(current => current.filter(item => item.id !== id));
-    refreshAfterConfirmedWrite(loadPushSubscriptions);
+    refreshAfterConfirmedWrite(() => {
+      if (currentWorkspaceKey() === data.workspace.urlKey) return loadPushSubscriptions();
+    });
   }).catch(error => toast.error(error instanceof Error ? error.message : p('Could not remove device')));
   const save = async (next: NotificationPreferences) => {
     const before = preferences;

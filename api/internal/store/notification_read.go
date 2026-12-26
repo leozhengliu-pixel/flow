@@ -112,7 +112,13 @@ func (s *SQLiteStore) BeginDueNotificationDeliveryRead(ctx context.Context, work
 	if s.dialect == "sqlite" {
 		length = "LENGTH(CAST(data AS BLOB))"
 	}
-	rows, err := s.db.QueryContext(work, `SELECT `+length+`,CASE WHEN `+length+`<=? THEN data ELSE NULL END`+query, append([]any{MetadataRecordPageMaxBytes}, args...)...)
+	data := "data"
+	if selection.Channel == "email" {
+		// Scheduling needs no previous error. Keep the size check on the remaining fields.
+		data = fmt.Sprintf("CASE WHEN %s>%d THEN %s ELSE data END", length, MetadataRecordPageMaxBytes, recordWithoutFieldsSQL(s.dialect, []string{"error"}))
+		length = s.visibilityLength(data)
+	}
+	rows, err := s.db.QueryContext(work, `SELECT `+length+`,CASE WHEN `+length+`<=? THEN `+data+` ELSE NULL END`+query, append([]any{MetadataRecordPageMaxBytes}, args...)...)
 	if err != nil {
 		return nil, err
 	}

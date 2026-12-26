@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => {
-  const calls: Array<{ kind: string; resolve: (value: unknown) => void }> = []
-  const record = (kind: string) => new Promise(resolve => { calls.push({ kind, resolve }) })
+  const calls: Array<{ kind: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = []
+  const record = (kind: string) => new Promise((resolve, reject) => { calls.push({ kind, resolve, reject }) })
   return { calls, record }
 })
 vi.mock('@/lib/api', async importOriginal => ({
@@ -16,7 +16,8 @@ vi.mock('@/lib/api', async importOriginal => ({
   setInitiativeProjectUpdatesSubscription: async (_id: string, subscribed: boolean) => ({ subscribed }),
 }))
 
-import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { completeActionDialog, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { clearSessionCaches, flushBeforeSessionEnd, registerSessionEditor, SESSION_FLUSH_BOUND_MS } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { getDocumentContent, resetDocumentContentEditorState, setDocumentContent } from '@/components/documents/document-content-editor-state'
@@ -144,6 +145,75 @@ describe('viewer state is dropped when the session ends', () => {
   describe('flush before logout', () => {
     const draft = (body: string) => ({ type: 'comment', resourceId: 'i1', title: '', body, metadata: {} }) as never
 
+    it('keeps queued edits when logout is cancelled at the deadline', async () => {
+      let finish!: () => void
+      const first = queueIssueWrite('i1', () => new Promise<void>(resolve => { finish = resolve }))
+      const send = vi.fn(async () => undefined)
+      const queued = queueIssueWrite('i1', send).catch(error => error)
+      const confirmed = vi.fn()
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      try {
+        const logout = logoutAccount(confirmed)
+        await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+        expect(currentActionDialog()).toMatchObject({ kind: 'confirm', confirmLabel: 'Log out' })
+        expect(fetch).not.toHaveBeenCalled()
+        finish()
+        await first
+        completeActionDialog(false)
+        expect(await logout).toBe(false)
+        await queued
+        expect(send).toHaveBeenCalledOnce()
+        expect(confirmed).not.toHaveBeenCalled()
+        expect(fetch).not.toHaveBeenCalled()
+      } finally { vi.unstubAllGlobals() }
+    })
+
+    it('asks before logging out after an editor save fails', async () => {
+      const discard = vi.fn()
+      const unregister = registerSessionEditor(async () => false, discard)
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      try {
+        const logout = logoutAccount()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(currentActionDialog()).toMatchObject({ kind: 'confirm', title: 'Discard changes?' })
+        expect(discard).not.toHaveBeenCalled()
+        expect(fetch).not.toHaveBeenCalled()
+        completeActionDialog(true)
+        await logout
+        expect(fetch).toHaveBeenCalledOnce()
+        expect(discard).toHaveBeenCalledOnce()
+      } finally { unregister(); vi.unstubAllGlobals() }
+    })
+
+    it('does not describe a retained document edit as discarded', async () => {
+      const unregister = registerSessionEditor(async () => false, vi.fn(), () => true)
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      try {
+        const logout = logoutAccount()
+        await vi.advanceTimersByTimeAsync(0)
+        const dialog = currentActionDialog()
+        completeActionDialog(false)
+        expect(await logout).toBe(false)
+        expect(dialog).toMatchObject({ title: 'Log out?', description: 'Could not save your changes' })
+        expect(fetch).not.toHaveBeenCalled()
+      } finally { unregister(); vi.unstubAllGlobals() }
+    })
+
+    it('reports a draft still waiting for a retry at logout', async () => {
+      const autosave = draftAutosaveFor('acme|comment|issue|i1|top-level')
+      autosave.schedule(draft('keep me'))
+      const saving = flushBeforeSessionEnd()
+      api.calls[0].reject(new Error('offline'))
+      expect(await saving).toBe(false)
+      expect(autosave.latest?.body).toBe('keep me')
+    })
+
+    it('reports a queued issue write rejected during logout', async () => {
+      const failed = queueIssueWrite('i1', async () => { throw new Error('offline') }).catch(error => error)
+      expect(await flushBeforeSessionEnd()).toBe(false)
+      await failed
+    })
+
     it('saves a draft typed right before logout as the current viewer', async () => {
       const autosave = draftAutosaveFor('acme|comment|issue|i1|top-level')
       autosave.schedule(draft('typed just now'))
@@ -158,6 +228,20 @@ describe('viewer state is dropped when the session ends', () => {
       clearSessionCaches()
       await vi.advanceTimersByTimeAsync(5_000)
       expect(api.calls.map(call => call.kind)).toEqual(['create'])
+    })
+
+    it('stops logout when the session changes during the flush', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+      try {
+        draftAutosaveFor('team|comment|issue|i1').schedule(draft('pending'))
+        const result = logoutAccount().catch(error => error)
+        await vi.advanceTimersByTimeAsync(0)
+        clearSessionCaches()
+        api.calls[0].resolve({ id: 'd' })
+        await vi.advanceTimersByTimeAsync(0)
+        await result
+        expect(fetch).not.toHaveBeenCalled()
+      } finally { vi.unstubAllGlobals() }
     })
 
     it('waits for queued issue writes before the logout request is made', async () => {
@@ -188,6 +272,10 @@ describe('viewer state is dropped when the session ends', () => {
         await vi.advanceTimersByTimeAsync(1499)
         expect(fetch).not.toHaveBeenCalled()
         await vi.advanceTimersByTimeAsync(1)
+        expect(currentActionDialog()?.kind).toBe('confirm')
+        expect(fetch).not.toHaveBeenCalled()
+        completeActionDialog(true)
+        await vi.advanceTimersByTimeAsync(0)
         expect(fetch).toHaveBeenCalledOnce()
         finishFirst()
         await first
@@ -222,4 +310,78 @@ describe('viewer state is dropped when the session ends', () => {
       expect(sent).not.toHaveBeenCalled()
     })
   })
+})
+
+it('notices a new draft while another editor finishes', async () => {
+  let finish!: () => void
+  const stop = registerSessionEditor(() => new Promise<void>(resolve => { finish = resolve }), vi.fn())
+  try {
+    const result = flushBeforeSessionEnd()
+    draftAutosaveFor('late').schedule({ type: 'comment', resourceId: 'i', body: 'late' })
+    finish()
+    expect(await result).toBe(false)
+  } finally { stop() }
+})
+
+it('closes the question on session clear and keeps it on workspace clear', async () => {
+  const stop = registerSessionEditor(async () => false, vi.fn())
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+  try {
+    const logout = logoutAccount()
+    await vi.advanceTimersByTimeAsync(0)
+    clearSessionCaches(viewer.id, 'team')
+    expect(currentActionDialog()?.kind).toBe('confirm')
+    clearSessionCaches(viewer.id)
+    const stale = currentActionDialog()
+    if (stale) completeActionDialog(false)
+    expect(await logout).toBe(false)
+    expect(stale).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { stop(); vi.unstubAllGlobals() }
+})
+
+it('holds new writes while editors finish and resumes once on Cancel', async () => {
+  let finish!: () => void
+  const remove = registerSessionEditor(() => new Promise<void>(resolve => { finish = resolve }), vi.fn())
+  const send = vi.fn(async () => undefined)
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+  try {
+    const logout = logoutAccount()
+    const write = queueIssueWrite('late', send).catch(error => error)
+    await vi.advanceTimersByTimeAsync(0)
+    const sent = send.mock.calls.length
+    finish()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    if (currentActionDialog()) completeActionDialog(false)
+    const result = await logout
+    await write
+    expect(sent).toBe(0)
+    expect(result).toBe(false)
+    expect(send).toHaveBeenCalledOnce()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { remove(); vi.unstubAllGlobals() }
+})
+
+it('keeps new issue and favorite edits separate from saves already being sent', async () => {
+  let finish!: () => void
+  const first = queueIssueWrite('i', () => new Promise<void>(resolve => { finish = resolve }))
+  const send = vi.fn(async (input: { title?: string }) => ({ ...input, id: 'i', version: 2 }))
+  const update = (title: string) => queueIssueUpdate('i', '/api/issues/i', { title }, send as never).catch(error => error)
+  const old = update('old')
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+  try {
+    const logout = logoutAccount()
+    const next = update('new')
+    const favorite = toggleFavorite({ workspaceKey: 'team', userId: viewer.id, resourceType: 'issue', resourceId: 'i', currentlyFavorited: false }).catch(error => error)
+    finish()
+    await vi.advanceTimersByTimeAsync(SESSION_FLUSH_BOUND_MS)
+    const during = { titles: send.mock.calls.map(([input]) => input.title), favorites: api.calls.length }
+    if (currentActionDialog()) completeActionDialog(false)
+    await vi.advanceTimersByTimeAsync(0)
+    api.calls[0]?.resolve({})
+    await Promise.all([first, old, next, favorite, logout])
+    expect(during).toEqual({ titles: ['old'], favorites: 0 })
+    expect(send.mock.calls.map(([input]) => input.title)).toEqual(['old', 'new'])
+    expect(api.calls.map(call => call.kind)).toEqual(['addFavorite'])
+  } finally { vi.unstubAllGlobals() }
 })

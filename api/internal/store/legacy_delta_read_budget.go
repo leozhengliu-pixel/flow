@@ -300,6 +300,9 @@ func (b *legacyMetadataDeltaReadBudget) syncRecords(ctx context.Context, tx *sql
 	for _, key := range missing {
 		value := previous[key]
 		value.data, err = b.record(ctx, tx, workspace, key, false)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConcurrentWrite
+		}
 		if err != nil {
 			return err
 		}

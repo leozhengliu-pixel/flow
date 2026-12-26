@@ -407,7 +407,7 @@ import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
-import { inaccessible as inaccessibleResource, removeDocument, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
+import { inaccessible as inaccessibleResource, removeDocument, removeProject as removeCachedProject, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
 import { createRealtimeCoalescer } from '@/lib/realtime-bootstrap-coalescer'
 
 import { applyMemberStatusChange, memberStatusChange } from '@/lib/member-status-realtime'
@@ -1080,11 +1080,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const logout = useRef<Promise<void> | undefined>(undefined);
   const signOut = () => {
     if (logout.current) return logout.current;
-    const pending = logout.current = logoutAccount(endSession);
-    pending.then(() => {
-      logout.current = undefined;
-      navigateTo('/login', { replace: true });
-    }, () => { logout.current = undefined; });
+    const pending = logout.current = logoutAccount(endSession).then(result => {
+      if (result !== false) navigateTo('/login', { replace: true });
+    });
+    const clear = () => { logout.current = undefined; };
+    pending.then(clear, clear);
     return pending;
   };
   const retryBootstrap = () => {
@@ -3738,19 +3738,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const removeProject = async (id: string) => {
     await run(() => deleteProject(id), "Could not delete project");
-    setData((current) =>
-      current
+    setData((snapshot) => {
+      const current = snapshot && removeCachedProject(snapshot, id);
+      return current
         ? {
             ...current,
-            projects: current.projects
-              .filter((project) => project.id !== id)
-              .map((project) => ({
-                ...project,
-                dependencyIds: project.dependencyIds?.filter((dependencyId) => dependencyId !== id),
-              })),
-            projectRelations: (current.projectRelations ?? []).filter(
-              (relation) => relation.projectId !== id && relation.relatedProjectId !== id,
-            ),
             projectUpdates: Object.fromEntries(
               Object.entries(current.projectUpdates ?? {}).filter(
                 ([projectId]) => projectId !== id,
@@ -3762,8 +3754,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 : issue,
             ),
           }
-        : current,
-    );
+        : current;
+    });
     if (data && selectedProject?.id === id)
       navigateTo(navigationReturnPath(location.state, data.workspace.urlKey, projectsPath(data.workspace.urlKey)), { replace: true });
   };
@@ -6031,12 +6023,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               // An already-member preview has no membership record. Confirm access before entering it.
               return fetchAccountBootstrap().then(setAccount).then(() => {
                 setData(null);
-                clearNavigationCache();
+                clearNavigationCache(session?.user.id, workspaceKey);
                 navigateTo(myIssuesPath(workspaceKey), { replace: true });
               });
             }
             setData(null);
-            clearNavigationCache();
+            clearNavigationCache(session?.user.id, workspaceKey);
             navigateTo(myIssuesPath(workspaceKey), { replace: true });
             if (session) refreshAccountAfterWrite(session.user.id);
           }}

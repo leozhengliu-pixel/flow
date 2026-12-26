@@ -278,3 +278,211 @@ func TestPeerChatDMWorkerReplyTakeoverFollowsTheExistingRun(t *testing.T) {
 		t.Fatalf("worker final card: %s", final)
 	}
 }
+
+func savedWorkerCard(t *testing.T) (*chatWorkflowFixture, *scaleDatabase, domain.AgentSession) {
+	t.Helper()
+	f, db, _ := chatFixture(t)
+	session := domain.AgentSession{ID: "session-" + db.key, SlugID: "saved", UserID: f.identity.UserID, Messages: []domain.AgentMessage{
+		{ID: "question", Role: "user", Content: "First question"},
+		{ID: workerChatMessagePrefix + "a", Role: "assistant", Content: "First answer"},
+		{ID: "next", Role: "user", Content: "Next question"},
+		{ID: workerChatMessagePrefix + "b", Role: "assistant", Content: "Next answer"},
+	}}
+	personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.saved_reply", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(data.AgentSessions, session)
+		return nil
+	}))
+	raw, _ := json.Marshal(chatDMReplyJob{
+		Command: chatInboundCommand{OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "question"},
+		UserID:  f.identity.UserID, Workspace: db.key, CardID: "saved-card", Started: true,
+		SessionID: session.ID, MessageID: session.Messages[1].ID,
+	})
+	id := store.ChatRecordID(f.record.ConnectionID, "saved")
+	if ok, err := db.repo.EnqueueChatJob(t.Context(), domain.ChatJob{ID: id, WorkspaceKey: db.key, ConnectionID: f.record.ConnectionID, Kind: chatDMReplyJobKind, DedupKey: id, Payload: raw}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	return f, db, session
+}
+
+func TestChatDMCardMatchesWorkerMessage(t *testing.T) {
+	f, db, _ := savedWorkerCard(t)
+	recoverPeerChatDMJob(t, f.s, db.key)
+	if len(f.patched) != 2 {
+		t.Fatal("card updates", len(f.patched))
+	}
+	for _, card := range f.patched {
+		content := card["content"].(string)
+		if !strings.Contains(content, "First answer") || strings.Contains(content, "Next answer") {
+			t.Error("unexpected saved answer", content)
+		}
+	}
+}
+
+func TestChatDMWorkerReplyRemovedByPeer(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	peer, err := store.OpenDatabase(db.config)
+	personalCheck(t, err)
+	defer peer.Close()
+	jobs, err := peer.ClaimChatJobs(t.Context(), db.key, chatDMReplyJobKind, 1, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("first worker", len(jobs), err)
+	}
+	personalCheck(t, peer.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "agent.message_updated", session.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.AgentSessions {
+			if data.AgentSessions[i].ID == session.ID {
+				data.AgentSessions[i].Messages = data.AgentSessions[i].Messages[:1]
+				return nil
+			}
+		}
+		return errNotFound
+	}))
+	job := recoverPeerChatDMJob(t, f.s, db.key)
+	var saved chatDMReplyJob
+	personalCheck(t, json.Unmarshal(job.Payload, &saved))
+	if job.Attempts != 2 || saved.Final == nil || saved.Final.Status != "stopped" || saved.Final.Text != "" || len(f.patched) != 2 {
+		t.Fatalf("resumed job after edit: attempts %d, final %+v, updates %d", job.Attempts, saved.Final, len(f.patched))
+	}
+	if jobs, err := peer.ClaimChatJobs(t.Context(), db.key, chatDMReplyJobKind, 1, time.Now().Add(5*time.Minute)); err != nil || len(jobs) != 0 {
+		t.Fatal("completed reply", len(jobs), err)
+	}
+}
+
+func TestChatDMResumedAnswerReadMarker(t *testing.T) {
+	for _, latest := range []bool{false, true} {
+		f, db, session := savedWorkerCard(t)
+		personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.unread", session.ID, nil, func(data *domain.Bootstrap) error {
+			for i := range data.AgentSessions {
+				item := &data.AgentSessions[i]
+				if item.ID == session.ID {
+					item.UpdatedAt = time.Now().UTC()
+					item.LastReadAt = agentReadStamp(item.UpdatedAt.Add(-time.Minute))
+					if latest {
+						item.Messages = item.Messages[:2]
+					}
+					return nil
+				}
+			}
+			return errNotFound
+		}))
+		recoverPeerChatDMJob(t, f.s, db.key)
+		read, err := db.repo.ReadAgentConversation(t.Context(), db.key, session.UserID, session.ID, false)
+		personalCheck(t, err)
+		marked := agentSessionRead(read.Session)
+		read.Close()
+		if marked != latest || len(f.patched) != 2 {
+			t.Fatalf("latest=%v read=%v updates=%d", latest, marked, len(f.patched))
+		}
+	}
+}
+
+func TestChatDMRetryAfterAnswerEdit(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	transport := http.DefaultTransport
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/saved-card") {
+			return chatTestResponse(http.StatusServiceUnavailable, "{}"), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	personalCheck(t, f.s.startChatDMReplyJobs(t.Context(), db.key))
+	chatDMReplies.Wait()
+	http.DefaultTransport = transport
+	id := store.ChatRecordID(f.record.ConnectionID, "saved")
+	var status string
+	var raw []byte
+	personalCheck(t, replayLimitDB(t, db).QueryRow("SELECT status,payload FROM chat_jobs WHERE id=?", id).Scan(&status, &raw))
+	var saved chatDMReplyJob
+	personalCheck(t, json.Unmarshal(raw, &saved))
+	if status != "pending" || saved.Final == nil || saved.Final.Text != "First answer" {
+		t.Fatalf("expected saved retry, status %s final %+v", status, saved.Final)
+	}
+	personalCheck(t, db.repo.MutateAgentConversation(t.Context(), db.key, session.UserID, session.ID, "agent.message_updated", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+		current.Messages = current.Messages[:1]
+		return nil, nil
+	}))
+	recoverPeerChatDMJob(t, f.s, db.key)
+	if len(f.patched) != 2 {
+		t.Fatal("retry updates", len(f.patched))
+	}
+	for _, card := range f.patched {
+		content := card["content"].(string)
+		if strings.Contains(content, "First answer") || !strings.Contains(content, "Stopped") {
+			t.Error("expected stopped card after edit", content)
+		}
+	}
+}
+
+func TestChatDMDeletedConversationStopsReply(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	ctx := t.Context()
+	personalCheck(t, db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "agent.session_deleted", session.ID, nil, func(data *domain.Bootstrap) error {
+		for i := range data.AgentSessions {
+			if data.AgentSessions[i].ID == session.ID {
+				now := time.Now().UTC()
+				data.AgentSessions[i].DeletedAt = &now
+				return nil
+			}
+		}
+		return errNotFound
+	}))
+	personalCheck(t, f.s.startChatDMReplyJobs(ctx, db.key))
+	chatDMReplies.Wait()
+	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now().Add(2*time.Minute))
+	if err != nil || len(jobs) != 0 || len(f.patched) != 1 || !strings.Contains(f.patched[0]["content"].(string), "Stopped") {
+		t.Fatalf("reclaimed=%d updates=%v err=%v", len(jobs), f.patched, err)
+	}
+	var status string
+	id := store.ChatRecordID(f.record.ConnectionID, "saved")
+	personalCheck(t, replayLimitDB(t, db).QueryRow("SELECT status FROM chat_jobs WHERE id=?", id).Scan(&status))
+	if status != "completed" {
+		t.Fatal("reply status", status)
+	}
+}
+
+func TestChatDMWorkerAnswerReadLifetime(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	personalCheck(t, db.repo.MutateAgentConversation(t.Context(), db.key, session.UserID, session.ID, "agent.message_updated", nil, false, func(current *domain.AgentSession) (*domain.AgentActivity, error) {
+		answer := &current.Messages[1]
+		answer.Parts = []domain.AgentMessagePart{{ID: "part", Type: "text", Text: answer.Content}}
+		answer.Content = ""
+		return nil, nil
+	}))
+	view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), db.key)
+	personalCheck(t, err)
+	f.s.store = view
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx, closeReads := beginIndependentMetadataOutputReads(ctx)
+	defer closeReads()
+	before := view.MetadataWorkUsedForTesting()
+	read, err := view.ReadAgentConversation(ctx, db.key, session.UserID, session.ID, true)
+	personalCheck(t, err)
+	reserved := view.MetadataWorkUsedForTesting() - before
+	read.Close()
+	if reserved <= 0 {
+		t.Fatal("conversation read did not reserve memory")
+	}
+	jobs, err := view.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("claim", len(jobs), err)
+	}
+	lease := &chatDMReplyLease{s: f.s, ctx: ctx, cancel: cancel, job: jobs[0]}
+	personalCheck(t, json.Unmarshal(jobs[0].Payload, &lease.payload))
+	dm := chatDMRequest{record: f.record, identity: f.identity, target: chatDMTarget{Workspace: db.key}, command: lease.payload.Command, job: jobs[0]}
+	transport := http.DefaultTransport
+	var during int
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPatch {
+			during = view.MetadataWorkUsedForTesting() - before
+		}
+		return transport.RoundTrip(r)
+	})
+	personalCheck(t, f.s.chatDMResumeWorkerReply(lease, dm, lease.payload))
+	if during < reserved || view.MetadataWorkUsedForTesting()-before < reserved || lease.payload.Final == nil || lease.payload.Final.Text != "First answer" {
+		t.Fatalf("reservation %d, during update %d, saved final %+v", reserved, during, lease.payload.Final)
+	}
+	closeReads()
+	if after := view.MetadataWorkUsedForTesting(); after != before {
+		t.Fatalf("reservation after job %d, before %d", after, before)
+	}
+}

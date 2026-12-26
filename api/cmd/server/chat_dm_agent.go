@@ -1125,8 +1125,10 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 		}
 		card := chatDMReplyCardFor(r.dm, view)
 		raw, _ := json.Marshal(card)
-		shown := bytes.Equal(raw, last)
-		if !shown || finished {
+		// Keep checking the link while the agent runs, even if this card is final.
+		refused := r.deliveryErr != nil && chatJobFinal(r.deliveryErr, r.dm.job)
+		shown := !refused && bytes.Equal(raw, last)
+		if !refused && (!shown || finished) {
 			err := r.lease.update(func(p *chatDMReplyJob) {
 				if finished {
 					p.Final = &view
@@ -1147,7 +1149,10 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 			// The member wrote and read this exchange in the chat: it is not
 			// unread on their Agent page.
 			if shown && sessionID != "" {
-				r.s.chatDMMarkSessionRead(persist, r.dm.target.Workspace, r.dm.identity.UserID, sessionID)
+				r.lease.mu.Lock()
+				messageID := r.lease.payload.MessageID
+				r.lease.mu.Unlock()
+				r.s.chatDMMarkSessionRead(persist, r.dm.target.Workspace, r.dm.identity.UserID, sessionID, messageID)
 			}
 			if shown && r.dm.group != nil {
 				// The thread's transcript keeps the answer for later turns.
@@ -1265,19 +1270,12 @@ func (r *chatDMReply) stopForUnlink(ctx context.Context) {
 // chatDMMarkSessionRead marks the member's Agent chat read up to its latest
 // change, as opening it in Flow does: the member sent the message and saw
 // the reply in the chat.
-func (s *server) chatDMMarkSessionRead(ctx context.Context, workspace, userID, sessionID string) {
+func (s *server) chatDMMarkSessionRead(ctx context.Context, workspace, userID, sessionID, messageID string) {
 	user, err := s.store.UserByID(ctx, userID)
 	if err != nil {
 		return
 	}
-	mutate := func(data *domain.Bootstrap) error {
-		index := slices.IndexFunc(data.AgentSessions, func(session domain.AgentSession) bool {
-			return session.ID == sessionID && session.UserID == userID && session.DeletedAt == nil
-		})
-		if index < 0 {
-			return errNotFound
-		}
-		session := &data.AgentSessions[index]
+	mark := func(session *domain.AgentSession) error {
 		if agentSessionRead(*session) {
 			return store.ErrNoMutation
 		}
@@ -1288,7 +1286,23 @@ func (s *server) chatDMMarkSessionRead(ctx context.Context, workspace, userID, s
 		session.LastReadAt = agentReadStamp(readAt)
 		return nil
 	}
-	if s.store.BoundedMetadataEnabled() {
+	mutate := func(data *domain.Bootstrap) error {
+		index := slices.IndexFunc(data.AgentSessions, func(session domain.AgentSession) bool {
+			return session.ID == sessionID && session.UserID == userID && session.DeletedAt == nil
+		})
+		if index < 0 {
+			return errNotFound
+		}
+		return mark(&data.AgentSessions[index])
+	}
+	if workerChatMessage(messageID) {
+		err = s.mutateAgentConversationFor(store.ContextWithActor(ctx, user), workspace, userID, sessionID, "agent.session_read", nil, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
+			if session.ID != sessionID || len(session.Messages) == 0 || session.Messages[len(session.Messages)-1].ID != messageID {
+				return nil, store.ErrNoMutation
+			}
+			return nil, mark(session)
+		})
+	} else if s.store.BoundedMetadataEnabled() {
 		ownedCtx, closeOutput := beginIndependentMetadataOutputReads(store.ContextWithActor(ctx, user))
 		defer closeOutput()
 		err = s.store.MutateAgentSessionLifecycle(ownedCtx, workspace, "agent.session_read", sessionID, store.AgentSessionLifecycleScope{

@@ -57,7 +57,12 @@ func TestDocumentEditPersistsOwner(t *testing.T) {
 			if _, err := repo.RepairRecordJournalPass(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.probe.ReloadWorkspace(ctx, r.workspace); err != nil {
+			// The probe can keep a matching stamp after a direct SQL edit.
+			// Load the row on the owner and give the probe that exact view.
+			if err := repo.ReloadWorkspaceFromSQLForTesting(ctx, r.workspace); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.probe.RefreshInstalledMetadataViewForTesting(ctx, repo, r.workspace); err != nil {
 				t.Fatal(err)
 			}
 			outcome := r.edit(r.probe, r.data.Viewer, nil, r.plain, map[string]any{"title": "Only the title"})

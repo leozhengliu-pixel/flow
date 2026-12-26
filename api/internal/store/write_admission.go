@@ -127,23 +127,67 @@ func WithToolWriteOutcome(ctx context.Context) context.Context {
 	if ctx.Value(toolWriteOutcomeKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(IndependentWriteWaits(ctx), toolWriteOutcomeKey{}, new(atomic.Bool))
+	return WithAuxiliaryWrite(IndependentWriteWaits(ctx))
+}
+
+// WithAuxiliaryWrite keeps the admission but gives independent work a
+// private commit mark, even inside a batch item.
+func WithAuxiliaryWrite(ctx context.Context) context.Context {
+	return context.WithValue(ctx, toolWriteOutcomeKey{}, new(atomic.Bool))
+}
+
+type batchItemOutcome struct {
+	item           atomic.Bool
+	batch, request *atomic.Bool
+}
+
+// WithBatchItemWriteOutcome gives one target its own result while keeping
+// the batch's admission, including the remaining SQLite queue allowance.
+func WithBatchItemWriteOutcome(ctx context.Context) context.Context {
+	outcome := &batchItemOutcome{batch: writeCommitMark(ctx)}
+	if admission := WriteAdmissionFrom(ctx); admission != nil {
+		outcome.request = admission.mayHaveCommitted
+	}
+	return context.WithValue(ctx, toolWriteOutcomeKey{}, outcome)
+}
+
+func writeCommitMarks(ctx context.Context) (current, batch, request *atomic.Bool) {
+	if ctx == nil {
+		return nil, nil, nil
+	}
+	switch mark := ctx.Value(toolWriteOutcomeKey{}).(type) {
+	case *batchItemOutcome:
+		return &mark.item, mark.batch, mark.request
+	case *atomic.Bool:
+		return mark, nil, nil
+	}
+	if admission := WriteAdmissionFrom(ctx); admission != nil {
+		return admission.mayHaveCommitted, nil, nil
+	}
+	return nil, nil, nil
+}
+
+// Publish to the enclosing scopes at commit time, including writes that
+// finish after the item returns. Reads consult only their own mark.
+func noteWriteCommit(ctx context.Context) {
+	current, batch, request := writeCommitMarks(ctx)
+	if request != nil {
+		request.Store(true)
+	}
+	if batch != nil {
+		batch.Store(true)
+	}
+	if current != nil {
+		current.Store(true)
+	}
 }
 
 func writeCommitMark(ctx context.Context) *atomic.Bool {
-	if ctx == nil {
-		return nil
-	}
-	if mark, ok := ctx.Value(toolWriteOutcomeKey{}).(*atomic.Bool); ok {
-		return mark
-	}
-	if admission := WriteAdmissionFrom(ctx); admission != nil {
-		return admission.mayHaveCommitted
-	}
-	return nil
+	current, _, _ := writeCommitMarks(ctx)
+	return current
 }
 
-// WriteMayHaveCommitted reports whether a step of this tool call or REST
+// WriteMayHaveCommitted reports whether a step of this batch item, tool call or REST
 // request reached COMMIT without a confirmed rollback.
 func WriteMayHaveCommitted(ctx context.Context) bool {
 	mark := writeCommitMark(ctx)
@@ -442,13 +486,6 @@ func (q *writeLockQueue) frontWaiting() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return len(q.front) > 0 || len(q.install) > 0
-}
-
-// writeLockWaitsForTesting reports the front and background waiters.
-func (q *writeLockQueue) waitersForTesting() (front, back int) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.front), len(q.back)
 }
 
 // errBackgroundWriteYield: a background writer gave the write lock back to

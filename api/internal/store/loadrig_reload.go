@@ -13,29 +13,27 @@ import (
 // record key or workspace. Distinguish the builder from its queued followers.
 var loadRigDeltaRefusals sync.Map // finite lane and reason pairs -> *atomic.Int64
 
-func init() {
-	observeDeltaRefusal = func(err error, peer, writer bool) {
-		if !errors.Is(err, errColdPublishInexact) {
-			return
-		}
-		lane := "ordinary"
-		if peer {
-			lane = "peer"
-		} else if writer {
-			lane = "writer"
-		}
-		reason := "other"
-		switch strings.TrimPrefix(err.Error(), errColdPublishInexact.Error()+": ") {
-		case "manifest presence changed":
-			reason = "layout"
-		case "journal generation changed":
-			reason = "generation"
-		case "installed items", "installed item key", "duplicate installed key", "missing normalized row":
-			reason = "shape"
-		}
-		value, _ := loadRigDeltaRefusals.LoadOrStore("delta."+lane+"."+reason, new(atomic.Int64))
-		value.(*atomic.Int64).Add(1)
+func observeDeltaRefusal(err error, peer, writer bool) {
+	if !errors.Is(err, errColdPublishInexact) {
+		return
 	}
+	lane := "ordinary"
+	if peer {
+		lane = "peer"
+	} else if writer {
+		lane = "writer"
+	}
+	reason := "other"
+	switch strings.TrimPrefix(err.Error(), errColdPublishInexact.Error()+": ") {
+	case "manifest presence changed":
+		reason = "layout"
+	case "journal generation changed":
+		reason = "generation"
+	case "installed items", "installed item key", "duplicate installed key", "missing normalized row":
+		reason = "shape"
+	}
+	value, _ := loadRigDeltaRefusals.LoadOrStore("delta."+lane+"."+reason, new(atomic.Int64))
+	value.(*atomic.Int64).Add(1)
 }
 
 // Only fixed stage names, never request data. Counts attempts, including

@@ -312,7 +312,13 @@ func (s *server) runCommittedTriage(ctx context.Context, job store.PostCommitJob
 	if job.RecoveryTeamID != "" {
 		// Recovery has no original request credential. Use the live creator
 		// with a scope limited to the issue's team.
-		if !s.agent.Enabled || s.workspaceAIPolicy(ctx, job.Workspace, actor.User.ID) != nil {
+		if !s.agent.Enabled {
+			return s.store.FinishPostCommitJob(ctx, job)
+		}
+		if err := s.workspaceAIPolicy(ctx, job.Workspace, actor.User.ID); err != nil {
+			if !errors.Is(err, store.ErrAuthForbidden) {
+				return err
+			}
 			return s.store.FinishPostCommitJob(ctx, job)
 		}
 		actor.APIKey.TeamIDs = []string{job.RecoveryTeamID}

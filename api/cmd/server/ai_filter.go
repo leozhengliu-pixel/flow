@@ -57,7 +57,9 @@ func (s *server) aiIssueFilter(w http.ResponseWriter, r *http.Request) {
 	// workspace AI policy decides before anything reaches the model (the
 	// workspace middleware refuses the route too, as it refuses /api/agent).
 	if err := s.requestAIPolicy(r); err != nil {
-		writeAIPolicyRefusal(w)
+		if !writeStoreReadUnavailable(w, err) {
+			writeAIPolicyRefusal(w)
+		}
 		return
 	}
 	if !s.agent.Enabled {

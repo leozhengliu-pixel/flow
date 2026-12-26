@@ -370,7 +370,7 @@ func (s *server) sendWorkerChatStarted(r *http.Request, policy domain.Bootstrap,
 // workerChatStoredReply reads the saved reply and whether it is still streaming.
 func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
 	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID)
+		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID, false)
 	}
 	data, ok := s.store.WorkspaceMetadataFields(workspace, "agentSessions")
 	if !ok {
@@ -389,20 +389,21 @@ func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID
 	return domain.AgentMessage{}, false
 }
 
-func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool) {
+// A refused read keeps a poll open. Writers still require a streaming message.
+func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string, polling bool) (domain.AgentMessage, bool) {
 	ctx := context.Background()
 	sessions, found, err := s.store.BeginAgentSessionRead(ctx, workspace)
 	if err != nil || !found {
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling && err != nil
 	}
 	defer sessions.Close()
 	point, found, err := sessions.FirstMessage(ctx, sessionID, owner, messageID)
 	if err != nil || !found {
 		point.Close()
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling && err != nil
 	}
 	if err := point.TransferOutput(outputCtx); err != nil {
-		return domain.AgentMessage{}, false
+		return domain.AgentMessage{}, polling
 	}
 	return point.Data, point.Data.Status == agentMessageStreaming
 }
@@ -410,8 +411,9 @@ func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspa
 func (s *server) workerChatStoredReplyStreaming(ctx context.Context, workspace, sessionID, owner, messageID string) bool {
 	if s.store.BoundedMetadataEnabled() {
 		owned, closeReply := beginIndependentMetadataOutputReads(ctx)
-		ctx = owned
 		defer closeReply()
+		_, streaming := s.workerChatStoredReplyBounded(owned, workspace, sessionID, owner, messageID, true)
+		return streaming
 	}
 	_, streaming := s.workerChatStoredReply(ctx, workspace, sessionID, owner, messageID)
 	return streaming
@@ -554,7 +556,9 @@ func (s *server) workerChatReplyFor(ctx context.Context, run store.AgentRun, inf
 	if err != nil {
 		return nil, err
 	}
-	if !s.workerChatStoredReplyStreaming(ctx, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID) {
+	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
+	defer closeReply()
+	if _, streaming := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); !streaming {
 		return nil, errAgentLiveSkip
 	}
 	return &workerChatReply{s: s, run: run, info: info, owner: owner}, nil
@@ -1035,10 +1039,22 @@ func (d *workerChatDraft) interrupt(durationMS int64) {
 	d.finish(message, *message.Outcome)
 }
 
-// holdsApprovals reports whether held calls wait for the person's decision.
-func (d *workerChatDraft) holdsApprovals() bool {
+// A declined call keeps its approval ID when the next run reports its result.
+func (info workerChatRunInfo) ownsApproval(runID string, call *domain.AgentToolCall) bool {
+	if call == nil || call.ApprovalID == "" {
+		return false
+	}
+	if _, owner, tagged := strings.Cut(call.ApprovalID, "."); tagged {
+		return owner == runID
+	}
+	// Older replies identify consumed calls by the decisions in the resume.
+	return info.Resume == nil || info.Resume.Decisions[call.ID] == ""
+}
+
+// A decision can be saved before the worker finishes suspending the run.
+func (d *workerChatDraft) hasApprovals() bool {
 	return slices.ContainsFunc(d.message.Parts, func(part domain.AgentMessagePart) bool {
-		return part.ToolCall != nil && part.ToolCall.ApprovalID != "" && part.ToolCall.Status == "pending"
+		return d.c.info.ownsApproval(d.c.run.ID, part.ToolCall)
 	})
 }
 
@@ -1060,6 +1076,9 @@ func (c *workerChatReply) interrupt(ctx context.Context) {
 // activities no longer apply.
 func (c *workerChatReply) reset(ctx context.Context) {
 	_, err := c.update(ctx, false, func(d *workerChatDraft) {
+		if _, current := c.cursorStart(d.message.WorkerCursor); !current {
+			return
+		}
 		d.message.Parts = []domain.AgentMessagePart{}
 		d.message.WorkerCursor = &domain.AgentWorkerCursor{Run: c.run.ID, Attempt: c.run.Attempts, Seq: math.MaxInt64}
 		d.changed = true
@@ -1280,7 +1299,7 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 				if err != nil {
 					return stored, err
 				}
-				approval := workerChatApproval{ID: approvalID}
+				approval := workerChatApproval{ID: approvalID + "." + c.run.ID}
 				approval.Connector, approval.RemoteTool = c.connectorOf(ctx, held.Name)
 				stored.Approvals[held.CallID] = approval
 			}
@@ -1528,6 +1547,12 @@ func (d *workerChatDraft) ask(elicitation workerChatElicitation, durationMS int6
 func (d *workerChatDraft) hold(elicitation workerChatElicitation, approvals map[string]workerChatApproval) {
 	messageID := d.c.info.MessageID
 	d.foldNarration()
+	// Retire consumed IDs before the next resume replaces its decisions.
+	for _, part := range d.message.Parts {
+		if call := part.ToolCall; call != nil && !d.c.info.ownsApproval(d.c.run.ID, call) {
+			call.ApprovalID = ""
+		}
+	}
 	for _, held := range elicitation.Calls {
 		approval := approvals[held.CallID]
 		if approval.ID == "" {
@@ -1623,17 +1648,17 @@ func (s *server) workerChatCheckedAnswer(ctx context.Context, run store.AgentRun
 
 // settleWorkerChatRun saves a chat run's reply when the worker finishes the run without having finished the reply:
 // with every activity the run stored, then as its status says.
-func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, info workerChatRunInfo, status, failure string) {
+func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, info workerChatRunInfo, status, failure string) bool {
 	reply, err := s.workerChatReplyFor(ctx, run, info)
 	if err != nil {
-		return
+		return false
 	}
 	_, err = reply.update(ctx, true, func(d *workerChatDraft) {
 		duration := reply.durationMS()
 		switch status {
 		case store.AgentRunAwaiting:
-			// Held calls wait for the person (the reply stays streaming); anything else is an unfinished reply.
-			if !d.holdsApprovals() {
+			// A resumed run may already have replaced the approval with its result.
+			if _, current := reply.cursorStart(d.message.WorkerCursor); current && !d.hasApprovals() {
 				d.fail("The reply stopped waiting for an answer it never asked for.", agentReasonRunFailed, false, duration)
 			}
 		case store.AgentRunDone:
@@ -1653,10 +1678,11 @@ func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, in
 	if err != nil && !errors.Is(err, errAgentLiveSkip) {
 		log.Printf("settle worker chat reply %s: %v", info.MessageID, err)
 	}
+	return err == nil
 }
 
 // resumeWorkerChat queues the run that continues an awaiting reply once the person answered every call it holds.
-func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) {
+func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (queued bool) {
 	current, err := s.store.AgentRun(ctx, run.ID)
 	if err != nil || current.Status != store.AgentRunAwaiting {
 		return
@@ -1673,7 +1699,7 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	decisions := map[string]string{}
 	for _, part := range message.Parts {
 		call := part.ToolCall
-		if call == nil || call.ApprovalID == "" {
+		if !info.ownsApproval(current.ID, call) {
 			continue
 		}
 		switch {
@@ -1695,7 +1721,9 @@ func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info 
 	}
 	if _, err := s.enqueueWorkerChatRun(ctx, store.AgentRun{WorkspaceKey: current.WorkspaceKey, SessionID: current.SessionID, Principal: current.Principal}, next, current.ID); err != nil {
 		log.Printf("resume worker chat reply %s: %v", info.MessageID, err)
+		return false
 	}
+	return true
 }
 
 func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun, info workerChatRunInfo) (domain.AgentMessage, bool) {
@@ -1704,7 +1732,7 @@ func (s *server) workerChatStoredReplyOf(ctx context.Context, run store.AgentRun
 		return domain.AgentMessage{}, false
 	}
 	if s.store.BoundedMetadataEnabled() {
-		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
+		return s.workerChatStoredReplyBounded(ctx, run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID, false)
 	}
 	return s.workerChatStoredReply(context.Background(), run.WorkspaceKey, run.SessionID, principal.UserID, info.MessageID)
 }
@@ -1977,6 +2005,10 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 	if !ok {
 		return false
 	}
+	// Release reads the run back after making it available to claim.
+	if requeued && run.Status != store.AgentRunQueued {
+		return true
+	}
 	reply, err := s.workerChatReplyFor(ctx, run, info)
 	if err != nil {
 		return true
@@ -2005,8 +2037,7 @@ func (s *server) workerChatReplyAbandoned(ctx context.Context, workspace, sessio
 	return run, info, now.Sub(time.UnixMilli(run.FinishedAt)) > time.Minute
 }
 
-// sweepWorkerChatReplies saves worker replies whose runs ended without saving them (stopped ones as stopped, the
-// others as interrupted) and ends the waits over their limits (expireWorkerChatRun); it returns how many it changed.
+// sweepWorkerChatReplies recovers open replies from saved results and expires overdue waits.
 func (s *server) sweepWorkerChatReplies(ctx context.Context, now time.Time) int {
 	swept := 0
 	for _, key := range s.store.WorkspaceKeys() {
@@ -2027,7 +2058,7 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 			}
 			run, info, abandoned := s.workerChatReplyAbandoned(ctx, key, session.ID, message, now)
 			if !abandoned {
-				if run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
+				if run.Status == store.AgentRunAwaiting && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
 					swept++
 				}
 				continue
@@ -2038,18 +2069,11 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 				run.Principal, _ = json.Marshal(agentRunPrincipal{Mode: agentRunModeUser, UserID: session.UserID})
 				info = workerChatRunInfo{MessageID: message.ID}
 			}
-			reply, err := s.workerChatReplyFor(ctx, run, info)
-			if err != nil {
-				continue
+			status := run.Status
+			if status == "" || (status == store.AgentRunFailed && run.Error == "") {
+				status = store.AgentRunInterrupted
 			}
-			canceled := run.Status == store.AgentRunCanceled
-			if _, err := reply.update(ctx, true, func(d *workerChatDraft) {
-				if canceled {
-					d.fail("", agentReasonUserStop, true, reply.durationMS())
-				} else {
-					d.interrupt(reply.durationMS())
-				}
-			}); err == nil {
+			if s.settleWorkerChatRun(ctx, run, info, status, run.Error) {
 				swept++
 			}
 		}

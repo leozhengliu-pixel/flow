@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
-import { DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
+import { clearSessionCaches } from './session-cache-registry'
+import { draftAutosaveFor, DraftAutosave, resetDraftAutosaves, wasDiscardedDraft, type DraftSaveInput } from './draft-autosave'
 
 type Call = { kind: 'create' | 'update' | 'delete'; id?: string; input?: Record<string, unknown>; resolve: (value: unknown) => void; reject: (reason: unknown) => void }
 const api = vi.hoisted(() => {
@@ -81,4 +82,22 @@ describe('draft autosave', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(api.calls).toHaveLength(0)
   })
+})
+
+it.each(['lost create', 'deletion retry'])('stops detached cleanup on session end during %s', async kind => {
+  const autosave = draftAutosaveFor('team|comment|issue|i1')
+  if (kind === 'lost create') {
+    autosave.schedule(input('posted'))
+    autosave.flush()
+  } else autosave.seed({ id: 'd' })
+  const done = autosave.detach().discard()
+  if (kind === 'deletion retry') {
+    api.calls[0].reject(new TypeError('offline'))
+    await flush()
+  }
+  clearSessionCaches()
+  if (kind === 'lost create') api.calls[0].reject(new TypeError('offline'))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(kinds()).toEqual([kind === 'lost create' ? 'create' : 'delete'])
+  await done
 })

@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -27,4 +28,37 @@ describe('release notes painted from cached data', () => {
     expect(screen.getByLabelText('Release notes title')).toHaveValue('Fresh title')
     expect(screen.getByLabelText('Release notes')).toHaveTextContent('Fresh body')
   })
+})
+
+it.each(['timer', 'follow-up'])('stops the release note %s on session end', async phase => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    if (phase === 'follow-up') vi.advanceTimersByTime(800)
+    expect(send).toHaveBeenCalledTimes(phase === 'timer' ? 0 : 1)
+    clearSessionCaches()
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(send).toHaveBeenCalledTimes(phase === 'timer' ? 0 : 1)
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
+it('flushes both release note writes once before sign-out', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [{ id: 'note-1', releaseId: release.id, title: 'Title', body: 'Body' }] } as unknown as Partial<BootstrapData>)))
+    fireEvent.change(screen.getByLabelText('Release notes title'), { target: { value: 'New' } })
+    send.mockClear()
+    await act(async () => {
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(send).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(800)
+    })
+    view.unmount()
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally { send.mockRestore(); vi.useRealTimers() }
 })

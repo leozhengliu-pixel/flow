@@ -544,6 +544,7 @@ func (s *server) respondCodingSession(w http.ResponseWriter, ctx context.Context
 func (s *server) promptCodingSession(w http.ResponseWriter, r *http.Request) {
 	viewer, session, ok := s.codingSessionAccess(w, r, true)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	var input struct {
@@ -668,6 +669,7 @@ func (s *server) dismissCodingSession(w http.ResponseWriter, r *http.Request) {
 func (s *server) createCodingSessionPullRequest(w http.ResponseWriter, r *http.Request) {
 	viewer, session, ok := s.codingSessionAccess(w, r, true)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	updated, err := s.coding.service.CreatePullRequest(r.Context(), viewer.workspace, session.ID)

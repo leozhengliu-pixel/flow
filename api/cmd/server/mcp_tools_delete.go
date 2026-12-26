@@ -114,7 +114,7 @@ func (s *server) flowDeletePreview(ctx context.Context, actor mcpActor, tool str
 		}
 		return map[string]any{"type": "issue", "id": issue.ID, "identifier": issue.Identifier, "name": issue.Title, "restorable": true}, nil
 	case "delete_document":
-		document, err := mcpFindDocument(data, stringArg(args, "id"))
+		document, err := mcpDocumentTarget(data, stringArg(args, "id"), true)
 		if err != nil {
 			return nil, err
 		}
@@ -348,7 +348,7 @@ func mcpBatchDeleteSchema(schema map[string]any) {
 	}
 }
 
-// callFlowBatchDelete runs a delete tool once per entry of args.ids.
+// callFlowBatchDelete skips issues already deleted with a parent.
 func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name string, args map[string]any) (any, error) {
 	if stringArg(args, "id") != "" {
 		return nil, fmt.Errorf("pass either id or ids, not both")
@@ -365,29 +365,111 @@ func (s *server) callFlowBatchDelete(ctx context.Context, actor mcpActor, name s
 	if len(ids) > mcpBatchDeleteLimit {
 		return nil, fmt.Errorf("ids can name at most %d items", mcpBatchDeleteLimit)
 	}
-	items := []any{}
-	failures := []map[string]string{}
+	var batch batchDeleteResult
+	batchCtx := batch.withIssueReceipts(ctx, name, ids)
 	for _, id := range ids {
+		if batch.alreadyDeleted(id) {
+			continue
+		}
 		single := maps.Clone(args)
 		delete(single, "ids")
 		single["id"] = id
-		result, err := s.callFlowTool(ctx, actor, name, single)
-		if err != nil {
-			failures = append(failures, map[string]string{"id": id, "error": err.Error()})
-			continue
-		}
-		items = append(items, result)
+		item := store.WithBatchItemWriteOutcome(batchCtx)
+		result, err := func() (any, error) {
+			// Give this item's reads back before the next one needs room.
+			item, finish := beginIndependentMetadataOutputReads(item)
+			defer finish()
+			return s.callFlowTool(item, actor, name, single)
+		}()
+		batch.add(id, result, err)
 	}
-	if len(items) == 0 {
-		messages := make([]string, 0, len(failures))
-		for _, failure := range failures {
+	return batch.receipt()
+}
+
+type issueBatchKey struct{}
+
+type batchDeleteResult struct {
+	record      func(agentWriteOutcome)
+	requested   []string
+	confirmed   map[string]map[string]any
+	items       []any
+	failures    []map[string]string
+	unconfirmed []string
+}
+
+func (b *batchDeleteResult) withIssueReceipts(ctx context.Context, name string, ids []string) context.Context {
+	if name != "delete_issue" {
+		return ctx
+	}
+	b.requested = ids
+	b.confirmed = make(map[string]map[string]any)
+	return context.WithValue(ctx, issueBatchKey{}, b)
+}
+
+// Resolve only requested names against the authorized family of this attempt.
+// Publish these receipts to the batch only after the deletion commits.
+func (b *batchDeleteResult) issueReceipts(data domain.Bootstrap, root string, descendants []string) map[string]map[string]any {
+	receipts := make(map[string]map[string]any)
+	for _, ref := range b.requested {
+		issue, err := mcpFindIssue(data, ref)
+		if err == nil && (issue.ID == root || slices.Contains(descendants, issue.ID)) {
+			receipts[ref] = deletedIssueReceipt(issue)
+		}
+	}
+	return receipts
+}
+
+func (b *batchDeleteResult) alreadyDeleted(ref string) bool {
+	receipt := b.confirmed[ref]
+	if receipt == nil {
+		return false
+	}
+	for _, item := range b.items {
+		if row, ok := item.(map[string]any); ok && row["id"] == receipt["id"] {
+			return true
+		}
+	}
+	b.items = append(b.items, receipt)
+	return true
+}
+
+func unconfirmedDelete(err error) bool {
+	busy, ok := err.(*toolBusyError)
+	return store.MayHaveCommitted(err) || ok && busy.afterCommit
+}
+
+func (b *batchDeleteResult) add(id string, result any, err error) {
+	if err == nil {
+		b.items = append(b.items, result)
+		return
+	}
+	message := err.Error()
+	if unconfirmedDelete(err) {
+		b.unconfirmed = append(b.unconfirmed, id)
+		message = writeUnconfirmedMessage
+	}
+	b.failures = append(b.failures, map[string]string{"id": id, "error": message})
+}
+
+func (b *batchDeleteResult) receipt() (any, error) {
+	// A later parent deletion can confirm a child whose own write was refused.
+	b.failures = slices.DeleteFunc(b.failures, func(failure map[string]string) bool {
+		id := failure["id"]
+		return !slices.Contains(b.unconfirmed, id) && b.alreadyDeleted(id)
+	})
+	if len(b.items) == 0 {
+		messages := make([]string, 0, len(b.failures))
+		for _, failure := range b.failures {
 			messages = append(messages, failure["id"]+": "+failure["error"])
+		}
+		if len(b.unconfirmed) > 0 {
+			return nil, fmt.Errorf("check unconfirmed deletions before repeating the request: %s", strings.Join(messages, "; "))
 		}
 		return nil, fmt.Errorf("nothing was deleted: %s", strings.Join(messages, "; "))
 	}
-	receipt := map[string]any{"deleted": len(items), "items": items}
-	if len(failures) > 0 {
-		receipt["errors"] = failures
+	receipt := map[string]any{"deleted": len(b.items), "items": b.items}
+	if len(b.failures) > 0 {
+		receipt["errors"] = b.failures
 	}
 	return receipt, nil
 }

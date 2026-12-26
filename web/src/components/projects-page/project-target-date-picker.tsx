@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Popover from '@radix-ui/react-popover'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react'
@@ -110,7 +111,8 @@ export function ProjectDatePicker({ ariaLabel, buttonClassName = '', children, c
     const current = MODES.findIndex(item => item.id === mode)
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? MODES.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + MODES.length) % MODES.length
     selectMode(MODES[next].id)
-    requestAnimationFrame(() => event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus())
+    const tabs = event.currentTarget
+    focusNextFrame(() => tabs.querySelector<HTMLButtonElement>('[role=tab][aria-selected=true]'))
   }
 
   const content = <Popover.Content data-flow-motion="floating" align={align} className={`${styles.datePicker}${compactPeriods && mode !== 'day' ? ` ${styles.compactPeriods}` : ''}${compactCalendar ? ` ${styles.compactCalendar}` : ''}${contentClassName ? ` ${contentClassName}` : ''}`} collisionPadding={8} onClick={event => event.stopPropagation()} onCloseAutoFocus={event => event.preventDefault()} side={phone ? 'bottom' : side ?? (portalled ? 'bottom' : 'right')} sideOffset={4}>

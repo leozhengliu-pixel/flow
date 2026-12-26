@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { directoryPerson, isPeopleProperty, personMatchesQuery, type PersonIdentity } from '@/lib/people'
 import { matchesSearch } from '@/lib/search-match'
@@ -63,7 +64,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   }
   useEffect(() => {
     if (!open || !autoFocus) return
-    requestAnimationFrame(() => inputRef.current?.focus())
+    return focusNextFrame(() => inputRef.current)
   }, [autoFocus, inputRef, open, resetKey])
 
   // Fetched options can arrive after opening; preserve the opening selection first.

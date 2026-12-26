@@ -148,6 +148,7 @@ type AgentRunClaim struct {
 
 // AgentRunResult ends a run.
 type AgentRunResult struct {
+	Attempt int
 	// Status is done, failed, canceled, awaiting or interrupted.
 	Status string
 	Error  string
@@ -526,11 +527,16 @@ func (s *SQLiteStore) ClaimAgentRuns(ctx context.Context, claim AgentRunClaim) (
 // HeartbeatAgentRun renews the owner's lease. The first heartbeat marks a
 // leased run running. The returned run carries CancelRequested.
 func (s *SQLiteStore) HeartbeatAgentRun(ctx context.Context, id, owner string, lease time.Duration, now time.Time) (AgentRun, error) {
+	return s.HeartbeatAgentRunAttempt(ctx, AgentRun{ID: id, LeaseOwner: owner}, lease, now)
+}
+
+func (s *SQLiteStore) HeartbeatAgentRunAttempt(ctx context.Context, run AgentRun, lease time.Duration, now time.Time) (AgentRun, error) {
+	id, owner := run.ID, run.LeaseOwner
 	if lease <= 0 {
 		lease = time.Minute
 	}
 	at := millis(now)
-	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running')`, millis(now.Add(lease)), at, at, id, owner)
+	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, millis(now.Add(lease)), at, at, id, owner, run.Attempts, run.Attempts)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -566,7 +572,7 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running')`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner)
+	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -649,10 +655,30 @@ func (s *SQLiteStore) AgentRunsToCancel(ctx context.Context, owner string) ([]st
 	return ids, rows.Err()
 }
 
-// MarkAgentRunWrote records that a write tool succeeded during the run, so an
-// expired lease is not retried automatically (it could repeat the write).
+// MarkAgentRunWrote records a possible write before dispatch.
 func (s *SQLiteStore) MarkAgentRunWrote(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET wrote=1 WHERE id=? AND wrote=0`, id)
+	return s.MarkAgentRunAttemptWrote(ctx, id, 0)
+}
+
+func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, attempt int) error {
+	const mark = `UPDATE agent_runs SET wrote=1 WHERE id=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`
+	result, err := s.db.execTransaction(WithAuxiliaryWrite(ctx), mark, id, attempt, attempt)
+	if MayHaveCommitted(err) {
+		// Preserve the marker even if the first transaction rolled back. Dispatch still stops.
+		_, confirm := s.db.ExecContext(context.WithoutCancel(ctx), mark, id, attempt, attempt)
+		return errors.Join(err, confirm)
+	}
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 0 {
+		return err
+	}
+	// A repeated marker can report no changed rows.
+	run, err := s.AgentRun(ctx, id)
+	if err == nil && (!run.Wrote || !AgentRunHeld(run.Status) || attempt != 0 && run.Attempts != attempt) {
+		return ErrAgentRunLeaseLost
+	}
 	return err
 }
 
@@ -686,7 +712,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 		retry := !run.Wrote && run.Attempts < maxAttempts && !run.CancelRequested
 		var result sql.Result
 		if retry {
-			result, err = s.db.ExecContext(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<?`, at, at, run.ID, run.Status, run.LeaseOwner, at)
+			result, err = s.db.ExecContext(ctx, `UPDATE agent_runs SET status='queued',lease_owner='',lease_until=0,next_attempt_at=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<? AND attempts=? AND wrote=0 AND cancel_requested=0`, at, at, run.ID, run.Status, run.LeaseOwner, at, run.Attempts)
 		} else {
 			status, message := AgentRunInterrupted, "The worker stopped responding (lease expired)."
 			if run.CancelRequested {
@@ -731,22 +757,18 @@ func (s *SQLiteStore) CreateAgentRunToken(ctx context.Context, run AgentRun, has
 	if hash == "" || run.ID == "" {
 		return ErrAgentRunInput
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_tokens(token_hash,run_id,workspace_key,expires_at,revoked_at,created_at) VALUES(?,?,?,?,0,?)`, hash, run.ID, run.WorkspaceKey, millis(expires), millis(time.Now()))
+	result, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_tokens(token_hash,run_id,workspace_key,expires_at,revoked_at,created_at)
+        SELECT ?,id,workspace_key,?,0,? FROM agent_runs WHERE id=? AND (?=0 OR (attempts=? AND status IN ('leased','running')))`, hash, millis(expires), millis(time.Now()), run.ID, run.Attempts, run.Attempts)
+	if err == nil && rowsAffected(result) == 0 {
+		return ErrAgentRunLeaseLost
+	}
 	return err
 }
 
 // AgentRunForToken returns the run a token belongs to while the token is
 // unexpired, not revoked, and a worker holds the run.
 func (s *SQLiteStore) AgentRunForToken(ctx context.Context, hash string, now time.Time) (AgentRun, error) {
-	var runID string
-	err := s.db.QueryRowContext(ctx, `SELECT run_id FROM agent_run_tokens WHERE token_hash=? AND revoked_at=0 AND expires_at>?`, hash, millis(now)).Scan(&runID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AgentRun{}, ErrAgentRunTokenInvalid
-	}
-	if err != nil {
-		return AgentRun{}, err
-	}
-	run, err := s.AgentRun(ctx, runID)
+	run, err := scanAgentRun(s.db.QueryRowContext(ctx, `SELECT `+agentRunColumns+` FROM agent_runs WHERE id=(SELECT run_id FROM agent_run_tokens WHERE token_hash=? AND revoked_at=0 AND expires_at>?)`, hash, millis(now)).Scan)
 	if errors.Is(err, ErrAgentRunNotFound) || err == nil && !AgentRunHeld(run.Status) {
 		return AgentRun{}, ErrAgentRunTokenInvalid
 	}

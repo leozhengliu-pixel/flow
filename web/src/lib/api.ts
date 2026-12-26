@@ -1,10 +1,13 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
-import { flushBeforeSessionEnd, holdIssueWrites } from "@/lib/session-cache-registry";
+import { toast } from "@/lib/toast";
+import { confirmAction } from "@/components/ui/action-dialog-service";
+import { translateToChinese } from "@/i18n/translate";
+import { beginSessionFlush, endsSession, hasRetainedEdits, needsViewerCheck, registerSessionCacheClearer } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, sessionViewerChanged, verifyViewer } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -123,7 +126,7 @@ import { rememberUploadLimit } from "@/lib/upload-limit";
 import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
-import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
+import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
 import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
@@ -210,23 +213,70 @@ export function loginAccount(
 ): Promise<AuthSession> {
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
-export async function logoutAccount(onConfirmed?: () => void): Promise<void> {
-  // Last edits go out as the current viewer, within a short bound; the rest is dropped when the session caches clear.
-  let release: (() => void) | undefined;
-  await flushBeforeSessionEnd(undefined, () => { release = holdIssueWrites() });
+let pendingLogout: Promise<void | false> | undefined;
+let logoutRetry: AbortController | undefined;
+registerSessionCacheClearer((_, workspace) => { if (endsSession(workspace)) logoutRetry?.abort(); });
+export function logoutAccount(onConfirmed?: () => void) {
+  if (pendingLogout) return pendingLogout;
+  const retry = logoutRetry = new AbortController();
+  const cancel = () => retry.abort();
+  const stop = onLocalStoreSessionEnd(cancel, undefined, cancel);
+  async function attempt(): Promise<void | false> {
+    try { return await logoutOnce(onConfirmed); }
+    catch (error) {
+      if (!(error instanceof PulseApiError && error.code === "logout_timeout")) throw error;
+      // The write hold has ended. A retry must flush any new edits too.
+      const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+      const again = await confirmAction(t("Logging out took too long"), {
+        signal: retry.signal, confirmLabel: t("Try again"), cancelLabel: t("Cancel"),
+      });
+      return again && !retry.signal.aborted ? attempt() : false;
+    }
+  }
+  return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
+}
+async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
+  let ended = false;
+  let asking = false;
+  // A viewer notice cancels sign-out immediately. Waiting edits still
+  // belong to the current session until the viewer check confirms a change.
+  const notice = new AbortController();
+  const session = currentWriteSession(notice.signal);
+  const stop = onLocalStoreSessionEnd(() => { if (asking) notice.abort(); else ended = true; }, undefined, () => notice.abort());
+  let flush: ReturnType<typeof beginSessionFlush> | undefined;
   try {
+    const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+    const checking = verifyViewer?.();
+    const unconfirmed = !checking && needsViewerCheck() &&
+      (!localViewer || await sessionViewerChanged(localViewer, AbortSignal.any([session, AbortSignal.timeout(5000)])).catch(() => undefined) !== false);
+    if (checking) await checking;
+    if (session.aborted) return false;
+    if (unconfirmed || verifyViewer) { toast.error(t("Could not log out")); return false; }
+    flush = beginSessionFlush();
+    const saved = await flush.saved;
+    if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
+    asking = true;
+    if (!saved && !ended && !(await confirmAction(t(hasRetainedEdits() ? "Log out?" : "Discard changes?"), {
+      signal: session,
+      description: t("Could not save your changes"),
+      confirmLabel: t("Log out"),
+      cancelLabel: t("Cancel"),
+    }))) return false;
+    if (session.aborted) return false;
     await request("/api/auth/logout", { method: "POST" }).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
     });
+    if (session.aborted) return false;
     markSignedOut();
     onConfirmed?.();
+    announceSessionChange();
+    // The page's confirmation callback may have already cleared this session.
+    if (!session.aborted) clearNavigationCache();
   } finally {
-    // The request hold ends here. A successful logout still requires a fresh session.
-    release?.();
+    stop();
+    flush?.release();
   }
-  announceSessionChange();
   try {
-    clearNavigationCache();
     await clearLocalStores('session-ended');
     const { ClientStorage } = await import("@/lib/client-storage");
     ClientStorage.clearAllNonAuthData();
@@ -2301,6 +2351,9 @@ export function updateProjectUpdateSettings(
 ): Promise<Record<string, unknown>> {
   return request("/api/project-update-settings", jsonRequest("PUT", input));
 }
+function draftRequest<T>(url: string, init: RequestInit, workspace = currentWorkspaceKey()): Promise<T> {
+  return request(url, { ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
+}
 export function createDraft(input: {
   type?: string;
   resourceId?: string;
@@ -2310,17 +2363,18 @@ export function createDraft(input: {
   metadata?: Record<string, unknown>;
   /** Makes the create idempotent: the server returns (and updates) the viewer's draft of the same type and resource with this key. */
   clientKey?: string;
-}): Promise<Draft> {
-  return request("/api/drafts", jsonRequest("POST", input));
+}, workspace?: string): Promise<Draft> {
+  return draftRequest("/api/drafts", jsonRequest("POST", input), workspace);
 }
 export function updateDraft(
   id: string,
   input: Partial<Omit<Draft, "id" | "userId" | "createdAt" | "updatedAt">>,
+  workspace?: string,
 ): Promise<Draft> {
-  return request(`/api/drafts/${id}`, jsonRequest("PATCH", input));
+  return draftRequest(`/api/drafts/${id}`, jsonRequest("PATCH", input), workspace);
 }
-export function deleteDraft(id: string): Promise<void> {
-  return request(`/api/drafts/${id}`, { method: "DELETE" });
+export function deleteDraft(id: string, workspace?: string): Promise<void> {
+  return draftRequest(`/api/drafts/${id}`, { method: "DELETE" }, workspace);
 }
 export function deleteAllDrafts(): Promise<void> {
   return request("/api/drafts", { method: "DELETE" });

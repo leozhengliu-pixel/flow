@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { ChevronDown, CornerDownLeft, Link2, Reply, X } from 'lucide-react'
 import { AgentAttachIcon, AgentStopIcon, AgentSubmitIcon } from '@/components/agent/agent-icons'
@@ -23,6 +24,7 @@ export type ComposerRequest =
 
 /** The queue of messages typed while the agent works, kept per session in this browser. */
 function useCodingMessageQueue(workspace: string, sessionId: string) {
+  const [owner] = useState(() => currentWriteSession())
   const [messages, setMessages] = useState<QueuedMessage[]>(() => readQueuedMessages(workspace, sessionId))
   // Another session (or workspace) has its own queue.
   const [queueKey, setQueueKey] = useState({ workspace, sessionId })
@@ -31,12 +33,13 @@ function useCodingMessageQueue(workspace: string, sessionId: string) {
     setMessages(readQueuedMessages(workspace, sessionId))
   }
   const update = (next: (current: QueuedMessage[]) => QueuedMessage[]) => setMessages(current => {
+    if (owner.aborted) return []
     const value = next(current)
     writeQueuedMessages(workspace, sessionId, value)
     return value
   })
   return {
-    messages,
+    messages: owner.aborted ? [] : messages,
     add: (text: string, files: AgentMessageAttachment[]) => update(current => [...current, { id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, text, files: files.length ? files : undefined, createdAt: new Date().toISOString() }]),
     remove: (id: string) => update(current => current.filter(message => message.id !== id)),
   }
@@ -51,11 +54,13 @@ function useComposerFiles() {
   const filesRef = useLatestRef(files)
   useEffect(() => () => { for (const file of filesRef.current) if (file.preview) URL.revokeObjectURL(file.preview) }, [filesRef])
   const attach = async (picked: File[]) => {
+    const session = currentWriteSession()
     const usable = picked.filter(file => agentFileKind(file) !== 'audio')
     const room = AGENT_UPLOAD_MAX_ITEMS - filesRef.current.length
     if (usable.length > room) toast.error(t('A message can carry up to 8 files'), { id: 'coding-attachment-limit' })
     for (const original of usable.slice(0, Math.max(0, room))) {
       const file = await shrinkAgentImage(original)
+      if (session.aborted) return
       if (file.size > agentUploadLimit(file)) { toast.error(t('{name} is too large to attach').replace('{name}', () => file.name)); continue }
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`
       const preview = agentFileKind(file) === 'image' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : undefined
@@ -126,7 +131,7 @@ export function CodingComposer({ data, sessionId, generating, stopPending, canPr
   const [value, setValue] = useState('')
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const queue = useCodingMessageQueue(data.workspace.urlKey, sessionId)
+  const queue = useCodingMessageQueue(JSON.stringify([data.workspace.urlKey, data.viewer.id]), sessionId)
   const attachments = useComposerFiles()
   const flushing = useRef(false)
   const body = value.trim()

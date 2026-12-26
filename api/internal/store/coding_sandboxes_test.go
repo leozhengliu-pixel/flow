@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"flow/api/internal/idgen"
 )
 
 func openCodingSandboxStore(t *testing.T) *SQLiteStore {
@@ -271,5 +274,40 @@ func TestCodingSnapshotStatesAndRuntimeBilling(t *testing.T) {
 	}
 	if users["b1"] != "user7" || users["d1"] != "user8" {
 		t.Fatalf("users = %v", users)
+	}
+}
+
+func TestBindWarmCodingSandboxPanicRollsBack(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx := WithColdWork(t.Context(), "warm sandbox")
+	id := strings.ReplaceAll(idgen.New("warm"), "_", "")
+	insertTestSession(t, f.SQLiteStore, id, f.data.Workspace.URLKey, f.data.Viewer.ID, "issue", "")
+	defer f.db.ExecContext(ctx, "DELETE FROM coding_sessions WHERE id=?", id)
+	if err := f.CreateWarmSandbox(ctx, CodingSandbox{ID: id, Size: "medium", Region: id, Phase: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	defer f.db.ExecContext(ctx, "DELETE FROM coding_sandboxes WHERE id=?", id)
+	var attempt *sqlTx
+	failure := errors.New("bind panic")
+	func() {
+		old := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+			if tx.ctx == ctx {
+				attempt = tx
+				panic(failure)
+			}
+		}})
+		defer f.db.commitHooks.Store(old)
+		defer func() {
+			if got := recover(); got != failure {
+				t.Fatalf("bind panic = %v", got)
+			}
+		}()
+		_, _ = f.BindWarmCodingSandbox(ctx, "medium", id, id, "")
+	}()
+	if err := attempt.Rollback(); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("transaction still open after panic: %v", err)
+	}
+	if bound, err := f.BindWarmCodingSandbox(ctx, "medium", id, id, ""); err != nil || bound.ID != id {
+		t.Fatalf("bind after panic: id=%q err=%v", bound.ID, err)
 	}
 }

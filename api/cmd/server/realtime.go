@@ -45,6 +45,9 @@ type realtimeHub struct {
 	historyTotal   int
 	presence       map[string]map[string]domain.Presence
 	sockets        map[string]map[uint64]*realtimeSocketClient
+	editorRefresh  map[uint64]string
+	refreshOrder   []uint64
+	refreshTimer   *serverTimer
 	databaseHealth realtimeDatabaseHealth
 	credentials    streamCredentials
 	// node tags this instance's stream ids when several instances share
@@ -436,6 +439,7 @@ func (h *realtimeHub) advancePeerReplayLocked(workspace string, cursor int64) {
 func (h *realtimeHub) resyncAll() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.queueEditorRefreshLocked()
 	workspaces := map[string]bool{}
 	for workspace := range h.history {
 		workspaces[workspace] = true
@@ -455,6 +459,9 @@ func (h *realtimeHub) resyncAll() {
 			order.timer = nil
 		}
 		delete(h.order, workspace)
+		if len(h.history[workspace]) == 0 && len(h.subscribers[workspace]) == 0 {
+			delete(h.workspaceIDs, workspace)
+		}
 	}
 	now := time.Now().UTC()
 	for workspace := range workspaces {
@@ -539,13 +546,6 @@ func (h *realtimeHub) removePresence(workspace, clientID string) []domain.Presen
 
 func (h *realtimeHub) snapshotPresence(workspace string) []domain.Presence {
 	h.mu.Lock()
-	presence := h.presenceLocked(workspace, time.Now())
-	h.mu.Unlock()
-	return presence
-}
-
-func (h *realtimeHub) cleanupPresence(workspace string) {
-	h.mu.Lock()
 	before := len(h.presence[workspace])
 	presence := h.presenceLocked(workspace, time.Now())
 	changed := before != len(presence)
@@ -553,12 +553,14 @@ func (h *realtimeHub) cleanupPresence(workspace string) {
 	if changed {
 		h.publishPresence(workspace, presence)
 	}
+	return presence
 }
 
 func (h *realtimeHub) presenceLocked(workspace string, now time.Time) []domain.Presence {
 	for clientID, item := range h.presence[workspace] {
 		if now.Sub(item.LastSeenAt) > presenceTTL {
 			delete(h.presence[workspace], clientID)
+			delete(h.presenceSignatures, workspace)
 		}
 	}
 	result := make([]domain.Presence, 0, len(h.presence[workspace]))
@@ -775,12 +777,6 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		workspace = metadata.Workspace.URLKey
 		r = r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace))
 	}
-	presence, err := s.snapshotPresence(r.Context(), workspace)
-	if err != nil {
-		setRetryAfter(w, busyDeadlineRetryAfter)
-		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
-		return
-	}
 	r = r.WithContext(store.WithStreamWorkspace(r.Context(), workspace, metadata.Workspace.ID))
 	since := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	if since == "" {
@@ -842,6 +838,15 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unsubscribe()
 	if stopped() {
+		return
+	}
+	presence, err := s.snapshotPresence(r.Context(), workspace)
+	if err != nil {
+		if refused() {
+			return
+		}
+		setRetryAfter(w, busyDeadlineRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
 		return
 	}
 	if negotiated {
@@ -979,14 +984,7 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 			// One cleanup per workspace per interval on this server, not one per open stream (each read the
 			// whole roster from Redis).
 			if s.realtime.presenceCleanupDue(workspace, 15*time.Second) {
-				if s.coordinator != nil {
-					presence, changed, err := s.coordinator.CleanupPresence(r.Context(), workspace, presenceTTL)
-					if err == nil && changed {
-						s.publishPresence(workspace, presence)
-					}
-				} else {
-					s.realtime.cleanupPresence(workspace)
-				}
+				_, _ = s.snapshotPresence(r.Context(), workspace)
 			}
 			// A named event (not a comment): browsers expose it to the page,
 			// which reconnects a stream that stops sending it (a proxy can keep
@@ -1430,7 +1428,15 @@ func (s *server) listPresence(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) snapshotPresence(ctx context.Context, workspace string) ([]domain.Presence, error) {
 	if s.coordinator != nil {
-		return s.coordinator.Presence(ctx, workspace, presenceTTL)
+		roster, changed, err := s.coordinator.CleanupPresence(ctx, workspace, presenceTTL)
+		if err == nil && changed {
+			// A peer can have seen a client that this server never saw.
+			s.realtime.mu.Lock()
+			delete(s.realtime.presenceSignatures, workspace)
+			s.realtime.mu.Unlock()
+			s.publishPresence(workspace, roster)
+		}
+		return roster, err
 	}
 	return s.realtime.snapshotPresence(workspace), nil
 }

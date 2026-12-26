@@ -473,7 +473,7 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		data.IssueReaders = readers.readers
 		data.CollaborationUpdates = collaborationUpdatesLookup(ctx, tx, workspace)
 		commentCount := len(data.Comments[ids[0]])
-		aggregate, err := tx.mutateWithIssueInbox(&data, mutate)
+		aggregate, err := tx.mutateWithIssueInbox(&data, s.releaseLinkCallback(ctx, tx, mutate))
 		data.CollaborationUpdates = nil
 		data.FormerMembers, data.IssueReaders = nil, nil
 		if readers.err != nil {

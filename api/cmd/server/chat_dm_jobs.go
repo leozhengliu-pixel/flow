@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -98,11 +100,14 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 		if chatTickEnding(ctx) {
 			return nil
 		}
-		jobs, err := s.store.ClaimChatJobs(ctx, workspace, chatDMReplyJobKind, 1, time.Now())
+		jobs, closedReply, err := s.store.ClaimChatJobBatch(ctx, workspace, chatDMReplyJobKind, 1, time.Now())
 		if err != nil {
 			return err
 		}
 		if len(jobs) == 0 {
+			if closedReply {
+				continue
+			}
 			return nil
 		}
 		job := jobs[0]
@@ -156,12 +161,12 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 					errors.As(err, &platform)
 					status, message = "pending", "DM reply delivery failed"
 					var withinWindow bool
-					runAt, withinWindow = progress.nextAttempt(15*time.Second, platform)
+					runAt, withinWindow = progress.nextAttempt(time.Now(), 15*time.Second, platform)
 					// Once the reply has a card ID, retries update it in place.
 					if lease.payload.CardID == "" && !withinWindow {
 						platform = &chatPlatformError{WindowExpired: true}
 					}
-					if lease.payload.CardID == "" && chatJobFinal(err, lease.job) || platform != nil && platform.WindowExpired {
+					if chatJobFinal(err, lease.job) || platform != nil && platform.WindowExpired {
 						status = "failed"
 					}
 					if platform != nil && (platform.WindowExpired || platform.SendTimedOut) {
@@ -171,7 +176,8 @@ func (s *server) startChatDMReplyJobs(ctx context.Context, workspace string) err
 				if finishErr := s.store.FinishChatJob(runCtx, lease.job, status, runAt, message); finishErr != nil {
 					log.Printf("Chat DM reply completion: %v", finishErr)
 				} else {
-					if status == "completed" || lease.payload.Final != nil || !lease.payload.Started {
+					// Only a pending retry can resume an unfinished run.
+					if status != "pending" || lease.payload.Final != nil || !lease.payload.Started {
 						_ = s.store.ReleaseChatReplyLeases(runCtx, lease.job)
 					}
 					if platform != nil && !platform.Retryable || err == nil && progress.sent {
@@ -229,6 +235,22 @@ func (s *server) processChatDMReplyJob(l *chatDMReplyLease) error {
 		return s.chatDMDeliverReplyFinal(l, dm, chatDMReplyView{Status: "stopped", Failure: chatDMText(dm.zh, "This conversation is no longer available here. Open Flow to continue.", "此对话已无法在这里继续，请在 Flow 中打开。")})
 	}
 	if p.Final != nil {
+		if workerChatMessage(p.MessageID) {
+			read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, false)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			current := false
+			if read != nil {
+				current = read.Session.ID == p.SessionID && slices.ContainsFunc(read.Session.Messages, func(message domain.AgentMessage) bool {
+					return message.ID == p.MessageID && message.Role == "assistant" && message.Status != agentMessageStreaming
+				})
+				read.Close()
+			}
+			if !current {
+				return s.chatDMDeliverReplyFinal(l, dm, chatDMReplyView{Status: "stopped"})
+			}
+		}
 		return s.chatDMDeliverReplyFinal(l, dm, *p.Final)
 	}
 	if p.Started {
@@ -329,47 +351,66 @@ func (s *server) chatDMResumeWorkerReply(l *chatDMReplyLease, dm chatDMRequest, 
 	defer ticker.Stop()
 	seen := map[string]bool{}
 	for {
-		data, ok := s.store.WorkspaceMetadataFields(p.Workspace, "agentSessions")
-		if !ok {
-			l.cancel()
-			return errNotFound
+		read, err := s.store.ReadAgentConversation(l.ctx, p.Workspace, p.UserID, p.SessionID, true)
+		if errors.Is(err, sql.ErrNoRows) {
+			goto stopped
 		}
-		for _, session := range data.AgentSessions {
-			if session.ID != p.SessionID || session.UserID != p.UserID {
-				continue
-			}
-			loaded, err := s.store.LoadAgentSessionBodies(l.ctx, p.Workspace, session)
-			if err != nil {
-				l.cancel()
-				return err
-			}
+		if err != nil {
+			l.cancel()
+			return err
+		}
+		if loaded := read.Session; loaded.ID == p.SessionID {
 			for _, message := range loaded.Messages {
 				if message.ID != p.MessageID {
 					continue
 				}
-				view := chatDMFinalView(domain.AgentSession{Messages: []domain.AgentMessage{message}}, dm.zh)
-				r.mu.Lock()
-				r.text, r.steps, r.slug = view.Text, view.Steps, loaded.SlugID
-				for _, part := range message.Parts {
-					if call := part.ToolCall; call != nil && call.ApprovalID != "" && !seen[call.ApprovalID] && part.Status == "pending" {
-						seen[call.ApprovalID] = true
-						r.approvals = append(r.approvals, chatDMApprovalRequest{ID: call.ApprovalID, Label: chatDMToolLabel(call), Preview: chatDMApprovalPreview(call, dm.zh)})
+				matched := domain.AgentSession{Messages: []domain.AgentMessage{message}}
+				view := chatDMFinalView(matched, dm.zh)
+				settled := message.Status != agentMessageStreaming
+				if !settled {
+					// Only display data survives a streaming poll.
+					view.Text = strings.Clone(chatTruncateText(view.Text, 12000))
+					for i, step := range view.Steps {
+						view.Steps[i] = chatDMStep{Label: strings.Clone(chatTruncateText(step.Label, 2048)), Status: strings.Clone(step.Status)}
 					}
 				}
-				settled := message.Status != agentMessageStreaming
+				r.mu.Lock()
+				r.text, r.steps, r.slug = view.Text, view.Steps, strings.Clone(loaded.SlugID)
+				for _, part := range message.Parts {
+					if call := part.ToolCall; call != nil && call.ApprovalID != "" && !seen[call.ApprovalID] && part.Status == "pending" {
+						id := strings.Clone(call.ApprovalID)
+						seen[id] = true
+						r.approvals = append(r.approvals, chatDMApprovalRequest{ID: id, Label: strings.Clone(chatTruncateText(chatDMToolLabel(call), 2048)), Preview: strings.Clone(chatDMApprovalPreview(call, dm.zh))})
+					}
+				}
 				if settled {
-					r.final, r.finished = &loaded, true
+					r.final, r.finished = &matched, true
 				}
 				r.mu.Unlock()
 				r.poke()
 				if settled {
+					if !registerRequestReadClose(l.ctx, read.Close) {
+						<-done
+						read.Close()
+					}
 					return nil
 				}
+				read.Close()
 				if run, info, ok := s.workerChatRunOf(l.ctx, p.Workspace, p.SessionID, p.MessageID); ok {
 					s.expireWorkerChatRun(l.ctx, run, info, time.Now())
 				}
+				goto wait
 			}
 		}
+		read.Close()
+	stopped:
+		r.mu.Lock()
+		r.finished, r.text, r.steps, r.sessionID = true, "", nil, ""
+		r.slug, r.approvals = "", nil
+		r.mu.Unlock()
+		r.poke()
+		return nil
+	wait:
 		select {
 		case <-l.ctx.Done():
 			return l.ctx.Err()

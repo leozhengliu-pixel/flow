@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -23,6 +24,8 @@ func (s *server) notificationEmailItem(data *domain.Bootstrap, key string, notif
 	return item, err
 }
 
+var errReviewUnavailable = errors.New("review is unavailable")
+
 // notificationSummary is a notification's linked title and line, shared by
 // email and personal chat messages. root is the workspace's app URL.
 func notificationSummary(data *domain.Bootstrap, root string, notification domain.Notification) (notificationEmailItem, error) {
@@ -32,7 +35,7 @@ func notificationSummary(data *domain.Bootstrap, root string, notification domai
 	case notification.ReviewID != "":
 		review, err := reviewByID(*data, notification.ReviewID)
 		if err != nil {
-			return item, fmt.Errorf("review is unavailable")
+			return item, errReviewUnavailable
 		}
 		item.Title, item.URL, item.Line = review.Title, root+"/review/"+url.PathEscape(review.SlugID), actor+" updated the review"
 	case notification.Title != "" && notification.IssueID == "":
@@ -114,14 +117,18 @@ func (m *smtpMailer) notificationMessage(to, key, subject string, items []notifi
 	return mailMessage{To: to, Subject: headerText(subject), Text: text.String(), HTML: html, ListUnsubscribe: settings}, nil
 }
 
-func (m *smtpMailer) sendNotificationEmail(ctx context.Context, claimedAt time.Time, to, key, subject string, items []notificationEmailItem, hidden bool) error {
-	message, err := m.notificationMessage(to, key, subject, items, hidden)
-	if err != nil {
-		return err
-	}
+func (s *server) sendNotificationEmail(ctx context.Context, claimedAt time.Time, to, key, subject string, items []notificationEmailItem, installedHidden bool) error {
 	// Include preparation time so even the first claim in a digest has
 	// time to save its result before the one-minute recovery check.
 	ctx, cancel := context.WithDeadline(ctx, claimedAt.Add(smtpTimeout))
 	defer cancel()
-	return m.deliver(ctx, message)
+	hidden, err := s.store.NotificationEmailContentHidden(ctx, key, installedHidden)
+	if err != nil {
+		return &notificationAccessError{err}
+	}
+	message, err := s.mailer.notificationMessage(to, key, subject, items, hidden)
+	if err != nil {
+		return err
+	}
+	return s.mailer.deliver(ctx, message)
 }

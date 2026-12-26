@@ -1,9 +1,15 @@
+import { translateToChinese } from '@/i18n/translate'
+import { toast } from './toast'
+import { ApiError, currentWriteSession, sessionWrite } from './api-client'
+import { allSaved, registerSessionEditor } from './session-cache-registry'
+
 /** Coalesces saves requested while the current save is in flight. */
 export function createSerialSave() {
+  const session = currentWriteSession()
   let pending: Promise<void> | undefined
   let queued: (() => Promise<void>) | undefined
   return (save: () => Promise<void>) => {
-    queued = save
+    queued = sessionWrite(save, session)
     pending ??= Promise.resolve().then(async () => {
       try {
         while (queued) {
@@ -27,16 +33,47 @@ export function createSerialSave() {
 }
 
 const documentWrites = new Map<string, Promise<unknown>>()
+registerSessionEditor(() => allSaved(documentWrites.values()), () => documentWrites.clear(), undefined, () => documentWrites.size > 0)
 
 // A title edit, a body save, and a save from a remounted editor can all use
 // the same document. Preserve their order even when one request fails.
 export function enqueueDocumentWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
   const current = documentWrites.get(id)
-  const pending = (current ?? Promise.resolve()).catch(() => undefined).then(write)
+  const pending = (current ?? Promise.resolve()).catch(() => undefined).then(sessionWrite(write))
   documentWrites.set(id, pending)
   const clear = () => {
     if (documentWrites.get(id) === pending) documentWrites.delete(id)
   }
   void pending.then(clear, clear)
   return pending
+}
+
+// The timer and sign-out share one save, including a save already in flight.
+export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0) {
+  let cancelled = false
+  const send = sessionWrite(async () => { if (!cancelled) return save() })
+  let pending: Promise<unknown> | undefined
+  let warning: string | number | undefined
+  const clear = () => {
+    window.clearTimeout(timer)
+    if (warning !== undefined) toast.dismiss(warning)
+  }
+  const flush = (): Promise<unknown> => {
+    clear()
+    return pending ??= send().catch(error => {
+      if (cancelled || !(error instanceof ApiError && error.status === 503)) throw error
+      pending = undefined
+      const t = document.documentElement.dataset.locale === 'zh-CN' ? translateToChinese : (text: string) => text
+      warning = toast.error(t('Could not save your changes'), {
+        id: crypto.randomUUID(), duration: Infinity, button: { label: t('Retry'), onClick: run },
+      })
+      return false
+    }).finally(() => { if (pending || cancelled) unregister() })
+  }
+  const cancel = () => { cancelled = true; clear(); if (!pending) unregister() }
+  const unregister = registerSessionEditor(flush, cancel, undefined, () => true)
+  const run = () => void flush().catch(() => undefined)
+  const timer = delay ? window.setTimeout(run, delay) : undefined
+  if (!delay) run()
+  return cancel
 }

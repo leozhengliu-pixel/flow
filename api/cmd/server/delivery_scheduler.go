@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -74,8 +75,117 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 	}
 }
 
+// Check the catalog outside the owner lock and leave replacements alone.
+func pruneAbsent[V comparable](mu *sync.Mutex, entries *map[string]V, absent func(string) bool, remove func(string)) {
+	mu.Lock()
+	candidates := maps.Clone(*entries)
+	mu.Unlock()
+	for key, previous := range candidates {
+		if absent(key) {
+			mu.Lock()
+			if current, ok := (*entries)[key]; ok && current == previous {
+				remove(key)
+			}
+			mu.Unlock()
+		}
+	}
+}
+
+// Every replica retires local state, even when another owns the delivery pass.
+func (s *server) pruneWorkspaceState() {
+	s.deliverySchedulerMu.Lock()
+	for key, value := range s.webhookReconciles.Range {
+		item := value.(*applicationReconcile)
+		if !item.waiting.Load() && time.Since(item.started) >= applicationMemberPause {
+			s.webhookReconciles.Delete(key)
+		}
+	}
+	s.deliverySchedulerMu.Unlock()
+	s.pruneAbsentWorkspaceState(s.store.WorkspaceAbsent)
+}
+
+func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
+	v := &s.workspaceVersions
+	pruneAbsent(&v.mu, &v.applied, absent, func(key string) { delete(v.applied, key) })
+	for key := range s.coverageLogs.Range {
+		if absent(key.([2]string)[1]) {
+			s.coverageLogs.Delete(key)
+		}
+	}
+	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
+		for key, previous := range entries.Range {
+			if absent(key.(string)) {
+				entries.CompareAndDelete(key, previous)
+			}
+		}
+	}
+	h := s.realtime
+	if h == nil {
+		return
+	}
+	pruneAbsent(&h.rules.mu, &h.rules.entries, absent, func(key string) {
+		select {
+		case <-h.rules.entries[key].ready:
+			delete(h.rules.entries, key)
+		default:
+		}
+	})
+	now := time.Now()
+	h.presenceMu.Lock()
+	maps.DeleteFunc(h.presenceCleanups, func(_ string, last time.Time) bool { return now.Sub(last) > presenceTTL })
+	maps.DeleteFunc(h.presenceBroadcasts, func(_ string, b *presenceBroadcastState) bool {
+		return b.timer == nil && now.Sub(b.last) > max(presenceTTL, h.presenceInterval)
+	})
+	h.presenceMu.Unlock()
+	pruneAbsent(&h.mu, &h.order, absent, func(key string) {
+		if len(h.subscribers[key]) == 0 && len(h.sockets[key]) == 0 {
+			h.clearReplayLocked(key)
+		}
+	})
+	pruneAbsent(&h.mu, &h.presenceSignatures, absent, func(key string) {
+		if len(h.subscribers[key]) == 0 {
+			delete(h.presenceSignatures, key)
+		}
+	})
+	// Active streams expire clients on heartbeat and publish the change.
+	h.mu.Lock()
+	keys := slices.Collect(maps.Keys(h.presence))
+	h.mu.Unlock()
+	for _, key := range keys {
+		h.mu.Lock()
+		roster := h.presence[key]
+		if len(h.subscribers[key]) == 0 {
+			maps.DeleteFunc(roster, func(_ string, p domain.Presence) bool { return now.Sub(p.LastSeenAt) > presenceTTL })
+			if len(roster) == 0 {
+				delete(h.presence, key)
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
-	s.applicationGrants.expire(time.Now())
+	now := time.Now()
+	if last := s.workspaceLastSweep.Load(); now.Unix()-last >= 60 && s.workspaceLastSweep.CompareAndSwap(last, now.Unix()) {
+		s.pruneWorkspaceState()
+	}
+	s.applicationGrants.expire(now)
+	for key, entry := range memberDirectories.Range {
+		if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+			memberDirectories.Delete(key)
+		}
+	}
+	for key, at := range s.triageUpgrades.Range {
+		if now.Sub(at.(time.Time)) >= triageAIUpgradeRetry {
+			s.triageUpgrades.CompareAndDelete(key, at)
+		}
+	}
+	loopGuards.mu.Lock()
+	maps.DeleteFunc(loopGuards.recent, func(_ string, at time.Time) bool { return !loopEventCooling(true, now, at) })
+	loopGuards.mu.Unlock()
+	chatJSAPITickets.Lock()
+	maps.DeleteFunc(chatJSAPITickets.items, func(_ string, t chatCachedToken) bool { return !now.Before(t.ExpiresAt) })
+	chatJSAPITickets.Unlock()
 	run := func() error { return s.processDueDeliveries(ctx, time.Now().UTC()) }
 	if s.coordinator == nil {
 		return run()
@@ -83,6 +193,9 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	_, err := s.coordinator.WithLeaderLock(ctx, "delivery-scheduler", run)
 	return err
 }
+
+// Allow time for worker shutdown after the import deadline.
+const importRecoveryTimeout = importTimeout + 5*time.Minute
 
 func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error {
 	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
@@ -96,8 +209,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 	}
 	var sweepErr error
 	keys := s.store.WorkspaceKeys()
+	var cursors, nextCursors map[string]*store.ImportRecoveryCursor
 	// The first tick after startup also runs the minute pass.
 	if sweepSettings {
+		if current := s.importCursors.Load(); current != nil {
+			cursors = *current
+		}
+		nextCursors = make(map[string]*store.ImportRecoveryCursor)
 		jobs, next, err := s.store.DueExports(ctx, keys, now.Add(-2*time.Minute), s.exportCursor.Load())
 		if err != nil {
 			sweepErr = err
@@ -114,6 +232,13 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
 		if sweepSettings {
+			next, err := s.store.FailInterruptedImport(ctx, key, now.Add(-importRecoveryTimeout), cursors[key])
+			if next != nil {
+				nextCursors[key] = next
+			}
+			if err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+				sweepErr = errors.Join(sweepErr, err)
+			}
 			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}
@@ -169,6 +294,9 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 		}
 		s.coveredWorkspacePassed("Delivery scheduler", key)
 	}
+	if sweepSettings {
+		s.importCursors.Store(&nextCursors)
+	}
 	return sweepErr
 }
 
@@ -197,6 +325,12 @@ func (s *server) runChatWorkerTick(ctx context.Context, tick func(context.Contex
 	if err != nil {
 		return err
 	}
+	s.chatInterrupted.Range(func(key, _ any) bool {
+		if !slices.Contains(keys, key.(string)) {
+			s.chatInterrupted.Delete(key)
+		}
+		return true
+	})
 	s.sweepChatIntegrations(ctx, keys, tick)
 	return nil
 }

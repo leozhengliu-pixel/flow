@@ -102,3 +102,25 @@ func TestIssueParentChangeLocksOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchReparentRejectsDeepCycle(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	workspace := f.data.Workspace.URLKey
+	var root, parent string
+	for _, title := range []string{"Root", "Second", "Third", "Fourth", "Fifth"} {
+		input := map[string]any{"title": title, "teamId": f.data.Teams[0].ID}
+		if parent != "" {
+			input["parentId"] = parent
+		}
+		parent = authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", input, workspace, http.StatusCreated).ID
+		if root == "" {
+			root = parent
+		}
+	}
+	result := authRequest[map[string]any](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records/batch", map[string]any{
+		"issueIds": []string{root}, "update": map[string]string{"parentId": parent},
+	}, workspace, http.StatusBadRequest)
+	if message, _ := result["error"].(string); !strings.Contains(message, "cycle") {
+		t.Fatalf("expected cycle error, got %v", result)
+	}
+}

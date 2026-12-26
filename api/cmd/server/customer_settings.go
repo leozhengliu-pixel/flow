@@ -75,6 +75,7 @@ func (s *server) allowManualCustomerEdit(w http.ResponseWriter, r *http.Request)
 	}
 	data, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "featureSettings"}}})
 	if err != nil {
+		markCreateReceiptRefused(w)
 		issueRecordsError(w, err)
 		return false
 	}

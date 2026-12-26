@@ -132,7 +132,10 @@ func (s *server) agentRuntimeRun(allowToken bool, handler func(http.ResponseWrit
 			writeReceiverFailure(w, err, "agent run could not be read")
 			return
 		}
-		if run.LeaseOwner != caller.worker || !store.AgentRunHeld(run.Status) {
+		// Older workers omit the attempt. Run tokens carry the claim read at authentication.
+		attempt := r.Header.Get("Flow-Run-Attempt")
+		if run.LeaseOwner != caller.worker || !store.AgentRunHeld(run.Status) ||
+			attempt != "" && attempt != strconv.Itoa(run.Attempts) || caller.grant != nil && caller.grant.run.Attempts != run.Attempts {
 			writeError(w, http.StatusConflict, "This worker does not hold the run")
 			return
 		}
@@ -271,7 +274,7 @@ func (s *server) watchAgentRunCancels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) heartbeatAgentRun(w http.ResponseWriter, r *http.Request, caller agentRuntimeCaller, run store.AgentRun) {
-	run, err := s.store.HeartbeatAgentRun(r.Context(), run.ID, caller.worker, agentRuntimeLease, time.Now())
+	run, err := s.store.HeartbeatAgentRunAttempt(r.Context(), run, agentRuntimeLease, time.Now())
 	if errors.Is(err, store.ErrAgentRunLeaseLost) {
 		writeError(w, http.StatusConflict, "This worker does not hold the run")
 		return
@@ -305,15 +308,14 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		return
 	}
 	chat, isChat := workerChatInfo(run)
-	if isChat && slices.Contains([]string{store.AgentRunDone, store.AgentRunFailed, store.AgentRunCanceled, store.AgentRunAwaiting, store.AgentRunInterrupted}, input.Status) {
-		// The reply is saved in its final form before the run ends (a reply the worker did not finish).
+	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}, time.Now())
+	if err == nil && isChat {
 		s.settleWorkerChatRun(r.Context(), run, chat, input.Status, input.Error)
 	}
-	if info, loop := workerLoopInfo(run); loop && slices.Contains([]string{store.AgentRunDone, store.AgentRunFailed, store.AgentRunCanceled, store.AgentRunInterrupted}, input.Status) {
+	if info, loop := workerLoopInfo(run); err == nil && loop && input.Status != store.AgentRunAwaiting {
 		// The loop run ends with its run (agent_worker_loop.go).
 		s.finishWorkerLoopRun(r.Context(), run, info, input.Status, input.Error)
 	}
-	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, store.AgentRunResult{Status: input.Status, Error: input.Error, Usage: input.Usage}, time.Now())
 	if err == nil {
 		agentRunElicitationLogs.Delete(run.ID)
 		if isChat && run.Status == store.AgentRunAwaiting {
@@ -422,7 +424,7 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 				writeError(w, status, detail)
 				return
 			}
-			writeError(w, http.StatusConflict, "the run's application or requester no longer has access to the session")
+			writeError(w, http.StatusForbidden, "the run's application or requester no longer has access to the session")
 			return
 		}
 		// A connector discovery failure is told to the model as the in-process agent tells it.
@@ -447,7 +449,12 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		// A chat reply: the prompt was rendered when the message was sent, in the owner's request
 		// (agent_worker_chat.go); a resume continues from the suspended state instead.
 		response["chat"] = info
-		if raw, found, err := s.store.AgentRunKey(r.Context(), run.ID, workerChatContextKey); err == nil && found {
+		if raw, found, err := s.store.AgentRunKey(r.Context(), run.ID, workerChatContextKey); err != nil {
+			if !writeStoreReadUnavailable(w, err) {
+				writeReceiverFailure(w, err, "the run's prompt could not be read")
+			}
+			return
+		} else if found {
 			var prompt agentRunPromptContext
 			if json.Unmarshal(raw, &prompt) == nil {
 				s.inlineAgentRunImages(r.Context(), &prompt)

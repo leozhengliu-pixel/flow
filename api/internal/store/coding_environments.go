@@ -199,6 +199,15 @@ func activeRepoKeyValue(environment domain.CodingEnvironment) any {
 // CreateCodingEnvironment validates and inserts an environment. It returns
 // domain.ErrCodingRepoInUse when the repository already has an active environment.
 func (s *SQLiteStore) CreateCodingEnvironment(ctx context.Context, environment domain.CodingEnvironment) (domain.CodingEnvironment, error) {
+	return s.CreateCodingEnvironmentWithSecrets(ctx, environment, nil)
+}
+
+// CreateCodingEnvironmentWithSecrets saves the environment and all initial
+// secrets together. Only the secret names and creation details are returned.
+func (s *SQLiteStore) CreateCodingEnvironmentWithSecrets(ctx context.Context, environment domain.CodingEnvironment, secrets []domain.CodingEnvVar) (domain.CodingEnvironment, error) {
+	if len(secrets) > codingenv.EnvironmentSecretsMax {
+		return domain.CodingEnvironment{}, fmt.Errorf("%w: at most %d secrets per environment", codingenv.ErrInvalidEnvironment, codingenv.EnvironmentSecretsMax)
+	}
 	if strings.TrimSpace(environment.WorkspaceKey) == "" {
 		return domain.CodingEnvironment{}, fmt.Errorf("%w: workspace is required", codingenv.ErrInvalidEnvironment)
 	}
@@ -216,7 +225,15 @@ func (s *SQLiteStore) CreateCodingEnvironment(ctx context.Context, environment d
 		environment.CreatedAt = now
 	}
 	environment.UpdatedAt, environment.Version, environment.PendingProposal = now, 1, nil
-	if err := s.insertCodingEnvironment(ctx, s.db, environment); err != nil {
+	if len(secrets) == 0 {
+		if err := s.insertCodingEnvironment(ctx, s.db, environment); err != nil {
+			return domain.CodingEnvironment{}, err
+		}
+	} else if err := s.insertCodingEnvironmentWithSecrets(ctx, environment, secrets); err != nil {
+		// The transaction has rolled back. An unconfirmed COMMIT is not a lock refusal.
+		if IsDatabaseLockConflict(err) {
+			return domain.CodingEnvironment{}, errors.Join(ErrDatabaseWriteBusy, err)
+		}
 		return domain.CodingEnvironment{}, err
 	}
 	return s.CodingEnvironment(ctx, environment.WorkspaceKey, environment.ID)
@@ -227,15 +244,46 @@ type codingExecer interface {
 }
 
 func (s *SQLiteStore) insertCodingEnvironment(ctx context.Context, db codingExecer, environment domain.CodingEnvironment) error {
+	return s.codingEnvironmentInsertError(ctx, environment.ID, insertCodingEnvironmentRow(ctx, db, environment))
+}
+
+func (s *SQLiteStore) insertCodingEnvironmentWithSecrets(ctx context.Context, environment domain.CodingEnvironment, secrets []domain.CodingEnvVar) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertCodingEnvironmentRow(ctx, tx, environment); err != nil {
+		// Release the connection before checking which unique key conflicted.
+		tx.Rollback()
+		return s.codingEnvironmentInsertError(ctx, environment.ID, err)
+	}
+	for _, secret := range secrets {
+		name := strings.TrimSpace(secret.Name)
+		if err := codingenv.ValidateSecret(name, secret.Value); err != nil {
+			return err
+		}
+		if err := insertCodingSecret(ctx, tx, environment.WorkspaceKey, environment.ID, name, secret.Value, environment.CreatedBy); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func insertCodingEnvironmentRow(ctx context.Context, db codingExecer, environment domain.CodingEnvironment) error {
 	data, err := encodeCodingEnvironment(environment)
 	if err != nil {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `INSERT INTO coding_environments(id,workspace_key,name,code_host,host_name,repository,active_repo_key,archived_at,version,data,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		environment.ID, environment.WorkspaceKey, environment.Name, environment.CodeHost, environment.HostName, environment.Repository, activeRepoKeyValue(environment), codingMillisPtr(environment.ArchivedAt), environment.Version, data, environment.CreatedAt.UnixMilli(), environment.UpdatedAt.UnixMilli())
+	return err
+}
+
+func (s *SQLiteStore) codingEnvironmentInsertError(ctx context.Context, id string, err error) error {
 	if isCodingUniqueViolation(err) {
 		var exists int
-		if s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coding_environments WHERE id=?`, environment.ID).Scan(&exists) == nil && exists > 0 {
+		if s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coding_environments WHERE id=?`, id).Scan(&exists) == nil && exists > 0 {
 			return fmt.Errorf("%w: an environment with this id already exists", domain.ErrCodingVersionConflict)
 		}
 		return domain.ErrCodingRepoInUse
@@ -511,6 +559,10 @@ func (s *SQLiteStore) PutCodingEnvironmentSecret(ctx context.Context, workspaceK
 	if count >= codingenv.EnvironmentSecretsMax {
 		return fmt.Errorf("%w: at most %d secrets per environment", codingenv.ErrInvalidEnvironment, codingenv.EnvironmentSecretsMax)
 	}
+	return insertCodingSecret(ctx, s.db, workspaceKey, environmentID, name, value, createdBy)
+}
+
+func insertCodingSecret(ctx context.Context, db codingExecer, workspaceKey, environmentID, name, value, createdBy string) error {
 	aead, err := codingCipher()
 	if err != nil {
 		return err
@@ -520,7 +572,7 @@ func (s *SQLiteStore) PutCodingEnvironmentSecret(ctx context.Context, workspaceK
 		return err
 	}
 	sealed := aead.Seal(nonce, nonce, []byte(value), codingSecretAAD(environmentID, name))
-	_, err = s.db.ExecContext(ctx, `INSERT INTO coding_environment_secrets(environment_id,name,workspace_key,ciphertext,created_by,created_at) VALUES(?,?,?,?,?,?)`, environmentID, name, workspaceKey, sealed, createdBy, time.Now().UnixMilli())
+	_, err = db.ExecContext(ctx, `INSERT INTO coding_environment_secrets(environment_id,name,workspace_key,ciphertext,created_by,created_at) VALUES(?,?,?,?,?,?)`, environmentID, name, workspaceKey, sealed, createdBy, time.Now().UnixMilli())
 	if isCodingUniqueViolation(err) {
 		return domain.ErrCodingSecretExists
 	}

@@ -77,6 +77,13 @@ func directoryWaitReason(s *server, _ *http.Request) string {
 	return ""
 }
 
+func accountSettingsWaitReason(s *server, r *http.Request) string {
+	if !s.store.SmallRecordWritesEnabled() || !inferredAccountWorkspace(r) {
+		return waitAccount.reason
+	}
+	return ""
+}
+
 func projectProgressWaitReason(s *server, r *http.Request) string {
 	if s.authDisabled || !projectProgressHistoryRead(r) {
 		return "only authenticated project progress reads share the authorization snapshot"
@@ -283,7 +290,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/account/identities/link/{provider}/start":      waitAccount,
 	"GET /api/account/passkeys":                              waitAccount,
 	"GET /api/account/sessions":                              waitAccount,
-	"GET /api/account/settings":                              waitAccount,
+	"GET /api/account/settings":                              {mode: snapshotOnly, waitIf: accountSettingsWaitReason},
 	"GET /api/account/signing-key":                           waitAccount,
 
 	"GET /.well-known/oauth-app-manifest.schema.json":               waitPublic,

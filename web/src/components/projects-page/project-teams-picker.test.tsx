@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { I18nProvider } from '@/i18n/i18n'
 import { ProjectTeamsPicker } from './project-teams-picker'
 import { PeopleProvider } from '@/components/property/people-provider'
@@ -242,17 +243,34 @@ describe('ProjectTeamsPicker', () => {
     await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Teams' })).not.toBeInTheDocument())
   })
 
+  it('keeps a newer focus choice in the lead team submenu', async () => {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    render(<Harness initial={['alpha', 'beta']} onChange={vi.fn()}/>)
+    await user.click(screen.getByRole('combobox', { name: 'Change project teams' }))
+    nextFrame()
+    await user.keyboard('{ArrowRight}')
+    const search = await screen.findByPlaceholderText('Change lead team…')
+    const other = within(search.closest<HTMLElement>('[role=dialog]')!).getAllByRole('option')[1]
+    other.focus()
+    nextFrame()
+    expect(other).toHaveFocus()
+  })
+
   it('opens the lead team submenu from the keyboard and picks a lead team with Enter', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()
     const onChange = vi.fn()
     render(<Harness initial={['alpha', 'beta']} onChange={onChange}/>)
     await user.click(screen.getByRole('combobox', { name: 'Change project teams' }))
     // The search takes focus on the next frame; keys typed before that reach the trigger.
-    await waitFor(() => expect(screen.getByPlaceholderText('Change teams…')).toHaveFocus())
+    nextFrame()
+    expect(screen.getByPlaceholderText('Change teams…')).toHaveFocus()
     // The lead row is highlighted first: ArrowRight opens its submenu and focuses the search.
     await user.keyboard('{ArrowRight}')
     const search = await screen.findByPlaceholderText('Change lead team…')
-    await waitFor(() => expect(search).toHaveFocus())
+    nextFrame()
+    expect(search).toHaveFocus()
     await user.keyboard('{ArrowDown}{Enter}')
     expect(onChange).toHaveBeenCalledWith(['beta', 'alpha'])
   })

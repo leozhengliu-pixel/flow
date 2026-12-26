@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -33,7 +32,7 @@ func (s *server) recordCreatedTeamMemberAudit(ctx context.Context, workspace str
 	names := s.teamMemberNames(ctx, workspace)
 	defer names.closeUnscoped()
 	if names.err != nil {
-		log.Printf("team member audit names workspace=%s: %v", workspace, names.err)
+		s.memberWebhookAuditFailed(workspace, "team member audit names", names.err)
 		return
 	}
 	names.decorate(changes)
@@ -43,6 +42,6 @@ func (s *server) recordCreatedTeamMemberAudit(ctx context.Context, workspace str
 		return nil
 	})
 	if err != nil {
-		log.Printf("team member audit workspace=%s: %v", workspace, err)
+		s.memberWebhookAuditFailed(workspace, "team member audit", err)
 	}
 }

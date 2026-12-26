@@ -332,7 +332,10 @@ func TestApplicationWebhookClients(t *testing.T) {
 	var want string
 	for _, source := range []string{"legacy", "warm", "reloaded"} {
 		service := f.service(t, source)
-		registry := service.applicationWebhookClients(t.Context())
+		registry, indexErr := service.applicationWebhookClients(t.Context())
+		if indexErr != nil {
+			t.Fatal(indexErr)
+		}
 		if registry == nil || registry.partial || !registry.configured {
 			t.Fatal(source, "index refused")
 		}
@@ -343,7 +346,7 @@ func TestApplicationWebhookClients(t *testing.T) {
 		}
 		if source == "legacy" {
 			want = got
-			if project(service.oauthApplicationsByClient()) != got {
+			if apps, partial := service.oauthApplicationsByClient(); partial || project(apps) != got {
 				t.Fatal("legacy index changed")
 			}
 			for _, check := range []string{"sw295-index-shared\t[\"sw295-index-shared-1\"", "sw295-index-dup\t[\"sw295-index-dup-b-1\"", "sw295-index-own-0", "sw295-index-own-1"} {

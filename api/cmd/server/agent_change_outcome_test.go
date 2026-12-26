@@ -1,0 +1,491 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+type changeAnswer struct {
+	domain.AgentSession
+	Outcomes map[string]string
+}
+
+type changeRefusal struct {
+	Error   string
+	Current changeAnswer
+}
+
+func TestAgentChangeSavedSteps(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views", map[string]string{"name": "Planning", "scope": "workspace", "resource": "issues"}, workspace, http.StatusCreated)
+	missing := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views", map[string]string{"name": "Archived", "scope": "workspace", "resource": "issues"}, workspace, http.StatusCreated)
+	now := time.Now().UTC()
+	part := func(id, entity string) domain.AgentMessagePart {
+		change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: entity, Undoable: true}
+		return domain.AgentMessagePart{ID: id, Type: "toolCall", ToolCall: &domain.AgentToolCall{ID: id, Name: "save_view", Status: "completed", Arguments: json.RawMessage(`{"name":"Planning"}`), Change: change}}
+	}
+	invalid := part("invalid", "absent")
+	invalid.ToolCall.Change.Action = "updated" // No snapshots to apply.
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{invalid, part("missing", missing.ID), part("saved", view.ID)}}
+	session := domain.AgentSession{ID: "planning", SlugID: "planning", Title: "Planning", UserID: f.data.Viewer.ID, Location: "page", CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{reply}}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), workspace, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/views/"+missing.ID, nil, workspace, http.StatusNoContent)
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	action := chat + "/messages/" + reply.ID
+	var renamed atomic.Bool
+	agentChangeTargetsHook = func() {
+		if renamed.Swap(true) {
+			return
+		}
+		if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), workspace, "agent.session_updated", session.ID, nil, func(data *domain.Bootstrap) error {
+			data.AgentSessions = slices.Clone(data.AgentSessions)
+			for i := range data.AgentSessions {
+				if data.AgentSessions[i].ID == session.ID {
+					data.AgentSessions[i].Title = "New plan"
+					return nil
+				}
+			}
+			return errNotFound
+		}); err != nil {
+			t.Errorf("rename chat: %v", err)
+		}
+	}
+	t.Cleanup(func() { agentChangeTargetsHook = nil })
+	var writes, refusals atomic.Int32
+	var refuse, permanent atomic.Bool
+	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "view.deleted" || event.Type == "view.created" {
+			writes.Add(1)
+			refuse.Store(true)
+		}
+	})
+	repo.SetWriteCommitForTesting(t, false, func() error {
+		if refuse.Load() && (permanent.Load() || refuse.CompareAndSwap(true, false)) {
+			refusals.Add(1)
+			return store.ErrWriteLockBusy
+		}
+		return nil
+	}, nil, false)
+	check := func(result domain.AgentSession, state string) string {
+		t.Helper()
+		if len(result.Messages) != 1 || result.Title != "New plan" {
+			t.Fatal("missing saved reply or title")
+		}
+		parts := agentChangeParts(result.Messages[0])
+		if len(parts) != 3 || parts[0].ToolCall.Change.State != "" || parts[1].ToolCall.Change.State != "" || parts[2].ToolCall.Change.State != state {
+			t.Fatalf("want only the saved step in state %q: %v", state, parts)
+		}
+		return parts[2].ToolCall.Change.EntityID
+	}
+	for i, step := range []struct{ path, state string }{{"/undo", "undone"}, {"/restore", ""}} {
+		refusals.Store(0)
+		result := authRequest[changeAnswer](t, f.admin, http.MethodPost, action+step.path, map[string]any{}, workspace, http.StatusOK)
+		refuse.Store(false)
+		id := check(result.AgentSession, step.state)
+		if i == 0 {
+			if result.Outcomes["invalid"] != "Not saved" || result.Outcomes["saved"] != "Undone" || result.Outcomes["missing"] != "Conflict" {
+				t.Fatalf("partial undo: %v", result.Outcomes)
+			}
+			again := authRequest[changeRefusal](t, f.admin, http.MethodPost, action+step.path, map[string]any{}, workspace, http.StatusConflict)
+			if !strings.Contains(again.Error, "no longer exists") || again.Current.Outcomes["invalid"] != "Not saved" || again.Current.Outcomes["missing"] != "Conflict" || again.Current.Outcomes["saved"] != "Undone" {
+				t.Fatalf("repeat hid the conflict: %q %v", again.Error, again.Current.Outcomes)
+			}
+		} else if result.Outcomes["saved"] != "Restored" {
+			t.Fatalf("restore: %v", result.Outcomes)
+		}
+		if refusals.Load() == 0 || writes.Load() != int32(i+1) || id == "" || i == 1 && id == view.ID {
+			t.Fatalf("step %d: refusals %d writes %d view %q", i, refusals.Load(), writes.Load(), id)
+		}
+		if check(authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, workspace, http.StatusOK), step.state) != id {
+			t.Fatal("reloaded card lost its view")
+		}
+		repeated := authRequest[domain.AgentSession](t, f.admin, http.MethodPost, action+step.path, map[string]any{"partIds": []string{"saved"}}, workspace, http.StatusOK)
+		if check(repeated, step.state) != id || writes.Load() != int32(i+1) {
+			t.Fatal("repeat did not retain the saved step")
+		}
+	}
+	permanent.Store(true)
+	refusals.Store(0)
+	failed := authRequest[changeRefusal](t, f.admin, http.MethodPost, action+"/undo", map[string]any{}, workspace, http.StatusConflict)
+	if writes.Load() != 3 || refusals.Load() < 2 || failed.Current.Outcomes["missing"] != "Not started" || failed.Current.Outcomes["saved"] != failed.Error || !strings.Contains(failed.Error, "may already be undone") {
+		t.Fatalf("card save: %q %v writes %d refusals %d", failed.Error, failed.Current.Outcomes, writes.Load(), refusals.Load())
+	}
+	check(failed.Current.AgentSession, "")
+}
+
+func TestAgentChangeDefaultWorkspace(t *testing.T) {
+	handler, repo := newAgentChangeTestServer(t, func() []scriptedAgentCall {
+		return []scriptedAgentCall{{"save_view", map[string]any{"name": "Planning"}}}
+	})
+	session, reply := runAgentChangeChat(t, handler, "Create a view")
+	view := findAgentChangePart(t, reply, "created", "view")
+	original := repo.DefaultWorkspaceKey()
+	viewer := repo.DefaultViewer()
+	agentChangeTargetsHook = func() {
+		_, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), viewer), "Other workspace", "other-agent-workspace", "us")
+		if err != nil || repo.DefaultWorkspaceKey() == original {
+			t.Errorf("switch default workspace: %v", err)
+		}
+	}
+	t.Cleanup(func() { agentChangeTargetsHook = nil })
+	path := "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+	result := requestJSON[domain.AgentSession](t, handler, http.MethodPost, path, map[string]any{}, http.StatusOK)
+	data, ok := repo.WorkspaceMetadata(original)
+	if !ok || slices.ContainsFunc(data.SavedViews, func(item domain.SavedView) bool { return item.ID == view.ToolCall.Change.EntityID }) {
+		t.Fatal("view still present in the chat's workspace")
+	}
+	if result.ID != session.ID || len(result.Messages) == 0 || findAgentChangePart(t, result.Messages[len(result.Messages)-1], "created", "view").ToolCall.Change.State != "undone" {
+		t.Fatal("missing saved card in original chat")
+	}
+}
+
+func TestAgentChangeLostCommitAnswer(t *testing.T) {
+	handler, repo := newAgentChangeTestServer(t, func() []scriptedAgentCall {
+		return []scriptedAgentCall{{"save_view", map[string]any{"name": "Backlog"}}, {"save_view", map[string]any{"name": "Planning"}}}
+	})
+	session, reply := runAgentChangeChat(t, handler, "Create a view")
+	parts := agentChangeParts(reply)
+	if len(parts) != 2 {
+		t.Fatal("expected two saved views")
+	}
+	view := parts[1]
+	var lost atomic.Bool
+	repo.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		if !lost.Load() {
+			var count int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM domain_events WHERE event_type='view.deleted' AND aggregate_id=?`, view.ToolCall.Change.EntityID).Scan(&count); err != nil {
+				return err
+			}
+			if count == 1 && lost.CompareAndSwap(false, true) {
+				return loseUploadReply(tx)
+			}
+		}
+		return tx.Commit()
+	}, false)
+	path := "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+	result := requestJSON[changeRefusal](t, handler, http.MethodPost, path, map[string]any{}, http.StatusConflict)
+	const warning = "This change may already be undone. Check it first."
+	if !lost.Load() || result.Error != warning || result.Current.Outcomes[view.ID] != warning || result.Current.Outcomes[parts[0].ID] != "Not started" {
+		t.Fatalf("lost commit: %t %q %v", lost.Load(), result.Error, result.Current.Outcomes)
+	}
+	saved := requestJSON[domain.AgentSession](t, handler, http.MethodGet, "/api/agent/sessions/"+session.ID, nil, http.StatusOK)
+	changes := agentChangeParts(saved.Messages[len(saved.Messages)-1])
+	if changes[1].ToolCall.Change.State != "" || changes[1].ToolCall.Change.Undoable || changes[1].ToolCall.Change.Note != warning || changes[0].ToolCall.Change.State != "" {
+		t.Fatal("expected only a warning on the last card")
+	}
+}
+
+func TestAgentChangeSavedWarningOrder(t *testing.T) {
+	for _, action := range []string{"undo", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			handler, repo := newAgentChangeTestServer(t, func() []scriptedAgentCall {
+				return []scriptedAgentCall{
+					{"save_view", map[string]any{"name": "First"}},
+					{"save_view", map[string]any{"name": "Middle"}},
+					{"save_view", map[string]any{"name": "Last"}},
+				}
+			})
+			session, reply := runAgentChangeChat(t, handler, "Create three views")
+			parts := agentChangeParts(reply)
+			if len(parts) != 3 {
+				t.Fatalf("got %d changes", len(parts))
+			}
+			base := "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/"
+			done := "Undone"
+			if action == "restore" {
+				requestJSON[domain.AgentSession](t, handler, http.MethodPost, base+"undo", map[string]any{}, http.StatusOK)
+				done = "Restored"
+			} else {
+				slices.Reverse(parts)
+			}
+			first, middle, last := parts[0].ID, parts[1].ID, parts[2].ID
+			warning := "This change may already be " + strings.ToLower(done) + ". Check it first."
+			ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), repo.DefaultViewer()))
+			if err := repo.MutateWorkspace(ctx, repo.DefaultWorkspaceKey(), "agent.message_changes", session.ID, nil, func(data *domain.Bootstrap) error {
+				current, err := ownedAgentSession(data, session.ID)
+				if err != nil {
+					return err
+				}
+				for _, part := range current.Messages[len(current.Messages)-1].Parts {
+					if part.ID == middle {
+						change := *part.ToolCall.Change
+						change.Undoable, change.Note = false, warning
+						part.ToolCall.Change = &change
+						return nil
+					}
+				}
+				return errNotFound
+			}); err != nil {
+				t.Fatal(err)
+			}
+			result := requestJSON[changeAnswer](t, handler, http.MethodPost, base+action, map[string]any{}, http.StatusOK)
+			if result.Outcomes[first] != done || result.Outcomes[middle] != warning || result.Outcomes[last] != "Not started" {
+				t.Fatalf("execution order: %v", result.Outcomes)
+			}
+			for _, ids := range [][]string{nil, {first, last}} {
+				refusal := requestJSON[changeRefusal](t, handler, http.MethodPost, base+action, map[string]any{"partIds": ids}, http.StatusConflict)
+				if refusal.Error != warning || refusal.Current.Outcomes[last] != "Not started" {
+					t.Fatalf("retry: %q %v", refusal.Error, refusal.Current.Outcomes)
+				}
+			}
+			result = requestJSON[changeAnswer](t, handler, http.MethodPost, base+action, map[string]any{"partIds": []string{last}}, http.StatusOK)
+			if result.Outcomes[last] != done || len(result.Outcomes) != 1 {
+				t.Fatalf("named step: %v", result.Outcomes)
+			}
+		})
+	}
+}
+
+func TestAgentChangeSharedWait(t *testing.T) {
+	repo, err := store.OpenSQLite(filepath.Join(t.TempDir(), "wait.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, admission := store.WithInteractiveWrite(t.Context(), time.Time{}, repo)
+		ctx, _, end := store.WithLegacyViewBusyRecorder(ctx)
+		defer end()
+		admission.NoteQueueWait(time.Now().Add(time.Second - store.InteractiveWriteAdmissionBudget()))
+		s := &server{store: repo, toolCallLimiter: newToolCallLimiter(1)}
+		s.toolCallLimiter.slots <- struct{}{}
+		call := domain.AgentToolCall{Name: "save_view", Arguments: json.RawMessage(`{"name":"Planning"}`), Change: &domain.AgentChange{Action: "created", EntityType: "view", State: "undone"}}
+		start := time.Now()
+		for range 2 {
+			if _, err := s.applyAgentChange(ctx, mcpActor{}, call, false); err == nil {
+				t.Fatal("expected a full tool queue")
+			}
+		}
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("two steps waited %v, want the one second left on the request", elapsed)
+		}
+	})
+}
+
+func TestAgentChangeExactID(t *testing.T) {
+	_, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(title string) domain.Document {
+		return authRequest[domain.Document](t, f.admin, http.MethodPost, f.host.URL+"/api/documents",
+			map[string]string{"title": title, "content": "Draft"}, ws, http.StatusCreated)
+	}
+	original := create("Plan")
+	result, err := f.service.callFlowTool(ctx, actor, "save_document", map[string]any{"id": original.Title, "content": "Published"})
+	if err != nil || result.(map[string]any)["id"] != original.ID {
+		t.Fatalf("edit by title: %v %v", result, err)
+	}
+	if _, err := f.service.callFlowTool(ctx, actor, "delete_document", map[string]any{"id": original.ID}); err != nil {
+		t.Fatal(err)
+	}
+	other := create(original.ID)
+	for _, undo := range []bool{false, true} {
+		change := domain.AgentChange{Action: "updated", EntityType: "document", EntityID: original.ID, Fields: []string{"content"},
+			Before: json.RawMessage(`{"content":"Draft"}`), After: json.RawMessage(`{"content":"Published"}`), Undoable: true}
+		if !undo {
+			change.State = "undone"
+		} else if _, err := f.service.callFlowTool(ctx, actor, "save_document", map[string]any{"id": other.ID, "content": "Published"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.service.applyAgentChange(ctx, actor, domain.AgentToolCall{Name: "save_document", Change: &change}, undo)
+		if _, ok := err.(agentChangeConflict); !ok {
+			t.Errorf("undo=%t: want missing document conflict, got %v", undo, err)
+		}
+		got, err := f.service.callFlowTool(ctx, actor, "get_document", map[string]any{"id": other.ID})
+		want := "Draft"
+		if undo {
+			want = "Published"
+		}
+		if err != nil || strings.TrimSpace(got.(domain.Document).Content) != want {
+			t.Fatalf("undo=%t: expected %q on the other document, got %v %v", undo, want, got, err)
+		}
+	}
+}
+
+func TestAgentChangeKeepSubIssues(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(title string, parent *string) domain.Issue {
+		return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+			domain.IssueCreateInput{Title: title, ParentID: parent, TeamID: f.data.Teams[0].ID}, ws, http.StatusCreated)
+	}
+	parent := create("Parent", nil)
+	child := create("Later child", &parent.ID)
+	grandchild := create("Later grandchild", &child.ID)
+	change := domain.AgentChange{Action: "created", EntityType: "issue", EntityID: parent.ID, Undoable: true}
+	if _, err := f.service.applyAgentChange(ctx, actor, domain.AgentToolCall{Name: "save_issue", Change: &change}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.IssueRecord(t.Context(), ws, parent.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected parent in trash, got %v", err)
+	}
+	if got, err := repo.IssueRecord(t.Context(), ws, child.ID); err != nil || got.ParentID != nil || got.Title != child.Title {
+		t.Fatalf("expected detached child, got parent %v, title %q, err %v", got.ParentID, got.Title, err)
+	}
+	if got, err := repo.IssueRecord(t.Context(), ws, grandchild.ID); err != nil || derefString(got.ParentID) != child.ID {
+		t.Fatalf("expected grandchild under child, got parent %v, err %v", got.ParentID, err)
+	}
+}
+
+func TestAgentChangeRestorePending(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	now := time.Now().UTC()
+	change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: "old-view", State: "undone", Undoable: true, UpdatedAt: &now}
+	call := &domain.AgentToolCall{ID: "call", Name: "save_view", Status: "completed", Arguments: json.RawMessage(`{"name":"Planning"}`), Change: change}
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{{ID: "part", Type: "toolCall", ToolCall: call}}}
+	session := domain.AgentSession{ID: "planning", SlugID: "planning", Title: "Planning", UserID: f.data.Viewer.ID, Location: "page", CreatedAt: now, UpdatedAt: now, Messages: []domain.AgentMessage{reply}}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer)), ws, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var creates, refused atomic.Int32
+	var block atomic.Bool
+	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "view.created" {
+			creates.Add(1)
+		}
+	})
+	block.Store(true)
+	repo.SetWriteCommitForTesting(t, false, func() error {
+		if block.Load() && creates.Load() > 0 {
+			refused.Add(1)
+			return store.ErrWriteLockBusy
+		}
+		return nil
+	}, nil, false)
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	restore := chat + "/messages/" + reply.ID + "/restore"
+	input := map[string]any{"partIds": []string{"part"}}
+	first := authRequest[changeRefusal](t, f.admin, http.MethodPost, restore, input, ws, http.StatusConflict)
+	block.Store(false)
+	if creates.Load() != 1 || refused.Load() < 2 || !strings.Contains(first.Error, "may already be restored") {
+		t.Fatalf("creates %d refused %d error %q", creates.Load(), refused.Load(), first.Error)
+	}
+	reloaded := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK)
+	status, raw := personalDataRequest(t, f.admin, http.MethodPost, restore, input, ws)
+	var again changeRefusal
+	if err := json.Unmarshal(raw, &again); err != nil {
+		t.Fatal(err)
+	}
+	saved := findAgentChangePart(t, reloaded.Messages[0], "created", "view").ToolCall.Change
+	if creates.Load() != 1 || status != http.StatusConflict || saved.Undoable || saved.Note != first.Error || again.Error != first.Error {
+		t.Fatalf("creates %d reloaded %+v retry %q", creates.Load(), saved, again.Error)
+	}
+}
+
+func agentViewChangeReply(t *testing.T) (scalePlatformFixture, *http.Request, domain.AgentSession, domain.AgentMessage) {
+	t.Helper()
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	view := authRequest[domain.SavedView](t, f.admin, http.MethodPost, f.host.URL+"/api/views", map[string]string{"name": "Planning", "scope": "workspace", "resource": "issues"}, ws, http.StatusCreated)
+	now := time.Now().UTC()
+	session := domain.AgentSession{ID: "planning", SlugID: "planning", UserID: f.data.Viewer.ID, Title: "Planning", Location: "page", CreatedAt: now, UpdatedAt: now}
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer}
+	ctx := workspaceFixtureContext(mcpRouteContext(t.Context(), actor))
+	if err := repo.MutateWorkspace(ctx, ws, "agent.session_created", session.ID, nil, func(data *domain.Bootstrap) error {
+		data.AgentSessions = append(slices.Clone(data.AgentSessions), session)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	part := func(id, entity, state string) domain.AgentMessagePart {
+		change := &domain.AgentChange{Action: "created", EntityType: "view", EntityID: entity, State: state, Undoable: true}
+		call := &domain.AgentToolCall{ID: id, Name: "save_view", Status: "completed", Arguments: json.RawMessage(`{"name":"Planning"}`), Change: change}
+		return domain.AgentMessagePart{ID: id, Type: "toolCall", Status: "completed", ToolCall: call}
+	}
+	reply := domain.AgentMessage{ID: "reply", Role: "assistant", CreatedAt: now, Parts: []domain.AgentMessagePart{part("saved", view.ID, ""), part("removed", "former-view", "undone")}}
+	return f, (&http.Request{}).WithContext(withAgentReplyFields(ctx)), session, reply
+}
+
+func TestAgentChangeStreamingReply(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	ws := f.data.Workspace.URLKey
+	live := f.service.startAgentLiveReply(r, session.ID, session.UserID, reply.ID, reply.CreatedAt)
+	defer live.release()
+	snapshot := reply
+	snapshot.Status, snapshot.UpdatedAt = agentMessageStreaming, &reply.CreatedAt
+	live.write(snapshot)
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	stored := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK)
+	if len(stored.Messages) != 1 || stored.Messages[0].Status != agentMessageStreaming || len(agentChangeParts(stored.Messages[0])) != 2 {
+		t.Fatal("expected two saved changes on a streaming reply")
+	}
+	var writes atomic.Int32
+	f.service.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "view.deleted" || event.Type == "view.created" || event.Type == "agent.message_changes" {
+			writes.Add(1)
+		}
+	})
+	base := chat + "/messages/" + reply.ID + "/"
+	for _, step := range []struct{ action, part string }{{"undo", "saved"}, {"restore", "removed"}} {
+		status, raw := personalDataRequest(t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": []string{step.part}}, ws)
+		var refusal changeRefusal
+		if json.Unmarshal(raw, &refusal) != nil || status != http.StatusConflict || refusal.Error != "Wait for the reply to finish before using Undo or Restore." || writes.Load() != 0 {
+			t.Errorf("%s during reply: status %d, message %q, writes %d", step.action, status, refusal.Error, writes.Load())
+		}
+	}
+	if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ action, want string }{{"undo", "Undone"}, {"restore", "Restored"}} {
+		result := authRequest[changeAnswer](t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": []string{"saved"}}, ws, http.StatusOK)
+		if result.Outcomes["saved"] != step.want {
+			t.Fatalf("%s after completion: %v", step.action, result.Outcomes)
+		}
+	}
+}
+
+func TestAgentChangeRequestedSteps(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	ws := f.data.Workspace.URLKey
+	disabled := &domain.AgentChange{Action: "deleted", EntityType: "customer", EntityID: "customer", Undoable: false}
+	reply.Parts = append(reply.Parts,
+		domain.AgentMessagePart{ID: "fixed", Type: "toolCall", ToolCall: &domain.AgentToolCall{ID: "fixed", Name: "delete_customer", Status: "completed", Change: disabled}},
+		domain.AgentMessagePart{ID: "text", Type: "text", Text: "Done."})
+	if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+		t.Fatal(err)
+	}
+	base := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/"
+	unavailable := []string{"missing", "fixed", "text"}
+	for _, step := range []struct{ action, want string }{{"undo", "Undone"}, {"restore", "Restored"}} {
+		refused := authRequest[changeRefusal](t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": unavailable}, ws, http.StatusConflict)
+		if refused.Error != "There is nothing to "+step.action+" in this reply" || len(refused.Current.Outcomes) != len(unavailable) {
+			t.Errorf("%s refusal: %q %v", step.action, refused.Error, refused.Current.Outcomes)
+		}
+		ids := append(slices.Clone(unavailable), "saved")
+		mixed := authRequest[changeAnswer](t, f.admin, http.MethodPost, base+step.action, map[string]any{"partIds": ids}, ws, http.StatusOK)
+		if mixed.Outcomes["saved"] != step.want || len(mixed.Outcomes) != len(ids) {
+			t.Errorf("%s mixed outcomes: %v", step.action, mixed.Outcomes)
+		}
+		for _, id := range unavailable {
+			if refused.Current.Outcomes[id] != "Not saved" || mixed.Outcomes[id] != "Not saved" {
+				t.Errorf("%s step %q: refusal %q, mixed %q", step.action, id, refused.Current.Outcomes[id], mixed.Outcomes[id])
+			}
+		}
+	}
+}

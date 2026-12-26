@@ -13,22 +13,24 @@
  * keep their history in the worker's session store, keyed by the run's session id.
  */
 import { formatActivity, type FlowActivity } from './activities.js'
-import { ChatActivityPoster, chatConversation } from './chat-run.js'
+import { ChatActivityPoster, chatConversation, chatPostRetryDelaysMs, retryablePostError } from './chat-run.js'
 import { ThreadActivityPoster } from './thread-run.js'
 import { toolGroups } from './tool-groups.js'
 import { loadConfig, secret } from './config.js'
 import { flowSystemPrompt } from './prompt.js'
-import { CancelWatcher, FlowRuntimeClient, type AgentRun, type RunStatus } from './runtime-client.js'
+import { CancelWatcher, FlowRuntimeClient, RuntimeApiError, type AgentRun, type RunStatus } from './runtime-client.js'
 import { MemorySession, type SuspendedStore } from './session-store.js'
 import { FlowAgentWorker, type FlowAgentSession, type TurnStatus } from './worker.js'
 
 const config = loadConfig({ flowToken: 'unused: each run mints its own token' })
 const slots = Number(process.env.FLOW_WORKER_SLOTS ?? 8)
 const workerId = process.env.FLOW_WORKER_ID ?? `worker-${process.pid}`
-const client = new FlowRuntimeClient(config.flowUrl, secret('FLOW_WORKER_SECRET'), workerId, config.protocol)
+const workerSecret = secret('FLOW_WORKER_SECRET')
+const clientFor = (attempt?: number) => new FlowRuntimeClient(config.flowUrl, workerSecret, workerId, config.protocol, attempt)
+const client = clientFor()
 const worker = new FlowAgentWorker(config)
 const active = new Map<string, Promise<void>>()
-const sessions = new Map<string, FlowAgentSession>()
+const sessions = new Map<string, Pick<FlowAgentSession, 'stop'>>()
 const log = (line: string) => console.log(`${new Date().toISOString()} [${workerId}] ${line}`)
 const cancels = new CancelWatcher(client, () => sessions.keys(), runId => {
   log(`${runId} cancel requested`)
@@ -39,7 +41,7 @@ let stopping = false
 const statusOf: Record<TurnStatus, RunStatus> = { response: 'done', awaiting: 'awaiting', canceled: 'canceled', error: 'failed' }
 
 /** A chat run's suspended RunState lives in Flow (agent_session_states), so any worker resumes it. */
-function flowSuspendedStore(runId: string): SuspendedStore {
+function flowSuspendedStore(client: FlowRuntimeClient, runId: string): SuspendedStore {
   return {
     save: async (state, meta) => client.putState(runId, JSON.stringify({ ...meta, savedAt: Date.now(), state })),
     load: async () => {
@@ -50,30 +52,81 @@ function flowSuspendedStore(runId: string): SuspendedStore {
   }
 }
 
-async function execute(run: AgentRun) {
-  const payload = (run.payload ?? {}) as { prompt?: string; systemPrompt?: string }
+async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
+  const client = clientFor(run.attempts)
+  const payload = (run.payload ?? {}) as { prompt?: string; systemPrompt?: string; chat?: unknown; thread?: unknown; loop?: unknown }
   const isLoop = run.kind === 'loop'
   const errorDetail = (error: unknown) => isLoop ? '' : `: ${(error as Error).message}`
-  const { token } = await client.token(run.id)
-  // Reading the payload discovers the run's connector tools; a skipped selected connector comes back as a notice.
-  const details = await client.payload(run.id).catch(error => { log(`${run.id} payload failed${errorDetail(error)}`); return undefined })
+  // Leave time for the first heartbeat or a failed completion, even if a request stalls.
+  const deadline = lastBeat + leaseMs - Math.min(15_000, leaseMs / 2)
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), deadline - performance.now())
+  let canceled = run.cancelRequested
+  sessions.set(run.id, { stop: () => { canceled = true; abort.abort() } })
+  cancels.started()
+  let refusal: number | undefined
+  let requestError: unknown
+  let lost = false
+  async function retry<T>(request: () => Promise<T>, completing = false) {
+    const remaining = () => {
+      if (lost || (!completing && (canceled || abort.signal.aborted))) return 0
+      return (completing ? lastBeat + leaseMs : deadline) - performance.now()
+    }
+    for (let i = 0; remaining() > 0; i++) {
+      requestError = undefined
+      try { return await request() } catch (error) {
+        requestError = error
+        const status = error instanceof RuntimeApiError ? error.status : undefined
+        const delay = chatPostRetryDelaysMs[i]
+        if (status !== 408 && !retryablePostError(error)) { refusal = status; return }
+        if (!delay || delay >= remaining()) return
+        await new Promise(resolve => setTimeout(resolve, delay))
+      }
+    }
+  }
+  // Leave time for another attempt, even on a short lease.
+  async function withinLease<T>(send: (signal: AbortSignal) => Promise<T>) {
+    const controller = new AbortController()
+    const budget = Math.min(10_000, (lastBeat + leaseMs - performance.now()) / 2)
+    const timer = setTimeout(() => controller.abort(), budget)
+    try { return await send(controller.signal) } finally { clearTimeout(timer) }
+  }
+  async function complete(status: RunStatus, extra?: Parameters<FlowRuntimeClient['complete']>[2]) {
+    requestError = undefined
+    await retry(() => withinLease(signal => client.complete(run.id, status, extra, signal)), true)
+    if (requestError) log(`${run.id} completion failed${errorDetail(requestError)}`)
+  }
+  const token = (await retry(() => client.token(run.id, abort.signal)))?.token
+  const details = token ? await retry(() => client.payload(run.id, abort.signal)) : undefined
+  clearTimeout(timer)
+  sessions.delete(run.id)
+  cancels.finished(run.id)
+  if (refusal === 409 || performance.now() - lastBeat >= leaseMs) return
+  if (canceled || details?.run?.cancelRequested) {
+    await complete('canceled')
+    return
+  }
   for (const notice of details?.notices ?? []) log(`${run.id} notice${isLoop ? '' : `: ${notice}`}`)
   // A chat reply (chat-run.ts): its conversation comes from Flow, and its activities write the reply on Flow.
   const chat = run.kind === 'chat' ? details?.chat : undefined
-  if (run.kind === 'chat' && (run.payload as { chat?: unknown } | undefined)?.chat && !chat) {
-    await client.complete(run.id, 'failed', { error: 'The chat run payload could not be read.' }).catch(() => {})
-    return
-  }
   // A built-in session run (thread-run.ts): Flow renders the thread and queued the run when it delivered the session.
   const thread = run.kind === 'thread' || run.kind === 'delegation' ? details?.thread : undefined
   // A loop run (api/cmd/server/agent_worker_loop.go): Flow lists the loop's tools, runs each call through its gates
   // and records the run; the worker runs the model loop.
   const loop = isLoop ? details?.loop : undefined
-  if (loop && details?.failure) {
-    await client.complete(run.id, 'failed', { error: details.failure.slice(0, 2000) }).catch(() => {})
+  const flowRun = chat ?? thread ?? loop
+  // Older servers put the prompt directly in the claim, without a run descriptor.
+  const inline = !payload.chat && !payload.thread && !payload.loop && typeof payload.prompt === 'string' && payload.prompt.trim()
+  const ready = flowRun ? flowRun.resume || details?.context?.messages?.length : inline && (details || refusal === 404)
+  if (details?.failure || !token || !ready || performance.now() >= deadline) {
+    if (requestError) log(`${run.id} ${token ? 'payload' : 'token'} failed${errorDetail(requestError).replace(/[\r\n]+/g, ' ')}`)
+    const fallback = token ? 'The agent could not read the run instructions. Please try again.' : 'The agent could not start the run. Please try again.'
+    const error = token && refusal === 403
+      ? 'The agent no longer has access to this session.'
+      : details?.failure?.slice(0, 2000) || fallback
+    await complete('failed', { error })
     return
   }
-  const flowRun = chat ?? thread ?? loop
   const conversation = flowRun ? chatConversation(details?.context?.messages ?? []) : undefined
   let session: FlowAgentSession | undefined
   const onError = (error: unknown) => log(`${run.id} activity failed${errorDetail(error)}`)
@@ -109,7 +162,7 @@ async function execute(run: AgentRun) {
       // A built-in session run is offered every Flow tool, as executeBuiltinApplication offers them (no chat subset).
       groups: chat ? chat.groups : toolGroups.map(group => group.name),
       history: new MemorySession(run.sessionId, conversation?.history ?? []),
-      suspended: flowSuspendedStore(run.id),
+      suspended: flowSuspendedStore(client, run.id),
     } : {}),
     // A loop run's calls run one at a time, as in-process, and finish_run ends it.
     ...(loop ? { allTools: true, serialCalls: true, stopAtTools: ['finish_run'], elicitations: undefined, inspectLoopAttachments: true } : {}),
@@ -117,14 +170,27 @@ async function execute(run: AgentRun) {
   })
   sessions.set(run.id, session)
   cancels.started()
+  const loseLease = () => { lost = true; session.stop() }
+  let pending = false
+  const overdue = () => performance.now() - lastBeat >= leaseMs - 15_000
   const heartbeat = setInterval(async () => {
+    if (pending) {
+      if (overdue()) loseLease()
+      return
+    }
+    const sent = performance.now()
+    if (sent - lastBeat >= leaseMs) return loseLease()
+    pending = true
     try {
-      const beat = await client.heartbeat(run.id)
+      const beat = await withinLease(signal => client.heartbeat(run.id, signal))
+      lastBeat = sent
       if (beat.cancel) { log(`${run.id} cancel requested (heartbeat)`); session.stop() }
     } catch (error) {
-      // Lease lost (another worker has the run now): stop working on it.
       log(`${run.id} heartbeat failed${errorDetail(error)}`)
-      session.stop()
+      const status = error instanceof RuntimeApiError ? error.status : 0
+      if (overdue() || (status >= 400 && status < 500 && status !== 408 && status !== 429)) loseLease()
+    } finally {
+      pending = false
     }
   }, 15_000)
   const t0 = Date.now()
@@ -142,20 +208,21 @@ async function execute(run: AgentRun) {
     }
     const outcome = flowRun?.resume ? await session.resumeWith(flowRun.resume.decisions, sink) : await session.send(conversation ? conversation.request : payload.prompt ?? '', sink, conversation?.input)
     await poster?.drain()
+    if (lost) return
     let status = statusOf[outcome.status]
     if (timedOut && status === 'canceled') status = 'failed'
     if (flowRun && outcome.status === 'awaiting' && outcome.elicitation?.kind === 'select') {
       // ask_user ends a chat reply (or a thread run) with its question; the answer is the person's next message (a new
       // run).
-      await flowSuspendedStore(run.id).clear()
+      await flowSuspendedStore(client, run.id).clear()
       status = 'done'
     }
-    await client.complete(run.id, status, { usage: outcome.usage, ...(outcome.status === 'error' ? { error: outcome.body.slice(0, 2000) } : {}) })
+    await complete(status, { usage: outcome.usage, ...(outcome.status === 'error' ? { error: outcome.body.slice(0, 2000) } : {}) })
     log(`${run.id} ${outcome.status} in ${Date.now() - t0} ms`)
   } catch (error) {
     log(`${run.id} failed${errorDetail(error)}`)
     await poster?.drain()
-    await client.complete(run.id, 'failed', { error: String(error).slice(0, 2000) }).catch(() => {})
+    await complete('failed', { error: String(error).slice(0, 2000) })
   } finally {
     clearInterval(heartbeat)
     if (timeout) clearTimeout(timeout)
@@ -173,14 +240,16 @@ async function loop() {
       continue
     }
     let runs: AgentRun[] = []
+    let leaseMs: number | undefined
+    const claimSent = performance.now()
     try {
-      runs = (await client.claim({ chat: free, thread: free, loop: free }, 5_000, free)).runs
+      ({ runs, leaseMs } = await client.claim({ chat: free, thread: free, loop: free }, 5_000, free))
     } catch (error) {
       log(`claim failed: ${(error as Error).message}`)
       await new Promise(resolve => setTimeout(resolve, 1_000))
     }
     for (const run of runs) {
-      const task = execute(run).finally(() => active.delete(run.id))
+      const task = execute(run, claimSent, leaseMs).finally(() => active.delete(run.id))
       active.set(run.id, task)
     }
   }

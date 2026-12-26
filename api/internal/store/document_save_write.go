@@ -180,6 +180,7 @@ type documentSaveHeader struct {
 	Restricted       bool                        `json:"restricted"`
 	TeamIDs          []string                    `json:"teamIds"`
 	InheritedTeamIDs []string                    `json:"inheritedTeamIds"`
+	ArchivedAt       *time.Time                  `json:"archivedAt"`
 	Version          int64                       `json:"version"`
 	ContentVersion   int64                       `json:"contentVersion"`
 	CollaborationID  string                      `json:"collaborationId"`

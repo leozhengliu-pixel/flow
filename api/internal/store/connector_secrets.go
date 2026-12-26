@@ -30,11 +30,48 @@ func ConnectorSecretID(workspace, owner, id string) string {
 	return fmt.Sprintf("credential_%x", sha256.Sum256([]byte(workspace+"\x00"+owner+"\x00"+id)))
 }
 
-func (s *SQLiteStore) PutConnectorSecret(ctx context.Context, id string, data []byte, expires time.Time) error {
+func sealConnectorSecret(id string, data []byte) ([]byte, error) {
 	if len(id) > 191 || len(data) > 1<<20 {
-		return errors.New("connector secret exceeds limit")
+		return nil, errors.New("connector secret exceeds limit")
 	}
-	encrypted, err := sealSecret(data, []byte(id))
+	return sealSecret(data, []byte(id))
+}
+
+type initialConnectorSecretKey struct{}
+
+type initialConnectorSecret struct {
+	workspace, policy, id string
+	ciphertext            []byte
+	expires               time.Time
+}
+
+// WithInitialConnectorSecret binds an encrypted credential to the new
+// policy's transaction without adding it to workspace data or event payloads.
+func WithInitialConnectorSecret(ctx context.Context, workspace, owner, policy string, data []byte, expires time.Time) (context.Context, error) {
+	id := ConnectorSecretID(workspace, owner, policy)
+	encrypted, err := sealConnectorSecret(id, data)
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, initialConnectorSecretKey{}, initialConnectorSecret{
+		workspace: workspace, policy: policy, id: id, ciphertext: encrypted, expires: expires,
+	}), nil
+}
+
+func insertInitialConnectorSecret(ctx context.Context, tx *sqlTx, workspace, policy string) error {
+	secret, ok := ctx.Value(initialConnectorSecretKey{}).(initialConnectorSecret)
+	if !ok {
+		return nil
+	}
+	if secret.workspace != workspace || secret.policy != policy {
+		return ErrInvalidValue
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO connector_secrets(id,ciphertext,expires_at) VALUES(?,?,?)`, secret.id, secret.ciphertext, formatStoredTime(secret.expires))
+	return err
+}
+
+func (s *SQLiteStore) PutConnectorSecret(ctx context.Context, id string, data []byte, expires time.Time) error {
+	encrypted, err := sealConnectorSecret(id, data)
 	if err != nil {
 		return err
 	}

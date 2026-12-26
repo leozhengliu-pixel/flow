@@ -581,6 +581,67 @@ func seedWaitingComment(t *testing.T, f *chatWorkflowFixture, issue domain.Issue
 	}
 }
 
+func TestChatCommentChecksBeforeSend(t *testing.T) {
+	for _, mode := range []string{"waiting edit", "waiting delete", "waiting binding", "new reply", "patch"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			delete(platform.gone, "root")
+			const id = "waiting-00"
+			thread := f.thread(t, issue.ID)
+			if strings.HasPrefix(mode, "waiting") {
+				seedWaitingComment(t, f, issue, id, time.Now().UTC())
+			} else if mode == "patch" {
+				f.editComment(t, issue.ID, id, "First edit")
+				if ok, err := db.repo.InsertChatThreadItem(t.Context(), db.key, f.record.ConnectionID, domain.ChatThreadItem{
+					ThreadID: thread.ID, ItemType: chatThreadItemComment, ItemID: id, MessageID: "mirror", Version: 1, Origin: domain.ChatThreadOriginFlow,
+				}); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			run := func(ctx context.Context) error {
+				return f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "comment"}, chatNotificationJob{})
+			}
+			reserved, changed := false, false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				if strings.Contains(query, "INSERT INTO chat_request_limits") {
+					reserved = true
+				}
+				if !reserved || changed || !strings.Contains(query, "FROM chat_bindings") {
+					return
+				}
+				changed = true
+				switch mode {
+				case "waiting delete":
+					f.deleteComment(t, issue.ID, id)
+				case "waiting binding":
+					thread.BindingID += "_other"
+					if _, err := db.repo.PutChatThread(t.Context(), db.key, thread); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					f.editComment(t, issue.ID, id, "Latest edit")
+				}
+			})
+			if err := run(ctx); !changed || len(platform.calls) != 0 || !chatTransient(err) {
+				t.Fatalf("changed=%t calls=%d err=%v", changed, len(platform.calls), err)
+			}
+			if mode == "waiting binding" {
+				return
+			}
+			if err := run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "waiting delete" {
+				if len(platform.calls) != 0 {
+					t.Fatal("expected no reply")
+				}
+			} else if len(platform.calls) != 1 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "Latest edit") {
+				t.Fatalf("expected the latest edit in one card, got %d calls", len(platform.calls))
+			}
+		})
+	}
+}
+
 func TestChatReplacementWhileWaiting(t *testing.T) {
 	for _, mode := range []string{"carry", "gone-again"} {
 		t.Run(mode, func(t *testing.T) {
@@ -638,7 +699,7 @@ func TestChatReplacementWhileWaiting(t *testing.T) {
 }
 
 func TestChatReplacementHandledOnce(t *testing.T) {
-	for _, mode := range []string{"current", "expired", "new-binding"} {
+	for _, mode := range []string{"current", "expired", "new-binding", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			f, db, issue, platform := pendingThreadFixture(t, 1)
 			platform.gone["root"] = false
@@ -647,7 +708,13 @@ func TestChatReplacementHandledOnce(t *testing.T) {
 				at = at.Add(-time.Hour)
 			}
 			seedWaitingComment(t, f, issue, "waiting-00", at)
-			if mode == "new-binding" {
+			if mode == "disabled" {
+				blocked := f.binding
+				blocked.Enabled = false
+				if err := db.repo.PutChatBinding(t.Context(), db.key, blocked); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode == "new-binding" {
 				if err := db.repo.DeleteChatBinding(t.Context(), db.key, f.record.ConnectionID, f.binding.ID); err != nil {
 					t.Fatal(err)
 				}
@@ -661,6 +728,11 @@ func TestChatReplacementHandledOnce(t *testing.T) {
 				var failure *chatPlatformError
 				if !errors.As(err, &failure) || !failure.WindowExpired || len(platform.calls) != 0 {
 					t.Fatalf("expired replies=%d err=%v", len(platform.calls), err)
+				}
+			} else if mode == "new-binding" || mode == "disabled" {
+				items, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, f.thread(t, issue.ID).ID)
+				if (err != nil) != (mode == "disabled") || readErr != nil || len(platform.calls) != 0 || len(items) != 0 {
+					t.Fatalf("inactive binding replies=%d items=%v err=%v read=%v", len(platform.calls), items, err, readErr)
 				}
 			} else if err != nil || len(platform.calls) != 1 || chatThreadReplyTo(platform.calls[0]) != "root" {
 				t.Fatalf("replies=%d err=%v", len(platform.calls), err)
@@ -715,6 +787,12 @@ func TestChatThreadLastSendCheck(t *testing.T) {
 			err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: mode}, chatNotificationJob{})
 			if slots == 0 || mode == "replacement" && slots != 2 || len(platform.calls) != 0 || err == nil {
 				t.Fatalf("slots=%d posts=%d err=%v", slots, len(platform.calls), err)
+			}
+			if mode != "replacement" {
+				items, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, f.thread(t, issue.ID).ID)
+				if readErr != nil || len(items) != 0 {
+					t.Fatalf("refused items=%v err=%v", items, readErr)
+				}
 			}
 		})
 	}
@@ -792,5 +870,175 @@ func TestChatThreadRelinkCutoff(t *testing.T) {
 	}
 	if len(platform.calls) != 1 || platform.calls[0].method != http.MethodPatch || !strings.HasSuffix(platform.calls[0].path, "/posted") {
 		t.Fatalf("expected only the edit of the posted comment, got %d calls: %+v", len(platform.calls), platform.calls)
+	}
+}
+
+func TestChatThreadIssueUpdateKeepsWaitingComments(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 3)
+	ctx := t.Context()
+	at := time.Now().UTC().Add(-time.Minute)
+	for i := range 3 {
+		seedWaitingComment(t, f, issue, fmt.Sprintf("waiting-%02d", i), at.Add(time.Duration(i)*time.Second))
+	}
+	old := f.thread(t, issue.ID)
+	// The first reply was recorded just before its waiting entry could be removed.
+	if ok, err := db.repo.InsertChatThreadItem(ctx, db.key, f.record.ConnectionID, domain.ChatThreadItem{
+		ThreadID: old.ID, ItemType: chatThreadItemComment, ItemID: "waiting-00", MessageID: "posted", Origin: domain.ChatThreadOriginFlow, Version: 1,
+	}); err != nil || !ok {
+		t.Fatal("posted", ok, err)
+	}
+	if _, err := f.s.chatSendInIssueThread(ctx, f.record, f.binding, issue.ID, "update", "", chatInteractive(chatNoticeCard("Updated")), chatThreadStart{}); err != nil {
+		t.Fatal(err)
+	}
+	next := f.thread(t, issue.ID)
+	items, err := db.repo.ChatThreadItems(ctx, db.key, f.record.ConnectionID, next.ID)
+	if err != nil || old.ID == next.ID || len(items) != 2 || !items[0].CreatedAt.Equal(at.Add(time.Second)) {
+		t.Fatalf("replacement=%t waiting=%d err=%v", old.ID != next.ID, len(items), err)
+	}
+	for range 2 {
+		if err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "resume"}, chatNotificationJob{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(platform.calls) != 3 {
+		t.Fatalf("got %d calls, want one root and two replies", len(platform.calls))
+	}
+	for i, call := range platform.calls[1:] {
+		if chatThreadReplyTo(call) != next.RootMessageID || !strings.Contains(fmt.Sprint(call.body["content"]), fmt.Sprintf("waiting-%02d", i+1)) {
+			t.Fatal("unexpected reply", i)
+		}
+	}
+}
+
+func TestChatWaitingCommentAtSend(t *testing.T) {
+	for _, mode := range []string{"deleted", "edited", "moved", "archived", "rebound", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			f, db, issue, platform := pendingThreadFixture(t, 1)
+			platform.gone["root"] = false
+			thread := f.thread(t, issue.ID)
+			seedWaitingComment(t, f, issue, "waiting-00", time.Now().UTC())
+			original, err := db.repo.ResourceComment(t.Context(), db.key, issue.ID, "waiting-00")
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(raw []byte) {
+				t.Helper()
+				reader := replayLimitDB(t, db)
+				if _, err := reader.Exec("UPDATE workspace_content_records SET data=? WHERE workspace_key=? AND kind='comment' AND resource_id=? AND id=?", raw, db.key, issue.ID, original.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed := false
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if changed || !strings.HasPrefix(q, "INSERT INTO chat_request_limits") {
+					return
+				}
+				changed = true
+				switch mode {
+				case "rebound":
+					next := thread
+					next.BindingID += "-new"
+					if _, err := db.repo.PutChatThread(t.Context(), db.key, next); err != nil {
+						t.Fatal(err)
+					}
+				case "unreadable":
+					write([]byte(`{"version":"invalid"}`))
+				default:
+					if err := db.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), db.key, "test.comment", issue.ID, nil, func(data *domain.Bootstrap) error {
+						switch mode {
+						case "deleted", "moved":
+							if mode == "moved" {
+								data.Comments["other-issue"] = data.Comments[issue.ID]
+							}
+							data.Comments[issue.ID] = nil
+						case "edited":
+							data.Comments[issue.ID][0].Body = "Revised comment"
+							data.Comments[issue.ID][0].Version++
+						case "archived":
+							now := time.Now().UTC()
+							for i := range data.Issues {
+								if data.Issues[i].ID == issue.ID {
+									data.Issues[i].ArchivedAt = &now
+									data.Issues[i].Version++
+								}
+							}
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			run := func(ctx context.Context) error {
+				return f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: mode}, chatNotificationJob{})
+			}
+			err = run(ctx)
+			items, readErr := db.repo.ChatThreadItems(t.Context(), db.key, f.record.ConnectionID, thread.ID)
+			if !changed || readErr != nil {
+				t.Fatal("request slot", changed, readErr)
+			}
+			switch mode {
+			case "edited":
+				if err != nil || len(items) != 1 || items[0].ItemType != chatThreadItemComment || items[0].Version != original.Version+1 {
+					t.Fatal("edited mirror", items, err)
+				}
+				if err := run(t.Context()); err != nil || len(platform.calls) != 1 || !strings.Contains(fmt.Sprint(platform.calls[0].body["content"]), "Revised comment") {
+					t.Fatalf("edited replies=%d err=%v", len(platform.calls), err)
+				}
+			case "unreadable":
+				raw, marshalErr := json.Marshal(original)
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				write(raw)
+				var decode *json.UnmarshalTypeError
+				if !errors.As(err, &decode) || chatJobFinal(err, domain.ChatJob{Attempts: 1}) || len(platform.calls) != 0 || len(items) != 1 || items[0].ItemType != "waiting_comment" {
+					t.Fatalf("retry replies=%d items=%v err=%v", len(platform.calls), items, err)
+				}
+				if err := run(t.Context()); err != nil || len(platform.calls) != 1 {
+					t.Fatalf("resumed replies=%d err=%v", len(platform.calls), err)
+				}
+			default:
+				if len(platform.calls) != 0 || len(items) != 0 {
+					t.Fatalf("replies=%d items=%v err=%v", len(platform.calls), items, err)
+				}
+			}
+		})
+	}
+}
+
+func TestChatCommentAfterGroupRebind(t *testing.T) {
+	f, db, issue, platform := pendingThreadFixture(t, 1)
+	delete(platform.gone, "root")
+	ctx := t.Context()
+	old := f.binding
+	now := time.Now().UTC()
+	old.Enabled, old.RevokedAt = false, &now
+	if err := db.repo.PutChatBinding(ctx, db.key, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.DeleteChatBinding(ctx, db.key, old.ConnectionID, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.binding.ID += "-new"
+	f.binding.CreatedAt = time.Now().UTC()
+	if err := db.repo.PutChatBinding(ctx, db.key, f.binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.repo.MutateWorkspace(workspaceFixtureContext(ctx), db.key, "test.comments", "", nil, func(data *domain.Bootstrap) error {
+		data.Comments[issue.ID] = append(data.Comments[issue.ID], domain.Comment{
+			ID: "after-rebind", Body: "New group reply", User: data.Viewer, Version: 1, CreatedAt: time.Now().UTC(),
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.s.chatSyncIssueComments(ctx, f.record, f.binding, issue, domain.ChatJob{DedupKey: "rebind"}, chatNotificationJob{Event: "comment.created"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(platform.calls) != 1 || chatThreadReplyTo(platform.calls[0]) != "root" || len(chatCallsMention(platform.calls, "New group reply")) != 1 {
+		t.Fatalf("expected one new reply in the existing thread, got %d calls", len(platform.calls))
 	}
 }

@@ -4,7 +4,9 @@ package coordination
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,8 +25,13 @@ type workspaceLockStats struct {
 
 var workspaceLockStatsByRoute sync.Map // route -> *workspaceLockStats
 
-func workspaceLockStatsFor(ctx context.Context) *workspaceLockStats {
+func workspaceLockStatsFor(ctx context.Context, workspace string) *workspaceLockStats {
 	route := Route(ctx)
+	// Attribute only this lock to the provider. Nested acquisitions
+	// keep the original request route.
+	if digest, ok := strings.CutPrefix(workspace, "chat-configuration-"); ok && len(digest) == sha256.Size*2 && strings.Trim(digest, "0123456789abcdef") == "" {
+		route = "chat-configuration " + route
+	}
 	value, ok := workspaceLockStatsByRoute.Load(route)
 	if !ok {
 		value, _ = workspaceLockStatsByRoute.LoadOrStore(route, new(workspaceLockStats))
@@ -41,24 +48,27 @@ func storeMax(target *atomic.Int64, value int64) {
 	}
 }
 
-// noteWorkspaceLockWait records the end of a wait for the lock: acquired, or
-// refused with err. contended: the lock was held when the caller first asked.
-func (s *workspaceLockStats) noteWait(waited time.Duration, contended bool, err error) {
+// noteWait returns the start of the hold on success.
+func (s *workspaceLockStats) noteWait(started time.Time, contended bool, err error) time.Time {
 	if err != nil {
 		if errors.Is(err, ErrWorkspaceLockBusy) {
 			s.busy.Add(1)
 		}
-		return
+		return time.Time{}
 	}
+	acquired := time.Now()
 	s.acquisitions.Add(1)
 	if contended {
+		waited := acquired.Sub(started)
 		s.waited.Add(1)
 		s.waitNanos.Add(int64(waited))
 		storeMax(&s.waitMax, int64(waited))
 	}
+	return acquired
 }
 
-func (s *workspaceLockStats) noteHold(held time.Duration) {
+func (s *workspaceLockStats) noteHold(acquired time.Time) {
+	held := time.Since(acquired)
 	s.holdNanos.Add(int64(held))
 	storeMax(&s.holdMax, int64(held))
 }

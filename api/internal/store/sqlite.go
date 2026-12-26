@@ -197,6 +197,27 @@ type WorkspaceCoordinator interface {
 	WithWorkspaceLock(context.Context, string, func() error) error
 }
 
+// Each attempt takes the workspace lock, reads fresh rows and finishes its
+// transaction before backoff. The caller publishes only the final event.
+func (s *SQLiteStore) workspaceMutationAttempts(ctx context.Context, key string, apply func(context.Context) error) error {
+	attempt := func(ctx context.Context) error {
+		return s.workspaceMutationAttempt(ctx, key, apply)
+	}
+	if s.coldWrite != nil {
+		// The caller owns the cold slot for the lifetime of the facade.
+		// Allow one immediate retry while it is borrowed.
+		return mutationAttemptsWithBackoff(ctx, 2, attempt, nil, func(ctx context.Context, _ int) error { return ctx.Err() })
+	}
+	return mutationAttempts(ctx, fullMutationAttempts, attempt, nil)
+}
+
+func (s *SQLiteStore) workspaceMutationAttempt(ctx context.Context, key string, apply func(context.Context) error) error {
+	if s.coordinator != nil {
+		return s.withWorkspaceWriteLock(ctx, key, func() error { return apply(ctx) })
+	}
+	return apply(ctx)
+}
+
 // A coordinator can report an unlock error after the write succeeded.
 // Preserve that distinction for callers that own files used by the write.
 func (s *SQLiteStore) withWorkspaceWriteLock(ctx context.Context, key string, write func() error) error {
@@ -2104,7 +2125,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 				return err
 			}
 		}
-		aggregateID, err := s.documentSubscriberCallback(ctx, s.db, mutate)(&next)
+		aggregateID, err := s.releaseLinkCallback(ctx, s.db, s.documentSubscriberCallback(ctx, s.db, mutate))(&next)
 		next.CollaborationUpdates = nil
 		next.ViewerRole, next.ViewerTeamIDs, next.FormerMembers, next.IssueReaders = originalViewerRole, nil, nil, nil
 		if readers.err != nil {
@@ -2575,6 +2596,21 @@ func (s *SQLiteStore) encodeWorkspaceMetadata(data domain.Bootstrap) ([]byte, er
 // written as a delta and raw is unused. A cursor-only Pulse tick clears its
 // event so the caller can skip publication.
 func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspaceKey string, before *domain.Bootstrap, target *domain.Bootstrap, raw []byte, event *domain.DomainEvent, base *recordBase) error {
+	if started, ok := ctx.Value(importRecoveryKey{}).(string); ok && event != nil && event.Type == "import.failed" {
+		// A retry may already be running under the same job ID.
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_states WHERE workspace_key=? AND `+s.jsonText("data", "workspace.deletionRequestedAt")+` IS NULL`+s.lockClause(), workspaceKey).Scan(&one)
+		if err == nil {
+			err = tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='importJobs' AND record_key=?
+				AND `+s.jsonText("data", "status")+`='running' AND `+s.jsonText("data", "updatedAt")+`=?`+s.lockClause(), workspaceKey, event.AggregateID, started).Scan(&one)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoMutation
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if event != nil && (event.Type == "export.completed" || event.Type == "export.recovering" || event.Type == "export.failed") {
 		attempt, _ := ctx.Value(exportRecoveryKey{}).(string)
 		if err := s.checkQueuedExport(ctx, tx, workspaceKey, event.AggregateID, attempt); err != nil {
@@ -2718,6 +2754,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			viewerRaw, _ = json.Marshal(data.Viewer)
 		}
 		if err := writeAccountMetadata(ctx, tx, workspaceKey, viewerRaw); err != nil {
+			return err
+		}
+	}
+	if event != nil && event.Type == "application_policy.updated" {
+		if err := insertInitialConnectorSecret(ctx, tx, workspaceKey, event.AggregateID); err != nil {
 			return err
 		}
 	}
