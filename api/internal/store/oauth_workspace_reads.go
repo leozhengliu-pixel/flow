@@ -227,6 +227,22 @@ func (s *SQLiteStore) AccountSettings(workspace, userID string) (domain.UserSett
 	return data.UserSettings[userID], found
 }
 
+// LastActiveWorkspaceKey follows the preference and membership order of
+// OAuthAccountForUser. An account without active memberships has no key.
+func (s *SQLiteStore) LastActiveWorkspaceKey(ctx context.Context, userID string) (string, error) {
+	var key string
+	err := s.db.QueryRowContext(ctx, `SELECT s.workspace_key
+		FROM workspace_memberships m JOIN workspace_states s ON s.workspace_id=m.workspace_id
+		LEFT JOIN auth_account_state a ON a.user_id=m.user_id
+		WHERE m.user_id=? AND m.status='active'
+		ORDER BY CASE WHEN s.workspace_key=a.last_workspace_key THEN 0 ELSE 1 END,
+			m.joined_at,s.workspace_key LIMIT 1`, userID).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return key, err
+}
+
 func (s *SQLiteStore) OAuthAccountForUser(ctx context.Context, userID string) (domain.AccountBootstrap, error) {
 	result := domain.AccountBootstrap{Workspaces: []domain.WorkspaceMembership{}}
 	user, err := s.authUserByID(ctx, userID)

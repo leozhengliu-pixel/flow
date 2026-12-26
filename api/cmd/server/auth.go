@@ -845,8 +845,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// names no workspace acts in the viewer's own (last used) workspace and is
 		// authorized for it below; without one it cannot reach workspace data.
 		// (Files under /uploads/ resolve their workspace from the file itself.)
-		if account, err := s.store.OAuthAccountForUser(r.Context(), user.ID); err == nil && account.LastWorkspaceKey != "" {
-			key = account.LastWorkspaceKey
+		if selected, err := s.store.LastActiveWorkspaceKey(r.Context(), user.ID); err == nil && selected != "" {
+			key = selected
 			*r = *r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, key))
 		} else if err == nil && accountWorkspacePath(r) {
 			return s.accountWithoutWorkspace(w, r, user)
