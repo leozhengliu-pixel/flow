@@ -99,7 +99,9 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 		// A session that ended meanwhile fails the sign-in rules too, but its
 		// answer asks for a new sign-in.
 		refused := &scimBulkRecorder{header: http.Header{}}
-		if !s.authorizeAuthenticationPolicy(refused, r, session.metadata, session.metadata.ViewerRole) {
+		policy := r.WithContext(session.read.RealtimePolicyContext(r.Context()))
+		if !s.authorizeAuthenticationPolicy(refused, policy, session.metadata, session.metadata.ViewerRole) {
+			session.release()
 			if err := s.freshStreamCredentialError(r.Context()); err != nil {
 				// A live session can fail the same sign-in rule twice. Keep
 				// the policy response when it names the required step.
@@ -142,6 +144,7 @@ func (s *server) admitRealtimePresence(w http.ResponseWriter, r *http.Request, s
 				}
 			}
 		}
+		session.release()
 		if !writeAuthorizationReadFailure(w, r, err) {
 			// Without an answer about the credential this is not a refusal.
 			writeStreamCredentialError(w, cmp.Or(s.freshStreamCredentialError(r.Context()), errStreamAccessRefused))
