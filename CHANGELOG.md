@@ -38,6 +38,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agents check the current run attempt and record possible writes before calling tools.
 - Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
+- The server checks that the worker still owns the current run attempt before saving or clearing session state.
 - Email intake reports temporary database failures.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
 - Webhook deliveries retry temporary database failures and keep the same delivery ID.
