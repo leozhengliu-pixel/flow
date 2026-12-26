@@ -165,7 +165,6 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 		}
 	}
 	field, _, _ := metadataLogicalField("projects")
-	wanted[p.ref] = true
 	visit := func(ordinal int, node metadataLogicalNode) error {
 		return owner.withHeader(ctx, node, []string{"ID"}, func(value reflect.Value) error {
 			id := value.Interface().(domain.Project).ID
@@ -186,14 +185,12 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 			return nil
 		})
 	}
-	if err := source.fields[field].visitProjectIDs(ctx, wanted, visit); err != nil {
+	if err := source.fields[field].visitProjectIDs(ctx, map[string]bool{p.ref: true}, visit); err != nil {
 		return data, err
 	}
 	if err := p.readInitiatives(ctx, owner, source, &data); err != nil {
 		return data, err
 	}
-	// An unlink needs to know which other projects are still live.
-	clear(wanted)
 	for _, item := range data.Initiatives {
 		if slices.Contains(item.ProjectIDs, p.ref) && !slices.Contains(p.input.Initiatives, item.ID) {
 			for _, id := range item.ProjectIDs {
@@ -203,9 +200,7 @@ func (p *portfolioProjectImage) inputs(ctx context.Context, owner *ResourceRead,
 			}
 		}
 	}
-	for _, project := range data.Projects {
-		delete(wanted, project.ID)
-	}
+	delete(wanted, p.ref)
 	if err := source.fields[field].visitProjectIDs(ctx, wanted, visit); err != nil {
 		return data, err
 	}

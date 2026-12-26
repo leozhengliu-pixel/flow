@@ -149,7 +149,16 @@ func (s *SQLiteStore) loadIssueReleaseInputs(ctx context.Context, source *metada
 			}
 		}
 		if len(projects) != 0 {
-			if err := read.selectSliceByID(ctx, "projects", projects, "ID", "TeamIDs"); err != nil {
+			field, _, _ := metadataLogicalField("projects")
+			owner := &ResourceRead{store: s}
+			read.release = append(read.release, owner.Close)
+			if err := source.fields[field].visitProjectIDs(ctx, projects, func(_ int, node metadataLogicalNode) error {
+				value, err := cycleScheduleProjectNode(ctx, owner, node, "ID", "TeamIDs")
+				if err == nil {
+					read.data.Projects = append(read.data.Projects, value.Interface().(domain.Project))
+				}
+				return err
+			}); err != nil {
 				return nil, err
 			}
 		}
