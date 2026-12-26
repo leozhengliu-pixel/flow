@@ -255,6 +255,7 @@ dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatCommentAfterGroupRebind
 dialect	./cmd/server	TestChatCommentChecksBeforeSend
+dialect	./cmd/server	TestChatDMApprovalRetriesDestinationLookup
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
 dialect	./cmd/server	TestChatDMReplyIndependentOutputLifetime
@@ -943,6 +944,7 @@ dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalDataExportCleanup
+dialect	./cmd/server	TestPersonalDataExportCleanupPastFailedPage
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPinnedCommitRaces

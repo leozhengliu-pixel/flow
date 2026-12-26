@@ -213,3 +213,49 @@ func TestChatDMReplyOnColdServer(t *testing.T) {
 	personalCheck(t, cold.chatDMCardAction(retry, f.record, dm.job, click, domain.ChatAction{UserID: f.identity.UserID}, action))
 	claim()
 }
+
+func TestChatDMApprovalRetriesDestinationLookup(t *testing.T) {
+	f, db, session := savedWorkerCard(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ctx, closeReads := beginMetadataOutputReads(ctx)
+	defer closeReads()
+	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("claim", len(jobs), err)
+	}
+	progress := &chatDeliveryProgress{jobID: jobs[0].ID}
+	ctx = context.WithValue(ctx, chatDeliveryProgressKey{}, progress)
+	lease := &chatDMReplyLease{s: f.s, ctx: ctx, cancel: cancel, job: jobs[0]}
+	personalCheck(t, json.Unmarshal(lease.job.Payload, &lease.payload))
+	dm := chatDMRequest{record: f.record, identity: f.identity, job: lease.job, command: lease.payload.Command, target: chatDMTarget{Workspace: db.key}}
+	r := &chatDMReply{s: f.s, dm: dm, lease: lease, sessionID: session.ID, cardID: lease.payload.CardID, wake: make(chan struct{}, 1),
+		approvals: []chatDMApprovalRequest{{ID: "first", Label: "First"}, {ID: "second", Label: "Second"}}, approvalCards: map[string]chatDMApprovalCardState{}}
+
+	// The first card is already delivered when the second lookup fails.
+	failed := false
+	progress.beforeSend = func(ctx context.Context) error {
+		if len(f.sent) == 1 && !failed {
+			failed = true
+			return errors.New("destination lookup interrupted")
+		}
+		_, err := db.repo.WorkspaceIDForKey(ctx, db.key)
+		return err
+	}
+	transport := http.DefaultTransport
+	mockChatTransport(t, func(req *http.Request) (*http.Response, error) {
+		resp, err := transport.RoundTrip(req)
+		if req.Method == http.MethodPatch {
+			r.text, r.finished = "Still working", len(f.patched) >= 2
+			r.poke()
+		}
+		return resp, err
+	})
+	r.poke()
+	r.follow(ctx, make(chan struct{}))
+	personalCheck(t, ctx.Err())
+	personalCheck(t, r.deliveryErr)
+	if !failed || len(f.sent) != 2 || r.approvalCards["first"].MessageID == "" || r.approvalCards["second"].MessageID == "" || f.sent[0]["uuid"] == f.sent[1]["uuid"] {
+		t.Fatalf("lookup failed=%v, approval posts=%d, delivered=%d", failed, len(f.sent), len(r.approvalCards))
+	}
+}

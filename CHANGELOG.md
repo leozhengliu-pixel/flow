@@ -14,6 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
 - Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
+- Cleanup continues through expired personal data archives and retries failed deletions on the next pass.
+- Chat retries the destination check for pending approval cards after a temporary lookup failure.
 - Labels inside issues no longer carry a workspace-wide count.
 - Flow checks for workspace changes before caching chat settings, issue counts and workspace size estimates.
 - If verification fails to save, the same email link still works.
