@@ -71,9 +71,9 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 	if err := owner.reserve(ctx, 64<<10); err != nil {
 		return data, err
 	}
-	names := []string{"workspace", "issueSlas", "slaRules"}
+	names := []string{"workspace", "issueSlas", "slaRules", "viewer", "users", "notificationPreferences"}
 	if !preflight {
-		names = append(names, "viewer", "viewerRole", "users", "states", "labels", "teamSettings", "notificationPreferences", "pushSubscriptions")
+		names = append(names, "viewerRole", "states", "labels", "teamSettings", "pushSubscriptions")
 	}
 	for _, name := range names {
 		index, _, _ := metadataLogicalField(name)
@@ -118,10 +118,7 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 		data.Projects = []domain.Project{}
 	}
 	err = scopedImageVisit(ctx, source, "projects", func(_ int, node metadataLogicalNode) error {
-		fields := []string{"ID", "CreatedAt", "UpdateCadence", "UpdateSchedule", "Status", "Health"}
-		if !preflight {
-			fields = append(fields, "MemberIDs", "Lead")
-		}
+		fields := []string{"ID", "CreatedAt", "UpdateCadence", "UpdateSchedule", "Status", "Health", "MemberIDs", "Lead"}
 		value, err := cycleScheduleProjectNode(ctx, owner, node, fields...)
 		if err == nil {
 			data.Projects = append(data.Projects, value.Interface().(domain.Project))

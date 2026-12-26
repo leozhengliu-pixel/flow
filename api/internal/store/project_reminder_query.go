@@ -11,7 +11,8 @@ import (
 type ProjectUpdateReminderFlags struct {
 	Missing bool
 	Due     bool
-	DueUnix string // Empty for legacy reminders only, "unknown" for missing or mixed project dates.
+	DueUnix string             // Empty for legacy reminders only, "unknown" for missing or mixed project dates.
+	Covered map[[3]string]bool // Recipient, type (empty for deletion), date (* for active legacy rows).
 }
 
 // ProjectReminderFlags reads a batch of scheduled projects at once. Older
@@ -22,13 +23,14 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string
 		return flags, nil
 	}
 	for _, id := range projectIDs {
-		flags[id] = ProjectUpdateReminderFlags{}
+		flags[id] = ProjectUpdateReminderFlags{Covered: make(map[[3]string]bool)}
 	}
 	resources := make([]string, 0, len(projectIDs)+1)
 	resources = append(resources, projectIDs...)
 	resources = append(resources, "")
 	clause, ids := bindList("resource_id", resources)
-	rows, err := s.db.QueryContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND `+clause+` AND status IN ('read','unread')`, append([]any{workspace}, ids...)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND `+clause+
+		` AND (status IN ('read','unread') OR `+s.jsonText("data", "groupKey")+` LIKE '%:project:%:update-%')`, append([]any{workspace}, ids...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -44,12 +46,20 @@ func (s *SQLiteStore) ProjectReminderFlags(ctx context.Context, workspace string
 			return nil, err
 		}
 		current, selected := flags[item.ProjectID]
-		if !selected || (resource != "" && resource != item.ProjectID) || item.ArchivedAt != nil || item.DeletedAt != nil ||
+		if !selected || (resource != "" && resource != item.ProjectID) || item.ScheduleArchive && item.DeletedAt == nil ||
 			(item.Type != "projectUpdateReminder" && item.Type != "projectUpdateDueReminder") {
 			continue
 		}
 		stamp := item.GroupKey[strings.LastIndexByte(item.GroupKey, ':')+1:]
+		if item.DeletedAt != nil {
+			item.Type = ""
+		}
+		current.Covered[[3]string{item.RecipientID, item.Type, stamp}] = true
+		if item.ArchivedAt != nil || item.DeletedAt != nil {
+			continue
+		}
 		if resource == "" {
+			current.Covered[[3]string{item.RecipientID, item.Type, "*"}] = true
 			stamp = current.DueUnix
 		} else if stamp == "" || current.DueUnix != "" && current.DueUnix != stamp {
 			stamp = "unknown"

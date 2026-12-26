@@ -2,6 +2,8 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -49,8 +51,51 @@ func TestProjectReminderFlagsBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if queries != 1 || len(flags) != 3 || flags["one"] != (ProjectUpdateReminderFlags{Missing: true, Due: true, DueUnix: "100"}) ||
-		flags["two"] != (ProjectUpdateReminderFlags{Due: true, DueUnix: "unknown"}) || flags["three"] != (ProjectUpdateReminderFlags{}) {
-		t.Fatalf("expected both indexed and legacy reminders in one statement; statements=%d", queries)
+	want := map[string]ProjectUpdateReminderFlags{
+		"one": {Missing: true, Due: true, DueUnix: "100", Covered: map[[3]string]bool{
+			{"", "projectUpdateReminder", "100"}: true, {"", "projectUpdateDueReminder", "200"}: true, {"", "projectUpdateDueReminder", "*"}: true,
+		}},
+		"two": {Due: true, DueUnix: "unknown", Covered: map[[3]string]bool{
+			{"", "projectUpdateDueReminder", ""}: true, {"", "", ""}: true,
+		}},
+		"three": {Covered: map[[3]string]bool{}},
+	}
+	if queries != 1 || !reflect.DeepEqual(flags, want) {
+		t.Fatalf("expected both indexed and legacy reminders in one statement; statements=%d, flags=%+v", queries, flags)
+	}
+}
+
+func TestProjectReminderFlagsRecipients(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace, now := f.data.Workspace.URLKey, time.Now().UTC()
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), workspace, "test.reminder_seed", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 200 {
+			id := fmt.Sprintf("member-%d", i)
+			n := domain.Notification{ID: id, RecipientID: id, ProjectID: "weekly", SourceID: "weekly", Type: "projectUpdateReminder",
+				GroupKey: id + ":project:weekly:update-missing:100", CreatedAt: now, UpdatedAt: now}
+			if i == 0 {
+				n.ArchivedAt = &now
+			}
+			data.Notifications = append(data.Notifications, n)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	queries := 0
+	ctx := WithSQLStatementObserver(t.Context(), func(string) { queries++ })
+	flags, err := f.ProjectReminderFlags(ctx, workspace, []string{"weekly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := flags["weekly"].Covered
+	if queries != 1 || len(covered) != 200 {
+		t.Fatalf("got %d statements and %d recipients, want 1 and 200", queries, len(covered))
+	}
+	for i := range 200 {
+		id := fmt.Sprintf("member-%d", i)
+		if !covered[[3]string{id, "projectUpdateReminder", "100"}] || covered[[3]string{id, "projectUpdateReminder", "200"}] {
+			t.Errorf("wrong reminder dates for %s", id)
+		}
 	}
 }

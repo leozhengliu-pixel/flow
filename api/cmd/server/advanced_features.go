@@ -4579,7 +4579,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		releasePreflight, data = read.Close, read.Data
 	} else {
 		var found bool
-		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates")
+		data, found = s.store.WorkspaceMetadataFields(key, "settings", "issueSlas", "slaRules", "projects", "projectUpdates", "viewer", "users", "notificationPreferences")
 		if !found {
 			return nil
 		}
@@ -4591,6 +4591,7 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 	missingNotifications := settings["missingNotifications"] == nil || boolFromAny(settings["missingNotifications"])
 	const reminderBatchSize = 128
 	var reminderFlags map[string]store.ProjectUpdateReminderFlags
+	pending := map[string]bool{}
 	for index, project := range data.Projects {
 		cadence := projectScheduleDays(project, defaultCadence)
 		if cadence <= 0 {
@@ -4622,9 +4623,29 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		dueSoon := leadReminders && !missing && now.After(dueAt.Add(-24*time.Hour))
 		latestOutdated := len(updates) > 0 && (updates[0].DueAt == nil || !updates[0].DueAt.Equal(dueAt) || updates[0].Missing != missing)
 		dateChanged := reminder.DueUnix != "" && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
-		if dateChanged || latestOutdated || (missing && (project.Health != "noUpdate" || (missingNotifications && !reminder.Missing))) || (!missing && reminder.Missing) || dueSoon != reminder.Due {
+		if dateChanged || latestOutdated || missing && project.Health != "noUpdate" || !missing && reminder.Missing || !dueSoon && reminder.Due {
 			needsMutation = true
 			break
+		}
+		if dueSoon || missing && missingNotifications {
+			kind := map[bool]string{false: notificationProjectUpdateOverdue, true: notificationProjectUpdateDue}[dueSoon]
+			stamp := strconv.FormatInt(dueAt.Unix(), 10)
+			for _, id := range projectReminderRecipients(&data, project, dueSoon) {
+				if !reminder.Covered[[3]string{id, kind, stamp}] && !reminder.Covered[[3]string{id, "", stamp}] && !reminder.Covered[[3]string{id, kind, "*"}] {
+					pending[id] = true
+				}
+			}
+		}
+	}
+	if !needsMutation && len(pending) > 0 {
+		former, err := s.store.BeginFormerMembersRead(ctx, data.Workspace.URLKey)
+		needsMutation = err == nil && slices.ContainsFunc(data.Users, func(u domain.User) bool {
+			p, ok := data.NotificationPreferences[u.ID]
+			return u.ID != "" && pending[u.ID] && !former.Members()[u.ID] && (!ok || p.Inbox.Enabled && categoryEnabled(p.Inbox, "reminders"))
+		})
+		former.Close()
+		if err != nil {
+			return err
 		}
 	}
 	if releasePreflight != nil {
@@ -4736,7 +4757,7 @@ func projectCadenceDays(value string, fallback int) int {
 	}
 }
 
-func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project, dueAt, now time.Time, leadOnly bool) {
+func projectReminderRecipients(data *domain.Bootstrap, project domain.Project, leadOnly bool) []string {
 	recipients := []string{}
 	if !leadOnly {
 		recipients = append(recipients, project.MemberIDs...)
@@ -4747,6 +4768,10 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 	if len(recipients) == 0 {
 		recipients = []string{data.Viewer.ID}
 	}
+	return recipients
+}
+
+func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project, dueAt, now time.Time, leadOnly bool) {
 	// Read the Inbox once per project, not once per recipient.
 	dismissed, current := map[string]bool{}, map[string]int{}
 	for i, item := range data.Notifications {
@@ -4760,7 +4785,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			current[item.GroupKey] = i
 		}
 	}
-	for _, recipientID := range recipients {
+	for _, recipientID := range projectReminderRecipients(data, project, leadOnly) {
 		if recipientID == "" || userByID(data, recipientID) == nil || formerMember(data, recipientID) {
 			continue
 		}

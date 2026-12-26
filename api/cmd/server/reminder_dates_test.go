@@ -3,12 +3,108 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
+
+func checkReminderPassesIdle(t *testing.T, svc *server, workspace string, now time.Time) {
+	t.Helper()
+	// Settled preflight uses standalone reads. Even an ErrNoMutation
+	// callback starts a writer transaction before it checks the inbox.
+	var starts atomic.Int64
+	ctx := store.WithSQLTransactionCountForTesting(store.WithColdWork(t.Context(), "delivery-scheduler"), &starts)
+	for range 3 {
+		now = now.Add(time.Minute)
+		if err := svc.maintainAdvancedSchedulesAt(ctx, workspace, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := starts.Load(); got != 0 {
+		t.Fatalf("three settled passes started %d transactions, want zero", got)
+	}
+}
+
+func TestProjectUpdateReminderDismissedPasses(t *testing.T) {
+	for _, action := range []string{"archived", "deleted"} {
+		t.Run(action, func(t *testing.T) {
+			f := scaleNewServerFixture(t, scaleServerStore(t))
+			workspace := f.data.Workspace.URLKey
+			project := remindProject(t, f.srv, workspace, f.data.Teams[0].ID, true, f.data.Viewer.ID)
+			first := oneUnreadNotice(t, f, f.admin, project.ID)
+			authRequest[domain.Notification](t, f.admin, "PATCH", f.host.URL+"/api/notifications/"+first.ID, map[string]bool{action: true}, workspace, 200)
+			checkReminderPassesIdle(t, f.srv, workspace, time.Now().UTC())
+			view, err := f.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkReminderPassesIdle(t, &server{store: view}, workspace, time.Now().UTC())
+		})
+	}
+}
+
+func TestProjectUpdateReminderMemberDate(t *testing.T) {
+	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")
+	for _, bounded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bounded=%t", bounded), func(t *testing.T) {
+			f := scaleNewServerFixture(t, scaleServerStore(t))
+			workspace, team, lead := f.data.Workspace.URLKey, f.data.Teams[0].ID, f.data.Viewer
+			member, user := f.join(t, "Project member", "member", team)
+			now := time.Now().UTC()
+			project := deliveryMaintenanceProject("member-date", lead, now.AddDate(0, 0, -15))
+			project.TeamIDs, project.MemberIDs = []string{team}, []string{user.ID}
+			project.UpdateCadence, project.Health = "weekly", "noUpdate"
+			// The lead kept a weekly reminder stored under the legacy empty resource.
+			weekly := func(recipient, source string) domain.Notification {
+				return domain.Notification{
+					ID: "weekly_" + recipient, Type: notificationProjectUpdateOverdue, RecipientID: recipient, ProjectID: project.ID, SourceID: source,
+					GroupKey: fmt.Sprintf("%s:project:%s:update-missing:%d", recipient, project.ID, project.CreatedAt.AddDate(0, 0, 7).Unix()),
+					Actor:    lead, CreatedAt: now, UpdatedAt: now,
+				}
+			}
+			first := weekly(user.ID, project.ID)
+			if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.reminder_seed", "", nil, func(data *domain.Bootstrap) error {
+				data.Projects = append(data.Projects, project)
+				data.Notifications = append(data.Notifications, weekly(lead.ID, ""), first)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			api := f.host.URL + "/api/"
+			authRequest[domain.Notification](t, member, "PATCH", api+"notifications/"+first.ID, map[string]bool{"archived": true}, workspace, 200)
+			authRequest[domain.Project](t, f.admin, "PATCH", api+"projects/"+project.ID, map[string]string{"updateCadence": "biweekly"}, workspace, 200)
+			svc := f.srv
+			if bounded {
+				view, err := f.repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), workspace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc = &server{store: view}
+			}
+			if err := svc.maintainAdvancedSchedulesAt(store.WithColdWork(t.Context(), "delivery-scheduler"), workspace, now); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("%s:project:%s:update-missing:%d", user.ID, project.ID, project.CreatedAt.AddDate(0, 0, 14).Unix())
+			page := authRequest[domain.NotificationList](t, member, "GET", api+"notifications", nil, workspace, 200)
+			count := 0
+			for _, n := range page.Notifications {
+				if n.ProjectID == project.ID && projectUpdateReminder(n) {
+					count++
+					if n.GroupKey != want || n.ReadAt != nil {
+						t.Errorf("expected a new unread reminder for %s, got %+v", want, n)
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatalf("got %d current reminders for the member, want one", count)
+			}
+			checkReminderPassesIdle(t, svc, workspace, now)
+		})
+	}
+}
 
 func TestProjectUpdateReminderChangedCadence(t *testing.T) {
 	t.Setenv("FLOW_DEV_AUTH_TOKENS", "true")

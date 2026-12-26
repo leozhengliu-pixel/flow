@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After you archive or delete the last overdue project update reminder, Flow stops reloading the workspace for it every minute.
+- If a project update moves to another overdue date, you get a new reminder even if a teammate kept the previous one.
 - A loop no longer shows a provider error when confirmation of a saved answer is lost.
 - Discard and Discard all in Drafts keep newer edits and drafts added after you opened the confirmation.
 - Reopening a comment from Drafts while it first saves keeps your latest edits.
