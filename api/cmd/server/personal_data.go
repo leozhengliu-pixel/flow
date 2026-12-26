@@ -186,7 +186,9 @@ func (s *server) buildPersonalDataExport(id, userID string) {
 				if deleteErr := deleteStoredFile(ctx, storage, key); deleteErr != nil && !errors.Is(deleteErr, os.ErrNotExist) {
 					log.Printf("personal data export %s: delete archive: %v", id, deleteErr)
 					if errors.Is(err, store.ErrPersonalDataExportGone) {
-						if retryErr := s.store.RetainPersonalDataArchive(ctx, id, key); retryErr != nil {
+						retryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+						defer cancel()
+						if retryErr := s.store.RetainPersonalDataArchive(retryCtx, id, key); retryErr != nil {
 							log.Printf("personal data export %s: record archive cleanup: %v", id, retryErr)
 						}
 					}
@@ -230,11 +232,13 @@ func (s *server) expirePersonalDataExports(ctx context.Context, userIDs []string
 			if err := storage.Delete(ctx, item.ObjectKey); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return deleted, err
 			}
-			deleted++
 		}
 		matched, err := s.store.ExpirePersonalDataExport(ctx, item)
 		if err != nil {
 			return deleted, err
+		}
+		if matched && item.ObjectKey != "" {
+			deleted++
 		}
 		if !matched {
 			// Jobs only move forward. Recheck a claim or completion since listing.

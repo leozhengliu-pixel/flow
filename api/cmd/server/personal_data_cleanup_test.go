@@ -16,11 +16,16 @@ type exportDeleteFailure struct {
 	err error
 }
 
-func (o exportDeleteFailure) Delete(context.Context, string) error { return o.err }
+func (o exportDeleteFailure) Delete(_ context.Context, key string) error {
+	if o.beforeDelete != nil {
+		o.beforeDelete(key)
+	}
+	return o.err
+}
 
 func TestPersonalDataExportCleanup(t *testing.T) {
 	s, objects := uploadCommitServer(t)
-	for _, order := range []string{"finish-first", "finish-first-retry", "expire-first", "expire-first-retry", "maintenance", "after-list"} {
+	for _, order := range []string{"finish-first", "finish-first-retry", "expire-first", "expire-first-retry", "maintenance", "after-list", "peer-first", "shutdown-retry"} {
 		t.Run(order, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
@@ -84,10 +89,27 @@ func TestPersonalDataExportCleanup(t *testing.T) {
 				}
 				objects.check(t, objects.key, true)
 				return
-			case "expire-first", "expire-first-retry":
-				objects.afterPut = expire
+			case "peer-first":
 				build()
-				if order == "expire-first-retry" {
+				objects.beforeDelete = func(string) {
+					objects.beforeDelete = nil
+					if n, err := s.expirePersonalDataExports(ctx, people, false, nil); err != nil || n != 1 {
+						t.Fatal("peer removal", n, err)
+					}
+				}
+				if n, err := s.expirePersonalDataExports(ctx, people, false, nil); err != nil || n != 0 {
+					t.Fatal("counted an archive already cleared by a peer", n, err)
+				}
+			case "expire-first", "expire-first-retry", "shutdown-retry":
+				objects.afterPut = expire
+				if order == "shutdown-retry" {
+					objects.beforeDelete = func(string) {
+						objects.beforeDelete = nil
+						s.backgroundWork().stop()
+					}
+				}
+				build()
+				if order != "expire-first" {
 					objects.check(t, objects.key, true)
 				}
 			case "after-list":
@@ -117,7 +139,7 @@ func TestPersonalDataExportCleanup(t *testing.T) {
 					t.Fatal("expected expired job without an archive", got.Status, err)
 				}
 			}
-			if order == "expire-first-retry" || order == "after-list" {
+			if order == "expire-first-retry" || order == "shutdown-retry" || order == "after-list" {
 				s.objectStore = objects
 				if n, err := s.purgeExpiredPersonalDataExports(ctx, now); err != nil || n != 1 {
 					t.Fatal("recover archive after account deletion", n, err)
