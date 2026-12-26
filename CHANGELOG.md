@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Start one server and verify readiness and data before restoring traffic. With Helm, use `Recreate`.
 - To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
 
+- Opening Time in status or Release quickly no longer closes the submenu.
 - Signing out now waits briefly for pending edits and asks before discarding unsaved changes.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector check now clears the last custom header if you removed it.

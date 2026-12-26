@@ -2,6 +2,7 @@ import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
@@ -136,18 +137,21 @@ describe('issue action menu', () => {
   })
 
   it('opens a portal submenu on hover and preserves the parent search focus', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()
     const {onRelation} = setup()
     await user.click(screen.getByRole('button',{name:'Issue options'}))
     const root = screen.getByRole('dialog',{name:'Issue options'})
-    await waitFor(()=>expect(within(root).getByRole('combobox')).toHaveFocus())
+    nextFrame()
+    expect(within(root).getByRole('combobox')).toHaveFocus()
     await user.hover(screen.getByRole('option',{name:'Mark as'}))
     const child = await screen.findByRole('dialog',{name:'Mark as'})
     expect(root.contains(child)).toBe(false)
     expect(within(root).getByRole('combobox')).toHaveFocus()
     await user.hover(within(child).getByRole('option',{name:/Related to/}))
     await user.click(within(child).getByRole('option',{name:/Related to/}))
-    await waitFor(()=>expect(onRelation).toHaveBeenCalledWith('related'))
+    nextFrame()
+    expect(onRelation).toHaveBeenCalledWith('related')
     expect(screen.queryByRole('dialog',{name:'Issue options'})).not.toBeInTheDocument()
   })
 
@@ -164,15 +168,18 @@ describe('issue action menu', () => {
   })
 
   it('supports filtered keyboard navigation, ArrowRight, ArrowLeft and Escape', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup(); setup()
     await user.click(screen.getByRole('button',{name:'Issue options'}))
     const input = within(screen.getByRole('dialog',{name:'Issue options'})).getByRole('combobox')
     await user.type(input,'Mark as')
     await user.keyboard('{ArrowRight}')
     const child = await screen.findByRole('dialog',{name:'Mark as'})
-    await waitFor(()=>expect(within(child).getByRole('combobox')).toHaveFocus())
+    nextFrame()
+    expect(within(child).getByRole('combobox')).toHaveFocus()
     await user.keyboard('{ArrowLeft}')
-    await waitFor(()=>expect(input).toHaveFocus())
+    nextFrame()
+    expect(input).toHaveFocus()
     expect(screen.queryByRole('dialog',{name:'Mark as'})).not.toBeInTheDocument()
     await user.keyboard('{Enter}')
     expect(await screen.findByRole('dialog',{name:'Mark as'})).toBeVisible()
@@ -198,13 +205,18 @@ describe('issue action menu', () => {
   })
 
   it('opens the shared release picker and its pipeline submenu on hover', async () => {
+    const nextFrame = controlAnimationFrames()
     const pipeline: ReleasePipeline = { id: 'pipeline_1', slugId: 'web', name: 'Web', teamIds: [], type: 'scheduled', production: true, stages: [], stageStatuses: {}, position: 0, pathFilters: [], autoGenerateReleaseNotes: false, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }
     const user = userEvent.setup(); setup([pipeline])
     await user.click(screen.getByRole('button',{name:'Issue options'}))
     await user.hover(screen.getByRole('option',{name:/^Release/}))
-    expect(await screen.findByRole('searchbox',{name:'Add to release…'})).toBeVisible()
+    const search = await screen.findByRole('searchbox',{name:'Add to release…'})
+    nextFrame()
+    expect(search).toBeVisible()
+    expect(search).toHaveFocus()
     const pipelines = screen.getByRole('option',{name:'All pipelines…'})
     await user.hover(pipelines)
+    expect(await screen.findByRole('option',{name:'Web'})).toBeVisible()
     expect(pipelines).toHaveAttribute('aria-expanded','true')
     expect(screen.getByRole('dialog',{name:'Issue options'})).toBeVisible()
     await user.keyboard('{Escape}')
