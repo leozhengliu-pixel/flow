@@ -119,13 +119,13 @@ function AgentChangeCardView({ card, data, streaming, onAction }: { card: Groupe
       const skipped = await onAction(!card.undone)
       if (skipped.length) toast(agentChangeSkippedNote(skipped, t, locale))
     } catch (error) {
-      toast.error(agentChangeErrorMessage(error instanceof Error ? error.message : '', t))
+      toast.error(agentChangeErrorMessage(error instanceof Error ? error.message : '', t, card.undone))
     } finally {
       setBusy(false)
     }
   }
   const undoLabel = card.undone ? t('Restore') : t('Undo')
-  const undoHint = card.undone ? t('Re-apply the agent’s changes. Overrides current changes.') : card.action === 'created' ? t('Remove what the agent created') : t('Revert the agent’s changes')
+  const undoHint = card.undone ? t('Restore the changes you undid. Keep newer edits.') : card.action === 'created' ? t('Remove what the agent created') : t('Revert the agent’s changes')
   return (
     <section aria-label={header} className={styles.change} data-action={card.action} data-agent-change={card.entityType} data-state={card.undone ? 'undone' : undefined}>
       <div className={styles.header} data-i18n-ignore>{header}</div>
