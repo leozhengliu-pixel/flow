@@ -317,6 +317,7 @@ dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliveryRetryOutcomes
+dialect	./cmd/server	TestDeliverySchedulerContinuesAfterImportError
 dialect	./cmd/server	TestDeliverySchedulerIdleClonesAndEmailDigests
 dialect	./cmd/server	TestDeliveryTeamsAreNotDecidedByAFailedRead
 dialect	./cmd/server	TestDeliveryWorkerNetworkAndCAS
