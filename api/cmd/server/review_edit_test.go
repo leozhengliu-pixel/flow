@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -219,10 +220,10 @@ func TestReviewEditVisibilityDifferential(t *testing.T) {
 	}{
 		{"member", "mixed", member, user, nil, 200},
 		{"guest", "mixed", guest, visitor, nil, 403},
-		{"private team outsider", "hidden", outside, outsider, nil, 404},
-		{"favorite only", "hidden", member, user, nil, 404},
+		{"private team outsider", "hidden", outside, outsider, nil, 403},
+		{"favorite only", "hidden", member, user, nil, 403},
 		{"selected team", "mixed", f.admin, f.data.Viewer, key, 200},
-		{"other team", "hidden", f.admin, f.data.Viewer, key, 404},
+		{"other team", "hidden", f.admin, f.data.Viewer, key, 403},
 		{"no links", "unlinked", member, user, nil, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -246,11 +247,24 @@ func TestReviewEditVisibilityDifferential(t *testing.T) {
 				!slices.Equal(review.IssueIDs, want.IssueIDs) || !slices.Equal(review.TeamReviewers, want.TeamReviewers) {
 				t.Fatal("review visibility differs from full projection")
 			}
-			status, _ := f.request(t, tc.client, bearer, http.MethodPatch, f.host.URL+"/api/reviews/"+tc.ref, fmt.Sprintf(`{"title":%q}`, tc.name))
+			status, body := f.request(t, tc.client, bearer, http.MethodPatch, f.host.URL+"/api/reviews/"+tc.ref, fmt.Sprintf(`{"title":%q}`, tc.name))
 			if status != tc.status {
 				t.Fatalf("PATCH status = %d, want %d", status, tc.status)
 			}
+			if tc.ref == "hidden" && strings.TrimSpace(body) != `{"error":"This resource is outside your teams"}` {
+				t.Errorf("unexpected resource refusal: %s", body)
+			}
 		})
+	}
+	// The handler itself looks up a merge target in the viewer's projection.
+	// A missing target here has a different answer from the router's refusal.
+	r := httptest.NewRequestWithContext(workspaceFixtureContext(t.Context()), http.MethodPatch, "/api/reviews/hidden", strings.NewReader(`{"status":"merged"}`))
+	r.Header.Set("X-Workspace-Key", f.key)
+	r.SetPathValue("id", "hidden")
+	w := httptest.NewRecorder()
+	f.service.updateReview(w, r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, outsider)))
+	if w.Code != http.StatusNotFound || strings.TrimSpace(w.Body.String()) != `{"error":"resource not found"}` {
+		t.Errorf("handler lookup: %d %s", w.Code, w.Body)
 	}
 	if w := f.serve(t.Context(), guest, "", http.MethodPatch, "/api/reviews/mixed-slug", `{"favorite":true}`); w.Code != http.StatusOK {
 		t.Errorf("guest favorite status = %d", w.Code)
