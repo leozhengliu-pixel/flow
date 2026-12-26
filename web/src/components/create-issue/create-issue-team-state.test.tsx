@@ -179,6 +179,25 @@ it('checks the opened issue revision on discard and keeps edits on conflict', as
   expect(screen.getByLabelText('Issue title')).toHaveTextContent('Draft edited here')
 })
 
+it('detaches the draft on discard conflict before backdrop close', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '', updatedAt: '2026-09-01T00:00:00Z',
+  }
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  api.deleteDraft.mockRejectedValueOnce(new ApiError('version conflict', 409))
+  mount({ draftId: draft.id }, workspace({ drafts: [draft] }))
+  await settle()
+  await user.keyboard('My edits')
+  await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('version conflict')
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('My edits')
+  await user.click(document.querySelector<HTMLElement>('[data-flow-motion="backdrop"]')!)
+  expect(api.updateDraft).not.toHaveBeenCalled()
+  expect(screen.getByText('Save to drafts?')).toBeVisible()
+})
+
 it('keeps a draft after failed discard', async () => {
   const draft: Draft = {
     id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',

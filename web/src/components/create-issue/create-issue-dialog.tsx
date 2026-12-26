@@ -26,7 +26,7 @@ import type { DescriptionSnapshot } from '@/components/issue/editor/editor-conte
 import { DueDateCommand } from '@/components/issue/due-date-picker'
 import styles from './create-issue-dialog.module.css'
 import { createDraft, createRelation, deleteDraft, fetchIssueSuggestionPreview, updateDraft, updateIssue } from '@/lib/api'
-import { currentWorkspaceKey, currentWriteSession, sessionWrite, singleReadAttempt } from '@/lib/api-client'
+import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite, singleReadAttempt } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
 import { uploadCreatedIssueFiles } from '@/lib/issue-uploads'
 import { heldSnapshotWorkspace } from '@/lib/snapshot-write-gate'
@@ -546,6 +546,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         await onDraftDeleted?.(serverDraft.id)
         if (!draftSession.current || draftSession.current.aborted) return
       } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 409) setServerDraft(undefined)
         setDiscardConfirmOpen(false)
         return setError(failure instanceof Error ? failure.message : t('Could not discard draft'))
       }
