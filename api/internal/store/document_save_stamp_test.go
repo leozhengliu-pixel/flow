@@ -69,10 +69,7 @@ func TestDocumentSaveRootStamp(t *testing.T) {
 	}
 	if config := journalScaleDatabaseConfig(t); config.Driver == "mysql" {
 		t.Run("application", func(t *testing.T) {
-			repo := openCaptureStore(t, config, RecordJournalCaptureApplication)
-			if repo.db.captureTriggers.Load() {
-				t.Cleanup(func() { openCaptureStore(t, config, RecordJournalCaptureTriggers).Close() })
-			}
+			repo := openApplicationFixture(t, config)
 			_, view, ws := coldIncrementalSeed(t, seedJournalScaleDatabase(t, repo))
 			if view.RecordJournalCapture() != RecordJournalCaptureApplication {
 				t.Fatal("expected application capture")
