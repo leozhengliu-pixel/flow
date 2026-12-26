@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -701,16 +702,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					case "factor":
 						err = peer.SetSessionAuthentication(t.Context(), token, "password", "", false)
 					case "rename":
-						next := f.data.Workspace
-						next.URLKey = strings.ReplaceAll(idgen.New("moved-"), "_", "-")
-						_, err = peer.UpdateWorkspace(workspaceFixtureContext(t.Context()), ws, next)
-						if err == nil {
-							for i, old := range f.resources.workspaces {
-								if old == ws {
-									f.resources.workspaces[i] = next.URLKey
-								}
-							}
-						}
+						err = f.renameWorkspace(t, peer)
 					}
 					if err != nil {
 						t.Error(err)
@@ -777,5 +769,105 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func (f *pinnedRequestFixture) renameWorkspace(t *testing.T, peer *store.SQLiteStore) error {
+	ws, next := f.data.Workspace.URLKey, f.data.Workspace
+	next.URLKey = strings.ReplaceAll(idgen.New("moved-"), "_", "-")
+	if _, err := peer.UpdateWorkspace(workspaceFixtureContext(t.Context()), ws, next); err != nil {
+		return err
+	}
+	for i, old := range f.resources.workspaces {
+		if old == ws {
+			f.resources.workspaces[i] = next.URLKey
+		}
+	}
+	return nil
+}
+
+func TestPinnedDocumentWorkspaceMissing(t *testing.T) {
+	for _, tc := range []struct {
+		method, change string
+	}{
+		{http.MethodPost, "rename_before_stamp"},
+		{http.MethodPost, "rename_before_lock"},
+		{http.MethodPatch, "rename_before_lock"},
+		{http.MethodPost, "expire_before_lock"},
+		{http.MethodPatch, "expire_before_lock"},
+		{http.MethodPatch, "rename_and_expire_before_lock"},
+	} {
+		t.Run(tc.method+"/"+tc.change, func(t *testing.T) {
+			f := pinnedRequestWorkspace(t, "redis", false)
+			peer := openScaleServerTestStore(t, f.config)
+			beforeStamp := tc.change == "rename_before_stamp"
+			expire := strings.Contains(tc.change, "expire")
+			var changed, checked atomic.Bool
+			change := func() {
+				if changed.Swap(true) || !strings.HasPrefix(tc.change, "rename") {
+					return
+				}
+				if err := f.renameWorkspace(t, peer); err != nil {
+					t.Error(err)
+				}
+			}
+			ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+				if beforeStamp && strings.Contains(q, "FROM workspace_states") && strings.Contains(string(debug.Stack()), ").saveAccessStamp") {
+					change()
+				}
+				if changed.Load() && strings.Contains(q, "r.record_key='sessionDurationDays'") {
+					checked.Store(true)
+				}
+			})
+			if !beforeStamp {
+				restore := store.SetResidentWriteBeforeCommitForTesting(change)
+				defer restore()
+			}
+			if expire {
+				now := time.Now()
+				ctx = store.WithSessionDurationClockForTesting(ctx, func() time.Time {
+					if changed.Load() {
+						return now.AddDate(2, 0, 0)
+					}
+					return now
+				})
+			}
+
+			path, body := "/api/documents", `{"title":"Create"}`
+			if tc.method == http.MethodPatch {
+				// Include an icon so preparation reads SQL and the lock reads the duration.
+				path, body = path+"/"+f.doc.ID, `{"title":"Update","icon":"book"}`
+			}
+			r := httptest.NewRequestWithContext(ctx, tc.method, f.host.URL+path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+			r.Header.Set("Origin", f.host.URL)
+			f.sign(r)
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r)
+			if !changed.Load() || (!beforeStamp && !checked.Load()) {
+				t.Fatalf("changed=%t duration read=%t status=%d", changed.Load(), checked.Load(), w.Code)
+			}
+			want, message := http.StatusNotFound, "workspace not found"
+			if expire {
+				want, message = http.StatusUnauthorized, "Your workspace session has expired"
+			}
+			var result struct{ Error string }
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != want || result.Error != message {
+				t.Fatalf("got %d %q want %d %q", w.Code, result.Error, want, message)
+			}
+			cleared := false
+			for _, cookie := range w.Result().Cookies() {
+				if cookie.Name == sessionCookieName {
+					if !expire {
+						t.Fatal("rename changed the session cookie")
+					}
+					cleared = cookie.MaxAge < 0 && cookie.Value == ""
+				}
+			}
+			if expire && !cleared {
+				t.Fatal("expired session cookie retained")
+			}
+		})
 	}
 }

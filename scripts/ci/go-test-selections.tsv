@@ -816,6 +816,7 @@ dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalNotificationCardOutcomes
 dialect	./cmd/server	TestPersonalToolWrites
 dialect	./cmd/server	TestPinnedCommitRaces
+dialect	./cmd/server	TestPinnedDocumentWorkspaceMissing
 dialect	./cmd/server	TestPinnedRequestParity
 dialect	./cmd/server	TestPinnedRequestStateChanges
 dialect	./cmd/server	TestPinnedRequestStatements
