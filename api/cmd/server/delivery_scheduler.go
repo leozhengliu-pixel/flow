@@ -75,7 +75,17 @@ func (s *server) stopDeliveryScheduler(ctx context.Context) error {
 	}
 }
 
+// Every replica retires local state, even when another owns the delivery pass.
+func (s *server) pruneWorkspaceState() {
+	for key := range s.triageRecoveryCursor.Range {
+		if !s.store.HasWorkspace(key.(string)) {
+			s.triageRecoveryCursor.Delete(key)
+		}
+	}
+}
+
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
+	s.pruneWorkspaceState()
 	s.applicationGrants.expire(time.Now())
 	now := time.Now()
 	for key, entry := range memberDirectories.Range {

@@ -1,0 +1,81 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+// Run the local maintenance that precedes leader election without scheduling deliveries.
+func tickLocalMaintenance(t *testing.T, s *server) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.settingsLastSweep.Store(time.Now().Unix() / 60)
+	_ = s.runDeliverySchedulerTick(ctx)
+}
+
+func TestTriageRecoveryCursorRetirement(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo}
+	s.agent.Enabled = true
+	workspace := repo.Bootstrap().Workspace.URLKey
+	now := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	old := now.Add(-time.Hour)
+	var teams map[string]domain.TeamSettings
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "test.triage_recovery", "", nil, func(data *domain.Bootstrap) error {
+		team := data.Teams[0]
+		teams = map[string]domain.TeamSettings{team.ID: {TriageEnabled: true}}
+		data.WorkspaceSettings.FeatureFlags["triage-intelligence"] = true
+		backlog := *stateForTeamByType(data, team.ID, "backlog")
+		for i := range 9 {
+			data.Issues = append(data.Issues, domain.Issue{ID: fmt.Sprintf("cursor-%d", i), Identifier: fmt.Sprintf("REC-%d", i+1000), Number: i + 1000,
+				Team: team, State: backlog, Creator: data.Viewer, Title: "Import progress", CreatedAt: old, UpdatedAt: old, Version: 1})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	queue := func(settings map[string]domain.TeamSettings) {
+		t.Helper()
+		if err := s.queueTriageRecovery(t.Context(), workspace, settings, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		found := false
+		for range s.triageRecoveryCursor.Range {
+			found = true
+			break
+		}
+		if found != want {
+			t.Fatalf("cursor retained = %t, want %t", found, want)
+		}
+	}
+	queue(teams)
+	tickLocalMaintenance(t, s)
+	check(true)
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.queueTriageRecovery(stopped, workspace, teams, now); err == nil {
+		t.Fatal("canceled page read succeeded")
+	}
+	queue(teams)
+	check(false) // The ninth issue completes the scan even after a failed read.
+	queue(teams)
+	check(true)
+	queue(nil)
+	check(false)
+	queue(teams)
+	check(true)
+	if err := repo.DeleteWorkspace(workspaceFixtureContext(t.Context()), workspace); err != nil {
+		t.Fatal(err)
+	}
+	tickLocalMaintenance(t, s)
+	check(false)
+}
