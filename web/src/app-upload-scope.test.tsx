@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
+import { PulseComposer } from '@/components/pulse/pulse-composer'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
@@ -185,6 +187,38 @@ async function submitUpdate(path: string, stage: string) {
 
 it.each(['activity', 'project', 'initiative'].flatMap(path => (path === 'project' ? [...stages, 'feed'] : stages).map(stage => ({ path, stage }))))(
   'scopes $path updates during $stage', ({ path, stage }) => submitUpdate(path, stage),
+)
+
+it.each([true, false].flatMap(reopen => [true, false].map(fail => ({ reopen, fail }))))(
+  'keeps later Pulse edits after upload (reopen=$reopen, failure=$fail)', async ({ reopen, fail }) => {
+    let finish!: () => void
+    const upload = vi.fn(() => new Promise<never>((resolve, reject) => {
+      finish = () => fail ? reject(new Error('upload failed')) : resolve({} as never)
+    }))
+    const create = async () => ({ id: 'posted' } as never)
+    function Composer() {
+      const [open, setOpen] = useState(true)
+      return <><button onClick={() => setOpen(true)}>Reopen</button>
+        <PulseComposer open={open} onOpenChange={setOpen} initiatives={[]} projects={[project]} users={[viewer]}
+          onCreateProject={create} onCreateInitiative={create} onCreated={() => {}}
+          onUploadProjectAttachment={upload} onUploadInitiativeAttachment={upload}/></>
+    }
+    render(<I18nProvider><Composer/></I18nProvider>)
+    const form = attach('Update')
+    fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [files[0]] } })
+    await act(async () => { fireEvent.click(screen.getByText('Post update')) })
+    expect(upload).toHaveBeenCalledOnce()
+    if (reopen) {
+      fireEvent.click(screen.getByLabelText('Close dialog'))
+      fireEvent.click(screen.getByText('Reopen'))
+    }
+    const next = screen.getByLabelText('Update')
+    fireEvent.change(next, { target: { value: 'Next update' } })
+    await act(async () => { finish() })
+    expect(screen.getByLabelText('Update')).toHaveValue('Next update')
+    expect(screen.queryByText('one.txt')).toBeNull()
+    expect(screen.getByText('Post update')).toBeEnabled()
+  },
 )
 
 it('keeps a failed Pulse post editable', () => submitUpdate('project', 'post failure'))
