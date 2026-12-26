@@ -173,13 +173,13 @@ func TestImportRecoveryIdleReads(t *testing.T) {
 		pool := f.db.queryPool(ctx, "SELECT 1")
 		wait := pool.Stats().WaitDuration
 		start := time.Now()
-		err := f.FailInterruptedImport(observed, key, cutoff)
+		next, err := f.FailInterruptedImport(observed, key, cutoff, "")
 		end := time.Now()
 		wait = pool.Stats().WaitDuration - wait
 		if err != nil {
 			t.Fatal(err)
 		}
-		if statements != 1 || !strings.Contains(query, "workspace_metadata_records") || strings.Contains(query, "workspace_content_records") {
+		if next != "" || statements != 1 || !strings.Contains(query, "workspace_metadata_records") || strings.Contains(query, "workspace_content_records") {
 			t.Fatalf("recovery executed %d statements, last %q", statements, query)
 		}
 		t.Logf("failed=%d stored metadata=%d B stored inputs=%d B statements=%d pre-query=%v metadata query through return=%v pool wait (included)=%v total=%v",
@@ -203,4 +203,37 @@ func TestImportRecoveryIdleReads(t *testing.T) {
 		}
 	}
 	check(10)
+}
+
+func TestImportRecoveryCursor(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	ctx := WithColdWork(t.Context(), "delivery-scheduler")
+	now := time.Now().UTC()
+	if err := f.MutateWorkspace(WithMetadataFields(ctx, "importJobs"), key, "test.imports", "", nil, func(data *domain.Bootstrap) error {
+		for range 65 {
+			data.ImportJobs = append(data.ImportJobs, domain.ImportJob{
+				ID: idgen.New("import_"), UserID: f.data.Viewer.ID, Status: "failed", CreatedAt: now, UpdatedAt: now,
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.FailInterruptedImport(ctx, key, now, "")
+	if err != nil || next == "" {
+		t.Fatal("expected another import page", err)
+	}
+	if end, err := f.FailInterruptedImport(ctx, key, now, next); err != nil || end != "" {
+		t.Fatal("expected end of import history", err)
+	}
+	if _, err := f.ScheduleWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := f.FailInterruptedImport(ctx, key, now, ""); err != nil || next != "" {
+		t.Fatal("scanned imports pending workspace deletion", err)
+	}
+	if _, err := f.CancelWorkspaceDeletion(ctx, key); err != nil {
+		t.Fatal(err)
+	}
 }

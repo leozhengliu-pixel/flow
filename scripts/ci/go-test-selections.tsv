@@ -434,6 +434,7 @@ dialect	./cmd/server	TestIdleStreamFollowsSignInRules
 dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportRecoveryAfterRestart
+dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
@@ -1469,6 +1470,7 @@ dialect	./internal/store	TestCatalogScalarEOF
 dialect	./internal/store	TestCatalogScalarInvalidEOF
 dialect	./internal/store	TestCatalogScalarOtherBranches
 dialect	./internal/store	TestCatalogWorkspaceSettingsLifecycle
+dialect	./internal/store	TestChangePasswordRequiresLiveAccount
 dialect	./internal/store	TestChatAskCancellationAndBudget
 dialect	./internal/store	TestChatAskWarmReload
 dialect	./internal/store	TestChatTeamPolicyAdmissionRecheck
@@ -1635,6 +1637,7 @@ dialect	./internal/store	TestHistoryPayloadDifferential
 dialect	./internal/store	TestHybridBatchBytesAndThreshold
 dialect	./internal/store	TestImplicitActorDifferential
 dialect	./internal/store	TestImportIssuesIdentityDifferential
+dialect	./internal/store	TestImportRecoveryCursor
 dialect	./internal/store	TestImportRecoveryIdleReads
 dialect	./internal/store	TestInboxReadsLeaveOutHiddenRows
 dialect	./internal/store	TestInitiativeLinkRepair
@@ -2706,6 +2709,7 @@ dialect	./internal/store	TestSessionMessageMerge
 dialect	./internal/store	TestSessionRawAndLoadedEquality
 dialect	./internal/store	TestSessionRequiresAccountRead
 dialect	./internal/store	TestSessionRequiresActiveAccount
+dialect	./internal/store	TestSessionRevocationLockOrder
 dialect	./internal/store	TestSessionRowHookContract
 dialect	./internal/store	TestSessionStreamedOffload
 dialect	./internal/store	TestSettingsPropertiesDifferential

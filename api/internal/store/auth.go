@@ -203,7 +203,7 @@ func (s *SQLiteStore) Login(ctx context.Context, email, password string) (domain
 	if !user.EmailVerified {
 		return domain.AuthSession{}, "", errors.New("email is not verified")
 	}
-	return s.createSessionWithPasswordCheck(ctx, user, hash)
+	return s.startSession(ctx, user, hash, insertSessionTx)
 }
 
 func (s *SQLiteStore) LoginExternal(ctx context.Context, email, name, avatarURL string, autoProvision bool) (domain.AuthSession, string, error) {
@@ -538,11 +538,7 @@ func (s *SQLiteStore) provisionExternalMemberships(ctx context.Context, userID s
 }
 
 func (s *SQLiteStore) createSession(ctx context.Context, user domain.User) (domain.AuthSession, string, error) {
-	return s.createSessionWithPasswordCheck(ctx, user, "")
-}
-
-func (s *SQLiteStore) createSessionWithPasswordCheck(ctx context.Context, user domain.User, verifiedHash string) (domain.AuthSession, string, error) {
-	return s.startSession(ctx, user, verifiedHash, insertSessionTx)
+	return s.startSession(ctx, user, "", insertSessionTx)
 }
 
 func (s *SQLiteStore) createAuthenticatedSession(ctx context.Context, user domain.User, provider, issuer string, mfa bool) (domain.AuthSession, string, error) {
@@ -836,7 +832,7 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 		return invalidValue("password must be at least 8 characters")
 	}
 	var hash string
-	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=?`, userID).Scan(&hash); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`, userID).Scan(&hash); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAuthExpired
 		}
@@ -846,6 +842,24 @@ func (s *SQLiteStore) ChangePassword(ctx context.Context, userID, currentToken, 
 		return ErrAuthInvalid
 	}
 	return s.setPassword(ctx, userID, currentToken, nextPassword, "", hash)
+}
+
+// Lock sessions and then their security rows in token order before deletion.
+func lockSessionsForRevocation(ctx context.Context, tx *sqlTx, userID string) error {
+	if tx.dialect == "sqlite" {
+		return nil
+	}
+	hashes, err := txStrings(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID)
+	if err != nil {
+		return err
+	}
+	for batch := range slices.Chunk(hashes, recordFenceBatch) {
+		where, args := bindList("token_hash", batch)
+		if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_session_security WHERE "+where+" ORDER BY token_hash FOR UPDATE", args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // setPassword commits the password, session revocation and any reset
@@ -869,14 +883,19 @@ func (s *SQLiteStore) setPassword(ctx context.Context, userID, keptToken, passwo
 		}
 		if rowsAffected(result) != 1 {
 			if verifiedHash != "" {
-				return ErrAuthInvalid
+				var live int
+				err := tx.QueryRowContext(ctx, `SELECT 1 FROM auth_users WHERE id=? AND active=1 AND deleted_at IS NULL`+fenceLock(tx, true), userID).Scan(&live)
+				if err == nil {
+					return ErrAuthInvalid
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
 			}
 			return ErrAuthExpired
 		}
-		if tx.dialect != "sqlite" {
-			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", userID); err != nil {
-				return err
-			}
+		if err := lockSessionsForRevocation(ctx, tx, userID); err != nil {
+			return err
 		}
 		if resetHash != "" {
 			// Recheck the link after waiting for the account and sessions on
@@ -1148,8 +1167,8 @@ func (s *SQLiteStore) LoginWithAuthToken(ctx context.Context, email, token strin
 		if err != nil {
 			return err
 		}
-		if forceReauth && owner == user.ID && tx.dialect != "sqlite" {
-			if err := lockRows(ctx, tx, "SELECT token_hash FROM auth_sessions WHERE user_id=? ORDER BY token_hash FOR UPDATE", user.ID); err != nil {
+		if forceReauth && owner == user.ID {
+			if err := lockSessionsForRevocation(ctx, tx, user.ID); err != nil {
 				return err
 			}
 		}

@@ -199,6 +199,90 @@ func TestSessionRequiresActiveAccount(t *testing.T) {
 	}
 }
 
+func TestChangePasswordRequiresLiveAccount(t *testing.T) {
+	config := scaleConfig(t)
+	repo, _ := scaleStoreAt(t, config)
+	peer, _ := scaleStoreAt(t, config)
+	for _, state := range []string{"deactivated", "erased"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			user := scaleUser(t, repo)
+			token := scaleSessionFor(t, repo, user)
+			ran := false
+			paused := context.WithValue(ctx, beforeSessionBeginKey{}, sync.OnceValue(func() error {
+				ran = true
+				if state == "erased" {
+					return peer.EraseAccount(ctx, user.ID)
+				}
+				_, err := peer.db.ExecContext(ctx, "UPDATE auth_users SET active=0 WHERE id=?", user.ID)
+				return err
+			}))
+			err := repo.ChangePassword(paused, user.ID, token, "test-password", "replacement-password")
+			if !ran || !errors.Is(err, ErrAuthExpired) {
+				t.Fatalf("account change ran=%t, password change error=%v", ran, err)
+			}
+			if err := repo.ChangePassword(ctx, user.ID, token, "wrong-password", "replacement-password"); !errors.Is(err, ErrAuthExpired) {
+				t.Fatalf("inactive account error=%v", err)
+			}
+		})
+	}
+}
+
+func TestSessionRevocationLockOrder(t *testing.T) {
+	repo, _ := scaleStoreAt(t, scaleConfig(t))
+	for _, action := range []string{"change", "reset", "link"} {
+		t.Run(action, func(t *testing.T) {
+			user := scaleUser(t, repo)
+			kept := scaleSessionFor(t, repo, user)
+			other := scaleSessionFor(t, repo, user)
+			for _, token := range []string{kept, other} {
+				if err := repo.SetSessionAuthentication(t.Context(), token, "password", "", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var order []string
+			ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT token_hash FROM auth_sessions ") && strings.HasSuffix(q, "ORDER BY token_hash FOR UPDATE"):
+					order = append(order, "sessions")
+				case strings.HasPrefix(q, "SELECT token_hash FROM auth_session_security ") && strings.HasSuffix(q, "ORDER BY token_hash FOR UPDATE"):
+					order = append(order, "security")
+				case strings.HasPrefix(q, "DELETE FROM auth_sessions "):
+					order = append(order, "delete")
+				}
+			})
+			var err error
+			switch action {
+			case "change":
+				err = repo.ChangePassword(ctx, user.ID, kept, "test-password", "replacement-password")
+			case "reset":
+				var reset string
+				if reset, err = repo.RequestPasswordReset(t.Context(), user.Email); err == nil {
+					err = repo.ResetPassword(ctx, reset, "replacement-password")
+				}
+			case "link":
+				var link string
+				if link, err = repo.RequestLoginToken(t.Context(), user.Email); err == nil {
+					_, _, err = repo.LoginWithAuthToken(ctx, user.Email, link, true)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "sessions security delete"
+			if repo.dialect == "sqlite" {
+				want = "delete"
+			}
+			if strings.Join(order, " ") != want {
+				t.Fatalf("session write order %v, want %s", order, want)
+			}
+			if valid, err := repo.SessionValid(t.Context(), other, user.ID); err != nil || valid {
+				t.Fatal("other session", valid, err)
+			}
+		})
+	}
+}
+
 // Start the second writer while forced sign-in holds the rows needed to
 // claim the link. A retry must not conceal a different lock order.
 func TestLoginLinkAccountOrder(t *testing.T) {

@@ -315,7 +315,9 @@ func TestDeliverySchedulerContinuesAfterImportError(t *testing.T) {
 	for _, key := range keys {
 		if err := repo.MutateWorkspace(ctx, key, "test.delivery_scheduler", "", nil, func(data *domain.Bootstrap) error {
 			if key == first {
-				data.ImportJobs = []domain.ImportJob{{ID: "import_old", UserID: f.data.Viewer.ID, Status: "running", CreatedAt: old, UpdatedAt: old}}
+				for _, id := range []string{"import_old", "import_second"} {
+					data.ImportJobs = append(data.ImportJobs, domain.ImportJob{ID: id, UserID: f.data.Viewer.ID, Status: "running", CreatedAt: old, UpdatedAt: old})
+				}
 			}
 			for i, at := range []time.Time{old, now} {
 				data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{
@@ -341,7 +343,7 @@ func TestDeliverySchedulerContinuesAfterImportError(t *testing.T) {
 		}
 		return nil
 	}, nil, false)
-	for pass, want := range []string{"running", "failed"} {
+	for pass, want := range [][2]string{{"running", "running"}, {"running", "failed"}, {"failed", "failed"}} {
 		tick := store.WithColdWork(t.Context(), "delivery-scheduler")
 		if pass == 0 {
 			tick = store.WithSQLStatementObserver(tick, func(query string) {
@@ -352,12 +354,14 @@ func TestDeliverySchedulerContinuesAfterImportError(t *testing.T) {
 		}
 		at := now.Add(time.Duration(pass) * 2 * time.Minute)
 		err := s.processDueDeliveries(tick, at)
-		if (pass == 0 && !errors.Is(err, injected)) || (pass == 1 && err != nil) {
+		if (pass == 0 && !errors.Is(err, injected)) || (pass > 0 && err != nil) {
 			t.Fatalf("pass %d: %v", pass, err)
 		}
-		job, err := view.HydrateWorkspaceMetadata(ctx, first, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "importJobs", ID: "import_old"}}})
-		if err != nil || len(job.Data.ImportJobs) != 1 || job.Data.ImportJobs[0].Status != want {
-			t.Fatalf("pass %d: expected import %s, got %v, %v", pass, want, job.Data.ImportJobs, err)
+		for i, id := range []string{"import_old", "import_second"} {
+			job, err := view.HydrateWorkspaceMetadata(ctx, first, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "importJobs", ID: id}}})
+			if err != nil || len(job.Data.ImportJobs) != 1 || job.Data.ImportJobs[0].Status != want[i] {
+				t.Fatalf("pass %d: expected %s %s, got %v, %v", pass, id, want[i], job.Data.ImportJobs, err)
+			}
 		}
 		for _, key := range keys {
 			read, err := view.BeginDueNotificationDeliveryRead(ctx, key, store.NotificationDeliverySelection{Channel: "email", Statuses: []string{"failed"}}, at)
@@ -366,8 +370,8 @@ func TestDeliverySchedulerContinuesAfterImportError(t *testing.T) {
 			}
 			count := len(read.Deliveries)
 			read.Close()
-			if count != pass+1 {
-				t.Fatalf("pass %d: %s recovered %d mail deliveries, want %d", pass, key, count, pass+1)
+			if count != min(pass+1, 2) {
+				t.Fatalf("pass %d: %s recovered %d mail deliveries, want %d", pass, key, count, min(pass+1, 2))
 			}
 		}
 	}
