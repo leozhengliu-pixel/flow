@@ -3046,6 +3046,7 @@ dialect	./internal/store	TestPulsePruneRegistryDifferential
 dialect	./internal/store	TestPulseRecordYields
 dialect	./internal/store	TestPulseScheduleEpoch
 dialect	./internal/store	TestPulseScheduleGeneration
+dialect	./internal/store	TestPulseScheduleMissingTeamSettings
 dialect	./internal/store	TestPulseScheduleReadSource
 dialect	./internal/store	TestPulseSummaryRefresh
 dialect	./internal/store	TestPulseSummaryRefreshRefusal
