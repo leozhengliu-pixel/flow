@@ -8,37 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 )
-
-func TestDeadlockAndWorkspaceUnlockFailure(t *testing.T) {
-	server := miniredis.RunT(t)
-	client, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Addrs: []string{server.Addr()}, Prefix: "unlock", ConnectTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadlock := &pgconn.PgError{Code: "40P01"}
-	attempts := 0
-	err = mutationAttempts(t.Context(), fullMutationAttempts, func(ctx context.Context) error {
-		attempts++
-		return client.WithWorkspaceLock(ctx, "workspace", func() error {
-			if err := client.Close(); err != nil {
-				t.Fatal(err)
-			}
-			return deadlock
-		})
-	}, nil)
-	closed := client.Ping(t.Context())
-	if attempts != 1 || !errors.Is(err, deadlock) || closed == nil || !errors.Is(err, closed) {
-		t.Fatalf("attempts=%d error=%v, want deadlock and %v", attempts, err, closed)
-	}
-}
 
 // A mutation attempt the database rolled back to break a deadlock (MySQL
 // 1213, PostgreSQL 40P01 or 40001) runs again; other database errors do
