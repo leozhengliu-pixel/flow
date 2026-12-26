@@ -3,9 +3,11 @@ package store
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -123,11 +125,17 @@ func TestBootstrapSessionImageReaders(t *testing.T) {
 func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
-	for _, test := range []string{"order", "budget", "growth", "reuse", "behind", "unknown"} {
+	for _, test := range []string{"order", "budget", "growth", "reuse", "behind", "unknown",
+		"keyed", "containers", "busy", "expiry", "crossing", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
-			if test == "reuse" {
+			if test == "containers" {
+				for i := range residentImageIncrementalBytes / int(reflect.TypeFor[domain.Project]().Size()) {
+					data.Projects = append(data.Projects, domain.Project{ID: strconv.Itoa(i)})
+				}
+			}
+			if test == "reuse" || test == "keyed" {
 				data.Projects[1].Summary = strings.Repeat("s", 2<<20)
 			}
 			if test == "unknown" {
@@ -152,7 +160,11 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 				return
 			}
-			installed, err := reader(base).findResidentImage(ctx, ws)
+			warm := ctx
+			if test == "full" {
+				warm = t.Context()
+			}
+			installed, err := reader(base).findResidentImage(warm, ws)
 			if err != nil || installed == nil {
 				t.Fatalf("installed image: %v", err)
 			}
@@ -166,8 +178,86 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				t.Cleanup(source.Release)
 				return source
 			}
-			if test == "budget" {
-				t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.FormatInt(installed.bytes*3/2, 10))
+			setBudget := func(bytes int64) {
+				t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.FormatInt(bytes, 10))
+			}
+			beforeWork := ColdDecodeCacheStatsForTesting()
+			checkWork := func(builds, records, evictions int64) {
+				t.Helper()
+				after := ColdDecodeCacheStatsForTesting()
+				for key, want := range map[string]int64{"imageBuilds": builds, "elementDecodes": records, "evictions": evictions} {
+					if got := after[key] - beforeWork[key]; got != want {
+						t.Errorf("%s = %d, want %d", key, got, want)
+					}
+				}
+			}
+			switch test {
+			case "full":
+				setBudget(installed.bytes)
+				for range 2 {
+					got, _ := reader(base).sessionImageCandidate(ctx, ws)
+					if got != installed || r.cachedResidentImage(ws) != installed {
+						t.Error("paged read did not keep the matching full image")
+					}
+				}
+				checkWork(0, 0, 0)
+				setBudget(2 * (installed.bytes + residentImageIncrementalBytes))
+				candidate, patch := reader(base).sessionImageCandidate(ctx, ws)
+				newer := fork(2, "new")
+				if got := reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), candidate, patch); got == nil || got.data.Projects[0].Name != "new" {
+					t.Fatal("full image did not supply the unchanged records")
+				}
+				checkWork(1, 1, 0)
+				return
+			case "lookup":
+				setBudget(installed.bytes)
+				if got := reader(base).sessionSnapshotImage(ctx, ws, stamp, installed, true); got != installed {
+					t.Error("missed matching frames above the patch budget")
+				}
+				checkWork(0, 0, 0)
+				return
+			case "crossing":
+				newer := fork(2, strings.Repeat("n", 16<<10))
+				setBudget(2 * (installed.bytes + 1024))
+				before := ResidentImageStatsForTesting()
+				for range 2 {
+					if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) != nil {
+						t.Fatal("accepted an image above the session share")
+					}
+				}
+				checkWork(0, 0, 0)
+				if d := residentVerdictDelta(before); d["refusals"] != 1 || d["oversizeSkips"] != 1 {
+					t.Errorf("want one refusal and one remembered decision: %v", d)
+				}
+				setBudget(2 * (installed.bytes + residentImageIncrementalBytes))
+				if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) == nil {
+					t.Fatal("refusal survived a change of budget")
+				}
+				checkWork(1, 1, 0)
+				return
+			case "keyed", "containers", "busy":
+				newer := fork(2, "new")
+				req := residentImageRequest{source: newer, scope: residentImageAuthenticatedBootstrap}
+				if test == "busy" {
+					unlock, err := r.residentBuilds.lockContext(ctx, ws)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer unlock()
+				}
+				if test == "containers" {
+					if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) != nil {
+						t.Error("accepted a patch with more than 1 MiB of project slots")
+					}
+				} else {
+					if got, err := r.residentImageFrom(ctx, ws, req, installed, false); err != nil || got != nil {
+						t.Errorf("unexpected keyed patch: image=%t err=%v", got != nil, err)
+					}
+				}
+				checkWork(0, 0, 0)
+				return
+			case "budget":
+				setBudget(installed.bytes * 3 / 2)
 			}
 			name := "new"
 			if test == "growth" {
@@ -183,6 +273,32 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			}
 			if image == nil || image.data.Projects[0].Name != name || image.data.Projects[1].Summary != data.Projects[1].Summary {
 				t.Fatal("small edit did not reuse the unchanged records")
+			}
+			if test == "expiry" {
+				cache := &r.coldImages
+				cache.mu.Lock()
+				image.used = time.Time{}
+				cache.mu.Unlock()
+				if got, _ := reader(base).sessionImageCandidate(ctx, ws); got != image {
+					t.Fatal("missing session candidate")
+				}
+				cache.mu.Lock()
+				touched := !image.used.IsZero()
+				cache.mu.Unlock()
+				if touched {
+					t.Error("candidate lookup changed recency before the SQL match")
+				}
+				if old := store.swapLogicalCandidate(ws, newer, base, nil, swapExact); old != base {
+					t.Fatal("did not install the session revision")
+				}
+				if r.cachedImage(coldDecodeCacheKey{workspace: ws, stripped: true, session: true}) != nil || cache.bytes != installed.bytes {
+					t.Error("caught-up workspace retained a session charge")
+				}
+				checkWork(1, 1, 1)
+				return
+			}
+			if test == "reuse" {
+				checkWork(1, 1, 0)
 			}
 			if test != "order" {
 				return
@@ -200,6 +316,9 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 			// revision 3 was cached, including the final publication check.
 			if _, err := r.residentImageFrom(ctx, ws, reader(older).residentImageRequest(), installed, true); err != nil {
 				t.Fatal(err)
+			}
+			if d := residentVerdictDelta(before); d["builds"] != 0 {
+				t.Errorf("late request rebuilt an older image: %v", d)
 			}
 			if got, _ := reader(base).sessionImageCandidate(ctx, ws); got != image {
 				t.Error("late session displaced the newer revision")
