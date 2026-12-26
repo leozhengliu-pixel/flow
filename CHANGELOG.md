@@ -36,6 +36,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified. You can resume a draft even when the device has no room for another copy. Saving, sending or discarding a draft clears its unchanged older copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - Purging a chat removes its runs and change history. Personal data erasure also clears these records for previously purged chats.
+- Chat can continue from your approval decision if a worker stops before making changes.
 - Chat keeps earlier Undo cards when a worker retries a reply after approval.
 - Chat keeps a separate Undo and Restore result for each recorded issue change in a batch, including batches run directly by the server.
 - Chat counts each batch as one tool step, including when you reopen the conversation.

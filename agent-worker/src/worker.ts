@@ -275,8 +275,10 @@ export class FlowAgentSession {
       if (approves(item, elicitation, context)) state.approve(item)
       else state.reject(item, { message: 'The user rejected this action; nothing was changed. Do not retry it unless the user asks again.' })
     }
-    await store.clear()
-    return this.execute(state, context, sink)
+    const outcome = await this.execute(state, context, sink)
+    // A further approval has already saved the next suspended turn.
+    if (outcome.status !== 'awaiting') await store.clear()
+    return outcome
   }
 
   /** Stop signal: aborts the model stream and any running tool call. */
