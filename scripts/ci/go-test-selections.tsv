@@ -1290,6 +1290,7 @@ dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
+dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
 dialect	./cmd/server	TestWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestWorkspacePurgePeerFinishesDuringObjectScan
 dialect	./cmd/server	TestWorkspacePurgeRejectsReusedKey

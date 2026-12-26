@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -55,7 +56,10 @@ func (s *server) workspaceAIPolicy(ctx context.Context, workspace, userID string
 	role := ""
 	if userID != "" && !s.authDisabled {
 		found, status, err := s.store.WorkspaceRole(ctx, metadata.Workspace.ID, userID)
-		if err != nil || status != "active" {
+		if err != nil {
+			return err
+		}
+		if status != "active" {
 			return store.ErrAuthForbidden
 		}
 		role = found
@@ -80,8 +84,14 @@ func (s *server) aiPolicyClaimedRuns(ctx context.Context, worker string, runs []
 		if principal, err := decodeAgentRunPrincipal(run); err == nil {
 			userID = principal.UserID
 		}
-		if s.workspaceAIPolicy(ctx, run.WorkspaceKey, userID) == nil {
+		err := s.workspaceAIPolicy(ctx, run.WorkspaceKey, userID)
+		if err == nil {
 			allowed = append(allowed, run)
+			continue
+		}
+		if !errors.Is(err, store.ErrAuthForbidden) {
+			// No worker received the run. Leave it for lease recovery.
+			log.Printf("agent run %s awaits workspace AI policy check: %s", run.ID, requestErrorCode(err))
 			continue
 		}
 		if chat, ok := workerChatInfo(run); ok {
