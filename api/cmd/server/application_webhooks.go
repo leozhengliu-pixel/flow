@@ -269,10 +269,26 @@ type applicationReconcile struct {
 	started time.Time
 }
 
+func applicationWebhookErrorKind(err error) string {
+	var stamp *time.ParseError
+	switch {
+	case errors.As(err, &stamp):
+		return "invalid_timestamp"
+	case errors.Is(err, store.ErrMetadataWorkBudget):
+		return store.ErrMetadataWorkBudget.Error()
+	case errors.Is(err, errNotFound):
+		return "workspace_missing"
+	}
+	return requestErrorCode(err)
+}
+
 // The membership was committed before the audit. If its event could not be
 // recorded, the same delayed pass can still read the current membership.
 func (s *server) memberWebhookAuditFailed(workspace, operation string, err error) {
-	log.Printf("%s workspace=%s: %v (application webhooks deferred)", operation, workspace, err)
+	if errors.Is(err, store.ErrBoundedMetadataCoverage) && s.skipUncoveredWorkspace("Application webhooks", workspace, store.ErrBoundedMetadataCoverage) {
+		return
+	}
+	log.Printf("%s workspace=%s: %s (application webhooks deferred)", operation, workspace, applicationWebhookErrorKind(err))
 	s.scheduleApplicationWebhooks([]string{workspace}, true, true)
 }
 
@@ -440,9 +456,9 @@ func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []st
 	if err != nil {
 		if !retry && ctx.Err() == nil {
 			if len(keys) == 1 {
-				log.Printf("Application webhooks workspace=%s: %v", keys[0], err)
+				log.Printf("Application webhooks workspace=%s: %s", keys[0], applicationWebhookErrorKind(err))
 			} else {
-				log.Printf("Application webhooks workspaces=%d: %v", len(keys), err)
+				log.Printf("Application webhooks workspaces=%d: %s", len(keys), applicationWebhookErrorKind(err))
 			}
 			s.scheduleApplicationWebhooks(keys, true, true)
 		}
@@ -458,9 +474,11 @@ func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []st
 		if err == nil || retry || ctx.Err() != nil {
 			continue
 		}
-		if !s.skipUncoveredWorkspace("Application webhooks", key, err) {
-			log.Printf("Application webhooks workspace=%s: %v", key, err)
+		if errors.Is(err, store.ErrBoundedMetadataCoverage) {
+			s.skipUncoveredWorkspace("Application webhooks", key, store.ErrBoundedMetadataCoverage)
+			continue
 		}
+		log.Printf("Application webhooks workspace=%s: %s", key, applicationWebhookErrorKind(err))
 		failed = append(failed, key)
 	}
 	if len(failed) != 0 {
@@ -621,9 +639,7 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 		mutated := false
 		kept := next.Webhooks[:0:0]
 		for _, hook := range next.Webhooks {
-			// Only a complete index can confirm a missing registration.
-			_, registered := apps[hook.ApplicationClientID]
-			if hook.ManagedBy != "application" || registry.partial && !registered {
+			if _, known := apps[hook.ApplicationClientID]; hook.ManagedBy != "application" || registry.partial && !known {
 				kept = append(kept, hook)
 				continue
 			}

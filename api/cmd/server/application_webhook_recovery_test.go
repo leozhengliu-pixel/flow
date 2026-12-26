@@ -153,6 +153,7 @@ func TestApplicationWebhookCoverageSkip(t *testing.T) {
 	logs := newWorkspaceCapture(t)
 	for range 2 {
 		s.reconcileApplicationWebhooks(t.Context(), key)
+		s.recordTeamMemberAudit(t.Context(), key, teamMemberAuditActor{}, "", []domain.TeamMemberChange{{TeamID: f.public, UserID: f.data.Viewer.ID, Action: domain.TeamMemberAdded}}, nil)
 	}
 	if _, ok := s.webhookReconciles.Load(applicationReconcileKey{key, true}); ok {
 		t.Error("scheduled a retry for an uncovered workspace")
