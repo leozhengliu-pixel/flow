@@ -83,7 +83,7 @@ func TestMetadataEmptyListsKeepPeerRows(t *testing.T) {
 				if strings.HasPrefix(q, "SELECT workspace_id,data FROM workspace_states") {
 					rootReads++
 				}
-				if strings.HasPrefix(q, "UPDATE workspace_states ") {
+				if _, writesRoot := isLegacyMetadataWriteStatement(q); writesRoot {
 					t.Error("list deletion rewrote the workspace root")
 				}
 				// Both servers commit their own edits. On row-locking databases
@@ -144,6 +144,14 @@ func TestMetadataEmptyListsFullWrite(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws := f.data.Workspace.URLKey
 	before, empty, _, fields := metadataListImages(f.data)
+	// A missing optional field and an older inline list still load normally.
+	legacy := empty
+	legacy.LoopVersions = []domain.LoopVersion{{ID: "same"}, {ID: "same"}}
+	writeFullMetadata(t, f.SQLiteStore, ws, legacy)
+	shapes := rolloutCollectionShapes(t, f.SQLiteStore, ws)
+	if shapes["passkeys"] != "" || shapes["loopVersions"] != "" || len(storedState(t, f.SQLiteStore, ws).LoopVersions) != 2 {
+		t.Fatal("unexpected layout for missing or inline lists")
+	}
 	writeFullMetadata(t, f.SQLiteStore, ws, before)
 	root := dumpWorkspaceMetadata(t, f.SQLiteStore, ws).root
 	writeFullMetadata(t, f.SQLiteStore, ws, empty)
@@ -163,5 +171,45 @@ func TestMetadataEmptyListsFullWrite(t *testing.T) {
 		if string(expanded[field.name]) != "[]" {
 			t.Errorf("expected empty array for %s", field.name)
 		}
+	}
+}
+
+func TestMetadataEmptyListsOtherWriters(t *testing.T) {
+	f, view, before := legacyDeltaBudgetFixture(t)
+	ws := before.Workspace.URLKey
+	before.TeamMembers = []domain.TeamMember{}
+	before.WorkflowRuns = []domain.WorkflowRun{{ID: "first"}}
+	empty := before
+	empty.WorkflowRuns = nil
+	changes, root, err := scaleRecordChanges(t.Context(), nil, before, empty)
+	if err != nil || len(changes) != 1 || !changes[0].drop || len(root) != 0 {
+		t.Errorf("scoped deletion: %d rows, %d root fields, %v", len(changes), len(root), err)
+	}
+
+	tx, ctx := legacyDeltaBudgetBegin(t, f, before)
+	defer tx.Rollback()
+	initial := metadataImage(t, tx, ws)
+	ctx = WithSQLStatementObserver(ctx, func(q string) {
+		if _, writesRoot := isLegacyMetadataWriteStatement(q); writesRoot {
+			t.Error("unexpected root update")
+		}
+	})
+	// A scoped append may supply [] for an already row-backed field.
+	if err := scaleWriteRoot(ctx, tx, ws, map[string]json.RawMessage{"workflowRuns": json.RawMessage("[]")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRootCollectionArray(ctx, tx, ws, "teamMembers", json.RawMessage("null")); err != nil {
+		t.Fatal(err)
+	}
+	ctx = context.WithValue(ctx, workflowRunStreamKey{}, true)
+	ctx = context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, []string{"workflowRuns"})
+	image, err := view.persistLegacyMetadataImage(ctx, tx, ws, legacyCountWriteCapture(t, before), legacyCountWriteCapture(t, empty))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer image.Release()
+	got := metadataImage(t, tx, ws)
+	if got.Root != initial.Root || len(got.Rows) != len(initial.Rows)-1 {
+		t.Error("expected just the workflow row deletion")
 	}
 }
