@@ -49,14 +49,20 @@ export function AgentChangeCards({ data, message, sessionId, onSessionChange }: 
   const partial = cards.some(card => card.undone) && cards.some(card => !card.undone)
   const persisted = Boolean(sessionId) && !message.id.startsWith('pending-') && !message.id.startsWith('awaiting-')
   const act = async (card: AgentChangeCard, undo: boolean) => {
+    let conflict: Error | undefined
     const session = await (undo ? undoAgentMessageChanges : restoreAgentMessageChanges)(sessionId!, message.id, card.partIds)
-      .catch(error => error.current?.outcomes ? error.current as AgentSession : Promise.reject(error))
+      .catch(error => {
+        if (!error.current?.outcomes) throw error
+        if (Object.values(error.current.outcomes).includes('Conflict')) conflict = error
+        return error.current as AgentSession
+      })
     setOutcomes(current => ({ ...current, ...session.outcomes }))
     const reply = session.messages.find(item => item.id === message.id)
     const next: Record<string, AgentChange> = {}
     for (const part of reply?.parts ?? []) if (part.toolCall?.change && card.partIds.includes(part.id)) next[part.id] = part.toolCall.change
     setLocal(current => ({ ...current, ...next }))
     onSessionChange?.(session)
+    if (conflict) throw conflict
     return Object.values(next).flatMap(change => change.skipped ?? [])
   }
   return (
