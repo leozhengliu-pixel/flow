@@ -132,7 +132,13 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
   const descriptionSelection = useDescriptionSelectionActions(issue, data, onComment, uploadCommentFile)
   const recoveryKey = titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id)
   const recovered = useSyncExternalStore(watchTitleRecovery, () => readTitleRecovery(recoveryKey))
-  const {state:saveState,schedule,flush,retry}=useIssueAutosave(onUpdate, undefined, recoveryKey)
+  const {state:saveState,schedule,flush,retry}=useIssueAutosave(async input => {
+    await onUpdate(input)
+    if (!full && input.title !== undefined) keepTitleRecovery(recoveryKey)
+  }, undefined, recoveryKey)
+  useEffect(() => {
+    if (recovered === issue.title && !titlePending && saveState !== 'saving') keepTitleRecovery(recoveryKey)
+  }, [recovered, issue.title, titlePending, saveState, recoveryKey])
   const[titleSource,setTitleSource]=useState({id:issue.id,title:issue.title})
   if(titleSource.id!==issue.id||titleSource.title!==issue.title){setTitleSource({id:issue.id,title:issue.title});setTitle(issue.title)}
   const subIssues=flattenSubIssues(issue,data.issues,subDisplay.nested).filter(({issue:child})=>subDisplay.completed==='all'||(child.state.type!=='completed'&&child.state.type!=='canceled')).sort((a,b)=>(subDisplay.ordering==='created'?b.issue.createdAt.localeCompare(a.issue.createdAt):subDisplay.ordering==='updated'?b.issue.updatedAt.localeCompare(a.issue.updatedAt):a.issue.priority-b.issue.priority||a.issue.sortOrder-b.issue.sortOrder)*(subDisplay.direction==='asc'?1:-1))
@@ -184,7 +190,7 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
   const upload=async(file:File, options?:AttachmentUploadOptions)=>{setUploadState({name:file.name,progress:20,file});try{setUploadState({name:file.name,progress:70,file});const attachment=await onUpload(file, options);setUploadState(undefined);return attachment}catch(error){setUploadState({name:file.name,progress:100,file,error:error instanceof Error?error.message:'Upload failed'});throw error}}
   return <section ref={viewRef} className={`issue-view ${full?'full':''} ${embedded?'issue-view--embedded':''} ${triageView?'issue-view--triage':''}`}>
     {!embedded&&<IssueHeader
-      issue={issue} returnPath={returnPath} navigationTrail={navigationTrail} breadcrumbsCleared={breadcrumbsCleared} states={availableStates} presence={presence} saveState={titlePending ? 'saving' : recovered && saveState==='saved' ? 'idle' : saveState} data={data} activities={activities} issueOptionsActions={issueOptionsActions}
+      issue={issue} returnPath={returnPath} navigationTrail={navigationTrail} breadcrumbsCleared={breadcrumbsCleared} states={availableStates} presence={presence} saveState={titlePending ? 'saving' : saveState} data={data} activities={activities} issueOptionsActions={issueOptionsActions}
       onRetrySave={()=>void retry()} position={position} total={navigationPage?Math.max(position,navigationPage.total):navigationIssueIds?.includes(issue.id)?sequence.length:0} closable={!full}
       adjacent={navigationPage?{previous:cursorIndex>0||Boolean(navigationPage.previous),next:cursorIndex<navigationPage.ids.length-1||Boolean(navigationPage.next)}:undefined}
       onClose={()=>{void flush().then(saved=>{if(saved)onClose()})}}

@@ -213,6 +213,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         try {
           if (Date.now() - edit.createdAt > receiptWindowMs) throw new ApiError('Could not update issue', 409)
           const { issue, rebaseVersion } = await send(edit, sending)
+          if (edit.input.title !== undefined) keepTitleRecovery(titleRecoveryKey(viewerId, workspaceId, edit.issueId))
           confirm(edit.id, { issue })
           outcome = { ok: true, rebaseVersion }
         } catch (error) {

@@ -421,6 +421,27 @@ describe('personal settings workflows', () => {
     expect(api.revokeOtherAccountSessions).toHaveBeenCalledOnce()
   })
 
+  it('clears only the deleted account’s recovered titles after confirmation', async () => {
+    const { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } = await import('@/lib/issue-title-recovery')
+    const mine = titleRecoveryKey(viewer.id, 'one', 'issue')
+    const theirs = titleRecoveryKey(viewer.id + '2', 'one', 'issue')
+    keepTitleRecovery(mine, 'my words')
+    keepTitleRecovery(theirs, 'other words')
+    const user = userEvent.setup()
+    api.fetchAccountSessions.mockResolvedValue([])
+    api.deleteAccount.mockResolvedValueOnce(undefined)
+    render(<MemoryRouter><I18nProvider><PersonalSettings {...props('account-security')}/></I18nProvider></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Delete account…' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await user.type(dialog.getByRole('textbox', { name: 'Type your email to confirm' }), viewer.email)
+    expect(readTitleRecovery(mine)).toBe('my words')
+    await user.click(dialog.getByRole('button', { name: 'Delete account' }))
+    expect(api.deleteAccount).toHaveBeenCalledWith(viewer.email)
+    expect(readTitleRecovery(mine)).toBeUndefined()
+    expect(readTitleRecovery(theirs)).toBe('other words')
+    localStorage.clear()
+  })
+
   it('offers your data and account deletion below the security sections, not on the profile page', async () => {
     const user = userEvent.setup()
     const { unmount } = render(<I18nProvider><PersonalSettings {...props('profile')}/></I18nProvider>)
