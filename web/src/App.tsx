@@ -8569,6 +8569,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onCreateLabel={addIssueLabel}
             onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
             onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
+            onUploadError={error => toast.error("Could not upload attachment", { description: error instanceof Error ? error.message : undefined })}
             onUpload={async (issueId, file) => {
               const owner = currentWriteSession();
               const attachment = await uploadAttachment(issueId, file, { workspace: data.workspace.urlKey });

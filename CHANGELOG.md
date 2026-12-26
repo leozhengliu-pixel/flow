@@ -61,8 +61,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project and initiative updates and customer requests now upload files and refresh lists only in the workspace and session where you submitted them.
 - Sub-issues start attachment uploads and update lists only during the session that created them.
 - Issue attachments upload only during the session that submitted the issue.
-- Create Issue keeps your latest draft on this device if your session expires or another account signs in. Signing out cancels pending local issue draft saves across tabs and leaves other accounts’ saved issue drafts on this device.
-- If your session expires or another account signs in, Create Issue keeps locally saved titles and descriptions on this device, excluding edits to server drafts and custom form answers. Signing out cancels pending local issue draft saves across tabs.
+- If your session expires or another account signs in, Create Issue keeps locally saved titles and descriptions on this device, excluding edits to server drafts and custom form answers. Signing out cancels pending local issue draft saves across tabs. When Flow can identify the account signing out, it leaves other accounts’ saved issue drafts on this device.
 - Local issue, comment and update drafts stay with their author and workspace through workspace renames. Older drafts stay on this device until their workspace can be identified. You can resume a draft even when the device has no room for another copy. Saving, sending or discarding a draft clears its unchanged older copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
 - Chat can continue from your approval decision if a worker stops before making changes.

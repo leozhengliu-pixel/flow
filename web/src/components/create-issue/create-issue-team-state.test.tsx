@@ -863,3 +863,114 @@ it.each([
     expect(error).toHaveBeenCalledExactlyOnceWith(message)
   } finally { error.mockRestore() }
 })
+
+async function beginUpload() {
+  let finish!: () => void
+  const onUpload = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  const onOpenChange = vi.fn()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const view = mount({ initialTeamId: 'team-custom', onOpenChange, onUpload })
+  await settle()
+  await user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['First'], 'first.txt'))
+  await user.keyboard('First issue')
+  const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  await waitFor(() => expect(localStorage.getItem(key)).toContain('First issue'))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+  expect(onUpload).toHaveBeenCalledOnce()
+  return { ...view, key, onOpenChange, user, finish: () => act(async () => { finish() }) }
+}
+
+it('retires the local draft before upload', async () => {
+  const view = await beginUpload()
+  expect.soft(localStorage.getItem(view.key)).toBeNull()
+  clearSessionCaches(viewer.id)
+  view.unmount()
+  await view.finish()
+  expect(localStorage.getItem(view.key)).toBeNull()
+})
+
+it('ignores an earlier composer upload', async () => {
+  const view = await beginUpload()
+  view.rerender(workspace({ workspace: { ...workspace().workspace, id: 'workspace-2', urlKey: 'other' } }))
+  await settle()
+  await view.user.keyboard('Second issue')
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Second issue')
+})
+
+it('keeps a reopened composer', async () => {
+  const data = workspace()
+  const onOpenChange = vi.fn()
+  let finish!: (issue: Issue) => void
+  const onCreate = vi.fn(() => new Promise<Issue>(resolve => { finish = resolve }))
+  const composer = (open: boolean) => <Shell data={data}><CreateIssueDialog open={open} data={data} onOpenChange={onOpenChange} onCreate={onCreate}/></Shell>
+  const view = render(composer(true))
+  await settle()
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await submit(user, 'Earlier')
+  view.rerender(composer(false))
+  view.rerender(composer(true))
+  await settle()
+  await user.keyboard('Later')
+  await act(async () => { finish(makeIssue()) })
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Later')
+  await waitFor(() => expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Later'))
+})
+
+it('saves the next issue locally', async () => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: '',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '2026-08-01', updatedAt: '2026-08-01',
+  }
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  mount({ draftId: draft.id }, workspace({ drafts: [draft] }))
+  await settle()
+  await user.click(screen.getByRole('checkbox', { name: 'Create more' }))
+  await user.click(screen.getByRole('button', { name: 'Create issue' }))
+  expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, 'workspace')
+  await settle()
+  await user.keyboard('Next issue')
+  expect(screen.queryByLabelText('Discard draft')).toBeNull()
+  await waitFor(() => expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Next issue'))
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(api.updateDraft).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument()
+})
+
+it('keeps new issue edits during upload', async () => {
+  const view = await beginUpload()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Next title') })
+  await view.user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Next'], 'next.txt'))
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Next title')
+  expect(screen.getByText('next.txt')).toBeInTheDocument()
+  expect(screen.queryByText('first.txt')).toBeNull()
+  await waitFor(() => expect(localStorage.getItem(view.key)).toContain('Next title'))
+})
+
+it('keeps new files after upload', async () => {
+  const view = await beginUpload()
+  await view.user.upload(document.querySelector<HTMLInputElement>('input[type=file]')!, new File(['Next'], 'next.txt'))
+  await view.finish()
+  expect(view.onOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent(/^$/)
+  expect(screen.getByText('next.txt')).toBeInTheDocument()
+  expect(screen.queryByText('first.txt')).toBeNull()
+})
+
+it('keeps edits before the create reply', async () => {
+  let finish!: (issue: Issue) => void
+  const onCreate = vi.fn(() => new Promise<Issue>(resolve => { finish = resolve }))
+  const view = mount({ onCreate })
+  await settle()
+  await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Earlier')
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.setContent('Later') })
+  await act(async () => { finish(makeIssue()) })
+  view.unmount()
+  expect(localStorage.getItem(`flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`)).toContain('Later')
+})

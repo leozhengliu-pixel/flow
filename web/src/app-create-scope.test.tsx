@@ -3,7 +3,8 @@ import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { toast } from '@/lib/toast'
-import type { CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
+import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
+import { CreateIssueDialog, type CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { createIssueInline } from '@/components/editor/selection-issue'
 import { I18nProvider } from '@/i18n/i18n'
@@ -12,7 +13,7 @@ import { clearStoredNavigation } from '@/lib/navigation-cache'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, Issue } from '@/types/flow'
 
-vi.mock('@/lib/created-toasts', () => ({ toastIssueCreatedInPlace: vi.fn() }))
+vi.mock('@/lib/created-toasts', () => ({ toastIssueCreatedInPlace: vi.fn(), toastIssueCreated: vi.fn() }))
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: () => ({ connected: false, presence: [] }) }))
 vi.mock('@/components/layout/sidebar', async original => ({
   ...await original<typeof import('@/components/layout/sidebar')>(),
@@ -24,6 +25,7 @@ vi.mock('@/components/layout/sidebar', async original => ({
   </aside>,
 }))
 
+let realComposer = false
 const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
 const file = new File(['Note'], 'note.txt')
 const attached = { ...input, attachments: [file] }
@@ -34,10 +36,13 @@ type Page = { data: BootstrapData }
 vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
-    CreateIssueDialog: Object.assign(({ open, initialContext, onCreate, onUpload }: CreateIssueDialogProps) =>
-      open ? <div role="dialog">{initialContext?.title}
+    CreateIssueDialog: Object.assign((props: CreateIssueDialogProps) => {
+      if (realComposer) return <CreateIssueDialog {...props}/>
+      const { open, initialContext, onCreate, onUpload } = props
+      return open ? <div role="dialog">{initialContext?.title}
         <button onClick={async () => onUpload?.((await onCreate(input)).id, file)}>Attach issue</button>
-      </div> : null, { preload: page.preload }),
+      </div> : null
+    }, { preload: page.preload }),
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
     ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
@@ -254,4 +259,30 @@ it.each(childPaths)('keeps the child after a failed upload on %s', async path =>
     expect(issues.find(issue => issue.id === 'issue-1')?.subIssueIds).toEqual(['child'])
     expect(error).toHaveBeenCalledExactlyOnceWith('Issue created, but 1 attachment failed to upload')
   } finally { error.mockRestore() }
+})
+
+it('shows upload details with Create more', async () => {
+  const data = makeBootstrap({ userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  const error = vi.spyOn(toast, 'error')
+  stubEditorDom()
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url === '/api/issue-records' && init.method === 'POST') return Response.json(makeIssue({ id: 'created' }))
+    if (url === '/api/issue-records/created/attachments') return Response.json({ error: 'File too large' }, { status: 413 })
+    return Response.json([])
+  })
+  realComposer = true
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Note', teamId: data.teams[0].id } }))
+    })
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type=file]')!, { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Create more' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create issue' })) })
+    expect.soft(error).toHaveBeenCalledExactlyOnceWith('Could not upload attachment', { description: 'File too large' })
+    expect(screen.queryByRole('alert')).toHaveTextContent('Issue created, but 1 attachment failed to upload')
+  } finally { realComposer = false; error.mockRestore() }
 })

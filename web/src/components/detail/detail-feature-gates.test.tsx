@@ -163,3 +163,24 @@ it('keeps a refused sub-issue editable', async () => {
   expect(props.onCreateSubIssue).toHaveBeenCalledTimes(2)
   expect(title).not.toBeInTheDocument()
 })
+
+it('protects the pending sub-issue', async () => {
+  const { props, view } = titlePane()
+  let fail!: (error: Error) => void
+  vi.mocked(props.onCreateSubIssue).mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject }))
+  render(view())
+  fireEvent.click(screen.getByRole('button', { name: 'Create new sub-issue' }))
+  const form = screen.getByLabelText('Discard sub-issue').closest('form')!
+  const editor = within(form)
+  const title = await editor.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { title.editor.commands.setContent('Child') })
+  fireEvent.click(editor.getByRole('button', { name: 'Create' }))
+  expect(title).toHaveAttribute('contenteditable', 'false')
+  expect(editor.getByTestId('description')).toHaveAttribute('data-readonly', 'true')
+  expect(form.querySelector('input[type=file]')).toBeDisabled()
+  await act(async () => { fail(new Error('Creation failed')) })
+  expect(title).toHaveTextContent('Child')
+  expect(title).toHaveAttribute('contenteditable', 'true')
+  expect(editor.getByTestId('description')).toHaveAttribute('data-readonly', 'false')
+  expect(form.querySelector('input[type=file]')).toBeEnabled()
+})
