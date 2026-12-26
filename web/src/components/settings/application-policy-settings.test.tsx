@@ -105,8 +105,10 @@ describe('application settings behavior', () => {
     await retry('Connector URL', 'https://example.test/corrected');
     await retry('Connector URL', ' https://example.test/corrected ');
     await retry('Header value', 'updated');
+    await retry('Connector URL', 'https://example.test/another');
     expect(ids[1]).not.toBe(ids[0]);
     expect(ids[2]).toBe(ids[1]);
+    expect(ids[3]).toBe(ids[2]);
     expect(new Set(ids).size).toBe(3);
   });
   it('still clears the header if a refusal follows an interrupted registration', async () => {
@@ -183,13 +185,14 @@ describe('application settings behavior', () => {
     expect(paths[1]).toMatch(/^\/api\/application-policies\/mcp_.+\/headers$/);
     expect(paths).toEqual(['/api/application-policies', paths[1], paths[1]]);
   });
-  it('registers a connector and its headers in one request and reuses its id on retry', async () => {
+  it.each(['unchanged', 'corrected'])('reuses the registration ID when the header value is %s', async mode => {
     const saves: { path: string; id: string; hasHeader: boolean }[] = [];
     let stored: { id: string; headersSaved: boolean } | undefined;
     request.mockImplementation(async (path: string, init?: RequestInit) => {
       if (init?.method !== 'PUT') return [];
       const { headers, ...policy } = JSON.parse(String(init.body));
-      saves.push({ path, id: policy.id, hasHeader: headers?.['X-Example'] === 'invented-header' });
+      const expected = stored && mode === 'corrected' ? 'updated' : 'invented-header';
+      saves.push({ path, id: policy.id, hasHeader: headers?.['X-Example'] === expected });
       if (!stored) {
         stored = { ...policy, id: policy.id, headersSaved: saves[0].hasHeader };
         throw new Error('Save interrupted');
@@ -199,11 +202,12 @@ describe('application settings behavior', () => {
     });
     const url = await submitConnectorWithHeaders();
     expect(await screen.findByRole('alert')).toHaveTextContent('Save interrupted');
+    if (mode === 'corrected') fireEvent.change(screen.getByLabelText('Header value'), { target: { value: 'updated' } });
     fireEvent.submit(url.closest('form')!);
+    expect(saves[1]).toEqual(saves[0]);
     await waitFor(() => expect(screen.queryByLabelText('Connector URL')).not.toBeInTheDocument());
     expect(saves).toHaveLength(2);
     expect(saves[0]).toEqual({ path: '/api/application-policies', id: expect.stringMatching(/^mcp_.+/), hasHeader: true });
-    expect(saves[1]).toEqual(saves[0]);
   });
   it('names the validation error under the URL field instead of a native bubble', async () => {
     render(<ApplicationPolicySettings admin={false} />);
