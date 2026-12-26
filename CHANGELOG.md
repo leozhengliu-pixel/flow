@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- If a workspace is renamed while you accept a project suggestion, Flow now asks you to retry.
 - When a server is catching up, issue edits now check the latest push subscriptions and SLA deadlines before sending notifications.
 - When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
 - Flow checks the run attempt sent by the worker before accepting tool calls.

@@ -1766,6 +1766,7 @@ dialect	./cmd/server	TestTriageCandidatesForLongTitles
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
 dialect	./cmd/server	TestTriagePassesOverPeopleWithoutAccess
+dialect	./cmd/server	TestTriageProjectAcceptanceRenameRetry
 dialect	./cmd/server	TestTriageRecoveryCursorReplacement
 dialect	./cmd/server	TestTriageRecoveryCursorRetirement
 dialect	./cmd/server	TestTriageRefreshIdentityDifferential
@@ -4291,6 +4292,7 @@ dialect	./internal/store	TestTransformTimestampInputsClearedRegistries
 dialect	./internal/store	TestTransformTimestampInputsNativeIdentity
 dialect	./internal/store	TestTransformTimestampInputsScopeAndOpaqueGuards
 dialect	./internal/store	TestTriageMoveRechecksAttachedDocuments
+dialect	./internal/store	TestTriageReplansAutomaticProjects
 dialect	./internal/store	TestTypedAggregateFieldDeletionFallsBackToNested
 dialect	./internal/store	TestTypedAggregateFieldInsert
 dialect	./internal/store	TestTypedAggregateFieldMigration

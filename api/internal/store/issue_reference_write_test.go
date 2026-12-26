@@ -103,6 +103,49 @@ func TestTriageMoveRechecksAttachedDocuments(t *testing.T) {
 	}
 }
 
+func TestTriageReplansAutomaticProjects(t *testing.T) {
+	f := newIssueRowCopyFixture(t, false)
+	a := f.seedIssue(t, "triage-auto-a", 9453, nil)
+	b := f.seedIssue(t, "triage-auto-b", 9454, nil)
+	f.reloadView(t)
+	ctx := WithIssueRecordMutations(scaleResourceOutputContext(t), a.ID, b.ID)
+	ctx = ContextWithIssueSuggestionWrite(ctx, IssueSuggestionWrite{Complete: true})
+	calls := 0
+	relocked := false
+	var locked []string
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "FOR SHARE") {
+			for _, arg := range args {
+				if arg == "ci-project-00" || arg == f.project.ID {
+					locked = append(locked, arg.(string))
+				}
+			}
+		}
+		if strings.Contains(q, "FROM issue_records") && strings.Contains(q, "FOR UPDATE") && calls == 1 {
+			relocked = true
+			if !slices.Equal(locked, []string{"ci-project-00", f.project.ID}) {
+				t.Errorf("project locks before second issue pass: %v", locked)
+			}
+		}
+	})
+	err := f.view.MutateWorkspace(ctx, f.workspace, "issue.suggestions_generated", a.ID, nil, func(data *domain.Bootstrap) error {
+		calls++
+		if len(data.Issues) != 2 {
+			t.Fatalf("got %d issues, want both assignments", len(data.Issues))
+		}
+		data.Issues[0].Project = &domain.ProjectSummary{ID: f.project.ID}
+		data.Issues[1].Project = &domain.ProjectSummary{ID: "ci-project-00"}
+		return nil
+	})
+	want := 2
+	if f.dialect == "sqlite" {
+		want = 1
+	}
+	if err != nil || calls != want || relocked != (want == 2) {
+		t.Fatalf("automatic assignments ran %d times, second issue lock=%t: %v", calls, relocked, err)
+	}
+}
+
 // A document written past the journal is not in the catalog of relations. A move
 // must still find it, or its previous team could go on reading it.
 func TestIssueMoveFindsUncataloguedDocument(t *testing.T) {

@@ -475,6 +475,14 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 	var event domain.DomainEvent
 	var realtime json.RawMessage
 	metadataWritten := false
+	var projects map[RecordKey]bool
+	if (input.Complete || len(input.Projects) > 0) && s.dialect != "sqlite" && s.RecordJournalReady() {
+		projects = map[RecordKey]bool{}
+		for _, id := range input.Projects {
+			projects[RecordKey{"projects", id}] = false
+		}
+		delete(projects, RecordKey{"projects", ""})
+	}
 	traceStart(ctx, "issue")
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
@@ -567,9 +575,13 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		moving := renumber && tx.dialect != "sqlite"
 		var attached []RecordKey
+		lockReferences := s.planIssueReferences(workspace, nil, nil, nil, nil, projects, &attached)
 		if moving {
-			lockReferences := s.planIssueReferences(workspace, nil, nil, nil, nil, nil, &attached)
 			if err := lockReferences(ctx, tx, ids, true); err != nil {
+				return err
+			}
+		} else if len(projects) > 0 {
+			if err := lockReferences(ctx, tx, nil, true); err != nil {
 				return err
 			}
 		}
@@ -746,8 +758,11 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 			data.Comments, data.Activities = beforeCallback.Comments, beforeCallback.Activities
 			data.ActivityHistoryHeads = nil
 		}
-		if err := validateIssueSuggestionCallback(beforeCallback, data, scope, move != nil); err != nil {
+		planned := len(projects)
+		if err := validateIssueSuggestionCallback(beforeCallback, data, scope, move != nil, projects); err != nil {
 			return err
+		} else if len(projects) != planned {
+			return ErrConcurrentWrite
 		}
 		var documentEdits map[int]domain.Document
 		if move != nil {
@@ -948,6 +963,11 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		if errors.Is(err, ErrNoMutation) {
 			return nil
 		}
+		if len(input.Projects) > 0 && !MayHaveCommitted(err) {
+			if _, lookup := s.WorkspaceIDForKey(ctx, workspace); errors.Is(lookup, ErrAuthForbidden) {
+				return ErrResourceAccessChanged
+			}
+		}
 		return err
 	}
 	s.publishMutation(ctx, workspace, event, realtime)
@@ -960,7 +980,7 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 // A team move (move) may also renumber issues and edit attached documents,
 // which issueTeamMove.check admits, and RecordIssueActivity may merge its
 // issue.updated entry into the latest one or drop that entry.
-func validateIssueSuggestionCallback(before, after domain.Bootstrap, scope map[string]bool, move bool) error {
+func validateIssueSuggestionCallback(before, after domain.Bootstrap, scope map[string]bool, move bool, projects map[RecordKey]bool) error {
 	refuse := func(reason string) error {
 		return fmt.Errorf("%w: suggestion callback %s", ErrIssueSuggestionWriteRefused, reason)
 	}
@@ -974,6 +994,9 @@ func validateIssueSuggestionCallback(before, after domain.Bootstrap, scope map[s
 		}
 		seen[issue.ID] = true
 		old := before.Issues[index]
+		if p := issue.Project; projects != nil && p != nil && p.ID != "" && (old.Project == nil || old.Project.ID != p.ID) {
+			projects[RecordKey{"projects", p.ID}] = false
+		}
 		if !move && (issue.Team.ID != old.Team.ID || issue.Number != old.Number || issue.Identifier != old.Identifier) {
 			return refuse("moved an issue")
 		}
