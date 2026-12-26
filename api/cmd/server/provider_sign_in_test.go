@@ -540,3 +540,39 @@ func TestApplicationCredentialRetry(t *testing.T) {
 		}
 	})
 }
+
+func TestProviderLinkLookupOutage(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		e := newLinkTestEnvWithStore(t, repo)
+		defer e.s.Shutdown(t.Context())
+		token := sessionTokenOf(t, f.admin, f.host.URL)
+		user := f.data.Viewer
+		claims := map[string]any{"sub": user.ID, "email": user.Email, "email_verified": true}
+		for _, lookup := range []string{".authenticatedSession", ".LinkExternalIdentity"} {
+			ctx := interruptStoreLookup(t, t.Context(), lookup)
+			w := e.callbackContext(ctx, claims, loginState(true), token)
+			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), databaseUnavailableMessage) || hasSessionCookie(w) {
+				t.Errorf("%s returned %d", lookup, w.Code)
+			}
+			if len(e.identities(t, user.ID)) != 0 {
+				t.Error("failed lookup changed the identity")
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(query string) {
+			if strings.HasPrefix(query, "INSERT INTO auth_identities") {
+				<-ctx.Done()
+			}
+		})
+		w := e.callbackContext(ctx, claims, loginState(true), token)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), unconfirmedChangeMessage) || w.Header().Get("Retry-After") != "" {
+			t.Errorf("interrupted identity write returned %d", w.Code)
+		}
+		w = e.callback(t, claims, loginState(true), token)
+		if w.Code != http.StatusFound || len(e.identities(t, user.ID)) != 1 {
+			t.Error("provider link did not recover")
+		}
+	}
+}

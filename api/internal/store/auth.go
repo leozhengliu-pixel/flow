@@ -495,23 +495,35 @@ func (s *SQLiteStore) LinkExternalIdentity(ctx context.Context, userID, provider
 		claimsJSON = "{}"
 	}
 	var active int
-	if err := s.db.QueryRowContext(ctx, `SELECT active FROM auth_users WHERE id=?`, userID).Scan(&active); err != nil || active == 0 {
+	err := s.db.QueryRowContext(ctx, `SELECT active FROM auth_users WHERE id=?`, userID).Scan(&active)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err != nil || active == 0 {
 		return ErrAuthInvalid
 	}
 	now := formatStoredTime(time.Now())
 	key := externalIdentityKey(provider, issuer, subject)
 	var owner string
-	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM auth_identities WHERE identity_key=?`, key).Scan(&owner)
+	err = s.db.QueryRowContext(ctx, `SELECT user_id FROM auth_identities WHERE identity_key=?`, key).Scan(&owner)
 	switch {
 	case err == nil && owner != userID:
 		return ErrIdentityConflict
 	case err == nil:
 		_, err = s.db.ExecContext(ctx, `UPDATE auth_identities SET username=?,claims_json=?,last_login_at=? WHERE identity_key=? AND user_id=?`, username, claimsJSON, now, key, userID)
-		return err
+		return identityWriteResult(err)
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_identities(id,user_id,provider,issuer,subject,identity_key,username,claims_json,created_at,last_login_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, idgen.New("identity_"), userID, provider, issuer, subject, key, username, claimsJSON, now, now)
+	return identityWriteResult(err)
+}
+
+// A single-statement identity write can commit before its reply arrives.
+func identityWriteResult(err error) error {
+	if !MayHaveCommitted(err) && (IsDatabaseConnectionError(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		return &commitFailure{error: err, unknown: true}
+	}
 	return err
 }
 

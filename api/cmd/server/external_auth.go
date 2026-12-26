@@ -71,13 +71,12 @@ func oidcEmailVerified(claims map[string]any) bool {
 
 // linkSessionUser is the account whose live session completes a link round
 // trip: the proof of ownership the email match lacks.
-func (s *server) linkSessionUser(r *http.Request) (domain.User, bool) {
+func (s *server) linkSessionUser(r *http.Request) (domain.User, error) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
-		return domain.User{}, false
+		return domain.User{}, store.ErrAuthInvalid
 	}
-	user, err := s.store.AuthenticateSession(r.Context(), cookie.Value)
-	return user, err == nil && user.ID != ""
+	return s.store.AuthenticateSession(r.Context(), cookie.Value)
 }
 
 func linkSettingsRedirect(appURL, workspace string) string {
@@ -319,12 +318,18 @@ func (s *server) finishOIDC(w http.ResponseWriter, r *http.Request) {
 		issuer = client.issuer
 	}
 	if state.Link {
-		user, ok := s.linkSessionUser(r)
-		if !ok {
+		user, err := s.linkSessionUser(r)
+		if err != nil || user.ID == "" {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			redirectAuthError(w, r, appURL, "Sign in to your account to link this provider.")
 			return
 		}
 		if err := s.store.LinkExternalIdentity(r.Context(), user.ID, providerID, issuer, subject, username, string(claimsJSON)); err != nil {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			s.recordAccountAudit(r, user, state.LinkWorkspace, "external_identity_linked", store.AuditResultFailure, map[string]any{"provider": providerID, "issuer": issuer, "reason": signInFailureReason(err)})
 			message := "could not link this identity"
 			if errors.Is(err, store.ErrIdentityConflict) {

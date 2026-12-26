@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Provider linking distinguishes unavailable account checks and unconfirmed writes from invalid sessions.
 - Saved create results distinguish unavailable access checks from a loss of access.
 - Creating a child issue reports a temporary failure when Flow cannot check its parent.
 - Issue edits, reactions, attachments and deletions report temporary membership lookup failures separately from access refusals.

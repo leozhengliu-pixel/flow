@@ -921,6 +921,7 @@ dialect	./cmd/server	TestProjectWriteKeepsAPIKeyTeams
 dialect	./cmd/server	TestProjectWriteOfUnattendedLoops
 dialect	./cmd/server	TestProjectWriteRefusesRunThatLostItsTeam
 dialect	./cmd/server	TestProjectWriteRefusesTokenLostAfterAdmission
+dialect	./cmd/server	TestProviderLinkLookupOutage
 dialect	./cmd/server	TestProviderSessionAccountOutage
 dialect	./cmd/server	TestProviderSignInCommitReply
 dialect	./cmd/server	TestProviderVerificationDifferential

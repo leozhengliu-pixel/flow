@@ -466,12 +466,18 @@ func (s *server) finishEnterpriseOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	appURL := strings.TrimRight(s.allowedOrigin, "/")
 	if state.Link {
-		user, ok := s.linkSessionUser(r)
-		if !ok {
+		user, err := s.linkSessionUser(r)
+		if err != nil || user.ID == "" {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			redirectAuthError(w, r, appURL, "Sign in to your account to link this provider.")
 			return
 		}
 		if err := s.store.LinkExternalIdentity(ctx, user.ID, "enterprise:"+provider.ID, provider.Issuer, subject, stringClaim(claims, "preferred_username"), string(claimsJSON)); err != nil {
+			if writeSignInUnavailable(w, err) {
+				return
+			}
 			s.recordAccountAudit(r, user, workspaceKey, "external_identity_linked", store.AuditResultFailure, map[string]any{"provider": "enterprise:" + provider.ID, "issuer": provider.Issuer, "reason": signInFailureReason(err)})
 			message := "could not link this identity"
 			if errors.Is(err, store.ErrIdentityConflict) {
