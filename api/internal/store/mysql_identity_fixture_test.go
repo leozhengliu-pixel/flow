@@ -205,3 +205,18 @@ func (f identityPlanFixture) settleIdentityPlans(t *testing.T, ctx context.Conte
 	}
 	f.analyzeIdentityPlans(t, ctx)
 }
+
+func seedIdentityRegistry(t *testing.T, ctx context.Context, base scaleFixture) string {
+	t.Helper()
+	home := base.data.Workspace.URLKey
+	client := idgen.New("flow_client_plan-")
+	if err := base.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "registry fixture"), "oauthApplications"), home, "test.app_registry", "", nil, func(data *domain.Bootstrap) error {
+		data.OAuthApplications = []domain.OAuthApplication{{ID: "plan", ClientID: client, Name: "Registry", Scopes: []string{"read"}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return scaleApplicationAccessRow(t, base, home, string(mustMarshalScaleApplication(t, domain.ApplicationInstallation{
+		UserID: "app_plan", ClientID: client, WorkspaceKey: home, Active: true, AllPublicTeams: true, Scopes: []string{"read", "write"},
+	})))
+}

@@ -34,10 +34,22 @@ func TestMySQLIdentityPlans(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	base, issue := scaleIssuePersistenceFixture(t, []domain.Project{{ID: "p21-project", Name: "Selected"}}, nil)
+	lookup := seedIdentityRegistry(t, ctx, base)
 	view := scaleIssuePersistenceView(t, base, true, false)
 	s := base.SQLiteStore
 	f := seedIdentityPlans(t, ctx, s, false)
 	probes := f.identityProbes(t, ctx)
+	probes = append(probes, identityProbe{name: "application-registry", match: "FROM workspace_states w WHERE EXISTS(SELECT 1 FROM workspace_metadata_records m WHERE m.workspace_key=w.workspace_key AND m.field='oauthApplications')", run: func(ctx context.Context) error {
+		app, err := view.BeginApplicationAccessRead(WithLiveApplicationPolicy(ctx), lookup, "user")
+		if err != nil {
+			return err
+		}
+		defer app.Close()
+		if !app.User.Active || app.User.Name != "Registry" || len(app.User.AppScopes) != 1 || app.User.AppScopes[0] != "read" {
+			return fmt.Errorf("expected the registered name and read scope")
+		}
+		return nil
+	}})
 	probes = append(probes, identityDiscussion(base, view, issue))
 	probes = append(probes, f.identityDisplayProbes(base, issue)...)
 	bounded := &SQLiteStore{db: s.db, dialect: s.dialect, metadataResidency: newMetadataResidency(), startupLock: s.startupLock}
