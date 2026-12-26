@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,81 @@ import (
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
 )
+
+func TestWorkflowScheduleBeyondWindow(t *testing.T) {
+	env := workflowCloseSetup(t)
+	s := &server{store: env.repo}
+	now := time.Now().UTC()
+	// The weekday of the previous leap day cannot recur on a leap day next year.
+	due := time.Date(now.Year()-1, 2, 29, 0, 0, 0, 0, time.UTC)
+	for due.Month() != time.February {
+		due = time.Date(due.Year()-1, 2, 29, 0, 0, 0, 0, time.UTC)
+	}
+	schedule := fmt.Sprintf("0 0 29 2 %d", due.Weekday())
+	if next, err := nextWorkflowSchedule(schedule, due.Add(-time.Minute)); err != nil || !next.Equal(due) {
+		t.Fatalf("first occurrence=%v err=%v", next, err)
+	}
+	for _, tc := range []struct {
+		name              string
+		actions, wantRuns int
+	}{
+		{"reminder", 1, 1}, {"multiple-actions", 2, 1}, {"already-ran", 1, 0}, {"failed", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env.workflowID = idgen.New("workflow_")
+			env.reset(t, workflowCloseCase{defTrigger: "schedule", schedule: schedule, seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+				d := env.definition(data)
+				d.NextRunAt = &due
+				if tc.actions == 0 {
+					d.Actions = []domain.WorkflowAction{workflowCloseAction("assignIssue")}
+				} else if tc.actions == 2 {
+					d.Actions = append(d.Actions, workflowCloseAction("notify", "recipientId", env.other.ID))
+				}
+				if tc.wantRuns == 0 {
+					done := due.Add(time.Second)
+					d.LastRunAt, d.LastRunStatus, d.UpdatedAt = &done, "succeeded", done
+				}
+			}}, nil)
+			for range 2 {
+				if err := env.repo.ReloadWorkspace(t.Context(), env.workspace); err != nil {
+					t.Fatal(err)
+				}
+				s.boundedWorkflowScheduleTick(s.coldWorkerContext(t.Context()), now)
+			}
+			runs := env.workflowRuns(t)
+			wantStatus := "succeeded"
+			if tc.actions == 0 {
+				wantStatus = "failed"
+			}
+			if len(runs) != tc.wantRuns || len(runs) > 0 && (runs[0].Status != wantStatus || runs[0].NextRetryAt != nil) {
+				t.Fatalf("runs=%v", runs)
+			}
+			rows := env.database.query(t, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='workflowDefinitions'", env.workspace)
+			defer rows.Close()
+			var raw []byte
+			var d domain.WorkflowDefinition
+			if !rows.Next() || rows.Scan(&raw) != nil || json.Unmarshal(raw, &d) != nil || d.ID != env.workflowID || d.Enabled || d.NextRunAt != nil || d.LastRunAt == nil {
+				t.Fatalf("expected a stopped schedule, got %s", raw)
+			}
+			rows.Close()
+			rows = env.database.query(t, "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification'", env.workspace)
+			defer rows.Close()
+			count := 0
+			for rows.Next() {
+				var n domain.Notification
+				if rows.Scan(&raw) != nil || json.Unmarshal(raw, &n) != nil {
+					t.Fatal("invalid notification")
+				}
+				if n.SourceID == env.workflowID {
+					count++
+				}
+			}
+			if err := rows.Err(); err != nil || count != tc.actions*tc.wantRuns {
+				t.Fatalf("notifications=%d err=%v", count, err)
+			}
+		})
+	}
+}
 
 // Both replicas have already selected the same due definition. Rechecking
 // inside the writer must also reject the second replica's retained ticket.
