@@ -79,6 +79,8 @@ async function submitUpdate(path: string, stage: string) {
   const feeds: string[] = []
   const create = vi.fn()
   let feedSignal: AbortSignal | null | undefined
+  let finishEarlier!: () => void
+  const earlier = new Promise<void>(resolve => { finishEarlier = resolve })
   let finishFeed!: () => void
   const pendingFeed = new Promise<void>(resolve => { finishFeed = resolve })
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} unobserve() {} })
@@ -103,6 +105,10 @@ async function submitUpdate(path: string, stage: string) {
     }
     if (url === endpoint && init.method === 'POST') {
       create(key)
+      if (stage === 'renewal' && create.mock.calls.length === 1) {
+        await earlier
+        return Response.json({ ...update, id: 'earlier', body: 'Earlier post' })
+      }
       if (stage === 'workspace') history.replaceState(null, '', '/other/my-issues')
       if (stage === 'create') clearSessionCaches(viewer.id)
       return Response.json(update)
@@ -118,12 +124,18 @@ async function submitUpdate(path: string, stage: string) {
   feeds.length = 0
   attach('Update')
   if (stage === 'renewal') {
+    await act(async () => { fireEvent.click(screen.getByText('Post update')) })
+    expect(create).toHaveBeenCalledOnce()
     const previous = currentWriteSession()
     markSignedOut()
     clearSessionCaches(viewer.id)
     expect(previous.aborted).toBe(true)
     expect((await fetchAuthSession()).user.id).toBe(viewer.id)
     expect(currentWriteSession().aborted).toBe(false)
+    await act(async () => { finishEarlier() })
+    expect(screen.getByTestId('updates')).not.toHaveTextContent('Earlier post')
+    expect(feeds).toEqual([])
+    fireEvent.change(screen.getByLabelText('Update'), { target: { value: 'Fresh post' } })
   }
   await act(async () => { fireEvent.click(screen.getByText('Post update')) })
   expect(create).toHaveBeenCalledWith('workspace')
@@ -131,6 +143,8 @@ async function submitUpdate(path: string, stage: string) {
   expect.soft(feeds).toEqual(pulse && !['create', 'workspace'].includes(stage) ? ['workspace'] : [])
   const list = screen.getByTestId('updates')
   if (stage === 'renewal') {
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(list).not.toHaveTextContent('Earlier post')
     expect.soft(list).toHaveTextContent('Attached 2')
     expect(screen.queryByText('Fresh feed item')).toBeInTheDocument()
     return
