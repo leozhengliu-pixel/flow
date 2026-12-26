@@ -476,32 +476,60 @@ func TestImportRecoveryIdleSweep(t *testing.T) {
 	repo := scaleServerStore(t)
 	f := resourceAccessScaleFixture(t, repo)
 	ctx := store.ContextWithActor(t.Context(), f.data.Viewer)
-	for _, size := range []int{2, 50} {
-		for len(f.resources.workspaces) < size {
-			key := fmt.Sprintf("%s-idle-%d", f.data.Workspace.URLKey, len(f.resources.workspaces))
-			if _, err := repo.CreateWorkspace(ctx, "Idle", key, "us"); err != nil {
-				t.Fatal(err)
-			}
-			f.resources.workspaces = append(f.resources.workspaces, key)
+	now := time.Now().UTC().Truncate(10 * time.Minute).Add(7 * time.Minute)
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), f.data.Workspace.URLKey, "test.imports", "", nil, func(data *domain.Bootstrap) error {
+		for i := range 65 {
+			data.ImportJobs = append(data.ImportJobs, domain.ImportJob{
+				ID: fmt.Sprintf("completed_%03d", i), UserID: f.data.Viewer.ID, Status: "completed", CreatedAt: now, UpdatedAt: now,
+			})
 		}
-		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.resources.workspaces...)
-		if err != nil {
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// One view only: a second view of the same workspaces would start from a
+	// store that never saw what the first one wrote.
+	const size = 50
+	for len(f.resources.workspaces) < size {
+		key := fmt.Sprintf("%s-idle-%d", f.data.Workspace.URLKey, len(f.resources.workspaces))
+		if _, err := repo.CreateWorkspace(ctx, "Idle", key, "us"); err != nil {
 			t.Fatal(err)
 		}
-		s := &server{store: view, authDisabled: true}
-		cleanupTestServer(t, s)
+		f.resources.workspaces = append(f.resources.workspaces, key)
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), f.resources.workspaces...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{store: view, authDisabled: true}
+	cleanupTestServer(t, s)
+	// Start at minute seven. Interrupt page two at eight, resume at nine
+	// and start a new sweep at eleven after missing ten.
+	for minute, want := range []int{size, 1, 1, size, 1, 0} {
+		at := now.Add(time.Duration(minute) * time.Minute)
+		if minute >= 3 {
+			at = at.Add(time.Minute)
+		}
 		var statements atomic.Int32
-		tick := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		tick, cancel := context.WithCancel(t.Context())
+		tick = store.WithSQLStatementObserver(tick, func(query string) {
 			if strings.Contains(query, "workspace_metadata_records") && strings.Contains(query, "'importJobs'") {
+				if !strings.Contains(query, "ORDER BY j.record_key LIMIT 64") || strings.Contains(query, "EXISTS") {
+					t.Errorf("expected one bounded import page, got %s", query)
+				}
 				statements.Add(1)
+				if minute == 1 {
+					cancel()
+				}
 			}
 		})
-		if err := s.processDueDeliveries(store.WithColdWork(tick, "delivery-scheduler"), time.Now().UTC()); err != nil {
-			t.Fatal(err)
+		err := s.processDueDeliveries(store.WithColdWork(tick, "delivery-scheduler"), at)
+		cancel()
+		if minute == 1 && !errors.Is(err, context.Canceled) || minute != 1 && err != nil {
+			t.Fatalf("at %v: %v", at, err)
 		}
-		t.Logf("%d idle workspaces: %d import statements", size, statements.Load())
-		if statements.Load() != 1 {
-			t.Errorf("want one import query for %d workspaces", size)
+		if got := statements.Load(); int(got) != want {
+			t.Errorf("%d workspaces at %v: got %d import reads, want %d", size, at, got, want)
 		}
 	}
 }

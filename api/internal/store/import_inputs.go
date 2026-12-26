@@ -122,20 +122,6 @@ func (s *SQLiteStore) hydrateImportInputs(ctx context.Context, workspace string,
 	return nil
 }
 
-func (s *SQLiteStore) RunningImportWorkspaces(ctx context.Context, running map[string]*ImportRecoveryCursor) error {
-	for after := ""; ; {
-		page, err := queryStrings(ctx, s.db, `SELECT w.workspace_key FROM workspace_states w WHERE w.workspace_key>? AND EXISTS (
-			SELECT 1 FROM workspace_metadata_records j WHERE j.workspace_key=w.workspace_key AND j.field='importJobs'
-			AND `+s.jsonText("j.data", "status")+`='running') ORDER BY w.workspace_key LIMIT 64`, after)
-		for _, after = range page {
-			running[after] = nil
-		}
-		if err != nil || len(page) < 64 {
-			return err
-		}
-	}
-}
-
 type importRecoveryKey struct{}
 type importRetry struct{ last, due time.Time }
 
@@ -143,7 +129,17 @@ type importRetry struct{ last, due time.Time }
 // attempts are checked again even when the workspace keeps adding jobs.
 type ImportRecoveryCursor struct {
 	after, through string
+	sweepStart     time.Time
 	retries        map[[2]string]importRetry
+}
+
+func (c *ImportRecoveryCursor) Due(before time.Time) bool {
+	for _, retry := range c.retries {
+		if !before.Before(retry.due) {
+			return true
+		}
+	}
+	return c.through != "" || len(c.retries) == 0
 }
 
 // FailInterruptedImport leaves one expired import ready for manual retry.
@@ -152,14 +148,17 @@ type ImportRecoveryCursor struct {
 func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace string, before time.Time, cursor *ImportRecoveryCursor) (*ImportRecoveryCursor, error) {
 	cursor = cmp.Or(cursor, &ImportRecoveryCursor{})
 	stamp := s.jsonText("j.data", "updatedAt")
-	var upper, bound, through string
+	var upper, bound, id, started string
+	next := &ImportRecoveryCursor{sweepStart: cursor.sweepStart}
+	through, dest := cursor.through, []any{&id, &started}
 	args := []any{formatStoredTime(before)}
-	if cursor.through == "" {
+	if through == "" {
+		next.sweepStart = before
 		// Read the last key in the first page's snapshot.
 		upper = ", (SELECT MAX(record_key) FROM workspace_metadata_records WHERE workspace_key=? AND field='importJobs')"
 		args = append(args, workspace, workspace)
+		dest = append(dest, &through)
 	} else {
-		through = cursor.through
 		bound = " AND j.record_key>? AND j.record_key<=?"
 		args = append(args, workspace, cursor.after, through)
 	}
@@ -173,18 +172,7 @@ func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace strin
 	if err != nil {
 		return cursor, err
 	}
-	var id, started string
-	var next *ImportRecoveryCursor
-	dest := []any{&id, &started}
-	if cursor.through == "" {
-		dest = append(dest, &through)
-	}
 	for n := 1; rows.Next(); n++ {
-		if started != "" {
-			// Another row follows the selected job. Resume there next time.
-			next = &ImportRecoveryCursor{after: id, through: through}
-			break
-		}
 		if err := rows.Scan(dest...); err != nil {
 			rows.Close()
 			return cursor, err
@@ -192,38 +180,45 @@ func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace strin
 		if before.Before(cursor.retries[[2]string{id, started}].due) {
 			started = ""
 		}
-		if n == 64 && id != through {
-			next = &ImportRecoveryCursor{after: id, through: through}
+		if (started != "" || n == 64) && id != through {
+			next.after, next.through = id, through
+			break
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return cursor, err
 	}
-	if next != nil || started != "" || len(cursor.retries) != 0 {
-		next = cmp.Or(next, &ImportRecoveryCursor{})
-		next.retries = maps.Collect(maps.All(cursor.retries))
-		maps.DeleteFunc(next.retries, func(_ [2]string, r importRetry) bool { return before.Sub(r.due) >= time.Hour })
-	}
-	if started == "" {
-		return next, nil
-	}
-	retry := cursor.retries[[2]string{id, started}]
-	delay := min(time.Hour, max(2*time.Minute, 2*retry.due.Sub(retry.last)))
-	next.retries[[2]string{id, started}] = importRetry{before, before.Add(delay)}
-	if err := s.RefreshMetadataRecord(ctx, workspace, "importJobs", id); err != nil {
-		return next, err
-	}
-	ctx = context.WithValue(ctx, importRecoveryKey{}, started)
-	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "importJobs", ID: id}}}
-	return next, s.MutateWorkspaceScoped(ctx, workspace, "import.failed", id, nil, scope, func(data *domain.Bootstrap) error {
-		for i := range data.ImportJobs {
-			job := &data.ImportJobs[i]
-			if job.ID == id && job.Status == "running" && !job.UpdatedAt.After(before) {
-				job.Status, job.Error, job.UpdatedAt = "failed", "Import was interrupted. Please retry.", time.Now().UTC()
-				return nil
-			}
+	next.retries = maps.Collect(maps.All(cursor.retries))
+	if started != "" {
+		if err = s.RefreshMetadataRecord(ctx, workspace, "importJobs", id); err == nil {
+			ctx = context.WithValue(ctx, importRecoveryKey{}, started)
+			scope := MetadataRecordScope{Write: []RecordKey{{Kind: "importJobs", ID: id}}}
+			err = s.MutateWorkspaceScoped(ctx, workspace, "import.failed", id, nil, scope, func(data *domain.Bootstrap) error {
+				for i := range data.ImportJobs {
+					job := &data.ImportJobs[i]
+					if job.ID == id && job.Status == "running" && !job.UpdatedAt.After(before) {
+						job.Status, job.Error, job.UpdatedAt = "failed", "Import was interrupted. Please retry.", time.Now().UTC()
+						return nil
+					}
+				}
+				return ErrNoMutation
+			})
 		}
-		return ErrNoMutation
-	})
+		k := [2]string{id, started}
+		delete(next.retries, k)
+		if err != nil {
+			retry := cursor.retries[k]
+			delay := min(time.Hour, max(2*time.Minute, 2*retry.due.Sub(retry.last)))
+			next.retries[k] = importRetry{before, before.Add(delay)}
+		}
+	}
+	if next.through == "" {
+		// A retry that came due after its page was read still needs a pass.
+		maps.DeleteFunc(next.retries, func(_ [2]string, r importRetry) bool { return !r.due.After(next.sweepStart) })
+		if len(next.retries) == 0 {
+			return nil, nil
+		}
+	}
+	return next, err
 }

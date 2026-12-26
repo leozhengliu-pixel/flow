@@ -111,7 +111,7 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
-  it('publishes a saved title while the next edit is pending', async () => {
+  it.each([['before', 2], ['after', 2], ['before', 3], ['after', 3]] as const)('keeps the draft and retry when the earlier title refresh arrives %s failure at v%i', async (timing, version) => {
     const saved = { ...flowDocument, title: 'First', updatedBy: viewer, version: 2 }
     let finish!: () => void
     api.updateDocument.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(saved) }))
@@ -123,12 +123,19 @@ describe('DocumentPage header', () => {
     fireEvent.change(title, { target: { value: 'Second' } })
     await act(async () => finish())
     expect(props.onReload).toHaveBeenCalledExactlyOnceWith(saved)
-    rerender(<I18nProvider><DocumentPage {...props} document={saved}/></I18nProvider>)
+    const refresh = () => rerender(<I18nProvider><DocumentPage {...props} document={{ ...saved, version }}/></I18nProvider>)
+    if (timing === 'before') refresh()
     expect(title).toHaveValue('Second')
     await act(async () => { fireEvent.blur(title) })
     expect(screen.getByText('Could not save')).toBeVisible()
+    if (timing === 'after') refresh()
     expect(title).toHaveValue('Second')
+    expect(screen.getByText('Could not save')).toBeVisible()
     expect(props.onReload).toHaveBeenCalledOnce()
+    await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
+    expect(api.updateDocument).toHaveBeenCalledTimes(3)
+    expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Second' }, 'workspace')
+    expect(screen.queryByText('Could not save')).toBeNull()
   })
 
   it('saves an unblurred document title once on leave', async () => {

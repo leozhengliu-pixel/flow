@@ -275,6 +275,28 @@ func TestMCPListDocumentCommentsCarriesInlineAnchors(t *testing.T) {
 	}
 }
 
+func TestMCPDeleteDocumentOutsideTeam(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	caller := linkEditor{f, http.DefaultClient, scaleKey(t, f.scalePlatformFixture, []string{"read", "write"}, []string{f.public})}
+	id := f.document(t, map[string]any{"teamIds": []string{f.public}})
+	other := f.document(t, map[string]any{"title": id, "teamIds": []string{f.public}})
+	f.patch(t, "/api/documents/"+id, map[string]any{"teamIds": []string{f.private}})
+	if status, body := caller.tool(t, "get_document", map[string]any{"id": other}); status != http.StatusOK || !strings.Contains(body, id) {
+		t.Fatal("expected access to the titled document")
+	}
+	for _, state := range []string{"live", "deleted"} {
+		if state == "deleted" {
+			authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+		}
+		if status, body := caller.tool(t, "delete_document", map[string]any{"id": id}); status != http.StatusForbidden || !strings.Contains(body, "not found") {
+			t.Errorf("%s document outside team: %d %.200s", state, status, body)
+		}
+		if got := f.storedDocument(t, other); got.ID != other || got.Title != id || got.DeletedAt != nil {
+			t.Fatalf("%s: expected the titled document to remain", state)
+		}
+	}
+}
+
 func TestMCPDeleteDocumentByIDTwice(t *testing.T) {
 	_, f := toolWaitDatabase(t)
 	ws := f.data.Workspace.URLKey

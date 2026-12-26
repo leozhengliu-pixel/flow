@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -251,14 +252,25 @@ func TestImportRecoveryBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	injected := errors.New("import commit failed")
-	f.SetWriteCommitForTesting(t, true, func() error { return injected }, nil, false)
+	fault := injected
+	f.SetWriteCommitForTesting(t, true, func() error { return fault }, nil, false)
 	var cursor *ImportRecoveryCursor
-	for minute := range 7 {
+	for minute := range 14 {
 		next, err := f.FailInterruptedImport(ctx, key, now.Add(time.Duration(minute)*time.Minute), cursor)
 		want := minute == 0 || minute == 2 || minute == 6
 		if errors.Is(err, injected) != want || !want && err != nil {
 			t.Fatalf("minute %d: want failed attempt=%t, got %v", minute, want, err)
 		}
 		cursor = next
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	due := now.Add(14 * time.Minute)
+	if next, err := f.FailInterruptedImport(canceled, key, due, cursor); !errors.Is(err, context.Canceled) || next != cursor {
+		t.Fatalf("failed page read changed the retry cursor: %v", err)
+	}
+	fault = nil
+	if next, err := f.FailInterruptedImport(ctx, key, due, cursor); err != nil || next != nil {
+		t.Fatalf("expected recovery to finish after the eight-minute pause, got %+v, %v", next, err)
 	}
 }

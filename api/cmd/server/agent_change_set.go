@@ -199,7 +199,7 @@ func (s *server) beginAgentChange(r *http.Request, data domain.Bootstrap, call d
 	capture := &agentChangeCapture{entity: entity, action: action, args: args}
 	if action != "created" {
 		ctx, actor := s.agentChangeActor(r, data.Viewer)
-		if snapshot, found := s.agentEntitySnapshot(ctx, actor, entity, stringArg(args, "id"), stringArg(args, "project"), action == "deleted"); found {
+		if snapshot, found, _ := s.agentEntitySnapshot(ctx, actor, entity, stringArg(args, "id"), stringArg(args, "project"), action == "deleted"); found {
 			capture.before = &snapshot
 		}
 	}
@@ -315,14 +315,19 @@ func (s *server) agentChangeActor(r *http.Request, viewer domain.User) (context.
 
 // agentEntitySnapshot reads the fields an agent write can change, in the write tool's argument shape (ids for
 // references), so a difference can be written back with the same tool.
-func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity, query, parent string, deleting bool) (agentEntitySnapshot, bool) {
+func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity, query, parent string, deleting bool) (agentEntitySnapshot, bool, error) {
 	if query == "" {
-		return agentEntitySnapshot{}, false
+		return agentEntitySnapshot{}, false, nil
 	}
 	data, err := s.mcpWorkspaceData(ctx, actor)
 	if err != nil {
-		return agentEntitySnapshot{}, false
+		return agentEntitySnapshot{}, false, err
 	}
+	snapshot, found := s.agentEntitySnapshotFrom(ctx, actor, data, entity, query, parent, deleting)
+	return snapshot, found, nil
+}
+
+func (s *server) agentEntitySnapshotFrom(ctx context.Context, actor mcpActor, data domain.Bootstrap, entity, query, parent string, deleting bool) (agentEntitySnapshot, bool) {
 	switch entity {
 	case "issue":
 		if s.hydrateMCPIssueArguments(ctx, actor, &data, map[string]any{"id": query}) != nil {
@@ -341,7 +346,7 @@ func (s *server) agentEntitySnapshot(ctx context.Context, actor mcpActor, entity
 			return agentSnapshotOf(initiative, "")
 		}
 	case "document":
-		if document, err := mcpDocumentTarget(data, query, deleting); err == nil {
+		if document, err := s.mcpDocumentTarget(ctx, data, query, deleting); err == nil {
 			return agentSnapshotOf(document, "")
 		}
 	case "view":
@@ -591,8 +596,9 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 	outcomes := map[string]string{}
 	answer := struct {
 		domain.AgentSession
-		Outcomes map[string]string `json:"outcomes"`
-	}{*session, outcomes}
+		Outcomes        map[string]string `json:"outcomes"`
+		ConflictReasons map[string]string `json:"conflictReasons,omitempty"`
+	}{*session, outcomes, map[string]string{}}
 	var failure error
 	parts := slices.Clone(session.Messages[index].Parts)
 	if undo {
@@ -700,6 +706,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			outcomes[item.partID] = "Not saved"
 			if _, conflict := errors.AsType[agentChangeConflict](err); conflict || errors.Is(err, errConflict) {
 				outcomes[item.partID] = "Conflict"
+				answer.ConflictReasons[item.partID] = err.Error()
 			}
 			failure = cmp.Or(failure, err)
 			if !recreate {
@@ -717,6 +724,7 @@ func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.R
 			}
 		}
 		if uncertain || err != nil {
+			delete(answer.ConflictReasons, item.partID)
 			outcomes[item.partID], failure = warning, errors.New(warning)
 			break
 		}
@@ -787,7 +795,10 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 	if !undo {
 		expected, target = before, after
 	}
-	current, found := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID, false)
+	current, found, err := s.agentEntitySnapshot(ctx, actor, change.EntityType, change.EntityID, change.ParentID, false)
+	if err != nil {
+		return change, err
+	}
 	if !found || current.ID != change.EntityID || change.EntityType == "milestone" && current.ParentID != change.ParentID {
 		return change, agentChangeConflict{fmt.Sprintf("%s no longer exists", agentChangeName(change))}
 	}

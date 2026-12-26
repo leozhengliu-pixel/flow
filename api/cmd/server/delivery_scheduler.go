@@ -213,7 +213,9 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 const importRecoveryTimeout = importTimeout + 5*time.Minute
 
 func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error {
-	sweepSettings := s.settingsLastSweep.Swap(now.Unix()/60) != now.Unix()/60
+	minute := now.Unix() / 60
+	lastMinute := s.settingsLastSweep.Swap(minute)
+	sweepSettings := lastMinute != minute
 	s.processDueWebhookDeliveries(ctx, now)
 	if sweepSettings {
 		s.reconcileApplicationWebhookBatch(ctx, s.store.WorkspaceKeys(), false, true)
@@ -240,23 +242,25 @@ func (s *server) processDueDeliveries(ctx context.Context, now time.Time) error 
 				s.runExport(ctx, job, true)
 			}
 		}
-		sweepErr = errors.Join(sweepErr, s.store.RunningImportWorkspaces(ctx, nextCursors))
 	}
+	startImports := cursors == nil || lastMinute/10 != minute/10
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		s.sweepAppUserNotifications(ctx, key, now)
-		if _, running := nextCursors[key]; running {
-			next, err := s.store.FailInterruptedImport(ctx, key, now.Add(-importRecoveryTimeout), cursors[key])
+		if sweepSettings {
+			before, next := now.Add(-importRecoveryTimeout), cursors[key]
+			if startImports || next != nil && next.Due(before) {
+				var err error
+				next, err = s.store.FailInterruptedImport(ctx, key, before, next)
+				if err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
+					sweepErr = errors.Join(sweepErr, err)
+				}
+			}
 			if next != nil {
 				nextCursors[key] = next
 			}
-			if err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
-				sweepErr = errors.Join(sweepErr, err)
-			}
-		}
-		if sweepSettings {
 			if err := s.recoverNotificationMail(ctx, key, now); err != nil && !s.skipUncoveredWorkspace("Delivery scheduler", key, err) {
 				sweepErr = errors.Join(sweepErr, err)
 			}

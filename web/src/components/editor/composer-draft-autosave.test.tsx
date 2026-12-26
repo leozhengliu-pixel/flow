@@ -467,3 +467,21 @@ it('resumes the earlier local draft before Drafts opens and updates its server r
   expect(localStorage.getItem(composerDraftKey('comment', issueId, viewer.id, workspaceData.workspace.id))).toContain('Original revision')
   expect(localStorage.getItem(key)).toBeNull()
 })
+
+it.each(['send', 'save'])('retires an uncopied comment after %s while storage is full', async action => {
+  const key = 'flow:composer-draft:comment:' + issueId
+  localStorage.setItem('flow:legacy-draft-owner', 'viewer')
+  localStorage.setItem(key, JSON.stringify({ type: 'comment', resourceId: issueId, body: 'Original' }))
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    const props = issueProps()
+    await mount(props)
+    expect(editor().getText()).toBe('Original')
+    await typeText(' revision')
+    if (action === 'send') fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await settle()
+    if (action === 'send') expect(props.onSubmit).toHaveBeenCalledWith('Original revision', expect.anything())
+    else expect(recordsFor(issueId)).toMatchObject([{ body: 'Original revision' }])
+    expect(localStorage.getItem(key)).toBeNull()
+  } finally { storage.mockRestore() }
+})

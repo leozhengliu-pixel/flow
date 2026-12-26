@@ -18,6 +18,20 @@ export interface StoredComposerDraft {
 const scope = (userId: string, workspace: string, kind = 'workspace') => encodeURIComponent(userId) + ':' + (workspace ? `${kind}:${encodeURIComponent(workspace)}:` : '')
 export const issueDraftPrefix = (userId: string, workspaceId = '') => `flow:issue-draft:${scope(userId, workspaceId)}`
 const prefix = 'flow:composer-draft:owner:'
+const marker = 'flow:legacy-draft-owner'
+const legacyKey = /^flow:(?:create-issue-draft:(.+)|composer-draft:((?:comment|project_update|initiative_update):.+))$/
+
+function legacyTarget(key: string, userId: string) {
+  const match = legacyKey.exec(key)
+  if (match) return match[1] ? issueDraftPrefix(userId) + match[1] : prefix + scope(userId, '') + match[2]
+}
+
+function storedDraft<T extends { userId?: string }>(key: string) {
+  const draft = ClientStorage.get<T>(key)
+  if (!legacyKey.test(key)) return draft
+  const userId = ClientStorage.getString(marker)
+  return userId && draft && !draft.userId ? { ...draft, userId } : undefined
+}
 
 // Author-scoped issue drafts survive expiry. Confirmed logout ends pending saves in every tab.
 const issueDraftSessionKey = 'flow:issue-draft-session'
@@ -35,11 +49,11 @@ export function composerDraftKey(type: ComposerDraftType, resourceId: string, us
 
 // Keep the source until a successful save or explicit discard. An older tab may still edit it.
 function localDraft<T extends { updatedAt?: string; userId?: string }>(key: string, older: string[], accepts: (value: T) => boolean) {
-  let value = ClientStorage.get<T>(key)
+  let value = storedDraft<T>(key)
   const copies = new Map<string, string>()
   for (const source of older) {
     const raw = ClientStorage.getString(source)
-    const previous = ClientStorage.get<T>(source)
+    const previous = storedDraft<T>(source)
     if (!raw || !previous || !accepts(previous)) continue
     copies.set(source, raw)
     if (!value || Date.parse(previous.updatedAt ?? '') > Date.parse(value.updatedAt ?? '')) value = previous
@@ -53,13 +67,15 @@ function localDraft<T extends { updatedAt?: string; userId?: string }>(key: stri
 export function draftSources(userId: string, targets: Map<string, string>) {
   const sources = new Map<string, string[]>()
   for (const [key, target] of targets) sources.set(target, [...(sources.get(target) ?? []), key])
-  const cleanup = new Map([...sources].map(([key, older]) => [key, localDraft(key, older, draft => !draft.userId || draft.userId === userId).clear]))
+  const cleanup = new Map([...sources].map(([key, older]) => [key, key.startsWith(issueDraftPrefix(userId))
+    ? issueDraft(key).clear : localDraft(key, older, draft => draft.userId === userId).clear]))
   return { targets, sources, clear: (key: string) => cleanup.has(key) ? cleanup.get(key)!() : ClientStorage.remove(key) }
 }
 
-export function issueDraft<T extends { updatedAt?: string; userId?: string }>(key: string) {
+export function issueDraft<T extends { updatedAt?: string; userId?: string }>(key: string, resume = true) {
   const old = key.replace(/^(flow:issue-draft:[^:]+:)workspace:[^:]+:/, '$1')
-  return localDraft<T>(key, old === key ? [] : [old], draft => !draft.userId || old.startsWith(issueDraftPrefix(draft.userId)))
+  const older = resume && old !== key ? [old, old.replace(/^flow:issue-draft:[^:]+:/, 'flow:create-issue-draft:')] : []
+  return localDraft<T>(key, older, draft => !draft.userId || old.startsWith(issueDraftPrefix(draft.userId)))
 }
 
 const withoutURL = (key: string) => key.replace(/^(flow:composer-draft:owner:[^:]+:)workspace:[^:]+:/, '$1')
@@ -68,6 +84,7 @@ export function composerDraft(type: ComposerDraftType, resourceId: string, userI
   const key = composerDraftKey(type, resourceId, userId, workspaceId)
   const old = composerDraftKey(type, resourceId, userId, '')
   const sources = workspaceId ? ClientStorage.getKeys().filter(source => source.startsWith(prefix) && withoutURL(source) === old) : []
+  sources.push(`flow:composer-draft:${type}:${resourceId}`)
   // Issue numbers repeat across workspaces. Only a matching server draft identifies those copies.
   return localDraft<StoredComposerDraft>(key, sources, draft => draft.userId === userId && draft.type === type && draft.resourceId === resourceId &&
     (!/^issue_\d+$/.test(resourceId) || !!remoteId && draft.id === remoteId))
@@ -92,10 +109,11 @@ export function readLocalComposerDrafts(userId: string, workspaceId: string, sou
   const start = prefix + scope(userId, workspaceId, 'workspace-id')
   const keys = new Set([...ClientStorage.getKeys(), ...sources.keys()])
   for (const key of keys) {
-    if (!key.startsWith(start)) continue
+    const owned = workspaceId ? key : legacyTarget(key, userId) ?? withoutURL(key)
+    if (!owned.startsWith(start)) continue
     const { value } = localDraft<StoredComposerDraft>(key, sources.get(key) ?? [], draft => draft.userId === userId)
     if (!userId || value?.userId !== userId || !['comment', 'project_update', 'initiative_update'].includes(value.type) ||
-        typeof value.resourceId !== 'string' || (workspaceId ? key : withoutURL(key)) !== composerDraftKey(value.type, value.resourceId, userId, workspaceId) ||
+        typeof value.resourceId !== 'string' || owned !== composerDraftKey(value.type, value.resourceId, userId, workspaceId) ||
         typeof value.body !== 'string' || !value.body.trim()) continue
     const updatedAt = typeof value.updatedAt === 'string' ? value.updatedAt : new Date().toISOString()
     result.push({
@@ -108,11 +126,11 @@ export function readLocalComposerDrafts(userId: string, workspaceId: string, sou
   return result
 }
 export function migrateLocalDrafts(userId: string, targets?: Map<string, string>) {
-  const marker = 'flow:legacy-draft-owner'
-  if (!targets && (ClientStorage.getString(marker) || !ClientStorage.setString(marker, userId))) return
+  if (!targets && (ClientStorage.getString(marker) ?? (ClientStorage.setString(marker, userId) && userId)) !== userId) return
   for (const key of targets?.keys() ?? ClientStorage.getKeys()) {
-    const match = /^flow:(?:create-issue-draft:(.+)|composer-draft:((?:comment|project_update|initiative_update):.+))$/.exec(key)
-    const target = match ? (match[1] ? issueDraftPrefix(userId) + match[1] : `${prefix}${encodeURIComponent(userId)}:${match[2]}`) : targets?.get(key)
+    // Only startup assigns an author. Drafts can still read the original if copying failed.
+    if (targets && legacyKey.test(key)) continue
+    const target = targets ? targets.get(key) : legacyTarget(key, userId)
     if (!target) continue
     const original = ClientStorage.getString(key)
     const draft = ClientStorage.get<{ userId?: string; updatedAt: string }>(key)

@@ -669,7 +669,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 				run.Output["occurrenceId"] = prior.ID
 			}
 		}
-		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly)
+		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly, prior.CompletedAt)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
 		definition.UpdatedAt = done
@@ -715,15 +715,27 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 
 // applyWorkflowActions runs a workflow's actions. started says that a person
 // caused the run; the scheduler has none, so nobody follows what it creates.
-func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun, started bool) (err error) {
+func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefinition, run *domain.WorkflowRun, started bool, priorCompletion *time.Time) (err error) {
 	var issue *domain.Issue
 	if run.ResourceType == "issue" && run.ResourceID != "" {
 		issue, _ = issueByID(data, run.ResourceID)
 	}
-	// Keep the original step keys for history, but match only identical actions, counting copies separately.
 	ordinal := map[string]int{}
 	completed := map[string]string{}
 	occurrence := firstNonEmpty(run.Output["occurrenceId"], run.ID)
+	// Newer runs pair every completed step with an action hash.
+	var steps, hashes bool
+	for key, value := range run.Output {
+		if value == occurrence && strings.Contains(key, ":") {
+			steps = true
+			hashes = hashes || strings.HasPrefix(key, "action:")
+		}
+	}
+	ordinalOnly := steps && !hashes
+	if ordinalOnly && (priorCompletion == nil || definition.UpdatedAt.After(*priorCompletion) || run.Output["reviewRequired"] == occurrence) {
+		run.Output["reviewRequired"] = occurrence
+		return errors.New("Workflow needs review. Completed actions were not repeated.")
+	}
 	defer func() {
 		if err != nil {
 			run.Output["occurrenceId"] = occurrence
@@ -737,7 +749,8 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 		key := fmt.Sprintf("action:%x", sha256.Sum256(body))
 		ordinal[key]++
 		receipt := key + ":" + strconv.Itoa(ordinal[key])
-		if run.Output[receipt] == occurrence {
+		if run.Output[receipt] == occurrence || ordinalOnly && run.Output[step] == occurrence {
+			completed[receipt] = occurrence
 			continue
 		}
 		switch action.Type {
@@ -831,7 +844,7 @@ func applyTriggeredWorkflows(data *domain.Bootstrap, trigger, resourceType, reso
 		}
 		now := time.Now().UTC()
 		run := domain.WorkflowRun{ID: fmt.Sprintf("workflow_run_%s_%d", idgen.Stamp(), index), WorkflowID: definition.ID, Trigger: trigger, ResourceType: resourceType, ResourceID: resourceID, Status: "running", Attempt: 1, Output: map[string]string{}, ScheduledAt: now, StartedAt: now}
-		err := applyWorkflowActions(data, *definition, &run, true)
+		err := applyWorkflowActions(data, *definition, &run, true, nil)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
 		definition.LastRunAt = &done

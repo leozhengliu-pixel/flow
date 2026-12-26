@@ -1,7 +1,15 @@
 {
   "source": "server/mcp_tools.go",
-  "unmigrated": 2,
+  "unmigrated": 3,
   "consumers": {
+    "mcpDocumentTarget": {
+      "owner": "P18",
+      "status": "unmigrated",
+      "accessors": ["Bootstrap", "WorkspaceMetadataFieldsContext"],
+      "temperature": "cold",
+      "temperatureReason": "Only document deletion tools and their previews need the ID check.",
+      "callers": ["server/server.runFlowTool", "server/server.agentEntitySnapshotFrom", "server/server.flowDeletePreview", "server/server.deleteMCPDocument"]
+    },
     "mcpWorkspaceData": {
       "owner": "P18",
       "status": "reviewed",
