@@ -21,10 +21,11 @@ type documentAttachmentProof struct {
 }
 
 type documentAttachmentFence struct {
-	proof    documentAttachmentProof
-	root     int64
-	epoch    sql.NullInt64
-	settings map[string]int64
+	standalone, reuseInputs bool
+	proof                   documentAttachmentProof
+	root                    int64
+	epoch                   sql.NullInt64
+	settings                map[string]int64
 }
 
 // A current slug on another document could shadow even an exact ID. Check
@@ -70,6 +71,9 @@ func (f *documentAttachmentFence) prior(ctx context.Context, a *smallRecordAttem
 	if err != nil {
 		return nil, err
 	}
+	if f.reuseInputs {
+		return a.source, nil
+	}
 	if p := lookup.attachment; p != nil && *p == f.proof {
 		return a.source, nil
 	}
@@ -107,13 +111,23 @@ func (a *smallRecordAttempt) beginAttachment(ctx context.Context, ref string, lo
 	if err != nil || base == nil {
 		return nil, nil, err
 	}
-	if ok, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || !ok {
-		return nil, nil, err
-	}
 	f := &documentAttachmentFence{root: base.root, proof: documentAttachmentProof{workspaceID: a.base.workspaceID, generation: base.generation, id: ref}}
-	f.epoch, err = a.authorizationEpoch(ctx, "")
-	if err != nil {
-		return nil, nil, err
+	if a.tx.preparation {
+		f.standalone, f.reuseInputs = true, base.reuseInputs
+		probe, args := documentIDProbe(a.workspace, ref)
+		var ok int
+		err = a.tx.QueryRowContext(ctx, "SELECT "+probe+",(SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?)", append(args, a.base.workspaceID)...).Scan(&ok, &f.epoch)
+		if err != nil || ok != 1 {
+			return nil, nil, err
+		}
+	} else {
+		if ok, err := a.attachmentIDUnambiguous(ctx, ref); err != nil || !ok {
+			return nil, nil, err
+		}
+		f.epoch, err = a.authorizationEpoch(ctx, "")
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	prior, err := f.prior(ctx, a, lookup)
 	if err != nil || prior == nil {
@@ -147,6 +161,9 @@ func (f *documentAttachmentFence) inputs(ctx context.Context, a *smallRecordAtte
 		return err
 	}
 	fields := []string{"workspace", "workspaceSettings", "teams", "teamSettings"}
+	if f.reuseInputs {
+		return portfolioReadFields(ctx, a.owner, a.source, data, fields...)
+	}
 	policy, stamp, _, err := a.store.readResidentWorkspacePolicy(ctx, a.tx, a.workspace, func(n uint64) error { return a.owner.reserve(ctx, n) }, true, fields...)
 	if err != nil {
 		return err
@@ -274,6 +291,12 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 	if err != nil {
 		return err
 	}
+	if f.standalone {
+		if err := f.lockSQLiteVersions(ctx, a, key); err != nil {
+			return err
+		}
+		return a.lockAttachmentEpoch(ctx, lock, &f.epoch)
+	}
 	var root int64
 	if err := a.tx.QueryRowContext(ctx, "SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0"+a.shareLock, a.workspace).Scan(&root); err != nil {
 		return err
@@ -298,16 +321,27 @@ func (f *documentAttachmentFence) lock(ctx context.Context, a *smallRecordAttemp
 }
 
 func (f *documentAttachmentFence) check(ctx context.Context, a *smallRecordAttempt, index *documentPointIndex) error {
-	if ok, err := a.attachmentIDUnambiguous(ctx, f.proof.id); err != nil {
+	var generation string
+	var version int64
+	var unique int
+	var columns string
+	var args []any
+	dest := []any{&generation, &version}
+	if f.standalone {
+		probe, values := documentIDProbe(a.workspace, f.proof.id)
+		columns, args = ","+probe, values
+		dest = append(dest, &unique)
+	} else if ok, err := a.attachmentIDUnambiguous(ctx, f.proof.id); err != nil {
 		return err
 	} else if !ok {
 		return ErrConcurrentWrite
 	}
-	var generation string
-	var version int64
-	err := a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version FROM record_versions v CROSS JOIN record_journal_mode m
-		WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
-		a.workspace, f.proof.id).Scan(&generation, &version)
+	err := a.tx.QueryRowContext(ctx, `SELECT m.generation,v.version`+columns+` FROM record_versions v CROSS JOIN record_journal_mode m
+  WHERE m.id=1 AND m.enabled=1 AND m.capturing=1 AND v.workspace_key=? AND v.field='documents' AND v.record_key=? AND v.deleted=0`,
+		append(args, a.workspace, f.proof.id)...).Scan(dest...)
+	if err == nil && f.standalone && unique != 1 {
+		return ErrConcurrentWrite
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (generation != f.proof.generation || !a.tx.lockedRecordAdvanced(f.proof.version, version)) {
 		return ErrRecordJournalCoverage
 	}
@@ -319,6 +353,33 @@ func (f *documentAttachmentFence) check(ctx context.Context, a *smallRecordAttem
 		proof := f.proof
 		proof.version = version
 		index.attachment = &proof
+	}
+	return nil
+}
+
+// The writer already owns the journal. Check the root, unique document
+// version and settings counter together before checking the live epoch.
+func (f *documentAttachmentFence) lockSQLiteVersions(ctx context.Context, a *smallRecordAttempt, key RecordKey) error {
+	where, keys := recordFencePredicate(a.workspace, []RecordKey{key}, true)
+	coverage, args := recordJournalCoverageSQL(a.tx, a.workspace)
+	args = append(args, a.workspace, a.workspace)
+	args = append(args, keys...)
+	var gaps, count int
+	var root, version, settings sql.NullInt64
+	err := a.tx.QueryRowContext(ctx, `SELECT (`+coverage+`),
+ (SELECT version FROM record_versions WHERE workspace_key=? AND field='@core' AND record_key='root' AND deleted=0),
+ COUNT(*),MAX(CASE WHEN deleted=0 THEN version END),
+ (SELECT version FROM metadata_field_versions WHERE workspace_key=? AND field='workspaceSettings')
+ FROM record_versions WHERE `+where, args...).Scan(&gaps, &root, &count, &version, &settings)
+	if err != nil {
+		return err
+	}
+	if gaps != 0 {
+		return ErrRecordJournalCoverage
+	}
+	expected, present := f.settings["workspaceSettings"]
+	if !root.Valid || root.Int64 != f.root || count != 1 || !version.Valid || version.Int64 != f.proof.version || settings.Int64 != expected || present && !settings.Valid {
+		return ErrConcurrentWrite
 	}
 	return nil
 }

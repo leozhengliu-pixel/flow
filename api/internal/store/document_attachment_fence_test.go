@@ -17,6 +17,11 @@ const fencedAttachmentID = "document_fenced_attachment"
 func attachmentFenceFixture(t *testing.T) (scaleFixture, *SQLiteStore, string, context.Context) {
 	t.Helper()
 	f, initial, workspace := coldIncrementalFixture(t)
+	return seedAttachmentFence(t, f, initial, workspace)
+}
+
+func seedAttachmentFence(t *testing.T, f scaleFixture, initial *SQLiteStore, workspace string) (scaleFixture, *SQLiteStore, string, context.Context) {
+	t.Helper()
 	// Use the canonical writer to seed both a body and an older attachment.
 	err := f.MutateWorkspace(WithColdWork(t.Context(), "attachment fixture"), workspace, "document.created", fencedAttachmentID, nil, func(data *domain.Bootstrap) error {
 		at := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)

@@ -25,7 +25,11 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 	// carry an attachment across that identity change.
 	authority, bound := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	var workspaceID string
-	err := s.smallRecordWrite(ctx, workspace, false, func(ctx context.Context, a *smallRecordAttempt) error {
+	initial := s.recordTxOptions()
+	if s.standaloneSQLite() {
+		initial = sqlitePreparation
+	}
+	err := s.smallRecordAttempts(ctx, workspace, false, initial, func(ctx context.Context, a *smallRecordAttempt) error {
 		if bound && (authority.workspaceID == "" || authority.workspaceID != a.base.workspaceID) {
 			return ErrAuthForbidden
 		}
@@ -60,6 +64,23 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 		}
 		row := lookup.rows[ordinal]
 		if fence == nil {
+			// Slugs and legacy layouts need the exact-image writer. Recheck
+			// the original revision before using the selected row.
+			if a.tx.preparation {
+				if err := a.tx.Rollback(); err != nil {
+					return err
+				}
+				tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
+				if err != nil {
+					return err
+				}
+				a.tx = tx
+				if s.metadataResidency.requireCoverage {
+					if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
+						return err
+					}
+				}
+			}
 			if err := a.current(ctx); err != nil {
 				return err
 			}
@@ -151,6 +172,11 @@ func (s *SQLiteStore) AppendDocumentAttachment(ctx context.Context, workspace, r
 				return err
 			}
 			a.tx = tx
+			if initial == sqlitePreparation {
+				if err := tx.beginRecordJournal(ctx); err != nil {
+					return err
+				}
+			}
 		}
 		fields := []string{"attachments", "updatedAt"}
 		values := []any{updated.Attachments, updated.UpdatedAt}
