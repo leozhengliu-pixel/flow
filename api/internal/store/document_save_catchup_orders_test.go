@@ -277,13 +277,14 @@ func TestDocumentSaveCatchUpRemoved(t *testing.T) {
 		if view.WorkspaceUnpublished(ws) {
 			t.Fatal("key use marked absent workspace")
 		}
+		// With the row gone, the background check can retire the mark at once.
 		view.markUnpublished(ws)
-		if !view.WorkspaceUnpublished(ws) {
+		if !purge && !view.WorkspaceUnpublished(ws) {
 			t.Fatal("general mark missing before first load")
 		}
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()
-		if err := view.RefreshUnpublishedWorkspace(canceled, ws); err == nil || !view.WorkspaceUnpublished(ws) {
+		if err := view.RefreshUnpublishedWorkspace(canceled, ws); err == nil || !purge && !view.WorkspaceUnpublished(ws) {
 			t.Fatalf("canceled refresh must keep the mark, got %v", err)
 		}
 		err := view.RefreshUnpublishedWorkspace(t.Context(), ws)

@@ -15,7 +15,8 @@ func (p *RefreshProgress) Covers(s *SQLiteStore, workspace string) bool {
 	return p.next != nil && s.metadataResidency.pending(workspace) == p.next && !s.installedBehind(workspace)
 }
 
-// A miss during preparation needs a fresh probe before the last snapshot.
+// Probe again before the last snapshot. The earlier builds can have raced
+// with another miss, or with an access change this one will contain.
 func (s *SQLiteStore) withLastPeerBuild(ctx context.Context, workspace string) context.Context {
 	if !PeerInstall(ctx) || workspaceReadPinned(ctx) {
 		return ctx
@@ -24,12 +25,9 @@ func (s *SQLiteStore) withLastPeerBuild(ctx context.Context, workspace string) c
 	m := s.metadataResidency.pending(workspace)
 	if m == nil || m.optional() {
 		p = &RefreshProgress{mark: m}
-	} else if p == nil || m.open {
+	} else if p == nil || m.open || m.rebuild && m != p.mark || p.sample(ctx, s, workspace) != nil {
 		return ctx
-	} else if m != p.mark {
-		if m.rebuild || p.sample(ctx, s, workspace) != nil {
-			return ctx
-		}
+	} else {
 		p.mark = m
 	}
 	return context.WithValue(ctx, lastPeerBuildKey{}, p)
