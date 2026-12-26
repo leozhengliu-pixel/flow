@@ -1060,6 +1060,9 @@ func (c *workerChatReply) interrupt(ctx context.Context) {
 // activities no longer apply.
 func (c *workerChatReply) reset(ctx context.Context) {
 	_, err := c.update(ctx, false, func(d *workerChatDraft) {
+		if _, current := c.cursorStart(d.message.WorkerCursor); !current {
+			return
+		}
 		d.message.Parts = []domain.AgentMessagePart{}
 		d.message.WorkerCursor = &domain.AgentWorkerCursor{Run: c.run.ID, Attempt: c.run.Attempts, Seq: math.MaxInt64}
 		d.changed = true
@@ -1977,6 +1980,10 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 	info, ok := workerChatInfo(run)
 	if !ok {
 		return false
+	}
+	// Release reads the run back after making it available to claim.
+	if requeued && run.Status != store.AgentRunQueued {
+		return true
 	}
 	reply, err := s.workerChatReplyFor(ctx, run, info)
 	if err != nil {

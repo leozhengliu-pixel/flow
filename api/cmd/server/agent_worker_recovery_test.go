@@ -250,3 +250,58 @@ func checkWorkerChatAnswer(t *testing.T, repo *store.SQLiteStore, run store.Agen
 		t.Fatalf("reply %q, outcome %+v", reply.Content, reply.Outcome)
 	}
 }
+
+func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, stage := range []string{"before reread", "after reread"} {
+			t.Run(stage, func(t *testing.T) {
+				run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+				expiry := time.UnixMilli(run.LeaseUntil + 1)
+				base := "/internal/agent-runtime/runs/" + run.ID
+				post := func(path string, body any) {
+					t.Helper()
+					runtimeJSON[map[string]any](t, h.handler, runtimeCall{method: "POST", path: base + path, worker: "w2", body: body}, 200)
+				}
+				claimed := false
+				reclaim := func() {
+					t.Helper()
+					claims, err := repo.ClaimAgentRuns(ctx, store.AgentRunClaim{Owner: "w2", Free: map[int]int{run.Priority: 1}, Now: expiry})
+					if err != nil || len(claims) != 1 || claims[0].ID != run.ID || claims[0].Attempts != 2 {
+						t.Fatalf("retry: %d claims, %v", len(claims), err)
+					}
+					claimed = true
+					post("/activities", map[string]any{"seq": 1, "type": "action", "callId": "lookup", "content": map[string]string{"action": "list_teams"}})
+				}
+				observed := store.WithSQLStatementObserver(ctx, func(q string) {
+					if stage == "before reread" && !claimed && strings.Contains(q, " FROM agent_runs WHERE id=?") {
+						reclaim()
+					}
+				})
+				requeued, _, err := repo.ReleaseExpiredAgentRuns(observed, expiry, 2)
+				if err != nil || len(requeued) != 1 {
+					t.Fatalf("release: %d runs, %v", len(requeued), err)
+				}
+				if stage == "after reread" {
+					reclaim()
+				}
+				if !claimed || !h.s.recoverWorkerChatRun(ctx, requeued[0], true) {
+					t.Fatal("expected recovery across a new claim")
+				}
+				read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cursor := lastAgentMessage(read.Session).WorkerCursor
+				if cursor == nil || cursor.Run != run.ID || cursor.Attempt != 2 || cursor.Seq != 1 {
+					t.Errorf("retry cursor %+v", cursor)
+				}
+				read.Close()
+				post("/activities", map[string]any{"seq": 2, "type": "response", "body": "Here are the teams."})
+				post("/complete", map[string]string{"status": "done"})
+				checkWorkerChatAnswer(t, repo, run, data.Viewer.ID, "Here are the teams.")
+			})
+		}
+	}
+}
