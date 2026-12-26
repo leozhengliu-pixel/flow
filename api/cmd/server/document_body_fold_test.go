@@ -125,10 +125,6 @@ func TestDocumentBodyFoldAfterRestore(t *testing.T) {
 				t.Fatalf("acknowledged edit missing from fold queue: %v", err)
 			}
 			authRequest[any](t, f.admin, http.MethodDelete, path, nil, f.key, http.StatusNoContent)
-			due, err = f.repository.DueDocumentBodyDeltas(ctx, idle, time.Time{})
-			if err != nil || slices.Contains(due, head) {
-				t.Errorf("deleted document in fold queue: %t, %v", slices.Contains(due, head), err)
-			}
 			if route == "document" {
 				err = f.service.foldDueDocumentBodies(ctx, now)
 			} else {
@@ -138,8 +134,10 @@ func TestDocumentBodyFoldAfterRestore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if receipts, err := f.repository.DocumentBodyDeltaReceipts(ctx, head); err != nil || len(receipts) != 1 || receipts[0].ID != updateID {
-				t.Errorf("pending in trash: %+v, %v", receipts, err)
+			checkDocumentReceiptState(t, f, updateID, 2)
+			due, err = f.repository.DueDocumentBodyDeltas(ctx, idle, time.Time{})
+			if err != nil || slices.Contains(due, head) {
+				t.Errorf("parked document in fold queue: %t, %v", slices.Contains(due, head), err)
 			}
 			restore := path + "/restore"
 			if route == "trash" {
@@ -157,13 +155,85 @@ func TestDocumentBodyFoldAfterRestore(t *testing.T) {
 	}
 }
 
+func checkDocumentReceiptState(t *testing.T, f initiativeLinkFixture, updateID string, want int) {
+	t.Helper()
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	db := rtSQL(t, config)
+	defer db.Close()
+	query := "SELECT pending FROM document_body_delta_receipts WHERE update_id=?"
+	if strings.HasPrefix(config.Driver, "postgres") {
+		query = strings.Replace(query, "?", "$1", 1)
+	}
+	var got int
+	if err := db.QueryRowContext(t.Context(), query, updateID).Scan(&got); err != nil || got != want {
+		t.Fatalf("receipt state %d, want %d: %v", got, want, err)
+	}
+}
+
+func TestDocumentBodyFoldSweepQuery(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	var query string
+	ctx := store.WithSQLStatementObserver(t.Context(), func(sql string) {
+		if strings.Contains(sql, "document_body_delta_receipts") {
+			query = strings.Join(strings.Fields(sql), " ")
+		}
+	})
+	if _, err := f.repository.DueDocumentBodyDeltas(ctx, time.Now(), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "SELECT workspace_key,record_id,collaboration_id FROM document_body_delta_receipts WHERE pending=1 GROUP BY workspace_key,record_id,collaboration_id HAVING MAX(created_at)<=? OR MIN(created_at)<=? ORDER BY MIN(created_at) LIMIT 16"
+	if query != want {
+		t.Fatalf("fold sweep SQL: %s", query)
+	}
+}
+
+func TestDocumentBodyFoldRestoreRace(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	ctx := t.Context()
+	id := f.document(t, map[string]any{"title": "Notes"})
+	author := f.storedDocument(t, id).Creator.ID
+	head := queueDocumentFold(t, f, id, author)
+	path := f.host.URL + "/api/documents/" + id
+	authRequest[any](t, f.admin, http.MethodDelete, path, nil, f.key, http.StatusNoContent)
+	// Stop one fold after its missing-document read. A peer parks first.
+	receipts, err := f.repository.DocumentBodyDeltaReceipts(ctx, head)
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("receipt before park: %+v, %v", receipts, err)
+	}
+	if current, err := f.service.documentBodyHead(ctx, f.key, id, "", nil); err != nil || current.collaboration != "" {
+		t.Fatalf("expected missing document: %+v, %v", current, err)
+	}
+	if err := f.peers.servers[1].foldDocumentBody(ctx, head, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkDocumentReceiptState(t, f, receipts[0].ID, 2)
+	restored := authRequest[domain.Document](t, f.admin, http.MethodPost, path+"/restore", nil, f.key, http.StatusOK)
+	checkFoldedDocument(t, restored, author)
+	checkDocumentReceiptState(t, f, receipts[0].ID, 0)
+	queueDocumentFold(t, f, id, author)
+	active, err := f.repository.DocumentBodyDeltaReceipts(ctx, head)
+	if err != nil || len(active) != 1 {
+		t.Fatalf("live receipts: %+v, %v", active, err)
+	}
+	checkDocumentReceiptState(t, f, active[0].ID, 1)
+}
+
 func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	id := f.document(t, map[string]any{"title": "Notes"})
 	head := queueDocumentFold(t, f, id, f.storedDocument(t, id).Creator.ID)
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/documents/"+id, nil, f.key, http.StatusNoContent)
+	receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head)
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("receipts before purge: %+v, %v", receipts, err)
+	}
+	if err := f.service.foldDocumentBody(t.Context(), head, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkDocumentReceiptState(t, f, receipts[0].ID, 2)
 	authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
 	drainPostCommitJobs(t, f.service)
+	checkDocumentReceiptState(t, f, receipts[0].ID, 0)
 	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
 		t.Fatalf("pending after purge: %+v, %v", receipts, err)
 	}
