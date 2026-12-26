@@ -1474,6 +1474,9 @@ func (e *residentDocumentEdit) writeViewer(ctx context.Context, tx *sqlTx) error
 
 func (e *residentDocumentEdit) writeEvent(ctx context.Context, tx *sqlTx, baseStamp copyStamp, outcome *residentWriteOutcome) error {
 	s := e.store
+	if _, fold := ctx.Value(documentFoldActorKey{}).(DocumentBodyDeltaHead); fold && e.optimistic {
+		ctx = ContextWithActor(ctx, e.actor)
+	}
 	if !e.optimistic {
 		budget := &boundedDiscussionAttempt{owner: e.owner}
 		if err := budget.reserveValue(ctx, s.viewer); err != nil {

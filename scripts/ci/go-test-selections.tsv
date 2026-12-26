@@ -493,7 +493,9 @@ dialect	./cmd/server	TestDocumentBodyFoldAfterNewerRevision
 dialect	./cmd/server	TestDocumentBodyFoldAfterRestore
 dialect	./cmd/server	TestDocumentBodyFoldAfterTrashPurge
 dialect	./cmd/server	TestDocumentBodyFoldAfterWorkspaceErasure
+dialect	./cmd/server	TestDocumentBodyFoldErasureBeforeSave
 dialect	./cmd/server	TestDocumentBodyFoldRestoreRace
+dialect	./cmd/server	TestDocumentBodyFoldSignInBeforeSave
 dialect	./cmd/server	TestDocumentBodyFoldSweepQuery
 dialect	./cmd/server	TestDocumentBodyFoldWithInlineCollections
 dialect	./cmd/server	TestDocumentBodyHeadInline

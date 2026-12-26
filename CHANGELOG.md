@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
 - Stop now targets the agent reply you see running, even when another server handles the request.
 - After creating an issue or sub-issue, Flow clears the form and reports any failure to link the issue, upload attachments or discard the draft.
+- Restoring a document now keeps pending edits when another member signs in just before the save.
 - Unsent issue comments now reappear when you open an issue from a saved list, without replacing text you’ve started typing.
 - Admin settings now tell you when to refresh the invitation or member list and which provider, domain or team key field needs fixing. If a webhook toggle fails, Flow shows the error. If an identity provider changes during verification, the API returns HTTP 409. Verify the provider again.
 - Switching back to a previous project update schedule restores reminders archived by the schedule without sending them again. Reminders you archived or deleted stay out of your inbox. Some older reminders may remain in your inbox until you dismiss them.

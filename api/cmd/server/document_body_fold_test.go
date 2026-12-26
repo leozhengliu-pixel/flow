@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -265,6 +266,82 @@ func TestDocumentBodyFoldAfterWorkspaceErasure(t *testing.T) {
 		checkFoldedDocument(t, doc, writer.ID)
 		if !jsonEqual(doc.Revisions[0].Author, domain.DeletedUserIdentity(writer.ID)) {
 			t.Error("expected the workspace's deleted user identity on the restored revision")
+		}
+	}
+}
+
+func foldWithChangeBeforeSave(t *testing.T, f initiativeLinkFixture, head store.DocumentBodyDeltaHead, change func() error) domain.Document {
+	t.Helper()
+	epoch := f.epoch(t)
+	authorRead, changed := false, false
+	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+		// The save reads its stamp after head validation and the author lookup,
+		// before opening the transaction that reads the document.
+		if strings.Contains(query, "FROM auth_users WHERE id=?") {
+			authorRead = true
+		}
+		if authorRead && !changed && strings.Contains(query, "FROM workspace_states CROSS JOIN record_journal_mode m") {
+			changed = true
+			if err := change(); err != nil {
+				t.Fatal(err)
+			}
+			if f.epoch(t) == epoch {
+				t.Fatal("expected a new workspace epoch before the save")
+			}
+		}
+	})
+	if err := f.service.foldDocumentBody(ctx, head); err != nil || !changed {
+		t.Fatalf("changed before save=%t, fold: %v", changed, err)
+	}
+	if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {
+		t.Fatalf("pending receipts: %d, %v", len(receipts), err)
+	}
+	reader := &scaleDatabase{config: platformDatabaseFixtureScaleDatabaseConfig(t)}
+	defer reader.sqlDB(t).Close()
+	doc, _ := canonicalDocument(t, reader, f.repository, f.key, head.RecordID)
+	return doc
+}
+
+func TestDocumentBodyFoldSignInBeforeSave(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, writer := f.join(t, "Writer", "member", f.public)
+	id := f.document(t, map[string]any{"title": "Notes"})
+	head := queueDocumentFold(t, f, id, writer.ID)
+	doc := foldWithChangeBeforeSave(t, f, head, func() error {
+		_, _, err := f.repository.Login(t.Context(), f.data.Viewer.Email, "p03-fixture-password")
+		return err
+	})
+	checkFoldedDocument(t, doc, writer.ID)
+	if doc.Revisions[0].Author.Email != writer.Email {
+		t.Error("expected the original author after another member signed in")
+	}
+}
+
+func TestDocumentBodyFoldErasureBeforeSave(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	_, writer := f.join(t, "Writer", "member", f.public)
+	id := f.document(t, map[string]any{"title": "Notes"})
+	head := queueDocumentFold(t, f, id, writer.ID)
+	var event domain.RealtimeEvent
+	f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+		if e.Type == "document.updated" && e.AggregateID == id {
+			event = e
+		}
+	})
+	doc := foldWithChangeBeforeSave(t, f, head, func() error {
+		// Commit the workspace mark while the account still has its name.
+		return f.repository.ErasePersonFromWorkspace(t.Context(), f.key, writer.ID)
+	})
+	var published struct {
+		Entity domain.Document `json:"entity"`
+	}
+	if err := json.Unmarshal(event.Payload, &published); err != nil || event.ActorID != writer.ID {
+		t.Fatalf("fold event actor %q, payload: %v", event.ActorID, err)
+	}
+	for _, saved := range []domain.Document{doc, published.Entity} {
+		checkFoldedDocument(t, saved, writer.ID)
+		if !jsonEqual(saved.Revisions[0].Author, domain.DeletedUserIdentity(writer.ID)) {
+			t.Error("expected the erased author on the saved and published revision")
 		}
 	}
 }
