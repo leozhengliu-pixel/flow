@@ -3737,6 +3737,7 @@ dialect	./internal/store	TestSoleOwnerBecomesAdmin
 dialect	./internal/store	TestSourceLeftBehindIsUnpublished
 dialect	./internal/store	TestSpoolGroupHoldsOneCharge
 dialect	./internal/store	TestStagedPolicyMarksInterveningInstall
+dialect	./internal/store	TestStandaloneDocumentSave
 dialect	./internal/store	TestStandaloneExecUnknownCommitOutcome
 dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource

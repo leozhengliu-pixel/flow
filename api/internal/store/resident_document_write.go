@@ -464,7 +464,11 @@ func (e *residentDocumentEdit) runCallback(ctx context.Context, reader *sqlTx, p
 	// the content rows and lookups again under lock.
 	if reader == nil {
 		var err error
-		reader, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		options := metadataReadOptions(s.dialect)
+		if e.optimistic && s.standaloneSQLite() {
+			options = sqlitePreparation
+		}
+		reader, err = s.db.BeginTx(ctx, options)
 		if err != nil {
 			return err
 		}
