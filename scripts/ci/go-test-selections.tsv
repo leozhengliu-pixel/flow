@@ -1141,6 +1141,7 @@ dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMember
 dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
+dialect	./cmd/server	TestReleaseArrayCountsSelectedTeamIssues
 dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
 dialect	./cmd/server	TestReleaseDelegatedReply
 dialect	./cmd/server	TestReleaseEditKeepsUnseenIssues
