@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -246,7 +247,9 @@ func (s *SQLiteStore) WorkspaceSettingsChanges(ctx context.Context, workspaceID,
 	if after < 0 || after >= head || head-after > 32 {
 		return false, false
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,event_type,aggregate_id FROM domain_events WHERE workspace_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 32`, workspaceID, after, head)
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,event_type,aggregate_id,
+		CASE WHEN event_type='user_settings.updated' AND `+metadataByteLength(s.dialect, "payload")+`<=1024 THEN payload END
+		FROM domain_events WHERE workspace_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT 32`, workspaceID, after, head)
 	if err != nil {
 		return false, false
 	}
@@ -254,8 +257,21 @@ func (s *SQLiteStore) WorkspaceSettingsChanges(ctx context.Context, workspaceID,
 	for rows.Next() {
 		var seq int64
 		var kind, user string
-		if err := rows.Scan(&seq, &kind, &user); err != nil || seq != after+1 || kind != "user_settings.updated" || user == "" {
+		var payload []byte
+		if err := rows.Scan(&seq, &kind, &user, &payload); err != nil || seq != after+1 || kind != "user_settings.updated" || user == "" {
 			return false, false
+		}
+		// Only viewer preferences can refresh independently of directory rows.
+		var patch map[string]json.RawMessage
+		if json.Unmarshal(payload, &patch) != nil || len(patch) == 0 {
+			return false, false
+		}
+		for key := range patch {
+			switch key {
+			case "timezone", "language", "homeView", "displayNames", "firstDay", "interfaceTheme", "lightTheme", "darkTheme", "feedLastSeenTime":
+			default:
+				return false, false
+			}
 		}
 		viewerChanged = viewerChanged || user == viewerID
 		after = seq

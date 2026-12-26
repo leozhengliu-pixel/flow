@@ -92,6 +92,24 @@ func TestResourceWindowSettingsChanges(t *testing.T) {
 	check(beforeOwn, optIn, 1, false, true)
 	check(start, optIn, 1, false, true)
 
+	// Check the stored patch of both members, including a mixed interval.
+	patch := func(seq int64, payload string) {
+		t.Helper()
+		metadataReloadSourceExec(t, db, "UPDATE domain_events SET payload=? WHERE workspace_id=? AND seq=?", []byte(payload), db.workspaceID, seq)
+	}
+	patch(beforeOwn, `{"username":"member"}`)
+	check(start, optIn, 1, true, false)
+	check(beforeOwn, optIn, 1, false, true)
+	for _, payload := range []string{
+		`{"username":"viewer"}`, `{"timezone":"UTC","jobTitle":"Designer"}`, `{"unknown":true}`,
+		"", "null", "[]", "{}", "{", `{"timezone":"` + strings.Repeat("a", 1024) + `"}`,
+	} {
+		patch(head(), payload)
+		check(beforeOwn, optIn, 1, true, false)
+	}
+	patch(head(), `{"timezone":"Pacific/Auckland","feedLastSeenTime":"2026-12-24T12:00:00Z"}`)
+	check(beforeOwn, optIn, 1, false, true)
+
 	// A settings save committed after the head read belongs to the following page.
 	previous := head()
 	save(other)
