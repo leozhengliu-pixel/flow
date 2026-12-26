@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/textproto"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -295,6 +296,37 @@ func TestNotificationMailSilentServer(t *testing.T) {
 			}
 			if got := p.delivery(t, "notice"); got.Status != "failed" {
 				t.Fatalf("mail after silent peer = %+v", got)
+			}
+		})
+	}
+}
+
+func TestNotificationMailSMTPRejection(t *testing.T) {
+	for _, mode := range []string{"immediate", "digest"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newNoticePeers(t)
+			send := p.service.mailer.transport
+			for _, code := range []int{450, 550} {
+				p.queueMailVersion(t, "notice", "News", mode, time.Now().UTC().Add(-2*time.Hour))
+				reply := &textproto.Error{Code: code, Msg: "mailbox unavailable"}
+				p.service.mailer.transport = func(string, []string, []byte) error { return reply }
+				p.send(t, 0, mode)
+				got := p.delivery(t, "notice")
+				if got.Error != reply.Error() || (got.NextAttemptAt != nil) != (code == 450) {
+					t.Fatalf("SMTP %d result = %+v", code, got)
+				}
+			}
+			got := p.delivery(t, "notice")
+			if got.Status != "failed" {
+				t.Fatalf("permanent rejection = %+v", got)
+			}
+			p.service.mailer.transport = send
+			if status := authRequestStatus(t, p.admin, http.MethodPost, p.host.URL+"/api/notification-deliveries/"+got.ID+"/retry", nil, p.workspace); status != http.StatusOK {
+				t.Fatalf("manual retry returned HTTP %d", status)
+			}
+			waitForCondition(t, func() bool { return !p.service.notificationEmailPending.Load() })
+			if got := p.delivery(t, "notice"); got.Status != "delivered" || len(p.sent(0)) != 1 {
+				t.Fatalf("manual retry = %+v", got)
 			}
 		})
 	}

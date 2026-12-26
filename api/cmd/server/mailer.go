@@ -438,6 +438,11 @@ const smtpTimeout = 45 * time.Second
 
 var errMailUnconfirmed = errors.New(store.InterruptedDeliveryMessage)
 
+func mailNeedsManualRetry(err error) bool {
+	var reply *textproto.Error
+	return errors.Is(err, errMailUnconfirmed) || (errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600)
+}
+
 func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.Config, envelope, to string, data []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
 	defer cancel()
@@ -493,7 +498,7 @@ func (m *smtpMailer) sendSMTP(ctx context.Context, address string, config *tls.C
 		return err
 	}
 	if err := writer.Close(); err != nil {
-		// An explicit rejection permits retry. A lost reply after DATA does not.
+		// Keep the SMTP status for retry decisions. A lost reply leaves delivery uncertain.
 		var reply *textproto.Error
 		if !errors.As(err, &reply) {
 			return errMailUnconfirmed

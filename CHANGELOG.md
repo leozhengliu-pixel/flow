@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Notification emails and digests that the mail server permanently rejects now wait for a manual retry.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - Password sign-in checks that the password is still current when the session starts.
 - Suspended members stay suspended at sign-in and when using invite links. Suspended applications cannot get new tokens with client credentials.

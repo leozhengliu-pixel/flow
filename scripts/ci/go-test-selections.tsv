@@ -596,6 +596,7 @@ dialect	./cmd/server	TestNotificationMailRecoveryDuringWrite
 dialect	./cmd/server	TestNotificationMailRecoveryPage
 dialect	./cmd/server	TestNotificationMailRefreshIsDue
 dialect	./cmd/server	TestNotificationMailRefreshKeepsRetrying
+dialect	./cmd/server	TestNotificationMailSMTPRejection
 dialect	./cmd/server	TestNotificationMailSilentServer
 dialect	./cmd/server	TestNotificationMailUnconfirmedHandoff
 dialect	./cmd/server	TestNotificationMailWakesAnotherWorkspace
