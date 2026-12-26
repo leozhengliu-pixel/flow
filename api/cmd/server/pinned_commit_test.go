@@ -110,6 +110,14 @@ func TestPinnedCommitRaces(t *testing.T) {
 					if change == "logout" {
 						want = http.StatusUnauthorized
 					}
+					message := "You don't have permission to perform this action"
+					if change == "logout" {
+						message = "Your workspace session has expired"
+					}
+					var answer struct{ Error string }
+					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || answer.Error != message {
+						t.Errorf("got %q want %q", answer.Error, message)
+					}
 					if !changed.Load() || w.Code != want || granted.Load() != (f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication) {
 						t.Fatalf("changed=%t grant=%t status=%d want %d (%s)", changed.Load(), granted.Load(), w.Code, want, w.Body.String())
 					}
@@ -553,3 +561,117 @@ func TestPinnedCommitRaces(t *testing.T) {
 }
 
 // TestFewerCommitStepsStatementCounts measures exact SQL statements per request
+
+// Make the change after the browser check but before the writer's first
+// stamp, so a retry at the final lock cannot hide a stale decision.
+func TestPinnedSaveEpoch(t *testing.T) {
+	for _, kind := range []pinnedSaveKind{"title", "text"} {
+		for _, change := range []string{"duration", "expiry", "password_reset", "method", "provider", "factor", "rename", "directory"} {
+			t.Run(string(kind)+"/"+change, func(t *testing.T) {
+				f := pinnedRequestWorkspace(t, "redis", false)
+				ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
+				peer := openScaleServerTestStore(t, f.config)
+				stale := f.service.memberDirectoryForWorkspace(t.Context(), id, true)
+				client, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "Editor", idgen.New("epoch-")+"@example.test", "member", f.teamID)
+				d := documentSaves{admin: f.admin, host: f.host, workspace: ws, path: "/api/documents/" + f.doc.ID}
+				sign, token := d.session(client)
+				if change == "factor" {
+					if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+						data.WorkspaceSettings.RequireTwoFactor = true
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := f.repository.SetSessionAuthentication(t.Context(), token, "password", "", true); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.repository.ReloadWorkspaceFromSQLForTesting(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+				epoch, err := f.repository.AuthzEpoch(t.Context(), id)
+				if err != nil || epoch == "" {
+					t.Fatalf("missing epoch: %v", err)
+				}
+				key := directoryCacheKey(f.repository, id)
+				if change == "directory" {
+					if !stale.loaded || stale.epoch == epoch {
+						t.Fatal("expected directory from before membership")
+					}
+					memberDirectories.Store(key, cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
+				}
+				var changed, observed atomic.Bool
+				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+					if strings.Contains(q, "FROM auth_sessions CROSS JOIN workspace_states") && strings.Contains(q, "workspace_authz_epochs") {
+						observed.Store(true)
+					}
+					if !strings.Contains(q, "projects.live") || changed.Swap(true) {
+						return
+					}
+					var err error
+					switch change {
+					case "duration":
+						err = peer.BackdateSessionForTesting(t.Context(), token, 365*24*time.Hour)
+					case "expiry":
+						db := (&scaleDatabase{config: f.config}).sqlDB(t)
+						defer db.Close()
+						_, err = db.ExecContext(t.Context(), pinnedRequestRebind(f.config.Driver, "UPDATE auth_sessions SET expires_at=? WHERE user_id=?"), time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), member.ID)
+					case "password_reset":
+						var reset string
+						reset, err = peer.RequestPasswordReset(t.Context(), member.Email)
+						if err == nil {
+							err = peer.ResetPassword(t.Context(), reset, idgen.New("replacement-"))
+						}
+					case "method", "provider":
+						err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+							if change == "method" {
+								data.WorkspaceSettings.EmailAuthEnabled = false
+							} else {
+								data.IdentityProviders = []domain.IdentityProvider{{ID: "enforced", Issuer: "https://sso.example.test", Enabled: true, Enforced: true}}
+							}
+							return nil
+						})
+					case "factor":
+						err = peer.SetSessionAuthentication(t.Context(), token, "password", "", false)
+					case "rename":
+						next := f.data.Workspace
+						next.URLKey = strings.ReplaceAll(idgen.New("moved-"), "_", "-")
+						_, err = peer.UpdateWorkspace(workspaceFixtureContext(t.Context()), ws, next)
+						if err == nil {
+							for i, old := range f.resources.workspaces {
+								if old == ws {
+									f.resources.workspaces[i] = next.URLKey
+								}
+							}
+						}
+					}
+					if err != nil {
+						t.Error(err)
+					}
+				})
+				w := d.save(ctx, sign, kind.body(t, "Check epoch"))
+				trigger := f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers
+				if !changed.Load() || observed.Load() != trigger {
+					t.Fatalf("stamp=%t session epoch=%t status=%d", changed.Load(), observed.Load(), w.Code)
+				}
+				want, message := http.StatusForbidden, "You don't have permission to perform this action"
+				switch change {
+				case "duration", "expiry", "password_reset":
+					want, message = http.StatusUnauthorized, "Your workspace session has expired"
+				case "rename":
+					want, message = http.StatusInternalServerError, "sql: no rows in result set"
+				case "directory":
+					cached, ok := memberDirectories.Load(key)
+					if w.Code != http.StatusOK || !ok || cached.(cachedMemberDirectory).directory.epoch != epoch || cached.(cachedMemberDirectory).directory.users[member.ID].ID != member.ID {
+						t.Fatalf("directory not refreshed, status=%d", w.Code)
+					}
+					return
+				}
+				var body struct{ Error string }
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != want || body.Error != message {
+					t.Fatalf("got %d %q want %d %q", w.Code, body.Error, want, message)
+				}
+			})
+		}
+	}
+}
