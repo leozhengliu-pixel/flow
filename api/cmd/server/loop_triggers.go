@@ -714,7 +714,7 @@ func (s *server) routeLoopStart(ctx context.Context, e *routedEvent, last bool) 
 		q := &s.waitingEvents
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		return time.Until(end) / time.Duration(max(1, len(q.events)))
+		return time.Until(end) / time.Duration(max(1, len(q.starts.events)))
 	}
 	timeout := waitingEventsDrain
 	draining := b.ctx.Err() != nil

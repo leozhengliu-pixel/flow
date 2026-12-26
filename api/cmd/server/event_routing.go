@@ -57,15 +57,20 @@ func (e *routedEvent) size() int {
 
 func (e *routedEvent) entity() string { return e.workspace + "\x00" + e.event.AggregateID }
 
-// waitingEvents holds the events that need another routing attempt, in the
-// order they arrived. One worker routes them.
+// Events and deferred loop starts share both bounds, including work in
+// progress. Each has one worker so a refresh never occupies the router.
 type waitingEvents struct {
-	mu       sync.Mutex
-	events   []*routedEvent
+	mu sync.Mutex
+	eventQueue
+	starts   eventQueue
 	bytes    int
 	entities map[string]int
-	running  bool
-	wake     chan struct{}
+}
+
+type eventQueue struct {
+	events  []*routedEvent
+	running bool
+	wake    chan struct{}
 }
 
 // dispatchDomainEvent fans a committed domain event out to every outbound
@@ -153,33 +158,33 @@ func (s *server) waitForRoom(e *routedEvent) bool {
 
 func (s *server) queueEventLocked(e *routedEvent) bool {
 	q := &s.waitingEvents
+	queue, run := &q.eventQueue, s.routeWaitingEvents
 	if e.start != nil {
-		for _, pending := range q.events {
-			if pending != nil && pending.start != nil && pending.workspace == e.workspace && pending.workspaceID == e.workspaceID &&
-				pending.start.covers(e.start) {
+		queue, run = &q.starts, s.routeWaitingStarts
+		for _, pending := range queue.events {
+			if pending.workspace == e.workspace && pending.workspaceID == e.workspaceID && pending.start.covers(e.start) {
 				return true
 			}
 		}
 	}
-	if len(q.events) >= maxWaitingEvents || (len(q.events) != 0 || e.start != nil) && q.bytes+e.size() > maxWaitingEventBytes {
+	if len(q.events)+len(q.starts.events) >= maxWaitingEvents || q.bytes+e.size() > maxWaitingEventBytes {
 		return false
 	}
-	// The worker counts as background work: a shutdown waits for it.
-	if !q.running && !s.goBackground(s.routeWaitingEvents) {
+	if !queue.running && !s.goBackground(run) {
 		return false
 	}
-	q.running = true
+	queue.running = true
 	if q.entities == nil {
 		q.entities = map[string]int{}
 	}
-	if q.wake == nil {
-		q.wake = make(chan struct{}, 1)
+	if queue.wake == nil {
+		queue.wake = make(chan struct{}, 1)
 	}
 	select {
-	case q.wake <- struct{}{}:
+	case queue.wake <- struct{}{}:
 	default:
 	}
-	q.events = append(q.events, e)
+	queue.events = append(queue.events, e)
 	q.bytes += e.size()
 	// A deferred start has already been routed. Later events can still
 	// reach other receivers and match this pending start.
@@ -190,25 +195,24 @@ func (s *server) queueEventLocked(e *routedEvent) bool {
 }
 
 func (s *server) routeWaitingEvents(lifetime context.Context) {
-	s.drainEvents(lifetime, func(ctx context.Context, e *routedEvent, last bool) error {
-		if e.start != nil {
-			return s.routeLoopStart(ctx, e, last)
-		}
-		return s.routeEvent(ctx, e, last)
-	})
+	s.drainEvents(lifetime, &s.waitingEvents.eventQueue, s.routeEvent)
+}
+
+func (s *server) routeWaitingStarts(lifetime context.Context) {
+	s.drainEvents(lifetime, &s.waitingEvents.starts, s.routeLoopStart)
 }
 
 // Only the first waiting event for each entity can run. While one waits
 // for room or a receiver retry, other entities can use the same worker.
-func (s *server) drainEvents(lifetime context.Context, route func(context.Context, *routedEvent, bool) error) {
+func (s *server) drainEvents(lifetime context.Context, queue *eventQueue, route func(context.Context, *routedEvent, bool) error) {
 	waiting, stop := context.WithCancel(context.WithoutCancel(lifetime))
 	defer stop()
 	defer context.AfterFunc(lifetime, func() { time.AfterFunc(waitingEventsDrain, stop) })()
 	q := &s.waitingEvents
 	for {
 		q.mu.Lock()
-		if len(q.events) == 0 {
-			q.events, q.running = nil, false
+		if len(queue.events) == 0 {
+			queue.events, queue.running = nil, false
 			q.mu.Unlock()
 			return
 		}
@@ -216,9 +220,9 @@ func (s *server) drainEvents(lifetime context.Context, route func(context.Contex
 		if lifetime.Err() != nil {
 			shutdown = nil
 		}
-		index, last, changed, next := s.nextEventLocked(lifetime.Err() != nil, waiting.Err() != nil)
+		index, last, changed, next := s.nextEventLocked(queue, lifetime.Err() != nil, waiting.Err() != nil)
 		if index < 0 {
-			wake := q.wake
+			wake := queue.wake
 			q.mu.Unlock()
 			var ready <-chan time.Time
 			if !next.IsZero() {
@@ -233,7 +237,7 @@ func (s *server) drainEvents(lifetime context.Context, route func(context.Contex
 			}
 			continue
 		}
-		e := q.events[index]
+		e := queue.events[index]
 		q.mu.Unlock()
 		if e.retryUntil.IsZero() {
 			e.retryUntil = time.Now().Add(store.MetadataReadWait())
@@ -259,7 +263,7 @@ func (s *server) drainEvents(lifetime context.Context, route func(context.Contex
 			continue
 		}
 		q.mu.Lock()
-		q.events = slices.Delete(q.events, index, index+1)
+		queue.events = slices.Delete(queue.events, index, index+1)
 		q.bytes -= e.size()
 		if e.start == nil {
 			if q.entities[e.entity()]--; q.entities[e.entity()] == 0 {
@@ -270,12 +274,12 @@ func (s *server) drainEvents(lifetime context.Context, route func(context.Contex
 	}
 }
 
-func (s *server) nextEventLocked(stopping, expired bool) (int, bool, <-chan struct{}, time.Time) {
+func (s *server) nextEventLocked(queue *eventQueue, stopping, expired bool) (int, bool, <-chan struct{}, time.Time) {
 	seen := make(map[string]bool)
 	var changed <-chan struct{}
 	var next time.Time
 	now := time.Now()
-	for i, e := range s.waitingEvents.events {
+	for i, e := range queue.events {
 		if e.start == nil {
 			key := e.entity()
 			if seen[key] {

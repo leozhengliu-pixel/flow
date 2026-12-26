@@ -150,7 +150,7 @@ func (f *pinnedRequestFixture) drainEvents(t *testing.T) {
 	for {
 		q := &f.service.waitingEvents
 		q.mu.Lock()
-		idle := len(q.events) == 0 && !q.running
+		idle := len(q.events) == 0 && !q.running && len(q.starts.events) == 0 && !q.starts.running
 		q.mu.Unlock()
 		if idle {
 			return
