@@ -261,7 +261,7 @@ export function ConnectorDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedID, setSavedID] = useState("");
-  const registration = useRef<{ id: string; sentHeaders: boolean } | null>(null);
+  const registration = useRef<{ id: string; sentHeaders: boolean; key: string } | null>(null);
   const urlInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // Opening Advanced puts the caret back in the URL field with its text selected.
@@ -282,9 +282,17 @@ export function ConnectorDialog({
         headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
       );
       const withHeaders = Object.keys(configuredHeaders).length > 0;
+      const policyName = name.trim() || new URL(target).hostname;
+      const key = JSON.stringify([target, policyName, shared, admin, configuredHeaders]);
+      if (!savedID && registration.current && registration.current.key !== key) {
+        if (!withHeaders && registration.current.sentHeaders) await saveHeaders(registration.current.id).catch(error => {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+        });
+        registration.current = null;
+      }
       const fresh = !registration.current;
       // Keep the same ID if the response to a registration is lost.
-      const attempt = registration.current ??= { id: `mcp_${crypto.randomUUID()}`, sentHeaders: false };
+      const attempt = registration.current ??= { id: `mcp_${crypto.randomUUID()}`, sentHeaders: false, key };
       attempt.sentHeaders ||= withHeaders;
       const policy = savedID
         ? { id: savedID, headersSaved: false }
@@ -292,7 +300,7 @@ export function ConnectorDialog({
             "/api/application-policies",
             jsonRequest("PUT", {
               id: attempt.id,
-              name: name.trim() || new URL(target).hostname,
+              name: policyName,
               url: target,
               kind: "mcp",
               shared,
@@ -306,10 +314,10 @@ export function ConnectorDialog({
           });
       setSavedID(policy.id);
       // Older servers save headers only through the separate endpoint.
-      // Send {} on retry only if an earlier attempt may have saved headers.
-      if (attempt.sentHeaders && policy.headersSaved !== true) {
+      if (attempt.sentHeaders && policy.headersSaved !== true) await saveHeaders(policy.id);
+      async function saveHeaders(id: string) {
         const result = await request<{ saved: boolean }>(
-          `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
+          `/api/application-policies/${encodeURIComponent(id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
         );
         if (result?.saved !== true) throw new Error(t("Could not save connector headers"));
