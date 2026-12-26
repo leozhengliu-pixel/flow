@@ -288,8 +288,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   try {
     await clearLocalStores('session-ended');
     const { ClientStorage } = await import("@/lib/client-storage");
-    if (viewerId) ClientStorage.clearCodingQueues(viewerId);
-    ClientStorage.clearAllNonAuthData();
+    ClientStorage.clearAllNonAuthData(viewerId);
   } catch {
     // The server confirmed sign-out. The page must finish leaving even if local cleanup failed.
   }

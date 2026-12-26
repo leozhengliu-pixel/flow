@@ -15,6 +15,8 @@ const sessionEndKey = `${indexPrefix}session-ended`
 const sessionViewerKey = `${indexPrefix}viewer`
 const sessionSource = crypto.randomUUID()
 export let localViewer: string | undefined
+const viewerListeners = new Set<() => void>()
+export const subscribeLocalViewer = (listener: () => void) => { viewerListeners.add(listener); return () => { viewerListeners.delete(listener) } }
 export let viewerConfirmation = 0
 export let verifyViewer: (() => Promise<void>) | undefined
 const disabledKey = `${indexPrefix}disabled`
@@ -376,6 +378,7 @@ export function announceSessionChange(viewerId?: string) {
   if (viewerId && viewerId !== localViewer) window.dispatchEvent(new Event(sessionViewerKey))
   localViewer = viewerId
   if (viewerId) viewerConfirmation++
+  for (const listener of viewerListeners) listener()
   try {
     if (viewerId) {
       // Repeated sign-ins must produce a storage event for tabs without a channel.

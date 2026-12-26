@@ -363,15 +363,45 @@ describe('composer', () => {
     expect(api.promptCodingSession).toHaveBeenCalledOnce()
   })
 
-  it('sign-out clears only the current viewer’s queues', async () => {
+  it.each(['the owner', 'another viewer'])('keeps the queue while waiting for %s to sign in', async account => {
+    announceSessionChange()
+    onTestFinished(() => { announceSessionChange(); localStorage.clear() })
+    const user = userEvent.setup()
+    const data = makeBootstrap({ reviews: [] })
+    const key = JSON.stringify([data.workspace.urlKey, viewer.id])
+    writeQueuedMessages(key, 'cs-1', [{ id: 'q', text: 'Earlier', createdAt: '' }])
+    vi.mocked(api.promptCodingSession).mockResolvedValue(makeSession())
+    const conversation = (session: CodingSession) => <I18nProvider><CodingSessionConversation session={session} data={data} onChange={vi.fn()}/></I18nProvider>
+    const view = render(conversation(makeSession()))
+    const list = screen.getByRole('list', { name: 'Queued messages' })
+    expect(within(list).getByText('Earlier')).toBeVisible()
+    await user.click(within(list).getByRole('button', { name: 'Send' }))
+    await user.type(screen.getByRole('textbox', { name: 'Send a message to Flow' }), 'Next{Enter}')
+    const stored = () => readQueuedMessages(key, 'cs-1').map(item => item.text)
+    expect(stored()).toEqual(['Earlier', 'Next'])
+    view.rerender(conversation(makeSession({ state: 'complete', phase: 'idle', version: 2 })))
+    expect(api.promptCodingSession).not.toHaveBeenCalled()
+    await act(async () => announceSessionChange(account === 'the owner' ? viewer.id : teammate.id))
+    if (account === 'the owner') {
+      await waitFor(() => expect(stored()).toEqual([]))
+      expect(vi.mocked(api.promptCodingSession).mock.calls.map(call => call[1])).toEqual(['Earlier', 'Next'])
+    } else {
+      expect(screen.queryByRole('list', { name: 'Queued messages' })).toBeNull()
+      expect(api.promptCodingSession).not.toHaveBeenCalled()
+      expect(stored()).toEqual(['Earlier', 'Next'])
+    }
+  })
+
+  it('sign-out removes ownerless queues and keeps other viewers’ queues', async () => {
     const keys = [viewer.id, teammate.id].map(id => JSON.stringify(['workspace', id]))
     const message = { id: 'q', text: 'Next', createdAt: '' }
-    for (const key of keys) writeQueuedMessages(key, 'cs-1', [message])
+    for (const key of [...keys, 'workspace']) writeQueuedMessages(key, 'cs-1', [message])
     announceSessionChange(teammate.id)
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
     try { await logoutAccount() } finally { vi.unstubAllGlobals() }
     expect(readQueuedMessages(keys[1], 'cs-1')).toEqual([])
     expect(readQueuedMessages(keys[0], 'cs-1')).toEqual([message])
+    expect(readQueuedMessages('workspace', 'cs-1')).toEqual([])
   })
 
   it('uploads a resized image to the workspace where it was picked', async () => {
@@ -402,6 +432,8 @@ describe('composer', () => {
   })
 
   it('queues a message while the agent works and sends it once it is idle', async () => {
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { announceSessionChange(); localStorage.clear() })
     const user = userEvent.setup()
     vi.mocked(api.promptCodingSession).mockResolvedValue(makeSession({ state: 'pending', phase: 'queued', version: 3 }))
     const data = makeBootstrap({ reviews: [] })
@@ -428,6 +460,8 @@ describe('composer', () => {
   })
 
   it('removes a queued message, or sends it right away', async () => {
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { announceSessionChange(); localStorage.clear() })
     const user = userEvent.setup()
     vi.mocked(api.promptCodingSession).mockResolvedValue(makeSession({ state: 'active', phase: 'running' }))
     renderConversation(makeSession({ state: 'active', phase: 'running' }))
