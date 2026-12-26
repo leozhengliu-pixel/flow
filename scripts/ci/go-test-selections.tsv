@@ -2025,6 +2025,7 @@ dialect	./internal/store	TestDocumentSaveProjectIndexRepair
 dialect	./internal/store	TestDocumentSaveProjectIndexSQLiteKeys
 dialect	./internal/store	TestDocumentSaveProjectIndexShardOrder
 dialect	./internal/store	TestDocumentSaveProjectIndexSnapshotStart
+dialect	./internal/store	TestDocumentSaveProjectQuery
 dialect	./internal/store	TestDocumentSaveRechecksCollaborationLookupsBeforeCommit
 dialect	./internal/store	TestDocumentSaveRechecksMembershipBeforeCommit
 dialect	./internal/store	TestDocumentSaveRejectsRevokedSessionBeforeCommit
@@ -2864,7 +2865,16 @@ dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallb
 dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
+dialect	./internal/store	TestPostgresProjectLinkConcurrentStartup
+dialect	./internal/store	TestPostgresProjectLinkDamaged
+dialect	./internal/store	TestPostgresProjectLinkEquality
 dialect	./internal/store	TestPostgresProjectLinkLegacyNUL
+dialect	./internal/store	TestPostgresProjectLinkPlan
+dialect	./internal/store	TestPostgresProjectLinkRename
+dialect	./internal/store	TestPostgresProjectLinkRestart
+dialect	./internal/store	TestPostgresProjectLinkRestricted
+dialect	./internal/store	TestPostgresProjectLinkStartup
+dialect	./internal/store	TestPostgresProjectLinkTransactions
 dialect	./internal/store	TestPostgresRootVersionDifferential
 dialect	./internal/store	TestPostgresSearchFoldMatchesILIKE
 dialect	./internal/store	TestPostgresSearchFoldReindexesExistingCopies

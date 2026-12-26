@@ -16,7 +16,7 @@ import (
 )
 
 func isSaveProjectLookup(q string) bool {
-	return q == postgresProjectScan || strings.Contains(q, "SELECT p.record_key FROM workspace_metadata_records p")
+	return q == postgresProjectLookup || q == postgresProjectScan || strings.Contains(q, "SELECT p.record_key FROM workspace_metadata_records p")
 }
 
 // Compare with the original predicate in the very same read transaction.

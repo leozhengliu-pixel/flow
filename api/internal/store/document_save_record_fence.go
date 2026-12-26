@@ -754,8 +754,8 @@ func (e *residentDocumentEdit) matchProjectResources(ctx context.Context, raw []
 }
 
 // Imported resources can reference a document without a matching ProjectIDs
-// entry. A peer adding a reverse link invalidates
-// this document's resource list, an unrelated project edit does not.
+// entry. A peer adding a reverse link invalidates this document's resource
+// list, an unrelated project edit does not.
 func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) ([]string, error) {
 	id := e.base.selectedID
 	// History can dwarf the resource list. Only decode a project that
@@ -769,6 +769,9 @@ func (e *residentDocumentEdit) reverseProjects(ctx context.Context, tx *sqlTx) (
 		match = "JSON_CONTAINS(" + e.store.jsonText("p.data", "resources") + ",JSON_OBJECT('id',?))"
 	case "postgres":
 		query = postgresProjectScan
+		if tx.database != nil && tx.database.projectLinkIndex {
+			query = postgresProjectLookup
+		}
 	default:
 		candidate = "instr(CAST(p.data AS BLOB),CAST(? AS BLOB))>0 OR instr(CAST(p.data AS BLOB),x'5c')>0"
 		match = "EXISTS (SELECT 1 FROM json_each(p.data,'$.resources') r WHERE json_extract(r.value,'$.id')=?)"

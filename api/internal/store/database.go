@@ -81,6 +81,7 @@ type sqlDatabase struct {
 	dialect                       string
 	maxTransactionBytes           int
 	projectProgressCompaction     bool
+	projectLinkIndex              bool // PostgreSQL catalog verified under the startup lock
 	labelDeleteOnce               sync.Once
 	labelDeleteSlots              *semaphore.Weighted
 	labelDeleteLimit              int64
@@ -780,6 +781,7 @@ func openDatabase(ctx context.Context, config DatabaseConfig, purpose databaseOp
 		{"ensureSCIMSchema", s.ensureSCIMSchema},
 		{"ensureWorkspaceMetadataRecords", s.ensureWorkspaceMetadataRecords},
 		{"ensureProjectUpdateParentIndex", s.ensureProjectUpdateParentIndex},
+		{"ensureProjectLinkIndex", s.ensureProjectLinkIndex},
 		{"ensureMySQLOAuthClientIndex", s.ensureMySQLOAuthClientIndex},
 		{"ensureMetadataCatalog", s.ensureMetadataCatalog},
 		{"ensureApplicationAgents", s.ensureApplicationAgents},
@@ -1249,6 +1251,10 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 // countMetadataWrite counts a query that is not a plain SELECT (for
 // example INSERT ... RETURNING) as a possible write.
 func (tx *sqlTx) countMetadataWrite(query string) {
+	// Only this complete, read-only CTE is a known save lookup.
+	if tx.dialect == "postgres" && query == postgresProjectLookup {
+		return
+	}
 	query = strings.TrimSpace(query)
 	if len(query) < 7 || !strings.EqualFold(query[:7], "SELECT ") {
 		tx.metadataWrites++
