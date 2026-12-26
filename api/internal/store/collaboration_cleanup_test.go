@@ -211,8 +211,9 @@ func TestDocumentDiscardResumesPurge(t *testing.T) {
 		}
 		check("document_body_delta_receipts", 0)
 		check("document_body_generations", 0)
-		if err := repo.FinishPostCommitJob(ctx, job); !errors.Is(err, ErrPostCommitLeaseLost) {
-			t.Fatalf("finished claim: %v", err)
+		var count int
+		if err := repo.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM post_commit_jobs WHERE id=?", job.ID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("remaining purge jobs: %d, %v", count, err)
 		}
 	}
 }

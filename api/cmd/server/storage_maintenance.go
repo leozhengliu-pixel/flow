@@ -256,7 +256,7 @@ func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Tim
 			if removed = before - len(next.Trash); removed == 0 {
 				return store.ErrNoMutation
 			}
-			stageTrashCleanup(postCommit, key, documentCollaborationIDs, loops, files)
+			stageTrashCleanup(postCommit, key, documentCollaborationIDs, loops, files, documentIDs...)
 			return nil
 		})
 		if closeOutputs != nil {

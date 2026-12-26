@@ -430,6 +430,9 @@ func TestDocumentBodyDiscardAfterVersionRestore(t *testing.T) {
 	drainPostCommitJobs(t, f.peers.servers[1])
 	checkDocumentGenerationRows(t, old, 0)
 	checkDocumentGenerationRows(t, live, 1)
+	if seed, err := f.repository.DocumentBodyFoldSeed(ctx, live); err != nil || !slices.Equal(seed, updates[0].Data) {
+		t.Fatalf("live seed changed: %v", err)
+	}
 	if created, err := f.repository.AppendDocumentBodyDelta(ctx, f.key, id, author, epoch, edit); created || err != nil {
 		t.Fatalf("live retry: %t, %v", created, err)
 	}
@@ -439,7 +442,7 @@ func TestDocumentBodyDiscardAfterVersionRestore(t *testing.T) {
 }
 
 func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {
-	for _, state := range []string{"pending", "parked"} {
+	for _, state := range []string{"pending", "parked", "expired"} {
 		t.Run(state, func(t *testing.T) {
 			f := newInitiativeLinkFixture(t)
 			id := f.document(t, map[string]any{"title": "Notes"})
@@ -456,7 +459,14 @@ func TestDocumentBodyFoldAfterTrashPurge(t *testing.T) {
 				checkDocumentReceiptState(t, f, receipts[0].ID, 2)
 			}
 			checkDocumentGenerationRows(t, head, 1)
-			authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
+			if state == "expired" {
+				ctx := f.service.coldWorkerContext(t.Context())
+				if n, err := f.service.purgeExpiredTrash(ctx, f.key, time.Now().Add(trashRetention+time.Hour)); err != nil || n != 1 {
+					t.Fatalf("expired documents: %d, %v", n, err)
+				}
+			} else {
+				authRequest[any](t, f.admin, http.MethodDelete, strings.TrimSuffix(f.restoreURL(t, id), "/restore"), nil, f.key, http.StatusNoContent)
+			}
 			drainPostCommitJobs(t, f.service)
 			checkDocumentGenerationRows(t, head, 0)
 			if receipts, err := f.repository.DocumentBodyDeltaReceipts(t.Context(), head); err != nil || len(receipts) != 0 {

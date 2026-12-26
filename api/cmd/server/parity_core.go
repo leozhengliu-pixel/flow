@@ -533,7 +533,7 @@ func (s *server) publishDocumentDraft(w http.ResponseWriter, r *http.Request) {
 		recordDocumentRevision(document, data.Viewer, now, true)
 		data.DocumentContentDrafts = slices.Delete(data.DocumentContentDrafts, index, index+1)
 		result = *document
-		stageCollaborationWork(postCommit, workspace, replacedCollaborationID, "", nil)
+		stageCollaborationWork(postCommit, workspace, document.ID, replacedCollaborationID, "", nil)
 		return nil
 	})
 	if err == nil {
