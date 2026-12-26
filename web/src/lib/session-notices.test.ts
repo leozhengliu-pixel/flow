@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fetchAuthSession, loginAccount, logoutAccount, tokenAuthLogin } from './api'
 import { confirmAuthSession } from './api-startup'
+import { toast } from './toast'
 import { invalidateLocalStoreResponse, onLocalStoreSessionEnd } from './local-store-db'
 import { completeActionDialog, confirmAction, currentActionDialog } from '@/components/ui/action-dialog-service'
 import { clearSessionCaches, registerSessionEditor } from './session-cache-registry'
@@ -424,19 +425,29 @@ it('stops a pending logout when a peer has already signed out', async () => {
   } finally { remove() }
 })
 
-it('checks for a viewer change that was already being verified at sign-out', async () => {
+it.each(['same', 'other', 'unavailable', 'timeout'])('waits for the viewer check already running at sign-out (%s)', async outcome => {
   let answer!: (value: Response) => void
   vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
   const stop = onLocalStoreSessionEnd(() => clearSessionCaches(), () => viewer.id)
+  const notice = vi.spyOn(toast, 'error')
   vi.useFakeTimers()
   try {
     new Channel().postMessage({ type: 'session-viewer', viewerId: 'next' })
-    const logout = logoutAccount()
-    await vi.advanceTimersByTimeAsync(0)
-    answer(Response.json({ user: { id: 'next' } }))
-    await vi.advanceTimersByTimeAsync(0)
+    const settled = vi.fn()
+    const logout = logoutAccount().then(settled)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect.soft(settled).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledOnce()
+    if (outcome === 'unavailable') answer(new Response(null, { status: 503 }))
+    else if (outcome !== 'timeout') answer(Response.json({ user: { id: outcome === 'same' ? viewer.id : 'next' } }))
+    await vi.advanceTimersByTimeAsync(1)
+    if (outcome === 'timeout') expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
     await logout
-    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/auth/session'])
+    const paths = vi.mocked(fetch).mock.calls.map(([path]) => path)
+    expect(paths).toEqual(outcome === 'same' ? ['/api/auth/session', '/api/auth/logout'] : ['/api/auth/session'])
+    expect(settled).toHaveBeenCalledExactlyOnceWith(outcome === 'same' ? undefined : false)
+    if (outcome === 'timeout' || outcome === 'unavailable') expect(notice).toHaveBeenCalledExactlyOnceWith('Could not log out')
+    else expect(notice).not.toHaveBeenCalled()
   } finally { stop(); vi.useRealTimers() }
 })
 

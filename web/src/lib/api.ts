@@ -1,5 +1,6 @@
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
+import { toast } from "@/lib/toast";
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { translateToChinese } from "@/i18n/translate";
 import { beginSessionFlush, endsSession, hasRetainedEdits, registerSessionCacheClearer } from "@/lib/session-cache-registry";
@@ -248,9 +249,9 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
     const saved = await flush.saved;
     await checking;
     if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
-    if (verifyViewer) return false;
-    asking = true;
     const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+    if (verifyViewer) { toast.error(t("Could not log out")); return false; }
+    asking = true;
     if (!saved && !ended && !(await confirmAction(t(hasRetainedEdits() ? "Log out?" : "Discard changes?"), {
       signal: session,
       description: t("Could not save your changes"),

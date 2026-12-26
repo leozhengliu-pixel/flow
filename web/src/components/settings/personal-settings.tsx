@@ -415,7 +415,6 @@ const PERSONAL_ZH: Record<string, string> = {
   "No sessions": "没有会话",
   "Current session": "当前会话",
   "Log out": "退出登录",
-  "Could not log out": "退出登录失败",
   "Signed-in session": "已登录会话",
   "Last active": "上次活动时间",
   expires: "到期时间",
