@@ -32,7 +32,9 @@ export interface RetryOptions {
   jitter?: boolean
   /**
    * Also retry 5xx responses and network errors of non-idempotent methods such as PATCH.
-   * POST requires an Idempotency-Key for these retries. HTTP 429 is safe to retry for any method.
+   * POST requires an Idempotency-Key for these retries and can also retry HTTP 408 with a key.
+   * A 503 can include write_unconfirmed. Use retries only when repeating the write is safe.
+   * HTTP 429 can be retried for any method.
    * Default false.
    */
   retryNonIdempotent?: boolean

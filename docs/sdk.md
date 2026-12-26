@@ -276,6 +276,9 @@ const log = await client.auditLog({ type: 'customer.created', since: '-P7D' })
 const types = await client.auditLogTypes()
 ```
 
+An agent batch deletion can have `result: 'unconfirmed'` in the audit log.
+Check the item before trying the deletion again.
+
 ## Files
 
 `uploadFile` runs Flow's upload flow: `POST /api/files` to prepare, `PUT` of the
@@ -368,8 +371,8 @@ new FlowClient({ apiKey, apiUrl }, {
 ```
 
 When retries are enabled, any method can retry a 429 because the server refused
-the request. A POST needs an `Idempotency-Key` to retry 5xx responses and network
-errors. Create helpers for routes that replay receipts generate a fresh key for
+the request. A POST needs an `Idempotency-Key` to retry HTTP 408, 5xx responses
+and network errors. Create helpers for routes that replay receipts generate a fresh key for
 each call or use the key in that call's `headers`. For `client.request`, supply a
 key on routes that honor it. All attempts reuse the same key.
 
@@ -378,9 +381,10 @@ errors. `retryNonIdempotent: true` opts in to these retries for methods such as
 `PATCH`. Aborting cancels retries. Prefer [webhooks](#webhooks) to polling.
 
 A 503 with `code === 'write_unconfirmed'` omits `Retry-After`. The write may
-have committed. Check the resource before repeating it or reuse the original
-`Idempotency-Key` on routes that support replay. Enable `retryNonIdempotent`
-only when repeating the operation is safe.
+have committed. The SDK treats this as a 5xx error, so enabled retries can
+repeat it. Set `retries: 0` on a write you need to check first. Check the
+resource before retrying manually and reuse the original `Idempotency-Key`
+on routes that support replay.
 
 ## Advanced usage
 
