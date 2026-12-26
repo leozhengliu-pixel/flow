@@ -97,6 +97,29 @@ it('flushes both release note writes once before sign-out', async () => {
   } finally { send.mockRestore(); vi.useRealTimers() }
 })
 
+it('reuses the first note key on leave after all create responses are lost', async () => {
+  vi.useFakeTimers()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+  try {
+    const view = render(page(makeBootstrap({ viewerRole: 'admin', favorites: [], releasePipelines: [pipeline], releases: [release], releaseNotes: [] })))
+    const title = screen.getByLabelText('Release notes title')
+    fireEvent.change(title, { target: { value: 'First' } })
+    send.mockClear()
+    for (let i = 0; i < 3; i++) send.mockRejectedValueOnce(new TypeError('offline'))
+    await act(() => vi.advanceTimersByTimeAsync(1600))
+    expect(send).toHaveBeenCalledTimes(3)
+    fireEvent.change(title, { target: { value: 'Last' } })
+    send.mockResolvedValueOnce(Response.json({ id: 'created', title: 'First', body: release.releaseNotes }))
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    const keys = send.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'))
+    expect(keys[0]).toBeTruthy()
+    expect(keys).toEqual(Array(4).fill(keys[0]))
+    expect(send.mock.calls[4][0]).toBe('/api/releases/release-1/notes/created')
+    expect(JSON.parse(String(send.mock.calls[4][1]?.body))).toMatchObject({ title: 'Last' })
+  } finally { send.mockRestore(); vi.useRealTimers() }
+})
+
 it('creates one release note and sends the newest edit after both requests', async () => {
   vi.useFakeTimers()
   const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))

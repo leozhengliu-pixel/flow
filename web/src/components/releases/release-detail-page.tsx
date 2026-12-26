@@ -180,6 +180,7 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
   const unpublished = useRef(false)
   const tail = useRef<Promise<unknown>>(undefined)
   const saving = useRef<typeof saved.current>(undefined)
+  const creationKey = useRef<string>(undefined)
   const noteId = useRef(note?.id)
   noteId.current = note?.id ?? noteId.current
   // The notes follow the server's copy (a page painted from a cached workspace snapshot shows the confirmed one)
@@ -206,8 +207,16 @@ function ReleaseNotesTab({ data, pipeline, release, issues, onReload }: { data: 
     const publish = sessionWrite(() => updateRelease(release.id, { releaseNotes: nextNotes }, data.workspace.urlKey), session)
     try {
       if (nextNotes !== saved.current.notes || nextTitle !== saved.current.title) {
-        if (noteId.current) await updateReleaseNote(release.id, noteId.current, { body: nextNotes, title: nextTitle }, data.workspace.urlKey)
-        else { const created = await createReleaseNote(release.id, { title: nextTitle, body: nextNotes }, data.workspace.urlKey); noteId.current = created?.id }
+        const input = { body: nextNotes, title: nextTitle }
+        const update = sessionWrite(() => updateReleaseNote(release.id, noteId.current!, input, data.workspace.urlKey), session)
+        if (noteId.current) await update()
+        else {
+          const retry = !!creationKey.current
+          const created = await createReleaseNote(release.id, input, data.workspace.urlKey, creationKey.current ??= crypto.randomUUID())
+          noteId.current = created?.id
+          // A replay can return the first edit even after the title or body changed.
+          if (retry && created?.id && (created.body !== nextNotes || created.title !== nextTitle)) await update()
+        }
         saved.current = edit
         unpublished.current = true
       }
