@@ -140,7 +140,7 @@ func (s *server) applyDeploymentWebhook(w http.ResponseWriter, r *http.Request, 
 	}
 	matched := 0
 	// Previews only touch matching reviews and add activities to their issues.
-	ctx := reviewActivityScope(r.Context(), func(review domain.CodeReview) bool {
+	ctx := reviewActivityScope(r.Context(), nil, func(review domain.CodeReview) bool {
 		return review.Provider == provider && review.HeadBranch == event.Ref
 	})
 	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "code_review.preview", eventID, map[string]any{"provider": provider, "ref": event.Ref, "environment": event.Preview.Environment, "state": event.Preview.State}, func(data *domain.Bootstrap) error {
@@ -201,7 +201,7 @@ func (s *server) putReviewPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var updated domain.CodeReview
-	ctx := reviewActivityScope(r.Context(), func(review domain.CodeReview) bool {
+	ctx := reviewActivityScope(r.Context(), nil, func(review domain.CodeReview) bool {
 		return review.ID == r.PathValue("id") || review.SlugID == r.PathValue("id")
 	})
 	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "code_review.preview", r.PathValue("id"), input, func(data *domain.Bootstrap) error {
