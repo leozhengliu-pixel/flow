@@ -2792,6 +2792,7 @@ func (s *server) createInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	input.TeamIDs = uniqueStrings(input.TeamIDs)
 	if !s.checkInvitation(w, r, data, input.Role, input.TeamIDs) {
+		markCreateReceiptRefused(w)
 		return
 	}
 	if s.authDisabled {

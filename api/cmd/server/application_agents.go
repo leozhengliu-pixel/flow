@@ -46,6 +46,7 @@ func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http
 	}
 	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	if !s.authDisabled && !workspaceAdminRole(data.ViewerRole) {
@@ -55,6 +56,7 @@ func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http
 	if r.PathValue("id") != "" {
 		items, err := s.store.ListApplications(r.Context(), data.Workspace.URLKey)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			respondMutation(w, err, 200, nil)
 			return
 		}
@@ -420,6 +422,7 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 func (s *server) appendApplicationAgentActivity(w http.ResponseWriter, r *http.Request) {
 	task, data, err := s.authorizedAgentTask(r, r.PathValue("id"), true)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		respondMutation(w, err, 200, nil)
 		return
 	}

@@ -354,8 +354,16 @@ func (s *server) withChatConfigurationLock(ctx context.Context, workspace, provi
 }
 func (s *server) chatConfigurationMutation(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		err := s.withChatConfigurationLock(r.Context(), workspaceKey(r), r.PathValue("provider"), func() error { next(w, r); return nil })
+		invoked := false
+		err := s.withChatConfigurationLock(r.Context(), workspaceKey(r), r.PathValue("provider"), func() error {
+			invoked = true
+			next(w, r)
+			return nil
+		})
 		if err != nil {
+			if !invoked {
+				markCreateReceiptRefused(w)
+			}
 			writeChatError(w, 503, "Chat configuration is busy; retry shortly")
 		}
 	}

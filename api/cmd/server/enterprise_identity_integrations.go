@@ -641,6 +641,7 @@ func (s *server) upsertGitAutomation(w http.ResponseWriter, r *http.Request) {
 	var result domain.GitAutomationState
 	role, teamRoles, ok := s.requestWorkspaceRole(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "git_automation.upserted", input.ID, input, func(data *domain.Bootstrap) error {
@@ -706,6 +707,7 @@ func (s *server) upsertTargetBranch(w http.ResponseWriter, r *http.Request) {
 	var result domain.TargetBranch
 	role, teamRoles, ok := s.requestWorkspaceRole(w, r)
 	if !ok {
+		markCreateReceiptRefused(w)
 		return
 	}
 	err := s.store.MutateWorkspace(r.Context(), workspaceKey(r), "target_branch.upserted", input.ID, input, func(data *domain.Bootstrap) error {

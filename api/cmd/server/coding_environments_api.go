@@ -176,6 +176,7 @@ func (s *server) codingEnvironmentAccess(w http.ResponseWriter, r *http.Request)
 	}
 	role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, request.user.ID)
 	if writeAuthCheckFailure(w, err) {
+		markCreateReceiptRefused(w)
 		return codingEnvironmentRequest{}, false
 	}
 	if err != nil || status != "active" || role == "" || strings.EqualFold(role, "guest") {
@@ -215,6 +216,7 @@ func (s *server) managedCodingEnvironment(w http.ResponseWriter, r *http.Request
 	}
 	environment, err := s.store.CodingEnvironment(r.Context(), request.workspace, r.PathValue("id"))
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeCodingEnvironmentError(w, err)
 		return request, domain.CodingEnvironment{}, false
 	}
@@ -529,6 +531,7 @@ func (s *server) createCodingEnvironment(w http.ResponseWriter, r *http.Request)
 	if len(secrets) > 0 {
 		s.configureCodingSecretKey()
 		if !store.CodingSecretsConfigured() {
+			markCreateReceiptRefused(w)
 			writeError(w, http.StatusServiceUnavailable, "Set FLOW_CODING_SECRET_KEY to store environment secrets")
 			return
 		}
@@ -699,6 +702,7 @@ func (s *server) addCodingEnvironmentSecrets(w http.ResponseWriter, r *http.Requ
 	}
 	s.configureCodingSecretKey()
 	if !store.CodingSecretsConfigured() {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusServiceUnavailable, "Set FLOW_CODING_SECRET_KEY to store environment secrets")
 		return
 	}

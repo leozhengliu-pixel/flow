@@ -2084,6 +2084,7 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	if !s.authDisabled {
 		role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, authUser(r).ID)
 		if writeAuthCheckFailure(w, err) {
+			markCreateReceiptRefused(w)
 			return
 		}
 		if err != nil || status != "active" || !workspaceAdminRole(role) {
@@ -2122,6 +2123,7 @@ func (s *server) uploadWorkspaceLogo(w http.ResponseWriter, r *http.Request) {
 	}
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}
@@ -2322,6 +2324,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		actor := requestActor(s, r)
 		preferences, _, err := s.requestAccountSettings(r.Context(), workspaceKey, actor.ID)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			if !writeRequestCanceled(w, err) {
 				respondMutation(w, err, http.StatusCreated, nil)
 			}
@@ -2337,6 +2340,7 @@ func (s *server) createTeam(w http.ResponseWriter, r *http.Request) {
 		var err error
 		persistedTeamMembers, err = s.store.ListTeamMembers(r.Context(), data.Workspace.ID)
 		if writeAuthCheckFailure(w, err) {
+			markCreateReceiptRefused(w)
 			return
 		}
 	}
@@ -5073,6 +5077,7 @@ func (s *server) createProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
 		read, found, err := s.store.BeginPulseRead(r.Context(), workspaceKey(r), false)
 		if err != nil {
+			markCreateReceiptRefused(w)
 			if r.Context().Err() != nil {
 				respondMutation(w, err, http.StatusCreated, nil)
 			} else {
@@ -5908,7 +5913,9 @@ func (s *server) createRelation(w http.ResponseWriter, r *http.Request) {
 	if s.store.BoundedMetadataEnabled() {
 		ctx = store.ContextWithIssueRelationMutation(ctx)
 	}
+	markCreateReceiptRefused(w)
 	err := s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
+		setCreateReceiptRefused(w, false)
 		return s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.relation_added", id, input, func(data *domain.Bootstrap) error {
 			issue, err := issueByID(data, id)
 			if err != nil {
@@ -6031,6 +6038,7 @@ func (s *server) createAttachment(w http.ResponseWriter, r *http.Request) {
 	safeName := attachmentID + "_" + filepath.Base(filename)
 	storage, err := s.storage()
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeError(w, http.StatusInternalServerError, "storage unavailable")
 		return
 	}
