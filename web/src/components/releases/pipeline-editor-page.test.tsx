@@ -128,6 +128,21 @@ describe('new pipeline form', () => {
 })
 
 describe('pipeline settings', () => {
+  it('trims a saved pipeline name and follows later renames', async () => {
+    const data = dataFor('admin')
+    const pipeline = pipelineFor([])
+    const onChanged = vi.fn().mockResolvedValue(undefined)
+    api.updateReleasePipeline.mockResolvedValueOnce({ ...pipeline, name: 'First' })
+    const view = renderEditor(data, pipeline, { onChanged })
+    const name = screen.getByLabelText('Name')
+    fireEvent.change(name, { target: { value: ' First ' } })
+    fireEvent.blur(name)
+    await waitFor(() => expect(onChanged).toHaveBeenCalledOnce())
+    expect(name).toHaveValue('First')
+    view.rerender(<MemoryRouter><I18nProvider><PipelineEditorPage data={data} pipeline={{ ...pipeline, name: 'Second' }} onChanged={onChanged} onCancel={vi.fn()} onSaved={vi.fn()}/></I18nProvider></MemoryRouter>)
+    expect(name).toHaveValue('Second')
+  })
+
   it('keeps a pipeline name typed during a rename refresh', async () => {
     const data = dataFor('admin')
     const pipeline = pipelineFor([])

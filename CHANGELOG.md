@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When you add a source link to a customer request, focus stays in the URL field.
+- Switching between initiative comments and updates shows the latest draft unless you’ve edited it here.
 - After a title conflict, leaving the field shows the saved issue title and offers your edit for download.
 - When Restore fails in an Agent chat, the card no longer repeats the earlier Undo message.
 - If signing out fails, you now see an error and can try again.
@@ -17,9 +19,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Before erasing a member’s data, admins now see where written names can remain and who can still read them.
 - For erasures made from this version onward, realtime notices refresh members’ pages and show the person’s ID only to workspace admins and owners.
 - Switching teams while drafting an issue keeps the other team’s local draft intact.
+- When you switch teams, Create Issue keeps saving your edits and preserves the other team’s local draft.
 - The issue dialog stays open if you make more edits while saving a draft.
 - Discarding from an outdated Drafts card keeps newer local edits.
-- A pipeline refresh keeps the name you’re typing.
+- Pipeline names lose extra spaces on save and follow later renames unless you’re still typing.
 - Loop workers retry streaming updates when the server temporarily cannot read a run.
 - Retried loops keep the new worker’s steps and output as the answer streams in. Only the current attempt’s tool calls count toward its limit.
 - When another worker retries a loop, the new attempt starts with the previous error, summary and output cleared.
@@ -107,7 +110,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Chat replies continue when you answer the last approval as the worker pauses. Each run checks only its own approvals. If the server restarts after saving your decision, the reply resumes automatically.
 - Agent runs now report when access to the session ends while the worker is loading it.
 - The online list now removes people whose connections expired while someone was joining.
-- The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
+- Search fields in the project dependency picker, label menus and Inbox snooze menu keep focus on the field or option you move to, even outside a menu.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Large scheduled notification workflows can now save their last run and advance to the next scheduled time. Retrying a scheduled workflow leaves the last and next regular run times unchanged, even if the next run is due.
 - After a workflow creates a follow-up issue, later steps still update the original issue’s priority, assignee and labels.

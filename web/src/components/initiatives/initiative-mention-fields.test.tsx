@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beginSessionFlush } from '@/lib/session-cache-registry'
+import { announceSessionChange } from '@/lib/local-store-db'
+import { clearComposerDraft, writeComposerDraft } from '@/lib/composer-drafts'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
@@ -50,6 +52,50 @@ async function mention(user: ReturnType<typeof userEvent.setup>, name: string) {
 }
 
 describe('initiative activity composer', () => {
+  it('follows drafts changed elsewhere on tab switch until edited here', async () => {
+    const user = userEvent.setup()
+    const activity = (body?: string) => {
+      const draft = { type: 'comment', resourceId: initiative.id, metadata: { resourceType: 'initiative' } }
+      const drafts = body ? [{ ...draft, id: 'older', body: 'Older', updatedAt: '2026-09-01' }, { ...draft, id: 'elsewhere', body, updatedAt: '2026-10-01' }] : []
+      return <MentionShell data={data}><InitiativeActivity {...activityProps({ drafts })}/></MentionShell>
+    }
+    const view = render(activity('Earlier'))
+    const tab = (name: string) => user.click(screen.getByRole('tab', { name }))
+    const comment = () => screen.getByRole('textbox', { name: 'Initiative comment' })
+    expect(comment()).toHaveTextContent('Earlier')
+    await tab('Update')
+    view.rerender(activity())
+    await tab('Comment')
+    expect(comment()).not.toHaveTextContent('Earlier')
+    await tab('Update')
+    view.rerender(activity('Later'))
+    await tab('Comment')
+    expect(comment()).toHaveTextContent('Later')
+    await user.click(comment())
+    await user.keyboard('Mine')
+    await tab('Update')
+    view.rerender(activity('Newest'))
+    await tab('Comment')
+    expect(comment()).toHaveTextContent('Mine')
+  })
+
+  it('reads a local update written and discarded between tab switches', async () => {
+    const user = userEvent.setup()
+    announceSessionChange(viewer.id)
+    try {
+      render(<MentionShell data={data}><InitiativeActivity {...activityProps({ data, drafts: [] })}/></MentionShell>)
+      const tab = (name: string) => user.click(screen.getByRole('tab', { name }))
+      await tab('Comment')
+      writeComposerDraft({ userId: viewer.id, type: 'initiative_update', resourceId: initiative.id, body: 'New update', updatedAt: '2026-10-01' }, data.workspace.id)
+      await tab('Update')
+      expect(screen.getByLabelText('Initiative update')).toHaveTextContent('New update')
+      await tab('Comment')
+      clearComposerDraft('initiative_update', initiative.id, viewer.id, data.workspace.id)
+      await tab('Update')
+      expect(screen.getByLabelText('Initiative update')).not.toHaveTextContent('New update')
+    } finally { resetDraftAutosaves(); announceSessionChange() }
+  })
+
   it('keeps an initiative comment across tab switches while posting an update', async () => {
     const user = userEvent.setup()
     let posted!: () => void

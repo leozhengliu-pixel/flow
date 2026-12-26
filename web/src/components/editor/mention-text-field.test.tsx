@@ -44,6 +44,26 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('MentionTextField', () => {
+  it('focuses the end of the text when focus stays put', async () => {
+    const user = userEvent.setup()
+    render(<Shell data={mentionFixture()}><MentionTextField autoFocus ariaLabel="Body" value="Text" onChange={vi.fn()}/></Shell>)
+    const field = screen.getByRole('textbox', { name: 'Body' })
+    await waitFor(() => expect(field).toHaveFocus())
+    await user.keyboard('!')
+    expect(field).toHaveTextContent('Text!')
+  })
+
+  it('keeps focus moved before delayed autofocus', async () => {
+    render(<Shell data={mentionFixture()}><MentionTextField autoFocus ariaLabel="Body" value="Text" onChange={vi.fn()}/><input aria-label="Source URL"/></Shell>)
+    const source = screen.getByLabelText('Source URL')
+    source.focus()
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise(requestAnimationFrame)
+    })
+    expect(source).toHaveFocus()
+  })
+
   it('turns "@" + a name into a chip and reports the markdown, and shows the chip again after a reload', async () => {
     const user = userEvent.setup()
     const data = mentionFixture()

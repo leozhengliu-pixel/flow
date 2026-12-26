@@ -198,6 +198,39 @@ it('moves a saved issue draft immediately and keeps its last copy if storage ref
   } finally { storage.mockRestore() }
 })
 
+it.each(['submit', 'save', 'discard'])('keeps editing after switching to a team with a draft until %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const prefix = `flow:issue-draft:${viewer.id}:workspace:workspace-1:`
+  const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
+  localStorage.setItem(prefix + 'team-other', other)
+  const resumed = action === 'submit'
+  if (resumed) localStorage.setItem(prefix + 'team-custom', JSON.stringify({ title: 'Start', teamId: 'team-custom' }))
+  if (action === 'discard') localStorage.setItem(prefix + 'team-custom', JSON.stringify({ title: 'Earlier' }))
+  const view = mount({ initialTeamId: 'team-custom', draftId: resumed ? 'local:team-custom' : undefined })
+  await settle()
+  await chooseTeam(user, 'Other team')
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  act(() => { title.editor.commands.insertContent('Later') })
+  view.unmount()
+  expect(localStorage.getItem(prefix + 'team-other')).toBe(other)
+  const key = Object.keys(localStorage).find(key => key.startsWith(prefix) && localStorage.getItem(key)?.includes('Later'))
+  expect(key).toBeDefined()
+  if (action !== 'discard') expect(key).toBe(prefix + 'team-custom')
+  const slot = key!.slice(prefix.length)
+  const onOpenChange = vi.fn()
+  api.createDraft.mockResolvedValue({ id: 'saved' })
+  mount({ initialTeamId: slot, draftId: 'local:' + slot, onOpenChange })
+  await settle()
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Later')
+  expect(teamTrigger()).toHaveTextContent('OTH')
+  if (action === 'discard') await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: action === 'discard' ? 'Discard' : action === 'save' ? 'Save draft' : 'Create issue' }))
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  expect(localStorage.getItem(key!)).toBeNull()
+  expect(localStorage.getItem(prefix + 'team-other')).toBe(other)
+  if (action === 'discard') expect(localStorage.getItem(prefix + 'team-custom')).toContain('Earlier')
+})
+
 it('keeps the other team’s local draft when discarding after a switch', async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`

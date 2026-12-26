@@ -14,3 +14,12 @@ it.each([['its own row', 'own', 'search'], ['a row of another menu', 'other', 'o
   await new Promise(requestAnimationFrame)
   expect(document.activeElement?.id).toBe(focused)
 })
+
+it('keeps focus on an unrelated menuitem outside any menu', async () => {
+  document.body.innerHTML = '<input><button role="menuitem"></button>'
+  const item = document.querySelector('button')!
+  focusNextFrame(() => document.querySelector('input'))
+  item.focus()
+  await new Promise(requestAnimationFrame)
+  expect(item).toHaveFocus()
+})

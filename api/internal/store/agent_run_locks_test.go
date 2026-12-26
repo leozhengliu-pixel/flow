@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -202,5 +203,37 @@ func TestLoopProgressLocksAgentBeforeRecord(t *testing.T) {
 		if err := save(); err != nil || !probed {
 			t.Fatalf("agent lock probe=%v, %v", probed, err)
 		}
+	}
+}
+
+func TestAgentRunStateSwapLocksRunFirstMySQL(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "mysql" {
+		t.Skip("MySQL update order")
+	}
+	f := journalScaleDatabase(t)
+	ctx := t.Context()
+	run := enqueueTestRun(t, f.SQLiteStore, f.data.Workspace.URLKey, "state", AgentRunKindLoop)
+	run.Status, run.LeaseOwner, run.Attempts = AgentRunLeased, "worker", 1
+	if _, err := f.db.ExecContext(ctx, "UPDATE agent_runs SET status='leased',lease_owner=?,attempts=? WHERE id=?", run.LeaseOwner, run.Attempts, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.SwapAgentRunState(ctx, run, AgentLoopStateKey, 0, []byte("first")); !ok || err != nil {
+		t.Fatalf("insert: swapped=%v err=%v", ok, err)
+	}
+	var statements []string
+	save := WithSQLStatementObserver(ctx, func(q string) { statements = append(statements, q) })
+	requireLockOrder(t, f, rowLock{"SELECT id FROM agent_runs WHERE id=?", []any{run.ID}},
+		rowLock{"SELECT run_id FROM agent_run_states WHERE run_id=? AND state_key=?", []any{run.ID, AgentLoopStateKey}}, func() error {
+			ok, err := f.SwapAgentRunState(save, run, AgentLoopStateKey, 1, []byte("second"))
+			if err == nil && !ok {
+				err = errors.New("the current version was refused")
+			}
+			return err
+		})
+	if len(statements) != 1 || !strings.HasPrefix(statements[0], "UPDATE agent_runs r STRAIGHT_JOIN agent_run_states ") {
+		t.Fatalf("expected one run-first update, got %v", statements)
+	}
+	if value, version, _, err := f.AgentRunState(ctx, run.ID, AgentLoopStateKey); err != nil || version != 2 || string(value) != "second" {
+		t.Fatalf("state=%q version=%d err=%v", value, version, err)
 	}
 }
