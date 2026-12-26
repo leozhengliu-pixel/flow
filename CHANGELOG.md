@@ -117,7 +117,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error.
-- Notification emails and digests make up to eight attempts per update, including access checks and temporary mail failures.
+- Notification emails and digests make up to eight attempts per update, including access checks and temporary mail failures. A manual retry starts a fresh set of up to eight attempts.
 - Forced sign-in stops if Flow cannot end the previous sessions.
 - When you remove the last item in a list, items added at the same time on another server stay visible.
 - If a workspace has [duplicate team IDs](docs/bounded-metadata-activation.md#duplicate-team-ids), Flow stops before changing data at startup. The log gives the workspace key, repeated ID and count on startup or reload.
