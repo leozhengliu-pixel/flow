@@ -1788,6 +1788,7 @@ dialect	./internal/store	TestBackgroundRepairUnknownCommit
 dialect	./internal/store	TestBackgroundWriteYieldsToWaitingInteractiveWrite
 dialect	./internal/store	TestBatchRowLockOrder
 dialect	./internal/store	TestBehindCopyWithMatchingRevision
+dialect	./internal/store	TestBindWarmCodingSandboxPanicRollsBack
 dialect	./internal/store	TestBodyPolicyExclusiveEpochInitialization
 dialect	./internal/store	TestBootstrapBodyProjectionAdmission
 dialect	./internal/store	TestBootstrapBodyProjectionAuditedTimestamps
