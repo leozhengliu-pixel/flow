@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Scrolling to the end of Inbox during a refresh loads the next page when the refresh finishes.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
-- Reopening a draft shows the latest saved revision when you have no unsaved edits, including after a discard conflict.
+- Draft cards show the newer copy even for saves within one millisecond. Reopening a draft shows the latest saved revision when you have no unsaved edits, including after a discard conflict.
 - Reopening a project update during its first save keeps your latest edits.
 - Discard all keeps loops published while the confirmation was open.
 - Restoring a project or initiative skips labels that changed to a different type while it was in Trash.

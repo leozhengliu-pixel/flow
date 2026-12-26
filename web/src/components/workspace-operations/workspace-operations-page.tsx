@@ -15,7 +15,7 @@ import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, pro
 import { useI18n } from '@/i18n/i18n'
 import { composerDraftKey, draftSources, migrateLocalDrafts, issueDraft, issueDraftPrefix, readLocalComposerDrafts } from '@/lib/composer-drafts'
 import { ClientStorage } from '@/lib/client-storage'
-import { forgetDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
+import { forgetDraft, isDraftOlder, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
@@ -93,7 +93,7 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const serverDrafts = new Map(workspace.drafts.filter(item => item.userId === user).map(item => [item.id, item]))
   const localComposerDrafts = readLocalComposerDrafts(user, workspace.workspace.id, sources).map<Draft>(local => {
     const remote = serverDrafts.get(serverDraftId(local) ?? '')
-    return remote && remote.updatedAt !== local.updatedAt && Date.parse(remote.updatedAt) >= Date.parse(local.updatedAt)
+    return remote && isDraftOlder(local.updatedAt, remote.updatedAt)
       ? { ...remote, id: local.id, metadata: { ...remote.metadata, remoteId: remote.id } } : local
   })
   const localTeamIds = new Set(localDrafts.map(item => typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : ''))

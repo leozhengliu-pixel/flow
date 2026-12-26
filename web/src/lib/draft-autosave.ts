@@ -111,6 +111,15 @@ export function draftFingerprint(input: DraftSaveInput) {
   return JSON.stringify(stable({ type: input.type, resourceId: input.resourceId, title: input.title ?? '', body: input.body, metadata: input.metadata ?? {} }))
 }
 
+export function isDraftOlder(current?: string, updatedAt?: string) {
+  if (!current || !updatedAt) return false
+  const delta = Date.parse(updatedAt) - Date.parse(current)
+  if (delta !== 0) return delta > 0
+  // Server revisions can differ within the same millisecond.
+  const fraction = (time: string) => (time.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0')
+  return fraction(updatedAt) > fraction(current)
+}
+
 function pristine(generation: Generation) {
   return !generation.id && !generation.wanted && !generation.inflight && !generation.uncertainCreate
 }
@@ -262,13 +271,7 @@ export class DraftAutosave {
   }
 
   isOlderThan(updatedAt?: string) {
-    const current = this.generation.updatedAt
-    if (!current || !updatedAt) return false
-    const delta = Date.parse(updatedAt) - Date.parse(current)
-    if (delta !== 0) return delta > 0
-    // Server revisions can differ within the same millisecond.
-    const fraction = (time: string) => (time.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0')
-    return fraction(updatedAt) > fraction(current)
+    return isDraftOlder(this.generation.updatedAt, updatedAt)
   }
 
   get canReseed() { return !this.dirty && !this.generation.inflight && !this.generation.uncertainCreate }
