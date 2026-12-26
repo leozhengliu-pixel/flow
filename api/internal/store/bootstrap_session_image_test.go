@@ -122,11 +122,38 @@ func TestBootstrapSessionImageReaders(t *testing.T) {
 	}
 }
 
+func TestBootstrapSessionImageLateHit(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	view := coldIncrementalReloadedView(t, f, ws)
+	ctx := WithPagedBootstrapBodiesOmitted(WithResidentBootstrap(t.Context()))
+	if warm := residentVerdictBootstrap(ctx, view, ws, f.data.Viewer.ID); warm.err != nil || !warm.resident {
+		t.Fatalf("warm image: %v", warm.err)
+	}
+	// Make the warm image available only once the snapshot opens.
+	budget := coldDecodeCacheBudget()
+	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
+	ctx = WithBootstrapSnapshotObserverForTesting(ctx, func(_ context.Context, open bool) {
+		if open {
+			t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", strconv.FormatInt(budget, 10))
+		}
+	})
+	before := ResidentImageStatsForTesting()
+	read, err := view.BeginIssueBootstrapRead(ctx, ws, f.data.Viewer.ID, nil, func(context.Context, *IssueBootstrapRead) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if d := residentVerdictDelta(before); !read.Resident() || d["hits"] != 1 || d["builds"] != 0 {
+		t.Fatalf("expected a matching image after a missing candidate: %v", d)
+	}
+}
+
 func TestBootstrapSessionImagePatch(t *testing.T) {
 	ctx := WithPagedBootstrapBodiesOmitted(t.Context())
 	const ws = "bootstrap"
 	for _, test := range []string{"order", "budget", "growth", "reuse", "behind", "unknown",
-		"keyed", "containers", "busy", "expiry", "crossing", "lookup", "full"} {
+		"keyed", "containers", "busy", "expiry", "crossing", "work", "lookup", "full"} {
 		t.Run(test, func(t *testing.T) {
 			data := domain.Bootstrap{Projects: []domain.Project{{ID: "edit"}, {ID: "stable"}}}
 			stamp := copyStamp{workspaceID: ws, revision: 1}
@@ -216,9 +243,13 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				}
 				checkWork(0, 0, 0)
 				return
-			case "crossing":
+			case "crossing", "work":
 				newer := fork(2, strings.Repeat("n", 16<<10))
-				setBudget(2 * (installed.bytes + 1024))
+				if test == "work" {
+					r.work = newMetadataWorkBudget(1024)
+				} else {
+					setBudget(2 * (installed.bytes + 1024))
+				}
 				before := ResidentImageStatsForTesting()
 				for range 2 {
 					if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) != nil {
@@ -228,6 +259,9 @@ func TestBootstrapSessionImagePatch(t *testing.T) {
 				checkWork(0, 0, 0)
 				if d := residentVerdictDelta(before); d["refusals"] != 1 || d["oversizeSkips"] != 1 {
 					t.Errorf("want one refusal and one remembered decision: %v", d)
+				}
+				if test == "work" {
+					return
 				}
 				setBudget(2 * (installed.bytes + residentImageIncrementalBytes))
 				if reader(newer).sessionSnapshotImage(ctx, ws, newer.Stamp(), installed, true) == nil {
