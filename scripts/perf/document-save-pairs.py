@@ -74,7 +74,7 @@ func pairStep(ctx context.Context, i int) func() {
 func pairSQL(ctx context.Context, q string) func() {
 	i := 3
 	switch {
-	case strings.HasPrefix(q, "WITH candidates AS MATERIALIZED") && strings.Contains(q, "flow_project_resource_keys("):
+	case strings.HasPrefix(q, "WITH candidates AS MATERIALIZED") && strings.Contains(q, "flow_project_resource_keys_v1"):
 		p, _ := ctx.Value(pairProbeKey{}).(*PairProbe)
 		if p == nil {
 			return func() {}
@@ -95,6 +95,30 @@ func pairSQL(ctx context.Context, q string) func() {
 		i = 2
 	}
 	return pairStep(ctx, i)
+}
+
+// Both binaries reuse the private fixture database. Start each reference
+// run without project link index maintenance, before seeding or timing.
+func PairDropProjectIndexes(ctx context.Context, config DatabaseConfig) error {
+	db, err := openDatabasePool("pgx", config.URL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `DO $$
+	DECLARE idx record;
+	BEGIN
+		FOR idx IN SELECT n.nspname,c.relname FROM pg_catalog.pg_index i
+			JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
+			JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+			JOIN pg_catalog.pg_am am ON am.oid=c.relam
+			WHERE i.indrelid=to_regclass('workspace_metadata_records') AND am.amname='gin'
+				AND c.relname ~ '^project_resource_gin(_v1(_[0-9]+)?)?$'
+		LOOP
+			EXECUTE format('DROP INDEX %I.%I',idx.nspname,idx.relname);
+		END LOOP;
+	END $$`)
+	return err
 }
 
 // Read the stored resource after the writers finish, outside all timings.
@@ -233,6 +257,11 @@ func installPairFixture(s *SQLiteStore, workspace string, policy domain.Bootstra
     (server / "document_save_pair_idle_test.go").write_text(idle)
     config = "config := httpAllocationDatabaseFixtureScaleDatabaseConfig(t)"
     s = replace(s, config, config + '\nif config.Driver != "' + db + '" { t.Fatal("unexpected database") }')
+    opening = "legacy, err := store.OpenDatabase(config)"
+    s = replace(s, opening, """if pairReference && config.Driver == "postgres" {
+        if err := store.PairDropProjectIndexes(t.Context(), config); err != nil { t.Fatal(err) }
+    }
+    """ + opening)
     s = replace(s, "3, 8, 3000", "3, 25, 3000")
     s = replace(s, "start := make(chan struct{})", """
     var samples [writers][saves][]int64
@@ -439,7 +468,7 @@ def report(samples, control, db):
                         row[10] != 1 + title or (row[6] > 0) != (arm == "main" or control)):
                     raise ValueError(f"unexpected path at run {run} writer {i} save {n}")
         if cold:
-            searches = [sum(x[9] for x in writer) for writer in writers]
+            searches = [sum(x[9] + len(x) - len(COLUMNS) for x in writer) for writer in writers]
             print(arm, "cold searches per writer", searches)
             passed &= max(searches) <= 1
             continue
@@ -457,8 +486,9 @@ def report(samples, control, db):
     print("SQL wrapper times exclude row iteration. commitRows overlaps SQL and handler time.")
     for arm, rows in retained.items():
         full = sum(r[9] for r in rows)
-        print(arm, "full searches", full, "of", len(rows))
-        passed &= full*100 <= len(rows)*5
+        lookups = sum(len(r) - len(COLUMNS) for r in rows)
+        print(arm, "full searches", full, "indexed lookups", lookups, "of", len(rows))
+        passed &= (full + lookups)*100 <= len(rows)*5
         later = [r for i, r in enumerate(rows) if i % 20 >= 3]
         means = [statistics.mean(col)/1e6 for col in zip(*later)]
         print(arm, "saves 9-25 mean ms", dict(zip((*COLUMNS[:9], "handlerRemainder", "save"),
