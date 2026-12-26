@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"slices"
 	"time"
 
@@ -125,25 +123,48 @@ func (s *SQLiteStore) hydrateImportInputs(ctx context.Context, workspace string,
 type importRecoveryKey struct{}
 
 // FailInterruptedImport leaves one expired import ready for manual retry.
-// The worker commits the issues and the final job status together.
-func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace string, before time.Time) error {
-	var id, started string
-	stamp := s.jsonText("data", "updatedAt")
-	err := s.db.QueryRowContext(ctx, `SELECT record_key,`+stamp+` FROM workspace_metadata_records
-		WHERE workspace_key=? AND field='importJobs' AND `+s.jsonText("data", "status")+`='running'
-		AND `+s.timestampTextKey(stamp)+`<=? ORDER BY record_key LIMIT 1`, workspace, formatStoredTime(before)).Scan(&id, &started)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+// Advance past the selected job even if its refresh or write fails. An empty
+// cursor starts the next sweep at the beginning of the workspace's history.
+func (s *SQLiteStore) FailInterruptedImport(ctx context.Context, workspace string, before time.Time, after string) (string, error) {
+	stamp := s.jsonText("j.data", "updatedAt")
+	rows, err := s.db.QueryContext(ctx, `SELECT j.record_key,
+		CASE WHEN `+s.jsonText("j.data", "status")+`='running' AND `+s.timestampTextKey(stamp)+`<=?
+		THEN `+stamp+` ELSE '' END
+		FROM workspace_metadata_records j JOIN workspace_states w ON w.workspace_key=j.workspace_key
+		WHERE j.workspace_key=? AND j.field='importJobs' AND j.record_key>?
+		AND `+s.jsonText("w.data", "workspace.deletionRequestedAt")+` IS NULL
+		ORDER BY j.record_key LIMIT 64`, formatStoredTime(before), workspace, after)
 	if err != nil {
-		return err
+		return after, err
+	}
+	var id, started, next string
+	for n := 1; rows.Next(); n++ {
+		if started != "" {
+			// Another row follows the selected job. Resume there next time.
+			next = id
+			break
+		}
+		if err := rows.Scan(&id, &started); err != nil {
+			rows.Close()
+			return after, err
+		}
+		if n == 64 {
+			next = id
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return after, err
+	}
+	if started == "" {
+		return next, nil
 	}
 	if err := s.RefreshMetadataRecord(ctx, workspace, "importJobs", id); err != nil {
-		return err
+		return next, err
 	}
 	ctx = context.WithValue(ctx, importRecoveryKey{}, started)
 	scope := MetadataRecordScope{Write: []RecordKey{{Kind: "importJobs", ID: id}}}
-	return s.MutateWorkspaceScoped(ctx, workspace, "import.failed", id, nil, scope, func(data *domain.Bootstrap) error {
+	return next, s.MutateWorkspaceScoped(ctx, workspace, "import.failed", id, nil, scope, func(data *domain.Bootstrap) error {
 		for i := range data.ImportJobs {
 			job := &data.ImportJobs[i]
 			if job.ID == id && job.Status == "running" && !job.UpdatedAt.After(before) {
