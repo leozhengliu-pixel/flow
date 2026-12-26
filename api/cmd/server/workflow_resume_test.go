@@ -89,6 +89,63 @@ func TestWorkflowScheduledRetryResumes(t *testing.T) {
 	check(4, "Edited", "Edited", "New", "New", "New", "New", "Original", "Original")
 }
 
+func TestWorkflowRetryOrdinalReceipts(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		name := "unchanged"
+		if edited {
+			name = "edited"
+		}
+		t.Run(name, func(t *testing.T) {
+			env := workflowCloseSetup(t)
+			first := env.priorRun("first", env.workflowID, "failed", 1, &env.past)
+			first.ResourceType, first.ResourceID, first.CompletedAt = "", "", &env.fixtureClock
+			first.Output = map[string]string{"occurrenceId": first.ID, "issueId": env.issue.ID, "createIssue:1": first.ID, "notify:1": first.ID}
+			create := workflowCloseAction("createIssue", "teamId", env.issue.Team.ID, "title", env.issue.Title)
+			env.reset(t, workflowCloseCase{
+				actions: workflowCloseActions(create, workflowCloseAction("notify"), workflowCloseAction("notify", "recipientId", env.other.ID)),
+				seed: func(env *workflowCloseEnv, data *domain.Bootstrap) {
+					data.WorkflowRuns = []domain.WorkflowRun{first}
+					if edited {
+						d := env.definition(data)
+						d.Actions[0].Config["title"] = "Edited"
+						d.UpdatedAt = env.fixtureClock.Add(time.Minute)
+					}
+				},
+			}, nil)
+			s := &server{store: env.repo}
+			retry := func() domain.WorkflowRun {
+				t.Helper()
+				run, err := s.runWorkflow(t.Context(), env.workspace, env.workflowID, "retry", "", "", false, first.ID)
+				if err != nil || run.Output["issueId"] != env.issue.ID {
+					t.Fatalf("retry = %+v, %v", run, err)
+				}
+				return run
+			}
+			run := retry()
+			if edited {
+				if run.Status != "failed" || run.Error != "Workflow needs review. Completed actions were not repeated." || retry().Error != run.Error {
+					t.Fatalf("edited retry = %+v", run)
+				}
+			} else if run.Status != "succeeded" {
+				t.Fatalf("unchanged retry = %+v", run)
+			}
+			data, ok := env.repo.BootstrapFor(env.workspace)
+			if !ok || len(data.Issues) != len(env.baseline.Issues) {
+				t.Fatal("expected only the original issues")
+			}
+			var recipients []string
+			for _, n := range data.Notifications {
+				if n.SourceID == env.workflowID {
+					recipients = append(recipients, n.RecipientID)
+				}
+			}
+			if edited && len(recipients) != 0 || !edited && !slices.Equal(recipients, []string{env.other.ID}) {
+				t.Fatalf("retry recipients = %v", recipients)
+			}
+		})
+	}
+}
+
 func TestWorkflowRetryCorrectedRecipient(t *testing.T) {
 	data := domain.Bootstrap{Users: []domain.User{{ID: "a"}, {ID: "b"}}}
 	notify := func(id string) domain.WorkflowAction {
@@ -96,13 +153,13 @@ func TestWorkflowRetryCorrectedRecipient(t *testing.T) {
 	}
 	d := domain.WorkflowDefinition{ID: "workflow", Actions: []domain.WorkflowAction{notify("a"), notify("missing")}}
 	run := domain.WorkflowRun{ID: "first", Output: map[string]string{}}
-	if err := applyWorkflowActions(&data, d, &run, true); err == nil || err.Error() != "notification recipient no longer exists" ||
+	if err := applyWorkflowActions(&data, d, &run, true, nil); err == nil || err.Error() != "notification recipient no longer exists" ||
 		len(data.Notifications) != 1 || data.Notifications[0].RecipientID != "a" || run.Output["occurrenceId"] != run.ID {
 		t.Fatalf("initial run = %+v, notifications = %+v, err = %v", run, data.Notifications, err)
 	}
 	d.Actions = []domain.WorkflowAction{notify("b")}
 	retry := domain.WorkflowRun{ID: "second", Trigger: "retry", Output: run.Output}
-	if err := applyWorkflowActions(&data, d, &retry, false); err != nil {
+	if err := applyWorkflowActions(&data, d, &retry, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(data.Notifications) != 2 || data.Notifications[1].RecipientID != "b" {
