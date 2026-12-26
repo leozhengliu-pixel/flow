@@ -50,6 +50,29 @@ func (f identityPlanFixture) checkIdentityCase(t *testing.T, ctx context.Context
 		}
 	}
 
+	// Leave the root and membership in place, but give the sidecars an
+	// ID differing only in case. Neither the epoch nor the head belongs
+	// to the selected workspace. The fixture owns both spellings.
+	otherID := f.key + "-ID"
+	for _, table := range []string{"workspace_authz_epochs", "workspace_record_journal_heads"} {
+		if _, err := f.db.DB.ExecContext(ctx, "UPDATE "+table+" SET workspace_id=? WHERE workspace_id=?", otherID, f.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zero := strings.TrimSuffix(f.epoch, ":1") + ":0"
+	if id, epoch, head, err := f.ReadMemberJournalStamp(ctx, f.key, f.user); err != nil || id != f.id || epoch != zero || head != "0" {
+		t.Errorf("member sidecars: %q %q %q: %v", id, epoch, head, err)
+	}
+	if state, err := f.workspacePeerState(ctx, f.key, true); err != nil || state.Head != 0 || state.AuthzEpoch != "0" || !state.unproven {
+		t.Errorf("installed peer sidecars: %+v: %v", state, err)
+	}
+	if _, err := f.ReadJournalBarrier(ctx, f.key, f.id, f.user, f.event); !errors.Is(err, ErrRecordJournalUnavailable) {
+		t.Errorf("barrier sidecars: %v", err)
+	}
+	if stamp, epoch, err := f.accessStampAndEpoch(ctx, f.key); err != nil || stamp.workspaceID != f.id || epoch != zero {
+		t.Errorf("access sidecar: %+v %q: %v", stamp, epoch, err)
+	}
+
 	tx, err := f.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -87,9 +110,13 @@ func (f identityPlanFixture) checkIdentityCase(t *testing.T, ctx context.Context
 		}
 	}
 	check(f.queued, 0)
+	change("UPDATE domain_event_sequencing SET event_id=? WHERE event_id=?", strings.ToUpper(f.queued+"-10"), f.queued+"-10")
+	check(f.queued, 1)
+	change("UPDATE domain_event_sequencing SET event_id=? WHERE event_id=?", f.queued+"-10", strings.ToUpper(f.queued+"-10"))
 	change("UPDATE domain_event_sequencing SET workspace_id=? WHERE event_id=?", strings.ToUpper(f.queued+"-id"), f.queued+"-10")
 	check(f.queued, 1)
 	change("INSERT INTO record_journal_event_pending(tx_id,event_id,workspace_id) VALUES('',?,?)", f.key+"-case", strings.ToUpper(f.id))
+	change("UPDATE record_journal SET workspace_id=?,seq=NULL WHERE id=?", otherID, f.key+"-8")
 	check(f.key, 0)
 	// Both unpaged reports and the repair page use this union. Restrict
 	// the result, never the marker tables, to this fixture's two keys.
