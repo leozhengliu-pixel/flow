@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -354,5 +358,35 @@ func TestDocumentSaveActorBinding(t *testing.T) {
 		if !errors.Is(err, ErrAuthForbidden) {
 			t.Fatalf("changed editor, installed=%t: %v", installed, err)
 		}
+	}
+}
+
+func TestDocumentSaveCandidateWarning(t *testing.T) {
+	logs := captureSlog(t)
+	edit := residentDocumentEdit{store: &SQLiteStore{}, workspace: "save-warning"}
+	base := copyStamp{workspaceID: "test", revision: 1}
+	// A released predecessor makes the candidate transform return an error.
+	capture := &metadataCommitStamp{
+		base: &base, value: copyStamp{workspaceID: "test", revision: 2},
+		ready: true, confirmed: true, ownAdvance: 1, predecessor: &metadataLogicalSource{stamp: base},
+	}
+	if lost := edit.installSave(t.Context(), capture); lost != "candidate" {
+		t.Fatalf("publication result %q", lost)
+	}
+	line := logs.String()
+	if strings.Count(line, "document save candidate failed") != 1 || !strings.Contains(line, "level=WARN") ||
+		!strings.Contains(line, "workspace=save-warning") || !strings.Contains(line, errMetadataLogicalClosed.Error()) {
+		t.Fatalf("expected one warning with workspace and cause: %s", line)
+	}
+	disk := &os.PathError{Op: "write", Path: "spool", Err: syscall.ENOSPC}
+	if got := saveCandidateCause(fmt.Errorf("frame: %w", disk)); !strings.Contains(got, syscall.ENOSPC.Error()) {
+		t.Errorf("disk failure lost its cause: %s", got)
+	}
+	bad := &json.UnsupportedValueError{Str: "document text"}
+	if got := saveCandidateCause(bad); got != "*json.UnsupportedValueError" {
+		t.Error("JSON failure must report only its type")
+	}
+	if strings.Contains(saveCandidateCause(fmt.Errorf("document text: %w", bad)), "document text") {
+		t.Error("wrapped failure included input")
 	}
 }

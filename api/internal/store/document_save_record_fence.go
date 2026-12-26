@@ -5,10 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 	"weak"
@@ -1370,6 +1374,7 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 	}
 	candidate, err := e.saveCandidate(ctx, source)
 	if err != nil || candidate == nil {
+		slog.WarnContext(ctx, "document save candidate failed", "workspace", e.workspace, "error", saveCandidateCause(err))
 		return "candidate"
 	}
 	// The exact successor changed existing records only. Leave creation
@@ -1391,6 +1396,24 @@ func (e *residentDocumentEdit) installSave(ctx context.Context, capture *metadat
 		return "displaced"
 	}
 	return ""
+}
+
+// Codec errors and their wrappers can quote document values. Only report
+// system error messages, known store causes and static error types.
+func saveCandidateCause(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno.Error()
+	}
+	if reason := boundedAdmissionReason(err); reason != "error" {
+		return reason
+	}
+	for _, cause := range []error{errMetadataLogicalClosed, ErrMetadataRecordQuery, io.ErrShortWrite, io.ErrUnexpectedEOF, io.EOF} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 // installedLacksSave reports whether the copy installed now may miss the save.
