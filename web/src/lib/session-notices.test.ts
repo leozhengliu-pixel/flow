@@ -440,6 +440,28 @@ it('checks for a viewer change that was already being verified at sign-out', asy
   } finally { stop(); vi.useRealTimers() }
 })
 
+it('sends the queued draft after creation and before sign-out', async () => {
+  const { draftAutosaveFor } = await import('./draft-autosave')
+  vi.useFakeTimers()
+  try {
+    let created!: (response: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { created = resolve }))
+      .mockResolvedValueOnce(Response.json({ id: 'd' }))
+    const draft = draftAutosaveFor('team|comment|issue|i')
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'first' })
+    draft.flush()
+    draft.schedule({ type: 'comment', resourceId: 'i', body: 'second' })
+    const logout = logoutAccount()
+    expect(fetch).toHaveBeenCalledOnce()
+    created(Response.json({ id: 'd' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(['/api/drafts', '/api/drafts/d', '/api/auth/logout'])
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toMatchObject({ body: 'second' })
+    expect(currentActionDialog()).toBeUndefined()
+    await logout
+  } finally { vi.useRealTimers() }
+})
+
 it.each(['renewed', 'changed', 'expired'])('retries an earlier draft once only for the same renewed viewer (%s)', async state => {
   const { DraftAutosave } = await import('./draft-autosave')
   const { confirmAuthSession: confirm } = await import('./api-startup')
