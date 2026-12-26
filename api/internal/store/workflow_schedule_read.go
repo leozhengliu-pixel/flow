@@ -12,7 +12,7 @@ import (
 // definition order followed by native retry order. It is borrowed until visit
 // returns; callers must not retain its strings after that point.
 type WorkflowScheduleItem struct {
-	WorkflowID, Trigger, ResourceType, ResourceID string
+	WorkflowID, Trigger, ResourceType, ResourceID, OccurrenceID string
 }
 
 type WorkflowScheduleRead struct {
@@ -80,7 +80,23 @@ func (r *WorkflowScheduleRead) VisitDue(ctx context.Context, now time.Time, visi
 				return err
 			}
 			header = value.Interface().(domain.WorkflowRun)
-			return visit(WorkflowScheduleItem{WorkflowID: header.WorkflowID, Trigger: "retry", ResourceType: header.ResourceType, ResourceID: header.ResourceID})
+			item := WorkflowScheduleItem{WorkflowID: header.WorkflowID, Trigger: "retry", ResourceType: header.ResourceType, ResourceID: header.ResourceID}
+			receipt, err := workflowRunReceipt(ctx, node)
+			if err != nil {
+				return err
+			}
+			if receipt != nil {
+				stored, ok := receipt.(metadataAggregateStoredNode)
+				if !ok {
+					return ErrBoundedMetadataCoverage
+				}
+				id, err := scratch.node(ctx, stored.value, false)
+				if err != nil {
+					return err
+				}
+				item.OccurrenceID = id.String()
+			}
+			return visit(item)
 		})
 		if err != nil {
 			return err

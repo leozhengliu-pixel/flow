@@ -1021,7 +1021,10 @@ func (s *server) projectWebhookIssueLabels(ctx context.Context, workspace string
 		return false, err
 	}
 	changed := false
-	if len(issues[0].Labels) != len(refs.Labels) {
+	if len(issues[0].Labels) != len(refs.Labels) || slices.ContainsFunc(issues[0].Labels, func(label domain.IssueLabel) bool { return label.IssueCount != 0 }) {
+		for i := range issues[0].Labels {
+			issues[0].Labels[i].IssueCount = 0
+		}
 		entity["labels"] = issues[0].Labels
 		changed = true
 	}
@@ -1067,7 +1070,7 @@ func (s *server) webhookCycleDocument(ctx context.Context, workspace, id string)
 
 func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.WebhookDelivery) error {
 	kind, _ := canonicalWebhookResourceType(delivery.EventType)
-	if (kind != "issues" && kind != "cycles") || len(delivery.Payload) == 0 {
+	if (kind != "issues" && kind != "issue_sla" && kind != "cycles") || len(delivery.Payload) == 0 {
 		return nil
 	}
 	// Retries and redeliveries check the current access to old snapshots.
@@ -1086,7 +1089,7 @@ func (s *server) projectWebhookDelivery(ctx context.Context, delivery *domain.We
 		}
 		return allowed[id]
 	}
-	for _, key := range []string{"data", "previousValues", "updatedFrom"} {
+	for _, key := range []string{"data", "previousValues", "updatedFrom", "issueData"} {
 		entity, _ := envelope[key].(map[string]any)
 		if kind == "cycles" {
 			if resources, ok := entity["resources"].([]any); ok {
@@ -1339,7 +1342,7 @@ func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.Webhook
 	ctx = store.WithDeliveryWorkspace(ctx, owner)
 	var webhook *domain.Webhook
 	if delivery.Kind != domain.WebhookDeliveryKindLifecycle {
-		item, err := s.store.WebhookForDelivery(ctx, delivery.WorkspaceKey, delivery.WebhookID)
+		item, err := s.store.WebhookForAttempt(ctx, &delivery)
 		if errors.Is(err, sql.ErrNoRows) {
 			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}

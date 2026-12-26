@@ -759,3 +759,66 @@ func TestLabelDeletionFencesStaleIssueAssignments(t *testing.T) {
 		t.Fatalf("cascade lost the edit: %+v (%v)", got, err)
 	}
 }
+
+func TestIssueLabelProjection(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	label := domain.IssueLabel{ID: "label-projection", Name: "Current name", Scope: "workspace", ResourceType: "issue"}
+	issue := labelBurstIssue(f, 0)
+	issue.Labels = []domain.IssueLabel{{ID: label.ID}}
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "fixture.seeded", "", nil, func(data *domain.Bootstrap) error {
+		data.Labels = append(data.Labels, label)
+		data.Issues = append(data.Issues, issue)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := f.readIssueReferences(ctx, ws, []string{label.ID})
+	if err != nil || refs.labels[label.ID].IssueCount != 1 {
+		t.Fatalf("directory label = %+v, error = %v", refs.labels[label.ID], err)
+	}
+	query := IssueRecordQuery{Workspace: ws, Access: &IssueRecordAccess{UserID: f.data.Viewer.ID, WorkspaceID: f.data.Workspace.ID, VisibleTeamIDs: []string{issue.Team.ID}}}
+	check := func(path string, got domain.Issue, err error) {
+		t.Helper()
+		if err != nil || got.ID != issue.ID || len(got.Labels) != 1 || got.Labels[0].Name != label.Name || got.Labels[0].IssueCount != 0 {
+			t.Errorf("%s issue labels = %+v, error = %v", path, got.Labels, err)
+		}
+	}
+	detail, err := f.AuthorizedIssueRecord(ctx, query, issue.ID)
+	check("detail", detail, err)
+	record, err := f.IssueRecord(ctx, ws, issue.ID)
+	check("record", record, err)
+	pageQuery := query
+	pageQuery.Summary = true
+	pageQuery.Filter = IssueFilter{Field: "id", Values: []string{issue.ID}}
+	page, err := f.QueryIssueRecords(ctx, pageQuery)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list items = %d, error = %v", len(page.Items), err)
+	}
+	check("list", page.Items[0], nil)
+	counts, err := f.VisibleLabelIssueCounts(ctx, ws, query.Access, nil)
+	if err != nil || counts[label.ID] != 1 {
+		t.Fatalf("visible label count = %d, error = %v", counts[label.ID], err)
+	}
+	version, err := f.RealtimeSourceVersion(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{issue.ID}
+	source, err := f.ReadRealtimeIssueSource(ctx, ws, ids, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := source.Project(query, ids)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("event items = %d, error = %v", len(items), err)
+	}
+	var entity domain.Issue
+	if err := json.Unmarshal(items[0], &entity); err != nil {
+		t.Fatal(err)
+	}
+	check("event", entity, nil)
+	if strings.Contains(string(items[0]), `"issueCount"`) {
+		t.Error("unexpected issueCount in event")
+	}
+}

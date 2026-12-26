@@ -144,6 +144,7 @@ type chatDMPendingAction struct {
 // chatDMTarget is a workspace the member may use here, with their linked
 // account in it.
 type chatDMTarget struct {
+	ID        string
 	Workspace string
 	Name      string
 	Identity  domain.ChatIdentity
@@ -461,8 +462,9 @@ func (s *server) chatDMTargets(ctx context.Context, record domain.ChatIntegratio
 	}
 	for index := range targets {
 		targets[index].Name = targets[index].Workspace
-		if metadata, ok := s.store.WorkspaceSettingsMetadata(targets[index].Workspace); ok && metadata.Workspace.Name != "" {
-			targets[index].Name = metadata.Workspace.Name
+		if metadata, ok := s.store.WorkspaceSettingsMetadata(targets[index].Workspace); ok {
+			targets[index].ID = metadata.Workspace.ID
+			targets[index].Name = firstNonEmpty(metadata.Workspace.Name, targets[index].Workspace)
 		}
 	}
 	return targets, nil
@@ -633,7 +635,7 @@ func (s *server) chatDMCardAction(ctx context.Context, record domain.ChatIntegra
 		if reply.Group != nil {
 			dm.group = reply.Group
 		}
-		return s.chatDMStartReply(ctx, dm, action.SessionID)
+		return s.chatDMEnqueueReply(ctx, dm, action.SessionID, reply.WorkspaceID)
 	}
 	return nil
 }
@@ -670,7 +672,24 @@ func (s *server) chatDMAnswerApproval(ctx context.Context, dm chatDMRequest, act
 // chatDMStartReply answers with the Flow Agent: a new chat, or the next
 // message of sessionID. Only the durable queue starts the reply or its card.
 func (s *server) chatDMStartReply(ctx context.Context, dm chatDMRequest, sessionID string) error {
-	payload, err := json.Marshal(chatDMReplyJob{Command: dm.command, UserID: dm.identity.UserID, Workspace: dm.target.Workspace, SessionID: sessionID, ThreadKey: chatDMReplyThreadKey(dm, sessionID), Chinese: dm.zh, Group: dm.group})
+	return s.chatDMEnqueueReply(ctx, dm, sessionID, "")
+}
+
+func (s *server) chatDMEnqueueReply(ctx context.Context, dm chatDMRequest, sessionID, retryWorkspaceID string) error {
+	if dm.target.Workspace == "" {
+		return store.ErrAuthForbidden
+	}
+	if dm.target.ID == "" {
+		id, err := s.store.WorkspaceIDForKey(ctx, dm.target.Workspace)
+		if err != nil {
+			return err
+		}
+		dm.target.ID = id
+	}
+	if retryWorkspaceID != "" && retryWorkspaceID != dm.target.ID {
+		return nil
+	}
+	payload, err := json.Marshal(chatDMReplyJob{Command: dm.command, UserID: dm.identity.UserID, Workspace: dm.target.Workspace, WorkspaceID: dm.target.ID, SessionID: sessionID, ThreadKey: chatDMReplyThreadKey(dm, sessionID), Chinese: dm.zh, Group: dm.group})
 	if err != nil {
 		return err
 	}
@@ -1109,7 +1128,9 @@ func (r *chatDMReply) follow(ctx context.Context, done chan struct{}) {
 		}
 		if err := r.lease.update(nil, "", func(deliveryCtx context.Context) error {
 			for _, approval := range approvals {
-				r.sendApproval(deliveryCtx, sessionID, approval)
+				if _, sent := r.approvalCards[approval.ID]; !sent && resolved[approval.ID] == "" {
+					r.sendApproval(deliveryCtx, sessionID, approval)
+				}
 			}
 			for approvalID, decision := range resolved {
 				if card, ok := r.approvalCards[approvalID]; ok {
@@ -1178,6 +1199,20 @@ func (r *chatDMReply) sendApproval(ctx context.Context, sessionID string, approv
 	card := chatDMApprovalCard(approval.Label, approval.Preview, approveID, rejectID, "", dm.zh)
 	if dm.group != nil {
 		card["elements"] = append(card["elements"].([]map[string]any), chatDMNote(chatDMText(dm.zh, "Only "+base.Approver+" can approve or reject this.", "只有 "+base.Approver+" 可以批准或拒绝。")))
+	}
+	// Retry a transient lookup failure on the next update, before any post was attempted.
+	if p, _ := ctx.Value(chatDeliveryProgressKey{}).(*chatDeliveryProgress); p != nil && p.beforeSend != nil {
+		check := p.beforeSend
+		defer func() { p.beforeSend = check }()
+		p.beforeSend = func(ctx context.Context) error {
+			err := check(ctx)
+			if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+				r.mu.Lock()
+				r.approvals = append(r.approvals, approval)
+				r.mu.Unlock()
+			}
+			return err
+		}
 	}
 	messageID, err := r.s.chatDMSendWithActions(ctx, dm, dm.job.DedupKey+":approval:"+approval.ID, card, []chatDMPendingAction{{ID: approveID, Action: approve}, {ID: rejectID, Action: reject}}, agentApprovalTimeout+time.Minute, true)
 	if err != nil {

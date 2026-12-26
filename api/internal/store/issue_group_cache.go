@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -19,11 +20,8 @@ import (
 // indexes, or customer/release filter indexes advances. Cache-invalidating
 // events also advance it when no issue record changes, among the transaction's
 // last statements (cache_revisions.go).
-// Reading it is one indexed read, and every server sees a write once it
-// commits, so a cached count is never served after the data it counts
-// changed; the TTL only bounds memory. A reader reads the revision before it counts: a write that
-// commits in between leaves its counts under the older revision, which no
-// later reader asks for.
+// Read the revision before counting. Workspace retirement can restart
+// revisions, so drop also advances a generation checked under mu at put.
 
 const (
 	issueGroupCountTTL     = 30 * time.Second
@@ -34,6 +32,8 @@ type issueGroupCountCache struct {
 	mu      sync.Mutex
 	entries map[[32]byte]issueGroupCountEntry
 	loading singleflight.Group
+
+	generation atomic.Uint64
 }
 
 type issueGroupCountEntry struct {
@@ -52,9 +52,12 @@ func (c *issueGroupCountCache) get(key [32]byte, now time.Time) ([]IssueRecordGr
 	return slices.Clone(entry.groups), true
 }
 
-func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []IssueRecordGroup, now time.Time) {
+func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []IssueRecordGroup, now time.Time, generation uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if generation != c.generation.Load() {
+		return
+	}
 	if c.entries == nil {
 		c.entries = map[[32]byte]issueGroupCountEntry{}
 	}
@@ -79,6 +82,7 @@ func (c *issueGroupCountCache) put(key [32]byte, workspace string, groups []Issu
 func (c *issueGroupCountCache) drop(workspace string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.generation.Add(1)
 	for key, entry := range c.entries {
 		if entry.workspace == workspace {
 			delete(c.entries, key)

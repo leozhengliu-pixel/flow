@@ -344,6 +344,49 @@ func TestWorkspaceInvitationAndMemberAdministrationLifecycle(t *testing.T) {
 	}
 }
 
+func TestEmailVerificationCommitsWithToken(t *testing.T) {
+	repo, _ := scaleStoreAt(t, scaleConfig(t))
+	ctx := t.Context()
+	user, link, err := repo.Register(ctx, "Verify", idgen.New("verify-")+"@example.test", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := repo.EraseAccount(ctx, user.ID); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, statement := range []string{"UPDATE auth_users SET email_verified_at=", "UPDATE auth_tokens SET used_at="} {
+		call, cancel := context.WithCancel(ctx)
+		call = WithSQLStatementObserver(call, func(q string) {
+			if strings.HasPrefix(q, statement) {
+				cancel()
+			}
+		})
+		err := repo.VerifyEmail(call, link)
+		interrupted := call.Err() != nil
+		cancel()
+		if err == nil || !interrupted {
+			t.Fatalf("expected interruption at %s, got %v", statement, err)
+		}
+		if account, err := repo.authUserByID(ctx, user.ID); err != nil || account.EmailVerified {
+			t.Fatal("expected an unverified account", err)
+		}
+		if owner, err := repo.unusedAuthTokenOwner(ctx, tokenHash(link), "verify"); err != nil || owner != user.ID {
+			t.Fatal("expected the same link to remain available", err)
+		}
+	}
+	if err := repo.VerifyEmail(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	if account, err := repo.authUserByID(ctx, user.ID); err != nil || !account.EmailVerified {
+		t.Fatal("expected a verified account", err)
+	}
+	if err := repo.VerifyEmail(ctx, link); !errors.Is(err, ErrAuthExpired) {
+		t.Fatal("expected a spent link", err)
+	}
+}
+
 func TestPasswordResetCommitsWithToken(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx := t.Context()

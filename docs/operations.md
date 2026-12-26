@@ -3,8 +3,8 @@
 ## Health and readiness
 
 Use `GET /api/live` for startup and liveness probes. It returns `200` with
-`{"status":"ok"}` once the listener opens. The container image uses it through
-`/app/flow-api healthcheck`.
+`{"status":"ok"}` once the listener opens. The image's `/app/flow-api healthcheck`
+uses it unless `FLOW_HEALTHCHECK_URL` overrides the URL.
 
 Use `GET /api/health` for readiness and load balancers. During startup it
 returns `503` with `Retry-After`. If configured Redis is unreachable on the
@@ -22,7 +22,9 @@ Follow [recovery](bounded-metadata-activation.md#backup-and-recovery).
 Inspect `journal.incomplete`, `uncovered` and `catalog.skipped` in the
 [preparation report](bounded-metadata.md#preparing-a-database).
 
-The anonymous endpoint omits version, commit, Redis mode and error details.
+When upgrading from v0.1.0, move startup and liveness probes to `/api/live`.
+Use the HTTP status for readiness. The anonymous endpoint now omits version,
+commit, Redis mode and error details. It does not check agent workers.
 The startup log names the version, commit, database, storage and Redis mode.
 The `startup phase started`, `startup phase finished`, and `startup ready`
 log entries show progress. Telemetry exports `flow.startup.ready`,
@@ -104,10 +106,12 @@ CDN or load balancer in front of the ingress) in `FLOW_TRUSTED_PROXIES`.
 
 ## Backup boundary
 
-A complete backup contains both the SQL database and attachment storage. Keep
-them at the same logical point in time.
+For an upgrade, [stop servers and workers](bounded-metadata-activation.md#what-to-stop)
+first. Save SQL and all file storage at the same point in time. Keep matching
+images, configuration and encryption keys for recovery.
 
-- SQLite: stop the API or use `sqlite3 flow.db ".backup backup.db"`.
+- SQLite: use `sqlite3 flow.db ".backup backup.db"` or checkpoint the WAL with
+  all writers stopped before copying the file.
 - PostgreSQL: use `pg_dump --format=custom` and restore with `pg_restore`.
 - MySQL: use a transaction-consistent `mysqldump --single-transaction`.
 - Local attachments: archive `FLOW_STORAGE_LOCAL_PATH` while writes are paused.
@@ -472,8 +476,9 @@ no errors or deadlocks. This did not recover the entire previously observed
 
 ## Restore drill
 
-1. Restore SQL and attachments into an isolated environment.
-2. Start the exact Flow image version used when the backup was taken.
+1. Restore SQL, uploads and offloaded content into an isolated environment
+   with separate storage and Redis settings.
+2. Start the exact Flow version used for the backup, then its matching workers.
 3. Confirm `/api/health`, sign-in, workspace bootstrap, attachment download, and
    a create/update round trip.
 4. Follow [the upgrade steps](bounded-metadata-activation.md#upgrade-from-an-earlier-version)
@@ -522,8 +527,8 @@ history) and restore the version from there if the body should come back.
 ## Upgrade procedure
 
 Read [Upgrade from an earlier version](bounded-metadata-activation.md#upgrade-from-an-earlier-version)
-first. Use a fixed image version. Keep the old image and matching backup
-until you have verified the upgrade and no longer need to
+first. Pin the server and agent worker versions together. Keep both old
+images and the matching backup until you no longer need to
 [roll back](bounded-metadata-activation.md#roll-back).
 
 After changing PostgreSQL `max_stack_depth`, have the database administrator
@@ -532,7 +537,7 @@ on `workspace_metadata_records`.
 
 ### Inherited document scope
 
-The first start of a version with this migration (schema migration 1006,
+The first start of a version with this migration (data migration 1006,
 "inherited document scope") records, for every document attached to an issue
 or project, the teams it inherits from them. Until then a document on a
 private team's issue or project stayed readable across the workspace until it
@@ -566,16 +571,13 @@ does not change.
 The migration keeps every row. MySQL cannot change a column type in place, so
 each table is rebuilt (`ALGORITHM=COPY, LOCK=SHARED`): the table stays
 readable, but **writes to it wait until the copy finishes**. Every change in
-Flow writes a `domain_events` row, so on a large `domain_events` table this
-migration can take a while (minutes for tens of GB). Stop all older servers
-before starting the migration. A local test rebuilt
+Flow writes a `domain_events` row. A local test rebuilt
 about 200 MB in 2 seconds. Disk speed and table size decide the time on your
 server. Check the size first with the [database size report](#database-size).
 On a large database:
 
-- run the upgrade in a maintenance window, as described in steps 3 and 4
-  above (one new instance first), or
-- change the columns beforehand with an online schema change tool such as
+- Time the copy during the [restore drill](#restore-drill).
+- To reduce downtime, change the columns beforehand with an online schema change tool such as
   `gh-ost` or `pt-online-schema-change` (for example
   `ALTER TABLE domain_events MODIFY COLUMN previous_values LONGTEXT NULL`).
   The migration reads each column's type and leaves alone any column that is
@@ -654,8 +656,8 @@ column. How it locks:
 - **SQLite** builds it inside the startup, which holds the database's write
   lock for the build.
 
-Until the index exists, these counts use the slower SQL count. A server of
-the previous version ignores the index, so a rollback needs no change.
+Until the index exists, these counts use the slower SQL count. The index
+requires no separate rollback step. Follow the [release rollback procedure](bounded-metadata-activation.md#roll-back).
 
 ### Several servers starting at once
 
@@ -787,7 +789,8 @@ once, which normally lands on a new replica, but it can land on an old one
 again. The procedures below cover that first change to asset handling.
 
 For this upgrade, follow the [upgrade checklist](bounded-metadata-activation.md#upgrade-from-an-earlier-version).
-Disable autoscaling, scale to zero and wait for old Pods to exit before maintenance.
+[Drain agent workers](bounded-metadata-activation.md#what-to-stop), disable
+autoscaling, scale to zero and wait for old Pods to exit before maintenance.
 Apply the values in A when ready to start the first new server.
 B and C run old and new servers side by side and cannot be used here.
 
@@ -809,7 +812,8 @@ autoscaling:
 ```
 
 Wait for `/api/health` to return 200 on the first Pod. Follow the
-[verification steps](bounded-metadata-activation.md#verify) before restoring traffic.
+[verification steps](bounded-metadata-activation.md#verify), then start the
+remaining servers and matching workers before restoring traffic.
 
 **B. Every replica at once (`maxSurge: 100%`).** No downtime. All new Pods
 start together next to the old ones. The old Pods keep serving until new ones

@@ -39,6 +39,21 @@ func (r *workflowRunInputs) close() {
 // when the definition creates an issue.
 type workflowRunIssueNumbers func(context.Context) (largest int, found bool, err error)
 
+type workflowRetryOccurrenceKey struct{}
+
+// WithWorkflowRetryOccurrence selects the latest attempt of a specific failed run.
+func WithWorkflowRetryOccurrence(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, workflowRetryOccurrenceKey{}, id)
+}
+
+func workflowRunReceipt(ctx context.Context, node metadataLogicalNode) (metadataAggregateNode, error) {
+	output, err := issueHotField(ctx, node, "Output")
+	if err != nil {
+		return nil, err
+	}
+	return (metadataAggregateStoredNode{output}).mapValue(ctx, "occurrenceId")
+}
+
 // loadWorkflowRunInputs selects the callback inputs from source. With numbers
 // nil, source carries every issue and its issues fold the next Number; the
 // point writer's source carries only the resource issue and numbers folds the
@@ -100,14 +115,25 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 		return nil, err
 	}
 	runs, _, _ := metadataLogicalField("workflowRuns")
+	requested, _ := ctx.Value(workflowRetryOccurrenceKey{}).(string)
 	count, lastMatch := 0, -1
 	if err := source.fields[runs].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		count++
 		match, err := issueHotMatches(ctx, node, "WorkflowID", map[string]bool{id: true})
-		if match {
-			lastMatch = int(ordinal.Int())
+		if err != nil || !match {
+			return err
 		}
-		return err
+		if requested != "" {
+			receipt, err := workflowRunReceipt(ctx, node)
+			if err != nil {
+				return err
+			}
+			if same, err := metadataAggregateStringEqual(ctx, receipt, requested); err != nil || !same {
+				return err
+			}
+		}
+		lastMatch = int(ordinal.Int())
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -122,11 +148,7 @@ func (s *SQLiteStore) loadWorkflowRunInputs(ctx context.Context, source *metadat
 		fields := []string{"WorkflowID", "Attempt", "Status", "NextRetryAt"}
 		if int(ordinal.Int()) == lastMatch {
 			// Leave unrelated and legacy output bodies in their frames.
-			output, err := issueHotField(ctx, node, "Output")
-			if err != nil {
-				return err
-			}
-			if receipt, err := (metadataAggregateStoredNode{output}).mapValue(ctx, "occurrenceId"); err != nil {
+			if receipt, err := workflowRunReceipt(ctx, node); err != nil {
 				return err
 			} else if receipt != nil {
 				fields = append(fields, "Output", "ResourceType", "ResourceID")

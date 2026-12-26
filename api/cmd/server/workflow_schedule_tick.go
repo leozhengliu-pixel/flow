@@ -65,7 +65,11 @@ func (s *server) boundedWorkflowScheduleTick(ctx context.Context, now time.Time)
 			_ = read.VisitDue(ctx, now, func(item store.WorkflowScheduleItem) error {
 				runCtx, closeOutput := beginIndependentMetadataOutputReads(ctx)
 				defer closeOutput()
-				_, err := s.runWorkflow(runCtx, key, item.WorkflowID, item.Trigger, item.ResourceType, item.ResourceID, true)
+				var occurrence []string
+				if item.OccurrenceID != "" {
+					occurrence = []string{item.OccurrenceID}
+				}
+				_, err := s.runWorkflow(runCtx, key, item.WorkflowID, item.Trigger, item.ResourceType, item.ResourceID, true, occurrence...)
 				if errors.Is(err, errScheduleConsumed) {
 					scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "workflowDefinitions", ID: item.WorkflowID}}}
 					_ = s.store.MutateWorkspaceScoped(store.WithScopedSelectionWrite(runCtx), key, "workflow_definition.updated", item.WorkflowID, nil, scope, func(data *domain.Bootstrap) error {

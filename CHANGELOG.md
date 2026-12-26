@@ -7,20 +7,37 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Stop all old servers and writers, then back up the database, uploads and document history together.
-- Check MySQL triggers first. Start one server to migrate and verify the data before restoring traffic. With Helm, use `Recreate`.
+- [Upgrade from an earlier version](docs/bounded-metadata-activation.md#upgrade-from-an-earlier-version) requires downtime. Drain agent queue workers, stop all servers and writers, then back up the database, uploads and offloaded content together.
+- Check MySQL triggers first. Start one server, wait for `/api/health` to return 200 and verify the data. Start the remaining servers and matching workers before restoring traffic. With Helm, use `Recreate`.
 - From v0.1.0, check migrations 53–55 and, on MySQL, 58. PostgreSQL rebuilds search data once and resumes interrupted work.
-- Queued coding messages still waiting in your browser before the upgrade will not be sent. Please send them again.
-- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new servers and writers and restore the matching backup.
+- Copy coding messages still waiting in your browser before upgrading. The new page won’t send them. Check the conversation and resend any missing messages.
+- To [roll back](docs/bounded-metadata-activation.md#roll-back), stop all new workers and servers and restore the matching backup.
 
 - If you edit an issue title while the sign-out request is pending, you can download the text when you return.
 - If a conflict replaces your issue title in the editor, you can download your latest text. This device keeps up to 500 characters per issue for the 20 most recent recoveries. Saving a title clears its copy across tabs. Deleting your account clears your copies.
 - The first verified account after the update receives older issue, comment and update drafts with no recorded author on this device. On a shared device, sign in with the account that wrote them first. Newer drafts take precedence, and older copies stay on the device.
+- Chat shows a separate Undo and Restore result for each issue the agent deletes in a batch.
+- Replacing a large issue description now leaves more memory for saving the previous text in issue history.
+- Issue attachments now show “Deleted user” after the creator’s personal data is erased. Leaving the workspace keeps the original credit.
+- Cleanup continues through expired personal data archives and retries failed deletions on the next pass.
+- Chat retries the destination check for pending approval cards after a temporary lookup failure.
+- Labels inside issues no longer carry a workspace-wide count.
+- Flow checks for workspace changes before caching chat settings, issue counts and workspace size estimates.
+- If verification fails to save, the same email link still works.
+- Triage retries recalculate suggestions from the original candidates.
+- A replacement worker’s reply keeps its progress while the previous attempt finishes recovery.
+- Chat replies continue when you answer the last approval as the worker pauses. Each run checks only its own approvals. If the server restarts after saving your decision, the reply resumes automatically.
+- Agent runs now report when access to the session ends while the worker is loading it.
 - The online list now removes people whose connections expired while someone was joining.
-- Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
+- The project dependency picker, label menus and Inbox snooze menu keep keyboard focus on the field or option you move to.
 - Opening Time in status or Release quickly no longer closes the submenu.
-- Retrying a failed workflow now resumes unfinished actions and keeps the issues and notifications already created.
+- Large scheduled notification workflows can now save their last run and advance to the next scheduled time.
+- Automatic retries now resume each failed workflow run separately and skip actions recorded as complete.
+- When you retry a failed workflow, Flow skips actions it recorded as complete, even after a later run on another issue. Older runs without that record may repeat actions.
 - Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
+- Switching workspaces keeps queued favorites, issue edits, team pins, integration authorization, document actions and release-note deletions in the original workspace. Each workspace tracks issue versions separately.
+- Signing out stops pending follow-up changes to team pins and release notes.
+- Leaving a page now saves the latest loop draft, pipeline changes and document title, retries failed release notes, and keeps local issue and agent drafts.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
 - Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
@@ -29,21 +46,26 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Digests retry missing reviews separately so other notifications can go out on time.
 - Long mail server replies no longer delay later notifications. Delivery errors keep the beginning of the message.
 - Document deletion treats references starting with `document_` as IDs. Restoring by ID selects the deleted document even when a live title matches.
+- Agent Undo and Restore now check for newer edits before saving changes to a saved view.
 - Agent Undo and Restore are available after the reply finishes. They check recorded IDs and report each requested step. Undoing issue creation keeps sub-issues as separate issues. Restore asks you to check an unconfirmed creation before trying again.
 - Batch deletion and the agent’s activity log count each selected sub-issue deleted with its parent once, even if its earlier deletion failed.
 - New sessions honor the 90-day setting from sign-in. Shorter workspace limits still apply. The first sign-in that creates an account through an identity provider lasts 30 days, later ones follow the setting.
 - Deleted project update reminders stay out of the inbox and email for that due date.
-- Resumed chat cards show the answer to the original message or say “Stopped” if an edit removed it.
+- Queued chat replies now stop if the destination address no longer belongs to the original workspace.
+- When a worker resumes a chat reply, the card shows the answer to the original message or says “Stopped” if an edit removed it.
 - After an interrupted round, personal messages, direct replies and other chat jobs take turns going first.
-- Personal chat notifications allow up to eight send attempts. A temporary database outage before sending postpones the message without using an attempt. Only postponements have the shorter time limit.
+- Personal chat notifications allow up to eight send attempts. If a temporary database error occurs before sending and Flow can save a new delivery time, the delay does not count as an attempt.
 - Personal chat notifications check the account link before each send and leave disconnected accounts unlinked.
-- Issue filters use the creator ID to check whether the creator is set, even when a display name remains.
+- Issue filters use the creator ID for exact matches and to check whether the creator is set, even when a display name remains.
 - Agents check the current run attempt and record possible writes before calling tools.
 - Agents retry brief startup failures and report when they cannot start a run.
 - Running agents can keep working through brief heartbeat interruptions.
-- Email intake reports temporary database failures.
+- The server checks that the worker still owns the current run attempt before saving or clearing session state.
+- Flow reports temporary database failures when you add or edit an email intake address.
+- New comments continue in the same issue thread after a group reconnects to the team.
 - Chat cards and queued replies check for comment edits and deletions before sending. Queued replies use the latest text and skip issues the group can no longer see.
-- Webhook deliveries retry temporary database failures and keep the same delivery ID.
+- Webhook deliveries follow the workspace when its URL changes and keep the same delivery ID when retrying temporary database failures.
+- Flow checks the current application webhook and queues its revocation notice in the same transaction that removes it.
 - Review imports check the workspace before claiming work or saving results after a URL change.
 - Application webhooks follow the original workspace when its URL changes, even if another workspace takes the old URL. They also refresh after an unconfirmed member role change.
 - Deleting a project clears its dependencies and relations. Project label counts update when the full issue list is loaded.
@@ -78,8 +100,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If Flow cannot confirm an earlier document edit, document tools tell you when your save or restore did not run. You can retry the save with the same key.
 - If Flow cannot load your workspaces during sign-in, you can sign in again.
 - Interrupted imports are marked failed after 35 minutes and can be retried with the original upload. Recovery revisits earlier jobs even when new imports keep arriving.
-- Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt.
-- Replacement issue threads keep comments waiting to be posted.
+- Retries for a final chat reply stop after a permanent refusal or the eighth delivery attempt. Streaming updates share a delivery attempt. When a reply fails permanently, the next message can use the thread immediately.
+- A replacement issue thread keeps waiting comments while the original link between the group and the team is active and the delivery window is open.
 - Immediate email stops retrying when Flow confirms the notification is gone.
 - You can reuse an idempotency key after a temporary failure during access checks, document decoding or upload and signing setup.
 - Notification emails and digests wait for manual retry when the mail server explicitly reports a permanent recipient or content error.
@@ -173,6 +195,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A password reset link works until the new password is saved and can be used only once.
 - Workspace deletion expires existing personal exports and keeps requests made after the workspace leaves the catalog.
 - You can retry an interrupted erasure to finish removing personal data.
+- Account deletion now clears export archives and search history even when an export or search finishes during deletion.
 - Directory suspensions and removals check that the directory’s workspace keeps an active owner or admin. Account deletion checks every workspace.
 - Guests can accept a higher role. Suspended members who return by invitation get the invited role.
 - Suspending, removing or deleting someone cancels their pending invitations in that workspace. Admins can invite suspended members back once directory management is turned off.

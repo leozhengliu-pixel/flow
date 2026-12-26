@@ -1,4 +1,4 @@
-import { ApiError, sessionWrite } from './api-client'
+import { ApiError, currentWorkspaceKey, deferNewWrite, sessionWrite } from './api-client'
 import { signedOut } from './api-startup'
 import { drainSessionWrites, endsSession, issueWriteHolds, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
@@ -29,6 +29,7 @@ type Lineage = { from: number; to: number }
 type Conflict = { version: number; error: ApiError<Issue> }
 type WaitingUpdate = { path: string; input: IssueUpdateInput; promise: Promise<Issue> }
 
+export const issueQueueKey = (workspace: string, id: string) => JSON.stringify([workspace, id])
 const tails = new Map<string, Promise<unknown>>()
 const lineages = new Map<string, Lineage>()
 const conflicts = new Map<string, Conflict>()
@@ -47,7 +48,7 @@ function sessionEnded() {
 function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
   if (signedOut) return Promise.reject(sessionEnded())
   const previous = ids.flatMap(id => tails.get(id) ?? [])
-  const guarded = sessionWrite(run, undefined, ids.length === 1 ? ids[0] : undefined)
+  const guarded = sessionWrite(run, undefined, true)
   const task = previous.length || issueWriteHolds.size
     ? Promise.race([Promise.all(previous).then(guarded), currentSessionEnd.then(() => Promise.reject(sessionEnded()))])
     : guarded()
@@ -76,19 +77,19 @@ function versionOf(value: unknown) {
 }
 
 /** Records the versions of the other issues a successful write of this tab changed. */
-function recordAffected(result: unknown) {
+function recordAffected(workspace: string, result: unknown) {
   const written = result as Partial<Issue> | null | undefined
   const affected = written?.affectedIssues
   if (!written || !Array.isArray(affected)) return
   // Each was raised by this write, from the version just below.
-  for (const issue of affected) if (issue?.id) recordWrite(issue.id, undefined, issue)
+  for (const issue of affected) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), undefined, issue)
   // Only the queue reads it; the issue the caller gets is the issue.
   delete written.affectedIssues
 }
 
 /** Records the version a successful write of this tab produced. */
-function recordWrite(id: string, sent: number | undefined, result: unknown) {
-  recordAffected(result)
+function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown) {
+  recordAffected(workspace, result)
   const version = versionOf(result)
   if (version === undefined) return
   const lineage = lineages.get(id)
@@ -112,11 +113,14 @@ function recordFailure(id: string, error: unknown) {
 }
 
 /** Runs one write to an issue after the writes queued before it. */
-export function queueIssueWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
+export function queueIssueWrite<T>(issueId: string, write: () => Promise<T>, workspace = currentWorkspaceKey()): Promise<T> {
+  const id = issueQueueKey(workspace, issueId)
+  const deferred = deferNewWrite(() => queueIssueWrite(issueId, write, workspace), id)
+  if (deferred) return deferred
   waiting.delete(id)
   const epoch = sessionEpoch
   return enqueue([id], () => write().then(
-    result => { if (epoch === sessionEpoch) recordWrite(id, undefined, result); return result },
+    result => { if (epoch === sessionEpoch) recordWrite(workspace, id, undefined, result); return result },
     error => { if (epoch === sessionEpoch) recordFailure(id, error); throw error },
   ))
 }
@@ -130,7 +134,10 @@ function mergeable(input: IssueUpdateInput) {
  * Queues a PATCH of one issue. Consecutive field edits that are still waiting
  * for an earlier write of the same issue are sent as one request.
  */
-export function queueIssueUpdate(id: string, path: string, input: IssueUpdateInput, send: (input: IssueUpdateInput) => Promise<Issue>): Promise<Issue> {
+export function queueIssueUpdate(issueId: string, path: string, input: IssueUpdateInput, send: (input: IssueUpdateInput) => Promise<Issue>, workspace = currentWorkspaceKey()): Promise<Issue> {
+  const id = issueQueueKey(workspace, issueId)
+  const deferred = deferNewWrite(() => queueIssueUpdate(issueId, path, input, send, workspace), id)
+  if (deferred) return deferred
   const pending = waiting.get(id)
   if (pending && pending.path === path && mergeable(pending.input) && mergeable(input) && pending.input.expectedVersion === input.expectedVersion) {
     Object.assign(pending.input, input)
@@ -149,7 +156,7 @@ export function queueIssueUpdate(id: string, path: string, input: IssueUpdateInp
     const expectedVersion = versionToSend(id, body.expectedVersion)
     const epoch = sessionEpoch
     return send(expectedVersion === undefined ? body : { ...body, expectedVersion }).then(
-      result => { if (epoch === sessionEpoch) recordWrite(id, expectedVersion, result); return result },
+      result => { if (epoch === sessionEpoch) recordWrite(workspace, id, expectedVersion, result); return result },
       error => { if (epoch === sessionEpoch) recordFailure(id, error); throw error },
     )
   })
@@ -161,12 +168,14 @@ export function queueIssueUpdate(id: string, path: string, input: IssueUpdateInp
 }
 
 /** Queues a write of several issues (a batch update) behind each issue's earlier writes. */
-export function queueIssuesWrite(ids: string[], write: () => Promise<Issue[]>): Promise<Issue[]> {
-  const unique = [...new Set(ids)]
+export function queueIssuesWrite(ids: string[], write: () => Promise<Issue[]>, workspace = currentWorkspaceKey()): Promise<Issue[]> {
+  const deferred = deferNewWrite(() => queueIssuesWrite(ids, write, workspace))
+  if (deferred) return deferred
+  const unique = [...new Set(ids)].map(id => issueQueueKey(workspace, id))
   for (const id of unique) waiting.delete(id)
   const epoch = sessionEpoch
   return enqueue(unique, () => write().then(
-    issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(issue.id, undefined, issue); return issues },
+    issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), undefined, issue); return issues },
     error => { if (epoch === sessionEpoch) for (const id of unique) recordFailure(id, error); throw error },
   ))
 }

@@ -285,7 +285,9 @@ export function AgentChatPanel({
     }
   }, [])
 
+  const cancelDraftRef = useRef<(() => void) | null>(null)
   const close = () => {
+    cancelDraftRef.current?.()
     autoSubmitted.current = false
     setMessages([])
     setSession(undefined)
@@ -552,6 +554,7 @@ export function AgentChatPanel({
         onSkillsChange={setSkills}
         insertSkillRef={insertSkillRef}
         onRemoveContext={id => setRemovedContext(current => [...current, id])}
+        cancelDraftRef={cancelDraftRef}
         conversationDraftKey={draftKey}
         // The reference app's floating chat is blank until you write: no greeting, no suggestions.
         blankEmpty

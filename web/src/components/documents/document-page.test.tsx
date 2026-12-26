@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { completeActionDialog, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { logoutAccount } from '@/lib/api'
 import { useRouteDocument } from '@/hooks/use-route-document'
 import { I18nProvider } from '@/i18n/i18n'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
@@ -107,6 +109,37 @@ describe('DocumentPage header', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
   })
 
+  it('saves an unblurred document title once on leave', async () => {
+    vi.useFakeTimers()
+    try {
+      const view = renderPage()
+      fireEvent.change(screen.getByLabelText('Document title'), { target: { value: 'Last title' } })
+      view.unmount()
+      expect(api.updateDocument).toHaveBeenCalledExactlyOnceWith('document-1', { title: 'Last title' }, 'workspace')
+      await vi.advanceTimersByTimeAsync(600)
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('limits a refused title to one blur retry before leaving', async () => {
+    vi.useFakeTimers()
+    try {
+      api.updateDocument.mockRejectedValue(new ApiError('busy', 503))
+      const view = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'Pending' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      await act(async () => { fireEvent.blur(title) })
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      await act(async () => { fireEvent.focus(title); fireEvent.blur(title) })
+      expect(await flushBeforeSessionEnd()).toBe(false)
+      view.unmount()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
   it('retries a blurred title after unmount', async () => {
     vi.useFakeTimers()
     try {
@@ -126,18 +159,69 @@ describe('DocumentPage header', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('retries an offline title on blur in the same session', async () => {
+  it.each([new TypeError('offline'), new ApiError('busy', 503)])('retries and saves the title on blur after %s', async error => {
     vi.useFakeTimers()
     try {
-      api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
-      renderPage()
+      api.updateDocument.mockRejectedValueOnce(error)
+      const { props } = renderPage()
       const title = screen.getByLabelText('Document title')
       fireEvent.change(title, { target: { value: 'new title' } })
       await act(() => vi.advanceTimersByTimeAsync(600))
       expect(api.updateDocument).toHaveBeenCalledOnce()
       await act(async () => { fireEvent.blur(title) })
       expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'new title' }, 'workspace')
+      expect(props.onReload).toHaveBeenCalledOnce()
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
     } finally { vi.useRealTimers() }
+  })
+
+  it.each([new ApiError('busy', 503), new TypeError('offline')])('asks before discarding a refused title at sign-out after %s and keeps it on cancellation', async error => {
+    vi.useFakeTimers()
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
+    try {
+      api.updateDocument.mockRejectedValueOnce(error)
+      const { props, rerender } = renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.focus(title)
+      fireEvent.change(title, { target: { value: 'My title' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(screen.getByText('Could not save')).toBeVisible()
+      rerender(<I18nProvider><DocumentPage {...props} document={{ ...flowDocument, title: 'Other tab', version: 2 }}/></I18nProvider>)
+      const logout = logoutAccount()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const question = currentActionDialog()
+      if (question) completeActionDialog(false)
+      expect(api.updateDocument).toHaveBeenCalledOnce()
+      expect(question).toMatchObject({ title: 'Discard changes?' })
+      expect(await logout).toBe(false)
+      expect(send).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+      expect(title).toHaveValue('My title')
+    } finally { send.mockRestore(); vi.useRealTimers() }
+  })
+
+  it('saves a new title at sign-out without asking about an earlier failure', async () => {
+    vi.useFakeTimers()
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
+    try {
+      api.updateDocument.mockRejectedValueOnce(new ApiError('busy', 503))
+      renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'First' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(screen.getByText('Could not save')).toBeVisible()
+      fireEvent.change(title, { target: { value: 'Second' } })
+      const logout = logoutAccount()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const question = currentActionDialog()
+      if (question) completeActionDialog(false)
+      await logout
+      expect(question).toBeUndefined()
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Second' }, 'workspace')
+      expect(send).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
+    } finally { send.mockRestore(); vi.useRealTimers() }
   })
 
   it.each(['flush', 'discard'])('%s handles a debounced document title once at session end', async action => {
@@ -162,7 +246,7 @@ describe('DocumentPage header', () => {
     const favoriteSwitch = screen.getByRole('switch', { name: 'Add to favorites' })
     expect(favoriteSwitch).toHaveAttribute('aria-checked', 'false')
     await user.click(favoriteSwitch)
-    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', flowDocument.id))
+    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', flowDocument.id, undefined, 'workspace'))
     expect(api.refreshResourcePreferences).not.toHaveBeenCalled()
     expect(props.onReload).not.toHaveBeenCalled()
   })
@@ -413,7 +497,7 @@ describe('DocumentPage header', () => {
     fireEvent.change(screen.getByPlaceholderText('Move to…'), { target: { value: 'Future' } })
     await waitFor(() => expect(api.listProjectRecords).toHaveBeenLastCalledWith({ q: 'Future', archived: 'false', limit: 50, cursor: undefined }, expect.any(AbortSignal), core.workspace.urlKey))
     await user.click(await screen.findByRole('menuitem', { name: other.name }))
-    expect(api.updateDocument).toHaveBeenCalledWith(document.id, { projectIds: [other.id], teamIds: [], issueId: '' })
+    expect(api.updateDocument).toHaveBeenCalledWith(document.id, { projectIds: [other.id], teamIds: [], issueId: '' }, 'workspace')
     client.dispose()
   })
 
@@ -572,7 +656,7 @@ describe('DocumentPage shortcuts and UI requests', () => {
     // A fresh document id: the favorites module remembers confirmed intents per resource across tests.
     renderPage({ document: { ...flowDocument, id: 'document-shortcuts', slugId: 'document-shortcuts' } as FlowDocument })
     fireEvent.keyDown(document.body, { code: 'KeyF', key: 'ƒ', altKey: true })
-    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', 'document-shortcuts'))
+    await waitFor(() => expect(api.addFavorite).toHaveBeenCalledWith('document', 'document-shortcuts', undefined, 'workspace'))
     fireEvent.keyDown(document.body, { code: 'KeyA', key: 'A', shiftKey: true })
     expect(localStorage.getItem('flow:document:document-shortcuts:authors')).toBe('true')
     fireEvent.keyDown(document.body, { code: 'Comma', key: ',', metaKey: true, shiftKey: true })
@@ -665,11 +749,11 @@ describe('DocumentPage title', () => {
     const { props } = renderPage({ document: { ...flowDocument, title: '' } as FlowDocument })
     const input = screen.getByRole('textbox', { name: 'Document title' })
     await user.type(input, 'Plan')
-    await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith(flowDocument.id, { title: 'Plan' }), { timeout: 2000 })
+    await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith(flowDocument.id, { title: 'Plan' }, 'workspace'), { timeout: 2000 })
     api.updateDocument.mockClear()
     await user.clear(input)
     await user.tab()
-    await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith(flowDocument.id, { title: '' }))
+    await waitFor(() => expect(api.updateDocument).toHaveBeenCalledWith(flowDocument.id, { title: '' }, 'workspace'))
     expect(input).toHaveValue('')
     expect(props.onReload).toHaveBeenCalled()
   })

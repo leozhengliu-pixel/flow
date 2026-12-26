@@ -1,6 +1,7 @@
 import { keepTitleRecovery, titleRecoveryKey } from './issue-title-recovery'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request, sessionWrite } from './api-client'
+import { issueQueueKey } from './issue-mutation-queue'
 import { readAuthSession, signedOut } from './api-startup'
 import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalStores } from './local-store-db'
 import { LOCAL_STORE_HEADER } from './local-store-model'
@@ -22,11 +23,11 @@ export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, i
   // server's new issue identifier, which the cross-tab receipt doesn't carry.
   if (input.teamId !== undefined || input.expectedVersion === undefined || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
-  if (!tab) return Promise.resolve(undefined)
+  if (!tab) return undefined
   const staged = sessionWrite(() => tab.enqueue(issueId, input))()
   tab.staging.add(staged)
   return staged.then(edit => {
-    if (!edit) allowIssueFallback(issueId)
+    if (!edit) allowIssueFallback(issueQueueKey(scope.workspaceKey, issueId))
     return edit
   }).finally(() => tab.staging.delete(staged))
 }

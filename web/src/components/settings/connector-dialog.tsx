@@ -261,8 +261,7 @@ export function ConnectorDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedID, setSavedID] = useState("");
-  const registrationID = useRef("");
-  const hadHeaders = useRef(false);
+  const registration = useRef<{ id: string; sentHeaders: boolean } | null>(null);
   const urlInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     // Opening Advanced puts the caret back in the URL field with its text selected.
@@ -283,16 +282,16 @@ export function ConnectorDialog({
         headers.filter((item) => item.name.trim()).map((item) => [item.name.trim(), item.value]),
       );
       const withHeaders = Object.keys(configuredHeaders).length > 0;
-      const fresh = !registrationID.current;
+      const fresh = !registration.current;
       // Keep the same ID if the response to a registration is lost.
-      if (fresh) registrationID.current = `mcp_${crypto.randomUUID()}`;
-      hadHeaders.current = withHeaders || (!fresh && hadHeaders.current);
+      const attempt = registration.current ??= { id: `mcp_${crypto.randomUUID()}`, sentHeaders: false };
+      attempt.sentHeaders ||= withHeaders;
       const policy = savedID
         ? { id: savedID, headersSaved: false }
         : await request<{ id: string; headersSaved?: boolean }>(
             "/api/application-policies",
             jsonRequest("PUT", {
-              id: registrationID.current,
+              id: attempt.id,
               name: name.trim() || new URL(target).hostname,
               url: target,
               kind: "mcp",
@@ -302,13 +301,13 @@ export function ConnectorDialog({
             }),
           ).catch(error => {
             if (fresh && error instanceof ApiError && ([400, 401, 403, 422].includes(error.status) ||
-              (error.status === 503 && error.message === "Connector credential encryption is not configured"))) registrationID.current = "";
+              (error.status === 503 && error.message === "Connector credential encryption is not configured"))) registration.current = null;
             throw error;
           });
       setSavedID(policy.id);
       // Older servers save headers only through the separate endpoint.
-      // A registration ID also survives removal of the last header. Send {} to clear it on retry.
-      if (hadHeaders.current && policy.headersSaved !== true) {
+      // Send {} on retry only if an earlier attempt may have saved headers.
+      if (attempt.sentHeaders && policy.headersSaved !== true) {
         const result = await request<{ saved: boolean }>(
           `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
@@ -327,7 +326,7 @@ export function ConnectorDialog({
         }
         if (!result.connected) {
           await removeConnectorPolicy(policy.id);
-          registrationID.current = "";
+          registration.current = null;
           setSavedID("");
           setError(result.error || t("Could not connect to the MCP server"));
           return;

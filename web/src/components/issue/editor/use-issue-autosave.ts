@@ -3,11 +3,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { recordTitleDuringLogout } from '@/lib/api'
 import { keepTitleRecovery } from '@/lib/issue-title-recovery'
 import { ApiError, sessionWrite } from '@/lib/api-client'
-import { registerSessionEditor } from '@/lib/session-cache-registry'
+import { newWriteHold, registerSessionEditor } from '@/lib/session-cache-registry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { IssueSaveState } from '../issue-header'
 
-type Pending = { input: IssueUpdateInput; send: () => Promise<void> }
+type Pending = { input: IssueUpdateInput; send: () => Promise<void>; hold?: Promise<void>; admitted?: Pending }
 
 export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string, visibleTitle?: () => string | undefined) {
   const [state, setState] = useState<IssueSaveState>('idle')
@@ -15,7 +15,12 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   const saveRef = useLatestRef(onSave)
   const pendingRef = useRef<Pending | null>(null)
   const stage = useCallback((input: IssueUpdateInput) => {
-    pendingRef.current = { input, send: sessionWrite(() => saveRef.current(input)) }
+    const pending: Pending = { input, send: sessionWrite(() => saveRef.current(input), undefined, true), hold: newWriteHold() }
+    // A held edit can replace other held typing, but the queued save still has to finish.
+    const previous = pendingRef.current
+    if (pending.hold && previous) pending.admitted = previous.hold ? previous.admitted : previous
+    pendingRef.current = pending
+    void pending.hold?.then(() => { pending.hold = undefined })
   }, [saveRef])
   const timerRef = useRef<number | undefined>(undefined)
   const drainRef = useRef<Promise<boolean> | null>(null)
@@ -31,8 +36,15 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
 
     const drain = (async () => {
       while (!endedRef.current && pendingRef.current) {
-        const { input, send } = pendingRef.current
-        pendingRef.current = null
+        const pending: Pending = pendingRef.current
+        const { input, send, hold } = pending.admitted ?? pending
+        if (hold) {
+          // A later edit resumes after Cancel, outside the drain sign-out is awaiting.
+          void hold.then(() => { if (pendingRef.current?.send === send) void flush() })
+          return false
+        }
+        if (pending.admitted) pending.admitted = undefined
+        else pendingRef.current = null
         if (mountedRef.current) setState('saving')
         try {
           await send()

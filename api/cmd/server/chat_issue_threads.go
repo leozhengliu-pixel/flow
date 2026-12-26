@@ -412,7 +412,8 @@ func (s *server) chatSyncIssueComments(ctx context.Context, record domain.ChatIn
 		if sent >= chatThreadSyncLimit {
 			break
 		}
-		ctx := context.WithValue(ctx, chatCommentSendKey{}, domain.ChatThreadItem{ThreadID: thread.ID, ItemType: item.ItemType, ItemID: comment.ID, Version: comment.Version})
+		// New comments and edits follow the current binding. Only waiting replies belong to the original binding.
+		ctx := context.WithValue(ctx, chatCommentSendKey{}, domain.ChatThreadItem{ThreadID: thread.ID, ItemType: chatThreadItemComment, ItemID: comment.ID, Version: comment.Version})
 		switch {
 		case !known:
 			messageID, err := reply(ctx, comment.ID, false, chatCommentCard(language, comment, "", users.Users), chatKey(scope, "comment", comment.ID))

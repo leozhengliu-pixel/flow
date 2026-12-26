@@ -142,9 +142,6 @@ func (s *SQLiteStore) BeginSharedIssueRead(ctx context.Context, workspace, token
 		return nil, err
 	}
 	read.Issue = hideDeletedIssueLabels(read.Issue, deleted)
-	if err := read.labelCounts(ctx, tx, missing); err != nil {
-		return nil, err
-	}
 	index, _, _ = metadataLogicalField("comments")
 	missing, err = source.fields[index].isNil(ctx)
 	if err != nil {

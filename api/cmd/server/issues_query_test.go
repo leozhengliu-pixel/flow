@@ -74,14 +74,32 @@ func TestIssueQueryCreatorFilters(t *testing.T) {
 	a, b := data.Issues[0], data.Issues[1]
 	a.Creator = domain.User{ID: "creator-a", DisplayName: "Author", Email: "author@example.test"}
 	b.Creator = domain.User{DisplayName: "Former member"}
-	for _, value := range []string{"CREATOR-A", "author", "AUTHOR@example.test"} {
-		raw, _ := json.Marshal(value)
-		if !(issueQueryNode{Field: "creator", Value: raw}).matches(a, data) {
-			t.Errorf("creator did not match %q", value)
-		}
+	if !(issueQueryNode{Field: "creator", Value: json.RawMessage(`"CREATOR-A"`)}).matches(a, data) {
+		t.Error("creator ID did not match case-insensitively")
 	}
 	if err := db.repo.ImportIssues(t.Context(), db.key, []domain.Issue{a, b}); err != nil {
 		t.Fatal(err)
+	}
+	for _, field := range []string{"creator", "creatorId"} {
+		for _, tc := range []struct {
+			op, value string
+			want      bool
+		}{
+			{"", "author", false}, {"", "AUTHOR@example.test", false},
+			{"is", a.Creator.DisplayName, false}, {"in", a.Creator.Email, false},
+			{"isNot", a.Creator.Email, true}, {"notIn", a.Creator.DisplayName, true},
+			{"in", a.Creator.ID, true}, {"isNot", a.Creator.ID, false},
+		} {
+			raw, _ := json.Marshal(tc.value)
+			node := issueQueryNode{Field: field, Operator: tc.op, Value: raw}
+			page, err := db.repo.QueryIssueRecords(t.Context(), store.IssueRecordQuery{
+				Workspace: db.key, IssueIDs: []string{a.ID}, Archived: "all", Limit: 1, Filter: node.storeFilter(),
+			})
+			sqlMatch := len(page.Items) == 1 && page.Items[0].ID == a.ID
+			if memory := node.matches(a, data); err != nil || sqlMatch != tc.want || memory != tc.want {
+				t.Errorf("%s %q %q: memory=%t SQL=%t want=%t error=%v", field, tc.op, tc.value, memory, sqlMatch, tc.want, err)
+			}
+		}
 	}
 	for op, want := range map[string]string{"isEmpty": b.ID, "isNotEmpty": a.ID} {
 		for _, field := range []string{"creator", "creatorId"} {

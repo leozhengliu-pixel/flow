@@ -750,6 +750,7 @@ func labelScopeIsWorkspace(scope string) bool {
 }
 
 func cascadeLabel(data *domain.Bootstrap, label domain.IssueLabel) {
+	label.IssueCount = 0
 	for issueIndex := range data.Issues {
 		for labelIndex := range data.Issues[issueIndex].Labels {
 			if data.Issues[issueIndex].Labels[labelIndex].ID == label.ID {

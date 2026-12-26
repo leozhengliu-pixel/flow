@@ -451,12 +451,16 @@ func (b *batchDeleteResult) add(id string, result any, err error) {
 	b.failures = append(b.failures, map[string]string{"id": id, "error": message})
 }
 
-func (b *batchDeleteResult) receipt() (any, error) {
+func (b *batchDeleteResult) resolveIssueRefusals() {
 	// A later parent deletion can confirm a child whose own write was refused.
 	b.failures = slices.DeleteFunc(b.failures, func(failure map[string]string) bool {
 		id := failure["id"]
 		return !slices.Contains(b.unconfirmed, id) && b.alreadyDeleted(id)
 	})
+}
+
+func (b *batchDeleteResult) receipt() (any, error) {
+	b.resolveIssueRefusals()
 	if len(b.items) == 0 {
 		messages := make([]string, 0, len(b.failures))
 		for _, failure := range b.failures {

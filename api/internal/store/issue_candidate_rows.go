@@ -253,6 +253,11 @@ func (s *SQLiteStore) resolveIssueCandidateReferencesInSnapshot(ctx context.Cont
 				return err
 			}
 		}
+		for i := range issue.Attachments {
+			if err := add(issue.Attachments[i].Creator.ID); err != nil {
+				return err
+			}
+		}
 		for _, user := range []*domain.User{issue.Assignee, issue.Delegate} {
 			if user != nil {
 				if err := add(user.ID); err != nil {

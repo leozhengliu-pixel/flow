@@ -135,3 +135,14 @@ it('keeps saving continued typing in the focused editor through a title conflict
     expect(readTitleRecovery(key)).toBeUndefined()
   } finally { vi.useRealTimers() }
 })
+
+it('removes the recovery notice when another tab saves the title', async () => {
+  const { view, key } = titlePane()
+  keepTitleRecovery(key, 'old draft')
+  render(view())
+  expect(await screen.findByText('Unsaved local changes are available to download.')).toBeVisible()
+  localStorage.removeItem(key)
+  act(() => { window.dispatchEvent(new StorageEvent('storage', { key, oldValue: 'old draft' })) })
+  expect(screen.queryByText('Unsaved local changes are available to download.')).toBeNull()
+  expect(screen.queryByText('Unsaved')).toBeNull()
+})

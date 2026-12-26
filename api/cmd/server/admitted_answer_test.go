@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"runtime/debug"
@@ -75,14 +76,44 @@ func TestMalformedSettingsCountAgainstTheRateLimit(t *testing.T) {
 // The client signed in on the fixture's clock. Start the handler at that
 // time and let only the test advance it across session expiry. Open and
 // close the handler's SQL pools under the same clock as its requests.
-func withSessionClock(t *testing.T, config store.DatabaseConfig, run func(*testing.T, http.Handler)) {
+func withSessionServer(t *testing.T, config store.DatabaseConfig, run func(*testing.T, *server, http.Handler)) {
 	t.Helper()
 	start := time.Now()
 	synctest.Test(t, func(t *testing.T) {
 		time.Sleep(time.Until(start))
 		repo := openScaleServerTestStore(t, config)
-		run(t, newTestHandler(t, &server{store: repo, uploadPath: t.TempDir()}))
+		s := &server{store: repo, uploadPath: t.TempDir()}
+		run(t, s, newTestHandler(t, s))
 	})
+}
+
+func withSessionClock(t *testing.T, config store.DatabaseConfig, run func(*testing.T, http.Handler)) {
+	t.Helper()
+	withSessionServer(t, config, func(t *testing.T, _ *server, handler http.Handler) {
+		run(t, handler)
+	})
+}
+
+// Set only the fixture's deadline. Retain the epoch change and clear the
+// session trigger's external-write marker in the same transaction.
+func setFixtureSessionExpiry(t *testing.T, db *sql.DB, driver, workspace, userID string, expires time.Time) {
+	t.Helper()
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	update := pinnedRequestRebind(driver, "UPDATE auth_sessions SET expires_at=? WHERE user_id=?")
+	if _, err := tx.ExecContext(t.Context(), update, expires.UTC().Format(time.RFC3339Nano), userID); err != nil {
+		t.Fatal(err)
+	}
+	clear := pinnedRequestRebind(driver, `DELETE FROM record_journal_dirty WHERE tx_id='' AND workspace_key=? AND field='@authz' AND record_key=? AND source='auth_sessions'`)
+	if _, err := tx.ExecContext(t.Context(), clear, workspace, userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A session that runs out while a document save waits for its locks ends the
@@ -97,10 +128,7 @@ func TestDocumentSaveSessionEndsInsideTheSave(t *testing.T) {
 		db := (&scaleDatabase{config: config}).sqlDB(t)
 		defer db.Close()
 		end := time.Now().Add(400 * time.Millisecond)
-		query := pinnedRequestRebind(config.Driver, "UPDATE auth_sessions SET expires_at=? WHERE user_id=?")
-		if _, err := db.ExecContext(t.Context(), query, end.UTC().Format(time.RFC3339Nano), member.ID); err != nil {
-			t.Fatal(err)
-		}
+		setFixtureSessionExpiry(t, db, config.Driver, f.key, member.ID, end)
 		reached := false
 		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 			if !reached && strings.Contains(query, "workspace_authz_epochs") && strings.Contains(string(debug.Stack()), ").lockEditorSaveEpoch(") && time.Now().Before(end) {

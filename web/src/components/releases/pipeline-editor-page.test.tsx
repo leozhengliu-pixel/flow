@@ -103,7 +103,7 @@ describe('new pipeline form', () => {
     fireEvent.change(name, { target: { value: 'Web' } })
     fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created))
-    expect(api.createReleasePipeline).toHaveBeenCalledWith(expect.objectContaining({ name: 'Web', type: 'scheduled', production: true, stages: ['Planned', 'In Progress', 'Released', 'Canceled'] }))
+    expect(api.createReleasePipeline).toHaveBeenCalledWith(expect.objectContaining({ name: 'Web', type: 'scheduled', production: true, stages: ['Planned', 'In Progress', 'Released', 'Canceled'] }), 'workspace')
   })
 
   it('creates continuous pipelines without sending stages', async () => {
@@ -134,9 +134,9 @@ describe('pipeline settings', () => {
     const name = screen.getByRole('textbox', { name: 'Name' })
     fireEvent.change(name, { target: { value: 'App 2' } })
     fireEvent.blur(name)
-    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { name: 'App 2' }))
+    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { name: 'App 2' }, 'workspace'))
     await userEvent.click(screen.getByRole('checkbox', { name: 'Production' }))
-    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { production: false }))
+    await waitFor(() => expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { production: false }, 'workspace'))
     expect(onChanged).toHaveBeenCalled()
     // Continuous pipelines have no stages or completion settings.
     expect(screen.queryByRole('heading', { name: 'Stages' })).toBeNull()
@@ -233,6 +233,28 @@ describe('pipeline settings painted from cached data', () => {
   })
 })
 
+it('saves submitted stages and the last template once on leave', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    const view = renderEditor(data, pipelineFor([data.teams[0].id], { type: 'scheduled' }))
+    const stages = within(screen.getByRole('list', { name: 'Stages' }))
+    fireEvent.click(stages.getByLabelText('Create new release stage'))
+    fireEvent.change(stages.getByLabelText('Name'), { target: { value: 'Beta' } })
+    fireEvent.click(stages.getByLabelText('Submit'))
+    const template = screen.getByLabelText('Release notes template content') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { template.editor.commands.insertContent('Last template') })
+    expect(template).toHaveTextContent('Last template')
+    api.updateReleasePipeline.mockResolvedValue(pipelineFor([]))
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
+    view.unmount()
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', expect.objectContaining({ stages: expect.arrayContaining(['Beta']) }), 'workspace')
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith('pipeline-1', { releaseNotesTemplate: 'Last template' }, 'workspace')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.updateReleasePipeline).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+
 it('stops a scheduled stage save on session end', async () => {
   vi.useFakeTimers()
   try {
@@ -266,5 +288,52 @@ it('flushes the scheduled pipeline stages once before sign-out', async () => {
       await vi.advanceTimersByTimeAsync(600)
     })
     expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it('renames stages from the last confirmed name on leave', async () => {
+  vi.useFakeTimers()
+  try {
+    const data = dataFor('admin')
+    const pipe = pipelineFor([], { type: 'scheduled', stages: ['Alpha', 'Released'], stageStatuses: { Alpha: 'inProgress', Released: 'released' } })
+    const view = renderEditor(data, pipe)
+    const rename = (name: string) => {
+      const stages = within(screen.getByRole('list', { name: 'Stages' }))
+      fireEvent.pointerDown(stages.getAllByLabelText('Open menu')[0], { button: 0, ctrlKey: false })
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      fireEvent.change(stages.getByLabelText('Name'), { target: { value: name } })
+      fireEvent.click(stages.getByLabelText('Submit'))
+    }
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipe, stages: ['Beta', 'Released'] }) }))
+      .mockResolvedValueOnce({ ...pipe, stages: ['Gamma', 'Released'] })
+    rename('Beta')
+    await act(() => vi.advanceTimersByTimeAsync(400))
+    expect(api.updateReleasePipeline.mock.calls[0][1].stageRenames).toEqual({ Alpha: 'Beta' })
+    rename('Gamma')
+    view.unmount()
+    expect.soft(api.updateReleasePipeline).toHaveBeenCalledOnce()
+    confirm()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.updateReleasePipeline.mock.calls[1][1].stageRenames).toEqual({ Beta: 'Gamma' })
+  } finally { vi.useRealTimers() }
+})
+
+it('cancels pending template changes after pipeline deletion', async () => {
+  vi.useFakeTimers()
+  try {
+    const view = renderEditor(dataFor('admin'), pipelineFor([]))
+    const template = screen.getByLabelText('Release notes template content') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { template.editor.commands.insertContent('Latest') })
+    fireEvent.pointerDown(screen.getByLabelText('Pipeline options'), { button: 0, ctrlKey: false })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Delete the pipeline "App"?' }))
+    fireEvent.change(dialog.getByLabelText('Pipeline name'), { target: { value: 'App' } })
+    api.deleteReleasePipeline.mockResolvedValueOnce(undefined)
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'Delete' })) })
+    expect(api.deleteReleasePipeline).toHaveBeenCalledOnce()
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.updateReleasePipeline).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
 })
