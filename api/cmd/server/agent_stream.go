@@ -1770,18 +1770,20 @@ func (s *server) stopAgentSession(w http.ResponseWriter, r *http.Request) {
 	}
 	defer read.Close()
 	session := &read.Session
-	if s.stopAgentRun(workspaceKey(r), session.ID) {
+	to := r.URL.Query().Get("messageId")
+	if s.stopAgentRun(workspaceKey(r), session.ID, to) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	session.Messages = filterOwned(session.Messages, func(m domain.AgentMessage) bool { return m.Status == agentMessageStreaming && (to == "" || m.ID == to) })
 	if s.stopWorkerChat(r.Context(), *session, workspaceKey(r), false) {
 		// The reply runs on the agent worker (agent_worker_chat.go).
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if slices.ContainsFunc(session.Messages, func(message domain.AgentMessage) bool { return message.Status == agentMessageStreaming }) {
+	if to != "" || len(session.Messages) > 0 {
 		// The reply may be running on another server.
-		s.forwardAgentAnswer(r, agentForwardedAnswer{Kind: "stop", SessionID: session.ID, UserID: session.UserID})
+		s.forwardAgentAnswer(r, agentForwardedAnswer{Kind: "stop", ID: to, SessionID: session.ID, UserID: session.UserID})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

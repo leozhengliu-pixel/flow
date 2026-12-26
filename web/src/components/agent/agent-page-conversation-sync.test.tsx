@@ -229,7 +229,7 @@ describe('a reply whose stream breaks', () => {
     expect(screen.queryByRole('button', { name: 'Stop responding' })).not.toBeInTheDocument()
     expect(screen.getAllByText('Write the checklist')).toHaveLength(1)
     await new Promise(resolve => setTimeout(resolve, 2500))
-    expect(api.stopAgentSession).toHaveBeenCalledWith('session-chat')
+    expect(api.stopAgentSession).toHaveBeenCalledWith('session-chat', 'a3')
     // Only the read that opened the chat: a stopped reply is not followed.
     expect(api.getAgentSession).toHaveBeenCalledTimes(1)
   })
