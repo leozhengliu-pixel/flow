@@ -729,7 +729,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	metadata.ActivityHistoryLoader = func(issueID string) (domain.ActivityHistorySnapshot, error) {
 		return loadIssueHistoryHead(ctx, tx, w.workspace, issueID)
 	}
-	inbox, err := loadIssueInbox(ctx, tx, w.workspace, w.id)
+	inbox, err := loadIssueInbox(ctx, tx, w.workspace, w.id, autoCloseInboxIDs(&metadata, *target, w.scope)...)
 	if err != nil {
 		return err
 	}
@@ -995,32 +995,85 @@ type issueInbox struct {
 	deliveries    []domain.NotificationDelivery
 }
 
-func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issueInbox, error) {
+// Only a direct parent or child can receive an automatic status change.
+func autoCloseInboxIDs(data *domain.Bootstrap, target domain.Issue, scope IssueMutationScope) []string {
+	if !scope.IncludeFamily {
+		return nil
+	}
+	team := target.Team.ID
+	if input, ok := scope.Payload.(domain.IssueUpdateInput); ok {
+		if input.StateID == nil {
+			return nil
+		}
+		for _, state := range data.States {
+			if state.ID == *input.StateID && state.Type != "completed" && state.Type != "canceled" {
+				return nil
+			}
+		}
+		if input.TeamID != nil {
+			team = *input.TeamID
+		}
+	}
+	settings := data.TeamSettings[team]
+	var ids []string
+	for _, issue := range data.Issues {
+		if issue.ID == target.ID || issue.State.Type == "completed" || issue.State.Type == "canceled" {
+			continue
+		}
+		if settings.AutoCloseParents && optionalString(target.ParentID) == issue.ID ||
+			settings.AutoCloseSubIssues && optionalString(issue.ParentID) == target.ID {
+			ids = append(ids, issue.ID)
+		}
+	}
+	return ids
+}
+
+func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string, related ...string) (issueInbox, error) {
 	inbox := issueInbox{notifications: []domain.Notification{}}
 	tx.inboxReads = make(map[contentRecordKey]inboxRead)
+	if err := inbox.loadNotifications(ctx, tx, workspace, id, false); err != nil {
+		return inbox, err
+	}
+	for _, other := range related {
+		if err := inbox.loadNotifications(ctx, tx, workspace, other, true); err != nil {
+			return inbox, err
+		}
+	}
+	var err error
+	inbox.deliveries, err = issueNotificationDeliveries(ctx, tx, workspace, inbox.notifications)
+	return inbox, err
+}
+
+func (inbox *issueInbox) loadNotifications(ctx context.Context, tx *sqlTx, workspace, id string, related bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
 	if err != nil {
-		return inbox, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
 		var item domain.Notification
 		if err := rows.Scan(&raw); err != nil {
-			return inbox, err
+			return err
 		}
 		if err := json.Unmarshal(raw, &item); err != nil {
-			return inbox, err
+			return err
 		}
-		fields, readAt, _ := occurrenceFingerprint(raw)
-		tx.inboxReads[contentRecordKey{id, item.ID}] = inboxRead{fields: fields, read: readAt != nil}
+		if related && (item.ReadAt != nil || item.ArchivedAt != nil || item.DeletedAt != nil || item.Category != "statusChanges") {
+			continue
+		}
+		if tx.issueInbox != nil {
+			tx.recordInboxRow("notification", id, item.ID, raw)
+		} else {
+			fields, readAt, _ := occurrenceFingerprint(raw)
+			tx.inboxReads[contentRecordKey{id, item.ID}] = inboxRead{fields: fields, read: readAt != nil}
+		}
 		inbox.notifications = append(inbox.notifications, item)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return inbox, err
+		return err
 	}
-	inbox.deliveries, err = issueNotificationDeliveries(ctx, tx, workspace, inbox.notifications)
-	return inbox, err
+	return nil
 }
 
 // lockChanged returns only the new and changed records. It locks the stored

@@ -555,33 +555,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			return loadIssueHistoryHead(ctx, tx, workspace, issueID)
 		}
 		tx.beginIssueInbox()
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, workspace, id)
+		inbox, err := loadIssueInbox(ctx, tx, workspace, id, autoCloseInboxIDs(&metadata, *target, scope)...)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var encoded []byte
-			if err := rows.Scan(&encoded); err != nil {
-				rows.Close()
-				return err
-			}
-			var notification domain.Notification
-			if err := json.Unmarshal(encoded, &notification); err != nil {
-				rows.Close()
-				return err
-			}
-			tx.recordInboxRow("notification", id, notification.ID, encoded)
-			metadata.Notifications = append(metadata.Notifications, notification)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		metadata.NotificationDeliveries, err = issueNotificationDeliveries(ctx, tx, workspace, metadata.Notifications)
-		if err != nil {
-			return err
-		}
+		metadata.Notifications, metadata.NotificationDeliveries = inbox.notifications, inbox.deliveries
 		var readers *issueReadersLookup
 		if editor != nil {
 			editor.install(&metadata)

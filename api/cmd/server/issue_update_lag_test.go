@@ -965,3 +965,45 @@ func TestIssueMoveUnicodeLabel(t *testing.T) {
 		t.Fatalf("stored team=%s labels=%v err=%v", got.Team.ID, labelIDs(got.Labels), err)
 	}
 }
+
+func TestAutoCloseAggregatesFamilyInbox(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	editor, _ := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Issue editor", idgen.New("family-editor-")+"@example.test", "member", "edit-team")
+	p.createdAt = time.Now().UTC().Add(-time.Hour)
+	for _, related := range []string{"parent", "child"} {
+		t.Run(related, func(t *testing.T) {
+			parent, child := related+"-root", related+"-sub"
+			p.seed(t, "edit-team", [2]string{parent}, [2]string{child, parent})
+			automatic, manual := parent, child
+			if related == "child" {
+				automatic, manual = child, parent
+			}
+			edit := func(id, state string) {
+				t.Helper()
+				if w := p.patch(t, p.peer, editor, id, `{"stateId":"edit-team-`+state+`"}`, nil); w.Code != http.StatusOK {
+					t.Fatalf("%s: %d %s", id, w.Code, w.Body)
+				}
+			}
+			notice := func() domain.Notification {
+				t.Helper()
+				page := authRequest[domain.NotificationList](t, p.admin, "GET", p.host.URL+"/api/notifications", nil, p.workspace, 200)
+				var matches []domain.Notification
+				for _, n := range page.Notifications {
+					if n.IssueID == automatic && n.Category == "statusChanges" && n.ReadAt == nil {
+						matches = append(matches, n)
+					}
+				}
+				if len(matches) != 1 {
+					t.Fatalf("got %d unread status notifications for %s", len(matches), automatic)
+				}
+				return matches[0]
+			}
+			edit(automatic, "doing")
+			first := notice()
+			edit(manual, "done")
+			if got := notice(); got.ID != first.ID || got.OccurrenceCount != 2 {
+				t.Fatalf("expected second occurrence of %s, got %s count %d", first.ID, got.ID, got.OccurrenceCount)
+			}
+		})
+	}
+}
