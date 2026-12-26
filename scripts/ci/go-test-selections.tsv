@@ -445,6 +445,7 @@ dialect	./cmd/server	TestDocumentSaveOnASingleServer
 dialect	./cmd/server	TestDocumentSaveProjectIndexTitle
 dialect	./cmd/server	TestDocumentSaveReachesTheSamePeople
 dialect	./cmd/server	TestDocumentSaveSessionEndsInsideTheSave
+dialect	./cmd/server	TestDocumentSaveSessionPlan
 dialect	./cmd/server	TestDocumentSaveStampSnapshot
 dialect	./cmd/server	TestDocumentSaveStandaloneReadback
 dialect	./cmd/server	TestDocumentSaveStatements

@@ -162,3 +162,84 @@ func TestPinnedSaveRoot(t *testing.T) {
 		}
 	})
 }
+
+// The session, workspace and authorization epoch must come from one
+// statement. Check the key access in that statement with a populated table.
+func TestDocumentSaveSessionPlan(t *testing.T) {
+	f := pinnedRequestWorkspace(t, "redis", false)
+	ctx := t.Context()
+	ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
+	d := documentSaves{f.admin, f.host, ws, "/api/documents/" + f.doc.ID}
+	_, token := d.session(f.admin)
+	db := (&scaleDatabase{config: f.config}).sqlDB(t)
+	defer db.Close()
+	mysql := f.config.Driver == "mysql" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers
+	if mysql {
+		prefix := strings.ReplaceAll(idgen.New("plan-"), "_", "-") + "-"
+		defer func() {
+			if _, err := db.ExecContext(ctx, "DELETE FROM workspace_authz_epochs WHERE workspace_id LIKE ?", prefix+"%"); err != nil {
+				t.Error(err)
+			}
+		}()
+		for start := 0; start < 4000; start += 200 {
+			args := make([]any, 200)
+			for i := range args {
+				args[i] = fmt.Sprintf("%s%d", prefix, start+i)
+			}
+			if _, err := db.ExecContext(ctx, "INSERT INTO workspace_authz_epochs(workspace_id,epoch) VALUES "+strings.TrimSuffix(strings.Repeat("(?,1),", len(args)), ","), args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var query string
+	var args []any
+	calls := 0
+	observe := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, values []any) {
+		calls++
+		query, args = q, values
+	})
+	policy, check, ok := f.repository.DocumentSaveSession(observe, ws, f.doc.ID, f.data.Viewer.ID, token)
+	if !ok || policy.Workspace.ID != id || calls != 1 {
+		t.Fatalf("session returned row=%t calls=%d", ok, calls)
+	}
+	if f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
+		if epoch, err := f.repository.AuthzEpoch(ctx, id); err != nil || epoch == "" || epoch != check.Epoch {
+			t.Fatalf("session epoch mismatch: %v", err)
+		}
+	}
+	if !mysql {
+		return
+	}
+	var plan []byte
+	if err := db.QueryRowContext(ctx, "EXPLAIN FORMAT=JSON "+query, args...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	// Inspect only the epoch table. The plan can contain bound values.
+	var result struct {
+		Block struct {
+			Subqueries []struct {
+				Block struct {
+					Table struct {
+						Name   string `json:"table_name"`
+						Access string `json:"access_type"`
+						Key    string `json:"key"`
+						Rows   int    `json:"rows_examined_per_scan"`
+					} `json:"table"`
+				} `json:"query_block"`
+			} `json:"select_list_subqueries"`
+		} `json:"query_block"`
+	}
+	if err := json.Unmarshal(plan, &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range result.Block.Subqueries {
+		table := sub.Block.Table
+		if table.Name == "a" {
+			if table.Key != "PRIMARY" || table.Access != "const" && table.Access != "eq_ref" || table.Rows != 1 {
+				t.Errorf("epoch key=%s access=%s rows=%d", table.Key, table.Access, table.Rows)
+			}
+			return
+		}
+	}
+	t.Fatal("epoch lookup missing from session plan")
+}
