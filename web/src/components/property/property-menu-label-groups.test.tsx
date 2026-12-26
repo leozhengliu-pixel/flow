@@ -1,3 +1,4 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -29,6 +30,27 @@ async function openMenu() {
 const groupRow = (dialog: HTMLElement, name: string) => [...dialog.querySelectorAll<HTMLElement>('.property-command-label-group-option')].find(row => row.querySelector('.property-command-group-copy > .property-command-label')?.textContent === name)!
 
 describe('label group rows', () => {
+  it('keeps a newer focus choice in the main property menu', async () => {
+    const nextFrame = controlAnimationFrames()
+    renderMenu()
+    const { dialog } = await openMenu()
+    const option = within(dialog).getByRole('option', { name: /新手入门/ })
+    option.focus()
+    nextFrame()
+    expect(option).toHaveFocus()
+  })
+
+  it('keeps a newer focus choice when entering a label group', async () => {
+    const nextFrame = controlAnimationFrames()
+    renderMenu()
+    const { user, dialog } = await openMenu()
+    await user.click(groupRow(dialog, longGroup))
+    const option = screen.getByRole('option', { name: /功能请求/ })
+    option.focus()
+    nextFrame()
+    expect(option).toHaveFocus()
+  })
+
   it('render the icon, the name and the submenu marker as direct cells of one row', async () => {
     renderMenu()
     const { dialog } = await openMenu()
