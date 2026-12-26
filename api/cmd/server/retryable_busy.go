@@ -94,6 +94,12 @@ const writeUnconfirmedMessage = "The server could not confirm this change"
 
 // A keyed client distinguishes this response from an ordinary busy gateway.
 func writeUnconfirmed(w http.ResponseWriter, err error) {
+	// A detached commit can report its outcome through the error alone.
+	if admission := admissionWriter(w); admission != nil {
+		admission.mu.Lock()
+		admission.unconfirmed = true
+		admission.mu.Unlock()
+	}
 	if recorder, ok := w.(*toolRecorder); ok {
 		recorder.failure = err
 	}

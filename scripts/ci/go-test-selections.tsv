@@ -1624,6 +1624,7 @@ dialect	./cmd/server	TestWriteAdmissionInterleavesWithLongBackgroundWrite
 dialect	./cmd/server	TestWriteAdmissionLockWaitIsBounded
 dialect	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
 dialect	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
+dialect	./cmd/server	TestWriteAdmissionUnconfirmedCommit
 dialect	./cmd/server	TestWriteChainHotBoundaries
 dialect	./cmd/server	TestWritePolicyReadStalled
 dialect	./cmd/server	TestWritesMovePolicyEpochOnlyForAccess

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -278,5 +279,65 @@ func TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad(t *testing.T) {
 		if got.status != http.StatusOK || got.elapsed > 2*time.Second {
 			t.Fatalf("GET %s under metadata load = %d after %s: %s", path, got.status, got.elapsed, got.body)
 		}
+	}
+}
+
+func TestWriteAdmissionUnconfirmedCommit(t *testing.T) {
+	for _, outcome := range []string{"refused", "unconfirmed", "detached"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+			repo := f.repository
+			const route = "/api/workspace/preferences"
+			logs := captureChatLogs(t)
+			stages := newSlowRequestLog(t, time.Nanosecond, route)
+			handler := markInteractiveWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx, _ := repo.WithMetadataReadDemand(r.Context())
+				release, err := repo.HoldMetadataWorkForTesting(repo.MetadataWorkLimitForTesting())
+				if err != nil {
+					t.Fatal(err)
+				}
+				free, err := repo.RetainDocumentSnapshot(ctx, 4096)
+				release()
+				if free != nil {
+					free()
+				}
+				if _, cause := store.WriteAdmissionFrom(ctx).Refusal(); !store.MetadataWorkContended(err) || cause != "work_budget" {
+					t.Fatalf("first attempt: %v, cause %q", err, cause)
+				}
+				if outcome != "refused" {
+					repo.SetWriteCommitForTesting(t, true, nil, loseUploadReply, false)
+					retry := r.Context()
+					if outcome == "detached" {
+						retry = t.Context()
+					}
+					err = repo.MutateWorkspace(workspaceFixtureContext(retry), f.data.Workspace.URLKey, "workspace_preferences.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+						data.Workspace.Name += " updated"
+						return nil
+					})
+					if !store.MayHaveCommitted(err) {
+						t.Fatalf("expected an unconfirmed commit, got %v", err)
+					}
+				}
+				writeStoreFailure(w, err, "write failed")
+			}))
+			ctx := stages.rec.BeginRequest(t.Context(), route, http.MethodPatch)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPatch, route, nil))
+			stages.rec.EndRequest(ctx, w.Code, false, int64(w.Body.Len()))
+			want := outcome == "refused"
+			if w.Code != http.StatusServiceUnavailable || (w.Header().Get("Retry-After") != "") != want || strings.Contains(w.Body.String(), "write_unconfirmed") == want {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			timing := strings.Join(w.Header().Values("Server-Timing"), ",")
+			if strings.Contains(timing, "write-refused") != want {
+				t.Errorf("timing %q", timing)
+			}
+			if !stages.has(t, route) || stages.has(t, "flow.stage.write.refused_us") != want {
+				t.Error("unexpected write.refused stage")
+			}
+			if count := len(logs.records(t, "write refused")); (count == 1) != want || count > 1 {
+				t.Errorf("refusal logs: %d", count)
+			}
+		})
 	}
 }
