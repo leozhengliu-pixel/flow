@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A loop keeps its final answer when an earlier request finishes late.
 - A loop no longer shows a provider error when confirmation of a saved answer is lost.
 - Discard and Discard all in Drafts keep newer edits and drafts added after you opened the confirmation.
 - Reopening a comment from Drafts while it first saves keeps your latest edits.

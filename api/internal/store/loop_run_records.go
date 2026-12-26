@@ -195,6 +195,31 @@ func (s *SQLiteStore) UpdateLoopRunForAttempt(ctx context.Context, workspace, id
 	return s.updateLoopRun(ctx, workspace, id, events, mutate, nil, attempt)
 }
 
+func (s *SQLiteStore) BeginLoopFinish(ctx context.Context, run AgentRun, state any) (*sqlTx, error) {
+	var raw []byte
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	} else if err = tx.QueryRowContext(ctx, heldAgentRunSQL+s.lockClause(), run.ID, run.Attempts, run.LeaseOwner).Scan(new(int)); errors.Is(err, sql.ErrNoRows) {
+		err = ErrAgentRunLeaseLost
+	} else if err == nil {
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT state_data FROM agent_run_states WHERE run_id=? AND state_key=?), (SELECT result FROM agent_run_keys WHERE run_id=? AND idem_key=?),?)`, run.ID, AgentLoopStateKey, run.ID, AgentLoopStateKey, []byte("null")).Scan(&raw); err == nil {
+			err = json.Unmarshal(raw, state)
+		}
+	}
+	return tx, err
+}
+
+func (tx *sqlTx) SaveLoopFinish(ctx context.Context, run AgentRun, state []byte, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
+	updated, err := tx.updateLoopRun(ctx, run.WorkspaceKey, run.SessionID, events, mutate, nil, nil)
+	if err == nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(run_id,state_key) DO UPDATE SET state_data=excluded.state_data,version=agent_run_states.version+1,updated_at=excluded.updated_at`, run.ID, AgentLoopStateKey, run.WorkspaceKey, 1, state, millis(time.Now())); err == nil {
+			err = tx.Commit()
+		}
+	}
+	return updated, err
+}
+
 // FinishLoopRun saves the terminal state and clears the matching lease in the
 // same transaction. ErrNoMutation from mutate leaves the lease unchanged.
 func (s *SQLiteStore) FinishLoopRun(ctx context.Context, workspace, id, owner string, events []LoopRunEvent, mutate func(*domain.LoopRun) error) (domain.LoopRun, error) {
