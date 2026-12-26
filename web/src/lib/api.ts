@@ -2,7 +2,7 @@ import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { translateToChinese } from "@/i18n/translate";
-import { beginSessionFlush, hasRetainedEdits } from "@/lib/session-cache-registry";
+import { beginSessionFlush, endsSession, hasRetainedEdits, registerSessionCacheClearer } from "@/lib/session-cache-registry";
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
@@ -213,8 +213,26 @@ export function loginAccount(
   return confirmAuthSession(request<AuthSession>("/api/auth/login", jsonRequest("POST", { email, password })));
 }
 let pendingLogout: Promise<void | false> | undefined;
+let logoutRetry: AbortController | undefined;
+registerSessionCacheClearer((_, workspace) => { if (endsSession(workspace)) logoutRetry?.abort(); });
 export function logoutAccount(onConfirmed?: () => void) {
-  return pendingLogout ??= logoutOnce(onConfirmed).finally(() => { pendingLogout = undefined; });
+  if (pendingLogout) return pendingLogout;
+  const retry = logoutRetry = new AbortController();
+  const cancel = () => retry.abort();
+  const stop = onLocalStoreSessionEnd(cancel, undefined, cancel);
+  async function attempt(): Promise<void | false> {
+    try { return await logoutOnce(onConfirmed); }
+    catch (error) {
+      if (!(error instanceof PulseApiError && error.code === "logout_timeout")) throw error;
+      // The write hold has ended. A retry must flush any new edits too.
+      const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+      const again = await confirmAction(t("Logging out took too long"), {
+        signal: retry.signal, confirmLabel: t("Try again"), cancelLabel: t("Cancel"),
+      });
+      return again && !retry.signal.aborted ? attempt() : false;
+    }
+  }
+  return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   let ended = false;
@@ -240,12 +258,9 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
       cancelLabel: t("Cancel"),
     }))) return false;
     if (session.aborted) return false;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
-    const timeout = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason)));
-    await Promise.race([request("/api/auth/logout", { method: "POST", signal: controller.signal }), timeout]).catch(error => {
+    await request("/api/auth/logout", { method: "POST" }).catch(error => {
       if (!(error instanceof PulseApiError && error.status === 401)) throw error;
-    }).finally(() => clearTimeout(timer));
+    });
     if (session.aborted) return false;
     markSignedOut();
     onConfirmed?.();

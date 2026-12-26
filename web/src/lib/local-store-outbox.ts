@@ -42,18 +42,17 @@ registerSessionFlusher(async (signal, editorsDone, deadline) => {
         retainedLocalAuthority(scope.viewerId, scope.workspaceId, scope.workspaceKey)?.token !== token) return
     const tab = tabs.get(localStoreOwnerName(scope))
     const outbox = tab?.valid() ? tab : createLocalOutbox(scope)
-    let pending = outbox.hasPending()
     const checkViewer = async () => {
-      pending = true
       if (viewerId) return viewerId === scope.viewerId
       session ??= readAuthSession({ signal })
       return (await session).user.id === scope.viewerId
     }
-    const nothingPending = () => !pending || !outbox.valid()
+    // Only a completed read can rule out edits left by a previous tab.
+    const retired = () => !outbox.valid()
     try {
       const work = outbox.finish(signal, checkViewer, outbox === tab ? editorsDone : undefined)
-      return await Promise.race([work, deadline.then(nothingPending)])
-    } catch { return nothingPending() }
+      return await Promise.race([work, deadline.then(retired)])
+    } catch { return retired() }
     finally { if (outbox !== tab) outbox.close() }
   }))
 }, 'outbox')
@@ -193,11 +192,11 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   // signal stops the next send, sending also cancels the outstanding one.
   async function flush(signal: AbortSignal, sending = signal, checkViewer?: () => Promise<boolean>) {
     let db = await open()
-    if (!db) return !hasPending()
+    if (!db) return !valid()
     try {
       const edits = await db.pendingEdits()
       signal.throwIfAborted()
-      if (!edits) return !hasPending()
+      if (!edits) return !valid()
       if (!edits.length || (checkViewer && !await checkViewer())) return
       if (!await authorized(signal)) return !valid()
       let saved = true
@@ -265,12 +264,10 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   }, 2000)
   if (listeners) window.addEventListener('online', wake)
 
-  const hasPending = () => Boolean(staging.size || waits.size || displayed)
   return {
     viewerId,
     valid,
     staging,
-    hasPending,
     async finish(signal: AbortSignal, checkViewer: () => Promise<boolean>, editorsDone?: Promise<unknown>) {
       // Replace any writer retry that could outlast sign-out. The stored
       // mutation ID stays the same even if the first PATCH reached the server.

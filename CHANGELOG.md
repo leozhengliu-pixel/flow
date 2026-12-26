@@ -17,10 +17,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Moving to another field or menu option now keeps keyboard focus there while a menu opens or closes.
 - Opening Time in status or Release quickly no longer closes the submenu.
 - Retrying a failed workflow now resumes unfinished actions and keeps the issues and notifications already created.
-- Signing out gives this tab time to save, asks before discarding unsaved changes and stops remaining retries.
+- Signing out gives this tab time to save and asks before discarding unsaved changes, including offline edits it cannot check. If sign-out takes too long, saves resume and you can retry or cancel.
 - On busy servers, opening drafts, deleting many items at once, and repeating a save after a conflict are less likely to stall while requests wait for each other.
 - Choosing System preference now takes precedence over a cached light or dark theme on another device.
-- Retrying a connector check now clears the last custom header if you removed it.
+- Retrying a connector registration keeps the same ID and clears the last custom header if you removed it.
 - Notification emails check whether to hide details as each message is composed, including in older workspaces.
 - Digests leave out removed or refreshed entries without charging an extra attempt.
 - Digests retry missing reviews separately so other notifications can go out on time.
