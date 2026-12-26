@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -307,8 +308,12 @@ func (s *SQLiteStore) FinishCollaborationJob(ctx context.Context, job PostCommit
 			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return err
 			}
-			if job.Subject == "document" {
-				if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=0 WHERE pending IN (1,2) AND workspace_key=? AND collaboration_id=?`, job.Workspace, id); err != nil {
+		}
+		if job.Subject == "document" {
+			// A trash page has up to 200 documents with two collaboration IDs each.
+			for batch := range slices.Chunk(job.IDs, 400) {
+				where, args := bindList("collaboration_id", batch)
+				if _, err := tx.ExecContext(ctx, `UPDATE document_body_delta_receipts SET pending=0 WHERE pending IN (1,2) AND workspace_key=? AND `+where, append([]any{job.Workspace}, args...)...); err != nil {
 					return err
 				}
 			}
