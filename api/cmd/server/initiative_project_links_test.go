@@ -678,8 +678,11 @@ func TestInitiativeLinkWriters(t *testing.T) {
 		linked := initiative("Project trash")
 		project := create(map[string]any{"name": "Deleted project", "teamIds": []string{team}, "initiatives": []string{linked}})
 		requestJSON[any](t, handler, http.MethodDelete, "/api/projects/"+project, nil, http.StatusNoContent)
-		// The initiative loses its half while the project is in the trash.
 		requestJSON[any](t, handler, http.MethodPatch, "/api/initiatives/"+linked, map[string]any{"projectIds": []string{}}, http.StatusOK)
+		data, ok, readErr := repository.WorkspaceMetadataFieldsContext(workspaceFixtureContext(t.Context()), boot().Workspace.URLKey, "initiatives")
+		if item, err := initiativeByID(&data, linked); readErr != nil || !ok || err != nil || !slices.Contains(item.ProjectIDs, project) {
+			t.Error("expected the initiative to keep its link while the project is in the trash")
+		}
 		restore("project", project)
 		checkInitiativeLink(t, "restored project", boot(), project, linked, true)
 	})

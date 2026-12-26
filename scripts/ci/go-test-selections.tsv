@@ -563,6 +563,7 @@ dialect	./cmd/server	TestIncompleteEventRoutingIsReported
 dialect	./cmd/server	TestInitiativeEditAnswersWithParentAddedMeanwhile
 dialect	./cmd/server	TestInitiativeEditByKeyKeepsUnreadParent
 dialect	./cmd/server	TestInitiativeEditFromAnswerKeepsUnseenProjects
+dialect	./cmd/server	TestInitiativeEditKeepsDeletedProject
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenParents
 dialect	./cmd/server	TestInitiativeEditKeepsUnseenTeams
 dialect	./cmd/server	TestInitiativeEditTeamAccessChange
@@ -975,10 +976,12 @@ dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
 dialect	./cmd/server	TestRefusedEventStartsNoLoopTwice
 dialect	./cmd/server	TestReleaseCreateUsesSelectedIssueStates
+dialect	./cmd/server	TestReleaseEditKeepsUnseenProjects
 dialect	./cmd/server	TestReleaseKeyDifferential
 dialect	./cmd/server	TestReleaseKeySourceCompatibilityHold
 dialect	./cmd/server	TestReleaseReorderRetryReturnsOneList
 dialect	./cmd/server	TestReleaseSlugNormalization
+dialect	./cmd/server	TestReleaseWriteAnswersMatchRead
 dialect	./cmd/server	TestReleasesFollowTheTeamsOfAKey
 dialect	./cmd/server	TestRemoteLateBatchResync
 dialect	./cmd/server	TestRemovalDuringTeamMembershipChange
