@@ -578,6 +578,9 @@ func TestWorkerChatRetryKeepsApprovalState(t *testing.T) {
 			if got := state(retry, http.MethodGet, nil, http.StatusOK)["call"]; got != "c1" {
 				t.Fatalf("retry approval = %q, want c1", got)
 			}
+			h.call(t, retry, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+				"kind": "approval", "calls": []map[string]string{{"callId": "c3", "name": "external_tag", "arguments": "{}"}},
+			}}, http.StatusOK)
 			state(retry, http.MethodPut, map[string]string{"call": "c3"}, http.StatusNoContent)
 			h.call(t, retry, "/complete", map[string]string{"status": "awaiting"}, http.StatusOK)
 			next, err := repo.AgentSessionStateFor(ctx, run.WorkspaceKey, run.SessionID)

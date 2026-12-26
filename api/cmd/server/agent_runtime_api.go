@@ -756,7 +756,7 @@ func (s *server) listAgentRunChanges(w http.ResponseWriter, r *http.Request, _ a
 }
 
 func (s *server) getAgentSessionState(w http.ResponseWriter, r *http.Request, _ agentRuntimeCaller, run store.AgentRun) {
-	state, err := s.store.AgentSessionStateFor(r.Context(), run.WorkspaceKey, run.SessionID)
+	state, err := s.store.AgentSessionStateForRun(r.Context(), run)
 	if errors.Is(err, store.ErrAgentRunNotFound) {
 		writeError(w, http.StatusNotFound, "the session has no stored state")
 		return
