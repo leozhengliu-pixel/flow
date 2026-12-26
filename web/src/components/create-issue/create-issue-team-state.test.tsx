@@ -198,13 +198,29 @@ it('moves a saved issue draft immediately and keeps its last copy if storage ref
   } finally { storage.mockRestore() }
 })
 
-it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
+it('keeps the other team’s local draft when discarding after a switch', async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
   const destination = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
   const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
   localStorage.setItem(original, JSON.stringify({ title: 'Move me', teamId: 'team-custom' }))
   localStorage.setItem(destination, other)
+  mount({ initialTeamId: 'team-custom', draftId: 'local:team-custom' })
+  await settle()
+  await chooseTeam(user, 'Other team')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(localStorage.getItem(original)).toBeNull()
+  expect(localStorage.getItem(destination)).toBe(other)
+})
+
+it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const original = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
+  const destination = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-other`
+  const other = JSON.stringify({ title: 'Separate draft', teamId: 'team-other' })
+  localStorage.setItem(original, JSON.stringify({ title: 'Move me', teamId: 'team-custom' }))
+  const write = localStorage.setItem.bind(localStorage)
   const onOpenChange = vi.fn()
   api.createDraft.mockResolvedValue({ id: 'saved' })
   const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
@@ -213,6 +229,7 @@ it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a fa
     await settle()
     await chooseTeam(user, 'Other team')
     expect(storage).toHaveBeenCalledWith(destination, expect.stringContaining('Move me'))
+    write(destination, other)
     expect(localStorage.getItem(original)).toContain('Move me')
     if (action === 'discard') await user.click(screen.getByRole('button', { name: 'Close' }))
     const name = action === 'discard' ? 'Discard' : action === 'save' ? 'Save draft' : 'Create issue'

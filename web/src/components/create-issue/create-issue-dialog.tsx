@@ -250,17 +250,20 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     if (editedSinceCreate.current?.() === false) return clearLocalDraft()
     const previous = owned.current
     if (!localDraft || serverDraftId || !hasDraftContent) return scheduleDraft()
-    const save = () => writeStoredDraft(draftKey, {
-      title, description, stateId, priority, estimate, assigneeId, projectId,
-      projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
-    }, localDraft.retire)
+    const save = () => {
+      if (previous?.key !== draftKey && issueDraft(draftKey, resumeLocal).value) return
+      return writeStoredDraft(draftKey, {
+        title, description, stateId, priority, estimate, assigneeId, projectId,
+        projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
+      }, localDraft.retire)
+    }
     if (!previous || previous.key === draftKey) return scheduleDraft(() => { owned.current = save() ?? previous })
     scheduleDraft()
     const moved = save()
     if (!moved) return
     previous.clear()
     owned.current = moved
-  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, serverDraftId, draftKey, localDraft, resumeLocal, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
