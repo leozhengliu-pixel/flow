@@ -16,11 +16,12 @@ import (
 
 func claimedWorkerChat(t *testing.T, h workerLoopHarness, key, owner string) store.AgentRun {
 	t.Helper()
+	ctx := t.Context()
 	runID, sessionID := newWorkerChatRunID(), idgen.New("session-")
 	mid, at := "agent_message_"+runID, time.Now().UTC()
 	msg := domain.AgentMessage{ID: mid, Role: "assistant", Status: agentMessageStreaming, CreatedAt: at, UpdatedAt: &at,
 		Parts: []domain.AgentMessagePart{{ID: mid + "_text", Type: "text", Text: "Hello", Status: "running"}}}
-	if err := h.s.store.MutateWorkspaceScoped(t.Context(), key, "agent.message_updated", "", nil, store.MetadataRecordScope{Fields: []string{"agentSessions"}}, func(d *domain.Bootstrap) error {
+	if err := h.s.store.MutateWorkspaceScoped(ctx, key, "agent.message_updated", "", nil, store.MetadataRecordScope{Fields: []string{"agentSessions"}}, func(d *domain.Bootstrap) error {
 		d.AgentSessions = append(d.AgentSessions, domain.AgentSession{ID: sessionID, UserID: owner, Messages: []domain.AgentMessage{msg}, CreatedAt: at, UpdatedAt: at})
 		return nil
 	}); err != nil {

@@ -1339,7 +1339,7 @@ func (s *server) sendWebhookAttempt(ctx context.Context, delivery domain.Webhook
 	ctx = store.WithDeliveryWorkspace(ctx, owner)
 	var webhook *domain.Webhook
 	if delivery.Kind != domain.WebhookDeliveryKindLifecycle {
-		item, err := s.store.WebhookForDelivery(ctx, delivery.WorkspaceKey, delivery.WebhookID)
+		item, err := s.store.WebhookForAttempt(ctx, &delivery)
 		if errors.Is(err, sql.ErrNoRows) {
 			return record(ctx, delivery, store.WebhookDeliveryOutcome{Canceled: true, At: now})
 		}

@@ -94,6 +94,12 @@ func (s *SQLiteStore) webhookTeamBoundary(ctx context.Context, reader metadataRo
 
 // WebhookForDelivery reads current routing and enablement for a queued attempt.
 func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id string) (domain.Webhook, error) {
+	return s.WebhookForAttempt(ctx, &domain.WebhookDelivery{WorkspaceKey: workspace, WebhookID: id})
+}
+
+// WebhookForAttempt reads the hook and the claim's current workspace key together.
+func (s *SQLiteStore) WebhookForAttempt(ctx context.Context, delivery *domain.WebhookDelivery) (domain.Webhook, error) {
+	id := delivery.WebhookID
 	var hook domain.Webhook
 	ctx, release, err := s.admitMetadataWork(ctx, 2<<20)
 	if err != nil {
@@ -107,10 +113,15 @@ func (s *SQLiteStore) WebhookForDelivery(ctx context.Context, workspace, id stri
 	}
 	var appUserID sql.NullString
 	var owner sql.NullString
-	err = s.db.QueryRowContext(ctx, `SELECT (SELECT workspace_id FROM workspace_states WHERE workspace_key=?),`+s.residentRecordBodyColumn()+`,(SELECT MIN(i.user_id) FROM application_installations i
+	key, args := "?", []any{delivery.WorkspaceKey}
+	if delivery.LeaseUntil != 0 {
+		key = `(SELECT workspace_key FROM webhook_deliveries WHERE id=? AND status='delivering' AND lease_until=? AND attempt=?)`
+		args = []any{delivery.ID, delivery.LeaseUntil, delivery.Attempt}
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT workspace_key,(SELECT workspace_id FROM workspace_states WHERE workspace_key=workspace_metadata_records.workspace_key),`+s.residentRecordBodyColumn()+`,(SELECT MIN(i.user_id) FROM application_installations i
 			WHERE i.workspace_key=workspace_metadata_records.workspace_key AND i.client_id=`+s.jsonText("workspace_metadata_records.data", "applicationClientId")+`
 			AND CAST(`+s.jsonText("i.data", "active")+` AS `+kind+`) IN ('true','1'))
-		FROM workspace_metadata_records WHERE workspace_key=? AND field='webhooks' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, workspace, id).Scan(&owner, &raw, &appUserID)
+		FROM workspace_metadata_records WHERE workspace_key=`+key+` AND field='webhooks' AND `+s.metadataRecordKeyEquals("record_key", "?"), append(args, id)...).Scan(&delivery.WorkspaceKey, &owner, &raw, &appUserID)
 	if err != nil {
 		return hook, err
 	}
