@@ -74,14 +74,14 @@ test('a run-token allowlist admits connector tools through external_*', () => {
 // Flow's /mcp answers a repeated write of a run with the first result when the call carries an Idempotency-Key
 // (api/cmd/server/mcp.go callMCPRunTool): each call of a run sends "<runId>:<callId>:<tool+arguments digest>".
 test('each call of a run carries its Idempotency-Key header, keyed by run, call id, tool and arguments', async () => {
-  const seen: { method: string; key?: string; meta?: unknown }[] = []
+  const seen: { method: string; key?: string; meta?: unknown; attempt?: string }[] = []
   const http = createServer((request, response) => {
     let body = ''
     request.on('data', chunk => { body += chunk })
     request.on('end', () => {
       if (request.method !== 'POST') { response.writeHead(405).end(); return }
       const message = JSON.parse(body)
-      seen.push({ method: message.method, key: request.headers['idempotency-key'] as string | undefined, meta: message.params?._meta })
+      seen.push({ method: message.method, key: request.headers['idempotency-key'] as string | undefined, meta: message.params?._meta, attempt: request.headers['flow-run-attempt'] as string | undefined })
       if (message.id === undefined) { response.writeHead(202).end(); return }
       const result = message.method === 'initialize'
         ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'flow', version: 'test' } }
@@ -93,7 +93,8 @@ test('each call of a run carries its Idempotency-Key header, keyed by run, call 
   })
   await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve))
   const port = (http.address() as { port: number }).port
-  const server = flowMcpServer(`http://127.0.0.1:${port}`, 'flowrun_test', { runId: 'agent_run_1' }) as any
+  const options = { runId: 'agent_run_1', attempt: 2 }
+  const server = flowMcpServer(`http://127.0.0.1:${port}`, 'flowrun_test', options) as any
   try {
     await server.connect()
     const context = newRunContext('s', 'file two bugs', [])
@@ -115,6 +116,7 @@ test('each call of a run carries its Idempotency-Key header, keyed by run, call 
     await server.callToolResult('get_issue', { id: 'DEV-1' })
     const calls = seen.filter(request => request.method === 'tools/call')
     assert.deepEqual(calls.map(call => call.key), [first['flow/idempotency-key'], second['flow/idempotency-key'], undefined])
+    assert.deepEqual(calls.map(call => call.attempt), ['2', '2', '2'])
     assert.match(calls[0].key!, /^agent_run_1:call_a:[0-9a-f]{16}$/)
     // The key is a header only: the call's _meta keeps what Flow reads (the approval) and nothing else.
     assert.equal(calls[0].meta, undefined)

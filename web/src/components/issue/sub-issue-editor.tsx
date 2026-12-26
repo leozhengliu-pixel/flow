@@ -77,14 +77,16 @@ export function SubIssueEditor({ parent, data, onCancel, onCreate }: { parent: I
     setSaving(true)
     try {
       await onCreate({ title: title.trim(), description: description?.markdown.trim() ?? '', stateId, priority, estimate: estimate >= 0 ? estimate : undefined, assigneeId: assigneeId || undefined, projectId: projectId || undefined, cycleId: cycleId || undefined, dueDate: dueDate || undefined, labelIds, attachments })
+    } catch {
+      // The create action already reported the error. Keep the draft editable.
     } finally { setSaving(false) }
   }
   return <form className="sub-issue-editor" onSubmit={event => { event.preventDefault(); void submit() }}>
     <div className="sub-issue-title-row">
       <PropertyMenu ariaLabel={`Change status. ${state.name} is selected`} compact label="Status" value={state.name} selectedId={stateId} icon={<StatusIcon state={state}/>} options={teamStates.map(item => ({ id: item.id, label: item.name, icon: <StatusIcon state={item}/> }))} onChange={setStateId} trigger={<StatusIcon state={state} size={14}/>} triggerClassName="sub-issue-status-trigger"/>
-      <IssueTitleEditor autoFocus value={title} onChange={setTitle} onEnter={() => focusEditorStart(descriptionEditorRef.current)} onSubmit={() => void submit()} className="sub-issue-title-editor"/>
+      <IssueTitleEditor readOnly={saving} autoFocus value={title} onChange={setTitle} onEnter={() => focusEditorStart(descriptionEditorRef.current)} onSubmit={() => void submit()} className="sub-issue-title-editor"/>
     </div>
-    <IssueDescriptionEditor users={data.users} value={description?.markdown ?? ''} state={description?.documentJSON} onChange={setDescription} onSubmit={() => void submit()} className="sub-issue-description-editor" editorRef={editor => { descriptionEditorRef.current = editor }}/>
+    <IssueDescriptionEditor readOnly={saving} users={data.users} value={description?.markdown ?? ''} state={description?.documentJSON} onChange={setDescription} onSubmit={() => void submit()} className="sub-issue-description-editor" editorRef={editor => { descriptionEditorRef.current = editor }}/>
     <div className="sub-issue-actions"><div className="sub-issue-properties">
       <button type="button" className="sub-issue-team" aria-label="Set team" disabled><TeamIcon team={parent.team} /><span data-i18n-ignore>{parent.team.key}</span></button>
       <PropertyMenu compact label="Priority" value={priority ? ['', 'Urgent', 'High', 'Medium', 'Low'][priority] : 'Priority'} selectedId={String(priority)} icon={<PriorityIcon priority={priority}/>} options={['No priority', 'Urgent', 'High', 'Medium', 'Low'].map((label, id) => ({ id: String(id), label, icon: <PriorityIcon priority={id}/> }))} onChange={id => setPriority(Number(id))}/>
@@ -94,7 +96,7 @@ export function SubIssueEditor({ parent, data, onCancel, onCreate }: { parent: I
       <PropertyMenu compact label="Cycle" value={cycle?.name ?? ''} valueIsEntityName={Boolean(cycle)} selectedId={cycleId} icon={<CycleIcon size={14}/>} options={[{ id: '', label: 'No cycle', icon: <CycleIcon noCycle size={14}/> }, ...cycles.map(item => ({ id: item.id, label: item.name, icon: <CycleIcon cycle={item} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(item.id)} size={14}/>, i18nIgnore: true }))]} onChange={setCycleId} trigger={cycle ? <><CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingCycleId} progress={cycleIssueProgress(cycle.id)} size={14}/><span data-i18n-ignore>{cycle.name}</span></> : <CycleIcon size={14}/>} triggerClassName="sub-issue-cycle-trigger" ariaLabel="Add to cycle"/>
       <SubIssueMoreMenu data={data} dueDate={dueDate} project={project} onDueDate={setDueDate} onProject={setProjectId}/>
       <button type="button" className="sub-issue-attach" aria-label="Attach images, files, or videos" title={attachments.length ? `${attachments.length} file${attachments.length === 1 ? '' : 's'} selected` : undefined} onClick={() => fileRef.current?.click()}><Paperclip/>{attachments.length > 0 && <span>{attachments.length}</span>}</button>
-      <input ref={fileRef} type="file" multiple hidden onChange={event => { setAttachments(Array.from(event.target.files ?? [])); event.target.value = '' }}/>
+      <input ref={fileRef} type="file" disabled={saving} multiple hidden onChange={event => { setAttachments(Array.from(event.target.files ?? [])); event.target.value = '' }}/>
     </div><button type="button" className="sub-issue-cancel" aria-label="Discard sub-issue" onClick={cancel}>Cancel</button><button type="submit" className="sub-issue-create" disabled={!title.trim() || saving}>{saving ? 'Creating…' : 'Create'}</button></div>
     <ExistingDraftDiscardDialog primary description="Confirm that you want to discard this draft." open={discardOpen} onCancel={() => setDiscardOpen(false)} onDiscard={() => { setDiscardOpen(false); onCancel() }}/>
   </form>

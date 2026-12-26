@@ -56,7 +56,7 @@ const workerChatMessagePrefix = "agent_message_run_"
 // Keys of a chat run: its rendered prompt (agent_run_keys) and its tool budget (agent_run_states).
 const (
 	workerChatContextKey = "chat:context"
-	workerChatBudgetKey  = "chat:budget"
+	workerChatBudgetKey  = store.AgentChatBudgetKey
 )
 
 // workerChatDeclined is the error of a held call the person rejected.
@@ -444,7 +444,7 @@ func (s *server) enqueueWorkerChatRun(ctx context.Context, run store.AgentRun, i
 	}
 	idempotency := ""
 	if copyFrom != "" {
-		idempotency = "chat-resume:" + copyFrom
+		idempotency = store.AgentChatResumePrefix + copyFrom
 	}
 	queued, _, err := s.store.EnqueueAgentRun(ctx, store.AgentRunInput{ID: run.ID, WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, Kind: store.AgentRunKindChat, IdempotencyKey: idempotency, Principal: run.Principal, Payload: payload})
 	return queued, err
@@ -1816,7 +1816,7 @@ func (s *server) workerChatRunOf(ctx context.Context, workspace, sessionID, mess
 }
 
 // stopWorkerChat stops the worker replies of a chat that are still being written; false when there are none.
-func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession, workspace string) bool {
+func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession, workspace string, replaced bool) bool {
 	stopped := false
 	for _, message := range session.Messages {
 		if message.Status != agentMessageStreaming || !workerChatMessage(message.ID) {
@@ -1832,11 +1832,22 @@ func (s *server) stopWorkerChat(ctx context.Context, session domain.AgentSession
 			continue
 		}
 		cancelWorkerRunCalls(run.ID)
-		if store.AgentRunHeld(canceled.Status) {
+		// Once the parent is canceled, no further continuation can queue from it.
+		if canceled.Status == store.AgentRunCanceled {
+			if latest, next, ok := s.workerChatRunOf(ctx, workspace, session.ID, message.ID); ok && latest.ID != run.ID && next.Resume != nil {
+				canceled, err = s.store.CancelAgentRun(ctx, latest.ID)
+				if err != nil {
+					continue
+				}
+				cancelWorkerRunCalls(latest.ID)
+				info = next
+			}
+		}
+		if replaced || store.AgentRunHeld(canceled.Status) {
 			// The worker stops within moments (cancel long-poll) and finishes the run canceled.
 			continue
 		}
-		_ = s.store.DeleteAgentSessionState(ctx, workspace, session.ID)
+		_ = s.store.DeleteCanceledChatState(ctx, canceled)
 		if reply, err := s.workerChatReplyFor(ctx, canceled, info); err == nil {
 			reply.finishFailure(ctx, "", agentReasonUserStop, true)
 		}
@@ -1941,8 +1952,7 @@ func (s *server) expireWorkerChatRun(ctx context.Context, run store.AgentRun, in
 			return false
 		}
 		if info.Resume != nil {
-			// The suspended run nobody resumed.
-			_ = s.store.DeleteAgentSessionState(ctx, run.WorkspaceKey, run.SessionID)
+			_ = s.store.DeleteCanceledChatState(ctx, canceled)
 		}
 		reply, err := s.workerChatReplyFor(ctx, canceled, info)
 		if err != nil {
@@ -2078,8 +2088,6 @@ func (s *server) recoverWorkerChatRun(ctx context.Context, run store.AgentRun, r
 		return true
 	}
 	if requeued {
-		// The new attempt starts over: its ledger and budget too (what was recorded was not written).
-		s.resetAgentRunState(ctx, run, workerChatBudgetKey, workerRunGuardKey)
 		reply.reset(ctx)
 		return true
 	}

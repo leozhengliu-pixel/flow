@@ -50,12 +50,14 @@ export function enqueueDocumentWrite<T>(id: string, write: () => Promise<T>): Pr
   return pending
 }
 
-const fieldSaves = new Map<string, () => void>()
+const fieldSaves = new Map<string, { cancel: () => void; pending: () => Promise<unknown> | undefined }>()
+export const hasScheduledSessionSave = (field: string) => fieldSaves.has(field)
 // The timer and sign-out share one save, including a save already in flight.
 export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0, field?: string) {
   let cancelled = false
   const send = sessionWrite(async () => { if (!cancelled) return save() })
   let pending: Promise<unknown> | undefined
+  const previous = !delay && field ? fieldSaves.get(field)?.pending() : undefined
   let warning: string | number | undefined
   const clear = () => {
     window.clearTimeout(timer)
@@ -63,7 +65,7 @@ export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0, fie
   }
   const flush = (): Promise<unknown> => {
     clear()
-    return pending ??= send().catch(error => {
+    return pending ??= (previous ? previous.catch(() => undefined).then(send) : send()).catch(error => {
       if (cancelled || !(error instanceof ApiError && error.status === 503)) throw error
       pending = undefined
       const t = document.documentElement.dataset.locale === 'zh-CN' ? translateToChinese : (text: string) => text
@@ -76,10 +78,10 @@ export function scheduleSessionSave(save: () => Promise<unknown>, delay = 0, fie
   const cancel = () => { cancelled = true; clear(); if (!pending) unregister() }
   const remove = registerSessionEditor(flush, cancel, undefined, () => true)
   const unregister = () => {
-    if (field && fieldSaves.get(field) === cancel) fieldSaves.delete(field)
+    if (field && fieldSaves.get(field)?.cancel === cancel) fieldSaves.delete(field)
     remove()
   }
-  if (field) { fieldSaves.get(field)?.(); fieldSaves.set(field, cancel) }
+  if (field) { fieldSaves.get(field)?.cancel(); fieldSaves.set(field, { cancel, pending: () => pending }) }
   const run = () => void flush().catch(() => undefined)
   const timer = delay ? window.setTimeout(run, delay) : undefined
   if (!delay) run()

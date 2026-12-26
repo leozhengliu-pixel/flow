@@ -278,7 +278,7 @@ func loopNextRun(t *testing.T, reload bool) {
 					return nil
 				})
 			default:
-				(&server{store: source}).setLoopNextRun(workspace, loopID, spec.next)
+				(&server{store: source}).setLoopNextRun(workspace, loopID, spec.next, nil)
 			}
 			peak := stopPeak()
 			t.Logf("reload=%t peak_work=%d", reload, peak)

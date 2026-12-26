@@ -20,7 +20,8 @@ func (s *server) skipUncoveredWorkspace(pass, workspace string, err error) bool 
 	if err == nil || s.store == nil || !s.store.BoundedMetadataEnabled() || !errors.Is(err, store.ErrBoundedMetadataCoverage) {
 		return false
 	}
-	_, logged := s.coverageLogs.LoadOrStore([2]string{pass, workspace}, true)
+	// Each marker needs its own identity for the workspace sweep.
+	_, logged := s.coverageLogs.LoadOrStore([2]string{pass, workspace}, new(true))
 	if !logged {
 		log.Printf("%s: skipping workspace=%s until it is covered: %v", pass, workspace, err)
 	}

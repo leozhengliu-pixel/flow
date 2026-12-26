@@ -5,8 +5,11 @@ import { Composer } from './composer'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ApiError } from '@/lib/api-client'
-import { announceSessionChange } from '@/lib/local-store-db'
-import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { logoutAccount } from '@/lib/api'
+import { registerSessionEditor, SESSION_FLUSH_BOUND_MS } from '@/lib/session-cache-registry'
+import { completeActionDialog, currentActionDialog } from '@/components/ui/action-dialog-service'
+import { announceSessionChange, localViewer } from '@/lib/local-store-db'
+import { resetDraftAutosaves, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { ClientStorage } from '@/lib/client-storage'
 import { composerDraftKey, readLocalComposerDrafts, readComposerDraft, clearComposerDraft } from '@/lib/composer-drafts'
 import { makeBootstrap, viewer } from '@/test/fixtures'
@@ -338,6 +341,57 @@ describe('comment draft autosave', () => {
     await tick()
     await settle()
     expect(readComposerDraft('comment', issueId, workspaceData.workspace.id)?.body).toBe(body)
+  })
+
+  it.each(['confirmed', 'unconfirmed'])('deletes only confirmed comment drafts during sign-out (%s)', async state => {
+    announceSessionChange(viewer.id)
+    const draft = seeded(issueId, 'ready')
+    let posted!: () => void
+    const onSubmit = vi.fn(() => new Promise<void>(resolve => { posted = resolve }))
+    const view = await mount(issueProps({ drafts: [draft], onSubmit }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+    expect(onSubmit).toHaveBeenCalledOnce()
+    let failSave!: () => void
+    const unregister = registerSessionEditor(() => new Promise<boolean>(resolve => { failSave = () => resolve(false) }), () => {})
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    const logout = logoutAccount()
+    try {
+      await tick()
+      expect(requests('delete')).toHaveLength(0)
+      expect(wasDiscardedDraft(draft.id)).toBe(false)
+      if (state === 'confirmed') posted()
+      await tick()
+      expect(wasDiscardedDraft(draft.id)).toBe(state === 'confirmed')
+      failSave()
+      await tick(SESSION_FLUSH_BOUND_MS - 1)
+      const earlyDialog = currentActionDialog()
+      for (const remove of unsettled('delete')) {
+        expect(localViewer).toBe(draft.userId)
+        await answer(remove)
+      }
+      await tick(1)
+      expect(currentActionDialog()?.title).toBe('Discard changes?')
+      completeActionDialog(true)
+      expect(await logout).toBeUndefined()
+      announceSessionChange('other')
+      if (state === 'unconfirmed') posted()
+      await tick()
+      expect.soft(wasDiscardedDraft(draft.id)).toBe(false)
+      view.unmount()
+      announceSessionChange(viewer.id)
+      vi.useRealTimers()
+      const reopened = await mount(issueProps({ drafts: recordsFor(issueId) }))
+      expect.soft(editor().getText()).toBe(state === 'confirmed' ? '' : draft.body)
+      reopened.unmount()
+      // A second device has only the server copy.
+      expect(recordsFor(issueId)).toEqual(state === 'confirmed' ? [] : [draft])
+      expect(requests('delete').map(request => request.id)).toEqual(state === 'confirmed' ? [draft.id] : [])
+      expect(earlyDialog).toBeUndefined()
+    } finally {
+      if (currentActionDialog()) completeActionDialog(false)
+      unregister()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('6. a failed send restores the body, its mention and its attachment, and keeps the one draft', async () => {

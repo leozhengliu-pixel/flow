@@ -81,6 +81,7 @@ export type SessionOptions = {
   flowToken?: string
   /** The Flow run this session runs: its /mcp calls carry Idempotency-Keys under it (flow-mcp.ts). */
   runId?: string
+  attempt?: number
   /** Run-token tool allowlist. */
   allowlist?: string[]
   maxTurns?: number
@@ -163,7 +164,7 @@ export class FlowAgentSession {
     }
     const watcher = this.elicitations
     this.mcp = options.mcpServers ?? [flowMcpServer(config.flowUrl, options.flowToken ?? config.flowToken, {
-      toolErrors: this.toolErrors, onConnectorCall: watcher ? () => watcher.begin() : undefined, serial: options.serialCalls, runId: options.runId,
+      toolErrors: this.toolErrors, onConnectorCall: watcher ? () => watcher.begin() : undefined, serial: options.serialCalls, runId: options.runId, attempt: options.attempt,
       inspectImage: options.inspectLoopAttachments ? (image, prompt, signal) => inspectModelImage(baseModel, config, options.sessionId, image, prompt, signal) : undefined,
     })]
     if (options.hostedWebSearch) this.hostedSearch = hostedWebSearchTool(config.protocol)
@@ -275,8 +276,10 @@ export class FlowAgentSession {
       if (approves(item, elicitation, context)) state.approve(item)
       else state.reject(item, { message: 'The user rejected this action; nothing was changed. Do not retry it unless the user asks again.' })
     }
-    await store.clear()
-    return this.execute(state, context, sink)
+    const outcome = await this.execute(state, context, sink)
+    // A further approval has already saved the next suspended turn.
+    if (outcome.status !== 'awaiting') await store.clear()
+    return outcome
   }
 
   /** Stop signal: aborts the model stream and any running tool call. */

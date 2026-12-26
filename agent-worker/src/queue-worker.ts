@@ -156,6 +156,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     sessionId: run.sessionId,
     flowToken: token,
     runId: run.id,
+    attempt: run.attempts,
     heldCalls: chat?.heldCalls ?? thread?.heldCalls,
     guard: async request => {
       if (loop && request.op === 'model') await poster?.drain()

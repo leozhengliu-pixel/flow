@@ -42,7 +42,7 @@ func (r *issueHotInputs) discussionUsers(ctx context.Context, references, recipi
 	// mention/existence directory without retaining unrelated user bodies.
 	if err := r.selectSlice(ctx, "users", func(metadataLogicalNode) (bool, error) {
 		return true, nil
-	}, "ID", "Email", "Name", "DisplayName"); err != nil {
+	}, "ID", "Email", "Name", "DisplayName", "Deleted"); err != nil {
 		return err
 	}
 	headers := r.data.Users

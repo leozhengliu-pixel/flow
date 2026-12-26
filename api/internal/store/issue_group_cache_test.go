@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,5 +141,69 @@ func TestIssueGroupCountsFollowWritesOnAnotherServer(t *testing.T) {
 				t.Fatalf("customer request kept revision %d (was %d): %v", after, before, err)
 			}
 		})
+	}
+}
+
+func TestIssueGroupCacheBytes(t *testing.T) {
+	var c issueGroupCountCache
+	now := time.Now()
+	for i, groups := range [][]IssueRecordGroup{
+		{{Value: strings.Repeat("x", 4<<20)}},
+		make([]IssueRecordGroup, 180000),
+	} {
+		key := [32]byte{byte(i)}
+		c.put(key, "ws", groups, now, 0)
+		if _, hit := c.get(key, now); hit {
+			t.Errorf("kept oversized answer %d", i)
+		}
+	}
+	projects := make([]IssueRecordGroup, 12000)
+	for i := range projects {
+		projects[i] = IssueRecordGroup{Value: fmt.Sprintf("project-%d", i), Count: int64(i + 1)}
+	}
+	c.put([32]byte{}, "ws", projects, now, 0)
+	if got, hit := c.get([32]byte{}, now); !hit || !slices.Equal(got, projects) {
+		t.Fatal("large project grouping missed")
+	}
+	large := []IssueRecordGroup{{Value: strings.Repeat("b", (4<<20)-512)}}
+	c.put([32]byte{1}, "ws", large, now.Add(-2*issueGroupCountTTL), 0)
+	for i := byte(2); i <= 4; i++ {
+		c.put([32]byte{i}, "ws", large, now, 0)
+	}
+	if _, kept := c.entries[[32]byte{1}]; kept {
+		t.Error("retained expired answer under byte pressure")
+	}
+	for _, i := range []byte{0, 2, 3, 4} {
+		if _, hit := c.get([32]byte{i}, now); !hit {
+			t.Errorf("lost live answer %d", i)
+		}
+	}
+	c.drop("ws")
+	groups := []IssueRecordGroup{{Value: strings.Repeat("a", 128<<10), Count: 7}}
+	for i := range 160 {
+		key := [32]byte{byte(i)}
+		c.put(key, "ws", groups, now, c.generation.Load())
+		if got, hit := c.get(key, now); !hit || !slices.Equal(got, groups) {
+			t.Fatal("lost ordinary answer")
+		}
+	}
+	if n := len(c.entries); n > 128 || n < 120 {
+		t.Errorf("retained %d 128 KiB answers under a 16 MiB budget", n)
+	}
+	c.drop("ws")
+	for i := range 100 {
+		for range 3 {
+			c.put([32]byte{byte(i)}, "live", groups, now, c.generation.Load())
+		}
+	}
+	if len(c.entries) != 100 {
+		t.Fatal("replacement or workspace drop did not return the charge")
+	}
+	later := now.Add(issueGroupCountTTL + time.Second)
+	for i := range 100 {
+		c.put([32]byte{byte(i + 100)}, "fresh", groups, later, c.generation.Load())
+	}
+	if len(c.entries) != 100 {
+		t.Fatal("expiry did not return the charge")
 	}
 }

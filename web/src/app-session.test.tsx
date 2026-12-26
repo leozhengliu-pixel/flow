@@ -2,6 +2,7 @@ import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as api from '@/lib/api'
+import { toast } from '@/lib/toast'
 import * as resume from '@/lib/local-store-resume'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
 import type { Editor } from '@tiptap/react'
@@ -119,7 +120,9 @@ it('stays on the page after cancelling and allows a second logout', async () => 
   } finally { unregister() }
 })
 
-it.each(['/workspace/settings/account/preferences', '/join/link', 'authentication policy', 'missing workspace'])('shows the Chinese logout question on %s', async path => {
+const logoutPages = ['/workspace/settings/account/preferences', '/join/link', 'authentication policy', 'missing workspace']
+
+async function openLogoutPage(path: string) {
   localStorage.setItem('flow:locale', 'zh-CN')
   if (path.startsWith('/')) await openPage(path)
   else {
@@ -130,6 +133,20 @@ it.each(['/workspace/settings/account/preferences', '/join/link', 'authenticatio
         : <OrganizationNotFound orgKey="missing"/>}</I18nProvider>)
     })
   }
+}
+
+it.each(logoutPages)('reports a failed logout in Chinese on %s', async path => {
+  await openLogoutPage(path)
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
+  vi.spyOn(api, 'logoutAccount').mockRejectedValueOnce(new ApiError('Unavailable', 503))
+  const button = screen.getByRole('button', { name: /Sign out|退出登录|使用其他方式登录/ })
+  await act(async () => { fireEvent.click(button) })
+  expect(notice).toHaveBeenCalledExactlyOnceWith('退出登录失败')
+  expect(button).toBeEnabled()
+})
+
+it.each(logoutPages)('shows the Chinese logout question on %s', async path => {
+  await openLogoutPage(path)
   render(<ActionDialogHost/>)
   const unregister = registerSessionEditor(async () => false, vi.fn())
   try {

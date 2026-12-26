@@ -11,6 +11,11 @@ const issueA = makeIssue({ id: 'issue-a', identifier: 'TST-10' })
 const issueB = makeIssue({ id: 'issue-b', identifier: 'TST-11' })
 
 describe('classifyRealtimeEvent', () => {
+  it.each(['workspace_member.erased', 'workspace_member.removed'])('refreshes both workspace views for anonymous %s', type => {
+    expect(classifyRealtimeEvent(event(type), true)).toEqual({ kind: 'metadata', visibility: true })
+    expect(classifyRealtimeEvent(event(type), false)).toEqual({ kind: 'resync' })
+  })
+
   it('patches self-contained issue events, including attachments and permission projections', () => {
     for (const [type, aggregateId] of [['issue.updated', 'issue-a'], ['issue.archived', 'issue-a'], ['attachment.created', 'issue-a'], ['issue.permissions_updated', 'issue-a']]) {
       expect(classifyRealtimeEvent(event(type, { aggregateId, payload: { entity: issueA } }), true), type).toEqual({ kind: 'patch' })

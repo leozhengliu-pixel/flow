@@ -1,7 +1,7 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Clock3, FilePenLine, GitPullRequest, Inbox, Mail, Menu, MessageCircleQuestion, MoreHorizontal, Plus, Trash2, UserRound, X } from 'lucide-react'
-import { useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -69,13 +69,14 @@ function relative(value: string) { const delta = Date.now() - new Date(value).ge
 
 function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onResume }: { data: BootstrapData; onOpenSidebar: () => void; onReload: () => Promise<void>; onNavigate: (path: string) => void; onResume: (draft: Draft) => void }) {
   const { t } = useI18n()
-  const clearLocalDraft = (draft: Draft) => {
-    if (draft.type === 'issue' && typeof draft.metadata?.teamId === 'string') clear(issueDraftPrefix(draft.userId, workspace.workspace.id) + draft.metadata.teamId)
-    if (draft.id.startsWith('local:') && (draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clear(composerDraftKey(draft.type, draft.resourceId, draft.userId, workspace.workspace.id))
-    forgetDraft(serverDraftId(draft))
+  const prepareDiscard = (draft: Draft) => {
+    let clear: (() => void) | undefined
+    if (draft.type === 'issue' && typeof draft.metadata?.teamId === 'string') clear = prepareClear(issueDraftPrefix(draft.userId, workspace.workspace.id) + draft.metadata.teamId)
+    if (draft.id.startsWith('local:') && (draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clear = prepareClear(composerDraftKey(draft.type, draft.resourceId, draft.userId, workspace.workspace.id))
+    return () => { clear?.(); forgetDraft(serverDraftId(draft)) }
   }
   const user = workspace.viewer.id
-  const { targets, sources, clear } = useMemo(() => {
+  const { targets, sources, prepareClear } = useMemo(() => {
     const targets = new Map(workspace.teams.map(team => [issueDraftPrefix(user) + team.id, issueDraftPrefix(user, workspace.workspace.id) + team.id]))
     for (const draft of readLocalComposerDrafts(user, '')) {
       const remote = draft.metadata?.remoteId
@@ -94,7 +95,14 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const drafts = [...loopDrafts, ...workspace.drafts.filter(item => item.userId === workspace.viewer.id && isVisibleDraft(item) && !(item.type === 'issue' && localTeamIds.has(typeof item.metadata?.teamId === 'string' ? item.metadata.teamId : '')) && !mirroredIds.has(item.id)), ...localDrafts, ...localComposerDrafts]
   const issues = useIssuesById(drafts.filter(draft => draft.type === 'issue' || draft.type === 'comment' && draft.metadata?.resourceType === 'issue').map(draft => draft.resourceId), workspace)
   const data = { ...workspace, issues: [...issues.values()] }
-  const [confirm, setConfirm] = useState<{ kind: 'one'; draft: Draft } | { kind: 'all' }>()
+  type Discard = { kind: 'one'; draft: Draft } | { kind: 'all' }
+  const [confirm, showConfirm] = useState<Discard & { cleanup: (() => void)[] }>()
+  // Capture the revisions as the cards appear, after any local migration and before a later click.
+  const displayed = useRef(new Map<Draft, () => void>())
+  useLayoutEffect(() => {
+    displayed.current = new Map(drafts.map(draft => [draft, prepareDiscard(draft)]))
+  })
+  const setConfirm = (next?: Discard) => showConfirm(next && { ...next, cleanup: (next.kind === 'one' ? [next.draft] : drafts).map(draft => displayed.current.get(draft)!) })
   const [deleting, setDeleting] = useState(false)
   const discard = async () => {
     if (!confirm) return
@@ -103,15 +111,14 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
       if (confirm.kind === 'all') {
         await deleteAllDrafts()
         await Promise.all(loopDrafts.map(item => deleteLoop(item.id)))
-        drafts.forEach(clearLocalDraft)
       } else {
         const remoteId = typeof confirm.draft.metadata?.remoteId === 'string' ? confirm.draft.metadata.remoteId : ''
         // Loop drafts are draft loops, not rows in the drafts table.
         if (confirm.draft.metadata?.loopDraft) await deleteLoop(confirm.draft.id)
         else if (!confirm.draft.id.startsWith('local:')) await deleteDraft(confirm.draft.id)
         else if (remoteId) await deleteDraft(remoteId)
-        clearLocalDraft(confirm.draft)
       }
+      confirm.cleanup.forEach(clear => clear())
       setConfirm(undefined)
       refreshAfterConfirmedWrite(onReload)
     } catch (error) {

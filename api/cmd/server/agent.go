@@ -561,6 +561,7 @@ func (s *server) replaceAgentSessionMessage(r *http.Request, id, messageID strin
 	input := map[string]any{"message": edit.Message, "attachments": edit.Attachments}
 	// Files of the replaced attachments and of the dropped later messages, removed once the edit is saved.
 	var removed []domain.AgentMessageAttachment
+	var replaced domain.AgentSession
 	err = s.mutateAgentConversation(r, id, "agent.message_updated", input, false, func(session *domain.AgentSession) (*domain.AgentActivity, error) {
 		removed = nil
 		for index := range session.Messages {
@@ -584,6 +585,7 @@ func (s *server) replaceAgentSessionMessage(r *http.Request, id, messageID strin
 				removed = slices.DeleteFunc(removed, func(item domain.AgentMessageAttachment) bool {
 					return slices.ContainsFunc(message.Attachments, func(kept domain.AgentMessageAttachment) bool { return kept.URL == item.URL })
 				})
+				replaced = domain.AgentSession{ID: session.ID, UserID: session.UserID, Messages: session.Messages[index+1:]}
 				session.Messages = session.Messages[:index+1]
 				session.UpdatedAt = time.Now().UTC()
 				session.LastReadAt = agentReadStamp(session.UpdatedAt)
@@ -595,6 +597,12 @@ func (s *server) replaceAgentSessionMessage(r *http.Request, id, messageID strin
 	if err != nil {
 		s.discardAgentUploads(r, attachments, err)
 		return err
+	}
+	s.stopWorkerChat(r.Context(), replaced, workspaceKey(r), true)
+	for _, old := range replaced.Messages {
+		if old.Status == agentMessageStreaming && !workerChatMessage(old.ID) && !s.stopAgentRun(workspaceKey(r), replaced.ID, old.ID) {
+			s.forwardAgentAnswer(r, agentForwardedAnswer{Kind: "stop", ID: old.ID, SessionID: replaced.ID, UserID: replaced.UserID})
+		}
 	}
 	s.deleteAgentAttachments(r.Context(), removed)
 	return nil

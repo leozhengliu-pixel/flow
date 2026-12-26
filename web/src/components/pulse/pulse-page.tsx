@@ -7,6 +7,7 @@ import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { currentWorkspaceKey } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
 import { confirmAction } from '@/components/ui/action-dialog-service'
 import { AddViewIcon, SidebarLeftIcon } from '@/components/ui/view-action-icons'
@@ -260,7 +261,11 @@ export function PulsePage(props: Props) {
         <PulseEmptyState copy={emptyCopy(tab, initiativesEnabled, t, phone)} onCreate={() => setComposerOpen(true)}/>
       ) : <PulseFeedList activeReply={replyRequest} containerRef={contentRef} data={data} feed={feed} handlers={handlers} onActivate={setActiveItemId} onCaughtUp={markTopReached} onHoverChange={changeHover} tab={tab} unsubscribedSources={unsubscribedSources}/>}
     </section>
-    <PulseComposer initiatives={initiativesEnabled ? data.initiatives : []} onCreateInitiative={async (id, input) => { const update = await props.onCreateInitiative(id, input); void feed.reload(); return update }} onCreateProject={async (id, input) => { const update = await props.onCreateProject(id, input); void feed.reload(); return update }} onOpenChange={setComposerOpen} onUploadInitiativeAttachment={props.onUploadInitiativeAttachment} onUploadProjectAttachment={props.onUploadProjectAttachment} open={composerOpen} projects={data.projects} users={data.users}/>
+    <PulseComposer initiatives={initiativesEnabled ? data.initiatives : []} projects={data.projects} users={data.users}
+      onCreateInitiative={props.onCreateInitiative} onCreateProject={props.onCreateProject}
+      onCreated={() => { if (currentWorkspaceKey() === workspaceKey) void feed.reload() }}
+      onUploadInitiativeAttachment={props.onUploadInitiativeAttachment} onUploadProjectAttachment={props.onUploadProjectAttachment}
+      open={composerOpen} onOpenChange={setComposerOpen}/>
   </main>
 }
 

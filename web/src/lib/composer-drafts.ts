@@ -33,6 +33,16 @@ function storedDraft<T extends { userId?: string; updatedAt?: string }>(key: str
   return userId && draft && !draft.userId && unchangedDraft(key, draft) ? { ...draft, userId } : undefined
 }
 
+// Author-scoped issue drafts survive expiry. Confirmed logout ends pending saves in every tab.
+const issueDraftSessionKey = 'flow:issue-draft-session'
+export const endIssueDraftSession = () => ClientStorage.remove(issueDraftSessionKey)
+export function issueDraftSession() {
+  const current = ClientStorage.getString(issueDraftSessionKey)
+  const id = current ?? crypto.randomUUID()
+  if (!current && !ClientStorage.setString(issueDraftSessionKey, id)) return
+  return () => ClientStorage.getString(issueDraftSessionKey) === id
+}
+
 export function composerDraftKey(type: ComposerDraftType, resourceId: string, userId: string, workspaceId: string) {
   return `${prefix}${scope(userId, workspaceId, 'workspace-id')}${type}:${resourceId}`
 }
@@ -54,12 +64,19 @@ function localDraft<T extends { updatedAt?: string; userId?: string }>(key: stri
   return { value, retire, clear: () => { ClientStorage.remove(key); retire() } }
 }
 
+export function draftCleanup(key: string, retire?: () => void, raw = ClientStorage.getString(key)) {
+  return () => {
+    if (raw && ClientStorage.getString(key) === raw) ClientStorage.remove(key)
+    retire?.()
+  }
+}
+
 export function draftSources(userId: string, targets: Map<string, string>) {
   const sources = new Map<string, string[]>()
   for (const [key, target] of targets) sources.set(target, [...(sources.get(target) ?? []), key])
-  const cleanup = new Map([...sources].map(([key, older]) => [key, key.startsWith(issueDraftPrefix(userId))
-    ? issueDraft(key).clear : localDraft(key, older, draft => draft.userId === userId).clear]))
-  return { targets, sources, clear: (key: string) => cleanup.has(key) ? cleanup.get(key)!() : ClientStorage.remove(key) }
+  const retire = new Map([...sources].map(([key, older]) => [key, key.startsWith(issueDraftPrefix(userId))
+    ? issueDraft(key).retire : localDraft(key, older, draft => draft.userId === userId).retire]))
+  return { targets, sources, prepareClear: (key: string) => draftCleanup(key, retire.get(key)) }
 }
 
 export function issueDraft<T extends { updatedAt?: string; userId?: string }>(key: string, resume = true) {

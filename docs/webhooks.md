@@ -407,7 +407,10 @@ A delivery fails when the endpoint cannot be reached, does not answer within
 5 seconds, or answers with a non-`2xx` status. A failed delivery is retried
 **after 1 minute, after 1 hour and after 6 hours** (4 attempts in total). Each
 attempt has a fresh `Flow-Timestamp`, `webhookTimestamp` and signature, and the
-same `Flow-Delivery`.
+same `Flow-Delivery`. A retry can reflect changes since the original event.
+Issue labels omit `issueCount` and deleted labels are removed, including
+in issues embedded in comment actions. For `IssueSLA`, erased creators and
+assignees appear as “Deleted user”.
 
 Deliveries are stored in the database before they are sent, so a restart or
 deploy does not lose queued retries, and any Flow instance can send them (an

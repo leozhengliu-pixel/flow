@@ -308,9 +308,14 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		return
 	}
 	chat, isChat := workerChatInfo(run)
-	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}, time.Now())
+	result := store.AgentRunResult{Attempt: run.Attempts, Status: input.Status, Error: input.Error, Usage: input.Usage}
+	if from, ok := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); ok && isChat && chat.Resume != nil {
+		result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
+	}
+	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, result, time.Now())
 	if err == nil && isChat {
-		s.settleWorkerChatRun(r.Context(), run, chat, input.Status, input.Error)
+		_ = s.store.DeleteCanceledChatState(r.Context(), run)
+		s.settleWorkerChatRun(r.Context(), run, chat, run.Status, input.Error)
 	}
 	if info, loop := workerLoopInfo(run); err == nil && loop && input.Status != store.AgentRunAwaiting {
 		// The loop run ends with its run (agent_worker_loop.go).
@@ -752,7 +757,7 @@ func (s *server) listAgentRunChanges(w http.ResponseWriter, r *http.Request, _ a
 }
 
 func (s *server) getAgentSessionState(w http.ResponseWriter, r *http.Request, _ agentRuntimeCaller, run store.AgentRun) {
-	state, err := s.store.AgentSessionStateFor(r.Context(), run.WorkspaceKey, run.SessionID)
+	state, err := s.store.AgentSessionStateForRun(r.Context(), run)
 	if errors.Is(err, store.ErrAgentRunNotFound) {
 		writeError(w, http.StatusNotFound, "the session has no stored state")
 		return

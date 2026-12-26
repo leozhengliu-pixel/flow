@@ -380,7 +380,8 @@ func (s *SQLiteStore) releaseMetadataLogicalSources() {
 		sources := residency.logical
 		residency.logical = nil
 		residency.mu.Unlock()
-		for _, source := range sources {
+		for workspace, source := range sources {
+			coldLabelCaches.Delete(coldLabelCacheKey{residency, workspace})
 			source.Release()
 		}
 	}

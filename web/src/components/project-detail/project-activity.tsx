@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -57,6 +58,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const latestBody = useLatestRef(body)
+  const latestDraftType = useLatestRef(draftType)
   const [commentData,setCommentData]=useState<Record<string,unknown>|undefined>(initialDraft?.metadata?.bodyData as Record<string,unknown>|undefined)
   const [health, setHealth] = useState<Project['health']>(typeof initialDraft?.metadata?.health === 'string' ? initialDraft.metadata.health as Project['health'] : project.health === 'noUpdate' ? 'onTrack' : project.health)
   const [saving, setSaving] = useState(false)
@@ -187,19 +189,20 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
 
   const submit = async () => {
     if (!body.trim() || saving || pendingUploads > 0) return
+    const owner = currentWriteSession()
     setSaving(true)
     const savedType = draftType
     // The draft leaves with the post: deleted after any save it has in flight, or handed back if the post fails.
     const sentDraft = draftAutosaves[savedType].detach()
     try {
-      if (composerMode === 'comment') await onCommentProject(project.id, body.trim(), commentData)
+      if (composerMode === 'comment') await sentDraft.trackPost(body.trim(), onCommentProject(project.id, body.trim(), commentData))
       else {
-        const update = await onCreateUpdate(project.id, { body: body.trim(), health })
-        for (const file of files) await onUploadProjectUpdateAttachment(project.id, update.id, file)
+        const update = await sentDraft.trackPost(body.trim(), onCreateUpdate(project.id, { body: body.trim(), health }))
+        for (let i = 0; i < files.length && !owner.aborted; i++) await onUploadProjectUpdateAttachment(project.id, update.id, files[i]).catch(() => undefined)
       }
-      void sentDraft.discard(body.trim())
+      if (owner.aborted) return
       setFiles([])
-      if (latestBody.current !== body) return
+      if (latestDraftType.current !== savedType || latestBody.current !== body) return
       setBody('')
       setCommentData(undefined)
       setEditorKey(key => key + 1)

@@ -82,6 +82,28 @@ describe('EmbeddedCustomerNeedForm', () => {
     expect(onCreated).toHaveBeenCalledWith(created)
   })
 
+  it('locks the confirmed customer during upload retries', async () => {
+    const onCreated = vi.fn()
+    const file = new File(['Note'], 'note.txt')
+    uploadCustomerRequestAttachment.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({ id: 'attached' })
+    renderForm({ data: makeBootstrap({ customers: data.customers }), initialCustomerId: 'c1', onCreated })
+    const picker = screen.getByRole('button', { name: 'Search customers' })
+    expect(picker).toBeEnabled()
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Request' }), created.body)
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [file] } })
+    const submit = screen.getByRole('button', { name: 'Create' })
+    fireEvent.click(submit)
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('Failed to save customer request'))
+    expect(uploadCustomerRequestAttachment).toHaveBeenCalledWith(created.id, file, 'workspace')
+    expect(onCreated).not.toHaveBeenCalled()
+    expect(picker).toHaveTextContent('Acme')
+    expect(picker).toBeDisabled()
+    fireEvent.click(submit)
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith({ ...created, attachments: [{ id: 'attached' }] }))
+    expect(createCustomerRequest).toHaveBeenCalledOnce()
+    expect(updateCustomerRequest).not.toHaveBeenCalled()
+  })
+
   it('creates a typed customer together with the request (deferred creation)', async () => {
     renderForm({ pendingCustomerName: 'Initech' })
     expect(screen.getByRole('button', { name: 'Search customers' })).toHaveTextContent('Initech')

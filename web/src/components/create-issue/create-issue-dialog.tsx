@@ -1,6 +1,7 @@
-import { issueDraft, issueDraftPrefix } from '@/lib/composer-drafts'
+import { draftCleanup, issueDraft, issueDraftPrefix, issueDraftSession } from '@/lib/composer-drafts'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
 import { agentsAvailable } from '@/lib/agent-members'
 import { ProjectGlyph } from '@/components/views/project-glyph'
@@ -24,7 +25,9 @@ import type { DescriptionSnapshot } from '@/components/issue/editor/editor-conte
 import { DueDateCommand } from '@/components/issue/due-date-picker'
 import styles from './create-issue-dialog.module.css'
 import { createDraft, createRelation, deleteDraft, fetchIssueSuggestionPreview, updateDraft, updateIssue } from '@/lib/api'
-import { currentWorkspaceKey } from '@/lib/api-client'
+import { currentWorkspaceKey, currentWriteSession, sessionWrite, singleReadAttempt } from '@/lib/api-client'
+import { toast } from '@/lib/toast'
+import { uploadCreatedIssueFiles } from '@/lib/issue-uploads'
 import { heldSnapshotWorkspace } from '@/lib/snapshot-write-gate'
 import { labelTeamScopeIds, labelsForResource, toggleGroupedLabelIds } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
@@ -84,6 +87,7 @@ export interface CreateIssueDialogProps {
   onOpenChange: (open: boolean) => void
   onCreate: (input: CreateIssueInput) => Promise<Issue>
   onCreateLabel?: (name: string, groupId?: string) => Promise<IssueLabel>
+  onUploadError?: (error: unknown) => void
   onUpload?: (issueId: string, file: File) => Promise<void>
   onDraftSaved?: (draft: Draft) => Promise<void> | void
   onDraftDeleted?: (draftId: string) => Promise<void> | void
@@ -125,9 +129,11 @@ type StatusRequest = { candidates: (string | undefined)[]; picked: boolean }
 function statusRequest(...candidates: (string | undefined)[]): StatusRequest { return { candidates, picked: false } }
 
 export function CreateIssueDialog(props: CreateIssueDialogProps) {
-  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id)} {...props}/>
+  const [opening, setOpening] = useState({ open: props.open, id: 0 })
+  if (opening.open !== props.open) setOpening({ open: props.open, id: opening.id + (props.open ? 1 : 0) })
+  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props}/>
 }
-function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, open }: CreateIssueDialogProps) {
+function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, onUploadError, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()
   const { t, locale } = useI18n()
   // "Auto-assign to self" (Settings › Preferences) is off by default, so a new issue starts unassigned.
@@ -186,12 +192,6 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const [expanded, setExpanded] = useState(initialExpanded)
   const [saving, setSaving] = useState(false)
   const [submissionHidden, setSubmissionHidden] = useState(false)
-  // A composer dismissed by its receipt stays mounted through the app's exit delay; reopening shows it again.
-  const [openSeen, setOpenSeen] = useState(open)
-  if (openSeen !== open) {
-    setOpenSeen(open)
-    if (open) setSubmissionHidden(false)
-  }
   const submitting = useRef(false)
   const [error, setError] = useState<string>()
   const [files, setFiles] = useState<File[]>([])
@@ -225,6 +225,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
   const initializedKeyRef = useRef('')
   const draftKey = `${issueDraftPrefix(data.viewer.id, data.workspace.id)}${teamId || data.teams[0]?.key || 'default'}`
   const resumeLocal = !!draftId?.startsWith('local:')
+  const resumedServerDraft = !!serverDraftId && serverDraftId === draftId
   const localDraft = useMemo(() => open ? issueDraft<StoredIssueDraft>(draftKey, resumeLocal) : undefined, [draftKey, open, resumeLocal])
   const hasDraftContent = Boolean(title.trim() || description?.markdown.trim() || files.length)
 
@@ -238,23 +239,33 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     return () => { active = false }
   }, [descriptionReady, open])
 
-  const owned = useRef<{ key: string; draft: StoredIssueDraft }>(undefined)
-  const scheduleDraft = useLocalDraftSave()
+  const owned = useRef<{ key: string; clear: () => void }>(undefined)
+  const editedSinceCreate = useRef<() => boolean>(undefined)
+  const scheduleDraft = useLocalDraftSave(issueDraftSession)
+  const clearLocalDraft = useCallback(() => {
+    scheduleDraft()
+    owned.current?.clear()
+    owned.current = undefined
+  }, [scheduleDraft])
   useEffect(() => {
+    if (editedSinceCreate.current?.() === false) return clearLocalDraft()
     const previous = owned.current
-    if (!localDraft || (draftId && !draftId.startsWith('local:')) || !hasDraftContent) return scheduleDraft()
-    const save = () => writeStoredDraft(draftKey, {
-      title, description, stateId, priority, estimate, assigneeId, projectId,
-      projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
-    }, localDraft.retire)
+    if (!localDraft || resumedServerDraft || !hasDraftContent) return scheduleDraft()
+    const save = () => {
+      // Moving to a team that has a draft keeps that draft. A new issue still replaces it.
+      if (previous && previous.key !== draftKey && issueDraft(draftKey, resumeLocal).value) return
+      return writeStoredDraft(draftKey, {
+        title, description, stateId, priority, estimate, assigneeId, projectId,
+        projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId,
+      }, localDraft.retire)
+    }
     if (!previous || previous.key === draftKey) return scheduleDraft(() => { owned.current = save() ?? previous })
     scheduleDraft()
     const moved = save()
     if (!moved) return
+    previous.clear()
     owned.current = moved
-    const original = issueDraft<StoredIssueDraft>(previous.key, resumeLocal)
-    if (JSON.stringify(original.value) === JSON.stringify(previous.draft)) original.clear()
-  }, [scheduleDraft, assigneeId, cycleId, description, draftId, draftKey, localDraft, resumeLocal, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
+  }, [clearLocalDraft, scheduleDraft, assigneeId, cycleId, description, resumedServerDraft, draftKey, localDraft, resumeLocal, dueDate, estimate, hasDraftContent, labelIds, priority, projectId, projectMilestoneId, recurrence, stateId, teamId, templateId, title])
 
   useEffect(() => {
     if (!open) {
@@ -268,7 +279,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     // A new issue action must always start clean. Drafts are restored only when
     // the user explicitly resumes one from the drafts page (local or remote).
     const draft = draftId?.startsWith('local:') ? localDraft?.value : null
-    if (draft) owned.current = { key: draftKey, draft }
+    if (draft && localDraft) owned.current = { key: draftKey, clear: draftCleanup(draftKey, localDraft.retire) }
     const remoteDraft = draftId && !draftId.startsWith('local:')
       ? data.drafts.find(item => item.id === draftId)
       : undefined
@@ -352,9 +363,11 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       return
     }
     const controller = new AbortController()
+    const signal = currentWriteSession(controller.signal)
     const timer = window.setTimeout(() => {
       setQuickSuggestionsLoading(true)
-      void fetchIssueSuggestionPreview(`${query}\n${description?.markdown ?? ''}`, teamId, controller.signal)
+      const preview = () => fetchIssueSuggestionPreview(`${query}\n${description?.markdown ?? ''}`, teamId, signal)
+      void sessionWrite(() => singleReadAttempt(signal, preview), signal)()
         .then(result => {
           if (!controller.signal.aborted) setQuickSuggestions(result.suggestions)
         })
@@ -489,19 +502,28 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     setExpanded(false)
   }
 
+  const draftSession = useRef<AbortSignal>(undefined)
+  useLayoutEffect(() => {
+    if (open) draftSession.current = currentWriteSession()
+    return () => { draftSession.current = undefined }
+  }, [open])
+  const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId }
+  const fields = { ...metadata, formValues, files }
+  const latest = useLatestRef(fields)
   const saveDraft = async () => {
     if (!hasDraftContent) return
-    const metadata = { title, description, stateId, priority, estimate, assigneeId, projectId, projectMilestoneId, cycleId, dueDate, labelIds, templateId, recurrence, teamId }
     setSaving(true)
     setError(undefined)
     try {
       const input = { type: 'issue', title: title || 'Untitled issue', body: description?.markdown ?? '', contentData: description?.document as Record<string,unknown>|undefined, metadata }
       const saved = serverDraftId ? await updateDraft(serverDraftId, input) : await createDraft(input)
+      if (!draftSession.current || draftSession.current.aborted) return
       setServerDraftId(saved.id)
       await onDraftSaved?.(saved)
-      scheduleDraft()
-      localDraft?.clear()
+      if (!draftSession.current || draftSession.current.aborted) return
       setConfirmOpen(false)
+      if (Object.entries(fields).some(([key, value]) => latest.current[key as keyof typeof fields] !== value)) return
+      clearLocalDraft()
       onOpenChange(false)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('Could not save draft'))
@@ -512,17 +534,25 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
 
   const discardDraft = async () => {
     scheduleDraft()
-    localDraft?.clear()
     if (serverDraftId) {
-      await deleteDraft(serverDraftId)
-      await onDraftDeleted?.(serverDraftId)
+      try {
+        await deleteDraft(serverDraftId)
+        if (!draftSession.current || draftSession.current.aborted) return
+        await onDraftDeleted?.(serverDraftId)
+        if (!draftSession.current || draftSession.current.aborted) return
+      } catch (failure) {
+        setDiscardConfirmOpen(false)
+        return setError(failure instanceof Error ? failure.message : t('Could not discard draft'))
+      }
     }
+    clearLocalDraft()
     setConfirmOpen(false)
     resetDraft()
     onOpenChange(false)
   }
 
   const submit = useCallback(async () => {
+    const edited = () => latest.current.title !== title || latest.current.description !== description || latest.current.formValues !== formValues
     const cleanTitle = title.trim()
     if (formTemplate) {
       const missing = missingRequiredFields(formTemplate.formFields ?? [], formValues, { title, priority, dueDate })
@@ -544,6 +574,7 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     setError(undefined)
     // Dismiss the modal for a held write so the workspace wait notice can take over.
     setSubmissionHidden(heldSnapshotWorkspace() === currentWorkspaceKey())
+    const session = currentWriteSession()
     let dismissed = false
     try {
       const issue = await onCreate({
@@ -567,17 +598,35 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
         parentId: initialContext?.parentId,
         createMore,
       })
-      if (initialContext?.related) await relateCreatedIssue(issue, initialContext.related)
-      const uploads = onUpload ? await Promise.allSettled(files.map(file => onUpload(issue.id, file))) : []
-      const failedUploads = uploads.filter(result => result.status === 'rejected').length
-      scheduleDraft()
-      localDraft?.clear()
-      if (serverDraftId) {
-        await deleteDraft(serverDraftId)
-        await onDraftDeleted?.(serverDraftId)
+      if (session.aborted) return
+      editedSinceCreate.current = edited
+      if (!edited()) clearLocalDraft()
+      if (initialContext?.related) {
+        try { await relateCreatedIssue(issue, initialContext.related, data.workspace.urlKey) }
+        catch { if (!session.aborted) toast.error(t('Could not add link')) }
+        if (session.aborted) return
       }
-      resetBody(createMore)
-      if (failedUploads) setError(t(failedUploads === 1 ? 'Issue created, but 1 attachment failed to upload' : 'Issue created, but {count} attachments failed to upload').replace('{count}', () => String(failedUploads)))
+      let uploadError: string | undefined
+      if (onUpload) await uploadCreatedIssueFiles(files, file => onUpload(issue.id, file), session, t, (message, errors) => {
+        uploadError = message
+        if (onUploadError) errors.forEach(onUploadError)
+        else toast.error(message)
+      })
+      if (session.aborted) return
+      if (serverDraftId) {
+        try {
+          await deleteDraft(serverDraftId, data.workspace.urlKey)
+          if (session.aborted) return
+          await onDraftDeleted?.(serverDraftId)
+        } catch { if (!session.aborted) toast.error(t('Could not discard draft')) }
+        if (session.aborted) return
+      }
+      if (!draftSession.current) return
+      setServerDraftId('')
+      const added = latest.current.files.filter(file => !files.includes(file))
+      if (!edited()) resetBody(createMore)
+      if (uploadError) setError(uploadError)
+      if (edited() || added.length) return setFiles(added)
       if (!createMore) {
         // The receipt ends the composer: remove it now, without the exit animation, and commit that on its own.
         // Closing re-renders the whole app, and the created toast flushes pending default updates synchronously,
@@ -589,11 +638,12 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t('Could not create issue'))
     } finally {
+      editedSinceCreate.current = undefined
       submitting.current = false
       if (!dismissed) setSubmissionHidden(false)
       setSaving(false)
     }
-  }, [scheduleDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, localDraft, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
+  }, [latest, clearLocalDraft, assigneeId, availableLabelIds, availableStates.length, createMore, data, t, initialContext?.parentId, initialContext?.related, cycleId, description, dueDate, estimate, files, formTemplate, formValues, labelIds, onCreate, onDraftDeleted, onOpenChange, onUpload, onUploadError, priority, projectId, projectMilestoneId, recurrence, saving, serverDraftId, stateId, teamId, templateId, title])
 
   const changeOpen = (next: boolean) => {
     if (!next && submitting.current) return
@@ -798,7 +848,12 @@ function DraftDialogFrame({ children, description, descriptionId, escapeLocked =
 
 function writeStoredDraft(key: string, draft: StoredIssueDraft, retire: () => void) {
   const value = { ...draft, updatedAt: new Date().toISOString() }
-  try { globalThis.localStorage.setItem(key, JSON.stringify(value)); retire(); return { key, draft: value } } catch { /* Draft persistence is best-effort in private browsing. */ }
+  try {
+    const raw = JSON.stringify(value)
+    globalThis.localStorage.setItem(key, raw)
+    retire()
+    return { key, clear: draftCleanup(key, undefined, raw) }
+  } catch { /* Draft persistence is best-effort in private browsing. */ }
 }
 
 function escapeHtml(value: string) { return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!) }
@@ -811,9 +866,9 @@ import { TemplateFormFill } from './template-form-fields'
 import { missingRequiredFields, templateFormDescription, type TemplateFormValues } from '@/lib/template-form'
 
 /** Links a newly created issue to the issue it was created from ("Create related"). */
-async function relateCreatedIssue(created: Issue, related: NonNullable<MyIssuesCreateContext['related']>) {
-  if (related.kind === 'parent') await updateIssue(related.issueId, { parentId: created.id })
-  else if (related.kind === 'blocked') await createRelation(related.issueId, 'blocks', created.id)
-  else if (related.kind === 'blocking') await createRelation(related.issueId, 'blocked_by', created.id)
-  else await createRelation(related.issueId, 'related', created.id)
+async function relateCreatedIssue(created: Issue, related: NonNullable<MyIssuesCreateContext['related']>, workspace: string) {
+  if (related.kind === 'parent') await updateIssue(related.issueId, { parentId: created.id }, workspace)
+  else if (related.kind === 'blocked') await createRelation(related.issueId, 'blocks', created.id, workspace)
+  else if (related.kind === 'blocking') await createRelation(related.issueId, 'blocked_by', created.id, workspace)
+  else await createRelation(related.issueId, 'related', created.id, workspace)
 }

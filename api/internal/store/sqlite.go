@@ -2506,6 +2506,13 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
+	// Failure records can commit independently of the workspace lock.
+	// Reserve the SQLite writer before rereading the webhook on retry.
+	if event != nil && (event.Type == "webhook.updated" || event.Type == "webhook.deleted") {
+		if err := tx.reserveInboxRetry(ctx); err != nil {
+			return err
+		}
+	}
 	attachment := event != nil && event.Type == "document.attachment_created"
 	authority, _ := ctx.Value(attachmentAuthorityKey{}).(attachmentAuthority)
 	journalPolicy := attachment && authority.epoch != "" && !strings.Contains(authority.epoch, ":revision:") && tx.dialect != "sqlite"

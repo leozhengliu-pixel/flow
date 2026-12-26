@@ -3,7 +3,7 @@
 # /etc/flow/config.yaml from a Kubernetes ConfigMap.
 #
 # Precedence: built-in default < this file < environment variable.
-# Every key is optional; leave a key out (or empty) to keep the default.
+# Omit a key or use YAML null to keep the default.
 # Unknown keys, wrong types and values outside the allowed set stop the
 # server at startup with the file, line and key. Secrets (passwords, API
 # keys, tokens, client secrets, database and Redis URLs) are refused here:

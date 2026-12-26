@@ -148,6 +148,23 @@ describe('entity patches', () => {
     expect(move(moved, 4, []).projects[1].resources).toEqual([])
   })
 
+  it('unlinks a moved document after a newer project rename', () => {
+    const source = project()
+    const destination = project({ id: 'other' })
+    const current = snapshot({ documents: [], projects: [source, destination] })
+    const document = doc({ projectIds: [source.id] })
+    const linked = apply(current, event('document.created', document.id, { entity: document }))
+    const renamed = apply(linked, event('project.updated', source.id, {
+      entity: { ...linked.projects[0], name: 'Renamed', updatedAt: '2026-11-03T00:00:00Z' },
+    }))
+    expect(renamed.projects[0].resources).toEqual([expect.objectContaining({ id: document.id })])
+    const moved = apply(renamed, event('document.updated', document.id, {
+      entity: doc({ version: 2, projectIds: [destination.id], updatedAt: '2026-11-02T00:00:00Z' }),
+    }))
+    expect(moved.projects[1].resources).toEqual([expect.objectContaining({ id: document.id })])
+    expect(moved.projects[0]).toMatchObject({ name: 'Renamed', resources: [] })
+  })
+
   it('keeps a project resource removed when a create event arrives late', () => {
     const current = snapshot({ documents: [], projects: [project({ resources: [], updatedAt: '2026-11-12T00:00:00Z' })] })
     const document = doc({ projectIds: [current.projects[0].id] })
@@ -234,6 +251,25 @@ describe('entity patches', () => {
     expect(next.projectRelations).toEqual([])
     expect(projectLabel.issueCount).toBe(2)
     expect(removeProject(next, 'gone')).toBe(next)
+  })
+
+  it('subtracts deleted projects once from paged label counts', () => {
+    const current = snapshot({
+      issueCollectionPaged: true,
+      labels: [{ ...projectLabel, issueCount: 7 }, label],
+      projects: [survivor, project({ id: 'gone', labelIds: ['plans', 'plans'] }), project({ id: 'old', archivedAt: '2026-11-01', labelIds: ['plans'] })],
+    })
+    const next = removeProject(current, 'gone')
+    expect(next.labels[0].issueCount).toBe(6)
+    expect(next.labels[1]).toBe(label)
+    expect(current.labels[0].issueCount).toBe(7)
+    expect(removeProject(next, 'gone')).toBe(next)
+    expect(removeProject(next, 'old').labels).toBe(next.labels)
+  })
+
+  it('refreshes counts when a delayed deletion carries a restored project', () => {
+    const restored = event('project.deleted', survivor.id, { entity: survivor })
+    expect(classifyRealtimeEvent(restored, true)).toEqual({ kind: 'entity', plan: { op: 'reload' } })
   })
 
   it('repairs stale label counts on repeated project deletion', () => {

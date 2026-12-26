@@ -169,6 +169,36 @@ test('a chat run starts from the conversation, suspends held calls in Flow and r
   assert.equal(saved, undefined, 'the resumed state is cleared')
 })
 
+test('a retry resumes the same approval after worker loss', async () => {
+  const ran: string[] = []
+  const held = tool<any>({ name: 'external_tag', description: 'Tag', strict: false, needsApproval: true,
+    parameters: { type: 'object', properties: {}, additionalProperties: true },
+    execute: async () => { ran.push('tag'); return 'Tagged.' },
+  })
+  const model = new ScriptedModel([
+    [functionCall('external_tag', {}, { callId: 'first' })],
+    [functionCall('external_tag', {}, { callId: 'next' })],
+    [assistantMessage('Tagged once.')],
+  ])
+  const worker = new FlowAgentWorker(config(), { model })
+  const sessionId = 'retry'
+  const session = () => worker.session({ sessionId, systemPrompt: 'test', tools: [held], mcpServers: [], history: new MemorySession(sessionId) })
+  const saved = () => worker.store.loadSuspended(sessionId)?.state
+  assert.equal((await session().send('Tag it')).status, 'awaiting')
+  const original = saved()
+  assert.ok(original)
+  const decisions = { first: 'rejected' }
+  // The worker stops at the first activity, before a tool or model call.
+  await assert.rejects(session().resumeWith(decisions, () => { throw new Error('worker lost') }), /worker lost/)
+  assert.equal(saved(), original)
+  assert.equal((await session().resumeWith(decisions)).status, 'awaiting')
+  assert.ok(saved() && saved() !== original)
+  assert.deepEqual(ran, [])
+  assert.equal((await session().resumeWith({ next: 'approved' })).status, 'response')
+  assert.deepEqual(ran, ['tag'])
+  assert.equal(saved(), undefined)
+})
+
 test('a spent tool budget withholds every tool from the last turn', async () => {
   const requests: GuardRequest[] = []
   const api = async (request: GuardRequest): Promise<GuardResponse> => {

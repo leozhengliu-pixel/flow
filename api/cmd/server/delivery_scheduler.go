@@ -107,9 +107,9 @@ func (s *server) pruneWorkspaceState() {
 func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	v := &s.workspaceVersions
 	pruneAbsent(&v.mu, &v.applied, absent, func(key string) { delete(v.applied, key) })
-	for key := range s.coverageLogs.Range {
+	for key, previous := range s.coverageLogs.Range {
 		if absent(key.([2]string)[1]) {
-			s.coverageLogs.Delete(key)
+			s.coverageLogs.CompareAndDelete(key, previous)
 		}
 	}
 	for _, entries := range []*sync.Map{&s.triageRecoveryCursor, &s.recurringNormalized} {
@@ -150,7 +150,18 @@ func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	// Active streams expire clients on heartbeat and publish the change.
 	h.mu.Lock()
 	keys := slices.Collect(maps.Keys(h.presence))
+	history := maps.Clone(h.history)
 	h.mu.Unlock()
+	for key, old := range history {
+		if len(old) > 0 && absent(key) {
+			h.mu.Lock()
+			if current := h.history[key]; len(current) == len(old) && &current[0] == &old[0] &&
+				h.order[key] == nil && len(h.subscribers[key]) == 0 && len(h.sockets[key]) == 0 {
+				h.clearReplayLocked(key)
+			}
+			h.mu.Unlock()
+		}
+	}
 	for _, key := range keys {
 		h.mu.Lock()
 		roster := h.presence[key]
@@ -164,6 +175,12 @@ func (s *server) pruneAbsentWorkspaceState(absent func(string) bool) {
 	}
 }
 
+func expireMemberDirectory(key, entry any, now time.Time) {
+	if now.Sub(entry.(*cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
+		memberDirectories.CompareAndDelete(key, entry)
+	}
+}
+
 func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	now := time.Now()
 	if last := s.workspaceLastSweep.Load(); now.Unix()-last >= 60 && s.workspaceLastSweep.CompareAndSwap(last, now.Unix()) {
@@ -171,9 +188,7 @@ func (s *server) runDeliverySchedulerTick(ctx context.Context) error {
 	}
 	s.applicationGrants.expire(now)
 	for key, entry := range memberDirectories.Range {
-		if now.Sub(entry.(cachedMemberDirectory).loadedAt) >= memberDirectoryTTL {
-			memberDirectories.Delete(key)
-		}
+		expireMemberDirectory(key, entry, now)
 	}
 	for key, at := range s.triageUpgrades.Range {
 		if now.Sub(at.(time.Time)) >= triageAIUpgradeRetry {
@@ -410,6 +425,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 	var snapshot domain.Bootstrap
 	var err error
 	if s.store.BoundedMetadataEnabled() {
+		selection.ScheduleMail = true
 		read, readErr := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
 		if readErr != nil {
 			return readErr
@@ -437,7 +453,7 @@ func (s *server) prepareDueNotificationDeliveries(ctx context.Context, key strin
 			delivery.Status, delivery.NextAttemptAt, delivery.UpdatedAt = "pending", nil, now
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrMetadataWorkBudget) {
 			return err
 		}
 	}

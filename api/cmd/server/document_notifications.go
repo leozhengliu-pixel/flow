@@ -114,7 +114,9 @@ type cachedMemberDirectory struct {
 	loadedAt  time.Time
 }
 
-var memberDirectories sync.Map // workspace id -> cachedMemberDirectory
+var memberDirectories sync.Map // workspace id -> *cachedMemberDirectory
+var memberDirectoryMu sync.Mutex
+var memberDirectoryOrder []string
 
 type memberDirectoryFreshEpochKey struct{}
 
@@ -157,7 +159,7 @@ func (s *server) memberDirectoryKey(workspaceID string) string {
 
 func cachedMemberDirectoryAt(key, epoch string) (memberDirectory, bool) {
 	if cached, ok := memberDirectories.Load(key); ok {
-		entry := cached.(cachedMemberDirectory)
+		entry := cached.(*cachedMemberDirectory)
 		if time.Since(entry.loadedAt) < memberDirectoryTTL && (epoch == "" || entry.directory.epoch == epoch) {
 			return entry.directory, true
 		}
@@ -194,7 +196,16 @@ func (s *server) memberDirectoryForWorkspace(ctx context.Context, workspaceID st
 	directory.loaded, directory.epoch = true, epoch
 	directory.populate(members, teamMembers)
 	if cacheable {
-		memberDirectories.Store(key, cachedMemberDirectory{directory: directory, loadedAt: time.Now()})
+		memberDirectoryMu.Lock()
+		if i := slices.Index(memberDirectoryOrder, key); i >= 0 {
+			memberDirectoryOrder = slices.Delete(memberDirectoryOrder, i, i+1)
+		} else if len(memberDirectoryOrder) == 256 {
+			memberDirectories.Delete(memberDirectoryOrder[0])
+			memberDirectoryOrder = memberDirectoryOrder[1:]
+		}
+		memberDirectoryOrder = append(memberDirectoryOrder, key)
+		memberDirectories.Store(key, &cachedMemberDirectory{directory: directory, loadedAt: time.Now()})
+		memberDirectoryMu.Unlock()
 	}
 	return directory
 }

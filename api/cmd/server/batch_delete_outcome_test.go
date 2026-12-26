@@ -227,6 +227,15 @@ func (remaining *batchPanicAfter) MarshalJSON() ([]byte, error) {
 }
 
 func TestAgentRunBatchDeletePanic(t *testing.T) {
+	checkAgentRunBatchDeletePanic(t, false)
+}
+
+func TestAgentRunBatchDeletePanicAfterParent(t *testing.T) {
+	checkAgentRunBatchDeletePanic(t, true)
+}
+
+func checkAgentRunBatchDeletePanic(t *testing.T, parentFirst bool) {
+	t.Helper()
 	repo, f := toolWaitDatabase(t)
 	ws := f.data.Workspace.URLKey
 	create := func(title string, parent *string) domain.Issue {
@@ -239,16 +248,24 @@ func TestAgentRunBatchDeletePanic(t *testing.T) {
 	s := &server{store: repo, uploadPath: t.TempDir()}
 	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
 	grant := batchDeleteGrant(t, s, actor)
+	ids := []any{child.Identifier, other.Identifier, parent.Identifier, "last"}
+	refusals := 2
+	want := map[string]string{child.Identifier: agentWriteSucceeded, other.Identifier: agentWriteFailed, parent.Identifier: agentWriteSucceeded}
+	if parentFirst {
+		ids = []any{parent.Identifier, other.Identifier, child.Identifier, child.ID}
+		refusals = 0
+		delete(want, other.Identifier)
+	}
 	attempts := 0
 	repo.SetWriteCommitForTesting(t, true, func() error {
 		attempts++
-		if attempts <= 2 {
+		if attempts <= refusals {
 			return errors.New("refused before commit")
 		}
 		return nil
 	}, nil, false)
 	r := httptest.NewRequestWithContext(mcpRouteContext(t.Context(), actor), http.MethodPost, "/mcp", nil)
-	remaining := batchPanicAfter(3)
+	remaining := batchPanicAfter(refusals + 1)
 	func() {
 		defer func() {
 			if got := recover(); got != "batch interrupted" {
@@ -256,23 +273,27 @@ func TestAgentRunBatchDeletePanic(t *testing.T) {
 			}
 		}()
 		_, _, _ = s.callAgentRunTool(r, grant, "delete_issue", map[string]any{
-			"ids": []any{child.Identifier, other.Identifier, parent.Identifier, "last"}, "__interrupt": &remaining,
+			"ids": ids, "__interrupt": &remaining,
 		})
 	}()
 	ledger, err := s.readAgentRunLedger(t.Context(), grant.run)
-	if err != nil || attempts != 3 || len(ledger.outcomes) != 3 {
+	if err != nil || attempts != refusals+1 || len(ledger.outcomes) != len(want) {
 		t.Fatalf("attempts=%d ledger=%v err=%v", attempts, ledger, err)
 	}
-	want := map[string]string{child.Identifier: agentWriteSucceeded, other.Identifier: agentWriteFailed, parent.Identifier: agentWriteSucceeded}
+	entries, err := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: grant.run.ID})
+	if err != nil || len(entries) != len(want) {
+		t.Fatalf("audit count=%d err=%v", len(entries), err)
+	}
 	for _, outcome := range ledger.outcomes {
 		if outcome.Status != want[outcome.Target] {
 			t.Errorf("unexpected outcome: %+v", outcome)
 		}
+		if parentFirst && !slices.ContainsFunc(entries, func(entry domain.AuditLogEntry) bool {
+			return entry.Metadata["target"] == outcome.Target && entry.Result == store.AuditResultSuccess
+		}) {
+			t.Errorf("missing successful audit for %s", outcome.Target)
+		}
 		delete(want, outcome.Target)
-	}
-	entries, err := repo.ListAuditEntries(t.Context(), f.data.Workspace.ID, store.AuditQuery{ResourceID: grant.run.ID})
-	if err != nil || len(entries) != 3 {
-		t.Fatalf("audit count=%d err=%v", len(entries), err)
 	}
 }
 

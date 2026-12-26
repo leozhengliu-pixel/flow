@@ -359,6 +359,7 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 				if err == nil && json.Unmarshal(cached, &result) == nil {
 					if err := s.checkHTTPCreateReplay(r, workspace, policy, result); err != nil {
 						if replayLookupUnavailable(err) {
+							setStoreRetryAfter(w, err, max(time.Second, storeReadRetryAfter(err)))
 							writeError(w, http.StatusServiceUnavailable, databaseUnavailableMessage)
 							return
 						}

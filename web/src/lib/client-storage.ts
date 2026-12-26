@@ -272,11 +272,12 @@ export class ClientStorage {
    * Logout cleanup: drop prefs/drafts while keeping parity auth shell keys.
    * User-scoped `p_{userId}_*` keys are also cleared (they are non-auth prefs).
    */
-  static clearAllNonAuthData(viewerId?: string): void {
+  static clearAllNonAuthData(viewerId?: string, issueDraftOwnerPrefix?: string): void {
     const keepLocal = new Set<string>([...CLIENT_STORAGE_AUTH_LOCAL_KEYS, ...CLIENT_STORAGE_DEVICE_PREFERENCE_KEYS])
     const keepSession = new Set<string>(CLIENT_STORAGE_AUTH_SESSION_KEYS)
     this.removeAllWithCondition(key => {
       if (key.startsWith(codingQueuePrefix)) return !viewerId || (this.codingQueueOwner(key) ?? viewerId) === viewerId
+      if (issueDraftOwnerPrefix && key.startsWith('flow:issue-draft:') && !key.startsWith(issueDraftOwnerPrefix)) return false
       if (key === 'flow:title-recovery-order' || key.startsWith('flow:title-recovery:')) return false
       if (/^flow:(issue-draft:[^:]+:(?!workspace:)|composer-draft:owner:[^:]+:(?!workspace-id:))/.test(key)) return false
       if (key === 'flow:legacy-draft-owner' || (/^flow:(issue-draft:|composer-draft:owner:)/.test(key) && this.get<{ migrated?: boolean }>(key)?.migrated)) return false

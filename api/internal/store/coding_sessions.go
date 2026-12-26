@@ -638,6 +638,10 @@ func (s *SQLiteStore) EnqueueCodingInbox(ctx context.Context, workspaceKey, sess
 	}
 	turnID := codingInboxTurnID(payload)
 	for attempt := 0; attempt < 8; attempt++ {
+		var seq int64
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0)+1 FROM coding_session_inbox WHERE session_id=?`, sessionID).Scan(&seq); err != nil {
+			return 0, err
+		}
 		// A turn is enqueued once per Turn.ID (retried webhooks, trigger
 		// redeliveries): the existing item's seq is returned. Two concurrent
 		// inserts collide on the seq primary key, and the retry sees the winner.
@@ -645,10 +649,6 @@ func (s *SQLiteStore) EnqueueCodingInbox(ctx context.Context, workspaceKey, sess
 			if seq, found, err := s.codingInboxTurnSeq(ctx, sessionID, kind, turnID); err != nil || found {
 				return seq, err
 			}
-		}
-		var seq int64
-		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0)+1 FROM coding_session_inbox WHERE session_id=?`, sessionID).Scan(&seq); err != nil {
-			return 0, err
 		}
 		_, err := s.db.ExecContext(ctx, `INSERT INTO coding_session_inbox(session_id,seq,workspace_key,kind,payload,created_at,delivered_at) VALUES(?,?,?,?,?,?,0)`, sessionID, seq, workspaceKey, kind, payload, millis(time.Now()))
 		if err == nil {

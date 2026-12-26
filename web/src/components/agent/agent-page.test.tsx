@@ -231,7 +231,7 @@ describe('agent page composer', () => {
       render(<I18nProvider><AgentPage chatSlug="live" data={makeBootstrap({ agentSessions: [{ ...liveSession, messages: liveSession.messages.slice(0, 1) }], agentSkills: [] })} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
       expect(await screen.findByText(/Cycles are time boxes/)).toBeVisible()
       await userEvent.click(screen.getByRole('button', { name: 'Stop responding' }))
-      expect(api.stopAgentSession).toHaveBeenCalledWith('session-live')
+      expect(api.stopAgentSession).toHaveBeenCalledWith('session-live', 'a')
     } finally {
       clearLiveAgentSession('session-live')
     }
@@ -302,7 +302,7 @@ describe('agent page composer', () => {
     expect(await screen.findByRole('button', { name: 'Approve tool' })).toBeEnabled()
     expect(screen.getByRole('region', { name: 'Local tools requests information' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Stop responding' }))
-    expect(api.stopAgentSession).toHaveBeenCalledWith('session-live')
+    expect(api.stopAgentSession).toHaveBeenCalledWith('session-live', 'a')
     // The floating chat answered the approval and the question; the realtime push shows it here at once.
     const finished = finishedReplySession(running)
     act(() => pushAgentSession(finished))

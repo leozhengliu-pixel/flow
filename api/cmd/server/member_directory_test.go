@@ -89,9 +89,9 @@ func TestMemberDirectoryDifferential(t *testing.T) {
 			if !ok {
 				t.Fatal("owned cache entry disappeared")
 			}
-			entry := cached.(cachedMemberDirectory)
+			entry := *cached.(*cachedMemberDirectory)
 			entry.loadedAt = time.Now().Add(-2 * memberDirectoryTTL)
-			memberDirectories.Store(key, entry)
+			memberDirectories.Store(key, &entry)
 		}
 		after := compare(t.Context(), workspace)
 		if _, ok := after.users[target]; ok || after.roles[target] != "" {
@@ -175,5 +175,36 @@ func TestMemberDirectoryAllocationSample(t *testing.T) {
 			runtime.ReadMemStats(&after)
 			t.Logf("bounded=%t cached-directory allocs/op=%.0f bytes/op=%d", source == view, allocations, (after.TotalAlloc-before.TotalAlloc)/20)
 		}
+	}
+}
+
+func TestMemberDirectoryEntryLimit(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t)}
+	prefix := idgen.New("directory-")
+	for i := range 257 {
+		id := fmt.Sprintf("%s%d", prefix, i)
+		key := s.memberDirectoryKey(id)
+		defer memberDirectories.Delete(key)
+		if directory := s.memberDirectoryForWorkspace(t.Context(), id, false); !directory.loaded {
+			t.Fatal("directory did not load")
+		}
+		if _, hit := cachedMemberDirectoryAt(key, ""); !hit {
+			t.Fatal("fresh directory missed")
+		}
+		if _, hit := cachedMemberDirectoryAt(key, "previous"); hit {
+			t.Fatal("directory hit across epochs")
+		}
+	}
+	if _, hit := cachedMemberDirectoryAt(s.memberDirectoryKey(prefix+"0"), ""); hit {
+		t.Error("oldest directory still cached")
+	}
+	count := 0
+	for key := range memberDirectories.Range {
+		if strings.HasPrefix(key.(string), s.memberDirectoryKey(prefix)) {
+			count++
+		}
+	}
+	if count != 256 {
+		t.Fatalf("kept %d fresh directories", count)
 	}
 }

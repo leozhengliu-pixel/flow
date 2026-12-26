@@ -211,6 +211,7 @@ import { LoadingContainer } from "@/components/ui/loading-caret";
 import { OrganizationNotFound } from "@/components/workspace/organization-not-found";
 import { confirmAction } from "@/components/ui/action-dialog-service";
 import { toast } from "@/lib/toast";
+import { uploadCreatedIssueFiles } from "@/lib/issue-uploads";
 import { toastInitiativeCreated, toastIssueCreated, toastIssueCreatedInPlace, toastProjectCreated } from "@/lib/created-toasts";
 import type {
   ProjectCreateInput,
@@ -402,7 +403,7 @@ import { queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-o
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
 import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
-import { cancelPendingReads, currentReadSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
+import { cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { deferViewerDrafts, loadViewerDrafts, pendingViewerDrafts } from '@/lib/viewer-drafts'
 import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstrap, loadOpenResourceDocument, loadResourceDocument, loadResourceComments, openResourceDocumentMissing, refreshResourceDocument, refreshResourceDocumentBaseline, resourceSyncSurface, resourceTrashedDocument, resourceWindowStale } from '@/lib/resource-window-adapters'
@@ -898,7 +899,25 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       useState<string>(),
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
+  const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
   const createPresent = useExitPresence(createOpen);
+  const changeCreateOpen = useCallback((open: boolean) => {
+    setCreateOpen(open);
+    if (open) return;
+    setCreateExpanded(false);
+    setCreateDraftId(undefined);
+    setCreateContext(undefined);
+    setCreateTeamId(undefined);
+    setCreateProjectId(undefined);
+    setCreateProjectMilestoneId(undefined);
+  }, [setCreateOpen]);
+  useLayoutEffect(() => {
+    if (session?.user.id) return () => {
+      changeCreateOpen(false);
+      setCreateStateId(undefined);
+      createStateRef.current = undefined;
+    };
+  }, [changeCreateOpen, requestedWorkspaceKey, session?.user.id]);
   const openCreateIssue = useCallback(
     (contextOrState?: MyIssuesCreateContext | string, options?: { expanded?: boolean }) => {
       if (isCreateOpen()) return;
@@ -934,8 +953,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     at: 0,
   });
   const recordedResource = useRef("");
-  const requestedWorkspaceKey =
-    "workspaceSlug" in route ? route.workspaceSlug : "";
   const loadedWorkspaceKey = data?.workspace.urlKey;
   useEffect(() => {
     // Warm the composer during bootstrap, before the keyboard shortcut can open it.
@@ -1091,6 +1108,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (logout.current) return logout.current;
     const pending = logout.current = logoutAccount(endSession).then(result => {
       if (result !== false) navigateTo('/login', { replace: true });
+    }, () => {
+      toast.error(translateTitle("Could not log out"));
     });
     const clear = () => { logout.current = undefined; };
     pending.then(clear, clear);
@@ -3104,6 +3123,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener(CREATE_ISSUE_INLINE_EVENT, listener);
     return () => window.removeEventListener(CREATE_ISSUE_INLINE_EVENT, listener);
   }, []);
+  const uploadSubIssueFiles = (id: string, files: File[], owner: AbortSignal) =>
+    uploadCreatedIssueFiles(files, file => uploadAttachment(id, file, { workspace: loadedWorkspaceKey }), owner, translateTitle);
   const addSubIssue = async (input: {
     title: string;
     description: string;
@@ -3117,15 +3138,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     attachments: File[];
   }) => {
     if (!data || !selectedIssue) return;
+    const owner = currentWriteSession();
     const { attachments, ...fields } = input;
-    const child = await createIssue({
+    const child = await run(() => createIssue({
       ...fields,
       teamId: selectedIssue.team.id,
       parentId: selectedIssue.id,
-    });
-    const uploaded = await Promise.all(
-      attachments.map((file) => uploadAttachment(child.id, file)),
-    );
+    }), "Could not create sub-issue");
+    if (owner.aborted) return;
+    const uploaded = await uploadSubIssueFiles(child.id, attachments, owner);
+    if (owner.aborted) return;
     const complete = { ...child, attachments: [...(child.attachments ?? []), ...uploaded] };
     setData((current) =>
       current
@@ -3612,6 +3634,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       attachments: File[];
     },
   ) => {
+    const owner = currentWriteSession();
     const { attachments, ...fields } = input;
     const child = await run(
       () =>
@@ -3622,9 +3645,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }),
       "Could not create sub-issue",
     );
-    const uploaded = await Promise.all(
-      attachments.map((file) => uploadAttachment(child.id, file)),
-    );
+    if (owner.aborted) return;
+    const uploaded = await uploadSubIssueFiles(child.id, attachments, owner);
+    if (owner.aborted) return;
     const complete = { ...child, attachments: [...(child.attachments ?? []), ...uploaded] };
     setData((current) =>
       current
@@ -3978,10 +4001,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       health?: Project["health"];
     },
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => createInitiativeUpdate(id, input),
       "Could not post initiative update",
     );
+    if (owner.aborted) return update;
     setData((current) =>
       current
         ? {
@@ -4281,11 +4306,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateId: string,
     file: File,
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
-      () => uploadInitiativeUpdateAttachment(initiativeId, updateId, file),
+      () => uploadInitiativeUpdateAttachment(initiativeId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
-    replaceInitiativeUpdate(initiativeId, update);
+    if (!owner.aborted) replaceInitiativeUpdate(initiativeId, update);
     return update;
   };
   const addProjectUpdate = async (
@@ -4296,10 +4322,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       health?: Project["health"];
     },
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
       () => createProjectUpdate(id, input),
       "Could not post project update",
     );
+    if (owner.aborted) return update;
     setData((current) =>
       current
         ? {
@@ -4432,11 +4460,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateId: string,
     file: File,
   ) => {
+    const owner = currentWriteSession();
     const update = await run(
-      () => uploadProjectUpdateAttachment(projectId, updateId, file),
+      () => uploadProjectUpdateAttachment(projectId, updateId, file, loadedWorkspaceKey),
       "Could not upload update attachment",
     );
-    replaceProjectUpdate(projectId, update);
+    if (!owner.aborted) replaceProjectUpdate(projectId, update);
     return update;
   };
   const removeProjectUpdateAttachment = async (
@@ -5296,6 +5325,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           onClose();
         }}
         onCreateSubIssue={async (input) => {
+          const owner = currentWriteSession();
           const { attachments, ...fields } = input;
           const child = await run(
             () =>
@@ -5306,9 +5336,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               }),
             "Could not create sub-issue",
           );
-          const uploaded = await Promise.all(
-            attachments.map((file) => uploadAttachment(child.id, file)),
-          );
+          if (owner.aborted) return;
+          const uploaded = await uploadSubIssueFiles(child.id, attachments, owner);
+          if (owner.aborted) return;
           const complete = { ...child, attachments: [...(child.attachments ?? []), ...uploaded] };
           setData((current) =>
             current
@@ -8552,27 +8582,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 ? undefined
                 : new URLSearchParams(location.search).get("template") ?? undefined
             }
-            onOpenChange={(open) => {
-              setCreateOpen(open);
-              if (!open) {
-                setCreateExpanded(false);
-                setCreateDraftId(undefined);
-                setCreateContext(undefined);
-                setCreateTeamId(undefined);
-                setCreateProjectId(undefined);
-                setCreateProjectMilestoneId(undefined);
-              }
-            }}
+            onOpenChange={changeCreateOpen}
             data={data}
             onCreate={addIssue}
             onCreateLabel={addIssueLabel}
             onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
             onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
+            onUploadError={error => toast.error("Could not upload attachment", { description: error instanceof Error ? error.message : undefined })}
             onUpload={async (issueId, file) => {
-              const attachment = await run(
-                () => uploadAttachment(issueId, file),
-                "Could not upload attachment",
-              );
+              const owner = currentWriteSession();
+              const attachment = await uploadAttachment(issueId, file, { workspace: data.workspace.urlKey });
+              if (owner.aborted) return;
               updateIssueAttachments(issueId, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
               refreshAfterConfirmedWrite(async () => replaceIssue(await fetchIssueRecord(issueId, undefined, data.workspace.urlKey)));
             }}

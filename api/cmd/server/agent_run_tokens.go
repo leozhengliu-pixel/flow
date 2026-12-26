@@ -289,6 +289,11 @@ func (batch *batchDeleteResult) recordAgentOutcomes(name string) {
 	}
 	// An interrupted batch may not have built its receipt yet.
 	batch.resolveIssueRefusals()
+	for _, id := range batch.requested {
+		if !slices.Contains(batch.unconfirmed, id) {
+			batch.alreadyDeleted(id)
+		}
+	}
 	for _, item := range batch.items {
 		raw, _ := json.Marshal(item)
 		batch.record(agentWriteOutcomeFor(name, domain.AgentToolCall{Result: raw}, agentWriteSucceeded, ""))

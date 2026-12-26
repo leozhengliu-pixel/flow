@@ -1,5 +1,5 @@
 import { onLocalStoreSessionEnd } from '@/lib/local-store-db'
-import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { beginSessionFlush, clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -128,6 +128,65 @@ describe('new pipeline form', () => {
 })
 
 describe('pipeline settings', () => {
+  it('keeps a pipeline name typed during a rename refresh', async () => {
+    const data = dataFor('admin')
+    const pipeline = pipelineFor([])
+    const renamed = { ...pipeline, name: 'First' }
+    const onChanged = vi.fn().mockResolvedValue(undefined)
+    api.updateReleasePipeline.mockResolvedValueOnce(renamed).mockResolvedValueOnce({ ...pipeline, name: 'Second' })
+    const view = renderEditor(data, { ...pipeline, name: 'Cached' }, { onChanged })
+    const refresh = (current: ReleasePipeline) => view.rerender(<MemoryRouter><I18nProvider><PipelineEditorPage data={data} pipeline={current} onChanged={onChanged} onCancel={vi.fn()} onSaved={vi.fn()}/></I18nProvider></MemoryRouter>)
+    const name = screen.getByLabelText('Name')
+    refresh(pipeline)
+    expect(name).toHaveValue(pipeline.name)
+    fireEvent.change(name, { target: { value: 'First' } })
+    fireEvent.blur(name)
+    await waitFor(() => expect(onChanged).toHaveBeenCalledOnce())
+    fireEvent.change(name, { target: { value: 'Second' } })
+    refresh(renamed)
+    expect(name).toHaveValue('Second')
+    fireEvent.blur(name)
+    await waitFor(() => expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: 'Second' }]))
+  })
+
+  it('saves a restored pipeline name before refresh', async () => {
+    const pipeline = pipelineFor([])
+    const onChanged = vi.fn(() => new Promise<void>(() => {}))
+    api.updateReleasePipeline.mockResolvedValueOnce({ ...pipeline, name: 'First' }).mockResolvedValueOnce(pipeline)
+    renderEditor(dataFor('admin'), pipeline, { onChanged })
+    const name = screen.getByLabelText('Name')
+    const rename = (value: string) => act(async () => {
+      fireEvent.change(name, { target: { value } })
+      fireEvent.blur(name)
+    })
+    await rename('First')
+    expect(onChanged).toHaveBeenCalledOnce()
+    await rename(pipeline.name)
+    expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: pipeline.name }])
+  })
+
+  it('saves the restored pipeline name before sign-out', async () => {
+    const pipeline = pipelineFor([])
+    let confirm!: () => void
+    api.updateReleasePipeline.mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve({ ...pipeline, name: 'First' }) }))
+      .mockResolvedValueOnce(pipeline)
+    renderEditor(dataFor('admin'), pipeline)
+    const name = screen.getByLabelText('Name')
+    const rename = (value: string) => {
+      fireEvent.change(name, { target: { value } })
+      fireEvent.blur(name)
+    }
+    await act(async () => rename('First'))
+    expect(api.updateReleasePipeline).toHaveBeenCalledWith(pipeline.id, { name: 'First' }, 'workspace')
+    await act(async () => rename(pipeline.name))
+    const logout = beginSessionFlush()
+    try {
+      expect(api.updateReleasePipeline).toHaveBeenCalledOnce()
+      await act(async () => { confirm(); expect(await logout.saved).toBe(true) })
+      expect(api.updateReleasePipeline.mock.calls.map(call => call[1])).toEqual([{ name: 'First' }, { name: pipeline.name }])
+    } finally { logout.release() }
+  })
+
   it('drops a superseded pipeline retry', async () => {
     const data = dataFor('admin')
     const stop = onLocalStoreSessionEnd(vi.fn(), () => data.viewer.id)

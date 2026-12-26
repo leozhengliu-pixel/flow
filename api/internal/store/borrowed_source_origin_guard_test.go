@@ -220,11 +220,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "c86b028214bbbfd44f0198d62442e8b1d427ce7daa7f9438559eed2892abc1ff",
+		"../../cmd/server/advanced_features.go": "4465175d93d63d4c26406e495139c998b83fb765bd7f3575494c1e3ea1975b10",
 		"../../cmd/server/loop_settings.go":     "0ba113d212c8ec1821641ec5c8f2b9aa2d70cc209c011f6c8735f808ec8558c7",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "ddd15037e7b396e81c50d3666cd1939eabba451cba7b4165aff68064d60f6483",
+		"../../cmd/server/main.go":               "66b1940dfd95818e65cc24cb573a14417b62f81d53ecc8d6f96838399077cbd3",
 		"../../cmd/server/notification_state.go": "4138d523953553f06faf7930e9162a45ef943c6de4345a3a8ce9127e3ec41e9d",
 		"../../cmd/server/personal_data.go":      "747bc7a31dc03e28286a6e0a89e348171113afdefc9ad0a865670c96db372a29",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -252,7 +252,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "16662c813a4b8df9434bf3a5373168d07dedffe8bf535f7de720d9bd98eb62d5",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "e97823286b54dcbf08539b28c648d07628770291de5bb54e6ec59401e4262148",
-		"../../cmd/server/settings_features.go":               "36d6e3de0e8e9d50804b368980388455a9dbd49553e3619762b12ba5cd285847",
+		"../../cmd/server/settings_features.go":               "ff7c505ae37a219ed2342141c28b363ae15c63751039de66e8778966c4723a0f",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
 		"database.go":                                         "5f126e5ffa2b9532938e3e5ae05cbbeb4b06700c6c0dd4965acb7bc165f32c47",
@@ -310,7 +310,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// of its display read. A notification or issue that could not be read is
 		// named by its id. Email composition clears the snapshot for a live
 		// content setting read scoped to the delivery's workspace.
-		"delivery_context.go":              "c5e764dfca0093f5916f52c0cee79a22b689859a097cfccc7b8e6144c6bc1b81",
+		"delivery_context.go":              "62e3cd22965306f9954dba7c7f6ac49ce4f4e63912e1ce76a5ce632fe05d844b",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "48bbd86540a1e4693ef231e893d17165fe6cf8f44f2f79769b231dc083d83aa5",
@@ -470,7 +470,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Each issue edit retains one generation before BeginTx. After the
 		// row locks it checks the stamp and coverage before using that copy.
 		// The fallback reads project rows in the same transaction.
-		"issue_row_inputs.go": "e480190c736794ca175225008ed1ad3cd8b3196d7dd1e1703b5aa606aa5d4f4e",
+		"issue_row_inputs.go": "d795302c3ce2bbe01fde8331491b0fcf4a6fd4cf3349e65400d718d70c759f89",
 	}
 	want := map[string]int{
 		"delivery_context.go:NotificationEmailContentHidden:clear":          1,

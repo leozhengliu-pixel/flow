@@ -632,7 +632,7 @@ func (e *residentDocumentEdit) inputs(actor domain.User, hasActor bool) domain.B
 	}
 	e.users = users
 	for _, user := range users {
-		data.Users = append(data.Users, domain.User{ID: user.ID, Name: user.Name, Email: user.Email, App: user.App, Active: user.Active,
+		data.Users = append(data.Users, domain.User{ID: user.ID, Name: user.Name, Email: user.Email, Deleted: user.Deleted, App: user.App, Active: user.Active,
 			AppTeamIDs: user.AppTeamIDs, AppScopes: user.AppScopes, AppAllPublicTeams: user.AppAllPublicTeams})
 	}
 	data.PushSubscriptions = base.data.PushSubscriptions

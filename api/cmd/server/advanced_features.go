@@ -4603,7 +4603,8 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		missing := now.After(dueAt)
 		dueSoon := leadReminders && !missing && now.After(dueAt.Add(-24*time.Hour))
 		latestOutdated := len(updates) > 0 && (updates[0].DueAt == nil || !updates[0].DueAt.Equal(dueAt) || updates[0].Missing != missing)
-		if latestOutdated || (missing && (project.Health != "noUpdate" || (missingNotifications && !reminder.Missing))) || (!missing && reminder.Missing) || dueSoon != reminder.Due {
+		dateChanged := reminder.DueUnix != "" && reminder.DueUnix != strconv.FormatInt(dueAt.Unix(), 10)
+		if dateChanged || latestOutdated || (missing && (project.Health != "noUpdate" || (missingNotifications && !reminder.Missing))) || (!missing && reminder.Missing) || dueSoon != reminder.Due {
 			needsMutation = true
 			break
 		}
@@ -4682,16 +4683,16 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 			}
 			if missing {
 				project.Health = "noUpdate"
-				archiveProjectUpdateReminders(next, project.ID, "projectUpdateDueReminder", now)
+				archiveProjectUpdateReminders(next, project.ID, fmt.Sprintf(":update-missing:%d", dueAt.Unix()), now)
 				if missingNotifications {
 					appendProjectUpdateReminders(next, *project, dueAt, now, false)
 				}
 			} else {
-				archiveProjectUpdateReminders(next, project.ID, "projectUpdateReminder", now)
 				if dueSoon {
+					archiveProjectUpdateReminders(next, project.ID, fmt.Sprintf(":update-due:%d", dueAt.Unix()), now)
 					appendProjectUpdateReminders(next, *project, dueAt, now, true)
 				} else {
-					archiveProjectUpdateReminders(next, project.ID, "projectUpdateDueReminder", now)
+					archiveProjectUpdateReminders(next, project.ID, "", now)
 				}
 			}
 		}
@@ -4744,7 +4745,7 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 		}
 		otherKey := fmt.Sprintf("%s:project:%s:%s:%d", recipientID, project.ID, otherPart, dueAt.Unix())
 		if slices.ContainsFunc(data.Notifications, func(item domain.Notification) bool {
-			return item.GroupKey == groupKey || item.DeletedAt != nil && item.GroupKey == otherKey
+			return item.DeletedAt != nil && (item.GroupKey == groupKey || item.GroupKey == otherKey)
 		}) {
 			continue
 		}
@@ -4753,6 +4754,13 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 			preferences = defaultPreferences(recipientID)
 		}
 		if !preferences.Inbox.Enabled || !categoryEnabled(preferences.Inbox, "reminders") {
+			continue
+		}
+		if i := slices.IndexFunc(data.Notifications, func(n domain.Notification) bool { return n.GroupKey == groupKey }); i >= 0 {
+			item := &data.Notifications[i]
+			if item.ArchivedAt != nil && item.ScheduleArchive {
+				item.ArchivedAt, item.ReadAt, item.UpdatedAt, item.ScheduleArchive = nil, nil, now, false
+			}
 			continue
 		}
 		notification := domain.Notification{
@@ -4765,11 +4773,12 @@ func appendProjectUpdateReminders(data *domain.Bootstrap, project domain.Project
 	}
 }
 
-func archiveProjectUpdateReminders(data *domain.Bootstrap, projectID, kind string, now time.Time) {
+func archiveProjectUpdateReminders(data *domain.Bootstrap, projectID, keepSuffix string, now time.Time) {
 	for index := range data.Notifications {
 		item := &data.Notifications[index]
-		if item.ProjectID == projectID && item.Type == kind && item.ArchivedAt == nil {
-			item.ArchivedAt, item.ReadAt, item.UpdatedAt = &now, &now, now
+		if item.ProjectID == projectID && item.ArchivedAt == nil && projectUpdateReminder(*item) &&
+			(keepSuffix == "" || !strings.HasSuffix(item.GroupKey, keepSuffix)) {
+			item.ArchivedAt, item.ReadAt, item.UpdatedAt, item.ScheduleArchive = &now, &now, now, true
 		}
 	}
 }

@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
@@ -49,6 +50,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
   const { t } = useI18n()
   const [body, setBody] = useState(request?.body ?? '')
   const [source, setSource] = useState(request?.sourceUrl ?? '')
+  const [confirmed, setConfirmed] = useState(request)
   const [files, setFiles] = useState<File[]>([])
   const [target, setTarget] = useState<ComposerTarget>({ kind: 'new' })
   const initialTitle = newIssueTitleFor(customer)
@@ -75,16 +77,13 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
       toast.warning(t('Request details or source required'), { description: t('When linked to a new issue, the request must have details or a source.') })
       return
     }
+    const owner = currentWriteSession()
+    const refresh = (issueId?: string) => refreshAfterConfirmedWrite(() => {
+      if (!owner.aborted) return onSaved(issueId ? [issueId] : [])
+    })
     setSaving(true)
     try {
-      if (mode === 'edit' && request) {
-        await updateCustomerRequest(request.id, { body: text, sourceUrl: sourceUrl ?? '' })
-        toast.success(t('Customer request updated'))
-        onClose()
-        refreshAfterConfirmedWrite(async () => onSaved(request.issueId ? [request.issueId] : []))
-        return
-      }
-      let issueId = issue?.id
+      let issueId = request?.issueId ?? issue?.id
       let projectId = issue ? undefined : project?.id
       let targetName = issue ? `${issue.identifier} ${issue.title}` : project?.name
       if (mode === 'customer') {
@@ -92,6 +91,8 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
           const team = customerRequestIssueTeam(data)
           if (!team) throw new Error(t('Create a team before adding requests'))
           const created = await createIssue({ title: newTitle.trim() || initialTitle, description: '', teamId: team.id, stateId: customerRequestIssueState(data, team.id)?.id, priority: 0 })
+          if (owner.aborted) return
+          setTarget({ kind: 'issue', issue: created })
           issueId = created.id
           targetName = `${created.identifier} ${created.title}`
         } else if (target.kind === 'issue') {
@@ -102,12 +103,21 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
           targetName = target.project.name
         }
       }
-      const created = await createCustomerRequest({ customerId: customer.id, body: text, source: 'manual', sourceUrl: sourceUrl || undefined, issueId, projectId })
-      await Promise.all(files.map(file => uploadCustomerRequestAttachment(created.id, file)))
+      let created = confirmed ?? await createCustomerRequest({ customerId: customer.id, body: text, source: 'manual', sourceUrl: sourceUrl || undefined, issueId, projectId }, data.workspace.urlKey)
+      if (confirmed && (confirmed.body !== text || (confirmed.sourceUrl ?? '') !== sourceUrl)) created = await updateCustomerRequest(confirmed.id, { body: text, sourceUrl })
+      if (owner.aborted) return
+      const results = await Promise.allSettled(files.map(file => uploadCustomerRequestAttachment(created.id, file, data.workspace.urlKey)))
+      if (owner.aborted) return
+      const failure = results.find(result => result.status === 'rejected')
+      if (failure) {
+        setConfirmed(created)
+        setFiles(current => current.filter(file => results[files.indexOf(file)]?.status !== 'fulfilled'))
+        throw failure.reason
+      }
       if (mode === 'customer') toast.success(t('Request from {customer} added to {target}').replace('{customer}', () => customer.name).replace('{target}', () => targetName ?? ''))
-      else toast.success(t('Customer request added'))
+      else toast.success(t(mode === 'edit' ? 'Customer request updated' : 'Customer request added'))
       onClose()
-      refreshAfterConfirmedWrite(async () => onSaved(issueId ? [issueId] : []))
+      refresh(issueId)
     } catch (error) {
       toast.error(t('Failed to save customer request'), { description: error instanceof Error ? error.message : undefined })
     } finally {
@@ -155,7 +165,7 @@ export function CustomerNeedComposer({ data, customer, mode, request, issue, pro
 
   return <form ref={formRef} className={`customer-need-composer is-${mode} ${className}`} onSubmit={event => void submit(event)} onKeyDown={onKeyDown} aria-label={t(mode === 'edit' ? 'Edit request' : 'Add customer request')}>
     {editor}
-    {mode === 'customer' && <TargetBar data={data} target={target} onTarget={setTarget} newTitle={newTitle} onNewTitle={setNewTitle}/>}
+    {mode === 'customer' && <TargetBar disabled={saving || !!confirmed} data={data} target={target} onTarget={setTarget} newTitle={newTitle} onNewTitle={setNewTitle}/>}
   </form>
 }
 
@@ -195,7 +205,7 @@ function SourceButton({ value, onChange }: { value: string; onChange: (value: st
   </Popover.Root>
 }
 
-function TargetBar({ data, target, onTarget, newTitle, onNewTitle }: { data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string; onNewTitle: (title: string) => void }) {
+function TargetBar({ disabled, data, target, onTarget, newTitle, onNewTitle }: { disabled: boolean; data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string; onNewTitle: (title: string) => void }) {
   const { t } = useI18n()
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(newTitle)
@@ -220,7 +230,7 @@ function TargetBar({ data, target, onTarget, newTitle, onNewTitle }: { data: Boo
         <FlowTooltip label={t('Save new title')}><button type="button" className="customer-need-composer__icon" aria-label={t('Save')} onClick={saveTitle}><Check size={14}/></button></FlowTooltip>
       </span>
       : <>
-        <TargetPicker data={data} target={target} onTarget={onTarget} newTitle={newTitle}/>
+        <TargetPicker disabled={disabled} data={data} target={target} onTarget={onTarget} newTitle={newTitle}/>
         {target.kind === 'new' && <FlowTooltip label={t('Edit new issue title')}>
           <button type="button" className="customer-need-composer__icon customer-need-composer__edit-title" aria-label={t('Edit new issue title')} onClick={() => { setTitleDraft(newTitle); setEditingTitle(true) }}><EditPencilIcon size={14}/></button>
         </FlowTooltip>}
@@ -228,7 +238,7 @@ function TargetBar({ data, target, onTarget, newTitle, onNewTitle }: { data: Boo
   </div>
 }
 
-function TargetPicker({ data, target, onTarget, newTitle }: { data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string }) {
+function TargetPicker({ disabled, data, target, onTarget, newTitle }: { disabled: boolean; data: BootstrapData; target: ComposerTarget; onTarget: (target: ComposerTarget) => void; newTitle: string }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -255,8 +265,8 @@ function TargetPicker({ data, target, onTarget, newTitle }: { data: BootstrapDat
       ? <span className="customer-need-composer__base" data-i18n-ignore>{target.project.name}</span>
       : <><span className="customer-need-composer__muted">{t('New issue')}</span>{newTitle !== 'New issue' && <span className="customer-need-composer__strong" data-i18n-ignore>{newTitle}</span>}</>
   const icon = target.kind === 'issue' ? <StatusIcon state={target.issue.state} size={14}/> : target.kind === 'project' ? <ViewGlyph color={target.project.color} icon={target.project.icon}/> : backlog ? <StatusIcon state={backlog} size={14}/> : <IssueCircleIcon size={14}/>
-  return <DropdownMenu.Root open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery('') }}>
-    <DropdownMenu.Trigger asChild>
+  return <DropdownMenu.Root open={open && !disabled} onOpenChange={next => { setOpen(next); if (!next) setQuery('') }}>
+    <DropdownMenu.Trigger asChild disabled={disabled}>
       <button type="button" className="customer-need-composer__picker" aria-label={t('Search issues or projects…')}>{icon}{label}<ChevronDown size={12} aria-hidden="true"/></button>
     </DropdownMenu.Trigger>
     <FlowDropdownMenuContent label={t('Search issues or projects…')} className="has-search customer-need-composer__picker-menu">

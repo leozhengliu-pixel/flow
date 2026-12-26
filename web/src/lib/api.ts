@@ -1,3 +1,4 @@
+import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
 import { clearNavigationCache } from "./navigation-cache";
@@ -8,7 +9,7 @@ import { beginSessionFlush, endsSession, hasRetainedEdits, needsViewerCheck, reg
 import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
-import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, sessionViewerChanged, verifyViewer } from '@/lib/local-store-db'
+import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, requireLogoutViewerCheck, verifyViewer } from '@/lib/local-store-db'
 import { enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
@@ -241,7 +242,7 @@ export function logoutAccount(onConfirmed?: () => void) {
   return pendingLogout = attempt().finally(() => { stop(); logoutRetry = pendingLogout = undefined; });
 }
 async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
-  const viewerId = localViewer;
+  const viewerId = localViewer; // Unknown: clear every issue draft and coding queue.
   let ended = false;
   let asking = false;
   // A viewer notice cancels sign-out immediately. Waiting edits still
@@ -252,12 +253,11 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   let flush: ReturnType<typeof beginSessionFlush> | undefined;
   try {
     const t = document.documentElement.dataset.locale === "zh-CN" ? translateToChinese : (text: string) => text;
+    if (!verifyViewer && localViewer && needsViewerCheck()) requireLogoutViewerCheck(localViewer, session);
     const checking = verifyViewer?.();
-    const unconfirmed = !checking && needsViewerCheck() &&
-      (!localViewer || await sessionViewerChanged(localViewer, AbortSignal.any([session, AbortSignal.timeout(5000)])).catch(() => undefined) !== false);
     if (checking) await checking;
     if (session.aborted) return false;
-    if (unconfirmed || verifyViewer) { toast.error(t("Could not log out")); return false; }
+    if (verifyViewer || (!localViewer && needsViewerCheck())) { toast.error(t("Could not log out")); return false; }
     flush = beginSessionFlush();
     const saved = await flush.saved;
     if (session.aborted) return ended && !notice.signal.aborted ? undefined : false;
@@ -275,6 +275,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
     });
     if (session.aborted) return false;
     for (const [key, title] of logoutTitles) keepTitleRecovery(key, title);
+    endIssueDraftSession();
     markSignedOut();
     onConfirmed?.();
     announceSessionChange();
@@ -288,7 +289,7 @@ async function logoutOnce(onConfirmed?: () => void): Promise<void | false> {
   try {
     await clearLocalStores('session-ended');
     const { ClientStorage } = await import("@/lib/client-storage");
-    ClientStorage.clearAllNonAuthData(viewerId);
+    ClientStorage.clearAllNonAuthData(viewerId, viewerId && issueDraftPrefix(viewerId));
   } catch {
     // The server confirmed sign-out. The page must finish leaving even if local cleanup failed.
   }
@@ -1829,8 +1830,8 @@ export function createCustomerRequest(input: {
   issueId?: string;
   projectId?: string;
   priority?: number;
-}): Promise<CustomerRequest> {
-  return request("/api/customer-requests", jsonRequest("POST", input));
+}, workspace?: string): Promise<CustomerRequest> {
+  return workspaceRequest(workspace)("/api/customer-requests", jsonRequest("POST", input));
 }
 export function updateCustomerRequest(
   id: string,
@@ -1853,10 +1854,11 @@ export function deleteCustomerRequest(id: string): Promise<void> {
 export function uploadCustomerRequestAttachment(
   id: string,
   file: File,
+  workspace?: string,
 ): Promise<Attachment> {
   const body = new FormData();
   body.append("file", file);
-  return request(`/api/customer-requests/${id}/attachments`, {
+  return workspaceRequest(workspace)(`/api/customer-requests/${id}/attachments`, {
     method: "POST",
     body,
   });
@@ -2878,8 +2880,8 @@ export function createAgentSessionFeedback(id: string, comment: string): Promise
   return request(`/api/agent/sessions/${encodeURIComponent(id)}/feedback`, jsonRequest("POST", { comment }));
 }
 /** Stops the reply running for a chat (it keeps running on the server when the page goes away). */
-export function stopAgentSession(id: string): Promise<void> {
-  return request(`/api/agent/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" });
+export function stopAgentSession(id: string, messageId?: string): Promise<void> {
+  return request(`/api/agent/sessions/${encodeURIComponent(id)}/stop${messageId ? "?messageId=" + encodeURIComponent(messageId) : ""}`, { method: "POST" });
 }
 export function createAgentSession(input: {
   message: string;
@@ -3453,8 +3455,9 @@ export function createRelation(
   issueId: string,
   type: IssueRelationType,
   relatedIssueId: string,
+  workspace?: string,
 ): Promise<IssueRelation> {
-  return request(`/api/issues/${issueId}/relations`, {
+  return workspaceRequest(workspace)(`/api/issues/${issueId}/relations`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ type, relatedIssueId }),
@@ -3471,7 +3474,7 @@ export function deleteRelation(
 }
 
 /** An attachment upload: `embed: false` keeps it out of the description; `onProgress` receives the share sent (0 to 1). */
-export type AttachmentUploadOptions = { embed?: boolean; onProgress?: (fraction: number) => void };
+export type AttachmentUploadOptions = { workspace?: string; embed?: boolean; onProgress?: (fraction: number) => void };
 export function uploadAttachment(
   issueId: string,
   file: File,
@@ -3484,6 +3487,7 @@ export function uploadAttachment(
   }
   return request(`/api/issues/${issueId}/attachments`, {
     method: "POST",
+    headers: { "X-Workspace-Key": options?.workspace ?? currentWorkspaceKey() },
     body,
     onUploadProgress: options?.onProgress,
   });
@@ -4210,10 +4214,11 @@ export function uploadProjectUpdateAttachment(
   projectId: string,
   updateId: string,
   file: File,
+  workspace?: string,
 ): Promise<ProjectUpdate> {
   const body = new FormData();
   body.append("file", file);
-  return request(`/api/projects/${projectId}/updates/${updateId}/attachments`, {
+  return workspaceRequest(workspace)(`/api/projects/${projectId}/updates/${updateId}/attachments`, {
     method: "POST",
     body,
   });
@@ -4480,10 +4485,11 @@ export function uploadInitiativeUpdateAttachment(
   id: string,
   updateId: string,
   file: File,
+  workspace?: string,
 ): Promise<InitiativeUpdate> {
   const body = new FormData();
   body.append("file", file);
-  return request(`/api/initiatives/${id}/updates/${updateId}/attachments`, {
+  return workspaceRequest(workspace)(`/api/initiatives/${id}/updates/${updateId}/attachments`, {
     method: "POST",
     body,
   });

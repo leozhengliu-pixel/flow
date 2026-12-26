@@ -198,7 +198,7 @@ func (r *documentUpdateAttempt) callbackInputs(ctx context.Context, source *meta
 	// flags. None of the user's unrelated display/profile strings are written.
 	users, _, _ := metadataLogicalField("users")
 	if err := source.fields[users].Children(ctx, func(_ reflect.Value, node metadataLogicalNode) error {
-		value, err := r.owner.projectNode(ctx, node, "ID", "Name", "Email", "App", "Active", "AppTeamIDs", "AppScopes", "AppAllPublicTeams")
+		value, err := r.owner.projectNode(ctx, node, "ID", "Name", "Email", "Deleted", "App", "Active", "AppTeamIDs", "AppScopes", "AppAllPublicTeams")
 		if err != nil {
 			return err
 		}

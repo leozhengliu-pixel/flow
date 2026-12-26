@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,62 @@ func linkChatDMWorkspace(t *testing.T, f *chatWorkflowFixture, db *scaleDatabase
 	return data.Workspace
 }
 
+func replaceChatDMWorkspace(t *testing.T, ctx context.Context, f *chatWorkflowFixture, db *scaleDatabase, original domain.Workspace) {
+	t.Helper()
+	renamed := original
+	renamed.URLKey += "-moved"
+	write, scope := store.WithColdScope(ctx, "PATCH /api/workspaces/{workspaceKey}")
+	defer scope.Close()
+	_, err := db.repo.UpdateWorkspace(write, original.URLKey, renamed)
+	personalCheck(t, err)
+	db.workspaces[len(db.workspaces)-1] = renamed.URLKey
+	if linkChatDMWorkspace(t, f, db, original.URLKey, "second").ID == original.ID {
+		t.Fatal("expected a new destination")
+	}
+}
+
+func TestChatDMReplyChecksWorkspaceAtSessionCreation(t *testing.T) {
+	f, db, _ := chatFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx, closeReads := beginMetadataOutputReads(ctx)
+	defer closeReads()
+	key := db.key + "-target"
+	original := linkChatDMWorkspace(t, f, db, key, "first")
+	command := chatInboundCommand{Kind: "dm_message", OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "request",
+		Values: map[string]json.RawMessage{"messageType": json.RawMessage(`"text"`), "content": json.RawMessage(`"{\"text\":\"What changed?\"}"`)}}
+	dm := chatDMRequest{record: f.record, identity: f.identity, command: command, job: domain.ChatJob{DedupKey: f.record.ConnectionID}, target: chatDMTarget{Workspace: key, ID: original.ID}}
+	personalCheck(t, f.s.chatDMStartReply(ctx, dm, ""))
+	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 1, time.Now())
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("claim", len(jobs), err)
+	}
+	l := &chatDMReplyLease{s: f.s, cancel: cancel, job: jobs[0]}
+	personalCheck(t, json.Unmarshal(l.job.Payload, &l.payload))
+	f.s.agent.Enabled, f.s.agent.BaseURL, f.s.agent.Model, f.s.agent.MaxOutputTokens = true, "https://agent.test", "flow-test", 256
+	f.s.agentClient = &http.Client{Transport: chatTestTransport(func(*http.Request) (*http.Response, error) {
+		return chatTestResponse(http.StatusOK, `{"choices":[{"message":{"content":"Done"},"finish_reason":"stop"}]}`), nil
+	})}
+	var replaced, locked atomic.Bool
+	l.ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		// The agent loads the linked user after the job checkpoints its start.
+		if strings.Contains(q, " FROM auth_users WHERE id=?") && l.payload.Started && !replaced.Swap(true) {
+			replaceChatDMWorkspace(t, ctx, f, db, original)
+		}
+		if replaced.Load() && strings.HasPrefix(q, "SELECT workspace_id,") && strings.Contains(q, "viewer") && strings.Contains(q, " FROM workspace_states WHERE workspace_key=?") {
+			locked.Store(true)
+		}
+	})
+	if err := f.s.processChatDMReplyJob(l); err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+		t.Fatal(err)
+	}
+	personalCheck(t, db.repo.ReloadWorkspace(ctx, key))
+	data, ok := db.repo.WorkspaceMetadataFields(key, "agentSessions")
+	if !locked.Load() || !ok || len(data.AgentSessions) != 0 {
+		t.Fatalf("session workspace checked=%t, found=%t, sessions=%d", locked.Load(), ok, len(data.AgentSessions))
+	}
+}
+
 func TestChatDMReplyKeepsDestinationWorkspace(t *testing.T) {
 	for _, stage := range []string{"queued", "before run", "before update", "retry", "legacy"} {
 		t.Run(stage, func(t *testing.T) {
@@ -40,16 +97,7 @@ func TestChatDMReplyKeepsDestinationWorkspace(t *testing.T) {
 			original := linkChatDMWorkspace(t, f, db, key, "first")
 			replace := func() {
 				t.Helper()
-				renamed := original
-				renamed.URLKey = key + "-moved"
-				write, scope := store.WithColdScope(ctx, "PATCH /api/workspaces/{workspaceKey}")
-				defer scope.Close()
-				_, err := db.repo.UpdateWorkspace(write, key, renamed)
-				personalCheck(t, err)
-				db.workspaces[len(db.workspaces)-1] = renamed.URLKey
-				if linkChatDMWorkspace(t, f, db, key, "second").ID == original.ID {
-					t.Fatal("expected a new destination")
-				}
+				replaceChatDMWorkspace(t, ctx, f, db, original)
 			}
 
 			command := chatInboundCommand{Kind: "dm_message", OpenID: f.identity.OpenID, ChatID: chatDMTestChat, MessageID: "request",

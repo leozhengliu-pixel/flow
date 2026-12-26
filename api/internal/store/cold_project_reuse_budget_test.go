@@ -258,3 +258,33 @@ func TestColdIncrementalPublicationProjectRowRace(t *testing.T) {
 		t.Fatalf("project rows must be read once each per snapshot: reads=%d trace=%+v", reads, trace)
 	}
 }
+
+func TestColdLabelCacheLifetime(t *testing.T) {
+	if size := reflect.TypeFor[coldLabelUse]().Size(); size > 64 {
+		t.Errorf("project label entry takes %d bytes", size)
+	}
+	r := newMetadataResidency()
+	s := &SQLiteStore{metadataResidency: r}
+	key := coldLabelCacheKey{r, "ws"}
+	defer coldLabelCaches.Delete(key)
+	before := &coldPublishState{stamp: copyStamp{"current", 1}, generation: "journal",
+		records: map[string]map[string]coldPublishRecord{"projects": {"gone": {version: 1}, "live": {version: 1}}}}
+	after := &coldPublishState{stamp: copyStamp{"current", 2}, generation: "journal",
+		records: map[string]map[string]coldPublishRecord{"projects": {"live": {version: 1}}}}
+	r.logical = map[string]*metadataLogicalSource{"ws": {stamp: before.stamp}}
+	labels := newColdLabelUses(s, "ws", before)
+	for id := range before.records["projects"] {
+		labels.cache.uses[id] = coldLabelUse{version: 1}
+	}
+	neutral, err := labels.unchanged(t.Context(), nil, r.logical["ws"], before, after, "projects", []string{"gone"}, nil, nil)
+	if err != nil || !neutral || len(labels.cache.uses) != 1 || labels.cache.uses["live"].version != 1 {
+		t.Errorf("label-neutral removal retained %d projects, neutral=%v err=%v", len(labels.cache.uses), neutral, err)
+	}
+	if shared, _ := coldLabelCaches.Load(key); shared != labels.cache {
+		t.Fatal("missing shared cache before release")
+	}
+	s.releaseMetadataLogicalSources()
+	if _, ok := coldLabelCaches.Load(key); ok {
+		t.Error("released owner retained label cache")
+	}
+}

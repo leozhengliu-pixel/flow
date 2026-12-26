@@ -124,6 +124,28 @@ func TestInitiativeEditKeepsDeletedProject(t *testing.T) {
 	}
 }
 
+func TestReleaseArrayCountsSelectedTeamIssues(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	first, second := f.issueOf(t, f.public), f.issueOf(t, f.public)
+	launch := f.release(t, nil, []string{f.issueOf(t, f.private), first})
+	follow := authRequest[domain.Release](t, f.admin, http.MethodPost, f.host.URL+"/api/releases", map[string]any{
+		"name": "Follow-up", "pipelineId": launch.PipelineID, "issueIds": []string{second, f.issueOf(t, f.private)},
+	}, f.key, http.StatusCreated)
+	want := map[string]string{launch.ID: first, follow.ID: second}
+	key := scaleKey(t, f.scalePlatformFixture, []string{"read"}, []string{f.public})
+	status, raw := f.request(t, http.DefaultClient, key, http.MethodGet, f.host.URL+"/api/releases?pipelineId="+launch.PipelineID, "")
+	var rows []domain.Release
+	if status != http.StatusOK || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != len(want) {
+		t.Fatalf("release list status %d, got %d releases", status, len(rows))
+	}
+	for _, row := range rows {
+		if issue, ok := want[row.ID]; !ok || !slices.Equal(row.IssueIDs, []string{issue}) || row.IssueCount != 1 {
+			t.Errorf("release %s: issues %v, count %d, want [%s] and 1", row.ID, row.IssueIDs, row.IssueCount, issue)
+		}
+		delete(want, row.ID)
+	}
+}
+
 func TestReleaseWriteAnswersMatchRead(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	editor, _ := f.join(t, "Editor", "member", f.public)

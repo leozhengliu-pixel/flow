@@ -980,7 +980,7 @@ func (s *Service) Restart(ctx context.Context, workspaceKey, id, userID string, 
 		return session, err
 	} else if pending == 0 {
 		turn := *last
-		turn.ID = "turn_" + NewID()
+		turn.ID = fmt.Sprintf("turn_%s_restart_%d", id, session.Version)
 		turn.Kind = TurnRestart
 		turn.AuthorID = userID
 		if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
@@ -1064,12 +1064,16 @@ func (s *Service) StartOver(ctx context.Context, workspaceKey, id, userID, model
 	}
 	if pending, err := s.store.PendingCodingTurns(ctx, id); err != nil {
 		return session, err
-	} else if pending == 0 {
+	} else if last := items[len(items)-1]; pending == 0 || last.Turn != nil && last.Turn.Kind == TurnRestart && last.Turn.ID == fmt.Sprintf("turn_%s_restart_%d", id, session.Version) {
 		turn := *first
-		turn.ID = "turn_" + NewID()
+		turn.ID = fmt.Sprintf("turn_%s_start_over_%d", id, session.Version)
 		turn.Kind = TurnRestart
 		turn.AuthorID = userID
-		if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
+		if pending != 0 {
+			if ok, err := s.store.UpdateUndeliveredCodingTurn(ctx, id, last.Seq, func(current *Turn) bool { *current = turn; return true }); err != nil || !ok {
+				return session, ErrConflict
+			}
+		} else if _, err := s.store.EnqueueCodingInbox(ctx, workspaceKey, id, InboxItem{Kind: InboxTurn, Turn: &turn}); err != nil {
 			return session, err
 		}
 	}

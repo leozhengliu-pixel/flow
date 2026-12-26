@@ -42,7 +42,7 @@ func (s *server) boundedPagedPolicyEvent(r *http.Request, data domain.Bootstrap,
 		return event, false, nil
 	}
 	if rule.visible == nil {
-		return realtimeSignal(rule, event, realtimeRecord{}), true, nil
+		return realtimeSignal(rule, viewer, realtimeRecord{}), true, nil
 	}
 	record, found, err := s.boundedRealtimeRecordFor(r, data, rule, event)
 	if err != nil {

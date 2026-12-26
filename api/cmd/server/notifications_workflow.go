@@ -360,6 +360,7 @@ func (s *server) dispatchNotificationEmails(ctx context.Context, key string) {
 	var data domain.Bootstrap
 	var snapshotErr error
 	if s.store.BoundedMetadataEnabled() {
+		selection.ScheduleMail = true
 		if s.mailer == nil {
 			read, readErr := s.store.BeginDueNotificationDeliveryRead(ctx, key, selection, now)
 			if readErr != nil {
@@ -2603,6 +2604,10 @@ func mentionedUserIDs(data *domain.Bootstrap, issue domain.Issue, activity domai
 }
 
 func collectMentionIDs(value any, result *[]string) {
+	visitUserMentions(value, func(_ map[string]any, id string) { *result = appendUnique(*result, id) })
+}
+
+func visitUserMentions(value any, visit func(map[string]any, string)) {
 	switch typed := value.(type) {
 	case map[string]any:
 		attrs, _ := typed["attrs"].(map[string]any)
@@ -2611,26 +2616,26 @@ func collectMentionIDs(value any, result *[]string) {
 		if mentionLike {
 			for _, key := range []string{"userId", "id"} {
 				if id, ok := typed[key].(string); ok && id != "" {
-					*result = appendUnique(*result, id)
+					visit(typed, id)
 				}
 			}
 			for _, key := range []string{"userId", "id"} {
 				if id, ok := attrs[key].(string); ok && id != "" {
-					*result = appendUnique(*result, id)
+					visit(attrs, id)
 				}
 			}
 		}
 		for _, child := range typed {
-			collectMentionIDs(child, result)
+			visitUserMentions(child, visit)
 		}
 	case []any:
 		for _, child := range typed {
-			collectMentionIDs(child, result)
+			visitUserMentions(child, visit)
 		}
 	case json.RawMessage:
 		var decoded any
 		if json.Unmarshal(typed, &decoded) == nil {
-			collectMentionIDs(decoded, result)
+			visitUserMentions(decoded, visit)
 		}
 	}
 }

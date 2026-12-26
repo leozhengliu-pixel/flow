@@ -357,7 +357,8 @@ func (s *server) processChatDMReplyJob(l *chatDMReplyLease) error {
 		body = agentMessageInput{Message: text, Attachments: attachments}
 	}
 	r := &chatDMReply{s: s, dm: dm, lease: l, cardID: l.payload.CardID, sessionID: p.SessionID, wake: make(chan struct{}, 1), approvalCards: map[string]chatDMApprovalCardState{}, resolved: map[string]string{}}
-	r.run(l.ctx, http.MethodPost, path, body)
+	ctx := store.WithDeliveryWorkspace(l.ctx, p.WorkspaceID)
+	r.run(ctx, http.MethodPost, path, body)
 	return r.deliveryErr
 }
 

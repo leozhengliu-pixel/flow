@@ -516,7 +516,7 @@ func newHandler(s *server) http.Handler {
 	s.store.SetAgentReplyListener(s.notifyAgentReply)
 	s.store.SetAccountAccessSink(s.accountAccessChanged)
 	s.store.SetSaveCatchUpSink(s.startSaveCatchUp, s.copyFollowsPeers)
-	s.startCoordination()
+	s.startCoordination(time.After)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/live", live)
@@ -6487,6 +6487,7 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 		}
 	}
 	if input.Archived != nil {
+		notification.ScheduleArchive = false
 		if *input.Archived {
 			if notification.ArchivedAt == nil {
 				notification.ArchivedAt = &now
@@ -7328,8 +7329,7 @@ func applyProjectUpdate(data *domain.Bootstrap, project *domain.Project, input d
 		project.UpdateSchedule = &schedule
 		if schedule.Mode == "never" {
 			now := time.Now().UTC()
-			archiveProjectUpdateReminders(data, project.ID, "projectUpdateReminder", now)
-			archiveProjectUpdateReminders(data, project.ID, "projectUpdateDueReminder", now)
+			archiveProjectUpdateReminders(data, project.ID, "", now)
 			updates := data.ProjectUpdates[project.ID]
 			for index := range updates {
 				updates[index].DueAt, updates[index].Missing = nil, false

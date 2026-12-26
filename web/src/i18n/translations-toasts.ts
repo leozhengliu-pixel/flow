@@ -9,6 +9,10 @@ export const toastsZhCN: Record<string, string> = {
   "View initiative": "查看目标",
   "Document created": "文档已创建",
   "Could not create issue": "无法创建事项",
+  "Could not post project update": "无法发布项目更新",
+  "Could not post initiative update": "无法发布目标更新",
+  "Could not upload update attachment": "无法上传更新附件",
+  "This item changed in another session": "此项已在另一个会话中修改",
   "Copied, but the issue status could not be updated": "已复制，但无法更新事项状态",
   "Notifications": "通知",
   // Changes held until a workspace shown from its cached copy is confirmed.

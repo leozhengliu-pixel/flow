@@ -125,7 +125,8 @@ async function queue(t: TestContext, answers: Answer[], options: {
     t.mock.timers.tick(250)
   }
   await running
-  return { beats, completions, posts, stoppedAt: start ? elapsed - claimMs : stoppedAt!, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount(), suspended: session.mock.calls[0]?.arguments[0]?.suspended }
+  const optionsUsed = session.mock.calls[0]?.arguments[0]
+  return { beats, completions, posts, stoppedAt: start ? elapsed - claimMs : stoppedAt!, tokens, reads, prompts, errors, logs, sessions: session.mock.callCount(), suspended: optionsUsed?.suspended, optionsUsed }
 }
 
 const startup = (t: TestContext, start: Start) => queue(t, [], { start })
@@ -139,12 +140,13 @@ test('queue sends the claimed attempt', async t => {
     return Response.json(url.endsWith('/token') ? { token: 'test' } : {})
   })
   const details = { thread: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'hello' }] } }
-  const { suspended } = await startup(t, { kind: 'thread', attempts: 2, details })
+  const { suspended, optionsUsed } = await startup(t, { kind: 'thread', attempts: 2, details })
   assert.ok(suspended)
   await suspended.save('test', {})
   await suspended.load()
   await suspended.clear()
   assert.deepEqual(calls, ['POST token 2', 'POST complete 2', 'PUT state 2', 'GET state 2', 'DELETE state 2'])
+  assert.equal(optionsUsed?.attempt, 2)
 })
 
 test('queue logs token failure once', async t => {

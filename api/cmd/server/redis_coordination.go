@@ -64,7 +64,7 @@ func (s *server) publishRedisRealtime(ctx context.Context, mode, workspace strin
 	}
 }
 
-func (s *server) startCoordination() {
+func (s *server) startCoordination(catalogAfter func(time.Duration) <-chan time.Time) {
 	if s.coordinator == nil || !s.coordinationStarted.CompareAndSwap(false, true) {
 		return
 	}
@@ -145,7 +145,7 @@ func (s *server) startCoordination() {
 					// reconnect. A slow pass continues on the same worker.
 					select {
 					case <-first:
-					case <-time.After(250 * time.Millisecond):
+					case <-catalogAfter(250 * time.Millisecond):
 					case <-listenCtx.Done():
 						return
 					}

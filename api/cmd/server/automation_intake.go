@@ -602,6 +602,8 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 	var requested string
 	if len(occurrence) != 0 {
 		requested = occurrence[0]
+	}
+	if trigger == "retry" {
 		ctx = store.WithWorkflowRetryOccurrence(ctx, requested)
 	}
 	mutate := func(data *domain.Bootstrap) error {
@@ -651,7 +653,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 				return workflowAlreadySucceededError{}
 			}
 			if len(occurrence) != 0 && requested != receipt ||
-				receipt != "" && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
+				(len(occurrence) != 0 || receipt != "") && (prior.Status != "failed" || prior.ResourceType != resourceType || prior.ResourceID != resourceID) {
 				return errConflict
 			}
 			used := workflowOccurrenceAttempt(prior)
@@ -663,13 +665,15 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			delete(run.Output, "occurrenceAttempt")
 			if requested != "" {
 				run.Output["occurrenceId"] = requested
+			} else if dueOnly && receipt == "" && prior.ID != "" {
+				run.Output["occurrenceId"] = prior.ID
 			}
 		}
 		execErr := applyWorkflowActions(data, *definition, &run, !dueOnly, prior.CompletedAt)
 		done := time.Now().UTC()
 		run.CompletedAt = &done
 		definition.UpdatedAt = done
-		if definition.Trigger != "schedule" || trigger != "retry" || prior.Output["occurrenceId"] == "" {
+		if definition.Trigger != "schedule" || trigger != "retry" {
 			definition.LastRunAt = &done
 			if definition.Trigger == "schedule" {
 				advanceWorkflowSchedule(definition, done)
