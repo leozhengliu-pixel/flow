@@ -610,7 +610,10 @@ func (s *server) writeMCPToolResult(w http.ResponseWriter, r *http.Request, id a
 func mcpToolCallResult(result any, err error, extra map[string]any) (map[string]any, bool) {
 	if err != nil {
 		message := err.Error()
-		if errors.Is(err, store.ErrResourceAccessChanged) {
+		var busy *toolBusyError
+		if store.MayHaveCommitted(err) || errors.As(err, &busy) && busy.afterCommit {
+			message = unconfirmedChangeMessage
+		} else if errors.Is(err, store.ErrResourceAccessChanged) {
 			message = "Workspace data changed during the read. Try again in a moment."
 		}
 		return map[string]any{"content": []map[string]string{{"type": "text", "text": message}}, "isError": true}, true
