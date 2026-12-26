@@ -927,6 +927,7 @@ dialect	./cmd/server	TestNotificationMailDigestFinishTime
 dialect	./cmd/server	TestNotificationMailFinishesItsOwnClaim
 dialect	./cmd/server	TestNotificationMailLargeReply
 dialect	./cmd/server	TestNotificationMailNewOccurrenceAttempts
+dialect	./cmd/server	TestNotificationMailOrderedPreparation
 dialect	./cmd/server	TestNotificationMailRecoveryAfterClaim
 dialect	./cmd/server	TestNotificationMailRecoveryAfterFailedSave
 dialect	./cmd/server	TestNotificationMailRecoveryAfterRename
