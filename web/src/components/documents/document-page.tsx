@@ -1,4 +1,4 @@
-import { ApiError, currentWriteSession } from '@/lib/api-client'
+import { currentWriteSession } from '@/lib/api-client'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { hasCreatedDocumentBody, refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -60,6 +60,8 @@ import { DOCUMENT_PAGE_SHORTCUTS, useDocumentPageShortcuts, useDocumentUiActions
 import { canCommentOnDocument, canEditDocument, documentViewerRole } from './document-role'
 import { DocumentInlineComments, DocumentResolvedCommentsButton, ResolvedCommentsPanel, type CommentDraft } from './inline-comments/document-inline-comments'
 import { useInlineThreads } from './inline-comments/use-inline-threads'
+
+type TitleSave = ((blur?: boolean) => Promise<unknown>) & { failed?: boolean }
 
 export interface DocumentPageProps {
   origin?: DocumentOrigin
@@ -163,8 +165,8 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     if (!contentState) setEditorVersion(version => version + 1)
   })
   useEffect(() => { setDocumentContent(document.id, body.value, body.state); return () => clearDocumentContent(document.id) }, [document.id, body.value, body.state])
-  const saveTitle = useRef<((blur?: boolean) => Promise<unknown>) | undefined>(undefined)
-  useEffect(() => registerSessionEditor(async () => saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
+  const saveTitle = useRef<TitleSave | undefined>(undefined)
+  useEffect(() => registerSessionEditor(async () => saveTitle.current?.failed ? false : saveTitle.current?.(), () => { saveTitle.current = undefined }, undefined, () => !!saveTitle.current), [])
   useEffect(() => () => window.clearTimeout(pending.current), [])
 
   const comments = data.comments[document.id] ?? NO_COMMENTS
@@ -179,7 +181,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
     setSaveState('saving')
     const session = currentWriteSession()
     let sent = false, retry = false
-    const save = async (blur = false) => {
+    const save: TitleSave = async (blur = false) => {
       if (sent) { retry ||= blur; return }
       sent = true
       retry = false
@@ -193,10 +195,9 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         setSaveState('saved')
         window.setTimeout(() => setSaveState('idle'), 900)
         refreshAfterConfirmedWrite(() => onReload(saved))
-      }).catch(error => {
+      }).catch(() => {
         sent = false
-        // Keep a refused title unsaved until the next edit, including through blur and sign-out.
-        if (error instanceof ApiError && error.status === 503 && saveTitle.current === save) saveTitle.current = async () => false
+        save.failed = true
         setSaveState('error')
         return false
       })

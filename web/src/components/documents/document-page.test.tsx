@@ -128,25 +128,29 @@ describe('DocumentPage header', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('retries an offline title on blur in the same session', async () => {
+  it.each([new TypeError('offline'), new ApiError('busy', 503)])('retries and saves the title on blur after %s', async error => {
     vi.useFakeTimers()
     try {
-      api.updateDocument.mockRejectedValueOnce(new TypeError('offline'))
-      renderPage()
+      api.updateDocument.mockRejectedValueOnce(error)
+      const { props } = renderPage()
       const title = screen.getByLabelText('Document title')
       fireEvent.change(title, { target: { value: 'new title' } })
       await act(() => vi.advanceTimersByTimeAsync(600))
       expect(api.updateDocument).toHaveBeenCalledOnce()
       await act(async () => { fireEvent.blur(title) })
       expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'new title' })
+      expect(props.onReload).toHaveBeenCalledOnce()
+      expect(await flushBeforeSessionEnd()).toBe(true)
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
     } finally { vi.useRealTimers() }
   })
 
-  it('asks before discarding a refused title at sign-out and keeps it on cancellation', async () => {
+  it.each([new ApiError('busy', 503), new TypeError('offline')])('asks before discarding a refused title at sign-out after %s and keeps it on cancellation', async error => {
     vi.useFakeTimers()
     const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
     try {
-      api.updateDocument.mockRejectedValueOnce(new ApiError('busy', 503))
+      api.updateDocument.mockRejectedValueOnce(error)
       const { props, rerender } = renderPage()
       const title = screen.getByLabelText('Document title')
       fireEvent.focus(title)
@@ -163,6 +167,29 @@ describe('DocumentPage header', () => {
       expect(await logout).toBe(false)
       expect(send).not.toHaveBeenCalledWith('/api/auth/logout', expect.anything())
       expect(title).toHaveValue('My title')
+    } finally { send.mockRestore(); vi.useRealTimers() }
+  })
+
+  it('saves a new title at sign-out without asking about an earlier failure', async () => {
+    vi.useFakeTimers()
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
+    try {
+      api.updateDocument.mockRejectedValueOnce(new ApiError('busy', 503))
+      renderPage()
+      const title = screen.getByLabelText('Document title')
+      fireEvent.change(title, { target: { value: 'First' } })
+      await act(() => vi.advanceTimersByTimeAsync(600))
+      expect(screen.getByText('Could not save')).toBeVisible()
+      fireEvent.change(title, { target: { value: 'Second' } })
+      const logout = logoutAccount()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const question = currentActionDialog()
+      if (question) completeActionDialog(false)
+      await logout
+      expect(question).toBeUndefined()
+      expect(api.updateDocument).toHaveBeenCalledTimes(2)
+      expect(api.updateDocument).toHaveBeenLastCalledWith(flowDocument.id, { title: 'Second' })
+      expect(send).toHaveBeenCalledWith('/api/auth/logout', expect.anything())
     } finally { send.mockRestore(); vi.useRealTimers() }
   })
 
