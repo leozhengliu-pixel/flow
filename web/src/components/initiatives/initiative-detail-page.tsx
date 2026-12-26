@@ -18,7 +18,7 @@ import { RichComment } from '@/components/activity/rich-comment'
 import { ActivitySidebarSection, type ActivitySidebarItem } from '@/components/panel/activity-sidebar-section'
 import { formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
-import { composerDraftAutosave, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
+import { composerDraftAutosave, linkedDraft, serverDraftId, wasDiscardedDraft } from '@/lib/draft-autosave'
 import { readComposerDraft } from '@/lib/composer-drafts'
 import { Avatar } from '@/components/issue/issue-row'
 import { NoAssigneeIcon, PriorityIcon } from '@/components/issue/issue-icons'
@@ -378,7 +378,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
   }
   const openDraft = (requested?: Mode) => {
     const update = requested !== 'comment' ? draftFor('initiative_update') : undefined
-    const draft = update ?? (requested !== 'update' ? draftFor('comment') : undefined)
+    const draft = (requested ? undefined : linkedDraft(drafts, initiative.id, workspaceId)) ?? update ?? (requested !== 'update' ? draftFor('comment') : undefined)
     const mode: Mode = requested ?? (draft?.type === 'comment' ? 'comment' : 'update')
     const type = mode === 'comment' ? 'comment' : 'initiative_update'
     const autosave = composerDraftAutosave(type, 'initiative', initiative.id, workspaceId, draft, true)

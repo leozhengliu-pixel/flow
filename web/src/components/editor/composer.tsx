@@ -181,10 +181,11 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
  */
 function restoreComposerDraft(type: ComposerDraftType | undefined, resourceId: string | undefined, metadata: Record<string, unknown> | undefined, drafts: Draft[], workspaceId: string | undefined, includeLocal = true) {
   if (!type || !resourceId) return undefined
-  const listed = drafts.find(item => item.type === type && item.resourceId === resourceId && !wasDiscardedDraft(serverDraftId(item)))
+  const id = new URLSearchParams(window.location.search).get('draftId')
+  const listed = drafts.find(item => (!id || item.id === id) && item.type === type && item.resourceId === resourceId && !wasDiscardedDraft(serverDraftId(item)))
   if (!listed && !includeLocal) return
   const local = listed ? undefined : readComposerDraft(type, resourceId, workspaceId)
-  const persisted = listed ?? (local && !wasDiscardedDraft(local.id) ? local : undefined)
+  const persisted = listed ?? (local && (!id || id === (local.id ?? `local:${type}:${resourceId}`)) && !wasDiscardedDraft(local.id) ? local : undefined)
   const autosave = composerDraftAutosave(type, typeof metadata?.resourceType === 'string' ? metadata.resourceType : '', resourceId, workspaceId, persisted)
   const restored = autosave.latest ?? persisted
   return { autosave, body: restored?.body, document: restored?.metadata?.bodyData as Record<string, unknown> | undefined }

@@ -4,7 +4,7 @@ import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
 import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
-import { composerDraft, composerDraftKey, writeComposerDraft, type ComposerDraftType, type StoredComposerDraft } from '@/lib/composer-drafts'
+import { composerDraft, composerDraftKey, readLocalComposerDrafts, writeComposerDraft, type ComposerDraftType, type StoredComposerDraft } from '@/lib/composer-drafts'
 
 /**
  * Autosave for a composer's server draft: one owner per editing context (workspace, draft type, parent resource,
@@ -381,12 +381,16 @@ export function draftAutosaveFor(key: string, seed?: DraftSeed) {
   return autosave
 }
 
+const linkedDraftId = () => new URLSearchParams(window.location.search).get('draftId') ?? undefined
+export const linkedDraft = (drafts: Draft[], resourceId: string, workspaceId?: string, id = linkedDraftId()) =>
+  !id || wasDiscardedDraft(id) ? undefined : drafts.find(item => item.id === id && item.resourceId === resourceId)
+    ?? (localViewer && workspaceId ? readLocalComposerDrafts(localViewer, workspaceId).find(item => item.resourceId === resourceId && (serverDraftId(item) ?? item.id) === id) : undefined)
 /**
  * The autosave of a comment/update composer's draft, mirrored to the local copy, adopting the saved draft (from the drafts
  * list or the local copy) when the context has none yet.
  */
 export function composerDraftAutosave(type: ComposerDraftType, resourceType: string, resourceId: string, workspaceId: string | undefined, persisted?: { id?: string; clientKey?: string; title?: string; body: string; metadata?: Record<string, unknown> }, select = false) {
-  const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId, workspaceId))
+  const autosave = draftAutosaveFor(draftContextKey(type, resourceType, resourceId, workspaceId, linkedDraftId()))
   // An explicit selection may replace a previous clean draft, including with an empty composer.
   if (select && !autosave.dirty) autosave.abandon()
   const userId = localViewer

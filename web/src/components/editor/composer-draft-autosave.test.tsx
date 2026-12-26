@@ -139,6 +139,26 @@ const seeded = (resourceId: string, body: string, bodyData?: Record<string, unkn
 }
 
 describe('comment draft autosave', () => {
+  it('edits the linked draft after another comment on the issue was open', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    const other = seeded(issueId, 'Other')
+    const selected = { ...other, id: 'chosen', body: 'Chosen' }
+    net.state.records.set(selected.id, selected)
+    const props = issueProps({ drafts: [other, selected] })
+    const previous = await mount(props)
+    await settle()
+    previous.unmount()
+    vi.useRealTimers()
+    history.replaceState(null, '', '?draftId=chosen')
+    await mount(props)
+    expect(editor().getText()).toBe('Chosen')
+    await typeText(' edit')
+    await settle()
+    expect(net.state.records.get(selected.id)?.body).toBe('Chosen edit')
+    expect(net.state.records.get(other.id)?.body).toBe('Other')
+  })
+
   it('1. a slow first create with continued edits ends with exactly one draft holding the latest content', async () => {
     await mount(issueProps())
     await typeText('@')

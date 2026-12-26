@@ -89,6 +89,8 @@ it('shows separate comment drafts on one issue and discards only the chosen one'
     renderDrafts([{ ...comment, id: 'earlier', body: 'Previous words' }, next])
     expect(screen.getByText(next.body)).toBeVisible()
     const earlier = screen.getByText('Previous words').closest('article')!
+    expect(within(earlier).getByRole('link', { name: 'Edit draft' })).toHaveAttribute('href', expect.stringContaining('?draftId=earlier'))
+    expect(within(screen.getByText(next.body).closest('article')!).getByRole('link', { name: 'Edit draft' })).toHaveAttribute('href', expect.stringContaining('?draftId=new'))
     await user.click(within(earlier).getByRole('button', { name: 'Discard draft' }))
     await user.click(screen.getByRole('button', { name: /^Discard$/ }))
     await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith('earlier'))
@@ -131,7 +133,7 @@ it('groups parent-scoped update and comment drafts and links them to their paren
   if (bootstrap.initiatives[0]) expect(screen.getByText('Initiative updates')).toBeVisible()
   expect(screen.getByText('Commenting on a project')).toBeVisible()
   await user.click(screen.getAllByRole('link', { name: 'Edit draft' })[0])
-  expect(onNavigate).toHaveBeenCalledWith(`/workspace/project/${project.slugId}/activity`)
+  expect(onNavigate).toHaveBeenCalledWith(`/workspace/project/${project.slugId}/activity?draftId=draft-project-comment`)
 })
 
 beforeEach(() => {

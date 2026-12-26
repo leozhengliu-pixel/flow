@@ -72,6 +72,26 @@ describe('initiative activity composer', () => {
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
   })
 
+  it('opens the linked draft before a newer initiative update', async ({ onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '?draftId=first')
+    render(activity([next, first]))
+    expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
+  })
+
+  it.each(['saved', undefined])('opens the linked local comment alongside an update (server ID %s)', async (id) => {
+    const original = location.href
+    announceSessionChange(viewer.id)
+    try {
+      const local = { userId: viewer.id, type: 'comment', resourceId: initiative.id, id, body: 'Local note', updatedAt: '2026-10-02' } as const
+      writeComposerDraft(local, data.workspace.id)
+      history.replaceState(null, '', '?draftId=' + encodeURIComponent(id ?? 'local:comment:' + initiative.id))
+      render(activity([next]))
+      expect(screen.getByLabelText('Initiative comment')).toHaveTextContent(local.body)
+    } finally { history.replaceState(null, '', original); announceSessionChange() }
+  })
+
   it('does not look up or save drafts again while showing an untouched update', async () => {
     announceSessionChange(viewer.id)
     const view = render(activity([first]))
