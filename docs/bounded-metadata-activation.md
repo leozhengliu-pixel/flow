@@ -2,33 +2,75 @@
 
 ## Upgrade from an earlier version
 
-1. Plan downtime. Check [requirements](#prerequisites) and [settings](#upgrade-settings).
-   Rehearse on an [isolated copy](#backup-and-recovery). The first migration from v0.1.0
-   decodes all workspaces in memory. Leave room above the peak you measure.
-2. Pause traffic. With Helm, disable autoscaling, scale to zero and wait for Pods to exit.
-   Stop all old servers and writers. Back up the database, uploads and document history together.
+Plan downtime on all three databases, even if the schema is current.
+Use the same stop and start order for each version.
+
+| Starting version | What to expect |
+| --- | --- |
+| v0.1.0 | Flow decodes all workspaces in memory, applies the [pending migrations](#prerequisites), builds the record journal and catalog, and fills in missing project histories. Leave room above the peak memory use measured in rehearsal. |
+| `dab04ae08` | No new numbered migrations. The server now checks for [duplicate team IDs](#duplicate-team-ids) before migrations. New sign-ins honor longer workspace sessions. |
+| `559765125` | Already checks team IDs and honors longer sessions. No new numbered migrations. Upgrade the agent workers along with the servers. |
+
+1. Check [requirements](#prerequisites) and [settings](#upgrade-settings).
+   Rehearse on an [isolated copy](#backup-and-recovery). Ask users to finish
+   saves and copy any [waiting coding messages](#what-users-notice).
+2. Pause incoming traffic and scheduled jobs. [Drain the workers and stop every old server](#what-to-stop).
+   Back up the database, uploads and offloaded content together.
 3. On MySQL, check [permissions and triggers](#mysql-without-trigger-authority) before migration.
-   For v0.1.0, run the trigger query there. Save `record-journal-capture status` for step 6.
-4. The first server applies migrations and repairs the journal (change log) and catalog (record index).
-   If a [renamed workspace](operations.md#repairing-earlier-renames) has document history in file storage,
-   skip `metadata-prepare`. Let the first server finish the repair with access to the files.
+   From v0.1.0, run the trigger query there and defer `record-journal-capture status`
+   until step 6. Newer databases already have the journal table.
+4. Startup applies pending migrations and repairs gaps in the journal (change log)
+   and catalog (record index). It reuses completed collections.
+   If a [renamed workspace](operations.md#repairing-earlier-renames) has offloaded document
+   history or agent replies, skip `metadata-prepare`. Let the first server copy the files.
    Otherwise, for an optional [full scan](bounded-metadata.md#preparing-a-database) including completed collections,
    run `/app/flow-api metadata-prepare`. Require exit 0 and `"ready": true`.
 5. Start one new server with `/app/flow-api`. For [Helm](operations.md#rolling-updates-and-web-assets), add
    `--set updateStrategy.type=Recreate,replicaCount=1,autoscaling.enabled=false` to `helm upgrade`.
 6. Wait for `GET /api/health` to return 200. [Check the database](#verify), sign in,
-   edit a workspace and check older document versions. Keep SQLite at one server.
-   For multiple servers, start the rest and [check updates between them](#check-updates-between-servers).
-7. Only after all servers and writers run the new version, [confirm document checkpoints](document-checkpoints.md#rollout-and-rollback)
-   once per database with `/app/flow-api documents confirm-rollout`. Expect
-   `document checkpoint writer rollout confirmed`. Restore traffic and any autoscaling.
+   edit a workspace and check attachments and older document versions. Keep SQLite at one server.
+   For multiple servers, start the rest, check readiness on each and [check updates between them](#check-updates-between-servers).
+7. Start only matching workers and jobs. In worker mode, check that an agent reply
+   is claimed and completed. Once all writers are upgraded, [confirm document checkpoints](document-checkpoints.md#rollout-and-rollback)
+   if the database is still unconfirmed. Run `/app/flow-api documents confirm-rollout`
+   once and expect `document checkpoint writer rollout confirmed`. Restore traffic and autoscaling.
 8. If a check fails, keep traffic off and old servers stopped. Follow
    [recovery](#backup-and-recovery) or [restore the matching backup](#roll-back).
+
+### What to stop
+
+- Drain every agent queue worker, including sidecars and separate deployments
+  (`FLOW_AGENT_RUNTIME=worker`). Send `SIGTERM` and keep the old API reachable
+  until workers finish and exit. Old workers can still claim runs. The new
+  worker sends `Flow-Run-Attempt` and the new API checks it against the
+  current lease. Upgrade both together. The default (`inprocess`) runs
+  the agent in the server.
+- Stop every API replica, including idle replicas. This also stops their
+  schedulers, delivery and database workers. Stop other writers and prevent
+  old jobs from restarting. Pre-journal writers can invalidate the catalog
+  or miss collection counters.
+  With Helm, disable autoscaling, scale to zero and wait for Pods to exit.
+  The chart does not manage separate agent workers.
+
+### What users notice
+
+The new page keeps a separate [coding message queue](coding-sessions-operations.md#upgrades)
+for each viewer. It won't send messages left in the old browser queue.
+Copy waiting text before reloading or signing out. Check the conversation
+afterwards and resend only missing messages with their files.
+
+Sign in again if a workspace's session limit has expired. Longer limits
+(such as 90 days) apply to new sessions. A first sign-in that creates an account through an identity provider
+starts with 30 days. Shorter workspace limits still apply. If Flow cannot check
+memberships, retry sign-in when the service recovers.
 
 ## Prerequisites
 
 - When upgrading from v0.1.0 (schema migration 10), allow time for the intervening
-  migrations. Migration 54 adds `domain_events.aggregate_field` for new
+  migrations. Flow updates document access and edit metadata, encrypts integration
+  tokens [when configured](#upgrade-settings), repairs earlier workspace renames
+  and moves audit entries and coding environments into separate tables.
+  Migration 54 adds `domain_events.aggregate_field` for new
   events. Existing events stay unchanged. Migration 55 adds `post_commit_jobs.source_seq`
   and creates `project_progress_coverage` to track which changes each chart includes.
   Both table changes can wait for locks and block writes. Next, migration 53
@@ -60,6 +102,19 @@
   [Normal memory targets](bounded-metadata.md#tuning) do not cap the initial
   migration. Give the server writable space in `/tmp` or `TMPDIR`.
 
+### Planning the maintenance window
+
+Time the full upgrade to readiness on a restored copy. Check `journal_ms` and
+`catalog_ms` in the startup log and `workspace store opened` for slow stages.
+These measurements cover separate steps and cannot predict total downtime.
+
+| Measured step | Size | Elapsed time |
+| --- | --- | --- |
+| [MySQL migration 16, table copy](operations.md#large-event-and-identity-values-mysql) | About 200 MB | 2 s |
+| [Team tree index](operations.md#team-tree-index-on-issues) | 75,000 issues | MySQL 0.2 s, PostgreSQL 0.12 s |
+| [SQLite full preparation](bounded-metadata.md#preparing-a-database) | 2,520 small workspaces, 25,200 collections | Journal repair 30 s, catalog scan 44 s |
+| [SQLite bounded startup](bounded-metadata.md#tuning) | 2,520 small workspaces | 83 s |
+
 ## Upgrade settings
 
 Run commands in the new image with the deployment environment and volumes,
@@ -68,6 +123,10 @@ and the file path. Helm mounts the configuration at `/etc/flow/config.yaml`.
 Outside the image, substitute the new binary's path for `/app/flow-api`.
 The startup lock makes new servers take turns. It does not stop existing writers.
 
+Review the [YAML and Helm defaults](configuration.md#file-only-settings) and
+[remove retired overrides](configuration.md#metadata-and-sync). Move any
+`FLOW_METADATA_SOURCE_DISK_BYTES` override to `server.database.metadataSpoolBytes`
+(Helm `database.metadataSpoolBytes`).
 Keep `FLOW_RECORD_PEER_SYNC` at `off` (the default) during the upgrade.
 Switch all servers together if you later use `on` for smaller change messages.
 Set the same [`FLOW_CONNECTOR_SECRET_KEY`](configuration.md#secrets-at-rest)
@@ -77,14 +136,15 @@ removes old integration tokens and affected integrations need reconnecting.
 ### Backup and recovery
 
 1. Use a consistent database backup. Include files under `FLOW_S3_CONTENT_PREFIX`
-   (default `content`) alongside uploads. Keep the matching server version,
-   configuration and `FLOW_CONNECTOR_SECRET_KEY` in your usual secure storage.
+   (default `content`) alongside uploads. Keep the matching server and worker
+   images, configuration and secrets, including `FLOW_CONNECTOR_SECRET_KEY`
+   and any `FLOW_CODING_SECRET_KEY`, in secure storage.
    For SQLite, use the online backup command or stop all writers and checkpoint
    the write-ahead log (WAL) before copying the database file.
 2. Rehearse the same steps with separate database, file storage and Redis
-   settings. Only the server opens file storage to copy document versions
-   from earlier workspace names. A maintenance command can mark migration
-   1040 complete without copying them.
+   settings. Only the server opens object storage to copy document versions
+   and agent replies from earlier workspace names. A maintenance command
+   that runs migrations can mark migration 1040 complete without copying them.
 3. If startup fails, fix the reported error and restart to resume. Once the
    journal exists, use [the status check](#verify) to identify gaps.
    If MySQL missed direct SQL writes while Flow was recording changes itself,
@@ -287,6 +347,9 @@ consumers keep their epoch and cursor checks for queued data.
 
 ## Verify
 
+Use [`/api/live` for liveness](operations.md#health-and-readiness). It can
+return 200 during migrations. The image health check uses it by default. Check
+`/api/health` for readiness and use the checks below to verify the data.
 Look for `startup metadata preparation` with `ready=true`,
 `workspaces_uncovered=0` and `collections_incomplete=0`, followed by the
 `bounded metadata memory` log. The readiness endpoint serves HTTP 503 until
@@ -375,21 +438,23 @@ To return to the previous release on SQLite, MySQL or PostgreSQL, use the
 pre-upgrade backup. A restore returns data to the time of the backup.
 Account for later writes before proceeding.
 
-1. Stop incoming writes. With the current workers still running, check
+1. Stop incoming writes and drain agent workers while the new API is still up.
+   If the servers are running, let their background workers finish
    [pending project progress jobs](project-progress-history.md#rollback).
-   Wait for zero. Older workers leave these jobs pending. Finishing them
-   updates the current database only. The backup remains unchanged.
+   Wait for zero. This updates the current database only. The backup remains unchanged.
 2. Stop **every** server and worker of this release before restoring the
    database or starting any older server. With Helm, disable autoscaling,
    scale to zero and wait for all Pods to exit. Use `Recreate` again.
    A manifest rollback alone does not restore data or guarantee this order.
-3. Restore the pre-upgrade database and matching object storage. On PostgreSQL,
+3. Restore the pre-upgrade database, uploads and offloaded content. On PostgreSQL,
    restore into an empty database so newer triggers and functions cannot remain. Check
    [document checkpoints](document-checkpoints.md#rollout-and-rollback) and
    [project progress history](project-progress-history.md#rollback) if the
    target version predates those formats.
 4. Start one server with the matching older binary and configuration.
-   Wait for `/api/health` to return 200 before starting the others.
+   Restore its probes too. v0.1.0 has no `/api/live`. Wait for `/api/health`
+   to return 200 and check sign-in and files before starting the remaining
+   servers and matching older workers. Verify a write before reopening traffic.
 
 ## Rehearsal evidence
 
