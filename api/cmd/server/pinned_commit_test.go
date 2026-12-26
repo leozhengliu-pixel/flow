@@ -583,7 +583,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				t.Fatalf("committed=%t response=%d %s", committed.Load(), w.Code, w.Body)
 			}
 		})
-		for _, change := range []string{"duration", "clock", "expiry", "password_reset", "password_kept", "password_other", "method", "provider", "factor", "rename", "directory"} {
+		for _, change := range []string{"duration", "clock", "expiry", "password_reset", "password_kept", "password_kept_with_other", "password_other", "method", "provider", "factor", "rename", "directory"} {
 			t.Run(string(kind)+"/"+change, func(t *testing.T) {
 				f := pinnedRequestWorkspace(t, "redis", false)
 				ws, id := f.data.Workspace.URLKey, f.data.Workspace.ID
@@ -600,7 +600,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					return peer.ResetPassword(t.Context(), reset, password)
 				}
 				var password, kept string
-				if change == "password_kept" || change == "password_other" {
+				if change == "password_kept" || change == "password_kept_with_other" || change == "password_other" {
 					password = idgen.New("initial-")
 					if err := resetPassword(password); err != nil {
 						t.Fatal(err)
@@ -614,8 +614,19 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					}
 					token = login()
 					kept = token
-					if change == "password_other" {
-						kept = login()
+					wantSessions := 1
+					if change != "password_kept" {
+						other := login()
+						wantSessions = 2
+						if change == "password_other" {
+							kept = other
+						}
+					}
+					db := (&scaleDatabase{config: f.config}).sqlDB(t)
+					defer db.Close()
+					var sessions int
+					if err := db.QueryRowContext(t.Context(), pinnedRequestRebind(f.config.Driver, "SELECT COUNT(*) FROM auth_sessions WHERE user_id=?"), member.ID).Scan(&sessions); err != nil || sessions != wantSessions {
+						t.Fatalf("before password change: %d sessions, want %d: %v", sessions, wantSessions, err)
 					}
 					sign = func(r *http.Request) { r.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token}) }
 				}
@@ -659,7 +670,11 @@ func TestPinnedSaveEpoch(t *testing.T) {
 					memberDirectories.Store(key, cachedMemberDirectory{directory: stale, loadedAt: time.Now()})
 				}
 				var changed, observed, pinned atomic.Bool
+				var evidence atomic.Int32
 				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+					if strings.HasPrefix(q, "SELECT provider,issuer,mfa_verified_at FROM auth_session_security") {
+						evidence.Add(1)
+					}
 					if strings.Contains(q, "FROM auth_sessions CROSS JOIN workspace_states") && strings.Contains(q, "workspace_authz_epochs") {
 						observed.Store(true)
 					}
@@ -683,7 +698,7 @@ func TestPinnedSaveEpoch(t *testing.T) {
 						_, err = db.ExecContext(t.Context(), pinnedRequestRebind(f.config.Driver, "UPDATE auth_sessions SET expires_at=? WHERE user_id=?"), time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), member.ID)
 					case "password_reset":
 						err = resetPassword(idgen.New("replacement-"))
-					case "password_kept", "password_other":
+					case "password_kept", "password_kept_with_other", "password_other":
 						err = peer.ChangePassword(t.Context(), member.ID, kept, password, idgen.New("changed-"))
 					case "method", "provider":
 						err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
@@ -722,7 +737,18 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				}
 				want, message := http.StatusForbidden, "You don't have permission to perform this action"
 				switch change {
-				case "password_kept":
+				case "password_kept", "password_kept_with_other":
+					if trigger {
+						after, err := f.repository.AuthzEpoch(t.Context(), id)
+						single := change == "password_kept"
+						wantReads := int32(2)
+						if single {
+							wantReads = 1
+						}
+						if err != nil || (after == epoch) != single || evidence.Load() != wantReads {
+							t.Fatalf("same epoch=%t evidence reads=%d want %d: %v", after == epoch, evidence.Load(), wantReads, err)
+						}
+					}
 					if got := decodeRecorder[domain.Document](t, w, http.StatusOK); got.ID != f.doc.ID || got.Version != f.doc.Version+1 {
 						t.Fatalf("kept session saved version %d", got.Version)
 					}
