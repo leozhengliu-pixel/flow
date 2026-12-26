@@ -135,6 +135,12 @@ func (s *SQLiteStore) SwapAgentRunState(ctx context.Context, run AgentRun, key s
 	if version == 0 {
 		result, err = s.db.ExecContext(ctx, `INSERT INTO agent_run_states(run_id,state_key,workspace_key,version,state_data,updated_at)
 			SELECT ?,?,?,1,?,? WHERE `+owned+` ON CONFLICT(run_id,state_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, value, now, boolInt(held), run.ID, run.Attempts, run.LeaseOwner)
+	} else if held && s.dialect == "mysql" {
+		// Take the run before its state, as requeue and workspace rename do.
+		result, err = s.db.ExecContext(ctx, `UPDATE agent_runs r STRAIGHT_JOIN agent_run_states s ON s.run_id=r.id
+			SET s.state_data=?,s.version=?,s.updated_at=?
+			WHERE r.id=? AND r.attempts=? AND r.lease_owner=? AND r.status IN ('leased','running') AND s.state_key=? AND s.version=?`,
+			value, version+1, now, run.ID, run.Attempts, run.LeaseOwner, key, version)
 	} else {
 		result, err = s.db.ExecContext(ctx, `UPDATE agent_run_states SET state_data=?,version=?,updated_at=? WHERE run_id=? AND state_key=? AND version=? AND `+owned,
 			value, version+1, now, run.ID, key, version, boolInt(held), run.ID, run.Attempts, run.LeaseOwner)
