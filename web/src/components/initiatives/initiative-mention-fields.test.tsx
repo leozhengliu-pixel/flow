@@ -63,6 +63,15 @@ describe('initiative activity composer', () => {
   const activity = (drafts: typeof first[], onCreateUpdate = vi.fn()) =>
     <MentionShell data={data}><InitiativeActivity {...activityProps({ data, drafts, onCreateUpdate })}/></MentionShell>
 
+  it('keeps the composer intact while editing a published update', async () => {
+    const props = activityProps({ drafts: [first], initiativeUpdates: [{ id: 'published', body: 'Old', health: 'onTrack', createdAt: '2026-10-01', user: viewer }] })
+    render(<MentionShell data={data}><InitiativeActivity {...props}/></MentionShell>)
+    await userEvent.click(screen.getByRole('button', { name: 'Update actions' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit update' }))
+    expect(screen.getByLabelText('Edit initiative update')).toHaveTextContent('Old')
+    expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
+  })
+
   it('does not look up or save drafts again while showing an untouched update', async () => {
     announceSessionChange(viewer.id)
     const view = render(activity([first]))
