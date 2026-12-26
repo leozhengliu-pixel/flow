@@ -387,6 +387,7 @@ dialect	./cmd/server	TestDefaultColdRouteTable
 dialect	./cmd/server	TestDefaultViewerAuthenticationDifferential
 dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
+dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliveryRetryOutcomes
 dialect	./cmd/server	TestDeliverySchedulerContinuesAfterImportError
