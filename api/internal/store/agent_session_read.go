@@ -11,8 +11,9 @@ import (
 // AgentSessionMatch uses nil as a wildcard. A nonnil empty ID or owner matches
 // that exact installed value, including deleted and duplicate session rows.
 type AgentSessionMatch struct {
-	ID     *string
-	UserID *string
+	ID               *string
+	UserID           *string
+	PendingApprovals bool // Include pending call headers on streaming messages during VisitHeaders.
 }
 
 // AgentSessionRead pins trusted installed sessions, without granting access or
@@ -23,7 +24,7 @@ type AgentSessionRead struct {
 }
 
 // AgentSessionHeaderRead owns an incomplete, read-only session projection.
-// Messages contain only ID, Status and native UpdatedAt, in installed order.
+// Messages contain ID, Status and native UpdatedAt, plus any requested pending calls.
 type AgentSessionHeaderRead struct {
 	Data   domain.AgentSession
 	source *InstalledMetadataRead
@@ -131,7 +132,7 @@ func (r *AgentSessionRead) visitAgentSessions(ctx context.Context, match AgentSe
 	return err
 }
 
-func (r *AgentSessionRead) agentSessionHeader(ctx context.Context, node metadataLogicalNode) (_ *AgentSessionHeaderRead, err error) {
+func (r *AgentSessionRead) agentSessionHeader(ctx context.Context, node metadataLogicalNode, approvals bool) (_ *AgentSessionHeaderRead, err error) {
 	source, err := r.agentSessionPointSource(ctx)
 	if err != nil {
 		return nil, err
@@ -165,7 +166,11 @@ func (r *AgentSessionRead) agentSessionHeader(ctx context.Context, node metadata
 		return messages.Children(ctx, func(_ reflect.Value, message metadataLogicalNode) error {
 			value, err := header.owner.projectNode(ctx, message, "ID", "Status", "UpdatedAt")
 			if err == nil {
-				header.Data.Messages = append(header.Data.Messages, value.Interface().(domain.AgentMessage))
+				item := value.Interface().(domain.AgentMessage)
+				if approvals && item.Status == "streaming" {
+					header.pendingApprovals(ctx, message, &item)
+				}
+				header.Data.Messages = append(header.Data.Messages, item)
 			}
 			return err
 		})
@@ -179,11 +184,35 @@ func (r *AgentSessionRead) agentSessionHeader(ctx context.Context, node metadata
 	return header, nil
 }
 
+// Missing hints leave the full resume check in place.
+func (h *AgentSessionHeaderRead) pendingApprovals(ctx context.Context, message metadataLogicalNode, item *domain.AgentMessage) {
+	parts, err := legacyMetadataRecordField(ctx, message, "Parts")
+	if err != nil {
+		return
+	}
+	_ = parts.Children(ctx, func(_ reflect.Value, part metadataLogicalNode) error {
+		call, err := legacyMetadataRecordField(ctx, part, "ToolCall")
+		if err != nil {
+			return err
+		}
+		return call.Children(ctx, func(_ reflect.Value, tool metadataLogicalNode) error {
+			if pending, err := documentPointStringEqual(ctx, tool, "Status", "pending"); err != nil || !pending {
+				return err
+			}
+			v, err := h.owner.projectNode(ctx, tool, "ID", "ApprovalID", "Status")
+			if err == nil {
+				item.Parts = append(item.Parts, domain.AgentMessagePart{ToolCall: v.Addr().Interface().(*domain.AgentToolCall)})
+			}
+			return err
+		})
+	})
+}
+
 // FirstHeader selects the first matching session occurrence, without slug or
 // deletion filtering. Close the returned value after its final use.
 func (r *AgentSessionRead) FirstHeader(ctx context.Context, match AgentSessionMatch) (header *AgentSessionHeaderRead, found bool, err error) {
 	err = r.visitAgentSessions(ctx, match, func(node metadataLogicalNode) error {
-		header, err = r.agentSessionHeader(ctx, node)
+		header, err = r.agentSessionHeader(ctx, node, false)
 		if err != nil {
 			return err
 		}
@@ -204,7 +233,7 @@ func (r *AgentSessionRead) VisitHeaders(ctx context.Context, match AgentSessionM
 		return ErrBoundedMetadataCoverage
 	}
 	return r.visitAgentSessions(ctx, match, func(node metadataLogicalNode) error {
-		header, err := r.agentSessionHeader(ctx, node)
+		header, err := r.agentSessionHeader(ctx, node, match.PendingApprovals)
 		if err != nil {
 			return err
 		}

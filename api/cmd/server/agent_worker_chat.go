@@ -2124,7 +2124,10 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 			}
 			run, info, abandoned := s.workerChatReplyAbandoned(ctx, key, session.ID, message, now)
 			if !abandoned {
-				if run.Status == store.AgentRunAwaiting && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
+				resume := run.Status == store.AgentRunAwaiting && !slices.ContainsFunc(message.Parts, func(part domain.AgentMessagePart) bool {
+					return info.ownsApproval(run.ID, part.ToolCall) && part.ToolCall.Status == "pending"
+				})
+				if resume && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
 					swept++
 				}
 				continue
@@ -2148,7 +2151,7 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 		read, found, err := s.store.BeginAgentSessionRead(ctx, key)
 		if err == nil && found {
 			defer read.Close()
-			err = read.VisitHeaders(ctx, store.AgentSessionMatch{}, func(session domain.AgentSession) error {
+			err = read.VisitHeaders(ctx, store.AgentSessionMatch{PendingApprovals: true}, func(session domain.AgentSession) error {
 				visit(session)
 				return nil
 			})

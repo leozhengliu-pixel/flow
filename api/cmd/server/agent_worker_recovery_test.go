@@ -462,6 +462,40 @@ func TestWorkerChatRetryKeepsClaimedCursor(t *testing.T) {
 	}
 }
 
+func TestWorkerChatSweepPendingApprovals(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		key := data.Workspace.URLKey
+		const waits = 3
+		for range waits {
+			run := claimedWorkerChat(t, h, key, data.Viewer.ID)
+			h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "elicitation", "elicitation": map[string]any{
+				"kind": "approval", "calls": []map[string]string{{"callId": "c1", "name": "external_deploy", "arguments": "{}"}},
+			}}, 200)
+			if _, err := repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, store.AgentRunResult{Status: store.AgentRunAwaiting, Attempt: run.Attempts}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, source := range []*store.SQLiteStore{repo, view} {
+			reads := 0
+			observed := store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, " FROM agent_runs WHERE ") {
+					reads++
+				}
+			})
+			s := &server{store: source}
+			if n := s.sweepWorkerChatWorkspace(observed, key, time.Now()); n != 0 || reads != waits {
+				t.Fatalf("bounded=%t swept=%d run reads=%d, want one lookup per pending reply", source.BoundedMetadataEnabled(), n, reads)
+			}
+		}
+	}
+}
+
 func TestWorkerChatSweepResumesSavedDecisionOnce(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
