@@ -285,8 +285,8 @@ export function ConnectorDialog({
       // Keep the same ID if the response to a registration is lost.
       if (withHeaders && !registrationID.current) registrationID.current = `mcp_${crypto.randomUUID()}`;
       const policy = savedID
-        ? { id: savedID }
-        : await request<{ id: string }>(
+        ? { id: savedID, headersSaved: false }
+        : await request<{ id: string; headersSaved?: boolean }>(
             "/api/application-policies",
             jsonRequest("PUT", {
               id: registrationID.current,
@@ -299,12 +299,14 @@ export function ConnectorDialog({
             }),
           );
       setSavedID(policy.id);
-      // A retry after registration can edit the existing connector's headers.
-      if (savedID && withHeaders)
-        await request(
+      // Older servers save headers only through the separate endpoint.
+      if (withHeaders && policy.headersSaved !== true) {
+        const result = await request<{ saved: boolean }>(
           `/api/application-policies/${encodeURIComponent(policy.id)}/headers`,
           jsonRequest("PUT", { headers: configuredHeaders }),
         );
+        if (result?.saved !== true) throw new Error(t("Could not save connector headers"));
+      }
       if (connect) {
         // Personal connectors are checked right away: a server that needs
         // sign-in starts authorization, one that cannot be reached is not kept.

@@ -82,8 +82,61 @@ func TestConnectorRegistrationWithHeadersRollsBack(t *testing.T) {
 	if err != nil || credential == nil || credential.Headers["X-Example"] != "invented-header" {
 		t.Fatal("registered connector did not load its header")
 	}
-	if repeat := register(t.Context(), body); repeat.Code != http.StatusConflict || count() != before+1 {
-		t.Fatalf("repeat registration status = %d", repeat.Code)
+	if changed := register(t.Context(), strings.Replace(body, "Fixture", "Different", 1)); changed.Code != http.StatusConflict || count() != before+1 {
+		t.Fatalf("different registration status = %d", changed.Code)
+	}
+}
+
+func TestConnectorRegistrationReplay(t *testing.T) {
+	enableConnectorSecrets(t)
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true, uploadPath: t.TempDir()}
+	handler := newTestHandler(t, s)
+	const workspace = "test-workspace"
+	const path = "/api/application-policies?workspace=" + workspace
+	const body = `{"id":"mcp_replay","kind":"mcp","name":"Fixture","url":"http://127.0.0.1:9/mcp","status":"pending","headers":{"X-Example":"invented-one"}}`
+	save := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if strings.Contains(w.Body.String(), "invented-") {
+			t.Fatal("registration returned a header value")
+		}
+		return w
+	}
+	first := save(body)
+	repeat := save(body)
+	if first.Code != http.StatusOK || repeat.Code != http.StatusOK {
+		t.Fatalf("registration and replay status = %d, %d", first.Code, repeat.Code)
+	}
+	if conflict := save(strings.Replace(body, "pending", "approved", 1)); conflict.Code != http.StatusConflict {
+		t.Fatalf("changed policy status = %d", conflict.Code)
+	}
+	updated := save(strings.Replace(body, "invented-one", "invented-two", 1))
+	var policy applicationPolicy
+	for _, w := range []*httptest.ResponseRecorder{first, repeat, updated} {
+		var result struct {
+			applicationPolicy
+			HeadersSaved bool `json:"headersSaved"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.HeadersSaved || result.ID != "mcp_replay" {
+			t.Fatalf("missing saved policy or header confirmation, status = %d", w.Code)
+		}
+		if w != first && (!unchangedEdit(policy, result.applicationPolicy) || !policy.UpdatedAt.Equal(result.UpdatedAt)) {
+			t.Fatal("registration replay changed the saved policy")
+		}
+		policy = result.applicationPolicy
+	}
+	credential, err := s.connectorCredential(t.Context(), workspace, policy.OwnerID, policy)
+	if err != nil || credential == nil || credential.Headers["X-Example"] != "invented-two" {
+		t.Fatal("replayed headers were not saved")
+	}
+	policy.OwnerID = "another-member"
+	setTestConnectors(t, repo, policy)
+	if denied := save(body); denied.Code != http.StatusForbidden {
+		t.Fatalf("registration replay by another person status = %d", denied.Code)
 	}
 }
 
