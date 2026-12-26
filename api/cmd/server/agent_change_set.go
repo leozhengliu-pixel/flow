@@ -515,7 +515,15 @@ func (s *server) applyAgentMessageChanges(w http.ResponseWriter, r *http.Request
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
-	r = r.WithContext(ctx)
+	workspace := firstNonEmpty(workspaceKey(r), s.store.DefaultWorkspaceKey())
+	r = r.WithContext(context.WithValue(ctx, workspaceKeyContextKey{}, workspace))
+	read, err := s.readAgentConversation(r, sessionID, false)
+	if err != nil {
+		respondMutation(w, err, http.StatusOK, nil)
+		return
+	}
+	sessionID = read.Session.ID
+	read.Close()
 	answered := false
 	if err := s.withAgentChangeLock(r.Context(), workspaceKey(r), sessionID, messageID, func() error {
 		s.applyAgentMessageChangesLocked(w, r, input, sessionID, messageID, undo)
@@ -527,21 +535,19 @@ func (s *server) applyAgentMessageChanges(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) applyAgentMessageChangesLocked(w http.ResponseWriter, r *http.Request, input agentChangeActionInput, sessionID, messageID string, undo bool) {
-	// Read the owned reply and any steps awaiting their card save from
-	// one SQL snapshot while holding the reply lock.
+	// A peer may have changed the cards while we waited for the lock.
 	data := s.workspaceData(r)
 	read, err := s.readAgentConversationFor(r.Context(), data, sessionID, true)
 	if err != nil {
-		if errors.Is(err, errNotFound) {
-			writeError(w, http.StatusNotFound, "agent chat not found")
-		} else {
-			writeInternalError(w, r, err)
-		}
+		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
 	defer read.Close()
 	session := &read.Session
-	sessionID = session.ID
+	if session.ID != sessionID {
+		writeError(w, http.StatusNotFound, "agent chat not found")
+		return
+	}
 	index := slices.IndexFunc(session.Messages, func(item domain.AgentMessage) bool { return item.ID == messageID && item.Role == "assistant" })
 	if index < 0 {
 		writeError(w, http.StatusNotFound, "agent reply not found")
