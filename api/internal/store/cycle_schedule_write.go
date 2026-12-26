@@ -1262,6 +1262,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				}
 				return err
 			}
+		} else if deleting || eventType == "document.deleted" {
+			// A confirmed delete stays successful if the local copy needs a refresh.
+			if err := tx.commit(install); err != nil {
+				return err
+			}
 		} else {
 			if err := tx.Commit(); err != nil {
 				return err

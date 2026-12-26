@@ -20,6 +20,8 @@ import (
 func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// A team defaults retry reads its rows in a new transaction. SQLite
 	// commit classification retains only the driver's error.
+	// Batch items share only commit flags with the request. The delete
+	// publication stays in the writer's scope through the commit callback.
 	// The comment cursor adds a scalar head to the authorization snapshot.
 	// Its weak identity is compared only against the writer's retained source.
 	// Summary preparation scans owned account fields. The transaction
@@ -251,7 +253,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "d47093340df5528a3b08e1c3a3547f902985b1d2857801f17fc4a216da4f0123",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "dd2a63ba0bd31df6f8458c0e4743af98d09aa3d7fe6c0832aa3b2ebb5337b9b2",
-		"database.go":                                         "4ce4210dff106c6364bfd6eebc8ac6f8bde8ae1bf1297c5239f4affbceba79d9",
+		"database.go":                                         "f34707d78db73a7da46788a3ae941654d77b07e738173a44c3b90b0e6ce871c9",
 		"issue_access_metadata.go":                            "8bd088fc72e5bc5e9de09acd5c4aafe84fd40d76abcb4943badebfa0c1aa8800",
 		"metadata_decode.go":                                  "7ca68383fe28653b0c742f2148ee24df546ca316c66fde21a207e04cec3c402d",
 		"metadata_delta.go":                                   "307f0b8238877a99d1534edccfb5fd6acf08585dce1e01cd2f874d4417d12f06",
@@ -299,7 +301,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "3b6eedc2bbe27165879a15cb8c6460c2c5d051a93ed6b220485619016ddfd789",
-		"cycle_schedule_write.go":        "084f63242b8f95b00306aaafd739784fa245e26f4b4085bd0b75aebca6bd37f0",
+		"cycle_schedule_write.go":        "b190b362e7483dc2e5a47480852e8ecea544bc13d294530c513b7ec530ec7e12",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
