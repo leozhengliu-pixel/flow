@@ -255,6 +255,9 @@ func (r *Redis) Allow(ctx context.Context, key string, limit int, window time.Du
 // workspace lock for the whole wait; the request is retryable.
 var ErrWorkspaceLockBusy = errors.New("the workspace lock is held by another server")
 
+// ErrWorkspaceUnlock marks an unconfirmed release of the workspace lease.
+var ErrWorkspaceUnlock = errors.New("release Redis workspace lock")
+
 func (r *Redis) WithWorkspaceLock(ctx context.Context, workspace string, action func() error) error {
 	key := r.key("lock", slot(workspace))
 	token := randomID()
@@ -310,13 +313,10 @@ func (r *Redis) WithWorkspaceLock(ctx context.Context, workspace string, action 
 	releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, releaseErr := unlockScript.Run(releaseCtx, r.client, []string{key}, token).Result()
-	if err != nil {
-		return err
-	}
 	if releaseErr != nil {
-		return fmt.Errorf("release Redis workspace lock: %w", releaseErr)
+		return errors.Join(err, fmt.Errorf("%w: %w", ErrWorkspaceUnlock, releaseErr))
 	}
-	return nil
+	return err
 }
 
 // WithLeaderLock runs action on at most one connected instance. Unlike the

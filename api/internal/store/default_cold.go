@@ -634,7 +634,7 @@ var coldWorkspaceLockRetries atomic.Int64
 func retryColdWorkspaceLock(ctx context.Context, run func() error) error {
 	for attempt := 1; ; attempt++ {
 		err := run()
-		if MayHaveCommitted(err) || !errors.Is(err, coordination.ErrWorkspaceLockBusy) || attempt >= coldWorkspaceLockRetryAttempts {
+		if MayHaveCommitted(err) || errors.Is(err, coordination.ErrWorkspaceUnlock) || !errors.Is(err, coordination.ErrWorkspaceLockBusy) || attempt >= coldWorkspaceLockRetryAttempts {
 			return err
 		}
 		coldWorkspaceLockRetries.Add(1)

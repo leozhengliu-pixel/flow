@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 	"flow/api/internal/jsonwire"
 )
@@ -1696,6 +1697,10 @@ func mutationAttempts(ctx context.Context, attempts int, attempt func(context.Co
 	var err error
 	for number := 1; ; number++ {
 		err = attempt(ctx)
+		if errors.Is(err, coordination.ErrWorkspaceUnlock) {
+			// A fresh attempt would have to reacquire the same lease.
+			return err
+		}
 		if MayHaveCommitted(err) {
 			// Keep the existing busy response for a lock error without
 			// rerunning the transaction or dropping its commit outcome.
