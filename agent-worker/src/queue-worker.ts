@@ -66,18 +66,28 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   cancels.started()
   let refusal: number | undefined
   let requestError: unknown
-  async function retry<T>(request: () => Promise<T>) {
-    for (let i = 0; !canceled && !abort.signal.aborted && performance.now() < deadline; i++) {
+  let lost = false
+  async function retry<T>(request: () => Promise<T>, completing = false) {
+    const remaining = () => {
+      if (lost || (!completing && (canceled || abort.signal.aborted))) return 0
+      return (completing ? lastBeat + leaseMs : deadline) - performance.now()
+    }
+    for (let i = 0; remaining() > 0; i++) {
       requestError = undefined
       try { return await request() } catch (error) {
         requestError = error
         const status = error instanceof RuntimeApiError ? error.status : undefined
         const delay = chatPostRetryDelaysMs[i]
         if (status !== 408 && !retryablePostError(error)) { refusal = status; return }
-        if (!delay || abort.signal.aborted || performance.now() + delay >= deadline) return
+        if (!delay || delay >= remaining()) return
         await new Promise(resolve => setTimeout(resolve, delay))
       }
     }
+  }
+  async function complete(status: RunStatus, extra?: Parameters<FlowRuntimeClient['complete']>[2]) {
+    requestError = undefined
+    await retry(() => client.complete(run.id, status, extra), true)
+    if (requestError) log(`${run.id} completion failed${errorDetail(requestError)}`)
   }
   const token = (await retry(() => client.token(run.id, abort.signal)))?.token
   const details = token ? await retry(() => client.payload(run.id, abort.signal)) : undefined
@@ -86,7 +96,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   cancels.finished(run.id)
   if (refusal === 409 || performance.now() - lastBeat >= leaseMs) return
   if (canceled || details?.run?.cancelRequested) {
-    await client.complete(run.id, 'canceled').catch(() => {})
+    await complete('canceled')
     return
   }
   for (const notice of details?.notices ?? []) log(`${run.id} notice${isLoop ? '' : `: ${notice}`}`)
@@ -105,7 +115,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     if (requestError) log(`${run.id} ${token ? 'payload' : 'token'} failed${errorDetail(requestError).replace(/[\r\n]+/g, ' ')}`)
     const fallback = token ? 'The agent could not read the run instructions. Please try again.' : 'The agent could not start the run. Please try again.'
     const error = details?.failure?.slice(0, 2000) || fallback
-    await client.complete(run.id, 'failed', { error }).catch(() => {})
+    await complete('failed', { error })
     return
   }
   const conversation = flowRun ? chatConversation(details?.context?.messages ?? []) : undefined
@@ -151,15 +161,16 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   })
   sessions.set(run.id, session)
   cancels.started()
+  const loseLease = () => { lost = true; session.stop() }
   let pending = false
   const overdue = () => performance.now() - lastBeat >= leaseMs - 15_000
   const heartbeat = setInterval(async () => {
     if (pending) {
-      if (overdue()) session.stop()
+      if (overdue()) loseLease()
       return
     }
     const sent = performance.now()
-    if (sent - lastBeat >= leaseMs) return session.stop()
+    if (sent - lastBeat >= leaseMs) return loseLease()
     pending = true
     try {
       const beat = await client.heartbeat(run.id)
@@ -168,7 +179,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     } catch (error) {
       log(`${run.id} heartbeat failed${errorDetail(error)}`)
       const status = error instanceof RuntimeApiError ? error.status : 0
-      if (overdue() || (status >= 400 && status < 500 && status !== 408 && status !== 429)) session.stop()
+      if (overdue() || (status >= 400 && status < 500 && status !== 408 && status !== 429)) loseLease()
     } finally {
       pending = false
     }
@@ -188,6 +199,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     }
     const outcome = flowRun?.resume ? await session.resumeWith(flowRun.resume.decisions, sink) : await session.send(conversation ? conversation.request : payload.prompt ?? '', sink, conversation?.input)
     await poster?.drain()
+    if (lost) return
     let status = statusOf[outcome.status]
     if (timedOut && status === 'canceled') status = 'failed'
     if (flowRun && outcome.status === 'awaiting' && outcome.elicitation?.kind === 'select') {
@@ -196,12 +208,12 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
       await flowSuspendedStore(client, run.id).clear()
       status = 'done'
     }
-    await client.complete(run.id, status, { usage: outcome.usage, ...(outcome.status === 'error' ? { error: outcome.body.slice(0, 2000) } : {}) })
+    await complete(status, { usage: outcome.usage, ...(outcome.status === 'error' ? { error: outcome.body.slice(0, 2000) } : {}) })
     log(`${run.id} ${outcome.status} in ${Date.now() - t0} ms`)
   } catch (error) {
     log(`${run.id} failed${errorDetail(error)}`)
     await poster?.drain()
-    await client.complete(run.id, 'failed', { error: String(error).slice(0, 2000) }).catch(() => {})
+    await complete('failed', { error: String(error).slice(0, 2000) })
   } finally {
     clearInterval(heartbeat)
     if (timeout) clearTimeout(timeout)
