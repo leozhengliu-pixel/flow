@@ -1748,6 +1748,7 @@ dialect	./cmd/server	TestTeamMembershipKeyCoversParents
 dialect	./cmd/server	TestTeamMembershipsWhileTeamsChange
 dialect	./cmd/server	TestTeamParentAdministratorOutsideParent
 dialect	./cmd/server	TestTeamParentNeedsOwnerOfParent
+dialect	./cmd/server	TestTeamPatchSkipsUnrelatedRows
 dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
 dialect	./cmd/server	TestTeamRowAuthorizationRetries
