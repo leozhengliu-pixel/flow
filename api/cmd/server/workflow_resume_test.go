@@ -525,7 +525,9 @@ func TestWorkflowLegacySupersededFailuresSkipTransactions(t *testing.T) {
 				for i := range 497 {
 					data.WorkflowRuns = append(data.WorkflowRuns, env.priorRun(fmt.Sprintf("past-%d", i), env.workflowID, "succeeded", 1, nil))
 				}
-				data.WorkflowRuns = append(data.WorkflowRuns, env.priorRun("old", env.workflowID, "failed", 1, &env.past))
+				old := env.priorRun("old", env.workflowID, "failed", 1, &env.past)
+				old.ResourceID = "issue_elsewhere"
+				data.WorkflowRuns = append(data.WorkflowRuns, old)
 				if kind == "independent occurrence" {
 					data.WorkflowRuns = append(data.WorkflowRuns, due, env.priorRun("newer", env.workflowID, "succeeded", 1, nil))
 				} else {
