@@ -111,13 +111,21 @@ func TestWorkerCompletionChecksAttemptAtWrite(t *testing.T) {
 // Keep the run passed to each handler at admission while the database lease changes.
 func TestWorkerWritesCheckLiveLease(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
-		for _, change := range []string{"expired", "reclaimed", "renewed"} {
+		for _, change := range []string{"late", "renewed", "new attempt", "new worker"} {
 			t.Run(change, func(t *testing.T) {
 				ctx := t.Context()
 				h, accepted := claimedWorkerLoop(t, repo)
 				current := accepted
-				if change == "reclaimed" {
-					current = reclaimWorkerLoop(t, repo, accepted)
+				stillHeld := change == "late" || change == "renewed"
+				if !stillHeld {
+					next := accepted
+					if change == "new worker" {
+						next.LeaseOwner = "w2"
+					}
+					current = reclaimWorkerLoop(t, repo, next)
+					if current.LeaseOwner != next.LeaseOwner {
+						t.Fatalf("owner = %q, want %q", current.LeaseOwner, next.LeaseOwner)
+					}
 				} else {
 					// Place the last heartbeat in the past without waiting for a lease.
 					var err error
@@ -144,15 +152,15 @@ func TestWorkerWritesCheckLiveLease(t *testing.T) {
 					})
 					status, _, _ := runtimeDo(t, delayed, runtimeCall{method: method, path: "/internal/agent-runtime/runs/" + accepted.ID + path, body: body})
 					want := http.StatusConflict
-					if change == "renewed" {
+					if stillHeld {
 						want = success
 					}
 					if status != want {
 						t.Errorf("%s %s = %d, want %d", method, path, status, want)
 					}
-					if change != "renewed" {
+					if !stillHeld {
 						got, err := repo.AgentRun(ctx, current.ID)
-						if err != nil || got.Status != current.Status || got.Attempts != current.Attempts || got.LeaseUntil != current.LeaseUntil {
+						if err != nil || got.Status != current.Status || got.LeaseOwner != current.LeaseOwner || got.Attempts != current.Attempts || got.LeaseUntil != current.LeaseUntil {
 							t.Errorf("%s %s changed claim: status %s attempt %d lease %d, err %v", method, path, got.Status, got.Attempts, got.LeaseUntil, err)
 						}
 					}
@@ -160,7 +168,7 @@ func TestWorkerWritesCheckLiveLease(t *testing.T) {
 				call("PUT", "/state", []byte("saved"), h.s.putAgentSessionState, 204)
 				state, err := repo.AgentSessionStateFor(ctx, current.WorkspaceKey, current.SessionID)
 				want := "current"
-				if change == "renewed" {
+				if stillHeld {
 					want = "saved"
 				}
 				if err != nil || string(state.Data) != want {
@@ -168,7 +176,7 @@ func TestWorkerWritesCheckLiveLease(t *testing.T) {
 				}
 				call("DELETE", "/state", nil, h.s.deleteAgentSessionState, 204)
 				state, err = repo.AgentSessionStateFor(ctx, current.WorkspaceKey, current.SessionID)
-				if change == "renewed" {
+				if stillHeld {
 					if !errors.Is(err, store.ErrAgentRunNotFound) {
 						t.Errorf("state after delete: %v", err)
 					}
@@ -176,9 +184,9 @@ func TestWorkerWritesCheckLiveLease(t *testing.T) {
 					t.Errorf("state after refused delete = %q, %v", state.Data, err)
 				}
 				call("POST", "/heartbeat", nil, h.s.heartbeatAgentRun, 200)
-				if change == "expired" {
-					// Give completion its own expired lease even if the heartbeat succeeded.
-					current, err = repo.HeartbeatAgentRunAttempt(ctx, accepted, 30*time.Second, time.UnixMilli(current.LeaseUntil))
+				if change == "late" {
+					// Move the renewed deadline back so completion is also late.
+					_, err = repo.HeartbeatAgentRunAttempt(ctx, accepted, 30*time.Second, time.UnixMilli(current.LeaseUntil))
 					if err != nil {
 						t.Fatal(err)
 					}

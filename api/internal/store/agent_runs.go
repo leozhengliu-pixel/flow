@@ -536,7 +536,7 @@ func (s *SQLiteStore) HeartbeatAgentRunAttempt(ctx context.Context, run AgentRun
 		lease = time.Minute
 	}
 	at := millis(now)
-	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND lease_until>=? AND (?=0 OR attempts=?)`, millis(now.Add(lease)), at, at, id, owner, at, run.Attempts, run.Attempts)
+	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='running',lease_until=?,heartbeat_at=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, millis(now.Add(lease)), at, at, id, owner, run.Attempts, run.Attempts)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -572,7 +572,7 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND lease_until>=? AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, at, outcome.Attempt, outcome.Attempt)
+	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,usage_json=?,updated_at=? WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -929,18 +929,18 @@ func (s *SQLiteStore) ReplaceAgentRunKey(ctx context.Context, run AgentRun, key 
 // ---------------------------------------------------------------- session state
 
 // UpdateAgentSessionStateForRun saves the worker's state or deletes it when state is nil.
-// Hold the run before touching session state and use the deadline of the latest heartbeat.
+// Lock the current worker attempt before touching session state.
 func (s *SQLiteStore) UpdateAgentSessionStateForRun(ctx context.Context, run AgentRun, state *AgentSessionState) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var until int64
-	err = tx.QueryRowContext(ctx, `SELECT lease_until FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=?
+	var held int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM agent_runs WHERE id=? AND workspace_key=? AND session_id=?
 		AND lease_owner=? AND attempts=? AND status IN ('leased','running')`+fenceLock(tx, false),
-		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(&until)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && until < millis(time.Now()) {
+		run.ID, run.WorkspaceKey, run.SessionID, run.LeaseOwner, run.Attempts).Scan(&held)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAgentRunLeaseLost
 	}
 	if err != nil {
