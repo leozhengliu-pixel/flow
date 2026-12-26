@@ -725,6 +725,7 @@ dialect	./cmd/server	TestInvitationResendChecks
 dialect	./cmd/server	TestInvitationToTeamNotShown
 dialect	./cmd/server	TestInvitationWriteResponses
 dialect	./cmd/server	TestInviteLinkJoinBeforePeerRefresh
+dialect	./cmd/server	TestInviteLinkPreviewReadsNoRecords
 dialect	./cmd/server	TestIssueActivityLargeDescriptionReplacement
 dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchCancelledSQL
@@ -1092,6 +1093,7 @@ dialect	./cmd/server	TestProviderSignInCommitReply
 dialect	./cmd/server	TestProviderVerificationDifferential
 dialect	./cmd/server	TestProviderVerificationRacesAndBoundaries
 dialect	./cmd/server	TestPublicCommentsHTTPDifferential
+dialect	./cmd/server	TestPublicReaderWorkspaceLookups
 dialect	./cmd/server	TestPublicReadersRefuseDuringOutage
 dialect	./cmd/server	TestPublicReadersSeePeerRevocation
 dialect	./cmd/server	TestPulseInitiativeComparisonVisibility

@@ -8,6 +8,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - After a successful reconnect refresh, Inbox resumes an interrupted request for the next page if one is available.
+- Shared dashboards check the link before loading widgets. Sign-in discovery, incoming email and integration callbacks now look up only the workspace details they need.
+- Opening an invite link no longer loads workspace issues, comments, projects or documents for the preview.
 - Posting a comment clears its unchanged local draft even when the last save reply was lost.
 - Draft cards show the newer copy even for saves within one millisecond.
 - Discard all skips loops no longer shown as drafts when you confirm.

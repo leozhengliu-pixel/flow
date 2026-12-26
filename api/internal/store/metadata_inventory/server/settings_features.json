@@ -210,13 +210,13 @@
       "accessors": [
         "Bootstrap",
         "MutateWorkspace",
-        "WorkspaceMetadata"
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
       "temperatureReason": "Administrative, setup, onboarding, privacy, import/export or rare maintenance operation outside the owner's active-user hot-path set. Static classification; the single load profile overrides this if observed.",
       "callers": [
-        "GET /api/integrations/{provider}/oauth/callback (api/cmd/server/main.go:716)",
-        "finishIntegrationOAuthJSON (api/cmd/server/settings_features.go:2173)"
+        "GET /api/integrations/{provider}/oauth/callback (api/cmd/server/main.go:866)",
+        "finishIntegrationOAuthJSON (api/cmd/server/settings_features.go:2212)"
       ]
     },
     "getOAuthApplication": {

@@ -291,11 +291,12 @@ func (s *server) discoverWorkspaceSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	domainName := email[at+1:]
+	var readErr error
 	items := []map[string]string{}
 	// Workspaces are deliberately scanned without returning issuer or client identifiers.
 	for _, key := range s.store.WorkspaceKeys() {
-		data, ok := s.store.WorkspaceMetadata(key)
-		if !ok {
+		data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), key, "identityProviders")
+		if lookupReadFailed(&readErr, err) || !ok {
 			continue
 		}
 		for _, p := range data.IdentityProviders {
@@ -307,6 +308,9 @@ func (s *server) discoverWorkspaceSSO(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	}
+	if len(items) == 0 && writeStoreReadUnavailable(w, readErr) {
+		return
 	}
 	writeJSON(w, http.StatusOK, items)
 }

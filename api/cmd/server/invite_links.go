@@ -98,18 +98,41 @@ func (s *server) inviteLinkPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "This invite link is invalid or has expired")
 		return
 	}
-	if err := s.store.LoadMissingWorkspaces(r.Context()); err != nil {
+	var readErr error
+	if err := s.store.LoadMissingWorkspaces(r.Context()); lookupReadFailed(&readErr, err) {
 		slog.WarnContext(r.Context(), "load workspaces created on other servers", "cause", requestErrorCode(err))
 	}
+	scope := store.MetadataRecordScope{
+		Fields: []string{"workspaceInviteLink"},
+		Read: []store.RecordKey{
+			{Kind: "workspaceSettings", ID: "inviteLinksEnabled"},
+			{Kind: "workspaceSettings", ID: "googleAuthEnabled"},
+			{Kind: "workspaceSettings", ID: "emailAuthEnabled"},
+		},
+	}
+	matches := func(data *domain.Bootstrap) bool {
+		link := data.WorkspaceInviteLink
+		return link != nil && link.Token == token && link.Enabled && data.WorkspaceSettings.InviteLinksEnabled
+	}
 	for _, key := range s.store.WorkspaceKeys() {
-		data, ok := s.store.BootstrapFor(key)
-		if !ok || data.WorkspaceInviteLink == nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		data, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), key, scope, "workspaceInviteLink", "workspaceSettings", "viewer")
+		if lookupReadFailed(&readErr, err) || !ok || !matches(&data) {
 			continue
 		}
-		materializeDevelopmentMembers(&data)
-		link := data.WorkspaceInviteLink
-		if link.Token != token || !link.Enabled || !data.WorkspaceSettings.InviteLinksEnabled {
-			continue
+		user := authUser(r)
+		if user.ID != "" || s.authDisabled && data.Viewer.ID != "" {
+			// Directories can exceed the record batch limit. Check the link
+			// again on the same installed copy as the members.
+			data, ok, err = s.store.WorkspaceMetadataFieldsContext(r.Context(), key, "members", "users", "viewer", "workspaceInviteLink", "workspaceSettings")
+			if lookupReadFailed(&readErr, err) || !ok || !matches(&data) {
+				continue
+			}
+			if user.ID == "" {
+				user = data.Viewer
+			}
 		}
 		allowed := []string{}
 		if data.WorkspaceSettings.GoogleAuthEnabled {
@@ -119,13 +142,19 @@ func (s *server) inviteLinkPreview(w http.ResponseWriter, r *http.Request) {
 			allowed = append(allowed, "email")
 		}
 		already := false
-		user := authUser(r)
-		if user.ID == "" && s.authDisabled {
-			user = data.Viewer
-		}
 		if user.ID != "" {
+			materializeDevelopmentMembers(&data)
+			// Bootstrap resolves a member's current email from the user directory.
+			emails := make(map[string]string, len(data.Users))
+			for _, u := range data.Users {
+				emails[u.ID] = u.Email
+			}
 			already = slices.ContainsFunc(data.Members, func(member domain.WorkspaceMember) bool {
-				return (member.User.ID == user.ID || strings.EqualFold(member.User.Email, user.Email)) && member.Status != "suspended"
+				email, found := emails[member.User.ID]
+				if !found {
+					email = member.User.Email
+				}
+				return (member.User.ID == user.ID || strings.EqualFold(email, user.Email)) && member.Status != "suspended"
 			})
 		}
 		writeJSON(w, http.StatusOK, inviteLinkPreview{
@@ -134,6 +163,9 @@ func (s *server) inviteLinkPreview(w http.ResponseWriter, r *http.Request) {
 			AllowedAuthServices: allowed,
 			AlreadyMember:       already,
 		})
+		return
+	}
+	if writeStoreReadUnavailable(w, readErr) {
 		return
 	}
 	writeError(w, http.StatusNotFound, "This invite link is invalid or has expired")

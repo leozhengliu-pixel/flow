@@ -47,12 +47,13 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "BootstrapFor"
+        "WorkspaceMetadataFieldsScoped",
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
+      "temperatureReason": "TestInviteLinkPreviewReadsNoRecords checks the link and settings scan. A matching signed-in or development viewer still needs the complete member and user directories for ID and email matching.",
       "callers": [
-        "GET /api/invite-links/preview/{token} (server/main.go:424)"
+        "GET /api/invite-links/preview/{token} (server/main.go:567)"
       ]
     },
     "joinOrganization": {
