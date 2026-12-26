@@ -682,6 +682,13 @@ func TestPinnedSaveEpoch(t *testing.T) {
 						err = resetPassword(idgen.New("replacement-"))
 					case "password_kept", "password_kept_with_other", "password_other":
 						err = peer.ChangePassword(t.Context(), member.ID, kept, password, idgen.New("changed-"))
+						if err == nil && observed.Load() {
+							// Compare before the document save can advance the epoch.
+							after, readErr := peer.AuthzEpoch(t.Context(), id)
+							if readErr != nil || (after == epoch) != (change == "password_kept") {
+								t.Errorf("password change: same epoch=%t: %v", after == epoch, readErr)
+							}
+						}
 					case "method", "provider":
 						err = peer.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
 							if change == "method" {
@@ -736,14 +743,12 @@ func TestPinnedSaveEpoch(t *testing.T) {
 				switch change {
 				case "password_kept", "password_kept_with_other":
 					if trigger {
-						after, err := f.repository.AuthzEpoch(t.Context(), id)
-						single := change == "password_kept"
 						wantReads := int32(2)
-						if single {
+						if change == "password_kept" {
 							wantReads = 1
 						}
-						if err != nil || (after == epoch) != single || evidence.Load() != wantReads {
-							t.Fatalf("same epoch=%t evidence reads=%d want %d: %v", after == epoch, evidence.Load(), wantReads, err)
+						if evidence.Load() != wantReads {
+							t.Fatalf("evidence reads=%d want %d", evidence.Load(), wantReads)
 						}
 					}
 					if got := decodeRecorder[domain.Document](t, w, http.StatusOK); got.ID != f.doc.ID || got.Version != f.doc.Version+1 {

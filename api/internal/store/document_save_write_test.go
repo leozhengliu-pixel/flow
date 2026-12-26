@@ -809,16 +809,20 @@ func TestDocumentSaveGenerationProof(t *testing.T) {
 	ctx, ws := t.Context(), f.data.Workspace.URLKey
 	const plain, collision, other = "document_point_00", "document_point_01", "document_point_02"
 	seedDocumentPointDocuments(t, f, time.Now().UTC())
-	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
-		for i := range data.Documents {
-			if data.Documents[i].ID == other {
-				data.Documents[i].PreviousSlugIDs = []string{collision, "old-slug"}
+	setAliases := func(aliases ...string) {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "document.test.seed", "", nil, func(data *domain.Bootstrap) error {
+			for i := range data.Documents {
+				if data.Documents[i].ID == other {
+					data.Documents[i].PreviousSlugIDs = aliases
+				}
 			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
+	setAliases(collision, "old-slug")
 	_, token, err := f.createSession(ctx, f.data.Viewer)
 	if err != nil {
 		t.Fatal(err)
@@ -866,5 +870,12 @@ func TestDocumentSaveGenerationProof(t *testing.T) {
 		if err != nil || got.RecordID != other || string(got.Seed) != "joined" {
 			t.Errorf("reference %q returned %q: %v", ref, got.RecordID, err)
 		}
+	}
+	// The peer's commit leaves the installed index at the old revision.
+	// A negative alias result from that index can no longer decide the lookup.
+	setAliases(collision, "old-slug", plain)
+	got, err := view.DocumentSaveBodyGeneration(ctx, ws, plain, check)
+	if err != nil || got.RecordID != other || string(got.Seed) != "joined" {
+		t.Fatalf("moved alias returned %q: %v", got.RecordID, err)
 	}
 }
