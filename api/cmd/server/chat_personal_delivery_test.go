@@ -971,6 +971,42 @@ func TestChatPersonalTurnAcrossShortTicks(t *testing.T) {
 	}
 }
 
+func TestChatPersonalDeferralBackoff(t *testing.T) {
+	f, db, issue := personalNoticeFixture(t)
+	ctx := t.Context()
+	chatPersonalNotify(t, f, f.identity.UserID, "waiting", "assignments", issue.ID)
+	f.s.dispatchChatNotifications(ctx, db.key)
+	d, _ := chatPersonalDelivery(t, f, "waiting")
+	clock := d.UpdatedAt
+	transport := http.DefaultTransport
+	failures := 0
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "tenant_access_token") {
+			failures++
+			return chatTestResponse(http.StatusServiceUnavailable, "{}"), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	reader := replayLimitDB(t, db)
+	for i, seconds := range []int{5, 10, 20, 40, 60, 60} {
+		job := personalClaim(t, db, clock)
+		personalCheck(t, f.s.processChatClaimedJobWithClock(ctx, job, func() time.Time { return clock }))
+		clock = clock.Add(time.Duration(seconds) * time.Second)
+		var due int64
+		var attempts int
+		personalCheck(t, reader.QueryRow("SELECT run_at,attempts FROM chat_jobs WHERE id=? AND status='pending'", job.ID).Scan(&due, &attempts))
+		if failures != i+1 || len(f.sent) != 0 || attempts != 0 || due != clock.UnixMilli() {
+			t.Fatalf("refusal %d: token failures %d sends %d attempts %d due %v, want %v", i+1, failures, len(f.sent), attempts, time.UnixMilli(due), clock)
+		}
+	}
+	http.DefaultTransport = transport
+	chatPersonalNotify(t, f, f.identity.UserID, "ready", "assignments", issue.ID)
+	chatPersonalRun(t, f)
+	if ready, _ := chatPersonalDelivery(t, f, "ready"); ready.Status != "delivered" || len(f.sent) != 1 {
+		t.Fatal("sibling delivery", ready.Status, len(f.sent))
+	}
+}
+
 func TestChatPersonalDeferredAttempt(t *testing.T) {
 	for _, mode := range []string{"rate", "memory", "canceled", "claim deadline", "send deadline"} {
 		t.Run(mode, func(t *testing.T) {
