@@ -300,6 +300,7 @@ dialect	./cmd/server	TestClassicHTTPConfiguration
 dialect	./cmd/server	TestCodingApprovalReachesOnlyPeopleWithAccess
 dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
+dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
 dialect	./cmd/server	TestCodingLoopAnchorBatch
 dialect	./cmd/server	TestCodingLoopReadFailures
@@ -1948,6 +1949,7 @@ dialect	./internal/store	TestChatTeamPolicySnapshot
 dialect	./internal/store	TestChatTeamPolicyTimestampPresence
 dialect	./internal/store	TestCheckpointAndJournalWrites
 dialect	./internal/store	TestClassicGitHubPredicate
+dialect	./internal/store	TestCodingEnvironmentSecretLockTimeout
 dialect	./internal/store	TestCodingMigrationConcurrentMetadata
 dialect	./internal/store	TestCodingMigrationDifferential
 dialect	./internal/store	TestCodingMigrationFailures

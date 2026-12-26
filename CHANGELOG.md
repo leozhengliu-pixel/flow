@@ -19,6 +19,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If Flow cannot load your workspace memberships during first sign-in, you can sign in again to apply your provider’s role.
 - Slow MCP request logs and traces now show the call count and the longest call’s tool name and error category.
 - Creating a coding environment now saves all its secrets in the same step. If a secret cannot be saved, you can retry with the same repository.
+- If a database lock timeout rolls back a coding environment and its initial secrets, you can retry immediately with the same key.
 - When adding a connector, Flow confirms that its authentication headers were saved before closing the dialog. If the reply is lost, you can retry the same registration.
 - Signing in again while a workspace is being renamed is less likely to stall.
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.

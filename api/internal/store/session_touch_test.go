@@ -52,6 +52,7 @@ var errScaleAuthRead = errors.New("injected authentication read failure")
 
 type beforeSessionBeginKey struct{}
 type failScaleQueryKey struct{}
+type failSecretInsertKey struct{}
 
 func (c *sessionTouchScaleConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	if before, ok := ctx.Value(beforeSessionBeginKey{}).(func() error); ok {
@@ -76,6 +77,9 @@ func (c *sessionTouchScaleConn) QueryContext(ctx context.Context, query string, 
 }
 
 func (c *sessionTouchScaleConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if err, _ := ctx.Value(failSecretInsertKey{}).(error); err != nil && strings.HasPrefix(query, "INSERT INTO coding_environment_secrets(") {
+		return nil, err
+	}
 	if c.stats.failSessionDelete.Load() && strings.HasPrefix(query, "DELETE FROM auth_sessions WHERE user_id=") {
 		return nil, errSessionDelete
 	}
