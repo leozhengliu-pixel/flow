@@ -23,6 +23,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Release edits keep unseen project and issue links and show only the links you can read. Initiatives keep links to deleted projects that still name them while at least one live project remains.
 - On a single SQLite server, Flow can skip a second check for webhooks, team notifications and loops if none were set up when a comment was saved. In that case, any you add afterward won’t receive that comment.
 - On busy SQLite servers, posting a comment takes fewer retries when someone edits a different issue.
+- Scheduled workflows stop after a run if there is no next occurrence within a year. Reminders that already ran for that date are not sent again.
+- On PostgreSQL, projects with a legacy lead or creator ID containing a null character keep the saved display name and open normally.
+- Labels and label groups whose IDs contain a slash can be deleted through the API, including labels ending in `/default-favorites`.
+- With sign-in disabled, live document edits continue after unrelated workspace changes.
 - On SQLite, MySQL and PostgreSQL, stop every older server, then start one new server and wait for its health check to pass before starting the others. If you [roll back](docs/bounded-metadata-activation.md#roll-back), stop every new server first.
 - With Helm, use `updateStrategy: {type: Recreate}` for this upgrade and for a rollback to the previous release.
 - On PostgreSQL, the first start builds an index that makes document saves faster in workspaces with many projects. If the database role isn’t allowed to create it, saves still work and Flow logs a warning.

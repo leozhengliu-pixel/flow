@@ -429,6 +429,7 @@ dialect	./cmd/server	TestDocumentBodyHeadInline
 dialect	./cmd/server	TestDocumentBodySocketJoinPolicyChange
 dialect	./cmd/server	TestDocumentBodySocketRetriesStaleDenial
 dialect	./cmd/server	TestDocumentBodySocketSignInPolicy
+dialect	./cmd/server	TestDocumentBodySocketWithoutSignInAfterPolicyChange
 dialect	./cmd/server	TestDocumentCheckpointAsksForPresentRole
 dialect	./cmd/server	TestDocumentCheckpointDatabaseErrors
 dialect	./cmd/server	TestDocumentCheckpointMixedPatch
@@ -741,6 +742,7 @@ dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestKeptDocumentDelivery
 dialect	./cmd/server	TestLabelCreationMeasurement
 dialect	./cmd/server	TestLabelDeletionAuthorityAfterAdmission
+dialect	./cmd/server	TestLabelDeletionEscapedIDs
 dialect	./cmd/server	TestLabelDeletionWithoutSignInOutsideDefaultMembership
 dialect	./cmd/server	TestLabelRoutes
 dialect	./cmd/server	TestLabelRoutesAfterPeerDelete
@@ -1708,6 +1710,7 @@ dialect	./cmd/server	TestWorkflowPermissionAndOutputMatrix
 dialect	./cmd/server	TestWorkflowPointWriterBounded
 dialect	./cmd/server	TestWorkflowRunCancellationAtomicity
 dialect	./cmd/server	TestWorkflowRunOutcomes
+dialect	./cmd/server	TestWorkflowScheduleBeyondWindow
 dialect	./cmd/server	TestWorkflowScheduleTickOutcomes
 dialect	./cmd/server	TestWorkflowSchedulerDispatchGuard
 dialect	./cmd/server	TestWorkspaceAIPolicyRoleReadFailure
@@ -3058,6 +3061,7 @@ dialect	./internal/store	TestPortfolioDocumentCreateLocksAuthorizationAfterCallb
 dialect	./internal/store	TestPortfolioDocumentCreateRetriesRepeatedRevisionRaces
 dialect	./internal/store	TestPortfolioDocumentCreateSkipsUnrelatedSnapshotFrames
 dialect	./internal/store	TestPortfolioDocumentPublishesBeforeEventNumbering
+dialect	./internal/store	TestPostgresProjectDisplayNUL
 dialect	./internal/store	TestPostgresProjectLinkCleanup
 dialect	./internal/store	TestPostgresProjectLinkConcurrentStartup
 dialect	./internal/store	TestPostgresProjectLinkDamaged

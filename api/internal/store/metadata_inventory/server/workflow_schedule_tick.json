@@ -5,8 +5,8 @@
     "boundedWorkflowScheduleTick": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Iterates WorkspaceKeys, retains one BeginWorkflowScheduleRead generation per workspace and calls the literal runWorkflow for each due definition then each due retry, in native order, each under its own released output owner; errors are ignored per item as in the literal loop. workflow tick close (Sunday and Monday 10:00 UTC, boundaries, duplicates, stale/superseded/disabled/missing retries, failing runs, cancellation) and workflow tick compare it with the literal loop on warm and SQL-reloaded sources: same runs, order, rows, events and publication, no leaked work and no full hydration.",
-      "accessors": ["BeginWorkflowScheduleRead"],
+      "reason": "VisitDue retains one generation per workspace. Each due item has its own output owner. A previously completed occurrence selects only its workflow definition for repair and rechecks the due date before stopping it. TestWorkflowScheduleBeyondWindow checks the saved definition, run count and notifications after reload. TestWorkflowDueSchedulerWeekdayAndSunday checks order, retries and cancellation.",
+      "accessors": ["BeginWorkflowScheduleRead", "MutateWorkspaceScoped"],
       "temperature": "hot",
       "temperatureReason": "Production workflow ticker's owned due/retry loop.",
       "callers": ["server/automation_intake.go:startWorkflowScheduler"]

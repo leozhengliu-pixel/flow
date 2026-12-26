@@ -563,6 +563,7 @@ func (s *server) executeWorkflow(ctx context.Context, key, id, trigger, resource
 // errWorkflowNotDue: the scheduler found a definition or retry due in its
 // snapshot, but another replica already ran it.
 var errWorkflowNotDue = errors.New("workflow is no longer due")
+var errScheduleConsumed = errors.New("scheduled occurrence already completed")
 
 // runWorkflow runs a workflow definition. dueOnly (the scheduler) re-checks
 // inside the serialized workspace write that the scheduled run or retry is
@@ -581,6 +582,9 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		now := time.Now().UTC()
 		if dueOnly && trigger == "schedule" && (definition.NextRunAt == nil || definition.NextRunAt.After(now)) {
 			return errWorkflowNotDue
+		}
+		if dueOnly && trigger == "schedule" && definition.LastRunAt != nil && !definition.NextRunAt.After(*definition.LastRunAt) {
+			return errScheduleConsumed
 		}
 		attempt := 1
 		for i := len(data.WorkflowRuns) - 1; i >= 0; i-- {
@@ -604,6 +608,8 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 		if definition.Trigger == "schedule" {
 			if next, e := nextWorkflowSchedule(definition.Schedule, done); e == nil {
 				definition.NextRunAt = &next
+			} else {
+				definition.Enabled, definition.NextRunAt = false, nil
 			}
 		}
 		if execErr != nil {
@@ -611,7 +617,7 @@ func (s *server) runWorkflow(ctx context.Context, key, id, trigger, resourceType
 			run.Error = execErr.Error()
 			definition.LastRunStatus = "failed"
 			definition.ConsecutiveErr++
-			if attempt < definition.MaxAttempts {
+			if attempt < definition.MaxAttempts && (definition.Trigger != "schedule" || definition.NextRunAt != nil) {
 				retry := done.Add(time.Duration(1<<min(attempt, 6)) * time.Minute)
 				run.NextRetryAt = &retry
 			}
