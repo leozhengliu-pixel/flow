@@ -81,6 +81,7 @@ export type SessionOptions = {
   flowToken?: string
   /** The Flow run this session runs: its /mcp calls carry Idempotency-Keys under it (flow-mcp.ts). */
   runId?: string
+  attempt?: number
   /** Run-token tool allowlist. */
   allowlist?: string[]
   maxTurns?: number
@@ -163,7 +164,7 @@ export class FlowAgentSession {
     }
     const watcher = this.elicitations
     this.mcp = options.mcpServers ?? [flowMcpServer(config.flowUrl, options.flowToken ?? config.flowToken, {
-      toolErrors: this.toolErrors, onConnectorCall: watcher ? () => watcher.begin() : undefined, serial: options.serialCalls, runId: options.runId,
+      toolErrors: this.toolErrors, onConnectorCall: watcher ? () => watcher.begin() : undefined, serial: options.serialCalls, runId: options.runId, attempt: options.attempt,
       inspectImage: options.inspectLoopAttachments ? (image, prompt, signal) => inspectModelImage(baseModel, config, options.sessionId, image, prompt, signal) : undefined,
     })]
     if (options.hostedWebSearch) this.hostedSearch = hostedWebSearchTool(config.protocol)
