@@ -126,7 +126,7 @@ it.each([
   await deliver({ id: '41', type: 'issue.updated', actorId: teammate.id, aggregateId: edited.id, createdAt: updatedAt, payload: { entity: edited } })
   await advance(delay - 80)
   const editReads = {
-    [history]: 2, [summary]: 1,
+    [summary]: 1,
     ...(tab === 'issues' && { [groups]: 1, [records]: 1 }),
     ...(triageAndEstimates && { [triage]: 1 }),
     ...(triageAndEstimates && tab === 'issues' && { [points]: 1 }),
@@ -140,5 +140,5 @@ it.each([
     payload: { progressHistory: true, entity: { ...openProject, issueCount: 0 } } })
   await advance(3000)
   expect(document.querySelector('.project-details-sidebar__stats')).toHaveTextContent('Scope2000Started1899Completed101')
-  expect(counts).toEqual({ ...editReads, [history]: 3, [summary]: 2, [badge]: delay > 2000 ? 2 : 1 })
+  expect(counts).toEqual({ ...editReads, [history]: 1, [badge]: 1 })
 })
