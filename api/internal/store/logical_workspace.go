@@ -136,7 +136,7 @@ func (s *SQLiteStore) readLogicalWorkspaceWithFinish(ctx context.Context, tx *sq
 		}
 	}
 	markBuildPhase(ctx, "full.normalize")
-	normalized, err := s.normalizeMetadataLogicalSourceIn(normalizeCtx, raw, lineage)
+	normalized, err := s.normalizeMetadataLogicalSourceIn(normalizeCtx, raw, lineage, tx.preparation)
 	if err != nil {
 		return domain.Bootstrap{}, copyStamp{}, 0, nil, err
 	}

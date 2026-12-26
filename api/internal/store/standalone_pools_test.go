@@ -102,3 +102,79 @@ func TestStandalonePreparationRetry(t *testing.T) {
 		})
 	}
 }
+
+// At the last input of a private derivation the parser is already admitted.
+// Fill the remaining allowance and require its holder to finish a point read
+// before releasing it. Neither long search ends until the write is done.
+func TestStandalonePreparationWork(t *testing.T) {
+	for _, operation := range []string{"archive", "restore"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newStandaloneFixture(t)
+			if f.dialect != "sqlite" {
+				return
+			}
+			var view *SQLiteStore
+			var write func(context.Context) error
+			if operation == "archive" {
+				_, repo, ws, data, now := seedProjectArchive(t, f.scaleFixture, f.ws, 2)
+				view = repo
+				write = func(ctx context.Context) error { return repo.ArchiveStaleProjects(ctx, ws, data, now) }
+			} else {
+				_, repo, ws := seedRestoreFixture(t, f.scaleFixture, f.ws, false)
+				view = repo
+				write = func(ctx context.Context) error {
+					return repo.RestorePortfolioDocument(ctx, ws, restorePeerEntryID, func(data *domain.Bootstrap, doc *domain.Document) error {
+						doc.Version++
+						data.Documents = []domain.Document{*doc}
+						data.Trash = nil
+						return nil
+					})
+				}
+			}
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "peer label"), f.ws, "label.updated", "", nil, func(data *domain.Bootstrap) error {
+				data.Labels[0].Name = "Peer edit"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.holdSnapshot(t, t.Context())
+			f.holdSnapshot(t, t.Context())
+			ctx, cancel := context.WithTimeout(f.actor(t), 2*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			calls := 0
+			hold := func() {
+				calls++
+				if calls != 1 {
+					return
+				}
+				if f.db.sqliteReads.Stats().InUse != 1 || f.db.snapshots.Stats().InUse != 2 {
+					t.Fatal("expected a point reader and two long readers")
+				}
+				release, err := view.HoldMetadataWorkForTesting(view.MetadataWorkLimitForTesting() - view.MetadataWorkUsedForTesting())
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					var n int
+					err := view.db.QueryRowContext(ctx, "SELECT 1").Scan(&n)
+					release()
+					done <- err
+				}()
+			}
+			coldBeforeNormalize.Store(&hold)
+			defer coldBeforeNormalize.Store(nil)
+			f.db.SetMaxIdleConns(0)
+			defer f.db.SetMaxIdleConns(1)
+			before := f.db.Stats().MaxIdleClosed
+			err := write(ctx)
+			if calls == 0 {
+				t.Fatalf("no private derivation: %v", err)
+			}
+			readErr := <-done
+			if turns := f.db.Stats().MaxIdleClosed - before; err != nil || readErr != nil || calls != 2 || turns != 1 {
+				t.Fatalf("write=%v point read=%v normalizations=%d writer checkouts=%d", err, readErr, calls, turns)
+			}
+		})
+	}
+}

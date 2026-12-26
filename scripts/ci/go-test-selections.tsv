@@ -3749,6 +3749,7 @@ dialect	./internal/store	TestStandaloneIssueDeleteContentOrder
 dialect	./internal/store	TestStandaloneJobSource
 dialect	./internal/store	TestStandalonePreparationPools
 dialect	./internal/store	TestStandalonePreparationRetry
+dialect	./internal/store	TestStandalonePreparationWork
 dialect	./internal/store	TestStandaloneProjectArchive
 dialect	./internal/store	TestStandaloneProjectCreate
 dialect	./internal/store	TestStandaloneProjectCreateOrder
